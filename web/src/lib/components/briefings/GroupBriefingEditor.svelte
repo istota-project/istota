@@ -30,7 +30,9 @@
     Badge,
     Button,
     ConfirmDialog,
+    DataTable,
     EmptyState,
+    FormModal,
     Input,
     KebabMenu,
     Modal,
@@ -39,6 +41,7 @@
     OptionCards,
     LoadState,
     Select,
+    type DataTableColumn,
     type KebabItem,
     type SelectOption,
     Card,
@@ -48,22 +51,25 @@
     Checkbox,
     TextArea,
   } from '@minot/ui';
-  import { trackChanges } from '@minot/ui/ui/draft.svelte';
-  import { useHeaderSave } from '@minot/ui/stores/headerSave';
   import { briefingsRefreshNonce } from '$lib/stores/briefings';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import { getCurrentUser } from '$lib/userContext';
   import { formatDateTime } from '@minot/ui/dateFormat';
   import BlockBuilder from './BlockBuilder.svelte';
   import BriefingEdition from './BriefingEdition.svelte';
+  import CronField from './settings/CronField.svelte';
+  import ScheduleCard from './settings/ScheduleCard.svelte';
   import SourceApprovalDialog from './settings/SourceApprovalDialog.svelte';
   import type { DuplicateSource } from './settings/DuplicateToGroupDialog.svelte';
   import {
+    briefingSettingsUrl,
     calendarDisclosure,
     channelLabel,
     contributionLabel,
     derivedTitle,
     GROUP_SOURCE_KINDS,
+    sourceKindLabel,
+    sourceLabel,
   } from './settings/briefingSettings';
 
   let {
@@ -83,8 +89,9 @@
     templates?: BriefingBlockTemplate[];
     browseOptions?: SelectOption[];
     sharedBlockOptions?: SelectOption[];
-    /** The saved title, for the page heading. */
-    onTitle?: (title: string) => void;
+    /** The saved title, for the page heading: blank until there is one, and
+     *  null when there is no briefing to show. */
+    onTitle?: (title: string | null) => void;
   } = $props();
 
   const identity = getCurrentUser();
@@ -95,22 +102,50 @@
   let accessLost = $state(false);
   let busy = $state(false);
 
-  let title = $state('');
-  let cron = $state('');
-  let timezone = $state('');
-  let channel = $state('in_app');
-  let enabled = $state(false);
-  let excludedUsers = $state<string[]>([]);
-  let memberOptions = $state<SelectOption[]>([]);
-  let mode = $state<'prompt' | 'blocks'>('prompt');
-  let prompt = $state('');
-  let researchEnabled = $state(false);
-  let researchPrompt = $state('');
-  let personalInformation = $state(false);
-  let acknowledged = $state(false);
+  /** The saved definition as the dialogs edit it: each saves the whole of it with
+   *  its own part changed, since the server stores a definition in one piece. */
+  type Schedule = {
+    title: string;
+    cron: string;
+    timezone: string;
+    channel: string;
+    excluded: string[];
+    enabled: boolean;
+  };
+  type Content = {
+    mode: 'prompt' | 'blocks';
+    prompt: string;
+    researchEnabled: boolean;
+    researchPrompt: string;
+    personalInformation: boolean;
+    acknowledged: boolean;
+  };
+  let schedule = $state<Schedule>({
+    title: '',
+    cron: '',
+    timezone: '',
+    channel: 'in_app',
+    excluded: [],
+    enabled: false,
+  });
+  let content = $state<Content>({
+    mode: 'prompt',
+    prompt: '',
+    researchEnabled: false,
+    researchPrompt: '',
+    personalInformation: false,
+    acknowledged: false,
+  });
   let blocks = $state<BriefingBlock[]>([]);
-  let sourceKeys = $state<Record<number, string>>({});
-  let draftId = 0;
+  // The server names a source by a text id its approvals hang on; the block list
+  // counts. This maps the second to the first for as long as the blocks are open.
+  const sourceKeys = new Map<number, string>();
+  let localId = 0;
+
+  let scheduleDraft = $state<Schedule | null>(null);
+  let contentDraft = $state<Content | null>(null);
+  let switching = $state(false);
+  let memberOptions = $state<SelectOption[]>([]);
 
   let audience = $state<BriefingAudience | null>(null);
   let resources = $state<{
@@ -134,114 +169,200 @@
   const held = $derived(!!saved?.held);
   const allUsers = $derived(target?.system_key === 'all_users');
   const groupLabel = $derived(target?.label ?? group);
-  const SOURCE_KINDS = GROUP_SOURCE_KINDS;
 
-  const payload = $derived.by((): GroupBriefingPayload => {
-    const shaped = blocks.map((b) => ({
+  const inBlocks = $derived(content.mode === 'blocks');
+  const unsupported = $derived(
+    blocks.flatMap((b) => b.sources).filter((s) => !GROUP_SOURCE_KINDS.includes(s.kind)),
+  );
+  const awaiting = $derived(audience?.sources.filter((s) => !s.approved) ?? []);
+  // What stops this briefing running, in the order an owner would fix it.
+  const blocker = $derived.by(() => {
+    if (unsupported.length) return 'Remove the sources a group briefing cannot use.';
+    if (!inBlocks && !content.prompt.trim()) return 'Add instructions for each edition.';
+    if (inBlocks && !blocks.some((b) => b.sources.length))
+      return 'Add at least one block with a source.';
+    if (awaiting.length) return 'Every shared personal source needs its owner’s approval.';
+    if (content.personalInformation && !content.acknowledged)
+      return 'Confirm the instructions may be shared with this audience.';
+    return '';
+  });
+  // Publishing needs the briefing on. A preview does not.
+  const publishBlocker = $derived.by(() => {
+    if (blocker) return blocker;
+    if (held)
+      return 'Preview is private and sends nothing. Generate now is off while an administrator has this briefing paused.';
+    if (!schedule.enabled)
+      return 'Preview is private and sends nothing. Turn the briefing on to use Generate now.';
+    return '';
+  });
+
+  function memberName(id: string): string {
+    return memberOptions.find((m) => m.value === id)?.label ?? id;
+  }
+
+  // Sources for written instructions come as a flat list, so each is a row of
+  // its own, named by what it is.
+  function toBlocks(generation: GroupBriefingGeneration, mode: 'prompt' | 'blocks') {
+    const listed =
+      mode === 'blocks'
+        ? (generation.blocks ?? [])
+        : (generation.inputs ?? []).map((source) => ({
+            title: sourceKindLabel(source.kind),
+            directive: '',
+            render_mode: 'synthesis',
+            options: {},
+            sources: [source],
+          }));
+    sourceKeys.clear();
+    return listed.map((b, position): BriefingBlock => ({
+      ...b,
+      id: ++localId,
+      briefing_name: name,
+      position,
+      directive: b.directive ?? '',
+      sources: b.sources.map((s, index) => {
+        const id = ++localId;
+        sourceKeys.set(id, s.id);
+        return { ...s, id, position: index, enabled: true };
+      }),
+    }));
+  }
+
+  function toPayload(
+    nextSchedule: Schedule,
+    nextContent: Content,
+    nextBlocks: BriefingBlock[],
+  ): GroupBriefingPayload {
+    const shaped = nextBlocks.map((b) => ({
       title: b.title,
       directive: b.directive || null,
       render_mode: b.render_mode,
       options: b.options,
-      sources: b.sources.map((s) => ({ id: sourceKeys[s.id], kind: s.kind, config: s.config })),
+      sources: b.sources.map((s) => ({
+        id: sourceKeys.get(s.id) ?? `source-${crypto.randomUUID()}`,
+        kind: s.kind,
+        config: s.config,
+      })),
     }));
     return {
       name,
-      title,
-      cron,
-      timezone,
-      channel,
-      excluded_user_ids: excludedUsers,
+      title: nextSchedule.title.trim(),
+      cron: nextSchedule.cron.trim(),
+      timezone: nextSchedule.timezone.trim(),
+      channel: nextSchedule.channel,
+      excluded_user_ids: nextSchedule.excluded,
       revision: saved?.revision ?? 0,
-      enabled,
-      generation_mode: mode,
+      enabled: nextSchedule.enabled,
+      generation_mode: nextContent.mode,
       generation: {
         version: 1,
-        contains_personal_information: personalInformation,
-        audience_acknowledged: personalInformation && acknowledged,
-        ...(mode === 'prompt'
+        contains_personal_information: nextContent.personalInformation,
+        audience_acknowledged: nextContent.personalInformation && nextContent.acknowledged,
+        ...(nextContent.mode === 'prompt'
           ? {
-              prompt,
-              research: { enabled: researchEnabled, prompt: researchPrompt },
+              prompt: nextContent.prompt,
+              research: {
+                enabled: nextContent.researchEnabled,
+                prompt: nextContent.researchPrompt,
+              },
               inputs: shaped.flatMap((b) => b.sources),
             }
           : { blocks: shaped }),
       },
     };
-  });
-  const changes = trackChanges(() => payload);
-  const dirty = $derived(changes.dirty);
-  const unsupported = $derived(
-    blocks.flatMap((b) => b.sources).filter((s) => !SOURCE_KINDS.includes(s.kind)),
-  );
-  const switchedOff = $derived(blocks.flatMap((b) => b.sources).filter((s) => s.enabled === false));
-  const awaiting = $derived(audience?.sources.filter((s) => !s.approved) ?? []);
-  // What stops this briefing running, in the order an owner would fix it.
-  const blocker = $derived.by(() => {
-    if (unsupported.length) return 'Remove the sources a group briefing cannot use.';
-    if (switchedOff.length) return 'Turn on or remove the switched-off sources.';
-    if (mode === 'prompt' && !prompt.trim()) return 'Add instructions for each edition.';
-    if (mode === 'prompt' && researchEnabled && !researchPrompt.trim())
-      return 'Add instructions for public research, or turn it off.';
-    if (mode === 'blocks' && !blocks.some((b) => b.sources.length))
-      return 'Add at least one block with a source.';
-    if (awaiting.length) return 'Every shared personal source needs its owner’s approval.';
-    if (personalInformation && !acknowledged)
-      return 'Confirm the instructions may be shared with this audience.';
-    return '';
-  });
-  const runBlocker = $derived(dirty ? 'Save your changes first.' : blocker);
-  // Publishing is refused on what the server has saved, so this reads `saved`
-  // and not the switch. A preview needs neither.
-  const publishBlocker = $derived.by(() => {
-    if (runBlocker) return runBlocker;
-    if (held)
-      return 'Preview is private and sends nothing. Generate now is off while an administrator has this briefing paused.';
-    if (!saved?.enabled)
-      return 'Preview is private and sends nothing. To use Generate now, turn on Enabled and save.';
-    return '';
-  });
+  }
 
-  function localBlock(blockTitle: string): BriefingBlock {
-    return {
-      id: ++draftId,
-      briefing_name: name,
-      position: blocks.length,
-      title: blockTitle,
-      directive: '',
-      render_mode: 'synthesis',
-      options: {},
-      sources: [],
+  function adopt(definition: GroupBriefingDefinition) {
+    saved = definition;
+    onTitle?.(definition.title || derivedTitle(name));
+    schedule = {
+      title: definition.title,
+      cron: definition.cron,
+      timezone: definition.timezone,
+      channel: definition.channel,
+      excluded: definition.excluded_user_ids ?? [],
+      enabled: definition.enabled,
     };
+    const generation = definition.generation ?? { version: 1 };
+    const mode = definition.generation_mode ?? 'prompt';
+    content = {
+      mode,
+      prompt: generation.prompt ?? '',
+      researchEnabled: generation.research?.enabled ?? false,
+      researchPrompt: generation.research?.prompt ?? '',
+      personalInformation: generation.contains_personal_information ?? false,
+      acknowledged: generation.audience_acknowledged ?? false,
+    };
+    blocks = toBlocks(generation, mode);
   }
-  function importBlocks(generation: GroupBriefingGeneration) {
-    sourceKeys = {};
-    const source = generation.blocks ?? [
-      {
-        title: 'Sources',
-        directive: '',
-        render_mode: 'synthesis',
-        options: {},
-        sources: generation.inputs ?? [],
-      },
-    ];
-    blocks = source.map((b, position) => ({
-      ...localBlock(b.title),
-      ...b,
-      directive: b.directive ?? '',
-      position,
-      sources: b.sources.map((s, index) => {
-        const id = ++draftId;
-        sourceKeys[id] = s.id;
-        return { ...s, id, position: index, enabled: true };
-      }),
-    }));
+
+  /** Save the definition with one part changed. It throws a refusal, for the
+   *  dialog that asked to show with the draft still in it. */
+  async function store(change: {
+    schedule?: Schedule;
+    content?: Content;
+    blocks?: BriefingBlock[];
+  }) {
+    const payload = toPayload(
+      change.schedule ?? schedule,
+      change.content ?? content,
+      change.blocks ?? blocks,
+    );
+    let result: GroupBriefingDefinition;
+    try {
+      result = await saveGroupBriefing(group, payload, name);
+    } catch (e) {
+      const status = (e as { status?: number })?.status;
+      if (status === 403 || status === 404) {
+        accessLost = true;
+        throw new Error('You can no longer edit this briefing.', { cause: e });
+      }
+      throw e;
+    }
+    adopt(result);
+    briefingsRefreshNonce.update((n) => n + 1);
+    // The save landed, so a failed read of the audience is not the dialog's.
+    try {
+      audience = await getBriefingAudience(group, name);
+    } catch (e) {
+      fail(e);
+    }
   }
-  function updateBlocks(_name: string, next: BriefingBlock[]) {
-    for (const block of next)
-      for (const source of block.sources)
-        if (!sourceKeys[source.id]) sourceKeys[source.id] = `source-${crypto.randomUUID()}`;
-    blocks = next;
+
+  async function saveSchedule() {
+    if (scheduleDraft) await store({ schedule: scheduleDraft });
   }
+  async function saveContent() {
+    if (contentDraft) await store({ content: contentDraft });
+  }
+  async function saveBlocks(_name: string, next: BriefingBlock[]) {
+    if (inBlocks && !next.length)
+      throw new Error(
+        'A briefing built from blocks needs at least one. Add another first, or switch to written instructions under Options.',
+      );
+    await store({ blocks: next });
+  }
+  async function toggle() {
+    switching = true;
+    try {
+      await store({ schedule: { ...schedule, enabled: !schedule.enabled } });
+    } catch (e) {
+      if (!accessLost) notifyError((e as Error)?.message || 'Could not save the schedule.');
+    } finally {
+      switching = false;
+    }
+  }
+
+  const contentProblem = $derived.by(() => {
+    const next = contentDraft;
+    if (!next) return '';
+    if (next.mode === 'blocks' && !blocks.length)
+      return 'Add a source first. Each source becomes a block when you switch.';
+    if (next.mode === 'prompt' && !next.prompt.trim()) return 'Write the instructions.';
+    if (next.mode === 'prompt' && next.researchEnabled && !next.researchPrompt.trim())
+      return 'Say what to research, or turn it off.';
+    return '';
+  });
 
   // A refusal of access is a lasting state, shown in place; anything else is
   // feedback about the action that just failed.
@@ -253,25 +374,10 @@
 
   async function load() {
     loading = true;
+    if (!saved) onTitle?.('');
     try {
       const fresh = await getGroupBriefing(group, name);
-      saved = fresh;
-      onTitle?.(fresh.title || derivedTitle(name));
-      title = fresh.title;
-      cron = fresh.cron;
-      timezone = fresh.timezone;
-      channel = fresh.channel;
-      enabled = fresh.enabled;
-      excludedUsers = fresh.excluded_user_ids ?? [];
-      mode = fresh.generation_mode ?? 'prompt';
-      const generation = fresh.generation ?? { version: 1 };
-      prompt = generation.prompt ?? '';
-      researchEnabled = generation.research?.enabled ?? false;
-      researchPrompt = generation.research?.prompt ?? '';
-      personalInformation = generation.contains_personal_information ?? false;
-      acknowledged = generation.audience_acknowledged ?? false;
-      importBlocks(generation);
-      changes.mark();
+      adopt(fresh);
       const author = fresh.capabilities.author_briefings;
       const [aud, res, members, history] = await Promise.all([
         author ? getBriefingAudience(group, name) : Promise.resolve(null),
@@ -300,6 +406,7 @@
       }
     } catch (e) {
       fail(e);
+      if (!saved && accessLost) onTitle?.(null);
     } finally {
       loading = false;
     }
@@ -319,24 +426,6 @@
       }),
     );
   }
-
-  async function save() {
-    busy = true;
-    try {
-      const result = await saveGroupBriefing(group, payload, name);
-      saved = result;
-      onTitle?.(result.title || derivedTitle(name));
-      changes.mark();
-      audience = await getBriefingAudience(group, name);
-      briefingsRefreshNonce.update((n) => n + 1);
-    } catch (e) {
-      fail(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  useHeaderSave(() => (author ? { dirty, saving: busy, save } : null));
 
   // A refusal stays in the approval dialog; losing access closes it, since the
   // editor behind it is replaced by the access-lost notice.
@@ -484,16 +573,14 @@
   } {
     if (a.approved) return { label: 'Approved', variant: 'success' };
     if (a.owner_id === me) return { label: 'Needs your approval', variant: 'warn' };
-    const owner = memberOptions.find((m) => m.value === a.owner_id)?.label ?? a.owner_id;
-    return { label: `Waiting for ${owner}`, variant: 'neutral' };
+    return { label: `Waiting for ${memberName(a.owner_id)}`, variant: 'neutral' };
   }
   function ownerName(id: string): string {
     if (id === me) return 'Your';
-    const label = memberOptions.find((m) => m.value === id)?.label ?? id;
-    return `${label}’s`;
+    return `${memberName(id)}’s`;
   }
 
-  // What the page's Delete acts on: the saved definition, not unsaved edits.
+  // What the page's Delete acts on.
   export function deletion(): { revision: number; title: string; enabled: boolean } | null {
     if (!author || !saved || saved.deleted) return null;
     return {
@@ -503,18 +590,44 @@
     };
   }
 
+  const editionColumns: DataTableColumn<GroupBriefingRun>[] = [
+    {
+      key: 'date',
+      label: 'Edition',
+      value: (r) =>
+        formatDateTime(r.published_at || r.created_at || '', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }),
+      primary: true,
+      width: '13rem',
+    },
+    { key: 'state', label: 'State', value: runState, width: '8rem', cardHidden: true },
+    { key: 'delivery', label: 'Delivery', value: deliverySummary, cardHidden: true },
+    {
+      key: 'actions',
+      label: '',
+      value: () => null,
+      width: 'var(--table-actions-width)',
+      class: 'col-actions',
+    },
+  ];
+  function runState(r: GroupBriefingRun): string {
+    return STATE_LABELS[r.state] ?? r.state;
+  }
+
   export function duplicateSource(): DuplicateSource {
     return {
       name,
-      title,
-      cron,
-      timezone,
-      channel,
-      excluded_user_ids: excludedUsers,
-      mode,
-      prompt,
-      research: { enabled: researchEnabled, prompt: researchPrompt },
-      containsPersonalInformation: personalInformation,
+      title: schedule.title,
+      cron: schedule.cron,
+      timezone: schedule.timezone,
+      channel: schedule.channel,
+      excluded_user_ids: schedule.excluded,
+      mode: content.mode,
+      prompt: content.prompt,
+      research: { enabled: content.researchEnabled, prompt: content.researchPrompt },
+      containsPersonalInformation: content.personalInformation,
       blocks: blocks.map((b) => ({
         title: b.title,
         directive: b.directive || null,
@@ -526,7 +639,7 @@
   }
 
   const templatesForGroup = $derived([
-    ...templates.filter((t) => t.block.sources.every((s) => SOURCE_KINDS.includes(s.kind))),
+    ...templates.filter((t) => t.block.sources.every((s) => GROUP_SOURCE_KINDS.includes(s.kind))),
     {
       id: 'group-notebook',
       label: 'Group notebook',
@@ -549,170 +662,107 @@
 
 <LoadState
   loading={loading && !saved}
-  error={saved
-    ? null
-    : accessLost
-      ? 'This briefing is not available to you.'
-      : 'Could not load this briefing.'}
+  error={saved || accessLost ? null : 'Could not load this briefing.'}
+  onRetry={() => void load()}
 >
-  {#if saved}
+  {#if !saved}
+    <EmptyState
+      title="Briefing not found"
+      actionLabel="New briefing"
+      actionHref={briefingSettingsUrl({ kind: 'new' })}
+    >
+      There is no such group briefing, or it is not available to you. Your briefings are in the
+      list.
+    </EmptyState>
+  {:else}
     {#if accessLost}
-      <Alert title="You can no longer edit this briefing" variant="danger" collapsed={false}>
+      <Alert title="You can no longer edit this briefing" variant="danger">
         Its group, or your role in the group, has changed. Reload to see what you can still do.
       </Alert>
     {/if}
 
     {#if showsDefinition}
-      <Card title="Schedule and delivery">
-        {#if held}
-          <Alert title="Paused by an administrator" variant="warn" collapsed={false}>
-            This briefing will not run until an administrator resumes it.
-          </Alert>
-        {/if}
-        <FormStack disabled={busy || accessLost}>
-          <Field label="Title" hint="Shown on every edition, followed by its date.">
-            <Input bind:value={title} placeholder={derivedTitle(name)} />
-          </Field>
-          <FormGrid min="12rem">
-            <Field
-              label="Schedule"
-              hint="A cron expression, for example 0 7 * * 1-5 for weekdays at 07:00."
-            >
-              <Input bind:value={cron} monospace />
-            </Field>
-            <Field label="Timezone" hint="One schedule for everyone in the group.">
-              <Input bind:value={timezone} />
-            </Field>
-            <Field
-              label="Delivery"
-              hint="Each member receives it at their own address for this channel. Every edition is also readable in Briefings."
-            >
-              <Select
-                value={channel}
-                options={channels.map((c) => ({ value: c, label: channelLabel(c) }))}
-                onValueChange={(v) => (channel = v)}
-                ariaLabel="Delivery"
-                fullWidth
-              />
-            </Field>
-          </FormGrid>
-          <Field
-            label="Excluded members"
-            hint="Excluded members get no copies or notifications of this briefing, but can still read its editions."
-          >
-            <MultiSelect
-              value={excludedUsers}
-              options={[
-                ...memberOptions,
-                ...excludedUsers
-                  .filter((id) => !memberOptions.some((m) => m.value === id))
-                  .map((id) => ({ value: id, label: `${id} (left the group)` })),
-              ]}
-              onValueChange={(next) => (excludedUsers = next)}
-              placeholder="Search members…"
-              emptyLabel="Nobody excluded."
-              ariaLabel="Excluded members"
-            />
-          </Field>
-          <Field
-            label="Enabled"
-            checkbox
-            hint="When on, each scheduled run publishes an edition and sends it to members."
-            warning={enabled && blocker ? blocker : undefined}
-          >
-            <Checkbox bind:checked={enabled} disabled={held} />
-          </Field>
-        </FormStack>
-      </Card>
+      <ScheduleCard
+        cron={schedule.cron}
+        timezone={schedule.timezone}
+        enabled={schedule.enabled}
+        {held}
+        disabled={busy || accessLost}
+        {switching}
+        alerts={scheduleAlerts}
+        facts={scheduleFacts}
+        onToggle={() => void toggle()}
+        onEdit={() => (scheduleDraft = { ...schedule, excluded: [...schedule.excluded] })}
+      />
 
-      <Card title="Content">
-        <FormStack disabled={busy || accessLost}>
-          <OptionCards
-            options={[
-              {
-                value: 'prompt',
-                title: 'Write instructions',
-                description:
-                  'The model writes each edition from your instructions and any sources.',
-              },
-              {
-                value: 'blocks',
-                title: 'Build from blocks',
-                description:
-                  'Ordered sections, each from its own sources, as in personal briefings.',
-              },
-            ]}
-            bind:value={mode}
-            label="How the content is made"
-          />
-          {#if mode === 'prompt'}
-            <Field
-              label="Instructions"
-              wide
-              hint="Used to write each edition. Never sent to public research."
-            >
-              <TextArea rows={4} bind:value={prompt} />
-            </Field>
-            <Field
-              label="Research the web first"
-              checkbox
-              hint="A separate step reads public pages before the edition is written. It never sees the group's notebook, files or anyone's personal sources."
-            >
-              <Checkbox bind:checked={researchEnabled} />
-            </Field>
-            {#if researchEnabled}
-              <Field
-                label="What to research"
-                wide
-                hint="Sent to the research step, so keep anything private out of it."
-              >
-                <TextArea rows={3} bind:value={researchPrompt} />
-              </Field>
+      {#if !inBlocks}
+        <Card
+          title="Content"
+          description="The model writes each edition from these instructions and the sources below."
+          actions={editContent}
+        >
+          <dl class="texts">
+            <dt>Instructions</dt>
+            <dd>{content.prompt || 'None yet'}</dd>
+            {#if content.researchEnabled}
+              <dt>Researched on the web first</dt>
+              <dd>{content.researchPrompt}</dd>
             {/if}
-            <p class="micro-label sources-label">Sources (optional)</p>
-          {/if}
-          {#if unsupported.length}
-            <Alert title="Some sources cannot be used by a group" collapsed={false}>
-              Remove {unsupported.map((s) => s.kind).join(', ')}, or replace them with a personal
-              file or calendar that its owner shares.
-            </Alert>
-          {/if}
-          {#if switchedOff.length}
-            <Alert title="Some sources are switched off" collapsed={false}>
-              Group briefings have no switched-off sources. Turn each one on or remove it.
-            </Alert>
-          {/if}
-          {#key `${group}/${name}`}
-            <BlockBuilder
-              briefingName={name}
-              {blocks}
-              templates={templatesForGroup}
-              sourceKinds={SOURCE_KINDS}
-              {browseOptions}
-              rssOptions={[]}
-              {sharedBlockOptions}
-              feedsAvailable={false}
-              localDraft
-              allowSourceDisable={false}
-              userId={me}
-              fileOptions={resources.files}
-              calendarOptions={resources.calendars}
-              onChange={updateBlocks}
-            />
-          {/key}
-        </FormStack>
-      </Card>
+          </dl>
+          {@render personalNote()}
+        </Card>
+      {/if}
+
+      {#key `${group}/${name}`}
+        <BlockBuilder
+          title={inBlocks ? 'Content' : 'Sources'}
+          description={inBlocks
+            ? 'Each block is gathered from its own sources, in this order.'
+            : 'Optional. What the model reads besides the instructions.'}
+          extraActions={inBlocks ? editContent : undefined}
+          empty={inBlocks
+            ? 'No blocks yet. Add a block to start this briefing.'
+            : 'No sources. The instructions work alone.'}
+          sourcesOnly={!inBlocks}
+          disabled={busy || accessLost}
+          briefingName={name}
+          {blocks}
+          templates={templatesForGroup}
+          sourceKinds={GROUP_SOURCE_KINDS}
+          {browseOptions}
+          rssOptions={[]}
+          {sharedBlockOptions}
+          feedsAvailable={false}
+          callerSaves
+          allowSourceDisable={false}
+          copiesAsIs
+          userId={me}
+          fileOptions={resources.files}
+          calendarOptions={resources.calendars}
+          onChange={saveBlocks}
+        >
+          {#snippet alerts()}
+            {#if unsupported.length}
+              <Alert title="Some sources cannot be used by a group">
+                Remove {unsupported.map((s) => sourceLabel(s)).join(', ')}, or replace them with a
+                personal file or calendar that its owner shares.
+              </Alert>
+            {/if}
+            {#if inBlocks}{@render personalNote()}{/if}
+          {/snippet}
+        </BlockBuilder>
+      {/key}
     {/if}
 
     <Card title={author ? 'Audience and sharing' : 'Your shared sources'}>
       {#if author && audience}
         <p class="summary">
-          {#if channel === 'in_app'}
+          {#if schedule.channel === 'in_app'}
             {audience.member_count - audience.excluded} of {audience.member_count} members are notified
             in Briefings{#if audience.excluded}, {audience.excluded} excluded{/if}.
           {:else}
             {audience.deliverable} of {audience.member_count} members get it by {channelLabel(
-              channel,
+              schedule.channel,
             ).toLowerCase()}{#if audience.excluded}, {audience.excluded} excluded{/if}{#if audience.muted},
               {audience.muted} muted{/if}{#if audience.missing_destination},
               {audience.missing_destination} without an address{/if}.
@@ -723,21 +773,6 @@
               : 'Current and future members can read past editions.'}
           </span>
         </p>
-        <Field
-          label="The instructions include personal information"
-          checkbox
-          hint="Instructions are shared with the same audience as the sources. Nothing detects personal information for you."
-        >
-          <Checkbox bind:checked={personalInformation} disabled={busy} />
-        </Field>
-        {#if personalInformation}
-          <Field
-            label="I agree to share them with everyone who can read this briefing, now and later"
-            checkbox
-          >
-            <Checkbox bind:checked={acknowledged} disabled={busy} />
-          </Field>
-        {/if}
       {:else if !author}
         <p class="caption">
           Only the group's owners can change this briefing. You can review the sources you share
@@ -745,27 +780,30 @@
         </p>
       {/if}
       {#if audience?.sources.length}
-        <ul class="sources list-reset">
+        <ul class="divided-list">
           {#each audience.sources.filter((a) => author || a.owner_id === me) as approval (approval.source_id)}
             {@const status = approvalStatus(approval)}
-            <li>
-              <span class="source-text">
-                <span
-                  >{ownerName(approval.owner_id)}
-                  {approval.resource.kind === 'personal_calendar' ? 'calendar' : 'file'} · {contributionLabel(
-                    approval.resource,
-                    resources.calendars,
-                  )}</span
-                >
+            {@const calendar = approval.resource.kind === 'personal_calendar'}
+            <li class="source">
+              <div class="source-text">
+                <span class="source-name">
+                  <span class="title-card"
+                    >{ownerName(approval.owner_id)}
+                    {calendar ? 'calendar' : 'file'}: {contributionLabel(
+                      approval.resource,
+                      resources.calendars,
+                    )}</span
+                  >
+                  <Badge variant={status.variant} size="sm">{status.label}</Badge>
+                </span>
                 <span class="caption"
-                  >{approval.resource.kind === 'personal_calendar'
-                    ? calendarDisclosure(approval.resource.config)
+                  >{calendar
+                    ? `Events: ${calendarDisclosure(approval.resource.config)}`
                     : 'Whole file'}</span
                 >
-              </span>
-              <Badge variant={status.variant} size="sm">{status.label}</Badge>
+              </div>
               {#if approval.owner_id === me && !accessLost}
-                <Button size="sm" onclick={() => (reviewing = approval)}
+                <Button size="sm" variant="secondary" onclick={() => (reviewing = approval)}
                   >{approval.approved ? 'Manage' : 'Review'}</Button
                 >
               {/if}
@@ -774,9 +812,6 @@
         </ul>
       {:else if author}
         <p class="caption">No personal sources. Nothing private is shared with this group.</p>
-      {/if}
-      {#if author && dirty}
-        <p class="caption">Save your changes to update these numbers and approvals.</p>
       {/if}
     </Card>
 
@@ -787,10 +822,11 @@
             size="sm"
             variant="secondary"
             onclick={() => run('preview')}
-            disabled={!canGenerate || !!runBlocker || busy || !!pending}>Preview</Button
+            disabled={!canGenerate || !!blocker || busy || !!pending}>Preview</Button
           >
           <Button
             size="sm"
+            variant="secondary"
             onclick={() => run('publish')}
             disabled={!canGenerate || !!publishBlocker || busy || !!pending}>Generate now</Button
           >
@@ -800,27 +836,15 @@
             'Preview is private and sends nothing. Generate now publishes a new edition to members.'}
         </p>
         {#if runs.length}
-          <ul class="runs list-reset">
-            {#each runs as r (r.id)}
-              <li>
-                <span class="run-date"
-                  >{formatDateTime(r.published_at || r.created_at || '', {
-                    dateStyle: 'medium',
-                    timeStyle: 'short',
-                  })}</span
-                >
-                <Badge variant={STATE_VARIANTS[r.state] ?? 'neutral'} size="sm"
-                  >{r.mode === 'preview' && r.state === 'preview_ready'
-                    ? 'Preview'
-                    : (STATE_LABELS[r.state] ?? r.state)}</Badge
-                >
-                <span class="caption run-summary">{deliverySummary(r)}</span>
-                {#if runMenu(r).length}
-                  <KebabMenu items={runMenu(r)} ariaLabel="Edition actions" />
-                {:else}<span class="kebab-spacer"></span>{/if}
-              </li>
-            {/each}
-          </ul>
+          <DataTable
+            columns={editionColumns}
+            rows={runs}
+            rowKey={(r) => r.id}
+            cell={editionCell}
+            label="Editions"
+            bleed
+            cards
+          />
           {#if runs.length < runsTotal}<p class="caption">
               Showing the latest {runs.length} of {runsTotal}.
             </p>{/if}
@@ -832,6 +856,190 @@
   {/if}
 </LoadState>
 
+{#snippet editContent()}
+  <Button
+    variant="secondary"
+    size="sm"
+    disabled={busy || accessLost}
+    onclick={() => (contentDraft = { ...content })}>{inBlocks ? 'Options' : 'Edit'}</Button
+  >
+{/snippet}
+
+{#snippet personalNote()}
+  {#if content.personalInformation}
+    <p class="caption">
+      {content.acknowledged
+        ? 'The instructions include personal information, shared with everyone who can read this briefing.'
+        : 'The instructions include personal information, and sharing them is not agreed yet.'}
+    </p>
+  {/if}
+{/snippet}
+
+{#snippet scheduleAlerts()}
+  {#if schedule.enabled && !held && blocker}
+    <Alert title="This briefing cannot run yet" variant="warn">{blocker}</Alert>
+  {/if}
+{/snippet}
+
+{#snippet scheduleFacts()}
+  <dt>Delivery</dt>
+  <dd>{channelLabel(schedule.channel)}, and readable in Briefings</dd>
+  {#if schedule.excluded.length}
+    <dt>Excluded</dt>
+    <dd>{schedule.excluded.map(memberName).join(', ')}</dd>
+  {/if}
+  <dt>Title</dt>
+  <dd>{schedule.title || derivedTitle(name)}</dd>
+{/snippet}
+
+{#snippet runBadge(r: GroupBriefingRun)}
+  <Badge variant={STATE_VARIANTS[r.state] ?? 'neutral'} size="sm">{runState(r)}</Badge>
+{/snippet}
+
+{#snippet editionCell(r: GroupBriefingRun, col: DataTableColumn<GroupBriefingRun>)}
+  {#if col.key === 'date'}
+    <span class="edition-name">
+      <span class="title-card">{col.value(r)}</span>
+      <span class="card-only">{@render runBadge(r)}</span>
+    </span>
+    {#if deliverySummary(r)}<p class="caption card-only">{deliverySummary(r)}</p>{/if}
+  {:else if col.key === 'state'}
+    {@render runBadge(r)}
+  {:else if col.key === 'delivery'}
+    <span class="muted">{deliverySummary(r)}</span>
+  {:else if runMenu(r).length}
+    <KebabMenu items={runMenu(r)} ariaLabel="Edition actions" />
+  {/if}
+{/snippet}
+
+{#if scheduleDraft}
+  {@const draft = scheduleDraft}
+  <FormModal
+    open={true}
+    title="Edit schedule and delivery"
+    width="480px"
+    canSubmit={!!draft.cron.trim() && !!draft.timezone.trim()}
+    onSubmit={saveSchedule}
+    onCancel={() => (scheduleDraft = null)}
+  >
+    <FormStack>
+      <Field label="Title" hint="Shown on every edition, followed by its date.">
+        <Input bind:value={draft.title} placeholder={derivedTitle(name)} />
+      </Field>
+      <FormGrid min="12rem">
+        <CronField bind:value={draft.cron} error={draft.cron.trim() ? '' : 'Choose a schedule.'} />
+        <Field
+          label="Timezone"
+          hint="One schedule for everyone in the group."
+          error={draft.timezone.trim() ? '' : 'Enter a timezone, such as Europe/Berlin.'}
+        >
+          <Input bind:value={draft.timezone} />
+        </Field>
+      </FormGrid>
+      <Field
+        label="Delivery"
+        hint="Each member receives it at their own address for this channel. Every edition is also readable in Briefings."
+      >
+        <Select
+          value={draft.channel}
+          options={channels.map((c) => ({ value: c, label: channelLabel(c) }))}
+          onValueChange={(v) => (draft.channel = v)}
+          ariaLabel="Delivery"
+          fullWidth
+        />
+      </Field>
+      <Field
+        label="Excluded members"
+        hint="Excluded members get no copies or notifications of this briefing, but can still read its editions."
+      >
+        <MultiSelect
+          value={draft.excluded}
+          options={[
+            ...memberOptions,
+            ...draft.excluded
+              .filter((id) => !memberOptions.some((m) => m.value === id))
+              .map((id) => ({ value: id, label: `${id} (left the group)` })),
+          ]}
+          onValueChange={(next) => (draft.excluded = next)}
+          placeholder="Nobody excluded. Search members…"
+          chips="below"
+          ariaLabel="Excluded members"
+        />
+      </Field>
+    </FormStack>
+  </FormModal>
+{/if}
+
+{#if contentDraft}
+  {@const draft = contentDraft}
+  <FormModal
+    open={true}
+    title={inBlocks ? 'Content options' : 'Edit content'}
+    width="640px"
+    canSubmit={!contentProblem}
+    onSubmit={saveContent}
+    onCancel={() => (contentDraft = null)}
+  >
+    <FormStack>
+      <OptionCards
+        options={[
+          {
+            value: 'prompt',
+            title: 'Write instructions',
+            description: 'The model writes each edition from your instructions and any sources.',
+          },
+          {
+            value: 'blocks',
+            title: 'Build from blocks',
+            description: 'Ordered sections, each from its own sources, as in personal briefings.',
+          },
+        ]}
+        bind:value={draft.mode}
+        label="How the content is made"
+      />
+      {#if draft.mode === 'prompt'}
+        <Field
+          label="Instructions"
+          hint="Used to write each edition. Never sent to public research."
+        >
+          <TextArea rows={5} bind:value={draft.prompt} />
+        </Field>
+        <Field
+          label="Research the web first"
+          checkbox
+          hint="A separate step reads public pages before the edition is written. It never sees the group's notebook, files or anyone's personal sources."
+        >
+          <Checkbox bind:checked={draft.researchEnabled} />
+        </Field>
+        {#if draft.researchEnabled}
+          <Field
+            label="What to research"
+            hint="Sent to the research step, so keep anything private out of it."
+          >
+            <TextArea rows={3} bind:value={draft.researchPrompt} />
+          </Field>
+        {/if}
+      {/if}
+      <Field
+        label="The instructions include personal information"
+        checkbox
+        hint="Instructions are shared with the same audience as the sources. Nothing detects personal information for you."
+      >
+        <Checkbox bind:checked={draft.personalInformation} />
+      </Field>
+      {#if draft.personalInformation}
+        <Field
+          label="I agree to share them with everyone who can read this briefing, now and later"
+          checkbox
+        >
+          <Checkbox bind:checked={draft.acknowledged} />
+        </Field>
+      {/if}
+      {#if contentProblem}<p class="caption">{contentProblem}</p>{/if}
+    </FormStack>
+  </FormModal>
+{/if}
+
 {#if reviewing}
   <SourceApprovalDialog
     approval={reviewing}
@@ -839,7 +1047,7 @@
     {groupLabel}
     memberCount={audience?.member_count ?? target?.member_count ?? 0}
     {allUsers}
-    {channel}
+    channel={schedule.channel}
     files={resources.files}
     calendars={resources.calendars}
     onApprove={approve}
@@ -852,7 +1060,7 @@
   <Modal
     open={true}
     variant="viewer"
-    title={viewing.mode === 'preview' ? 'Preview' : (viewing.subject ?? title)}
+    title={viewing.mode === 'preview' ? 'Preview' : (viewing.subject ?? schedule.title)}
     onOpenChange={(open) => {
       if (!open) viewing = null;
     }}
@@ -862,7 +1070,7 @@
       edition={{
         id: viewing.id,
         briefing_name: name,
-        subject: viewing.subject ?? title,
+        subject: viewing.subject ?? schedule.title,
         body_md: viewing.body_md,
         document: viewing.document ?? null,
         read_at: null,
@@ -888,44 +1096,44 @@
 {/if}
 
 <style>
-  .sources-label {
-    margin: var(--space-2) 0 0;
+  .texts {
+    margin: 0;
+  }
+  .texts dt {
+    color: var(--text-muted);
+  }
+  .texts dt:not(:first-child) {
+    margin-top: var(--space-3);
+  }
+  .texts dd {
+    margin: var(--space-1) 0 0;
+    max-width: 65ch;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
   }
   .summary {
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
-    margin: 0 0 var(--space-3);
   }
-  .sources li,
-  .runs li {
+  .source {
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    padding-block: var(--space-2);
-    border-bottom: 1px solid var(--border-subtle);
-  }
-  .sources li:last-child,
-  .runs li:last-child {
-    border-bottom: none;
   }
   .source-text {
     display: flex;
     flex-direction: column;
+    gap: var(--space-1);
     flex: 1;
     min-width: 0;
+  }
+  .source-name,
+  .edition-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
     overflow-wrap: anywhere;
-  }
-  .run-date {
-    flex-shrink: 0;
-    min-width: 10rem;
-  }
-  .run-summary {
-    flex: 1;
-    min-width: 0;
-  }
-  .kebab-spacer {
-    width: var(--control-height-sm);
-    flex-shrink: 0;
   }
 </style>

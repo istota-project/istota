@@ -86,6 +86,30 @@ class TestArchive:
         assert "document" not in listed
         assert listed["body_md"] == document_to_markdown(document)
 
+    def test_a_partial_block_names_its_failed_sources(self, ctx, client):
+        def block(block_id, status):
+            return {"block_id": block_id, "title": f"Block {block_id}", "kind": "markdown", "body_md": "Text",
+                    "presentation": {"width": "auto"}, "source_status": status}
+
+        document = {"version": 1, "title": "Edition",
+                    "blocks": [block(1, "partial"), block(2, "partial"), block(3, "complete"), block(4, "partial")]}
+        with bdb.connect(ctx.db_path) as conn:
+            aid = bdb.insert_archive(
+                conn, briefing_name="morning", subject="Edition",
+                body_md=document_to_markdown(document), document=document,
+                block_meta={
+                    "1": {"notes": ["Newsletters: email fetch failed"], "kinds": ["email"]},
+                    # As stored before notes named their source.
+                    "2": {"notes": ["(no shared newsletters in the last 12h)"]},
+                    "3": {"notes": ["never shown"]},
+                    "4": {"notes": "malformed"},
+                },
+            )
+            conn.commit()
+        blocks = client.get(f"/istota/api/briefings/archive/{aid}").json()["document"]["blocks"]
+        assert [b.get("source_notes") for b in blocks] == [
+            ["Newsletters: email fetch failed"], ["No shared newsletters in the last 12h"], None, None]
+
     def test_preview_is_on_list_rows_only(self, ctx, client):
         with bdb.connect(ctx.db_path) as conn:
             aid = bdb.insert_archive(

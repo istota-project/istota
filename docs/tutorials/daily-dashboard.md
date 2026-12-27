@@ -81,20 +81,20 @@ The first block is a **Notes** block, in the group **More**:
 
 1. For **Title**, write `Where things stand`.
 2. For **File path**, write `where-things-stand.md`. The line below the field begins with "Resolves to".
-3. Under **Width**, choose **Full width**.
-4. Open **Advanced**. For **Directive**, copy this:
+3. For **Format**, choose **As is**, and for **Width**, **Full width**.
+4. For **Instructions**, copy this:
 
    > Copy the lines of this section as they are, without its first line. If the date in the first line is not today, begin with "Old, from" and that date.
 
-5. For **Render mode**, choose **Structured (verbatim)**, and save the block.
+5. Save the block.
 
-A block shows a file however old it is. The directive makes a day on which the job failed visible.
+A block shows a file however old it is. The instructions make a day on which the job failed visible.
 
-The second block is a **Notes** block too. For **Title**, write `Weather`, and for **File path** `weather-today.md`. For **Directive**, copy this:
+The second block is a **Notes** block too. For **Title**, write `Weather`, and for **File path** `weather-today.md`. For **Instructions**, copy this:
 
 > Copy the lines of this section as they are, without its first line. If the date in the first line is two or more days before today, begin with "Old, from" and that date.
 
-It allows one day, because the date is the one in Lisbon. Use the same render mode as before, and leave the width at **Automatic**.
+It allows one day, because the date is the one in Lisbon. Use the same format as before, and leave the width at **Automatic**.
 
 ## Add your tasks
 
@@ -102,22 +102,22 @@ Choose **Tasks**, in the group **Your day**.
 
 1. For **Title**, write `To do`.
 2. For **File path**, write `tasks.md`.
-3. Under **Advanced**, for **Directive**, copy this:
+3. For **Instructions**, copy this:
 
    > List every task under its heading, word for word, also when nothing changed since the last briefing.
 
-4. For **Render mode**, choose **Structured (verbatim)**, and save the block.
+4. For **Format**, choose **As is**, and save the block.
 
 ## Add the world outside
 
 Three blocks are left.
 
 1. Choose **Markets**. Leave everything as it is, and save.
-2. Choose **News from websites**. For **Title**, write `In the news`. For **Source**, choose **BBC News**. Under **Width**, choose **Wide**. Under **Advanced**, write `3` for **Story count**, and for **Directive** copy this:
+2. Choose **News from websites**. For **Title**, write `In the news`. For **Source**, choose **BBC News**. For **Width**, choose **Wide**. For **Story count**, write `3`, and for **Instructions** copy this:
 
    > Three stories, one sentence each. Leave out sport and celebrities.
 
-3. Choose **News from feeds**. For **Title**, write `Earthquakes`. For **Feed or category**, choose **Feed: USGS Magnitude 2.5+ Earthquakes, Past Day**. For **Max entries**, write `50`, because the block reads only ten otherwise. Under **Advanced**, for **Directive**, copy this:
+3. Choose **News from feeds**. For **Title**, write `Earthquakes`. For **Feed or category**, choose **Feed: USGS Magnitude 2.5+ Earthquakes, Past Day**. For **Max entries**, write `50`, because the block reads only ten otherwise. For **Instructions**, copy this:
 
    > Name the two strongest, each with its place and magnitude, and then how many there were in all.
 
@@ -126,8 +126,8 @@ The list under **Content** now has six blocks: Where things stand, Weather, To d
 ## Have the first page made
 
 1. Look at the clock and add five minutes. At 14:05 that is 14:10.
-2. Under **Schedule and delivery**, write that time in **Schedule**, the minute first and then the hour. For 14:10 it is `10 14 * * *`.
-3. Turn on **Enabled**, and choose **Save changes**.
+2. Under **Schedule and delivery**, choose **Edit**, and write that time in **Schedule**, the minute first and then the hour. For 14:10 it is `10 14 * * *`. Choose **Save**.
+3. Choose **Turn on**.
 
 Wait until the time has passed, and two or three minutes more. Then choose **Briefings** in the menu bar. If it still says "No briefings yet", load the page again a minute later.
 
@@ -151,13 +151,13 @@ Open **tasks.md** under **Files**, **My files**. It has a new line under NOW wit
 Now we have the page made once more.
 
 1. In **Briefings**, choose the cog titled **Briefing settings**, and open **Start page**.
-2. Write a time five minutes from now in **Schedule**, as before, and choose **Save changes**.
+2. Choose **Edit** under **Schedule and delivery**, write a time five minutes from now in **Schedule**, and choose **Save**.
 
 When it has passed, open the newest edition. **To do** has your book, and the tomatoes are gone. You wrote one sentence in a chat, and the page knows about it.
 
 ## Set it for every morning
 
-In **Briefing settings**, write `0 7 * * *` in **Schedule** again, and choose **Save changes**.
+In **Briefing settings**, choose **Edit** under **Schedule and delivery** once more, write `0 7 * * *` in **Schedule**, and choose **Save**.
 
 From tomorrow, three things happen in this order: the weather at 6:10, the state of things at 6:50, and the page at 7:00.
 

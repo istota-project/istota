@@ -103,9 +103,7 @@ describe('briefings settings first load', () => {
 
     await fireEvent.click(within(failure).getByRole('button', { name: 'Retry' }));
     await screen.findByRole('heading', { name: 'Schedule and delivery' });
-    expect((screen.getByDisplayValue('30 6 * * 1-5') as HTMLInputElement).value).toBe(
-      '30 6 * * 1-5',
-    );
+    expect(screen.getByText('Weekdays at 06:30')).toBeInTheDocument();
     expect(api.upsertBriefing).not.toHaveBeenCalled();
   });
 

@@ -103,7 +103,7 @@ Every module settings page is `SettingsLayout` → `Card` → `Field`, all three
 
 Two placement rules the component depends on. `<HeaderSave />` goes **before** the section's settings cog, so the cog keeps the bar's right edge and does not move as the save comes and goes. And the "Unsaved changes" badge is always in the layout, merely `visibility: hidden` when clean — `.header-tools` is right-aligned, so a badge that appeared as you type would shove everything to its left sideways mid-edit.
 
-Still their own buttons, because they are per-record forms rather than the page's state: "save this source" / "save this shared block" on briefings settings, and the entity/service modals on money settings. Clearing a stored secret also stays immediate and separately confirmed — a deletion is not an edit awaiting a Save.
+Still their own buttons, because they are per-record forms rather than the page's state: the dialogs of a briefing (schedule, content, a block, a shared block) and the entity/service modals on money settings. Clearing a stored secret also stays immediate and separately confirmed — a deletion is not an edit awaiting a Save.
 
 ## App tokens
 
@@ -216,6 +216,6 @@ await fillApiDouble(api, { getProfile: vi.fn(async () => ({ profile })) });
 
 The second argument is how a file keeps control of its own mock — a default implementation, a canned return, or a spy for a name the module does not export. The other permitted shape is a factory built on the real module (`...(await importOriginal())`), which cannot omit an export either; `apiDouble.test.ts` fails on anything else.
 
-`lint:design` compares against `scripts/design-lint-baseline.json`, which records permitted findings per file. **The baseline is not empty**, and what is in it is deliberate: 18 files, `off-scale-space` 34 (entirely the two off-ramp bands: sub-`--space-1` hairline nudges, and the sparse tail above `1rem`) and `raw-color` 2. Those figures are here so drift is visible; they should go down, not up. Fix a finding, or mark it with an allow comment and a reason; adding a baseline entry is the last resort and needs one too. `npm run lint:design -- --list [rule]` dumps every finding regardless of the baseline; `-- --update-baseline` regenerates it.
+`lint:design` compares against `scripts/design-lint-baseline.json`, which records permitted findings per file. **The baseline is not empty**, and what is in it is deliberate: 18 files, `off-scale-space` 33 (entirely the two off-ramp bands: sub-`--space-1` hairline nudges, and the sparse tail above `1rem`) and `raw-color` 2. Those figures are here so drift is visible; they should go down, not up. Fix a finding, or mark it with an allow comment and a reason; adding a baseline entry is the last resort and needs one too. `npm run lint:design -- --list [rule]` dumps every finding regardless of the baseline; `-- --update-baseline` regenerates it.
 
 `scripts/pane-error-state.test.ts` holds the whole-pane failure rule across every route, which a line-based lint rule cannot.

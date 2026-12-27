@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { BriefingArchiveItem, BriefingDocument, BriefingDocumentBlock } from '$lib/api';
-  import { CardGrid, HintPopover, Modal, PageHeader, Timestamp } from '@minot/ui';
+  import { CardGrid, Modal, PageHeader, Timestamp } from '@minot/ui';
   import { fileLinks } from '$lib/fileViewer/links';
   import { renderMarkdown } from '$lib/markdown';
   import BriefingBlockCard from './BriefingBlockCard.svelte';
+  import SourceWarning from './SourceWarning.svelte';
   import { channelLabel } from './settings/briefingSettings';
   import type { Snippet } from 'svelte';
 
@@ -104,13 +105,7 @@
     bodyKey={fullBlock.block_id}
   >
     {#snippet metadata()}
-      {#if fullBlock?.source_status === 'partial'}
-        <HintPopover
-          variant="warning"
-          label="Some sources unavailable"
-          text="Some sources unavailable"
-        />
-      {/if}
+      {#if fullBlock}<SourceWarning block={fullBlock} />{/if}
     {/snippet}
     <BriefingBlockCard block={fullBlock} fullContent />
   </Modal>

@@ -129,7 +129,7 @@ def _resolve(
     if max_age_hours and age is not None and age > max_age_hours:
         return GatheredSource(
             kind="shared_block", title=title,
-            provenance=f"(stale: {namespace}/{key} written {int(age)}h ago)",
+            provenance=f"(stale: last written {int(age)}h ago, over the {max_age_hours:g}h limit)",
             ok=False,
         )
 

@@ -6526,6 +6526,8 @@ export interface BriefingDocumentBlock {
   body_md: string;
   presentation: { width: BriefingWidth };
   source_status: 'complete' | 'partial';
+  /** Which sources failed and why, on a partial block of a personal edition. */
+  source_notes?: string[];
 }
 
 export interface BriefingDocument {

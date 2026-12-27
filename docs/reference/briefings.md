@@ -27,14 +27,14 @@ The name is made from the title and is what the commands use. `USER.md`, memorie
 | Title | Text | The heading |
 | Sources | One or more | [What is read](#sources). A source that is switched off is kept and not read. In a group it has to be removed |
 | Width | Automatic, Wide, Full width | How much of the page it takes: one column, two, or all. On a phone each has one |
-| Directive | Text | What the model is told about this block |
-| Render mode | Synthesis, Structured | The model writes it, or the text is taken as it is |
+| Format | Summarized, As is | The model writes it, or the text is taken as it is. The command line calls these `synthesis` and `structured` |
+| Instructions | Text | What the model is told about this block, `--directive` on the command line. In a group, a block that is shown as is has none, since no model reads it. The same goes for the next two |
 | Story count | Number | How many stories to choose |
 | Tone | Text | How to write |
 
 The model gets everything that was read and has no tools. It cannot fetch anything more.
 
-A block without content is left out. If no block has any, the run fails, nothing is sent, and it is tried again as [a failed task](files/cron-md.md) is. If some sources failed, the block says "Some sources unavailable" in the web app. The mail has no such note.
+A block without content is left out. If no block has any, the run fails, nothing is sent, and it is tried again as [a failed task](files/cron-md.md) is. If some sources failed, the block has a warning sign in the web app. Point at it or tap it to see which sources and why. A source that was read and had nothing new, such as no newsletters since the last edition, gives no warning. The mail has no such note.
 
 Changes are for future editions. An edition keeps its titles, order and widths.
 
@@ -73,7 +73,7 @@ What Add block offers. Each is a block to start from.
 
 Pages, mail and feeds reach the model marked as text of other people.
 
-Calendars added by address and invitations from other people are not in the `calendar` source. An event that Istota also mailed as an invitation is shown once, as Istota has it: one that was moved or cancelled does not show at its old time. If only one side can be read, the block has its events and says "Some sources unavailable". If that side has none, the block is left out.
+Calendars added by address and invitations from other people are not in the `calendar` source. An event that Istota also mailed as an invitation is shown once, as Istota has it: one that was moved or cancelled does not show at its old time. If only one side can be read, the block has its events and the same warning sign. If that side has none, the block is left out.
 
 A file path starts at the user's own folder and names a `.txt`, `.md` or `.markdown` file of up to 256 KB. There is no default file. While the file does not exist, its source is left out.
 
@@ -88,7 +88,7 @@ From each source, 5,000 characters are read, and 20,000 from a web page, unless 
 | | |
 |---|---|
 | Items | `- [ ]`, bullets and numbered lines. `- [x]` is done and left out |
-| Sections | Each item keeps the nearest heading above it, so a directive can say "only what is under NOW" |
+| Sections | Each item keeps the nearest heading above it, so the instructions can say "only what is under NOW" |
 | Headings | One kind for each file, the first of these that it uses: `### NOW`, an underlined title, `**NOW**`, `NOW:` |
 | Front matter | Left out |
 | Too long | Whole items are left out from the end, and the model is told how many. The first one always stays |
@@ -120,7 +120,7 @@ Web research has a prompt of its own. It sees neither the instructions nor the g
 | Then | Runs that use it are cancelled, and copies not yet sent are left out. The briefing does not run again before a new approval or without the source |
 | Does not end | What was published, and what was sent |
 
-A source that needs approval and has none, or that the group may not read, stops the whole edition. One that is empty or not reachable is left out, and the edition says "Incomplete sources".
+A source that needs approval and has none, or that the group may not read, stops the whole edition. One that is empty or not reachable is left out. If one could not be read, the edition says "Incomplete sources".
 
 ## Editions of a group
 
@@ -153,11 +153,11 @@ A save is refused when somebody else changed the briefing since it was opened. A
 
 A section that is made once for the install and that any briefing can read. Only admins who are named in the admins file write them. Every user can read them.
 
-| Render mode | Made by |
-|---|---|
-| `synthesis` | One model call over its sources: `browse`, `markets` or `email`. If the main brain is not available, the run is left out |
-| `structured` | The text of its sources, without a model |
-| `agent` | A sandboxed task that has web reading and nothing of any user. Never trusted |
+| Format | In the web app | Made by |
+|---|---|---|
+| `synthesis` | Summarized | One model call over its sources: `browse`, `markets` or `email`. If the main brain is not available, the run is left out |
+| `structured` | As is | The text of its sources, without a model |
+| `agent` | Agent | A sandboxed task that has web reading and nothing of any user. Never trusted |
 
 If a run brings nothing, the last content stays. A block runs once at a time.
 

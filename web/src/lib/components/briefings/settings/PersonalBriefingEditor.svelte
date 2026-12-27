@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import {
     upsertBriefing,
     type BriefingBlock,
@@ -8,23 +7,14 @@
     type EmailAccount,
     type UserBriefingRow,
   } from '$lib/api';
-  import {
-    Input,
-    Alert,
-    Select,
-    type SelectOption,
-    Card,
-    Field,
-    FormGrid,
-    FormStack,
-    Checkbox,
-  } from '@minot/ui';
-  import { createDraft } from '@minot/ui/ui/draft.svelte';
-  import { notifyError } from '@minot/ui/stores/notices';
-  import { useHeaderSave } from '@minot/ui/stores/headerSave';
+  import { Alert, Field, FormModal, FormStack, Input, type SelectOption } from '@minot/ui';
+  import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import { briefingsRefreshNonce } from '$lib/stores/briefings';
   import { firstOutput } from '$lib/deliveryDescriptor';
+  import { DeliveryFields } from '$lib/components/settings';
   import BlockBuilder from '../BlockBuilder.svelte';
+  import CronField from './CronField.svelte';
+  import ScheduleCard from './ScheduleCard.svelte';
   import { channelLabel, derivedTitle } from './briefingSettings';
 
   let {
@@ -77,146 +67,144 @@
     conversation_token: row?.conversation_token ?? '',
     enabled: row?.enabled ?? false,
   });
-  const form = createDraft<Draft>(fromSchedule(undefined));
-  let saving = $state(false);
-  // Reseed when the server copy changes, never under an edit in progress: an
-  // edit survives as the value over the new saved copy. Only `schedule` is
-  // tracked: the draft is both read and written here.
-  $effect(() => {
-    const next = fromSchedule(schedule);
-    untrack(() => {
-      const edits = form.dirty ? form.value : null;
-      form.reset(next);
-      if (edits) form.value = edits;
-    });
-  });
-
+  const current = $derived(fromSchedule(schedule));
+  let draft = $state<Draft>(fromSchedule(undefined));
+  let editing = $state(false);
+  let switching = $state(false);
   const held = $derived(!!schedule?.held);
-  const outputOptions = $derived(
-    [...new Set([...outputs, form.value.output])].map((o) => ({
-      value: o,
-      label: channelLabel(o),
-    })),
+
+  const roomName = $derived(
+    rooms.find((r) => r.token === current.conversation_token)?.name ?? current.conversation_token,
+  );
+  const cronError = $derived(draft.cron.trim() ? '' : 'Choose a schedule.');
+  const roomError = $derived(
+    draft.output === 'talk' && !draft.conversation_token ? 'Choose a Talk room.' : '',
   );
 
-  async function save() {
-    if (!form.value.cron.trim()) {
-      notifyError('Choose a schedule.');
-      return;
-    }
-    if (form.value.output === 'talk' && !form.value.conversation_token) {
-      notifyError('Choose a Talk room.');
-      return;
-    }
-    saving = true;
+  function openForm() {
+    draft = { ...current };
+    editing = true;
+  }
+
+  async function write(next: Draft) {
+    await upsertBriefing({
+      name,
+      title: next.title.trim(),
+      cron: next.cron.trim(),
+      output: next.output,
+      // An output set elsewhere, `talk,email` say, has no room picker here; its
+      // stored room goes back with it, or the server refuses the save.
+      conversation_token:
+        next.output === 'talk' || next.output === schedule?.output
+          ? next.conversation_token
+          : undefined,
+      enabled: next.enabled,
+    });
+    briefingsRefreshNonce.update((n) => n + 1);
+  }
+
+  // The save landed whatever the reload after it does, so the reload's failure
+  // is not the dialog's to report as an unsaved form.
+  async function reload() {
     try {
-      await upsertBriefing({
-        name,
-        title: form.value.title.trim(),
-        cron: form.value.cron.trim(),
-        output: form.value.output,
-        // An output set elsewhere, `talk,email` say, has no room picker here; its
-        // stored room goes back with it, or the server refuses the save.
-        conversation_token:
-          form.value.output === 'talk' || form.value.output === schedule?.output
-            ? form.value.conversation_token
-            : undefined,
-        enabled: form.value.enabled,
-      });
-      form.reset();
-      briefingsRefreshNonce.update((n) => n + 1);
       await onSaved();
     } catch (e) {
-      notifyError(e instanceof Error ? e.message : 'Could not save the schedule.');
-    } finally {
-      saving = false;
+      notifyError(e instanceof Error ? e.message : 'Saved, but the page could not be refreshed.');
     }
   }
 
-  useHeaderSave(() => ({ dirty: form.dirty, saving, save }));
+  async function save() {
+    await write(draft);
+    await reload();
+    notifySuccess('Schedule and delivery saved');
+  }
+
+  async function toggle() {
+    switching = true;
+    try {
+      await write({ ...current, enabled: !current.enabled });
+      await reload();
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : 'Could not save the schedule.');
+    } finally {
+      switching = false;
+    }
+  }
 </script>
 
-<Card title="Schedule and delivery">
-  {#if held}
-    <Alert title="Paused by an administrator" variant="warn" collapsed={false}>
-      This briefing will not run until an administrator resumes it.
-    </Alert>
-  {/if}
+{#snippet alerts()}
   {#if schedule?.room_refused}
-    <Alert title="You are not in this briefing's room" variant="warn" collapsed={false}>
+    <Alert title="You are not in this briefing's room" variant="warn">
       This briefing will not run until you choose another destination or join the room again.
     </Alert>
   {/if}
-  <FormStack>
-    <Field
-      label="Title"
-      hint="Shown on every edition, followed by its date. Leave blank to use the name."
-    >
-      <Input bind:value={form.value.title} placeholder={derivedTitle(name)} />
-    </Field>
-    <FormGrid min="12rem">
-      <Field
-        label="Schedule"
-        hint="A cron expression in your timezone, for example 0 7 * * 1-5 for weekdays at 07:00."
-      >
-        <Input bind:value={form.value.cron} monospace />
-      </Field>
-      <Field label="Delivery">
-        <Select
-          value={form.value.output}
-          options={outputOptions}
-          onValueChange={(v) => (form.value.output = v)}
-          ariaLabel="Delivery"
-          fullWidth
-        />
-      </Field>
-      {#if form.value.output === 'talk'}
-        <Field label="Talk room">
-          <Select
-            value={form.value.conversation_token}
-            options={[
-              ...rooms.map((r) => ({ value: r.token, label: r.name })),
-              ...(form.value.conversation_token &&
-              !rooms.some((r) => r.token === form.value.conversation_token)
-                ? [{ value: form.value.conversation_token, label: form.value.conversation_token }]
-                : []),
-            ]}
-            onValueChange={(v) => (form.value.conversation_token = v)}
-            placeholder="Choose a room"
-            ariaLabel="Talk room"
-            fullWidth
-          />
-        </Field>
-      {/if}
-    </FormGrid>
-    <Field
-      label="Enabled"
-      checkbox
-      hint="When off, the briefing keeps its content but does not run."
-    >
-      <Checkbox bind:checked={form.value.enabled} disabled={held} />
-    </Field>
-  </FormStack>
-</Card>
+{/snippet}
 
-<Card
-  title="Content"
-  description="Ordered blocks, each gathered from its sources and summarized or shown as is. Changes save as you make them."
->
-  {#key name}
-    <BlockBuilder
-      briefingName={name}
-      {editBlockId}
-      {blocks}
-      {templates}
-      {sourceKinds}
-      {browseOptions}
-      {rssOptions}
-      {sharedBlockOptions}
-      {feedsAvailable}
-      {feedsFailed}
-      {emailAccounts}
-      onChange={onBlocksChange}
-    />
-  {/key}
-</Card>
+{#snippet facts()}
+  <dt>Delivery</dt>
+  <dd>
+    {channelLabel(current.output)}{#if current.output === 'talk' && roomName}, {roomName}{/if}
+  </dd>
+  <dt>Title</dt>
+  <dd>{current.title || derivedTitle(name)}</dd>
+{/snippet}
+
+<ScheduleCard
+  cron={current.cron}
+  enabled={current.enabled}
+  {held}
+  {switching}
+  switchable={!!schedule}
+  {alerts}
+  {facts}
+  onToggle={() => void toggle()}
+  onEdit={openForm}
+/>
+
+{#key name}
+  <BlockBuilder
+    description="Ordered blocks, each gathered from its sources and summarized or shown as is. Changes save as you make them."
+    briefingName={name}
+    {editBlockId}
+    {blocks}
+    {templates}
+    {sourceKinds}
+    {browseOptions}
+    {rssOptions}
+    {sharedBlockOptions}
+    {feedsAvailable}
+    {feedsFailed}
+    {emailAccounts}
+    onChange={onBlocksChange}
+  />
+{/key}
+
+{#if editing}
+  <FormModal
+    bind:open={editing}
+    title="Edit schedule and delivery"
+    width="480px"
+    canSubmit={!cronError && !roomError}
+    onSubmit={save}
+    onCancel={() => (editing = false)}
+  >
+    <FormStack>
+      <Field
+        label="Title"
+        hint="Shown on every edition, followed by its date. Leave blank to use the name."
+      >
+        <Input bind:value={draft.title} placeholder={derivedTitle(name)} />
+      </Field>
+      <CronField bind:value={draft.cron} zone="in your timezone" error={cronError} />
+      <DeliveryFields
+        {outputs}
+        talkRooms={rooms}
+        output={draft.output}
+        room={draft.conversation_token}
+        {roomError}
+        onOutputChange={(v) => (draft.output = v)}
+        onRoomChange={(v) => (draft.conversation_token = v)}
+      />
+    </FormStack>
+  </FormModal>
+{/if}

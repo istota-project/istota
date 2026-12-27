@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The place to drop a file looks the same everywhere: in Health, the money imports, the OPML import, the KeePass import and the restore of a configuration, which had only a file button before.
 - Connecting Monarch Money is one card with your email, password and MFA code. The fields for pasting cookies from a browser are gone; if Monarch blocks the sign-in, the person who runs the server can store a session with `istota secret ensure`. The card says "Reconnect needed" when Monarch stopped accepting the sign-in at the last sync.
 - The Money settings pages show what is set as tables, and an edit opens in a dialog: portfolio accounts and symbols, entities, services and clients, tags, and tax rates. They fit a phone without scrolling sideways. Tax rates of your own have a Revert button that brings the shipped figures back, and payroll rates are shown and typed as percentages.
+- Briefing settings show each briefing as it is set, and Edit opens a dialog. Its schedule is said in words, and a button beside it turns the briefing on or off at once. Blocks are a table with what each one reads. In a block, Directive is now called Instructions, and Render mode is Format, with Summarized and As is.
+- The settings of a group briefing are saved in each dialog and no longer with Save at the top of the page. Under Delivery, a group has one row to mute all its briefings, later ones too.
+- In a briefing, each block has a shaded title bar.
 - Every dialog has the same shaded title bar as a card, and lists in cards run to the card's edges.
 - Every connection in Settings shows its state in the card's title bar with the same mark that Admin uses, and Garmin Connect has one too.
 - Cards have a shaded title bar, and the icons in every sidebar have the accent colour that those in Files had.
@@ -77,6 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `istota` commands no longer wait for a minute and then fail while another process holds the database's write lock. Loading the settings asked for that lock each time, even with nothing to write. A command that does need it says in one line that the database is locked.
+- The warning sign on a briefing block says which sources could not be read and why. A source that was read and had nothing new, such as no newsletters in the last 12 hours, no longer gives the warning or a group edition's "Incomplete sources" line.
 - On a phone, the fields of a row being edited in Health are as tall as every other field.
 - The menu button at the end of a table row is level with the row, where it sat a little above it. In a briefing's settings on a phone it is beside the title, no longer alone on a line below.
 - An open briefing's title is the size of every other page title, and on a phone the line under it no longer breaks in the middle of a fact.

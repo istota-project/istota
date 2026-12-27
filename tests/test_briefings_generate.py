@@ -96,6 +96,35 @@ class TestAssembleBriefingInput:
         assert next(iter(result.block_meta.values()))["gathered"] == 0
         assert result.manifest["blocks"] == []
 
+    def test_a_source_with_nothing_new_is_not_missing(self, tmp_path, monkeypatch):
+        cfg = _config(tmp_path)
+        cfg.email.imap_host = "imap.example.com"
+        monkeypatch.setattr("istota.skills.email.list_emails", lambda **kw: [])
+        rel = _write_workspace_file(cfg, "NOTES.md", "note one")
+        ctx = _ctx_with_blocks(cfg, [{"title": "Headlines", "sources": [
+            {"kind": "email", "config": {"mode": "shared", "lookback_hours": 12}},
+            {"kind": "notes", "config": {"path": rel}},
+        ]}])
+        db.init_db(cfg.db_path)
+
+        def edition():
+            with db.get_db(cfg.db_path) as conn:
+                result = assemble_briefing_input(ctx, "M", cfg, conn=conn)
+            (meta,) = result.block_meta.values()
+            return result.manifest["blocks"][0]["source_status"], meta
+
+        status, meta = edition()
+        assert status == "complete" and meta["notes"] == []
+        assert meta["quiet"] == ["Newsletters: no shared newsletters in the last 12h"]
+
+        def down(**kw):
+            raise OSError("down")
+
+        monkeypatch.setattr("istota.skills.email.list_emails", down)
+        status, meta = edition()
+        assert status == "partial" and meta["quiet"] == []
+        assert meta["notes"] == ["Newsletters: email fetch failed"]
+
     def test_block_order_preserved(self, tmp_path):
         cfg = _config(tmp_path)
         notes_rel = _write_workspace_file(cfg, "NOTES.md", "note one")
@@ -651,6 +680,8 @@ class TestGenerationHandoff:
         assert manifest["blocks"][0]["source_count"] == 2
         assert manifest["blocks"][1]["render_mode"] == "structured"
         assert set(meta["block_meta"]) == {str(b.id) for b in blocks}
+        assert meta["block_meta"][str(blocks[0].id)]["notes"] == ["browse: private failure"]
+        assert "private failure" not in prompt
         assert '"version": 2' in prompt and '"body_md"' in prompt
         assert f"Block ID: {blocks[0].id}" in prompt
         assert "private failure" not in json.dumps(manifest)
@@ -814,6 +845,8 @@ class TestGenerationHandoff:
             assert {"edition": archived.json(), "preview": preview.json()} == fixture
         with db.get_db(cfg.db_path) as conn:
             canonical = json.loads(db.get_task(conn, task.id).result)
+        # The notes are joined from the archive's provenance on read, never stored in the document.
+        assert expected["blocks"][0].pop("source_notes")
         assert canonical["briefing_document"] == expected
         assert canonical["body"] == fixture["edition"]["body_md"]
 

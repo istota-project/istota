@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type {
     BriefingBlock,
     BriefingBlockSave,
@@ -10,34 +11,34 @@
   import {
     Icon,
     Button,
+    Card,
     ConfirmDialog,
+    DataTable,
     EmptyState,
     Input,
     KebabMenu,
     Modal,
+    type DataTableColumn,
     type KebabItem,
     type SelectOption,
   } from '@minot/ui';
-  import {
-    Bell,
-    CalendarDays,
-    Globe,
-    Inbox,
-    ListChecks,
-    Mail,
-    NotebookPen,
-    Plus,
-    Rss,
-    Share2,
-    TrendingUp,
-    type LucideIcon,
-  } from '@lucide/svelte';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import BlockEditor from './BlockEditor.svelte';
   import BriefingPreview from './BriefingPreview.svelte';
-  import { FEEDS_FAILED_MESSAGE, sourceKindLabel } from './settings/briefingSettings';
+  import { blockIcon, presetIcon } from './sourceIcons';
+  import { FEEDS_FAILED_MESSAGE, sourceLabel } from './settings/briefingSettings';
+
+  /** The card that lists a briefing's blocks, and everything that adds or changes one. */
 
   interface Props {
+    title?: string;
+    description?: string;
+    /** What the list has to say first: sources the briefing cannot use. */
+    alerts?: Snippet;
+    /** Buttons ahead of the card's own. */
+    extraActions?: Snippet;
+    empty?: string;
+    disabled?: boolean;
     briefingName: string;
     editBlockId?: number | null;
     blocks: BriefingBlock[];
@@ -48,15 +49,28 @@
     sharedBlockOptions: SelectOption[];
     feedsAvailable: boolean;
     feedsFailed?: boolean;
-    localDraft?: boolean;
+    /** The caller stores the whole list: `onChange` is the save, and a refusal
+     *  it throws shows in the dialog that asked. Off, each change goes to the
+     *  personal blocks endpoint. */
+    callerSaves?: boolean;
+    /** Sources for written instructions, which no title, format or width applies to. */
+    sourcesOnly?: boolean;
     allowSourceDisable?: boolean;
+    /** As is blocks are copied with no model, as a group briefing's are. */
+    copiesAsIs?: boolean;
     userId?: string;
     fileOptions?: string[];
     calendarOptions?: SelectOption[];
     emailAccounts?: EmailAccount[];
-    onChange: (briefingName: string, blocks: BriefingBlock[]) => void;
+    onChange: (briefingName: string, blocks: BriefingBlock[]) => void | Promise<void>;
   }
   let {
+    title = 'Content',
+    description,
+    alerts,
+    extraActions,
+    empty = 'No blocks yet. Add a block to start this briefing.',
+    disabled = false,
     briefingName,
     editBlockId = null,
     blocks,
@@ -68,13 +82,17 @@
     feedsAvailable,
     feedsFailed = false,
     onChange,
-    localDraft = false,
+    callerSaves = false,
+    sourcesOnly = false,
     allowSourceDisable = true,
+    copiesAsIs = false,
     userId = '',
     fileOptions = [],
     calendarOptions = [],
     emailAccounts = [],
   }: Props = $props();
+  const noun = $derived(sourcesOnly ? 'source' : 'block');
+  const Noun = $derived(sourcesOnly ? 'Source' : 'Block');
   let picking = $state(false);
   let previewing = $state(false);
   let search = $state('');
@@ -91,20 +109,7 @@
     ),
   );
 
-  // Presentation only: a template id the client does not know lands in "More" with a plain icon.
-  const PRESET_ICONS: Record<string, LucideIcon> = {
-    feeds: Rss,
-    websites: Globe,
-    newsletters: Mail,
-    my_email: Inbox,
-    calendar: CalendarDays,
-    markets: TrendingUp,
-    tasks: ListChecks,
-    notes: NotebookPen,
-    reminder: Bell,
-    shared: Share2,
-    custom: Plus,
-  };
+  // Presentation only: a template id the client does not know lands in "More".
   const PRESET_GROUPS: { label: string; ids: string[] }[] = [
     { label: 'News', ids: ['feeds', 'websites', 'newsletters', 'markets'] },
     { label: 'Your day', ids: ['my_email', 'calendar', 'tasks', 'reminder'] },
@@ -187,24 +192,45 @@
     return width === 'wide' ? 'Wide' : width === 'full' ? 'Full width' : 'Automatic';
   }
 
+  const formatLabel = (block: BriefingBlock) =>
+    block.render_mode === 'structured' ? 'As is' : 'Summarized';
+
   function sourceSummary(block: BriefingBlock): string {
     if (!block.sources.length) return 'No sources';
     return block.sources
       .map((source) => {
-        const config = source.config;
-        let label = sourceKindLabel(source.kind);
-        if (config.path) label += `: ${config.path}`;
-        else if (config.url) label += `: ${config.url}`;
-        else if (config.preset) label += `: ${config.preset}`;
-        else if (config.name) label += `: ${config.name}`;
-        return `${label}${source.enabled ? '' : ' (disabled)'}`;
+        const label = sourceLabel(source, {
+          feeds: rssOptions,
+          sites: browseOptions,
+          calendars: calendarOptions,
+          accounts: emailAccounts,
+        });
+        return `${label}${source.enabled ? '' : ' (off)'}`;
       })
       .join(' · ');
   }
 
+  const columns = $derived<DataTableColumn<BriefingBlock>[]>([
+    { key: 'block', label: Noun, value: (b) => b.title, primary: true, width: '16rem' },
+    { key: 'sources', label: 'Reads', value: sourceSummary, cardHidden: true },
+    ...(sourcesOnly
+      ? []
+      : ([
+          { key: 'format', label: 'Format', value: formatLabel, width: '8rem', cardHidden: true },
+          { key: 'width', label: 'Width', value: widthLabel, width: '7rem', cardHidden: true },
+        ] as DataTableColumn<BriefingBlock>[])),
+    {
+      key: 'actions',
+      label: '',
+      value: () => null,
+      width: 'var(--table-actions-width)',
+      class: 'col-actions',
+    },
+  ]);
+
   let nextDraftId = 0;
   async function persistBlock(payload: BriefingBlockSave): Promise<BriefingBlock> {
-    if (!localDraft) return (await putBriefingBlock(payload)).block;
+    if (!callerSaves) return (await putBriefingBlock(payload)).block;
     let id = Math.max(
       nextDraftId,
       ...blocks.flatMap((block) => [block.id, ...block.sources.map((source) => source.id)]),
@@ -233,7 +259,7 @@
     const name = briefingName;
     const previous = blocks;
     const saved = await persistBlock(payload);
-    onChange(
+    await onChange(
       name,
       payload.id
         ? previous.map((block) => (block.id === saved.id ? saved : block))
@@ -252,17 +278,17 @@
     [ordered[index], ordered[next]] = [ordered[next], ordered[index]];
     busy = true;
     try {
-      if (!localDraft)
+      if (!callerSaves)
         await putBriefingBlock({
           reorder: { briefing_name: name, ordered_ids: ordered.map((item) => item.id) },
         });
-      onChange(
+      await onChange(
         name,
         ordered.map((item, position) => ({ ...item, position })),
       );
       announcement = `${block.title} moved to position ${next + 1} of ${ordered.length}`;
     } catch (e) {
-      notifyError(e instanceof Error ? e.message : 'Could not save block order.');
+      notifyError(e instanceof Error ? e.message : 'Could not save the order.');
     } finally {
       busy = false;
     }
@@ -280,9 +306,9 @@
       const payload = blockPayload(block, true);
       const previous = blocks;
       const saved = await persistBlock(payload);
-      onChange(name, [...previous, saved]);
+      await onChange(name, [...previous, saved]);
     } catch (e) {
-      notifyError(e instanceof Error ? e.message : 'Could not duplicate block.');
+      notifyError(e instanceof Error ? e.message : `Could not duplicate the ${noun}.`);
     } finally {
       busy = false;
     }
@@ -294,8 +320,8 @@
     const previous = blocks;
     busy = true;
     try {
-      if (!localDraft) await deleteBriefingBlock(target.id);
-      onChange(
+      if (!callerSaves) await deleteBriefingBlock(target.id);
+      await onChange(
         name,
         previous.filter((block) => block.id !== target.id),
       );
@@ -304,39 +330,41 @@
     }
   }
 
-  function menu(block: BriefingBlock, index: number): KebabItem[] {
+  function menu(block: BriefingBlock): KebabItem[] {
+    const index = blocks.indexOf(block);
+    const locked = busy || disabled;
     return [
       {
         label: 'Edit',
-        disabled: busy,
+        disabled: locked,
         onSelect: () => {
           draft = blockPayload(block);
         },
       },
       {
         label: 'Move up',
-        disabled: busy || index === 0,
+        disabled: locked || index === 0,
         onSelect: () => {
           void move(block, -1);
         },
       },
       {
         label: 'Move down',
-        disabled: busy || index === blocks.length - 1,
+        disabled: locked || index === blocks.length - 1,
         onSelect: () => {
           void move(block, 1);
         },
       },
       {
         label: 'Duplicate',
-        disabled: busy,
+        disabled: locked,
         onSelect: () => {
           void duplicate(block);
         },
       },
       {
         label: 'Delete',
-        disabled: busy,
+        disabled: locked,
         danger: true,
         onSelect: () => deleting.ask(block),
       },
@@ -344,49 +372,71 @@
   }
 </script>
 
-<div class="vstack">
-  <div role="status" aria-live="polite" class="visually-hidden">{announcement}</div>
-  {#if blocks.length === 0}
-    <EmptyState size="sm">No blocks yet. Add a block to start this briefing.</EmptyState>
+{#snippet cell(block: BriefingBlock, col: DataTableColumn<BriefingBlock>)}
+  {#if col.key === 'block'}
+    <span class="block-name">
+      <span class="block-icon"><Icon icon={blockIcon(block.sources)} size="sm" /></span>
+      <span class="title-card">{block.title}</span>
+    </span>
+    <p class="caption card-only">{sourceSummary(block)}</p>
+    {#if !sourcesOnly}
+      <p class="caption card-only">
+        {formatLabel(block)}{widthLabel(block) === 'Automatic' ? '' : ` · ${widthLabel(block)}`}
+      </p>
+    {/if}
+  {:else if col.key === 'actions'}
+    <KebabMenu items={menu(block)} ariaLabel={`Actions for ${block.title}`} />
+  {:else if col.key === 'sources'}
+    <span class="block-sources">{sourceSummary(block)}</span>
   {:else}
-    <ol aria-label="Briefing blocks" class="block-list">
-      {#each blocks as block, index (block.id)}
-        <li class="block-row">
-          <div class="block-content">
-            <h3 class="title-card">{block.title}</h3>
-            <p class="caption">{sourceSummary(block)}</p>
-            <span class="caption">{widthLabel(block)}</span>
-          </div>
-          <KebabMenu items={menu(block, index)} ariaLabel={`Actions for ${block.title}`} />
-        </li>
-      {/each}
-    </ol>
+    <span class="muted">{col.value(block)}</span>
   {/if}
-  <div class="builder-actions">
-    {#if !localDraft}
+{/snippet}
+
+<div role="status" aria-live="polite" class="visually-hidden">{announcement}</div>
+<Card {title} {description}>
+  {#snippet actions()}
+    {@render extraActions?.()}
+    {#if !callerSaves && blocks.length}
       <Button
         variant="secondary"
+        size="sm"
         onclick={() => {
           previewing = true;
         }}
-        disabled={busy}>Preview</Button
+        disabled={busy || disabled}>Preview</Button
       >
     {/if}
     <Button
       variant="secondary"
+      size="sm"
       onclick={() => {
         search = '';
         picking = true;
       }}
-      disabled={busy}>Add block</Button
+      disabled={busy || disabled}>Add {noun}</Button
     >
-  </div>
-</div>
+  {/snippet}
+  {@render alerts?.()}
+  {#if blocks.length === 0}
+    <EmptyState size="sm">{empty}</EmptyState>
+  {:else}
+    <DataTable
+      {columns}
+      rows={blocks}
+      {cell}
+      rowKey={(b) => b.id}
+      label={`Briefing ${noun}s`}
+      bleed
+      cards
+    />
+  {/if}
+</Card>
 
 {#if picking}
   <Modal
     open={true}
-    title="Add block"
+    title={`Add ${noun}`}
     width="640px"
     onOpenChange={(next) => {
       picking = next;
@@ -404,7 +454,7 @@
         <ul class="preset-grid">
           {#each group.items as template (template.id)}
             {@const reason = unavailable(template)}
-            {@const PresetIcon = PRESET_ICONS[template.id] ?? Plus}
+            {@const PresetIcon = presetIcon(template.block.sources)}
             <li>
               <button
                 type="button"
@@ -453,8 +503,10 @@
     {sharedBlockOptions}
     {feedsAvailable}
     {feedsFailed}
-    allowPreview={!localDraft}
+    allowPreview={!callerSaves}
+    {sourcesOnly}
     {allowSourceDisable}
+    {copiesAsIs}
     {userId}
     {fileOptions}
     {calendarOptions}
@@ -480,47 +532,30 @@
   {@const target = deleting.target}
   <ConfirmDialog
     bind:open={deleting.open}
-    title="Delete block"
+    title={`Delete ${noun}`}
     busyLabel="Deleting…"
-    message={`Are you sure you want to delete the block "${target.title}"? Existing editions remain available.`}
+    message={`Are you sure you want to delete the ${noun} "${target.title}"? Existing editions remain available.`}
     onConfirm={() => remove(target)}
   />
 {/if}
 
 <style>
-  .builder-actions {
+  .block-name {
     display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-start;
     gap: var(--space-2);
-  }
-  .block-list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-  .block-row {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-3);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-card);
-    padding: var(--space-3);
-    background: var(--surface-base);
-  }
-  .block-content {
-    flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  h3 {
-    margin: 0 0 var(--space-1);
+  /* One line tall, so it sits on the first line of a title that wraps. */
+  .block-icon {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    height: 1lh;
+    color: var(--accent-amber);
   }
-  p {
-    margin: var(--space-1) 0;
+  .block-sources {
+    overflow-wrap: anywhere;
   }
   .preset-group {
     margin-top: var(--space-4);
@@ -542,11 +577,14 @@
   .preset-grid li:last-child:nth-child(odd) {
     grid-column: 1 / -1;
   }
+  /* Tall enough for a two-line description, so every tile is one height across
+     groups and widths; a shorter one sits in the middle of it. */
   .preset {
     flex: 1;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: var(--space-3);
+    min-height: 5rem;
     padding: var(--space-3);
     font: inherit;
     line-height: var(--leading-snug);
@@ -579,7 +617,7 @@
     height: 2rem;
     border-radius: var(--radius-md);
     background: var(--surface-badge);
-    color: var(--text-secondary);
+    color: var(--accent-amber);
   }
   .preset-text {
     display: flex;
@@ -591,14 +629,12 @@
     font-size: var(--text-sm);
     font-weight: var(--weight-semibold);
   }
-  /* Two lines reserved and no more, so every tile is one height across groups and widths. */
   .preset-desc {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow: hidden;
-    min-height: 2lh;
   }
   .preset-desc.unavailable {
     color: var(--status-warn-fg);

@@ -6,8 +6,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { headerSave } from '@minot/ui/stores/headerSave';
-import { get } from 'svelte/store';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import { selectName } from '$lib/test/select';
 import type { User, UserBriefingRow } from '$lib/api';
@@ -109,8 +107,8 @@ async function create(title: string) {
   await fireEvent.click(screen.getByRole('button', { name: 'Create briefing' }));
 }
 const delivery = () => screen.findByRole('button', { name: selectName('Delivery') });
-/** The editor's own title field, which says whose editor it is. */
-const titleField = (name: string) => screen.findByDisplayValue(name);
+/** The page's title, which says whose editor it is. */
+const opened = (name: string) => screen.findByRole('heading', { name });
 
 describe('creating a briefing', () => {
   it('opens the first briefing a user makes', async () => {
@@ -119,7 +117,7 @@ describe('creating a briefing', () => {
     await create('Good morning');
 
     await screen.findByRole('heading', { name: 'Schedule and delivery' });
-    await titleField('Good morning');
+    await opened('Good morning');
     expect(page.url.searchParams.get('name')).toBe('good-morning');
     expect(screen.queryByText('No briefings yet')).toBeNull();
     expect(notices.notifyError).not.toHaveBeenCalled();
@@ -131,8 +129,8 @@ describe('creating a briefing', () => {
     show();
     await create('Good morning');
 
-    await titleField('Good morning');
-    expect(screen.queryByDisplayValue('Evening digest')).toBeNull();
+    await opened('Good morning');
+    expect(screen.queryByRole('heading', { name: 'Evening digest' })).toBeNull();
   });
 
   it('says the reload failed, not the save, and Retry opens the briefing', async () => {
@@ -148,7 +146,7 @@ describe('creating a briefing', () => {
     expect(screen.queryByText(/No briefing/)).toBeNull();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await titleField('Good morning');
+    await opened('Good morning');
     expect(api.upsertBriefing).toHaveBeenCalledTimes(1);
   });
 
@@ -184,7 +182,7 @@ describe('a name the list does not have', () => {
 
     // Another address, by the list or by Back, opens its own briefing.
     at('name=evening');
-    await titleField('Evening digest');
+    await opened('Evening digest');
     at('name=gone');
     await screen.findByText('Briefing not found');
   });
@@ -199,7 +197,7 @@ describe('a name the list does not have', () => {
     rows = [row('evening', { title: 'Evening digest' })];
     at('');
     show();
-    await titleField('Evening digest');
+    await opened('Evening digest');
   });
 });
 
@@ -213,14 +211,14 @@ describe('duplicate and delete', () => {
     rows = [row('evening', { title: 'Evening digest' })];
     at('name=evening');
     show();
-    await titleField('Evening digest');
+    await opened('Evening digest');
     api.getBriefingConfig.mockRejectedValueOnce(new Error('Content unavailable'));
     await act('Duplicate');
 
     await screen.findByText(/Content unavailable/);
     expect(notices.notifyError).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await titleField('Evening digest (copy)');
+    await opened('Evening digest (copy)');
   });
 
   it('gives a second try a new name after a copy that stopped half way', async () => {
@@ -252,7 +250,7 @@ describe('duplicate and delete', () => {
     api.putBriefingBlock.mockResolvedValue({ status: 'ok' });
     at('name=evening');
     show();
-    await titleField('Evening digest');
+    await opened('Evening digest');
     await act('Duplicate');
     await waitFor(() => expect(notices.notifyError).toHaveBeenCalledWith('Block refused'));
     await act('Duplicate');
@@ -267,7 +265,7 @@ describe('duplicate and delete', () => {
     rows = [row('evening', { title: 'Evening digest' }), row('weekly', { title: 'Weekly' })];
     at('name=evening');
     show();
-    await titleField('Evening digest');
+    await opened('Evening digest');
     await act('Delete');
     api.getBriefings.mockRejectedValueOnce(new Error('Schedules unavailable'));
     await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
@@ -275,7 +273,7 @@ describe('duplicate and delete', () => {
     await screen.findByText(/Schedules unavailable/);
     expect(notices.notifyError).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await titleField('Weekly');
+    await opened('Weekly');
   });
 });
 
@@ -314,14 +312,17 @@ describe('a stored output that is no longer offered', () => {
     rows = [row('pushed', { title: 'Pushed', output, conversation_token: token })];
     at('name=pushed');
     show();
-    const field = await titleField('Pushed');
+    await opened('Pushed');
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const field = await screen.findByDisplayValue('Pushed');
     expect((await delivery()).textContent?.toLowerCase()).toContain(shown);
 
     await fireEvent.input(field, { target: { value: 'Pushed daily' } });
-    await waitFor(() => expect(get(headerSave)?.dirty).toBe(true));
-    await get(headerSave)!.save();
-    expect(api.upsertBriefing).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Pushed daily', output, conversation_token: token }),
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(api.upsertBriefing).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Pushed daily', output, conversation_token: token }),
+      ),
     );
   });
 });

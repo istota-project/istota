@@ -4,6 +4,7 @@ import argparse
 import errno
 import importlib.metadata
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -15,6 +16,7 @@ from . import user_profiles
 from .build_info import version_label
 from istota.sandbox.user_scope import is_scopable_user_id
 from .config import load_config
+from .lib.sqlite_util import is_locked_error
 from .logging_setup import setup_logging
 from .storage import (
     ensure_user_directories_v2,
@@ -6956,6 +6958,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main():
+    try:
+        _main()
+    except sqlite3.OperationalError as exc:
+        if not is_locked_error(exc):
+            raise
+        logging.getLogger("istota.cli").debug("database locked", exc_info=True)
+        print(
+            "Error: a database is locked by another process, so the command stopped. "
+            "Try again when that process has finished.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
+def _main():
     # `istota migrate import-bare-metal …` belongs to the module, whose own
     # `--config` names the file it writes rather than the one to load. Peeled
     # off the raw argv before either parser can take an option from it.

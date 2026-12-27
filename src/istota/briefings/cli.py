@@ -42,6 +42,7 @@ import click
 
 from istota.briefings import db as bdb
 from istota.briefings import pickers
+from istota.briefings.document import document_with_source_notes
 from istota.briefings.models import (
     BLOCK_TEMPLATES,
     RENDER_MODES,
@@ -622,7 +623,7 @@ def archive_show(ctx, archive_id, with_blocks):
         "read_at": row.read_at,
     }
     if with_blocks:
-        briefing["document"] = row.document
+        briefing["document"] = document_with_source_notes(row.document, row.block_meta)
     _emit({"status": "ok", "briefing": briefing})
 
 

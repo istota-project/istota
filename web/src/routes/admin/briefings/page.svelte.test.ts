@@ -86,27 +86,32 @@ beforeEach(() => {
 
 const personalTable = async () => screen.findByRole('table', { name: 'Personal briefings' });
 const groupTable = async () => screen.findByRole('table', { name: 'Group briefings' });
+/** The state badges in a row's own column; a phone draws one beside the name. */
+const states = (row: HTMLElement) =>
+  [...row.querySelectorAll('.badge')]
+    .filter((badge) => !badge.closest('.card-only'))
+    .map((badge) => badge.textContent?.trim());
 
 it('lists both kinds with schedule, delivery and one state badge each', async () => {
   render(Page);
   const people = await personalTable();
   const weekly = within(people).getByRole('row', { name: /Weekly Review/ });
   expect(weekly).toHaveTextContent('Carol');
-  expect(weekly).toHaveTextContent('0 9 * * 1');
+  expect(weekly).toHaveTextContent('Mondays at 09:00');
   expect(weekly).toHaveTextContent('Europe/Berlin');
   expect(weekly).toHaveTextContent('Email');
-  expect(within(weekly).getByText('Running').classList.contains('badge')).toBe(true);
+  expect(states(weekly)).toEqual(['Running']);
   const weekend = within(people).getByRole('row', { name: /Weekend Reading/ });
-  expect(within(weekend).getByText('Paused by admin').classList.contains('badge')).toBe(true);
+  expect(states(weekend)).toEqual(['Paused by admin']);
   // A held briefing reads as paused even though the owner left it enabled;
   // a blank title falls back to the name's derived one.
   const evening = within(people).getByRole('row', { name: /Evening Briefing/ });
-  expect(within(evening).getByText('Off')).toBeTruthy();
+  expect(states(evening)).toEqual(['Off']);
 
   const team = within(await groupTable()).getByRole('row', { name: /Team daily/ });
   expect(team).toHaveTextContent('Team');
   expect(team).toHaveTextContent('In app');
-  expect(within(team).getByText('Running')).toBeTruthy();
+  expect(states(team)).toEqual(['Running']);
 });
 
 it('lays out as a full-width card pane like the other admin panes', async () => {

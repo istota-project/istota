@@ -29,7 +29,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from istota.briefings import db as bdb
 from istota.briefings import deletion, pickers
-from istota.briefings.document import edition_preview
+from istota.briefings.document import document_with_source_notes, edition_preview
 from istota.briefings.shared_block_view import _map_shared_block, _shared_block_status
 from istota.briefings._loader import UserNotFoundError, resolve_for_user
 from istota.briefings._migrate import ensure_initialised
@@ -192,7 +192,7 @@ def get_archive_item(
         row = bdb.get_archived(conn, archive_id)
     if not row:
         raise HTTPException(404, "briefing not found")
-    return {**_map_archive(row), "document": row.document}
+    return {**_map_archive(row), "document": document_with_source_notes(row.document, row.block_meta)}
 
 
 @router.post("/archive/{archive_id}/read")

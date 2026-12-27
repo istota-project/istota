@@ -46,8 +46,8 @@ DEFAULT_LOOKBACK_HOURS = 24
 _GMAIL_LEVELS = ("readonly", "full")
 
 
-def _empty(title: str, provenance: str) -> GatheredSource:
-    return GatheredSource(kind=KIND, title=title, provenance=provenance, ok=False)
+def _empty(title: str, provenance: str, *, quiet: bool = False) -> GatheredSource:
+    return GatheredSource(kind=KIND, title=title, provenance=provenance, ok=False, quiet=quiet)
 
 
 def list_accounts(app_config, conn, user_id: str) -> list[dict]:
@@ -209,7 +209,7 @@ def _resolve_bot(ctx: SourceContext, lookback_hours: float) -> GatheredSource:
     owned = _scope_filter(ctx.app_config, ctx.user_id, "mine", ctx.conn, envelopes)
     items = _window_items(ctx, owned, folder, email_config, lookback_hours)
     if not items:
-        return _empty(title, f"(no email for you in the last {int(lookback_hours)}h)")
+        return _empty(title, f"(no email for you in the last {int(lookback_hours)}h)", quiet=True)
     return GatheredSource(
         kind=KIND, title=title, items=items, untrusted=True,
         provenance=f"{len(items)} messages to you (past {int(lookback_hours)}h)",
@@ -260,7 +260,7 @@ def _resolve_mail_account(ctx: SourceContext, account_id: int, lookback_hours: f
     readable = [env for env in envelopes if not is_auth_mail(ctx.conn, env)]
     items = _window_items(ctx, readable, folder, email_config, lookback_hours)
     if not items:
-        return _empty(title, f"(no email in the last {int(lookback_hours)}h)")
+        return _empty(title, f"(no email in the last {int(lookback_hours)}h)", quiet=True)
     return GatheredSource(
         kind=KIND, title=title, items=items, untrusted=True,
         provenance=f"{len(items)} messages (past {int(lookback_hours)}h)",
@@ -360,7 +360,7 @@ def _resolve_gmail(ctx: SourceContext, lookback_hours: float) -> GatheredSource:
         return _empty(title, f"(Gmail read failed: {_gmail_failure(e)})")
 
     if not items:
-        return _empty(title, f"(no Gmail in your inbox in the last {int(lookback_hours)}h)")
+        return _empty(title, f"(no Gmail in your inbox in the last {int(lookback_hours)}h)", quiet=True)
     items.sort(key=lambda item: item["date"], reverse=True)
     return GatheredSource(
         kind=KIND, title=title, items=items, untrusted=True,

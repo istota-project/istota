@@ -57,11 +57,13 @@
     CirclePause,
     Cog,
     Layers,
+    Newspaper,
     PencilLine,
     Plus,
     Send,
     Users,
   } from '@lucide/svelte';
+  import { derivedTitle } from '$lib/components/briefings/settings/briefingSettings';
   import { getCurrentUser } from '$lib/userContext';
   import { notifyError } from '@minot/ui/stores/notices';
   import { formatDateTime } from '@minot/ui/dateFormat';
@@ -640,7 +642,8 @@
             <SidebarNav
               items={personalBriefings.map((item) => ({
                 href: settingsUrl({ name: item.name }),
-                label: item.title || item.name,
+                label: item.title || derivedTitle(item.name),
+                icon: Newspaper,
                 active: settingsActive({ name: item.name }),
                 mark: item.held ? heldMark : !item.enabled ? offMark : undefined,
               }))}
@@ -658,7 +661,8 @@
                     const query = { group: target.group_id!, briefing: item.name };
                     return {
                       href: settingsUrl(query),
-                      label: item.title || item.name,
+                      label: item.title || derivedTitle(item.name),
+                      icon: Newspaper,
                       active: settingsActive(query),
                       mark: item.held ? heldMark : !item.enabled ? draftMark : undefined,
                     };

@@ -157,7 +157,7 @@ def test_edition_preview_reads_block_bodies_without_titles_or_the_notice():
     from istota.briefings.document import PREVIEW_CHARS, edition_preview
     document = {"version": 1, "title": "Daily", "blocks": [
         {"block_id": 0, "title": "Overview", "kind": "markdown",
-         "body_md": "Incomplete sources: some selected sources were unavailable or empty.\n\n**Rates** held [today](https://example.com/rates).",
+         "body_md": "Incomplete sources: some selected sources could not be read.\n\n**Rates** held [today](https://example.com/rates).",
          "presentation": {"width": "auto"}, "source_status": "partial"}]}
     assert edition_preview("Overview\n\nignored", document) == "Rates held today."
     assert edition_preview("## Heading\n\n- one\n- two") == "Heading one two"

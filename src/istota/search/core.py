@@ -12,6 +12,7 @@ from typing import Callable
 
 from istota import db
 from istota.config import Config
+from istota.lib.sqlite_util import is_locked_error
 from istota.lib.text_match import Term, parse_query
 
 logger = logging.getLogger(__name__)
@@ -114,8 +115,7 @@ def _run_one(provider, ctx, terms, limit, offset):
             try:
                 return provider.run(ctx, terms, mode, page_limit, page_offset)
             except sqlite3.OperationalError as exc:
-                code = getattr(exc, "sqlite_errorcode", 0) & 0xff
-                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                if not is_locked_error(exc):
                     raise
                 time.sleep(min(0.01, max(0, ctx.deadline - time.monotonic())))
 

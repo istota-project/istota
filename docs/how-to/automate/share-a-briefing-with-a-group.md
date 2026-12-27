@@ -23,7 +23,9 @@ On a phone, open the list of settings with Settings at the top left.
 
 ## Choose what it is made from
 
-Under Content, "Write instructions" makes one text from your instructions, and "Build from blocks" makes a list of sections as in a [personal briefing](build-a-briefing.md#fill-it-with-blocks). To both you can add sources:
+Under Content, choose Edit. "Write instructions" makes one text from your instructions, and "Build from blocks" makes a list of sections as in a [personal briefing](build-a-briefing.md#fill-it-with-blocks). With blocks, the button is called Options.
+
+With instructions, add sources under Sources. With blocks, each block has its own, and there has to be at least one source before you can switch to blocks. The sources can be:
 
 - **Public ones**, such as web pages, markets and the newsletters that reach the bot's shared address.
 - **The group's own**, its notebook or a file in its folder.
@@ -33,7 +35,7 @@ Under Content, "Write instructions" makes one text from your instructions, and "
 
 If the instructions hold something personal, tick "The instructions include personal information" and then the agreement below it. Nothing checks that for you. Members do not see the instructions in the web app, but the other owners do, and what they lead to is in every edition.
 
-Choose Save at the top of the page.
+Each dialog saves its own part when you choose Save.
 
 ## Look at it, then turn it on
 
@@ -41,7 +43,7 @@ Choose Save at the top of the page.
 2. Under Editions, choose Preview. It writes a real edition that only the owners can read, and sends nothing. It takes a few minutes.
 3. Read it as the member who should know least.
 4. Under "Audience and sharing", look at how many members get it, and how many have no address for this way of delivery.
-5. Turn on Enabled and choose Save.
+5. Under "Schedule and delivery", choose "Turn on".
 
 The next edition goes out at the next scheduled time. For one now, choose Generate now. It is sent to everyone at once and is not the preview again but a new text. **A copy that was sent cannot be taken back.**
 
@@ -50,7 +52,7 @@ The next edition goes out at the next scheduled time. For one now, choose Genera
 After the first run, Editions shows it as Published, with how many copies were sent.
 
 - **Failed**: something stopped it, for example a file that is gone. Nothing was sent.
-- **"Incomplete sources" in the edition**: some sources were empty or not reachable, and the rest was used.
+- **"Incomplete sources" in the edition**: some sources could not be read, and the rest was used.
 - **Failed deliveries**: choose "Retry failed deliveries" in the menu of the edition. If a delivery is uncertain, the member may have it already, and then gets it twice.
 
 ## If you are asked to share a source
@@ -78,13 +80,13 @@ Open the same place, choose Manage and then "Stop sharing". From then on the fil
 
 ## Stop getting it
 
-Open Briefings, the cog, then Delivery. Under Group briefings you can turn off the copies ("Mute delivery") and the notices in Istota ("Mute notifications"), for one briefing or for all of the group's. Choose Save. You can still read every edition under Briefings.
+Open Briefings, the cog, then Delivery. Under Group briefings you can turn off the copies ("Mute delivery") and the notices in Istota ("Mute notices"), for one briefing or, in the group's own row, for all of them, later ones too. Choose Save. You can still read every edition under Briefings.
 
 An owner can do it for somebody else with "Excluded members".
 
 ## Stop or delete the briefing
 
-- **Stop:** turn off Enabled and save. Copies that had not gone out are not sent.
+- **Stop:** choose "Turn off" under "Schedule and delivery". Copies that had not gone out are not sent.
 - **Delete:** turn it off first, then choose Delete in the menu at the top. The published editions stay, and members can go on reading them.
 
 ## Related

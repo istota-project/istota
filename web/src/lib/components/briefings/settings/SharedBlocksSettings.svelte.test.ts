@@ -48,6 +48,7 @@ await fillApiDouble(api, {
   putSharedBlock: vi.fn(async () => ({ status: 'ok' })),
 });
 
+import { pickOption, selectName } from '$lib/test/select';
 import SharedBlocksSettings from './SharedBlocksSettings.svelte';
 
 afterEach(() => cleanup());
@@ -56,15 +57,6 @@ async function openMenuItem(name: string) {
   const trigger = await screen.findByLabelText('Shared block actions');
   await fireEvent.keyDown(trigger, { key: 'Enter' });
   await fireEvent.click(await screen.findByRole('menuitem', { name }));
-}
-
-async function pick(trigger: HTMLElement, option: string) {
-  await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
-  await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
-  await fireEvent.click(trigger);
-  const choice = await screen.findByRole('option', { name: option });
-  await fireEvent.pointerUp(choice, { pointerType: 'mouse', button: 0 });
-  await fireEvent.click(choice);
 }
 
 describe('SharedBlocksSettings agent mode', () => {
@@ -78,8 +70,8 @@ describe('SharedBlocksSettings agent mode', () => {
     expect(prompt.rows).toBe(16);
     expect(prompt.value).toBe('Read the front pages and write a linked digest.');
     expect(screen.queryByRole('checkbox', { name: /Trusted/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: '+ Add source' })).toBeNull();
-    expect(screen.queryByRole('textbox', { name: /Directive/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add source' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: /Instructions/ })).toBeNull();
 
     await fireEvent.input(prompt, { target: { value: 'A new prompt.' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save shared block' }));
@@ -108,12 +100,12 @@ describe('SharedBlocksSettings agent mode', () => {
     render(SharedBlocksSettings, { browseOptions: [] });
     await openMenuItem('Edit');
     expect(await screen.findByRole('checkbox', { name: /Trusted/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '+ Add source' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add source' })).toBeTruthy();
 
-    await pick(screen.getByLabelText('Render mode'), 'Agent (research task)');
+    await pickOption(screen.getByRole('button', { name: selectName('Format') }), /^Agent/);
     expect(await screen.findByRole('textbox', { name: /Task prompt/ })).toBeTruthy();
     expect(screen.queryByRole('checkbox', { name: /Trusted/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: '+ Add source' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add source' })).toBeNull();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Save shared block' }));
     await waitFor(() =>

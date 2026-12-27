@@ -56,7 +56,6 @@
   } from '$lib/components/briefings/settings/DuplicateToGroupDialog.svelte';
   import {
     briefingSettingsUrl,
-    channelLabel,
     derivedTitle,
     uniqueName,
   } from '$lib/components/briefings/settings/briefingSettings';
@@ -412,6 +411,7 @@
   }
 
   const menu = $derived.by((): KebabItem[] => {
+    if (groupId && !groupHeading) return [];
     if (groupId && groupTarget?.capabilities.author_briefings) {
       const items: KebabItem[] = [
         {
@@ -458,23 +458,25 @@
     if (view === 'delivery') return 'Delivery';
     if (view === 'shared') return 'Shared blocks';
     if (creating) return 'New briefing';
-    if (groupId) return groupHeading || derivedTitle(groupName);
+    if (groupId) return groupHeading ?? 'Briefings';
     if (personalName) return schedule?.title || derivedTitle(personalName);
     return 'Briefings';
   });
-  let groupHeading = $state('');
+  // Blank while the group editor loads or has failed, so the header waits for it
+  // as it does for the page's own load. Null when there is no such briefing.
+  let groupHeading = $state<string | null>('');
   const description = $derived.by(() => {
     if (view === 'delivery')
       return 'How briefings reach you, and which group briefings you receive.';
     if (view === 'shared')
       return 'Admin only. Content generated once on a schedule and read by any briefing through a Shared source.';
     if (creating) return undefined;
+    if (groupId && !groupHeading) return undefined;
     if (groupId && groupTarget)
       return groupTarget.system_key === 'all_users'
         ? 'All users · generated once and sent to everyone on this installation'
         : `${groupTarget.label} · ${groupTarget.member_count ?? 0} members · generated once and sent to each member`;
-    if (personalName)
-      return `Just me${schedule ? ` · ${channelLabel(schedule.output)}${schedule.enabled ? '' : ' · Off'}` : ''}`;
+    if (personalName) return 'Just me';
     return undefined;
   });
 </script>

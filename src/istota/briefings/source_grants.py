@@ -261,18 +261,25 @@ def revoke_definition_grants(conn, definition_id):
         _revoke_grant(conn, _active_grant(conn, definition_id, row["source_id"]), at)
 
 
-def reconcile_source_grants(conn, config, *, registry_complete):
-    """Config refresh cannot revive consent after a contributor disappears."""
+def lapsed_source_grants(conn, config, *, registry_complete):
+    """The live grants to revoke, as rows, and the owners who lost their account."""
     rows = conn.execute("""SELECT g.definition_id, g.source_id FROM group_briefing_source_grants g
         LEFT JOIN group_members m ON m.id = g.membership_id
         LEFT JOIN groups t ON t.group_id = m.group_id
         WHERE g.revoked_at IS NULL AND (m.ended_at IS NOT NULL OR m.id IS NULL OR t.archived_at IS NOT NULL
         OR EXISTS (SELECT 1 FROM web_auth_identities i WHERE i.user_id = g.owner_id AND i.disabled = 1))""").fetchall()
-    for row in rows:
-        _revoke_grant(conn, _active_grant(conn, row["definition_id"], row["source_id"]), _timestamp())
+    owners = set()
     if registry_complete:
         eligible = eligible_user_ids(conn, config)
         owners = {row["owner_id"] for row in conn.execute("SELECT DISTINCT owner_id FROM group_briefing_source_grants WHERE revoked_at IS NULL")
                   if row["owner_id"] not in eligible}
-        for owner in owners:
-            revoke_owner_grants(conn, owner)
+    return rows, owners
+
+
+def reconcile_source_grants(conn, config, *, registry_complete):
+    """Config refresh cannot revive consent after a contributor disappears."""
+    rows, owners = lapsed_source_grants(conn, config, registry_complete=registry_complete)
+    for row in rows:
+        _revoke_grant(conn, _active_grant(conn, row["definition_id"], row["source_id"]), _timestamp())
+    for owner in owners:
+        revoke_owner_grants(conn, owner)
