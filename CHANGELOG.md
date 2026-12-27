@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The bot's browser now reports Central European time (`Europe/Berlin`) to the sites it opens. It reported New York time before.
 - Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
 - Text messages are sent and checked without the Twilio and Telnyx libraries, which makes the installation about 40 MB smaller. Settings, webhooks and delivery states are the same.
+- Finding the time zone you travelled to uses a smaller library, `tzfpy`, which makes the installation about 60 MB smaller. In Xinjiang the zone is now `Asia/Shanghai`, the official time there, where it was `Asia/Urumqi`.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
 
 ### Removed
