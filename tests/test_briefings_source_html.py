@@ -355,3 +355,15 @@ class TestNewsletterMarkup:
         _normalize("<p>kept</p>" + opened * 20000)
         _normalize("<p>kept</p><script>" + "</script " * 20000)
         assert time.monotonic() - started < 2
+
+    def test_many_ampersands_are_linear(self):
+        """ISSUE-1527."""
+        import time
+        started = time.monotonic()
+        out = html_to_markdown(
+            "<p>" + "word &amp; " * 300_000 + "</p>"
+            '<a href="https://x.com/a?b=1&amp;c=\xb7">\xabreal\xbb</a>'
+        )
+        assert time.monotonic() - started < 6
+        assert out.count("word &") == 300_000
+        assert out.endswith("[\xabreal\xbb](https://x.com/a?b=1&c=%C2%B7)")

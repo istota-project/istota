@@ -19,6 +19,7 @@ from istota.feeds.sanitize import (
     remove_images,
     sanitize_html,
 )
+from istota.lib import html_clean
 
 
 class TestImageIdentity:
@@ -376,6 +377,11 @@ class TestWhatTheParserMustNotLose:
         out = sanitize_html(f'<{tag} x="1"><b>kept</b></{tag}><p>after</p>')
         assert out == "<b>kept</b><p>after</p>"
 
+    @pytest.mark.parametrize("space", ["\xa0", "\x85", "\u2003"])
+    def test_a_script_whose_end_tag_has_another_name(self, space):
+        out = sanitize_html(f"<p>one</p><script>x</script{space}><p>two</p>")
+        assert out.endswith("<p>two</p>")
+
     def test_text_in_svg_and_math(self):
         assert sanitize_html("<p><svg><text>label</text></svg></p>") == "<p>label</p>"
         assert sanitize_html(
@@ -451,6 +457,99 @@ class TestCleaningTwice:
     def test_changes_nothing(self, html):
         once = sanitize_html(html)
         assert sanitize_html(once) == once
+
+
+class TestManyEscapes:
+    """ISSUE-1527. nh3 searches the rest of a text again after each "&" and
+    after each character from U+0080 to U+00BF, so clean_html marks them."""
+
+    @pytest.mark.parametrize("body", [
+        "&amp;" * 20_000 + "a" * 8_000_000,
+        "word &amp; " * 300_000,
+        "\xa0" * 500_000,
+        "\u00a9 " * 500_000,
+        "&copy; " * 500_000,
+    ], ids=["then text", "between words", "nbsp", "sign", "reference"])
+    @pytest.mark.parametrize("wrap", [
+        "<p>{}</p>", '<img src="/a.png" alt="{}">', '<a href="/a?{}">x</a>',
+    ], ids=["text", "alt", "href"])
+    def test_are_linear(self, wrap, body):
+        import time
+        started = time.monotonic()
+        sanitize_html(wrap.format(body))
+        assert time.monotonic() - started < 4
+
+    @pytest.mark.parametrize("html", [
+        # An end tag with nothing open does not end the text around it.
+        "<p>" + ("&amp;" * 300 + "</b x='>&amp;'>") * 2_000,
+        # The filter drops the first candidate, and what is left moves forward.
+        f'<img srcset="javascript:{"a" * 8_000_000} 1x, /{"&amp;b" * 600_000} 2x">',
+    ], ids=["stray tags", "shortened srcset"])
+    def test_are_linear_wherever_they_end_up(self, html):
+        import time
+        started = time.monotonic()
+        sanitize_html(html)
+        assert time.monotonic() - started < 4
+
+    @pytest.mark.parametrize("before", [0, 254, 255])
+    def test_a_host_among_the_first_keeps_its_link(self, before):
+        html = "&nbsp;" * before + '<a href="https://col\xb7legi.test/?a=1&amp;b=2">x</a>'
+        assert sanitize_html(html) == html
+
+    def test_nothing_is_lost(self):
+        link = '<a href="https://x.test/?a=1&amp;b=\xb72">\xabone\xbb &amp; two&nbsp;\xa9</a>'
+        html = f"<p>{link * 1000}</p>"
+        assert sanitize_html(html) == html
+
+    @pytest.mark.parametrize("html", [
+        "<p>a\xa0b &nbsp; &copy; &amp;lt; &unknown; \x01 <b x",
+        "&AMP;&#38;&#x26;&#0038;&#xA0;&#160;&NonBreakingSpace;&#150;&#x81;&raquo;",
+        "<p>&amp;&lt;&amp;&gt;&amp;&quot;</p>",
+        "<table>&amp;<tr>\xa9<td>&nbsp;</table>",
+        "<pre>\n\n&amp;a</pre><pre>&copy;\n</pre>",
+        "<section>&amp;</section><section>\xbb</section>",
+        '<img alt="<iframe> &quot;q&quot; & \xab it\'s > <" src="/a?b=1&copy=2&amp;c">',
+        "<img alt=a&amp;b\xa9 src=/a?b&amp;c>",
+        '<a href="/1?a&b">one&amp;<a href="/2?\xa9">two\xa9</a></a>',
+        "<a&amp;b>x</a&amp;b><p a&amp;b='&amp;'>&copy</p><!-- &amp; -->&amp;",
+        '<img srcset="/a?b&amp;c 1x, javascript:&amp; 2x" src="/a.jpg">',
+        "<script>a && b</script>&amp;<style>\xa9</style><script>&amp;",
+        "if a &amp; <b then \xa9",
+        "<p>one</p><script>x</script\xa0><p>two</p>",
+    ])
+    def test_marked_or_not_the_result_is_the_same(self, monkeypatch, html):
+        from istota.feeds.sanitize import _clean
+        monkeypatch.setattr(html_clean, "_MAX_BARE", 10**9)
+        bare = _clean(html)
+        monkeypatch.setattr(html_clean, "_MAX_BARE", 0)
+        assert _clean(html) == bare
+        assert "\ufdd0" not in bare
+
+    @pytest.mark.parametrize("mark", [
+        "&gt;\ufdd0", ">\ufdd0", "&gt;&#xFDD0;", "&#62;&#0064976;", ">\ufdd0\ufdd0",
+    ])
+    @pytest.mark.parametrize("limit", [0, 10**9])
+    def test_an_author_cannot_write_the_mark(self, monkeypatch, limit, mark):
+        """Taking it out would join up an address nh3 did not see."""
+        monkeypatch.setattr(html_clean, "_MAX_BARE", limit)
+        out = html_clean.clean_html(
+            f'<a href="java{mark}script:alert(1)">x{mark}&amp;</a>',
+            tags={"a"}, attributes={"a": {"href"}}, url_schemes={"https"},
+        )
+        assert "javascript" not in out
+        assert "\ufdd0" not in out
+        assert "&gt;\ufffd" in out
+
+    @pytest.mark.parametrize("spelling", [
+        "java&#115;cript:alert(1)", "java&#x73;cript:alert(1)", "javascript&colon;alert(1)",
+        "&#106;avascript:alert(1)", "java&Tab;script:alert(1)", "java&#10;script:alert(1)",
+    ])
+    def test_a_scheme_spelled_with_references_is_still_judged(self, monkeypatch, spelling):
+        monkeypatch.setattr(html_clean, "_MAX_BARE", 0)
+        assert html_clean.clean_html(
+            f'<a href="{spelling}">x</a>',
+            tags={"a"}, attributes={"a": {"href"}}, url_schemes={"https"},
+        ) == "<a>x</a>"
 
 
 class TestHtmlToText:
