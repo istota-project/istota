@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { CategoryGroup, KebabMenu, ListRow, type KebabItem } from '@minot/ui';
+  import { CategoryGroup, Icon, KebabMenu, ListRow, type KebabItem } from '@minot/ui';
+  import { Folder, TriangleAlert } from '@lucide/svelte';
   import type { WorkspaceConfigFile, WorkspacePin, WorkspacePlace } from '$lib/api';
   import { viewer } from '$lib/fileViewer/store.svelte';
+  import { fileIcon } from './filePresentation';
   import TaskReachIcon from './TaskReachIcon.svelte';
   import { placeForRef, reachesTasks, type TaskReachScope } from './reach';
   let {
@@ -62,6 +64,19 @@
       ? { place: place.id, path: pin.ref.slice(place.view_root!.length).replace(/^\//, '') }
       : null;
   }
+  /** What opening a pin does. Nothing for one that is gone or has nowhere to open. */
+  function target(pin: WorkspacePin) {
+    if (!pin.available) return {};
+    const folder = folderTarget(pin);
+    if (folder)
+      return {
+        href: href(folder.place, folder.path),
+        onclick: (event: MouseEvent) => onNavigate(event, folder.place, folder.path),
+      };
+    if (pin.provider === 'drive')
+      return pin.web_url ? { href: pin.web_url, target: '_blank', rel: 'noopener noreferrer' } : {};
+    return pin.is_dir ? {} : { onclick: () => viewer.openFile(pin.ref) };
+  }
 </script>
 
 <section aria-label="Pinned files">
@@ -72,61 +87,36 @@
     storageKey="workspace:section:pinned"
   >
     {#each pins as pin (pin.id)}
-      {@const folder = folderTarget(pin)}
       {@const pinned = pinPlace(pin)}
       {@const access = pinned?.reach.private ?? null}
       {@const reachId = `task-reach-pin-${pin.id}`}
-      {@const describedBy = access && reachesTasks(access) ? reachId : undefined}
-      {#snippet reach()}
-        {#if access}<TaskReachIcon {access} {botName} id={reachId} scope={pinScope(pinned)} />{/if}
-      {/snippet}
-      {#snippet unavailable()}<span class="caption">Unavailable</span>{/snippet}
-      {#snippet kebab()}
-        <KebabMenu ariaLabel={`Actions for ${pin.name}`} items={actions(pin)} />
-      {/snippet}
-      {#if pin.available && folder}
-        <ListRow
-          class="pin-row"
-          density="sm"
-          href={href(folder.place, folder.path)}
-          title={pin.name}
-          aria-describedby={describedBy}
-          onclick={(event) => onNavigate(event, folder.place, folder.path)}
-          badge={reach}
-          trailing={kebab}>{pin.name}</ListRow
-        >
-      {:else if pin.available && pin.provider === 'drive' && pin.web_url}
-        <ListRow
-          class="pin-row"
-          density="sm"
-          href={pin.web_url}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={pin.name}
-          aria-describedby={describedBy}
-          badge={reach}
-          trailing={kebab}>{pin.name}</ListRow
-        >
-      {:else if pin.available && pin.provider === 'workspace' && !pin.is_dir}
-        <ListRow
-          class="pin-row"
-          density="sm"
-          title={pin.name}
-          aria-describedby={describedBy}
-          onclick={() => viewer.openFile(pin.ref)}
-          badge={reach}
-          trailing={kebab}>{pin.name}</ListRow
-        >
-      {:else}
-        <ListRow
-          class="pin-row"
-          density="sm"
-          title={pin.name}
-          meta={pin.available ? undefined : unavailable}
-          badge={reach}
-          trailing={kebab}><span class="inert">{pin.name}</span></ListRow
-        >
-      {/if}
+      {@const opens = target(pin)}
+      {@const inert = !('href' in opens) && !('onclick' in opens)}
+      <ListRow
+        class="pin-row"
+        title={pin.name}
+        aria-describedby={access && reachesTasks(access) ? reachId : undefined}
+        {...opens}
+      >
+        {#snippet icon()}
+          <span class="pin-icon" class:inert
+            ><Icon icon={pin.is_dir ? Folder : fileIcon(pin.name, pin.mime_type)} size="sm" /></span
+          >
+        {/snippet}
+        <span class:inert>{pin.name}</span>
+        {#snippet mark()}
+          {#if access}
+            <TaskReachIcon {access} {botName} id={reachId} scope={pinScope(pinned)} />
+          {:else if !pin.available}
+            <span class="pin-warning" title="Unavailable"
+              ><Icon icon={TriangleAlert} size="sm" label="Unavailable" /></span
+            >
+          {/if}
+        {/snippet}
+        {#snippet trailing()}
+          <KebabMenu ariaLabel={`Actions for ${pin.name}`} items={actions(pin)} />
+        {/snippet}
+      </ListRow>
     {:else}
       <p class="caption">Pin a file or folder to keep it here.</p>
     {/each}
@@ -134,6 +124,14 @@
 </section>
 
 <style>
+  .pin-icon {
+    display: inline-flex;
+    color: var(--accent-amber);
+  }
+  .pin-warning {
+    display: inline-flex;
+    color: var(--status-warn-fg);
+  }
   .inert {
     color: var(--text-dim);
   }

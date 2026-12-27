@@ -19,7 +19,7 @@ export function sharedFrom(item: SharedFolderPeople): string {
 }
 
 export function accessLabel(access: 'read' | 'write'): string {
-  return access === 'write' ? 'Read and write' : 'Read only';
+  return access === 'write' ? 'Read-write' : 'Read-only';
 }
 
 /** An accepted share's line: file or folder once known, who it is from, the sending server. */

@@ -1,5 +1,6 @@
 import {
   File,
+  FileCode,
   FileText,
   FileImage,
   FileVideo,
@@ -12,7 +13,7 @@ import {
  * the bytes are text is the server's call when the editor loads. */
 export function mayBeText(name: string): boolean {
   const icon = fileIcon(name);
-  return icon === FileText || icon === File;
+  return icon === FileText || icon === FileCode || icon === File;
 }
 
 export function fileIcon(name: string, mime: string | null = null) {
@@ -31,6 +32,7 @@ export function fileIcon(name: string, mime: string | null = null) {
   )
     return FileAudio;
   if (['zip', 'gz', 'tar', '7z', 'rar', 'bz2', 'xz'].includes(ext)) return FileArchive;
+  if (['html', 'css', 'js', 'ts', 'py', 'sh'].includes(ext)) return FileCode;
   if (
     mime?.startsWith('text/') ||
     mime?.startsWith('application/vnd.google-apps.') ||
@@ -39,18 +41,13 @@ export function fileIcon(name: string, mime: string | null = null) {
       'md',
       'markdown',
       'csv',
+      'tsv',
       'log',
       'json',
       'yaml',
       'yml',
       'toml',
       'xml',
-      'html',
-      'css',
-      'js',
-      'ts',
-      'py',
-      'sh',
       'doc',
       'docx',
       'odt',

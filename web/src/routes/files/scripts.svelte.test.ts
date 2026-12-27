@@ -143,7 +143,9 @@ it('shows only scripts in the Scripts view and only prompts in the Prompt files 
   expect(within(main).queryByText('prompts/daily.txt')).toBeNull();
   expect(within(main).getByText('No description')).toBeTruthy();
   expect(within(main).getAllByText('Not used by any job')).toHaveLength(2);
-  expect(within(main).getByRole('note')).toHaveTextContent('missing.sh: HEARTBEAT.md: backup');
+  expect(within(main).getByRole('note')).toHaveTextContent(
+    'missing.sh, used by HEARTBEAT.md: backup',
+  );
   expect(screen.getByRole('navigation', { name: 'Folder path' })).toHaveTextContent('Scripts');
 
   await fireEvent.click(within(section).getByRole('link', { name: /^Prompt files/ }));

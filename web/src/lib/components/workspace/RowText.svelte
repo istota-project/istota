@@ -3,13 +3,14 @@
 
   // The text of a row: its name, the badges that say what state it is in, and the lines
   // below. The badges follow the name, and drop under it where it fills the line.
-  let { name, badges, children }: { name: Snippet; badges?: Snippet; children: Snippet } = $props();
+  let { name, badges, children }: { name: Snippet; badges?: Snippet; children?: Snippet } =
+    $props();
 </script>
 
 <div class="row-text">
   <div class="name">{@render name()}</div>
   {#if badges}<div class="badges">{@render badges()}</div>{/if}
-  <div class="lines">{@render children()}</div>
+  {#if children}<div class="lines">{@render children()}</div>{/if}
 </div>
 
 <style>
