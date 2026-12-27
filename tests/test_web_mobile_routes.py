@@ -505,7 +505,7 @@ async def test_email_code_resumes_mobile_approval(client, configured):
 
 async def test_nextcloud_oauth_state_and_identity_without_email(client, configured, monkeypatch):
     from authlib.integrations.starlette_client import OAuth
-    from httpx import MockTransport, Response
+    from httpx2 import MockTransport, Response
 
     auth.delete_identity(configured._config.db_path, "alice")
     requests = []

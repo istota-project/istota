@@ -15,6 +15,8 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 
 FLOORS = {
+    # The Nextcloud sign-in and the Google connection.
+    "authlib": "1.9.1",
     # The decoder httpx and requests use for `Content-Encoding: br`.
     "brotli": "1.2.1",
     # The CA roots httpx and requests trust.
