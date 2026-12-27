@@ -22,6 +22,7 @@ from istota.feeds import db as feeds_db
 from istota.feeds.models import (
     DEFAULT_SOURCE_POLL_INTERVAL_MINUTES,
     GMAIL_SOURCE_SCHEME,
+    MAX_SOURCE_POLL_INTERVAL_MINUTES,
     MIN_SOURCE_POLL_INTERVAL_MINUTES,
     NEWSLETTER_FEED_SCHEME,
     POLL_CLAIM_SECONDS,
@@ -60,7 +61,7 @@ def add_source(
     ``label_id`` is for a caller that has asked Gmail. Without one the first
     poll resolves the name. Raises ``ValueError`` with text for the user:
     :func:`parse_gmail_source`'s for the label, :class:`SourceError` for a
-    label already added or an interval that is too short.
+    label already added or an interval out of range.
     """
     label = parse_gmail_source(url)
     _check_interval(poll_interval_minutes)
@@ -133,7 +134,7 @@ def update_source(
 
     A new category also takes the newsletters still in the old one. Those the
     user moved elsewhere stay. ``category_id=None`` is no category. Raises
-    :class:`SourceError` for an interval that is too short, ``LookupError``
+    :class:`SourceError` for an interval out of range, ``LookupError``
     for a source that does not exist.
     """
     source = _require_source(conn, source_id)
@@ -180,6 +181,11 @@ def _check_interval(minutes: int) -> None:
             "The shortest time between two checks is "
             f"{MIN_SOURCE_POLL_INTERVAL_MINUTES} minutes."
         )
+    if minutes > MAX_SOURCE_POLL_INTERVAL_MINUTES:
+        raise SourceError(
+            "The longest time between two checks is "
+            f"{MAX_SOURCE_POLL_INTERVAL_MINUTES // (24 * 60)} days."
+        )
 
 
 # -- polling ------------------------------------------------------------------
@@ -201,16 +207,20 @@ def sources_due_for_poll(
     return [_row_to_source(r) for r in rows]
 
 
-def make_due(conn: sqlite3.Connection, source_id: int | None = None) -> list[SourceRecord]:
+def make_due(
+    conn: sqlite3.Connection, source_id: int | None = None, *, release_claim: bool = True,
+) -> list[SourceRecord]:
     """Have the next scheduled run read one source, or every source.
 
-    A claim goes too, as in ``feeds refresh``: one left by a killed poll would
-    hold the source back.
+    ``feeds refresh`` releases a claim too: one left by a killed poll would hold
+    the source back. The web's "Refresh now" does not, as for a feed, since it
+    cannot tell that from a poll still running and would start a second one.
     """
     rows = conn.execute(
-        "UPDATE feed_sources SET next_poll_at = NULL, poll_claimed_until = NULL "
+        "UPDATE feed_sources SET next_poll_at = NULL, "
+        "poll_claimed_until = CASE WHEN ? THEN NULL ELSE poll_claimed_until END "
         "WHERE ? IS NULL OR id = ? RETURNING *",
-        (source_id, source_id),
+        (release_claim, source_id, source_id),
     ).fetchall()
     return [_row_to_source(r) for r in rows]
 

@@ -151,6 +151,11 @@ class TestAdd:
             _add(conn, poll_interval_minutes=4)
         assert _add(conn, poll_interval_minutes=5).poll_interval_minutes == 5
 
+    def test_an_interval_over_a_week_is_refused(self, conn):
+        with pytest.raises(sources.SourceError, match="7 days"):
+            _add(conn, poll_interval_minutes=7 * 24 * 60 + 1)
+        assert _add(conn, poll_interval_minutes=7 * 24 * 60).poll_interval_minutes == 10080
+
     def test_nothing_is_committed(self, conn, path):
         _add(conn)
         with feeds_db.connect(path) as other:

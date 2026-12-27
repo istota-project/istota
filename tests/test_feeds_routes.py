@@ -8,22 +8,30 @@ dependencies to inject a tmp-path-backed FeedsContext. This mirrors how
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from istota.feeds import db as feeds_db
 from istota.feeds import routes, sources
-from istota.feeds.models import EntryRecord, FeedsContext
+from istota.feeds.models import EntryRecord, FeedsContext, FetchedItem
 from istota.feeds.routes import (
     get_user_context,
     require_auth,
     router,
+    verify_origin,
 )
 from istota.feeds.workspace import synthesize_feeds_context
+from istota.mail import gmail_api
+from tests.support.fake_gmail import FakeGmail
+from tests.test_feeds_gmail_token import (
+    DEAD, DRIVE, FULL, READ, TOKEN, WIDE, install,  # noqa: F401 — `install` is a fixture
+)
 
 
 def _save_config(client, body: dict):
@@ -1966,3 +1974,477 @@ class TestTheConfigEndpointNormalizesFeedUrls:
             assert [f.url for f in feeds_db.list_feeds(conn)] == [
                 "arena:example-channel",
             ]
+
+
+# ---------------------------------------------------------------------------
+# Sources: newsletters from Gmail
+# ---------------------------------------------------------------------------
+
+SOURCES = "/istota/api/feeds/sources"
+READ_LATER = "Gmail could not be read. Istota will try again."
+
+
+class Web:
+    """The router over a real config: two users, Google and a Gmail mailbox."""
+
+    def __init__(self, base, mailbox):
+        self.install, self.google, self.mailbox = base, base.google, mailbox
+        self.user = "alice"
+        for user in ("alice", "bob"):
+            with base.feeds(user) as conn:
+                feeds_db.ensure_category(conn, "newsletters")
+                feeds_db.upsert_category(conn, "work", "Work mail")
+                conn.commit()
+        app = FastAPI()
+        app.include_router(router, prefix="/istota/api/feeds")
+        app.dependency_overrides[require_auth] = lambda: {"username": self.user}
+        app.state.istota_config = base.config
+        self.app, self.client = app, TestClient(app)
+
+    def __call__(self, method, path="", **kwargs):
+        return self.client.request(method, SOURCES + path, **kwargs)
+
+    def ok(self, method, path="", **kwargs):
+        response = self(method, path, **kwargs)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def refused(self, status, method, path="", **kwargs):
+        response = self(method, path, **kwargs)
+        assert response.status_code == status, response.text
+        return response.json()
+
+    def page(self):
+        return self.ok("GET")
+
+    def add(self, label_id="Label_1", **body):
+        return self.ok("POST", json={"label_id": label_id, **body})["source"]
+
+    def rows(self, sql, *args, user="alice"):
+        with self.install.feeds(user) as conn:
+            return [dict(r) for r in conn.execute(sql, args)]
+
+    def issue(self, source_id, identity="list:ledger.example.com", title="The Weekly Ledger",
+              text="Good morning.", mid="m1", user="alice"):
+        """An issue as a poll stores it. Returns the feed's id."""
+        now = datetime(2026, 5, 3, tzinfo=timezone.utc)
+        with self.install.feeds(user) as conn:
+            feed_id = sources.route_identity(
+                conn, source_id, identity=identity, title=title,
+                subject="Issue 1", text=text, now=now)
+            if feed_id is not None:
+                sources.store_issue(conn, feed_id, FetchedItem(
+                    guid=f"gmail:{mid}", title="Issue 1", published_at=now.isoformat(),
+                ), now=now)
+            conn.commit()
+        return feed_id
+
+
+@pytest.fixture
+def web(install, monkeypatch):  # noqa: F811 — the imported fixture
+    mailbox = FakeGmail()
+    monkeypatch.setattr(gmail_api, "new_client", lambda: mailbox.client())
+    install.grant(READ, DRIVE)
+    return Web(install, mailbox)
+
+
+@pytest.fixture
+def two(web):
+    """A label with two newsletters: its id, and theirs."""
+    source = web.add(category="newsletters")
+    web.issue(source["id"])
+    web.issue(source["id"], "from:notes@harbour.example.com", "Harbour Notes", mid="m2")
+    harbour, ledger = web.page()["sources"][0]["newsletters"]
+    return source["id"], ledger, harbour
+
+
+class TestSourcesPage:
+    def test_an_empty_page(self, web):
+        assert web.page() == {
+            "access": "ok",
+            "categories": [
+                {"slug": "newsletters", "title": "newsletters"},
+                {"slug": "work", "title": "Work mail"},
+            ],
+            "sources": [],
+        }
+
+    def test_a_source_with_its_newsletters(self, web, two):
+        source_id, ledger, harbour = two
+        with web.install.feeds() as conn:
+            conn.execute(
+                "UPDATE feed_sources SET mailbox = 'alice@mailbox.example', skipped_auth = 1, "
+                "skipped_transactional = 2, skipped_unreadable = 3, last_error = 'Later.', "
+                "last_error_reason = 'gmail_unavailable', error_count = 1, "
+                "last_fetched_at = '2026-05-03T00:00:00+00:00'")
+            conn.commit()
+        page = web("GET")
+        assert page.json()["sources"] == [{
+            "id": source_id, "label_id": "Label_1", "label": "Newsletters",
+            "category": "newsletters", "poll_interval_minutes": 15, "skip_transactional": True,
+            "last_fetched_at": "2026-05-03T00:00:00+00:00", "last_throttled_at": None,
+            "last_error": "Later.", "last_error_reason": "gmail_unavailable", "error_count": 1,
+            "skipped": {"transactional": 2, "auth": 1, "unreadable": 3},
+            "newsletters": [harbour, ledger],
+        }]
+        assert ledger == {
+            "id": ledger["id"], "feed_id": ledger["feed_id"], "title": "The Weekly Ledger",
+            "category": "newsletters", "match_text": "", "removed": False,
+            "last_issue_at": "2026-05-03T00:00:00+00:00",
+        }
+        # Neither the mailbox nor the address an identity is made of.
+        assert "@" not in page.text
+
+    @pytest.mark.parametrize("state,expected", [
+        ("gone", "not_connected"), ("off", "not_connected"), ("drive", "access_not_granted"),
+        ("ceiling", "access_not_granted"), ("refused", "reconnect_needed"), ("full", "ok"),
+    ])
+    def test_access_is_told_without_asking_google(self, web, state, expected):
+        with web.install.framework() as conn:
+            if state == "gone":
+                conn.execute("DELETE FROM google_oauth_tokens")
+            if state == "refused":
+                conn.execute("UPDATE google_oauth_tokens SET refused_at = '2026-05-01T00:00:00Z'")
+        if state == "off":
+            web.install.config.google_workspace.enabled = False
+        if state == "ceiling":
+            web.install.config.google_workspace.scopes = [DRIVE]
+        if state in ("drive", "full"):
+            web.install.grant(DRIVE, *([FULL] if state == "full" else []))
+        assert web.page()["access"] == expected
+        assert web.google.asked == [] and web.mailbox.calls == []
+
+
+class TestGmailLabels:
+    def test_the_users_own_labels_by_name(self, web):
+        web.mailbox.labels.insert(0, {"id": "Label_9", "name": "weekly", "type": "user"})
+        assert web.ok("GET", "/gmail/labels") == {"labels": [
+            {"id": "Label_1", "name": "Newsletters"},
+            {"id": "Label_2", "name": "Private"},
+            {"id": "Label_9", "name": "weekly"},
+        ]}
+        assert web.google.asked == [[READ]]
+        assert [c.url.path.rsplit("/", 1)[-1] for c in web.mailbox.calls] == ["labels"]
+
+    @pytest.mark.parametrize("answer", [
+        httpx.Response(400, json={"error": "invalid_scope", "error_description": "upstream"}),
+        httpx.Response(200, json={"access_token": TOKEN, "scope": f"{READ} {DRIVE}"}),
+        httpx.Response(503, text="upstream"),
+    ])
+    @pytest.mark.parametrize("request_", [
+        ("GET", "/gmail/labels", None), ("POST", "", {"label_id": "Label_1"}),
+    ])
+    def test_without_a_narrow_token_gmail_is_not_asked(self, web, answer, request_, caplog):
+        caplog.set_level("DEBUG")
+        web.google.answer = lambda scopes: answer
+        method, path, body = request_
+        assert web.refused(502, method, path, json=body) == {
+            "error": READ_LATER, "code": "token_error"}
+        assert web.mailbox.calls == [] and web.page()["sources"] == []
+        assert TOKEN not in caplog.text and WIDE not in caplog.text
+
+    @pytest.mark.parametrize("request_", [
+        ("GET", "/gmail/labels", None), ("POST", "", {"label_id": "Label_1"}),
+    ])
+    def test_missing_access_is_named(self, web, request_):
+        method, path, body = request_
+        web.google.answer = lambda scopes: httpx.Response(400, json=DEAD)
+        assert web.refused(409, method, path, json=body) == {
+            "error": "Google needs to be connected again.", "code": "reconnect_needed"}
+        assert web.page()["access"] == "reconnect_needed"
+        web.install.grant(DRIVE)
+        assert web.refused(409, method, path, json=body) == {
+            "error": "Gmail access is not granted. Allow it in Settings.",
+            "code": "access_not_granted"}
+        with web.install.framework() as conn:
+            conn.execute("DELETE FROM google_oauth_tokens")
+        assert web.refused(409, method, path, json=body) == {
+            "error": "Google is not connected. Connect it in Settings.", "code": "not_connected"}
+        assert web.page()["sources"] == [] and web.mailbox.calls == []
+
+    @pytest.mark.parametrize("upstream,status,code", [
+        (401, 409, "reconnect_needed"), (403, 502, "gmail_refused"),
+        (429, 502, "gmail_unavailable"), (500, 502, "gmail_unavailable"),
+    ])
+    def test_gmail_failing_is_told_in_our_own_words(self, web, upstream, status, code, caplog):
+        caplog.set_level("DEBUG")
+        web.mailbox.failures["labels"] = upstream
+        answer = web.refused(status, "GET", "/gmail/labels")
+        assert answer["code"] == code
+        assert answer["error"] in (READ_LATER, "Google needs to be connected again.")
+        assert "@" not in answer["error"] and "backend error" not in caplog.text
+        assert TOKEN not in caplog.text
+
+
+class TestAddingALabel:
+    def test_it_is_checked_with_gmail_stored_and_due(self, web):
+        source = web.add(
+            category="work", poll_interval_minutes=30, skip_transactional=False)
+        assert (source["label"], source["category"]) == ("Newsletters", "work")
+        assert source["poll_interval_minutes"] == 30 and source["skip_transactional"] is False
+        assert web.page()["sources"] == [source]
+        [row] = web.rows("SELECT * FROM feed_sources")
+        assert (row["url"], row["label_id"]) == ("gmail:Newsletters", "Label_1")
+        with web.install.feeds() as conn:
+            assert len(sources.sources_due_for_poll(conn)) == 1
+        assert web.google.asked == [[READ]]
+
+    def test_the_settings_have_defaults(self, web):
+        source = web.add()
+        assert (source["category"], source["poll_interval_minutes"]) == (None, 15)
+        assert source["skip_transactional"] is True
+
+    @pytest.mark.parametrize("label_id", ["INBOX", "Label_404"])
+    def test_a_system_label_and_one_that_is_gone_are_refused(self, web, label_id):
+        answer = web.refused(400, "POST", json={"label_id": label_id})
+        assert answer["code"] == "label_not_found"
+        assert web.page()["sources"] == []
+
+    def test_a_label_already_added_is_refused(self, web):
+        web.add()
+        web.mailbox.labels[1]["name"] = "Renamed"
+        answer = web.refused(400, "POST", json={"label_id": "Label_1"})
+        assert answer == {"error": 'This label is already added, as "Newsletters".'}
+        assert len(web.page()["sources"]) == 1
+
+    @pytest.mark.parametrize("body", [
+        {}, {"label_id": 1}, {"label_id": ""}, [], "Label_1",
+        {"label_id": "Label_1", "category": "nowhere"},
+        {"label_id": "Label_1", "category": 1},
+        {"label_id": "Label_1", "poll_interval_minutes": 4},
+        {"label_id": "Label_1", "poll_interval_minutes": 10**30},
+        {"label_id": "Label_1", "poll_interval_minutes": True},
+        {"label_id": "Label_1", "poll_interval_minutes": "15"},
+        {"label_id": "Label_1", "skip_transactional": "no"},
+    ])
+    def test_a_malformed_request_is_refused(self, web, body):
+        assert web.refused(400, "POST", json=body)["error"]
+        assert web.page()["sources"] == []
+
+    def test_a_body_that_is_not_json(self, web):
+        assert web.refused(400, "POST", content=b"{")["error"]
+
+    def test_the_databases_are_free_while_google_is_asked(self, web):
+        paths = [web.install.config.db_path, web.install.config.module_db_path("alice", "feeds")]
+        free = []
+
+        def check():
+            for path in paths:
+                with sqlite3.connect(path, timeout=0) as other:
+                    other.execute("CREATE TABLE IF NOT EXISTS written_meanwhile (x)")
+                    other.commit()
+                    free.append(other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0])
+
+        given = web.google.answer
+        web.google.answer = lambda scopes: check() or given(scopes)
+        web.mailbox.failures["labels"] = lambda request: check()
+        web.add()
+        assert free == [0, 0, 0, 0]
+
+
+class TestChangingASource:
+    def test_only_what_is_named_changes(self, web, two):
+        source_id, _, harbour = two
+        web.ok("PATCH", f"/{source_id}/newsletters/{harbour['id']}", json={"category": None})
+        source = web.ok("PATCH", f"/{source_id}", json={"category": "work"})["source"]
+        assert (source["category"], source["poll_interval_minutes"]) == ("work", 15)
+        # The one the user moved elsewhere stays there.
+        assert {n["title"]: n["category"] for n in source["newsletters"]} == {
+            "The Weekly Ledger": "work", "Harbour Notes": None}
+        source = web.ok("PATCH", f"/{source_id}", json={
+            "poll_interval_minutes": 60, "skip_transactional": False})["source"]
+        assert (source["category"], source["poll_interval_minutes"]) == ("work", 60)
+        assert source["skip_transactional"] is False
+        assert web.ok("PATCH", f"/{source_id}", json={"category": None})["source"]["category"] is None
+
+    @pytest.mark.parametrize("body", [
+        {"poll_interval_minutes": 1}, {"poll_interval_minutes": None},
+        {"skip_transactional": None}, {"category": "nowhere"}, [],
+    ])
+    def test_a_refused_change_changes_nothing(self, web, two, body):
+        before = web.page()
+        web.refused(400, "PATCH", f"/{two[0]}", json=body)
+        assert web.page() == before
+
+    def test_removing_it_takes_its_feeds_and_their_entries(self, web, two):
+        assert web.ok("DELETE", f"/{two[0]}") == {"status": "ok"}
+        assert web.page()["sources"] == []
+        assert web.rows("SELECT id FROM feeds") == web.rows("SELECT id FROM feed_entries") == []
+        web.refused(404, "DELETE", f"/{two[0]}")
+
+    def test_refresh_makes_it_due_and_leaves_a_poll_its_claim(self, web, two):
+        web.add("Label_2")
+        with web.install.feeds() as conn:
+            conn.execute("UPDATE feed_sources SET next_poll_at = '2099-01-01T00:00:00+00:00', "
+                         "poll_claimed_until = '2099-01-01T00:00:00+00:00'")
+            conn.commit()
+        answer = web.ok("POST", f"/{two[0]}/refresh")
+        assert answer["status"] == "queued" and answer["source"]["id"] == two[0]
+        assert web.rows("SELECT next_poll_at, poll_claimed_until FROM feed_sources ORDER BY id") == [
+            {"next_poll_at": None, "poll_claimed_until": "2099-01-01T00:00:00+00:00"},
+            {"next_poll_at": "2099-01-01T00:00:00+00:00",
+             "poll_claimed_until": "2099-01-01T00:00:00+00:00"},
+        ]
+
+
+class TestChangingANewsletter:
+    def test_title_and_category(self, web, two):
+        source_id, ledger, _ = two
+        source = web.ok("PATCH", f"/{source_id}/newsletters/{ledger['id']}", json={
+            "title": "Ledger", "category": "work"})["source"]
+        assert {**ledger, "title": "Ledger", "category": "work"} in source["newsletters"]
+        reader = web.client.get("/istota/api/feeds").json()
+        assert ("Ledger", "work") in {
+            (f["title"], f["category"]["title"].split()[0].lower()) for f in reader["feeds"]}
+
+    def test_remove_and_restore(self, web, two):
+        source_id, ledger, harbour = two
+        path = f"/{source_id}/newsletters/{ledger['id']}"
+        source = web.ok("POST", f"{path}/remove")["source"]
+        removed = {**ledger, "feed_id": None, "category": None, "last_issue_at": None,
+                   "removed": True}
+        assert source["newsletters"] == [harbour, removed]
+        assert web.issue(source_id, mid="m3") is None
+        web.refused(400, "PATCH", path, json={"title": "Ledger"})
+        source = web.ok("POST", f"{path}/restore")["source"]
+        [restored] = [n for n in source["newsletters"] if n["id"] == ledger["id"]]
+        assert restored["removed"] is False and restored["feed_id"] is not None
+        assert web.issue(source_id, mid="m3") == restored["feed_id"]
+
+    def test_no_issue_is_stored_between_the_check_and_the_change(self, web, two, monkeypatch):
+        """A poll routes and stores in one transaction, so holding the lock from
+        the first read puts it wholly before the removal or after it."""
+        seen, read = [], sources.get_newsletter
+        monkeypatch.setattr(sources, "get_newsletter", lambda conn, nid: (
+            seen.append(conn.in_transaction), read(conn, nid))[1])
+        web.ok("POST", f"/{two[0]}/newsletters/{two[1]['id']}/remove")
+        assert seen[0] is True
+
+    def test_a_feed_deleted_some_other_way_shows_as_removed(self, web, two):
+        with web.install.feeds() as conn:
+            conn.execute("DELETE FROM feeds WHERE id = ?", (two[1]["feed_id"],))
+            conn.commit()
+        assert web.rows("SELECT removed_at FROM feed_newsletters WHERE id = ?", two[1]["id"]) == [
+            {"removed_at": None}]
+        [source] = web.page()["sources"]
+        assert [n["removed"] for n in source["newsletters"]] == [False, True]
+
+    def test_merge(self, web, two):
+        source_id, ledger, harbour = two
+        source = web.ok("POST", f"/{source_id}/newsletters/{harbour['id']}/merge",
+                        json={"into": ledger["id"]})["source"]
+        assert {n["feed_id"] for n in source["newsletters"]} == {ledger["feed_id"]}
+        assert {n["title"] for n in source["newsletters"]} == {"The Weekly Ledger"}
+        assert len(web.rows("SELECT id FROM feed_entries")) == 2
+
+    def test_split(self, web, two):
+        source_id, ledger, _ = two
+        source = web.ok("POST", f"/{source_id}/newsletters/{ledger['id']}/split",
+                        json={"match_text": "Weekend edition", "title": "Weekend"})["source"]
+        [weekend] = [n for n in source["newsletters"] if n["title"] == "Weekend"]
+        assert weekend["match_text"] == "Weekend edition"
+        assert web.issue(source_id, text="The weekend edition.", mid="m3") == weekend["feed_id"]
+
+    @pytest.mark.parametrize("path,body", [
+        ("", {"title": " "}), ("", {"title": None}), ("", {"category": "nowhere"}), ("", []),
+        ("/split", {"match_text": "abc", "title": "Weekend"}), ("/split", {"title": "Weekend"}),
+        ("/split", {"match_text": "Weekend edition"}),
+        ("/merge", {}), ("/merge", {"into": "1"}), ("/merge", {"into": True}),
+    ])
+    def test_a_refused_change_changes_nothing(self, web, two, path, body):
+        before = web.page()
+        method = "POST" if path else "PATCH"
+        answer = web.refused(400, method, f"/{two[0]}/newsletters/{two[1]['id']}{path}", json=body)
+        assert answer["error"] and web.page() == before
+
+    def test_merging_into_what_is_not_there(self, web, two):
+        path = f"/{two[0]}/newsletters/{two[1]['id']}/merge"
+        web.refused(400, "POST", path, json={"into": two[1]["id"]})
+        web.refused(404, "POST", path, json={"into": 999})
+        web.refused(404, "POST", path, json={"into": 10**30})
+
+
+_NEWSLETTER_CHANGES = [
+    ("PATCH", "", {"title": "Taken"}), ("POST", "/remove", None), ("POST", "/restore", None),
+    ("POST", "/merge", {"into": 1}), ("POST", "/split", {"match_text": "Weekend", "title": "Taken"}),
+]
+
+
+class TestWhoseSourceItIs:
+    @pytest.mark.parametrize("method,path,body", [
+        ("PATCH", "", {"category": None}), ("DELETE", "", None), ("POST", "/refresh", None),
+        *[(m, f"/newsletters/{{nid}}{p}", b) for m, p, b in _NEWSLETTER_CHANGES],
+    ])
+    def test_another_users_id_does_not_resolve(self, web, two, method, path, body):
+        before = web.page()
+        web.user = "bob"
+        assert web.page()["sources"] == []
+        path = f"/{two[0]}" + path.format(nid=two[1]["id"])
+        web.refused(404, method, path, json=body)
+        web.user = "alice"
+        assert web.page() == before
+
+    @pytest.mark.parametrize("method,path,body", _NEWSLETTER_CHANGES)
+    def test_a_newsletter_of_another_label_does_not_resolve(self, web, two, method, path, body):
+        other = web.add("Label_2")["id"]
+        before = web.page()
+        web.refused(404, method, f"/{other}/newsletters/{two[1]['id']}{path}", json=body)
+        assert web.page() == before
+
+    def test_the_hosts_checks_hold_on_every_route(self, web):
+        def refuse():
+            raise HTTPException(403, "refused")
+
+        [one, many] = ["/istota/api/feeds/sources", "/istota/api/feeds/sources/"]
+        listed = [
+            (method, route.path) for route in web.app.routes
+            for method in getattr(route, "methods", ())
+            if route.path == one or route.path.startswith(many)
+        ]
+        assert len(listed) == 11
+        web.app.dependency_overrides[verify_origin] = refuse
+        for method, path in listed:
+            path = path.replace("{source_id}", "1").replace("{newsletter_id}", "1")
+            answer = web.client.request(method, path, json={})
+            assert (answer.status_code == 403) is (method != "GET"), (method, path)
+        web.app.dependency_overrides[require_auth] = refuse
+        for method, path in listed:
+            path = path.replace("{source_id}", "1").replace("{newsletter_id}", "1")
+            assert web.client.request(method, path, json={}).status_code == 403
+
+
+class TestSourcesOnTheRestOfThePage:
+    def test_refresh_takes_sources_and_leaves_their_feeds(self, web, two):
+        later = "2099-01-01T00:00:00+00:00"
+        with web.install.feeds() as conn:
+            feeds_db.upsert_feed(
+                conn, url="https://example.com/feed.xml", title=None, site_url=None,
+                source_type="rss", category_id=None, poll_interval_minutes=30)
+            for table in ("feeds", "feed_sources"):
+                conn.execute(f"UPDATE {table} SET next_poll_at = ?, poll_claimed_until = ?",
+                             (later, later))
+            conn.commit()
+        answer = web.client.post("/istota/api/feeds/refresh").json()
+        assert answer == {"status": "queued", "feeds_queued": 1, "sources_queued": 1}
+        assert web.rows("SELECT DISTINCT source_id IS NULL AS own, next_poll_at, "
+                        "poll_claimed_until FROM feeds ORDER BY own") == [
+            {"own": 0, "next_poll_at": later, "poll_claimed_until": later},
+            {"own": 1, "next_poll_at": None, "poll_claimed_until": later},
+        ]
+        assert web.rows("SELECT next_poll_at, poll_claimed_until FROM feed_sources") == [
+            {"next_poll_at": None, "poll_claimed_until": later}]
+
+    def test_the_last_poll_of_a_source_counts(self, web):
+        web.add()
+        with web.install.feeds() as conn:
+            conn.execute("UPDATE feed_sources SET last_fetched_at = '2026-05-03T00:00:00+00:00'")
+            conn.commit()
+        diagnostics = web.client.get("/istota/api/feeds/config").json()["diagnostics"]
+        assert diagnostics["last_poll_at"] == "2026-05-03T00:00:00+00:00"
+
+    def test_an_opml_import_names_what_it_skipped(self, web):
+        web.add()
+        opml = b'<opml version="2.0"><body><outline xmlUrl="gmail:Newsletters"/></body></opml>'
+        answer = web.client.post(
+            "/istota/api/feeds/import-opml", files={"file": ("f.opml", opml, "text/x-opml")})
+        assert answer.json()["feeds_added"] == 0 and answer.json()["feeds_skipped"] == 1

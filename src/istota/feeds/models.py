@@ -40,6 +40,8 @@ DEFAULT_BACKOFF_MAX_MINUTES = 24 * 60
 # A source with nothing new costs one request, so it is read more often.
 DEFAULT_SOURCE_POLL_INTERVAL_MINUTES = 15
 MIN_SOURCE_POLL_INTERVAL_MINUTES = 5
+# Gmail keeps about a week of history; past that every poll is a relisting.
+MAX_SOURCE_POLL_INTERVAL_MINUTES = 7 * 24 * 60
 
 # Per-source-type default poll cadence (minutes). Tumblr and Are.na have
 # tight per-key / per-IP rate limits, so we poll them less aggressively
