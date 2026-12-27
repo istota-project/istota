@@ -181,6 +181,16 @@ def test_no_other_skill_or_verb_gets_one(ready, monkeypatch, skill, args):
     assert ready.google.asked == []
 
 
+@pytest.mark.parametrize("args", [["run-scheduled"], ["poll"], ["list"]])
+def test_no_feeds_process_holds_the_whole_google_connection(ready, monkeypatch, args):
+    """A skill process is given every skill's variables, this one among them,
+    and the feeds' reads what strangers wrote."""
+    ready.run(monkeypatch, skill="kv", skill_args='["list"]')
+    assert WIDE in ready.env.values()
+    ready.run(monkeypatch, skill_args=json.dumps(args))
+    assert WIDE not in ready.env.values()
+
+
 def _cron_job(install):
     with install.framework() as conn:
         return conn.execute(

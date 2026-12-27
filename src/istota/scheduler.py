@@ -3377,6 +3377,10 @@ def _execute_skill_task(
     for name in (GMAIL_TOKEN_VAR, GMAIL_REFUSED_VAR):
         env.pop(name, None)
     env.update(_feeds_gmail_env(config, task, skill_name, skill_args))
+    if skill_name == "feeds":
+        # Every skill's hook ran above. This process parses mail and pages that
+        # strangers wrote, and its own Gmail token is narrowed for that reason.
+        env.pop("GOOGLE_WORKSPACE_CLI_TOKEN", None)
 
     cmd = skill_argv(resolve_skill_module(skill_name, skill_index), skill_args)
     from istota.sandbox.host_paths import skill_file_env
