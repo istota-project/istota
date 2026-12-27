@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ViteDevServer } from 'vite';
 import { mockApi } from '../../../vite-mock-api';
-import type { Relic } from '$lib/api';
+import type { GroupDetail, Relic, RelicList, SharedRelic } from '$lib/api';
 
 function mockServer(prefix = '/istota/api', read: (raw: string) => unknown = JSON.parse) {
   let middleware: (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
@@ -216,4 +216,36 @@ it('keeps what two open pages add to one list, and counts each change once', asy
   expect(text()).toContain('Eggs');
   const version = JSON.parse((await server('GET', `${address}version`)).body as string);
   expect(version.data_version).toBe(2);
+});
+
+it('lists other people’s relics with the title of a page that opens, and none of the user’s own', async () => {
+  const request = mockServer();
+  const { relics, shared_with_you } = (await request('GET', '/relics')).body as RelicList;
+  expect(shared_with_you.some(({ expires_at }) => expires_at === null)).toBe(true);
+  expect(shared_with_you.some(({ title }) => title.length > 100)).toBe(true);
+  const group = async (id: string) => {
+    const detail = (await request('GET', `/groups/${id}`)).body as GroupDetail;
+    return { shared: detail.relics!, members: detail.members.map(({ user_id }) => user_id) };
+  };
+  const groups = [await group('team'), await group('reading-circle')];
+  expect((await group('all-users')).shared).toEqual([]);
+  for (const { shared, members } of groups)
+    for (const { owner } of shared) expect(members).toContain(owner.user_id);
+
+  const open = mockServer('', String);
+  const listed = [...shared_with_you, ...groups.flatMap(({ shared }) => shared)];
+  for (const { title, address, owner } of listed) {
+    const page = (await open('GET', address)).body as string;
+    const view = JSON.parse(/data-view='([^']*)'/.exec(page)![1]);
+    expect(view).toMatchObject({ state: 'open', title });
+    if (owner.user_id !== 'carol') expect(view.line.name).toBe(owner.display_name);
+  }
+  const ids = (some: { id: string }[]) => some.map(({ id }) => id);
+  expect(shared_with_you.every(({ owner }) => owner.user_id !== 'carol')).toBe(true);
+  // What Team lists of the user's own is what its Share dialog names Team in.
+  const own = groups[0].shared.filter(({ owner }: SharedRelic) => owner.user_id === 'carol');
+  expect(ids(own)).toEqual(
+    ids(relics.filter(({ share }) => share?.readers.some(({ id }) => id === 'team'))),
+  );
+  expect(own.length).toBeGreaterThan(0);
 });
