@@ -33,6 +33,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/files` | [Files](files/workspace.md#the-files-page) | Everyone with files |
 | `/notes/new` | [New note](files/workspace.md#quick-notes) | Everyone |
 | `/groups` | [Groups](groups.md) | Members and admins |
+| `/relics` | Your [relics](configuration/core.md#relics): open one, add or remove a device, remove one | Everyone, with relics on |
 | `/briefings` | The latest [briefings](briefings.md) and the archive | Briefings |
 | `/briefings/settings` | Their content, schedule and delivery | Briefings |
 | `/feeds` | [Feed](modules/feeds.md) reader | Feeds |

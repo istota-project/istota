@@ -227,6 +227,8 @@ export interface User {
     sharing_ocm?: boolean;
     /** Settings > Assignments; absent on a server that predates it. */
     assignments?: boolean;
+    /** The Relics page; absent on a server that predates it. */
+    relics?: boolean;
   };
   // null when the operator hasn't enabled encrypted token storage.
   nextcloud_token?: NextcloudTokenStatus | null;
@@ -2786,6 +2788,66 @@ export function getMobilePairing(
 /** Withdraw a code nobody has scanned. The server answers 204 whether or not one was live. */
 export function cancelMobilePairing(id: number): Promise<void> {
   return apiFetch(`/mobile/pairings/${id}`, { method: 'DELETE' });
+}
+
+/** A browser allowed to open one relic without signing in. */
+export interface RelicDevice {
+  id: number;
+  label: string;
+  added_at: string;
+  last_used_at: string | null;
+}
+
+/** A page Istota made for the user. */
+export interface Relic {
+  id: string;
+  name: string;
+  title: string;
+  /** Where it opens, a path on this origin. The server's page, not the app's. */
+  address: string;
+  /** The file it was saved from: below the user's folder, or absolute. */
+  source_path: string;
+  saved_at: string;
+  /** Its file is gone, so it opens nothing until it is saved again. */
+  missing: boolean;
+  devices: RelicDevice[];
+}
+
+export interface RelicList {
+  relics: Relic[];
+  max_devices: number;
+}
+
+/** A one-use link that lets one browser open a relic. */
+export interface RelicDeviceLink {
+  /** Gives access: shown in the dialog, and in no log, address or store. */
+  address: string;
+  /** Seconds left at receipt; counted from receipt, so clock skew does not matter. */
+  expires_in: number;
+  /** The server has no address another device could reach. */
+  this_computer_only: boolean;
+  /** The devices there were when the link was made: a later one came through it. */
+  devices: RelicDevice[];
+}
+
+/** The caller's relics, the last saved first. 404 while `[relics]` is off. */
+export function getRelics(): Promise<RelicList> {
+  return apiFetch('/relics');
+}
+
+/** Delete a relic with its saved data and its devices. */
+export function removeRelic(id: string): Promise<void> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+/** Shut one browser out of a relic, at once. */
+export function removeRelicDevice(id: string, deviceId: number): Promise<void> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/devices/${deviceId}`, { method: 'DELETE' });
+}
+
+/** Make a link for one more device. It ends the relic's last unused one. */
+export function createRelicDeviceLink(id: string): Promise<RelicDeviceLink> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/device-link`, { method: 'POST' });
 }
 
 /** Revoke one device token, leaving the phone's location token alone. 404 for a row that is not the caller's. */

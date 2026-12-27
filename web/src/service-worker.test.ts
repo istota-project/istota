@@ -114,8 +114,9 @@ describe('the service worker router — relics', () => {
     expect(route(`${relic}document`, { mode: 'navigate' })).toBe('passthrough');
     expect(route(`${relic}version`)).toBe('passthrough');
     expect(route(`${base}/relics/viewer-0123456789abcdef.js`)).toBe('passthrough');
-    // Not every address that starts the same way.
+    // The page that lists them is the app's.
     expect(route(`${base}/relics`, { mode: 'navigate' })).toBe('network-first');
+    expect(route(`${base}/relics/`, { mode: 'navigate' })).toBe('network-first');
   });
 });
 

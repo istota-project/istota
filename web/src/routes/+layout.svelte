@@ -468,6 +468,8 @@
     if (user.features.files ?? user.features.workspace) items.push(link('Files', '/files'));
     if (user.features.groups)
       items.push({ ...link('Groups', '/groups/'), active: isActive('/groups') });
+    if (user.features.relics)
+      items.push({ ...link('Relics', '/relics/'), active: isActive('/relics') });
     if (user.features.briefings) {
       items.push({
         ...link('Briefings', '/briefings'),
@@ -540,6 +542,9 @@
           {/if}
           {#if user.features.groups}
             <a href="{base}/groups/" class:active={isActive('/groups')}>Groups</a>
+          {/if}
+          {#if user.features.relics}
+            <a href="{base}/relics/" class:active={isActive('/relics')}>Relics</a>
           {/if}
           {#if user.features.briefings}
             <a
@@ -622,6 +627,7 @@
           isActive('/chat') ||
           isActive('/files') ||
           isActive('/groups') ||
+          isActive('/relics') ||
           isActive('/location') ||
           isActive('/feeds') ||
           isActive('/money') ||

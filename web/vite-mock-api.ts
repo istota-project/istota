@@ -526,6 +526,7 @@ const user = {
     assignments: true,
     sharing: true,
     sharing_ocm: true,
+    relics: process.env.VITE_MOCK_RELICS !== 'off',
   },
 };
 
@@ -9146,6 +9147,177 @@ const relicDeviceHandler: MockHandler = ({ url, method, body }) => {
   return { state: 'redirect', ...common, redirect: MOCK_RELIC_ADDRESS };
 };
 
+// ---- The Relics page (`routes/relics`) ----
+/**
+ * `/relics` lists one relic for each state: one with ten devices and so no room
+ * for more, one with none, one whose file is missing, and one with a title and
+ * a device name that are as long as they get. Three things happen by themselves:
+ *
+ *   - "Reading log": the link of its Add a device is used after 12 seconds, so
+ *     the dialog goes on to say who came in.
+ *   - "Shopping list": its link expires after 10 seconds.
+ *   - A sixth unused link is refused, as on the server: open Add a device on six
+ *     relics in a row.
+ *
+ * `VITE_MOCK_RELICS=empty` starts with none (removing them all gets there too),
+ * `local` is an install whose links open on its own computer alone, and `off` is
+ * `[relics] enabled = false`: no navigation entry, and the page leaves for `/`.
+ */
+const MOCK_RELICS = process.env.VITE_MOCK_RELICS ?? '';
+const MOCK_RELIC_MAX_DEVICES = 10;
+const MOCK_RELIC_JOIN_MS = 12_000;
+
+interface MockRelic {
+  id: string;
+  name: string;
+  title: string;
+  address: string;
+  source_path: string;
+  saved_at: string;
+  missing: boolean;
+  devices: { id: number; label: string; added_at: string; last_used_at: string | null }[];
+}
+
+const mockAgo = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
+let mockRelicDeviceId = 1;
+
+function mockRelicDevice(label: string, added: number, used: number | null) {
+  return {
+    id: mockRelicDeviceId++,
+    label,
+    added_at: mockAgo(added),
+    last_used_at: used === null ? null : mockAgo(used),
+  };
+}
+
+function mockRelic(
+  index: number,
+  name: string,
+  title: string,
+  hours: number,
+  devices: MockRelic['devices'] = [],
+  more: Partial<MockRelic> = {},
+): MockRelic {
+  const id = index.toString(16).padStart(16, '0');
+  return {
+    id,
+    name,
+    title,
+    address: `/istota/relics/${id}/`,
+    source_path: `relics/${name}.html`,
+    saved_at: mockAgo(hours),
+    missing: false,
+    devices,
+    ...more,
+  };
+}
+
+const mockRelics: MockRelic[] =
+  MOCK_RELICS === 'empty'
+    ? []
+    : [
+        mockRelic(1, 'reading-log', 'Reading log', 0.3, [
+          mockRelicDevice('Safari on iPad', 30, 1),
+          mockRelicDevice('Chrome on Android', 700, 90),
+          mockRelicDevice('Safari on iPhone', 1300, null),
+        ]),
+        mockRelic(2, 'trip-plan', 'Trip plan', 5),
+        mockRelic(
+          3,
+          'long-title',
+          'Household budget, bills and savings for the year, with what each account holds, month by month, and what is left over',
+          30,
+          [
+            mockRelicDevice(
+              'Samsung Internet on the Android tablet in the kitchen, which everybody uses',
+              200,
+              3,
+            ),
+          ],
+        ),
+        mockRelic(
+          4,
+          'timetable',
+          'School timetable',
+          80,
+          Array.from({ length: MOCK_RELIC_MAX_DEVICES }, (_, i) =>
+            mockRelicDevice(
+              ['Safari on iPhone', 'Chrome on Windows', 'Firefox on Linux'][i % 3],
+              400 + i * 50,
+              i * 7 + 1,
+            ),
+          ),
+        ),
+        mockRelic(5, 'recipes', 'Recipes', 200, [mockRelicDevice('Safari on iPhone', 500, 210)], {
+          missing: true,
+        }),
+        mockRelic(6, 'shopping', 'Shopping list', 260, [
+          mockRelicDevice('Chrome on Android', 300, 261),
+        ]),
+        mockRelic(7, 'chores', 'Chores', 400),
+        mockRelic(8, 'words', 'Vocabulary trainer', 900),
+      ];
+
+/** The unused links by relic: when each was made and when it ends. */
+const mockRelicLive = new Map<string, { made: number; ends: number }>();
+
+const relicsHandler: MockHandler = ({ url, method }) => {
+  const match = url
+    .split('?')[0]
+    .match(/^\/istota\/api\/relics(?:\/([^/]+)(?:\/(device-link|devices\/(\d+)))?)?$/);
+  if (!match) return undefined;
+  const gone = { __status: 404, error: 'not_found', detail: 'There is no such item.' };
+  if (MOCK_RELICS === 'off') return gone;
+  const [, id, what, deviceId] = match;
+  const now = Date.now();
+  if (id === undefined) {
+    if (method !== 'GET') return undefined;
+    const reading = mockRelics.find((relic) => relic.name === 'reading-log');
+    const link = reading && mockRelicLive.get(reading.id);
+    if (reading && link && now - link.made >= MOCK_RELIC_JOIN_MS) {
+      mockRelicLive.delete(reading.id);
+      reading.devices.unshift(mockRelicDevice('Safari on iPhone', 0, null));
+    }
+    return { max_devices: MOCK_RELIC_MAX_DEVICES, relics: mockRelics };
+  }
+  const relic = mockRelics.find((listed) => listed.id === id);
+  if (!relic) return gone;
+  if (what === undefined && method === 'DELETE') {
+    mockRelics.splice(mockRelics.indexOf(relic), 1);
+    mockRelicLive.delete(id);
+    return { __status: 204 };
+  }
+  if (deviceId !== undefined && method === 'DELETE') {
+    const index = relic.devices.findIndex((device) => device.id === Number(deviceId));
+    if (index < 0) return gone;
+    relic.devices.splice(index, 1);
+    return { __status: 204 };
+  }
+  if (what !== 'device-link' || method !== 'POST') return undefined;
+  if (relic.devices.length >= MOCK_RELIC_MAX_DEVICES)
+    return {
+      __status: 409,
+      error: 'too_many_devices',
+      detail: '10 devices can open this relic already. Remove one first.',
+    };
+  mockRelicLive.delete(id);
+  if ([...mockRelicLive.values()].filter((link) => link.ends > now).length >= 5)
+    return {
+      __status: 409,
+      error: 'too_many_links',
+      detail: 'You have too many unused links open. Use one, or wait for one to expire.',
+    };
+  const expires_in = relic.name === 'shopping' ? 10 : 900;
+  mockRelicLive.set(id, { made: now, ends: now + expires_in * 1000 });
+  const origin = MOCK_RELICS === 'local' ? 'http://127.0.0.1:8181' : 'https://istota.example.com';
+  return {
+    address: `${origin}/istota/secret?token=${mockToken()}`,
+    expires_in,
+    this_computer_only: MOCK_RELICS === 'local',
+    devices: [...relic.devices],
+  };
+};
+
 const MOCK_SIGN_IN_PAGES: Record<string, Record<string, unknown>> = {
   login: { csrf: 'mock-csrf', code_csrf: 'mock-code-csrf', next: null },
   'sign-in-code': { csrf: 'mock-csrf' },
@@ -11822,6 +11994,7 @@ const handlers: MockHandler[] = [
   credentialLinkHandler,
   googleLinkHandler,
   relicDeviceHandler,
+  relicsHandler,
   publicContextHandler,
   signInHandler,
   setPasswordHandler,
