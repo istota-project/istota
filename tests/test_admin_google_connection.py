@@ -666,5 +666,5 @@ class TestConnectingFromALink:
         answer = await client.get("/istota/public/api/context")
         assert answer.status_code == 200
         assert answer.json() == {"state": "ok", "bot_name": "Ada", "mark": None,
-                                 "methods": app._config.web.auth, "sheet": False}
+                                 "methods": app._config.web.auth, "sheet": False, "next": None}
         _assert_public_headers(answer)

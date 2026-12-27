@@ -234,6 +234,18 @@ describe('the set-password page', () => {
     await screen.findByLabelText(/^New password/);
   });
 
+  it('links back to sign-in with the landing key the server recorded', async () => {
+    const [status, body] = context();
+    serve(
+      [404, { state: 'method_off', bot_name: 'Ada' }],
+      [],
+      [status, { ...(body as Record<string, unknown>), next: 'google-connect' }],
+    );
+    render(Page);
+    const back = await screen.findByRole('link', { name: 'Back to sign in' });
+    expect(back.getAttribute('href')).toBe('/login?next=google-connect');
+  });
+
   it('sends the reader to sign in when email sign-in is off', async () => {
     serve([404, { state: 'method_off', bot_name: 'Ada' }]);
     render(Page);

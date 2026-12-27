@@ -383,7 +383,7 @@ class TestGoogleConnectRoute:
     async def test_unauthenticated_connect_redirects_to_login(self, client, app):
         resp = await client.get("/istota/google/connect", follow_redirects=False)
         assert resp.status_code == 302
-        assert resp.headers["location"] == "/istota/login"
+        assert resp.headers["location"] == "/istota/login?next=google-connect"
 
 
 DRIVE_RO = "https://www.googleapis.com/auth/drive.readonly"

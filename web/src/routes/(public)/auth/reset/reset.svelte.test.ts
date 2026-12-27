@@ -27,14 +27,14 @@ type Reply = [number, unknown];
 
 const CONTEXT: Reply = [200, { state: 'ok', bot_name: 'Ada', mark: null, csrf: 'csrf-reset' }];
 
-function serve(answers: Reply[] = []) {
+function serve(answers: Reply[] = [], view: Reply = CONTEXT) {
   calls = [];
   const queue = [...answers];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit = {}) => {
       calls.push({ url, init });
-      if ((init.method ?? 'GET') === 'GET') return json(...CONTEXT);
+      if ((init.method ?? 'GET') === 'GET') return json(...view);
       const [status, body] = queue.shift() ?? [500, { state: 'error' }];
       return json(status, body);
     }),
@@ -83,6 +83,20 @@ describe('the reset page', () => {
     expect(post.url).toBe('/public/api/reset');
     expect(new Headers(post.init.headers).get('X-CSRF-Token')).toBe('csrf-reset');
     expect(JSON.parse(String(post.init.body))).toEqual({ email: 'ada@example.com' });
+  });
+
+  it('links back to sign-in with the landing key the server recorded', async () => {
+    const [status, body] = CONTEXT;
+    serve(
+      [[200, { state: 'sent' }]],
+      [status, { ...(body as Record<string, unknown>), next: 'google-connect' }],
+    );
+    render(Page);
+    const back = () => screen.findByRole('link', { name: 'Back to sign in' });
+    expect((await back()).getAttribute('href')).toBe('/login?next=google-connect');
+    await ask('ada@example.com');
+    await waitFor(() => expect(heading()).toBe('Check your email'));
+    expect((await back()).getAttribute('href')).toBe('/login?next=google-connect');
   });
 
   it.each([

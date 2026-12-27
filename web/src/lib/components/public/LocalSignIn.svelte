@@ -12,12 +12,11 @@
    * is the same: open the app again.
    */
   import { onMount } from 'svelte';
-  import { base } from '$app/paths';
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import { Alert, Button, Field, FormStack, Input, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
-  import { getPublicContext, signInWithLocalCode, webAddress } from '$lib/publicApi';
+  import { getPublicContext, signInAddress, signInWithLocalCode, webAddress } from '$lib/publicApi';
 
   interface Props {
     /** How to leave once signed in. Injected only so a test can see the address. */
@@ -41,6 +40,7 @@
   let botName = $state('Istota');
   let mark = $state<string | null>(null);
   let sheet = $state(false);
+  let signInHref = $state(signInAddress(null));
   let csrf = $state('');
   let code = $state('');
   let busy = $state(false);
@@ -141,6 +141,7 @@
       botName = context.bot_name ?? botName;
       mark = context.mark ?? null;
       sheet = context.sheet === true;
+      signInHref = signInAddress(context.next);
       csrf = context.csrf ?? '';
       loading = false;
       if (context.state !== 'ok') {
@@ -172,7 +173,7 @@
         {/snippet}
       </Alert>
       <div class="local-actions control-row">
-        <Button variant="primary" size="md" href="{base}/login" reload>Back to sign in</Button>
+        <Button variant="primary" size="md" href={signInHref} reload>Back to sign in</Button>
       </div>
     {:else}
       <FormStack as="form" onsubmit={submit}>

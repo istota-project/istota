@@ -18,7 +18,7 @@ from starlette.requests import Request
 
 from istota import db, user_profiles
 from istota.webui import auth as web_auth
-from istota.config import Config, SiteConfig, UserConfig, WebConfig
+from istota.config import Config, GoogleWorkspaceConfig, SiteConfig, UserConfig, WebConfig
 from tests.support import web_sign_in as page
 from tests.support.mail_sends import capture_sends
 
@@ -172,7 +172,7 @@ async def test_a_context_for_no_sign_in_page_hands_out_no_token(client, params):
 async def test_each_sign_in_page_gets_its_own_purpose(client, which, purpose):
     answer = (await page.context(client, which)).json()
     assert session_value(client)[f"csrf.{purpose}"] == answer["csrf"]
-    assert "code_csrf" not in answer and "next" not in answer
+    assert "code_csrf" not in answer and answer["next"] is None
 
 
 async def test_the_shell_never_carries_the_email_first_run_setup_hands_it(client, built):
@@ -315,7 +315,7 @@ async def test_nextcloud_disabled_and_reconnect_revoked(client, configured):
     response = await client.get("/istota/reconnect")
     assert response.status_code in (302, 401)
     if response.status_code == 302:
-        assert response.headers["location"] == "/istota/login"
+        assert response.headers["location"] == "/istota/login?next=nextcloud-connect"
     configured._oauth.nextcloud.authorize_redirect.assert_not_called()
 
 
@@ -981,7 +981,9 @@ async def test_google_routes_refuse_revoked_session(client, configured, monkeypa
     else:
         configured._config.web.auth = ["nextcloud"]
     response = await client.get("/istota/google/" + route)
-    assert response.status_code == 302 and response.headers["location"] == "/istota/login"
+    # The callback is not replayed after a sign-in, so it names no way back.
+    query = "?next=google-connect" if route == "connect" else ""
+    assert response.status_code == 302 and response.headers["location"] == "/istota/login" + query
     google.authorize_redirect.assert_not_awaited()
     google.authorize_access_token.assert_not_awaited()
     write.assert_not_called()
@@ -1343,6 +1345,120 @@ async def test_next_is_consumed_by_the_login_it_was_given_to(client):
 async def test_a_plain_login_page_forgets_an_earlier_next(client):
     await client.get("/istota/login", params={"next": "notes-new"})
     assert (await sign_in(client)).json()["redirect"] == "/istota/"
+
+
+# A connection asked for in a browser with no session goes on after the sign-in
+# (ISSUE-1537). Both routes are a plain GET, so landing on one starts it anew.
+GOOGLE_CONNECT = "/istota/google/connect"
+RECONNECT = "/istota/reconnect"
+CONNECTIONS = "/istota/settings/connections"
+
+
+@pytest.fixture
+def providers(configured):
+    """Both providers' authorize hops, and a Google ceiling with one service on by default."""
+    from fastapi.responses import RedirectResponse
+
+    configured._config.google_workspace = GoogleWorkspaceConfig(
+        enabled=True, client_id="id", client_secret="secret",
+        scopes=["https://www.googleapis.com/auth/drive.readonly"])
+    configured._oauth.google.authorize_redirect = AsyncMock(
+        return_value=RedirectResponse("https://accounts.google.com/authorize", status_code=302))
+    configured._oauth.nextcloud.authorize_redirect = AsyncMock(
+        return_value=RedirectResponse("https://cloud.example.com/authorize", status_code=302))
+    return configured._oauth
+
+
+async def _sent_to_sign_in(client, path):
+    """Open a connect route with no session and follow it to the sign-in page."""
+    sent = await client.get(path)
+    assert sent.status_code == 302
+    await client.get(sent.headers["location"])
+    return sent.headers["location"]
+
+
+async def _code_sign_in(client, configured):
+    configured._config.email.enabled = True
+    with capture_sends() as sent:
+        await page.post(client, page.CODE_REQUEST, {"email": "alice@example.com"},
+                        await page.csrf(client, "login", "code_csrf"))
+    code = re.search(r"^(\d{6})$", sent.calls[-1].mail.body, re.M)[1]
+    return await page.enter_code(client, code)
+
+
+async def _password_sign_in(client, configured):
+    return await page.post(client, page.SIGN_IN, {"email": "alice@example.com", "password": PASSWORD},
+                           await page.csrf(client))
+
+
+@pytest.mark.parametrize("sign_in_with", [_password_sign_in, _code_sign_in])
+@pytest.mark.parametrize("path,key,provider", [
+    (GOOGLE_CONNECT, "google-connect", "google"), (RECONNECT, "nextcloud-connect", "nextcloud")])
+async def test_a_connection_goes_on_after_an_email_sign_in(
+        client, configured, providers, path, key, provider, sign_in_with):
+    assert await _sent_to_sign_in(client, path) == f"/istota/login?next={key}"
+    hop = getattr(providers, provider).authorize_redirect
+    hop.assert_not_called()
+    response = await sign_in_with(client, configured)
+    assert response.json()["redirect"] == path
+    assert "post_login_redirect" not in session_value(client)
+    assert (await client.get(path)).headers["location"].endswith("/authorize")
+    hop.assert_awaited_once()
+
+
+async def test_a_google_connection_goes_on_after_a_nextcloud_sign_in(client, providers):
+    await _sent_to_sign_in(client, GOOGLE_CONNECT)
+    assert (await page.context(client)).json()["next"] == "google-connect"
+    await client.get("/istota/login", params={"go": "1", "next": "google-connect"})
+    assert (await client.get("/istota/callback")).headers["location"] == GOOGLE_CONNECT
+    # Used once: the next sign-in of this browser lands on the start page.
+    assert (await client.get("/istota/callback")).headers["location"] == "/istota/"
+
+
+async def test_a_nextcloud_sign_in_is_the_connection_and_is_not_repeated(client, providers):
+    await _sent_to_sign_in(client, RECONNECT)
+    await client.get("/istota/login", params={"go": "1", "next": "nextcloud-connect"})
+    assert (await client.get("/istota/callback")).headers["location"] == CONNECTIONS
+    providers.nextcloud.authorize_redirect.assert_awaited_once()
+
+
+async def test_a_nextcloud_connection_after_a_password_ends_in_settings(client, configured, providers):
+    await _sent_to_sign_in(client, RECONNECT)
+    assert (await _password_sign_in(client, configured)).json()["redirect"] == RECONNECT
+    await client.get(RECONNECT)
+    assert (await client.get("/istota/callback")).headers["location"] == CONNECTIONS
+    providers.nextcloud.authorize_redirect.assert_awaited_once()
+
+
+async def test_google_with_no_service_chosen_says_so_after_the_sign_in(client, configured, providers):
+    configured._config.google_workspace.scopes = []
+    await _sent_to_sign_in(client, GOOGLE_CONNECT)
+    landing = (await _password_sign_in(client, configured)).json()["redirect"]
+    assert (await client.get(landing)).headers["location"] == f"{CONNECTIONS}?google=no_scopes"
+    providers.google.authorize_redirect.assert_not_called()
+
+
+async def test_google_not_set_up_is_said_before_anybody_signs_in(client, providers):
+    del providers.google
+    answer = await client.get(GOOGLE_CONNECT)
+    assert answer.status_code == 500 and answer.text == "Google Workspace not configured"
+
+
+async def test_a_signed_in_browser_at_the_connect_login_keeps_its_session(client, configured, providers):
+    await sign_in(client)
+    assert (await client.get("/istota/login", params={"next": "google-connect"})).status_code in (200, 503)
+    assert (await client.get("/istota/api/me")).status_code == 200
+    assert (await _password_sign_in(client, configured)).json()["redirect"] == GOOGLE_CONNECT
+
+
+async def test_the_way_back_to_sign_in_keeps_the_connection(client, providers):
+    """The code, reset and error pages link back with the key their context carries."""
+    await _sent_to_sign_in(client, GOOGLE_CONNECT)
+    for name in ("sign-in-code", "reset", ""):
+        assert (await page.context(client, name)).json()["next"] == "google-connect"
+    # Opened with no code request in hand, the code page goes back itself.
+    sent = await client.get("/istota/auth/sign-in-code")
+    assert sent.headers["location"] == "/istota/login?next=google-connect"
 
 
 DEVICE_ID = "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"

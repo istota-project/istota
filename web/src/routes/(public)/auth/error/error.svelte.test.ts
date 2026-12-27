@@ -45,6 +45,11 @@ afterEach(() => {
 });
 
 describe('the error page', () => {
+  it('tries again with the landing key the server recorded', async () => {
+    open('sign_in_declined', { next: 'google-connect' });
+    await waitFor(() => expect(retry()?.getAttribute('href')).toBe('/login?next=google-connect'));
+  });
+
   it.each([
     ['google_not_connected', 'Google wasn’t connected', 'Ask Ada for a new link to try again.'],
     ['google_unavailable', 'Google isn’t set up here', 'Ask whoever runs Ada to set up Google'],

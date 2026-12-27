@@ -143,7 +143,7 @@ class TestTheRoute:
             resp = await client.get("/istota/reconnect", follow_redirects=False)
 
         assert resp.status_code == 302
-        assert resp.headers["location"].endswith("/istota/login")
+        assert resp.headers["location"] == "/istota/login?next=nextcloud-connect"
 
     async def test_it_does_not_touch_the_stored_pair_on_the_way_out(
         self, tmp_path, keyed,
@@ -318,6 +318,8 @@ class TestTheRedirectAllowlist:
 
         assert mod._post_login_target("settings") == "/istota/settings/connections"
         assert mod._post_login_target("notes-new") == "/istota/notes/new/"
+        assert mod._post_login_target("google-connect") == "/istota/google/connect"
+        assert mod._post_login_target("nextcloud-connect") == "/istota/reconnect"
 
     @pytest.mark.parametrize("hostile", [
         "https://evil.example/",

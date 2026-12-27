@@ -128,6 +128,18 @@ describe('the Mac app’s sign-in page', () => {
     expect(JSON.parse(String(posts()[0].init.body))).toEqual({ code: 'typed-code' });
   });
 
+  it('links back to sign-in with the landing key the server recorded', async () => {
+    __history.reset('/istota/auth/local#used');
+    const [status, body] = context();
+    serve(
+      [status, { ...(body as Record<string, unknown>), next: 'google-connect' }],
+      [[400, { state: 'dead' }]],
+    );
+    render(LocalSignIn, { navigate: vi.fn() });
+    const back = await screen.findByRole('link', { name: 'Back to sign in' });
+    expect(back.getAttribute('href')).toBe('/login?next=google-connect');
+  });
+
   it('says a spent code has expired and sends the reader back to sign in', async () => {
     __history.reset('/istota/auth/local#used');
     serve(context(), [[400, { state: 'dead' }]]);

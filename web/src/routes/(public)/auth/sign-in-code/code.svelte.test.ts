@@ -87,6 +87,24 @@ describe('the code page', () => {
     expect(back.getAttribute('href')).toBe('/login');
   });
 
+  it('links back to sign-in with the landing key the server recorded', async () => {
+    serve(
+      [
+        200,
+        { state: 'ok', bot_name: 'Ada', mark: null, csrf: 'csrf-code', next: 'google-connect' },
+      ],
+      [[400, { state: 'dead' }]],
+    );
+    render(Page);
+    const back = await screen.findByRole('link', {
+      name: 'Use a different address or send a new code',
+    });
+    expect(back.getAttribute('href')).toBe('/login?next=google-connect');
+    await enter('123456');
+    const restart = await screen.findByRole('link', { name: 'Back to sign in' });
+    expect(restart.getAttribute('href')).toBe('/login?next=google-connect');
+  });
+
   it('posts the code with the token and goes where the server says', async () => {
     serve(context(), [[200, { state: 'redirect', redirect: '/istota/' }]]);
     const navigate = vi.fn();

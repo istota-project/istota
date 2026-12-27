@@ -272,7 +272,7 @@ A request body under `/istota/api/` may be at most 1 MB. The uploads, and the ro
 
 | Route | Purpose |
 |---|---|
-| `/istota/login` | The sign-in page: the enabled login methods, password and email-code forms (GET); `?go=1` starts Nextcloud sign-in |
+| `/istota/login` | The sign-in page: the enabled login methods, password and email-code forms (GET); `?go=1` starts Nextcloud sign-in, and `?next=` names where to land after it, as a key of `_POST_LOGIN_TARGETS` or a relic's |
 | `/istota/auth/sign-in-code` | The page to enter an emailed code (GET) |
 | `/istota/auth/reset` | The page to request a password-reset link (GET) |
 | `/istota/auth/set-password` | The enrolment or reset page for an emailed link (GET) |
@@ -291,7 +291,8 @@ A request body under `/istota/api/` may be at most 1 MB. The uploads, and the ro
 | `/istota/callback` | Token exchange + identity resolution |
 | `/istota/logout` | End this session (POST). A GET does so only with this install's Origin, for the iOS app; any other only redirects |
 | `/istota/api/me` | User info + features |
-| `/istota/google/connect` | Google OAuth initiation (separate, for the gws skill) |
+| `/istota/reconnect` | Connects Nextcloud again for a signed-in user (GET). With no session it goes to `/istota/login?next=nextcloud-connect`; a Nextcloud sign-in there is the connection, any other comes back here |
+| `/istota/google/connect` | Google OAuth initiation (separate, for the gws skill). With no session it goes to `/istota/login?next=google-connect` and comes back here after the sign-in |
 | `/istota/google/callback` | Google OAuth callback |
 | `/istota/api/google/status` | Google connection status |
 | `/istota/api/google/disconnect` | Remove Google tokens |
