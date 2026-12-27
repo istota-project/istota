@@ -70,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chat leaves offline mode by itself once the server can be reached again. After a dropped connection the "Offline" notice could keep coming back until you reloaded the app. The notice now waits until a gap has lasted three seconds, so a weak connection no longer makes it flicker.
 - An email address that Istota takes from a user's Nextcloud account is now saved in their settings, and only if it is no other user's. This happens once, when a user from `config.toml` is first added to the database without an address, so one you remove stays removed. If two users' accounts have the same address, neither gets it and the log names both.
 - Development tasks are told to keep repository copies, package caches and trial installs on disk. A sandbox's `/tmp` is held in memory, and one task that built its test setup there took 2.8 GB and set off the host memory notice.
+- Posts in Feeds no longer show the code of a script or stylesheet as text. Feed posts and newsletters are now cleaned with `nh3`, which is maintained and faster, in place of `bleach`, which is not maintained any more.
 
 ## [0.59.0] - 2026-12-25
 

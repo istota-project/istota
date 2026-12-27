@@ -24,6 +24,6 @@ The fetch goes through `sandbox/guarded_http.py`: each hop is checked, and priva
 
 ## Content
 
-Are.na uses the v3 API, with a builder for `Text`, `Image`, `Link`, `Embed`, `Attachment` and `Channel`, and a fallback for others. HTML is cleaned with `bleach` when stored and again when served. A provider's iframe is never stored. The page builds the player itself from an allowlist (YouTube, youtube-nocookie, Vimeo), and `autoplay` is not allowed.
+Are.na uses the v3 API, with a builder for `Text`, `Image`, `Link`, `Embed`, `Attachment` and `Channel`, and a fallback for others. HTML is cleaned with `nh3` when stored and again when served. Closed `<script>` and `<style>` elements go with their contents, and any other removed element keeps its text, links and pictures. A provider's iframe is never stored. The page builds the player itself from an allowlist (YouTube, youtube-nocookie, Vimeo), and `autoplay` is not allowed.
 
 `image_dedupe.py` hides repeated pictures when the page is built, within the window and the shown slice. It changes no row.
