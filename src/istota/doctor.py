@@ -480,7 +480,7 @@ def check_model_cli(config: "Config", probe: bool) -> CheckResult:
     """The ``claude`` CLI the subprocess brains exec.
 
     Resolved from the daemon's PATH, matching ``ClaudeCodeBrain``'s own spawn
-    (``["claude", "-p", "-"]``) — a check against a path the brain does not use
+    (``["claude", "-p", ...]``) — a check against a path the brain does not use
     would be asserting about the wrong thing.
 
     Asks the *reachable* set rather than ``brain.kind``, so a deployment whose

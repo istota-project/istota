@@ -45,6 +45,7 @@ from istota.usage import telemetry as usage_types
 from istota.llm.catalog import latest_shipped_id
 from istota.sandbox.process_group import kill_group_if_live
 from ._aliases import CANONICAL_ROLES, split_effort
+from ._cli_input import CliInput
 from ._resolve import (
     DEFAULT_ALIAS,
     DEFAULT_TIER_TARGETS,
@@ -1675,7 +1676,10 @@ class ClaudeCodeBrain:
     def _build_command(
         req: BrainRequest, *, mcp_config_path: Path | None = None,
     ) -> list[str]:
-        cmd = ["claude", "-p", "-"] + build_claude_cli_flags(
+        # On the harness `CliInput` writes the prompt as a JSON message; a
+        # text-only call gets it as plain text, which `-` names.
+        source = ["-"] if mcp_config_path is None else ["--input-format", "stream-json"]
+        cmd = ["claude", "-p", *source] + build_claude_cli_flags(
             req, mcp_config_path=mcp_config_path,
         )
         if req.allowed_tools:
@@ -2129,7 +2133,8 @@ class ClaudeCodeBrain:
         if place_in_cgroup is not None and req.task_cgroup is not None:
             task_cgroup.verify_placement(process.pid, req.task_cgroup)
 
-        # Feed the prompt to stdin on a dedicated thread, started immediately
+        # Feed the prompt to stdin on a dedicated thread (`CliInput`'s own on a
+        # harness run, whose argv asks for JSON messages), started immediately
         # after spawn. The `claude` CLI aborts its stdin read after ~3s
         # ("no stdin data received in 3s, proceeding without it") and then
         # runs with an *empty* prompt — so prompt delivery must not be gated
@@ -2147,8 +2152,14 @@ class ClaudeCodeBrain:
             except (BrokenPipeError, OSError):
                 pass  # process may have exited / closed stdin early
 
-        stdin_thread = threading.Thread(target=_write_stdin, daemon=True)
-        stdin_thread.start()
+        cli_input: CliInput | None = None
+        stdin_thread: threading.Thread | None = None
+        if harness is not None:
+            cli_input = CliInput(process.stdin, req.prompt, None)
+            cli_input.start()
+        else:
+            stdin_thread = threading.Thread(target=_write_stdin, daemon=True)
+            stdin_thread.start()
 
         if harness is not None:
             # `on_pid` already names the tool server, which is what the proxies
@@ -2328,9 +2339,13 @@ class ClaudeCodeBrain:
                     except Exception:
                         logger.debug("cancel_check raised", exc_info=True)
 
+            # Before the wait: a CLI whose stdin is still open does not exit.
+            if cli_input is not None:
+                cli_input.stop()
             process.wait()
             stderr_thread.join(timeout=5)
-            stdin_thread.join(timeout=5)
+            if stdin_thread is not None:
+                stdin_thread.join(timeout=5)
         finally:
             timer.cancel()
 

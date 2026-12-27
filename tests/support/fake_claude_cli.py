@@ -11,11 +11,18 @@ the call results.
 Without `--mcp-config` it is a text-only run and answers with one `result`
 frame. The old wrapped path, where the CLI ran tools itself, is gone.
 
+With `--input-format stream-json` the first line of stdin is the prompt, later
+lines are collected while the run goes on, and the fake exits only at the end of
+stdin, as the pinned CLI does. Without it stdin is read to its end first.
+
 What it does is read from a JSON plan named by `FAKE_CLAUDE_PLAN`, or else
 `plan.json` beside this file (the smoke tier's case: the CLI's environment is
 built from an allowlist and carries no variable of ours):
 
 - `record`: a file to write the argv, cwd, pid and environment to.
+- `record_input`: with stream-json input, a file each message received is
+  appended to as it arrives, one JSON object per line: `pid` (this process's),
+  `at` (`before_result` or `after_result`) and `text`.
 - `init_extra_tools`, `init_drop_tools`, `init_server_status`,
   `init_drop_servers`, `init_extra_servers`: what to misreport in
   `system/init`.
@@ -48,6 +55,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -102,6 +110,35 @@ class _Mcp:
             self.proc.wait(timeout=10)
         except Exception:  # noqa: BLE001
             self.proc.kill()
+
+
+class _MessageInput:
+    """The prompt and the messages after it, from stream-json stdin."""
+
+    def __init__(self, record_path):
+        self._record_path = record_path
+        self.result_printed = False
+        self.prompt = self._receive(sys.stdin.readline())
+        self._thread = threading.Thread(target=self._collect, daemon=True)
+        self._thread.start()
+
+    def _receive(self, line: str) -> str:
+        message = json.loads(line)
+        if message["type"] != "user" or message["message"]["role"] != "user":
+            raise ValueError(f"not a user message: {line[:200]!r}")
+        text = message["message"]["content"]
+        if self._record_path:
+            at = "after_result" if self.result_printed else "before_result"
+            with open(self._record_path, "a") as fh:
+                fh.write(json.dumps({"pid": os.getpid(), "at": at, "text": text}) + "\n")
+        return text
+
+    def _collect(self) -> None:
+        for line in sys.stdin:
+            self._receive(line)
+
+    def wait_for_end(self) -> None:
+        self._thread.join()
 
 
 def _plan_path() -> str:
@@ -182,7 +219,11 @@ def _without_mcp(argv: list[str], plan: dict) -> int:
 def main(argv: list[str]) -> int:
     with open(_plan_path()) as fh:
         plan = json.load(fh)
-    sys.stdin.read()
+    messages = None
+    if _flag(argv, "--input-format") == "stream-json":
+        messages = _MessageInput(plan.get("record_input"))
+    else:
+        sys.stdin.read()
 
     if plan.get("record"):
         with open(plan["record"], "w") as fh:
@@ -275,9 +316,13 @@ def main(argv: list[str]) -> int:
     for mcp in servers:
         mcp.close()
 
+    if messages is not None:
+        messages.result_printed = True
     _emit({"type": "result", "subtype": "success",
            "result": plan.get("result", "\n".join(texts) or "done")})
     time.sleep(plan.get("sleep_after_result", 0))
+    if messages is not None:
+        messages.wait_for_end()
     return int(plan.get("exit", 0))
 
 
