@@ -1,7 +1,7 @@
 """A relic's HTML as it is served, and what in it a browser would not load.
 
 `compose` puts `storage.js` in front of the relic's own scripts, called with
-the saved data. The content policy is in a header, so a script put in the wrong
+the saved data, or `compose_for_visitor` with none, for the viewer to hand over. The content policy is in a header, so a script put in the wrong
 place could break saving and never the sandbox.
 """
 
@@ -27,14 +27,22 @@ _MAX_REF_CHARS = 200
 
 def compose(html: str, data: Mapping[str, str]) -> bytes:
     """``html`` with the storage script in front of its own scripts."""
-    at = _script_position(html)
-    return (html[:at] + _storage_script(data) + html[at:]).encode("utf-8")
-
-
-def _storage_script(data: Mapping[str, str]) -> str:
     # Pairs rather than an object, where a key named `__proto__` is not a key.
     # `json.dumps` leaves ASCII only, so nothing but `<` can matter to the parser.
-    saved = json.dumps(list(data.items())).replace("<", "\\u003c").replace(">", "\\u003e")
+    return _with_storage(html, json.dumps(list(data.items())).replace("<", "\\u003c").replace(">", "\\u003e"))
+
+
+def compose_for_visitor(html: str) -> bytes:
+    """``html`` for somebody who is not its owner: what they saved is in their own browser, not here."""
+    return _with_storage(html, "null")
+
+
+def _with_storage(html: str, saved: str) -> bytes:
+    at = _script_position(html)
+    return (html[:at] + _storage_script(saved) + html[at:]).encode("utf-8")
+
+
+def _storage_script(saved: str) -> str:
     return f"<script>{_STORAGE_FUNCTION}({saved}, {MAX_DATA_BYTES}, {MAX_DATA_KEYS});</script>"
 
 

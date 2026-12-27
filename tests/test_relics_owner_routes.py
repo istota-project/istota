@@ -29,9 +29,12 @@ def profiles(config):
         user_profiles.ensure_profile(config.db_path, user)
 
 
-async def _send(client, method, path, cookies=None, headers=ORIGIN):
+async def _send(client, method, path, cookies=None, headers=ORIGIN, json=None):
     client.cookies.clear()
-    return await client.request(method, f"{API}{path}", cookies=cookies, headers=headers, follow_redirects=False)
+    if json is None and method == "POST" and path.endswith("/share"):
+        json = {"digest": "0" * 64, "version": "this", "days": 30}
+    return await client.request(method, f"{API}{path}", cookies=cookies, headers=headers, follow_redirects=False,
+                                json=json)
 
 
 def _save(config, user, slug):
@@ -46,7 +49,7 @@ def _links(config):
 
 def _writes(relic_id, device_id):
     return [("DELETE", f"/{relic_id}"), ("DELETE", f"/{relic_id}/devices/{device_id}"),
-            ("POST", f"/{relic_id}/device-link")]
+            ("POST", f"/{relic_id}/device-link"), ("POST", f"/{relic_id}/share"), ("DELETE", f"/{relic_id}/share")]
 
 
 # --- the list ------------------------------------------------------------------
@@ -65,6 +68,7 @@ async def test_the_list_holds_the_owner_s_relics_and_their_devices(client, confi
         "source_path": "words.html", "saved_at": saved, "missing": False,
         "devices": [{"id": device.id, "label": "Safari on iPhone",
                      "added_at": device.created_at.replace(" ", "T") + "Z", "last_used_at": None}],
+        "share": None,
     }]}
 
 
@@ -309,3 +313,131 @@ async def test_no_line_of_the_log_holds_the_link(client, config, relic, caplog):
     assert relic.id in ours
     for secret in (_token(answer), "Words", "words.html"):
         assert secret not in ours
+
+
+# --- sharing -------------------------------------------------------------------
+
+
+@pytest.fixture
+def key(monkeypatch):
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+
+
+async def _state(client, relic_id, cookies):
+    return await _get(client, f"{API}/{relic_id}/share", cookies)
+
+
+async def _share(client, relic_id, cookies, digest, version="this", days=30):
+    return await _send(client, "POST", f"/{relic_id}/share", cookies,
+                       json={"digest": digest, "version": version, "days": days})
+
+
+async def test_sharing_gives_an_address_that_opens(client, config, relic, key):
+    alice = await _login(client)
+    before = await _state(client, relic.id, alice)
+    assert before.headers["cache-control"] == "no-store"
+    assert before.json() == {"digest": relic.digest, "share": None, "this_computer_only": False}
+    made = await _share(client, relic.id, alice, relic.digest)
+    assert made.status_code == 200 and made.json() == (await _state(client, relic.id, alice)).json()
+    share = made.json()["share"]
+    address = share.pop("address")
+    assert address.startswith("https://example.com/r/")
+    assert share.pop("expires_at") > share.pop("shared_at")
+    assert share == {"follows": False, "older": False, "missing": False}
+    assert (await _get(client, address.removeprefix("https://example.com"), None, routes.OPENED)).status_code == 200
+
+
+async def test_the_list_says_it_is_shared_and_not_where(client, config, relic, key):
+    alice = await _login(client)
+    address = (await _share(client, relic.id, alice, relic.digest, "later", None)).json()["share"]["address"]
+    answer = await _get(client, API, alice)
+    share = answer.json()["relics"][0]["share"]
+    assert (share["follows"], share["older"], share["expires_at"]) == (True, False, None)
+    assert address.rsplit("/", 1)[1] not in answer.text and "/r/" not in answer.text
+
+
+async def test_the_shared_version_is_older_after_a_save_and_sharing_again_keeps_the_link(client, config, relic, key):
+    alice = await _login(client)
+    address = (await _share(client, relic.id, alice, relic.digest)).json()["share"]["address"]
+    saved = store.save(config.db_path, "alice", slug="words", title="Words", source_path="words.html",
+                       content=b"<!doctype html><h1>New</h1>", max_per_user=50)
+    assert (await _get(client, API, alice)).json()["relics"][0]["share"]["older"] is True
+    state = (await _state(client, relic.id, alice)).json()
+    assert state["share"]["older"] is True and state["digest"] == saved.digest
+    again = (await _share(client, relic.id, alice, saved.digest)).json()["share"]
+    assert (again["address"], again["older"]) == (address, False)
+
+
+async def test_a_page_saved_since_is_not_shared_unseen(client, config, relic, key):
+    alice = await _login(client)
+    # The row can be behind the file after a crash, so the file is what counts.
+    (store.relics_dir(config.db_path) / f"{relic.id}.html").write_bytes(b"<p>new</p>")
+    answer = await _share(client, relic.id, alice, relic.digest)
+    assert (answer.status_code, answer.json()["error"]) == (409, "changed")
+    state = (await _state(client, relic.id, alice)).json()
+    assert state["share"] is None and state["digest"] != relic.digest
+    assert (await _share(client, relic.id, alice, state["digest"])).status_code == 200
+
+
+async def test_stopping_ends_the_link(client, config, relic, key):
+    alice = await _login(client)
+    address = (await _share(client, relic.id, alice, relic.digest)).json()["share"]["address"]
+    assert (await _send(client, "DELETE", f"/{relic.id}/share", alice)).status_code == 204
+    assert (await _get(client, address.removeprefix("https://example.com"), None, routes.OPENED)).status_code == 404
+    assert (await _state(client, relic.id, alice)).json()["share"] is None
+    assert (await _send(client, "DELETE", f"/{relic.id}/share", alice)).status_code == 404
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"digest": "x"}, {"digest": "x", "version": "all", "days": 30}, {"digest": "x", "version": "this", "days": 31},
+    {"digest": "x", "version": "this", "days": True}, {"digest": "x", "version": "this", "days": "30"},
+    {"digest": 5, "version": "this", "days": 30}, {"digest": "x", "version": ["this"], "days": 30},
+    {"digest": "x", "version": "this", "days": 30, "user": "bob"}, [], {"digest": "x" * 2000, "version": "this", "days": 7},
+])
+async def test_only_the_offered_choices_are_taken(client, config, relic, key, body):
+    answer = await _send(client, "POST", f"/{relic.id}/share", await _login(client), json=body)
+    assert (answer.status_code, answer.json()["error"]) == (400, "bad_request")
+    assert store.share_of(config.db_path, "alice", relic.id) is None
+
+
+async def test_the_share_and_the_source_are_the_owner_s_alone(client, config, relic, key):
+    alice, bob = await _login(client), await _login(client, "bob")
+    await _share(client, relic.id, alice, relic.digest)
+    device = {f"istota_relic_{relic.id}": allow(config.db_path, relic)}
+    for what in ("share", "source"):
+        assert (await _get(client, f"{API}/{relic.id}/{what}", alice)).status_code == 200
+        for cookies in (None, device):
+            assert (await _get(client, f"{API}/{relic.id}/{what}", cookies)).status_code == 401
+        theirs = await _get(client, f"{API}/{relic.id}/{what}", bob)
+        assert theirs.status_code == 404
+        assert _seen(theirs) == _seen(await _get(client, f"{API}/{UNKNOWN}/{what}", bob))
+    config.relics.enabled = False
+    for what in ("share", "source"):
+        assert (await _get(client, f"{API}/{relic.id}/{what}", alice)).status_code == 404
+
+
+async def test_the_source_is_text(client, config, relic):
+    answer = await _get(client, f"{API}/{relic.id}/source", await _login(client))
+    assert answer.text == routes.PAGE
+    assert answer.headers["content-type"] == "text/plain; charset=utf-8"
+    assert "default-src 'none'" in answer.headers["content-security-policy"]
+    assert answer.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_a_server_that_cannot_keep_or_show_a_link_shares_nothing(client, config, relic, monkeypatch):
+    alice = await _login(client)
+    monkeypatch.delenv("ISTOTA_SECRET_KEY", raising=False)
+    answer = await _share(client, relic.id, alice, relic.digest)
+    assert (answer.status_code, answer.json()["error"]) == (409, "no_key")
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    monkeypatch.setattr(secret_links, "link_origin", lambda _config: None)
+    answer = await _share(client, relic.id, alice, relic.digest)
+    assert (answer.status_code, answer.json()["error"]) == (409, "no_address")
+    assert store.share_of(config.db_path, "alice", relic.id) is None
+
+
+async def test_no_line_of_the_log_holds_the_address(client, config, relic, key, caplog):
+    caplog.set_level(logging.DEBUG)
+    answer = await _share(client, relic.id, await _login(client), relic.digest)
+    ours = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("istota"))
+    assert relic.id in ours and answer.json()["share"]["address"].rsplit("/", 1)[1] not in ours

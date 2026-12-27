@@ -73,6 +73,16 @@ def viewer_headers(origin: str, document_path: str) -> dict[str, str]:
     return _page_headers(f"frame-src {origin}{document_path}")
 
 
+def source_headers() -> dict[str, str]:
+    """The headers of a relic's HTML shown as text: nothing in it runs or loads, whatever a browser makes of it."""
+    return {
+        "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+
 def message_headers() -> dict[str, str]:
     """The viewer's headers for a page with nothing to frame: a refusal, or why a relic does not open."""
     return _page_headers()

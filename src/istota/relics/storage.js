@@ -3,11 +3,23 @@
 // and each write is also posted to the viewer, which saves it. It hands links
 // to the viewer as well, since the frame can open nothing.
 //
+// Someone the relic was shared with keeps what they enter in their own browser.
+// The server has none of it, so `saved` is null and the viewer leaves the pairs
+// in the frame's name, which is there before any script runs.
+//
 // `document.compose` calls this function. Never write a closing script tag or
 // an HTML comment opener in here.
 (function (saved, maxBytes, maxKeys) {
   "use strict";
   const viewer = window.parent;
+  if (saved === null) {
+    try {
+      saved = JSON.parse(window.name || "[]");
+    } catch {
+      saved = [];
+    }
+    window.name = "";
+  }
   const encoder = new TextEncoder();
   const cost = (key, value) => encoder.encode(key).length + encoder.encode(value).length;
   // The target is the page around the frame, which `frame-ancestors` holds to

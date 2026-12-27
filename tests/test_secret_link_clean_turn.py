@@ -58,6 +58,7 @@ class TestTheLoneSecretLink:
         "istota-credential request-link acme --url 'https://acme.example'",
         CONNECT,
         RELIC,
+        "istota-skill relics share trip-plan",
     ])
     def test_a_lone_link_verb_is_flagged(self, command):
         assert _lone_secret_link("Bash", {"command": command})
@@ -74,6 +75,7 @@ class TestTheLoneSecretLink:
         "echo request-link",
         "istota-skill google_workspace drive files list",
         "istota-skill relics list",
+        "istota-skill relics unshare trip-plan",
         "istota-skill relics save page.html --name link --title x; " + RELIC,
         "istota-skill relay ask bob --request-key q 'What time?'",
     ])

@@ -140,7 +140,7 @@ ingress:
 
 Cloudflare's quick tunnels, on `trycloudflare.com`, do not pass streams of events, so chat does not work well through one.
 
-Turn your proxy's access log off for `/webhooks/`, `/istota/calendar/`, `/istota/relics/`, `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/`. These addresses can carry tokens.
+Turn your proxy's access log off for `/webhooks/`, `/istota/calendar/`, `/istota/relics/`, `/r/`, `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/`. These addresses can carry tokens.
 
 If you change Istota's port later with `istota-stack set-port`, point your program at the new one.
 
@@ -148,7 +148,7 @@ If you change Istota's port later with `istota-stack set-port`, point your progr
 
 **Cloudflare decrypts the traffic.** Its network ends the encryption from your browser and starts another to the tunnel, so Cloudflare can read what passes: passwords, chats and files. If that is not acceptable, use a proxy of your own that has the certificate itself. [About Istota's security](../../explanation/security.md#a-public-name-for-a-local-install) says what else changes.
 
-**Do not put Cloudflare Access, or another login page, in front of the name.** The iPhone app, Overland, calendar apps, phone providers and other servers cannot get past it. If you want Access all the same, it only suits an install that is used from a browser. Give these paths a Bypass policy for everyone: `/webhooks/`, `/istota/calendar/`, `/.well-known/ocm`, `/ocm-provider` and `/ocm/`. The iPhone app would need all of `/istota/`, which leaves nothing for Access to protect. Add `/istota/api/setup/state`, or the check reports Access as a problem.
+**Do not put Cloudflare Access, or another login page, in front of the name.** The iPhone app, Overland, calendar apps, phone providers and other servers cannot get past it. If you want Access all the same, it only suits an install that is used from a browser. Give these paths a Bypass policy for everyone: `/webhooks/`, `/r/`, `/istota/calendar/`, `/.well-known/ocm`, `/ocm-provider` and `/ocm/`. The iPhone app would need all of `/istota/`, which leaves nothing for Access to protect. Add `/istota/api/setup/state`, or the check reports Access as a problem.
 
 ## Know the limits
 

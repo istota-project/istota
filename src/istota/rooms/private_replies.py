@@ -128,10 +128,10 @@ def room_label(room: db.Room | None, *, fallback: str = "a shared room") -> str:
 
 
 KINDS = ("whisper", "confirmation", "proposal", "answer_notice", "pass_on", "secret_link",
-         "assignment", "draft_review", "job_approval")
+         "relic_share", "assignment", "draft_review", "job_approval")
 #: The kinds addressed to the room they land in: the host's own text, sent with
 #: no ``re: <room>`` header.
-_SELF_ADDRESSED_KINDS = ("secret_link", "assignment", "draft_review", "job_approval")
+_SELF_ADDRESSED_KINDS = ("secret_link", "relic_share", "assignment", "draft_review", "job_approval")
 #: The kinds with no park behind them: no bell row is owed by anyone else, so
 #: one that reaches nobody becomes its own `private_note` bell row.
 _UNPARKED_KINDS = ("whisper", "pass_on")
@@ -356,6 +356,10 @@ JOB_APPROVAL_REFERENCE_PREFIX = db.JOB_APPROVAL_REFERENCE_PREFIX
 JOB_APPROVAL_SNAPSHOT = db.JOB_APPROVAL_SNAPSHOT
 
 
+#: The delivery reference of a shared relic's address (`enqueue_relic_share`). It opens for
+#: anyone who has it, so a push preview leaves it out. A model may read it.
+RELIC_SHARE_REFERENCE_PREFIX = "private-relic_share:"
+
 #: The delivery reference of an assignment notice posted to its home room.
 ASSIGNMENT_NOTICE_REFERENCE_PREFIX = "private-assignment:"
 #: The fence around a quoted assignment notice: it carries a wake's words, and
@@ -367,6 +371,11 @@ ASSIGNMENT_NOTICE_LABEL = "assignment notice"
 def is_secret_link_reference(reference: object) -> bool:
     """Whether a `messages.delivery_reference` (or Talk `referenceId`) names a secret link."""
     return isinstance(reference, str) and reference.startswith(SECRET_LINK_REFERENCE_PREFIX)
+
+
+def is_relic_share_reference(reference: object) -> bool:
+    """Whether a `messages.delivery_reference` names the address of a relic its owner shared."""
+    return isinstance(reference, str) and reference.startswith(RELIC_SHARE_REFERENCE_PREFIX)
 
 
 def is_draft_review_reference(reference: object) -> bool:
@@ -841,7 +850,7 @@ def deliver_private(conn, config, *, user_id: str, about_token: str, kind: str,
     delivery_reference = f"private-{kind}:{reference}"
     try:
         dest = _existing(conn, delivery_reference, user_id)
-        if dest is None and kind == "secret_link":
+        if dest is None and kind in ("secret_link", "relic_share"):
             dest = _secret_link_destination(conn, config, user_id, about)
         elif dest is None and kind == "assignment":
             dest = own_room_destination(conn, about, user_id)
@@ -1636,6 +1645,43 @@ def enqueue_secret_link(conn, config, *, actor_user_id: str, task_id: int,
     return {"status": row["state"], "delivered_to": dest.surface}
 
 
+def enqueue_relic_share(conn, config, *, link, share_id: str, text: str) -> str | None:
+    """Queue the address of the relic a ``relic_share`` link shared, to the room the link went to.
+
+    From the page behind the link, in its transaction, so after the task that
+    asked has ended. The daemon sends it (`_claim`), unless the share was
+    stopped by then. Returns the surface it goes to, or None when the user has
+    no private room, which costs the message and never the share.
+    """
+    task = db.get_task(conn, link.task_id)
+    if task is None or task.user_id != link.user_id:
+        return None
+    dest = _secret_link_destination(conn, config, link.user_id, link.room_token)
+    if dest is None:
+        return None
+    try:
+        _store_request(
+            conn, actor_user_id=link.user_id, task_id=link.task_id, request_key=f"relic-share-{link.id}",
+            kind="secret_link", recipient_user_id=link.user_id, text=text, service_body=text, template_body=None,
+            provider="room", binding_fingerprint=_fingerprint(link.user_id, link.room_token),
+            destination={"kind": "private_reply", "about": link.room_token, "user": link.user_id,
+                         "relic_share_id": share_id},
+            task_may_have_ended=True,
+        )
+    except RequestError as exc:
+        logger.warning("the address a link shared was not queued: %s", exc)
+        return None
+    return dest.surface
+
+
+def _claim_relic_share(conn, share_id: object) -> None:
+    if conn.execute(
+        "SELECT 1 FROM relic_shares WHERE id = ? AND (expires_at IS NULL OR expires_at > datetime('now'))",
+        (share_id,),
+    ).fetchone() is None:
+        raise RequestError("link_superseded")
+
+
 PRIVATE_ANSWER_REFERENCE = "private-answer:"
 #: Where a member's own turn can be asked again privately: the surfaces whose
 #: `tasks.prompt` is the member's own words in the room.
@@ -1930,12 +1976,15 @@ def _claim(config, request_id: str, fresh: bool) -> dict | None:
                     raise RequestError("destination_changed")
                 # A link superseded, spent or expired while queued is dead; sending
                 # it would only teach the user to expect links that do not work.
-                if not secret_links.is_live(conn, destination.get("secret_link_id"), user):
+                shared = "relic_share_id" in destination
+                if shared:
+                    _claim_relic_share(conn, destination["relic_share_id"])
+                elif not secret_links.is_live(conn, destination.get("secret_link_id"), user):
                     _, outcome = secret_links.spent_link(conn, destination.get("secret_link_id"))
                     raise RequestError("link_superseded" if outcome == "superseded" else "link_unavailable")
                 delivery = deliver_private(
-                    conn, config, user_id=user, about_token=parent, kind="secret_link",
-                    reference=request_id, body=body,
+                    conn, config, user_id=user, about_token=parent,
+                    kind="relic_share" if shared else "secret_link", reference=request_id, body=body,
                     task_id=row["origin_task_id"],
                 )
                 if delivery.dest is None:
@@ -2009,7 +2058,7 @@ def _finish(config, request_id: str, reason: str) -> None:
     notice = None
     with db.get_db(config.db_path) as conn:
         with write_transaction(conn):
-            row = conn.execute("SELECT kind, requester_user_id FROM whatsapp_skill_requests WHERE id=?",
+            row = conn.execute("SELECT kind, requester_user_id, destination FROM whatsapp_skill_requests WHERE id=?",
                                (request_id,)).fetchone()
             changed = conn.execute(
                 "UPDATE whatsapp_skill_requests SET state=?,error_code=?,closed_at=datetime('now'),"
@@ -2020,6 +2069,8 @@ def _finish(config, request_id: str, reason: str) -> None:
             if changed and row is not None and reason != "link_superseded":
                 what = {"room_post": "Room post", "secret_link": "Secret link"}.get(
                     row["kind"], "Private note")
+                if "relic_share_id" in json.loads(row["destination"] or "{}"):
+                    what = "Address of a shared page"
                 notice = task_alert.write(
                     conn, row["requester_user_id"], dedup_key=f"private-reply-request:{request_id}",
                     title=f"{what} not delivered",

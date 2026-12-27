@@ -222,6 +222,22 @@ location ^~ /istota/relics/ {
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
 }
 
+# A relic somebody shared (/r/<token>): it opens with no account, and the token
+# in the path is the whole credential, so no access log and no starting page. A
+# folder named `r` in an operator's site is behind this location.
+location ^~ /r/ {
+    access_log off;
+    error_log stderr crit;
+    absolute_redirect off;
+    client_max_body_size 1k;
+    proxy_pass http://$upstream_web;
+    proxy_http_version 1.1;
+    proxy_set_header Host $forwarded_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+}
+
 # Open Cloud Mesh, served on this hostname (the stack serves no Nextcloud, so
 # nothing else owns these paths). Present on every install; with
 # `[sharing.ocm] enabled` off the web app answers 404 here. Nextcloud reads

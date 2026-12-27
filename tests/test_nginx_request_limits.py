@@ -97,6 +97,17 @@ def test_a_relics_address_is_logged_nowhere_and_its_saved_data_fits():
     assert "absolute_redirect off;" in body
 
 
+def test_a_shared_relics_address_is_logged_nowhere_and_takes_no_body():
+    from tests.test_web_auth_deployment import nginx_location_for
+
+    for address in (f"/r/{'x' * 43}", f"/r/{'x' * 43}/document"):
+        body = _directives(nginx_location_for(TEMPLATE.read_text(), address))
+        assert "access_log off;" in body
+        assert "error_log stderr crit;" in body
+        assert "proxy_pass http://$upstream_web;" in body
+        assert _cap(body) <= 1024
+
+
 def _location_blocks(path: Path) -> dict[str, str]:
     text = _directives(path.read_text())
     if path == TEMPLATE:

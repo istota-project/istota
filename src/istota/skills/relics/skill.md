@@ -15,12 +15,22 @@ A relic is one HTML file you write, with an address where it opens. Make one whe
 istota-skill relics save <file.html> --name trip-plan --title "Trip plan"
 istota-skill relics list
 istota-skill relics link trip-plan
+istota-skill relics share trip-plan
+istota-skill relics unshare trip-plan
 istota-skill relics remove trip-plan
 ```
 
 Write the file in the user's folder, save it, and give the user the `address` from the answer. Only they can open it: signed in to the web app, or on a phone, tablet or computer they let in. The same `--name` again replaces the page and keeps its address and its saved data, so check `list` before you pick a name for a new one. A scheduled job keeps a dashboard current by saving it again. `remove` deletes the saved data too and cannot be undone, so ask first.
 
 On WhatsApp, SMS or Talk, run `link` after you save a new page. The user gets a message with a link that lets the device they open it on open this page from then on, without signing in. It works once and for a short time, and you never see it, so say that it follows. Once per page is enough: a device that was let in stays in, so do not send another after an update unless the user asks. A scheduled job cannot send one.
+
+## Sharing one with other people
+
+When the user wants somebody else to see a relic, run `share`. It shares nothing by itself: the user gets a message with a link to a page where they look at the relic and choose what is shared and for how long. Say that it follows. Once they have shared it, the address is sent to them, and `list` has it under `shared`, so you can put it in a mail they ask for. Give out only that address: the one from `save` opens for the user alone.
+
+A later save does not reach the people with the link unless the user chose later versions. `list` says when they see an older version; run `share` again if the user wants to share the new one, on the same link. `unshare` stops it for good and needs no approval. A scheduled job can neither share nor read the address.
+
+What the user saved in the page is never shared. A page that shows only saved entries is empty for other people, so put in the file what they should see.
 
 ## Writing the page
 

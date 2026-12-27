@@ -1,5 +1,6 @@
 """`istota-skill relics`: which turns may use it, what `save` takes and refuses, `list`, `link` and `remove`."""
 
+import hashlib
 import os
 import re
 import signal
@@ -18,6 +19,7 @@ from istota.skills._loader import effective_disabled_skills, load_skill_index
 from istota.transport.sms import sms_conversation_token
 from istota.webui import secret_links
 from tests.support.skill_cli import run_skill_main
+from tests.test_relics_shares import share
 
 PAGE = "<!doctype html><title>Trip</title><h1>Słowa</h1>"
 
@@ -108,14 +110,14 @@ REFUSED = {
 }
 
 
-@pytest.mark.parametrize("verb", ["save", "list", "link", "remove"])
+@pytest.mark.parametrize("verb", ["save", "list", "link", "share", "unshare", "remove"])
 @pytest.mark.parametrize("turn", REFUSED)
 def test_a_turn_that_is_not_the_owners_is_refused(config, monkeypatch, verb, turn):
     relic = _made(config)
     path = _page(config, PAGE + "changed")
     monkeypatch.setenv("ISTOTA_TASK_ID", str(REFUSED[turn](config)))
     argv = {"save": ("save", path, "--name", "trip", "--title", "New"),
-            "list": ("list",), "link": ("link", "trip"), "remove": ("remove", "trip")}[verb]
+            "list": ("list",)}.get(verb, (verb, "trip"))
     answer = _run(*argv)
     assert answer["reason"] == "not_allowed_here"
     assert _sent(config) == [] and _links(config) == []
@@ -480,12 +482,112 @@ def test_no_answer_has_a_device_s_cookie_or_key(asking):
     assert cookie not in seen and key not in seen
 
 
+# --- sharing -----------------------------------------------------------------
+
+
+@pytest.fixture
+def key(monkeypatch):
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+
+
+def _shared(cfg, relic, content=PAGE, **how):
+    return share(cfg.db_path, relic, content=content.encode(), **how)[1]
+
+
+def _scheduled(cfg, monkeypatch):
+    task_id = _task(cfg, "scheduled", scheduled_job_id=_job(cfg))
+    with db.get_db(cfg.db_path) as conn:
+        conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+
+
+def test_sharing_from_a_task_shares_nothing(asking, key):
+    relic = _made(asking)
+    answer = _run("share", "trip")
+    [message], [link] = _sent(asking), _links(asking)
+    [token] = re.findall(r"https://istota\.example\.com/istota/secret\?token=([\w-]{40,})", message)
+    assert "“Trip”" in message and "Nothing is shared until you do" in message
+    assert (answer["status"], answer["shared"], answer["delivered_to"]) == ("ok", False, "web")
+    assert token not in str(answer) and "/secret" not in str(answer) and "/r/" not in str(answer)
+    assert (link["intent"], link["user_id"], link["used_at"]) == ("relic_share", "alice", None)
+    params = secret_links.peek(asking.db_path, token).params
+    assert (params["relic_id"], params["digest"]) == (relic.id, relic.digest)
+    assert store.share_of(asking.db_path, "alice", relic.id) is None
+    assert "shared" not in _run("list")["relics"][0]
+
+
+def test_the_link_is_made_for_the_bytes_on_disk(asking):
+    """After a crash the row's digest can be behind its file."""
+    relic = _made(asking)
+    (store.relics_dir(asking.db_path) / f"{relic.id}.html").write_bytes(b"<p>new</p>")
+    _run("share", "trip")
+    [link] = _links(asking)
+    assert hashlib.sha256(b"<p>new</p>").hexdigest() in link["params"]
+
+
+def test_a_task_sends_one_link_to_share_and_one_to_open(asking):
+    _made(asking)
+    assert _run("share", "trip")["status"] == "ok"
+    assert _run("share", "trip")["reason"] == "link_already_sent"
+    assert _run("link", "trip")["status"] == "ok"
+
+
+def test_a_page_with_no_file_is_not_offered(asking):
+    relic = _made(asking)
+    store.delete_files(asking.db_path, relic.id)
+    assert _run("share", "trip")["reason"] == "file_missing"
+    assert _links(asking) == []
+
+
+def test_the_address_is_read_on_the_user_s_own_turn(asking, key):
+    relic = _made(asking)
+    token = _shared(asking, relic)
+    [listed] = _run("list")["relics"]
+    assert listed["shared"].pop("address") == f"https://istota.example.com/r/{token}"
+    assert listed["shared"].pop("until") > relic.created_at
+    assert listed["shared"] == {"versions": "one"}
+    store.save(asking.db_path, "alice", slug="trip", title="Trip", source_path="x", content=b"<p>new</p>",
+               max_per_user=50)
+    assert "older" in _run("list")["relics"][0]["shared"]["note"]
+    _shared(asking, relic, "<p>new</p>", follows=True, days=None)
+    shared = _run("list")["relics"][0]["shared"]
+    assert (shared["versions"], shared["until"]) == ("this and later", "it is stopped")
+    assert "note" not in shared
+
+
+def test_a_scheduled_job_neither_shares_nor_reads_the_address(asking, key, monkeypatch):
+    relic = _made(asking)
+    token = _shared(asking, relic)
+    _scheduled(asking, monkeypatch)
+    answer = _run("list")
+    assert answer["relics"][0]["shared"]["versions"] == "one"
+    assert token not in str(answer) and "/r/" not in str(answer)
+    assert _run("share", "trip")["reason"] == "scheduled_turn"
+    assert _links(asking) == []
+
+
+def test_stopping_needs_no_approval(asking, key):
+    relic = _made(asking)
+    token = _shared(asking, relic)
+    assert _run("unshare", "trip") == {"status": "ok", "name": "trip", "shared": False}
+    assert store.share_for_token(asking.db_path, token) is None
+    assert _run("unshare", "trip")["reason"] == "not_shared"
+    assert _sent(asking) == []
+
+
+def test_somebody_else_s_relic_is_neither_shared_nor_stopped(asking, key):
+    theirs = _made(asking, "theirs", user="bob")
+    token = _shared(asking, theirs)
+    for verb in ("share", "unshare"):
+        assert _run(verb, "theirs")["reason"] == "not_found"
+    assert store.share_for_token(asking.db_path, token) is not None
+    assert _links(asking) == [] and token not in str(_run("list"))
+
+
 # --- the skill's text --------------------------------------------------------
 
 
 def test_the_text_names_only_what_the_program_has():
     text = (Path(skill.__file__).parent / "skill.md").read_text()
     verbs = set(re.findall(r"istota-skill relics ([a-z]+)", text))
-    assert verbs == {"save", "list", "link", "remove"}
-    # The Relics page is not there yet.
-    assert "Add a device" not in text
+    assert verbs == {"save", "list", "link", "share", "unshare", "remove"}

@@ -10,7 +10,9 @@ refused. A guest's and a correspondent's turn, a task nobody asked in a shared
 room and an incognito room get ``not_allowed_here``, and so does a text message
 unless the user added `relics` to what those may reach. `link` then also asks
 what every link of this kind asks (`webui.secret_links.turn_refusal`), so a
-scheduled job sends none, and its answer never holds the link.
+scheduled job sends none, and its answer never holds the link. `share` asks the
+same and shares nothing: it sends the user a link to the page where they decide.
+`list` gives the address of a shared relic on those same turns alone.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import os
 from typing import TYPE_CHECKING, NoReturn
 
 from istota.confirmations import flatten
-from istota.relics import check, document, store
+from istota.relics import check, document, sharing, store
 from istota.rooms.egress import visible_line
 from istota.sandbox.host_paths import open_resolved, user_workspace_root
 from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
@@ -150,24 +152,42 @@ def cmd_save(args: argparse.Namespace) -> dict:
             "address": _address(config, relic)}
 
 
+def _shared(config: Config, relic: store.Relic, *, with_address: bool) -> dict | None:
+    share = store.share_of(config.db_path, relic.user_id, relic.id)
+    if share is None:
+        return None
+    said = {"versions": "this and later" if share.follows else "one", "until": share.expires_at or "it is stopped"}
+    if share.missing or (not share.follows and share.digest != relic.digest):
+        said["note"] = ("the shared copy is gone and the link opens nothing" if share.missing
+                        else "the shared version is older than the saved one") + "; `relics share` offers the new one"
+    address = sharing.address_of(config, share) if with_address else None
+    return {**said, "address": address} if address else said
+
+
 def cmd_list(args: argparse.Namespace) -> dict:
     config, user_id = _caller()
+    task_id = calling_task_id()
+    # The address opens for anybody, so a scheduled job is not given it.
+    own_turn = task_id is not None and secret_links.turn_refusal(config, user_id, task_id) is None
     listed = []
     for relic in store.list_for_user(config.db_path, user_id):
         entry = {"name": relic.slug, "title": relic.title, "saved": relic.updated_at,
                  "address": _address(config, relic)}
         if relic.missing:
             entry["save_again_from"] = relic.source_path
+        shared = _shared(config, relic, with_address=own_turn)
+        if shared:
+            entry["shared"] = shared
         listed.append(entry)
     return {"status": "ok", "relics": listed}
 
 
-def _once_per_task(task_id: int, relic_id: str):
-    """The ``check`` for `issue_and_queue`: a task sends the user one link to one relic, used or not."""
+def _once_per_task(task_id: int, intent: str, relic_id: str):
+    """The ``check`` for `issue_and_queue`: a task sends the user one link of a kind to one relic, used or not."""
     def check(conn) -> None:
         if conn.execute(
-            "SELECT 1 FROM secret_links WHERE task_id = ? AND intent = 'relic_device' "
-            "AND json_extract(params, '$.relic_id') = ? LIMIT 1", (task_id, relic_id),
+            "SELECT 1 FROM secret_links WHERE task_id = ? AND intent = ? "
+            "AND json_extract(params, '$.relic_id') = ? LIMIT 1", (task_id, intent, relic_id),
         ).fetchone():
             raise secret_links.LinkRefused(
                 "link_already_sent", "a link was already sent for this request; the user should use that one")
@@ -175,34 +195,69 @@ def _once_per_task(task_id: int, relic_id: str):
     return check
 
 
-def cmd_link(args: argparse.Namespace) -> dict:
-    config, user_id = _caller()
-    relic = _named(config, user_id, args.name)
-    if relic is None:
-        raise Refusal("not_found", _NO_SUCH_NAME)
+def _own_turn(config: Config, user_id: str) -> int:
+    """The calling task's id, once it may have a link sent."""
     task_id = calling_task_id()
     if task_id is None:
         raise Refusal("not_allowed_here", "only the user's own turn can ask for a link")
     refused = secret_links.turn_refusal(config, user_id, task_id) or secret_links.origin_refusal(config)
     if refused:
         raise Refusal(refused.reason, refused.message)
-    if len(store.list_devices(config.db_path, user_id, relic.id)) >= store.MAX_DEVICES:
-        raise Refusal("too_many_devices", f"{store.MAX_DEVICES} devices can open this relic already, the most it "
-                                          "may have; the user has to remove one in the web app, under Relics")
+    return task_id
+
+
+def _send_link(config: Config, relic: store.Relic, task_id: int, intent: str, template: str, **params: str) -> dict:
     # The agent chose the title, and the message is the host's.
     title = visible_line(flatten(relic.title))
 
     def compose(address: str, expires: str, r) -> str:
-        return r("link.relic.device", title=title, address=address, expires=expires)
+        return r(template, title=title, address=address, expires=expires)
 
     try:
         link, delivered_to = secret_links.issue_and_queue(
-            config, user_id=user_id, task_id=task_id, intent="relic_device", params={"relic_id": relic.id},
-            compose=compose, check=_once_per_task(task_id, relic.id))
+            config, user_id=relic.user_id, task_id=task_id, intent=intent, params={"relic_id": relic.id, **params},
+            compose=compose, check=_once_per_task(task_id, intent, relic.id))
     except secret_links.LinkRefused as exc:
         raise Refusal(exc.reason, exc.message) from None
     return {"status": "ok", "name": relic.slug, "expires_at": secret_links.iso_expiry(link),
             "delivered_to": delivered_to}
+
+
+def cmd_link(args: argparse.Namespace) -> dict:
+    config, user_id = _caller()
+    relic = _named(config, user_id, args.name)
+    if relic is None:
+        raise Refusal("not_found", _NO_SUCH_NAME)
+    task_id = _own_turn(config, user_id)
+    if len(store.list_devices(config.db_path, user_id, relic.id)) >= store.MAX_DEVICES:
+        raise Refusal("too_many_devices", f"{store.MAX_DEVICES} devices can open this relic already, the most it "
+                                          "may have; the user has to remove one in the web app, under Relics")
+    return _send_link(config, relic, task_id, "relic_device", "link.relic.device")
+
+
+def cmd_share(args: argparse.Namespace) -> dict:
+    """Shares nothing: the user gets a link to the page where they look at the relic and decide."""
+    config, user_id = _caller()
+    relic = _named(config, user_id, args.name)
+    if relic is None:
+        raise Refusal("not_found", _NO_SUCH_NAME)
+    task_id = _own_turn(config, user_id)
+    digest = store.document_digest(config.db_path, relic.id)
+    if digest is None:
+        raise Refusal("file_missing", f"the relic's file is gone; save it again from {relic.source_path}")
+    return {**_send_link(config, relic, task_id, "relic_share", "link.relic.share", digest=digest),
+            "shared": False, "next": "the user decides on the page behind the link; `relics list` has the "
+                                     "address once they did"}
+
+
+def cmd_unshare(args: argparse.Namespace) -> dict:
+    config, user_id = _caller()
+    relic = _named(config, user_id, args.name)
+    if relic is None:
+        raise Refusal("not_found", _NO_SUCH_NAME)
+    if not store.unshare(config.db_path, user_id, relic.id):
+        raise Refusal("not_shared", "this relic is not shared")
+    return {"status": "ok", "name": relic.slug, "shared": False}
 
 
 def cmd_remove(args: argparse.Namespace) -> dict:
@@ -223,6 +278,10 @@ def build_parser() -> argparse.ArgumentParser:
     verbs.add_parser("list", help="The user's relics, the last saved first")
     link = verbs.add_parser("link", help="Send the user a one-use link that opens a relic without signing in")
     link.add_argument("name")
+    share = verbs.add_parser("share", help="Send the user a one-use link to the page where they can share a relic")
+    share.add_argument("name")
+    unshare = verbs.add_parser("unshare", help="Stop sharing a relic; its public link never works again")
+    unshare.add_argument("name")
     remove = verbs.add_parser("remove", help="Delete a relic and what was saved in it")
     remove.add_argument("name")
     return parser
@@ -230,5 +289,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_and_resolve(build_parser(), argv)
-    verbs = {"save": cmd_save, "list": cmd_list, "link": cmd_link, "remove": cmd_remove}
+    verbs = {"save": cmd_save, "list": cmd_list, "link": cmd_link, "share": cmd_share,
+             "unshare": cmd_unshare, "remove": cmd_remove}
     run_skill_cli(verbs, args, on_exception=_on_exception)

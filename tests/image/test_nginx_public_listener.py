@@ -114,6 +114,8 @@ def test_the_no_log_locations_hold_at_the_public_name(stack):
     _ask(stack, "/istota/chat?seen=LOGGED-ONE")
     _ask(stack, "/istota/auth/set-password?token=SENTINEL-LINK")
     _ask(stack, "/istota/public/api/x?token=SENTINEL-LINK")
+    _, _, body = _ask(stack, "/r/SENTINEL-LINK")
+    assert body.strip() == f"proto=https host={PUBLIC} uri=/r/SENTINEL-LINK"
 
     logs = _logs(stack)
     assert "LOGGED-ONE" in logs

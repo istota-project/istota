@@ -53,7 +53,7 @@ Everything crosses the hop from the proxy to the stack: passwords, session cooki
    - Caddy, HAProxy and Traefik do it by default.
 
 5. Allow request bodies as large as the uploads you allow, [100 MB by default](../../reference/stack.md#upload-limits), and pass them on without storing them first (nginx: `proxy_request_buffering off;`). Otherwise the proxy keeps a whole upload before Istota can refuse it. Give `/istota/auth/` and `/istota/public/api/`, which anyone can post to, a limit as small as the stack's own.
-6. Keep `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/` out of the proxy's access log, or leave query strings out of it. Do the same for `/webhooks/location` and `/istota/relics/`, and keep `/istota/calendar/` out altogether, since its token is in the path. Their addresses carry tokens that give access. nginx applies a location's log setting only once it has read the headers, so a malformed request is logged by the server block's `access_log`. Give that one a format without the address.
+6. Keep `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/` out of the proxy's access log, or leave query strings out of it. Do the same for `/webhooks/location` and `/istota/relics/`, and keep `/istota/calendar/` and `/r/` out altogether, since their token is in the path. Their addresses carry tokens that give access. nginx applies a location's log setting only once it has read the headers, so a malformed request is logged by the server block's `access_log`. Give that one a format without the address.
 
 Istota sends its own `Content-Security-Policy`, `Referrer-Policy` and `X-Content-Type-Options`. Let the proxy pass them on, and do not have it set these itself. A page of another site, such as a dashboard, cannot show Istota in a frame. Link to it instead.
 
@@ -84,7 +84,7 @@ sudo istota-stack host-env SITE_DIR=/srv/app/istota/site
 sudo istota-stack up
 ```
 
-The app keeps its own paths, such as `/istota/` and `/webhooks/`. The bot cannot write to the site, so it changes only when you copy files. Its browser and page reader do not open the site, because it is at Istota's own address. A file or directory whose name starts with a dot is never served.
+The app keeps its own paths, such as `/istota/`, `/webhooks/` and `/r/`, the address of a shared relic. A folder with one of those names in the site cannot be reached. The bot cannot write to the site, so it changes only when you copy files. Its browser and page reader do not open the site, because it is at Istota's own address. A file or directory whose name starts with a dot is never served.
 
 The site has the same address as the web UI, so a script on it runs with the web UI's access: it can read and change anything that a visitor who is signed in to Istota can. Put only pages and scripts there that you would trust with your own account, and leave out third-party scripts such as analytics or ads. Host any other site under a name of its own.
 

@@ -393,6 +393,8 @@ ADDRESSES = [
     f"/istota/calendar/{SENTINEL}.ics",
     f"/webhooks/location?token={SENTINEL}",
     f"/istota/relics/0123456789abcdef/?k={SENTINEL}",
+    f"/r/{SENTINEL}",
+    f"/r/{SENTINEL}/document",
 ]
 
 

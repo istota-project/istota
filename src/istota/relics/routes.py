@@ -48,6 +48,7 @@ _COOKIE_SECONDS = store.DEVICE_DAYS * 86400
 _ICONS = [
     {"src": f"/istota/logo-{size}.png", "sizes": f"{size}x{size}", "type": "image/png"} for size in (192, 512)
 ]
+NO_VIEWER = "This page isn't available here. Ask whoever runs Istota to build the web app."
 _ASSET_TYPES = {"js": "text/javascript", "css": "text/css"}
 
 
@@ -147,18 +148,17 @@ def _viewer_page(relic_id: str, request: Request, config, access: Access | None,
     files = viewer.assets()
     if files is None:
         logger.warning("no relic can open: the web build has no viewer")
-        return Response("This page isn't available here. Ask whoever runs Istota to build the web app.",
-                        status_code=503, media_type="text/plain", headers=policy.message_headers())
+        return Response(NO_VIEWER, status_code=503, media_type="text/plain", headers=policy.message_headers())
     sign_in = "/istota/login" + (f"?next=relic-{relic_id}" if store.valid_id(relic_id) else "")
     if access is None:
-        return _message(files, "refused", "This opens only for its owner", config, 404, sign_in=sign_in)
+        return message_page(files, "refused", "This opens only for its owner", config, 404, sign_in=sign_in)
     relic = access.relic
     # The document would be refused for the same reason, inside the frame.
     if policy.document_request_refusal(request.headers) == "no_fetch_metadata":
-        return _message(files, "old_browser", relic.title, config)
+        return message_page(files, "old_browser", relic.title, config)
     if relic.missing:
         logger.warning("relic %s not shown: file_missing", relic_id)
-        return _message(files, "missing", relic.title, config)
+        return message_page(files, "missing", relic.title, config)
     if origin is None:
         logger.warning("relic %s not shown: no_origin", relic_id)
         return Response("Not found", status_code=404, media_type="text/plain", headers=policy.message_headers())
@@ -172,7 +172,9 @@ def _viewer_page(relic_id: str, request: Request, config, access: Access | None,
                     headers=policy.viewer_headers(origin, view["document"]))
 
 
-def _message(files: viewer.Assets, state: str, title: str, config, status: int = 200, **fields: str) -> Response:
+def message_page(
+    files: viewer.Assets, state: str, title: str, config, status: int = 200, **fields: str,
+) -> Response:
     """A page with no frame. ``state`` names the text `web/src/relic-viewer/Message.svelte` shows."""
     view = {"state": state, "bot_name": config.bot_name if config else "Istota", **fields}
     return Response(viewer.page(view, title, files), status_code=status, media_type="text/html; charset=utf-8",

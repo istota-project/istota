@@ -162,7 +162,8 @@ def _lone_secret_link(name: str, input_data: dict) -> bool:
     argv = _lone_command_argv(name, input_data)
     return argv is not None and (
         argv[:2] == ["istota-credential", "request-link"]
-        or argv[:3] in (["istota-skill", "google_workspace", "connect-link"], ["istota-skill", "relics", "link"]))
+        or argv[:3] in (["istota-skill", "google_workspace", "connect-link"], ["istota-skill", "relics", "link"],
+                        ["istota-skill", "relics", "share"]))
 
 
 def _describe_tool_use(name: str, input_data: dict) -> str:

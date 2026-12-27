@@ -13,9 +13,10 @@ caller's connection, and the caller owns the transaction. ``peek`` and
 
 Issuing from a task (``turn_refusal``, ``origin_refusal``, ``issue_and_queue``)
 is shared by the skill proxy's ``vault_link_request`` and the host-side
-``google_workspace connect-link`` and ``relics link`` verbs, so all three links
-pass the same gates and reach the user by the same private-room delivery. A
+``google_workspace connect-link``, ``relics link`` and ``relics share`` verbs, so
+all of them pass the same gates and reach the user by the same private-room delivery. A
 ``relic_device`` link lets the browser it is opened in open one relic from then on.
+A ``relic_share`` link lets the user share one version of a relic, named by its ``digest``.
 The owner's own click on the Relics page makes one too (`relics/owner_routes.py`),
 with ``issue`` directly and ``NO_TASK``: the page shows it, and no room gets it.
 
@@ -30,8 +31,10 @@ for by ``set_digest`` (`rooms.egress.job_approval_digest`).
 
 from __future__ import annotations
 
+import base64
 import functools
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -43,16 +46,15 @@ from pathlib import Path
 from istota.db import get_db
 from istota.webui.auth import _timestamp
 
-INTENTS = ("credential", "google_connect", "draft_review", "job_approval", "relic_device")
+INTENTS = ("credential", "google_connect", "draft_review", "job_approval", "relic_device", "relic_share")
 # A Google link is spent `consent_started` when the browser leaves for Google,
 # and becomes `connected` only once the callback has stored the token. A
 # `draft_review` link is spent `sent` or `discarded`, a `job_approval` link
-# `approved` or `denied`, a `relic_device` link `allowed`. The table's CHECKs
-# also admit `relic_share` and `shared`, for sharing a relic, which nothing here issues.
+# `approved` or `denied`, a `relic_device` link `allowed`, a `relic_share` link `shared`.
 OUTCOMES = ("stored", "cancelled", "failed", "superseded", "consent_started", "connected",
-            "sent", "discarded", "approved", "denied", "allowed")
+            "sent", "discarded", "approved", "denied", "allowed", "shared")
 # Intents counted toward, and limited by, `MAX_LIVE_PER_USER`.
-_CAPPED_INTENTS = ("credential", "google_connect", "relic_device")
+_CAPPED_INTENTS = ("credential", "google_connect", "relic_device", "relic_share")
 # Intents the daemon issues on its own, which no tool call of a task asked for.
 _DAEMON_INTENTS = ("draft_review", "job_approval")
 MAX_LIVE_PER_USER = 5
@@ -70,6 +72,7 @@ _CAUTION_ASK = {
     "credential": "link.caution.credential",
     "google_connect": "link.caution.google_connect",
     "relic_device": "link.caution.relic_device",
+    "relic_share": "link.caution.relic_share",
 }
 
 
@@ -191,9 +194,13 @@ def _check_request(user_id, intent, params, task_id, room_token, ttl_seconds) ->
             raise SecretLinkError("invalid")
         if not isinstance(set_digest, str) or not _SET_DIGEST_RE.fullmatch(set_digest):
             raise SecretLinkError("invalid")
-    if intent == "relic_device":
+    if intent in ("relic_device", "relic_share"):
         relic_id = params.get("relic_id")
         if not isinstance(relic_id, str) or not _RELIC_ID_RE.fullmatch(relic_id):
+            raise SecretLinkError("invalid")
+    if intent == "relic_share":
+        digest = params.get("digest")
+        if not isinstance(digest, str) or not _SET_DIGEST_RE.fullmatch(digest):
             raise SecretLinkError("invalid")
     if type(task_id) is not int or not isinstance(room_token, str):
         raise SecretLinkError("invalid")
@@ -217,7 +224,7 @@ def issue(
     a ``google_connect`` link the user's live ``google_connect`` link, a
     ``draft_review`` link the user's live link for the same draft, a
     ``job_approval`` link the user's live link for the same job, and a
-    ``relic_device`` link the user's live link for the same relic.
+    ``relic_device`` or ``relic_share`` link the user's live link of that kind for the same relic.
     The cap of ``MAX_LIVE_PER_USER`` is counted without the link being
     superseded, and checked before anything is written. It neither counts nor
     limits ``draft_review`` or ``job_approval`` links.
@@ -253,11 +260,11 @@ def issue(
             "AND json_extract(params, '$.subject') = ? AND used_at IS NULL AND expires_at > ?",
             (user_id, params["subject"], now),
         )]
-    elif intent == "relic_device":
+    elif intent in ("relic_device", "relic_share"):
         superseded = [r[0] for r in conn.execute(
-            "SELECT id FROM secret_links WHERE user_id = ? AND intent = 'relic_device' "
+            "SELECT id FROM secret_links WHERE user_id = ? AND intent = ? "
             "AND json_extract(params, '$.relic_id') = ? AND used_at IS NULL AND expires_at > ?",
-            (user_id, params["relic_id"], now),
+            (user_id, intent, params["relic_id"], now),
         )]
     if intent in _CAPPED_INTENTS:
         placeholders = ", ".join("?" for _ in _CAPPED_INTENTS)
@@ -312,6 +319,35 @@ def peek_allowed(db_path: Path, token: object) -> SecretLink | None:
             (_digest(token), _timestamp()),
         ).fetchone()
     return _link(row) if row is not None else None
+
+
+def _preview_mac(token_hash: str) -> str:
+    made = hmac.new(token_hash.encode("ascii"), b"istota relic preview", hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(made).rstrip(b"=").decode("ascii")
+
+
+def preview_key(link: SecretLink, token: str) -> str:
+    """What opens the preview of the relic a ``relic_share`` link would share.
+
+    The previewed page is untrusted and can read this in its own address, so it
+    is made one way from the token, which would let the page share itself.
+    """
+    return f"{link.id}-{_preview_mac(_digest(token))}"
+
+
+def link_for_preview(db_path: Path, key: str) -> SecretLink | None:
+    """The live ``relic_share`` link `preview_key` made ``key`` from, or None. Writes nothing."""
+    number, _, mac = key.partition("-")
+    if not (key.isascii() and number.isdigit() and len(number) <= 18):
+        return None
+    with get_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM secret_links WHERE id = ? AND intent = 'relic_share' "
+            "AND used_at IS NULL AND expires_at > ?", (int(number), _timestamp()),
+        ).fetchone()
+    if row is None or not hmac.compare_digest(mac, _preview_mac(row["token_hash"])):
+        return None
+    return _link(row)
 
 
 def is_live(conn: sqlite3.Connection, link_id: object, user_id: str) -> bool:
