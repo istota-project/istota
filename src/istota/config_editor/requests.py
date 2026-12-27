@@ -189,7 +189,7 @@ def wrote_config(conn: sqlite3.Connection, document: dict) -> bool:
     `failed` request may have written it, so one that matches counts and one
     that does not is passed over. Requests older than `RETENTION_DAYS` are gone.
     """
-    import tomllib
+    import tomli
 
     from istota.config_editor import secrets
 
@@ -199,7 +199,7 @@ def wrote_config(conn: sqlite3.Connection, document: dict) -> bool:
            WHERE status IN ('applied','failed') AND diff_text != '' ORDER BY id DESC"""
     )
     for status, text in rows:
-        if secrets.redact_document(tomllib.loads(text)) == live:
+        if secrets.redact_document(tomli.loads(text)) == live:
             return True
         if status == "applied":
             return False

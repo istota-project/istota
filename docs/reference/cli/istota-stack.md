@@ -214,7 +214,9 @@ istota-stack browser-grant-addresses
 
 ### The VPN for web reads
 
-`vpn status` prints whether [`[vpn]`](../configuration/core.md#vpn) is on, the provider, where the exit should be, what uses it, the sites it is for, what their reads do if it fails, the state of its container, and the current exit with its address, city, country and hosting company. When the container is not healthy, it adds the container's last errors. During an outage a `state:` line says since when the VPN is down, or since when it is suspended, why, what reads of its sites do now and when it is tried again. A container that restarts again and again usually has a country, city or relay that the provider does not list. The command changes nothing and exits 0 whatever it finds.
+When [this machine cannot read `config.toml`](../configuration/index.md#how-it-is-read), `vpn status`, `rotate` and `resume` name the line, change nothing and exit 1.
+
+`vpn status` prints whether [`[vpn]`](../configuration/core.md#vpn) is on, the provider, where the exit should be, what uses it, the sites it is for, what their reads do if it fails, the state of its container, and the current exit with its address, city, country and hosting company. When the container is not healthy, it adds the container's last errors. During an outage a `state:` line says since when the VPN is down, or since when it is suspended, why, what reads of its sites do now and when it is tried again. A container that restarts again and again usually has a country, city or relay that the provider does not list. The command changes nothing, and exits 0 whatever it finds about the VPN.
 
 For the [named exits](../configuration/core.md#named-exits), and for `owned_only`, it adds:
 
@@ -273,6 +275,7 @@ istota-stack public-address off [--forget-token]                       # at the 
 `set` refuses with 78 when:
 
 - the stack is not set up, or its ingress is `direct` or `proxied`,
+- [this machine cannot read `config.toml`](../configuration/index.md#how-it-is-read), and then it names the line,
 - the name is not a DNS name of two labels or more,
 - Open Cloud Mesh is on and the name is that of your Nextcloud,
 - nobody could sign in from outside: there is no Nextcloud sign-in, and no user with an email sign-in who has a password or could be mailed a code,

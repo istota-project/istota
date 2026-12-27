@@ -1781,7 +1781,7 @@ requires-dist = [
     { name = "starlette", marker = "extra == 'web'", specifier = ">=1.3.1" },
     { name = "timezonefinder", marker = "extra == 'location'", specifier = ">=6.5" },
     { name = "tokenizers", marker = "extra == 'memory-search'", specifier = ">=0.22" },
-    { name = "tomli", specifier = ">=2.0.0" },
+    { name = "tomli", specifier = ">=2.4.0" },
     { name = "tomli-w", specifier = ">=1.0.0" },
     { name = "transcribe-cpp", marker = "extra == 'whisper'", specifier = "==0.6.0" },
     { name = "urllib3", specifier = ">=2.8.1" },

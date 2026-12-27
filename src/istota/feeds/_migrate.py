@@ -16,10 +16,11 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-import tomllib
 from importlib.resources import as_file, files
 from pathlib import Path
 from typing import Any
+
+import tomli
 
 from istota.feeds import db as feeds_db
 from istota.feeds.models import (
@@ -110,7 +111,7 @@ def _find_legacy_toml(ctx: FeedsContext) -> Path | None:
 
 def _parse_toml(path: Path) -> dict[str, Any]:
     with path.open("rb") as fh:
-        parsed = tomllib.load(fh)
+        parsed = tomli.load(fh)
     parsed.setdefault("settings", {})
     parsed.setdefault("categories", [])
     parsed.setdefault("feeds", [])

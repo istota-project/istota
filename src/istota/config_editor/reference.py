@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import dataclasses
 import re
-import tomllib
 import typing
 from pathlib import Path
+
+import tomli
 
 from istota import config as config_module
 
@@ -188,8 +189,8 @@ def _split_value(rest: str) -> tuple[str, str]:
     for match in re.finditer("#", rest):
         left = rest[: match.start()].strip()
         try:
-            tomllib.loads(f"v = {left}")
-        except tomllib.TOMLDecodeError:
+            tomli.loads(f"v = {left}")
+        except tomli.TOMLDecodeError:
             continue
         return left, rest[match.end():].strip()
     return rest.strip(), ""

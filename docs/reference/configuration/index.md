@@ -38,6 +38,7 @@ enabled = true
 poll_interval = 5
 ```
 
+- The file is [TOML 1.1](https://toml.io/en/v1.1.0). On the stack, write it in TOML 1.0, because `istota-stack` reads the file with the VM's Python, which may know no more. With a comma before a closing brace, an inline table over several lines, or `\e` and `\x` in a string, `istota-stack up` names the line in a warning and starts the containers without the file's `[vpn]`, `[private_hosts]` and `[site]`. What Istota writes itself is TOML 1.0.
 - A setting that is not in the file has its default. An empty table changes nothing.
 - An unknown key is ignored with a warning, and so is a retired one.
 - A value of the wrong type, and most values out of range, are refused with a warning and the default kept. Some are moved to the nearest allowed value instead.

@@ -29,7 +29,7 @@ execution_test = false
 
 Istota reads the file at every sweep, every 60 seconds by default ([`heartbeat_check_interval`](../configuration/scheduler.md)). With `0`, no checks run.
 
-If the block is not valid TOML, or `[settings]` or a check has the wrong shape, none of the user's checks run until it is corrected. This is in the daemon's log, and the editor under Files > Configuration does not save such a file. Other users' checks go on.
+The block is [TOML 1.1](https://toml.io/en/v1.1.0). If it is not valid TOML, or `[settings]` or a check has the wrong shape, none of the user's checks run until it is corrected. This is in the daemon's log, and the editor under Files > Configuration does not save such a file. Other users' checks go on.
 
 ## Settings
 

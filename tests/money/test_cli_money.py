@@ -2870,7 +2870,7 @@ class TestGlobalOptionsBeforeThePeel:
             monkeypatch.setattr(cli, "load_config", lambda path: seen.setdefault("config", path))
             monkeypatch.setattr(
                 cli, "setup_logging",
-                lambda config, verbose=False: seen.setdefault("verbose", verbose),
+                lambda config, verbose=False, quiet_console=False: seen.setdefault("verbose", verbose),
             )
             monkeypatch.setattr(
                 cli_money, "dispatch_operational",

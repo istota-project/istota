@@ -1436,7 +1436,7 @@ _TOML_ESCAPES = {
     # renders on one line, so a rendered ``` can no longer begin one.
     # Kept as defence in depth, since it is one line and it stops either
     # half's assumption from silently becoming the other's problem. Escaped
-    # as a code point, which ``tomllib`` decodes straight back, so the value
+    # as a code point, which ``tomli`` decodes straight back, so the value
     # round-trips and only the rendered spelling changes.
     "`": "\\u0060",
 }
@@ -1457,7 +1457,7 @@ def _toml_string(key: str, value: str) -> str:
     only the first is loud (ISSUE-385):
 
     - an unescaped ``\\`` that is not a valid escape, a raw ``"``, or a raw
-      control character make the line invalid, so ``tomllib`` refuses the
+      control character make the line invalid, so ``tomli`` refuses the
       whole fence and the user's entire schedule freezes until they repair
       the file by hand;
     - a backslash that *is* a valid escape (``\\b``, ``\\t``) parses cleanly and
