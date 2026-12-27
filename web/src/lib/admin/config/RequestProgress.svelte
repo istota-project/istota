@@ -11,8 +11,10 @@
   import {
     NOT_PICKED_UP_MS,
     POLL_MS,
+    POLL_TIMEOUT_MS,
     RESTART_DEADLINE_MS,
     backoffMs,
+    restartPollTimeoutMs,
     restartedAfter,
   } from './progress';
 
@@ -45,7 +47,7 @@
     let failures = 0;
     while (active) {
       try {
-        request = await getConfigRequest(requestId);
+        request = await getConfigRequest(requestId, POLL_TIMEOUT_MS);
         failures = 0;
         unreachable = false;
       } catch {
@@ -69,7 +71,7 @@
     let failures = 0;
     while (active && Date.now() < deadline) {
       try {
-        const view = await getAdminConfig();
+        const view = await getAdminConfig(restartPollTimeoutMs(failures));
         failures = 0;
         if (restartedAfter(view.started_at, finishedAt)) {
           phase = 'finished';

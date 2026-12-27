@@ -441,7 +441,7 @@ describe('history', () => {
       configRequest({ id: 20, status: 'applied' }),
     ]);
     expect(await screen.findByText('Change #21')).toBeInTheDocument();
-    await waitFor(() => expect(api.getConfigRequest).toHaveBeenCalledWith(21));
+    await waitFor(() => expect(api.getConfigRequest).toHaveBeenCalledWith(21, expect.any(Number)));
     await fireEvent.input(screen.getByLabelText('imap_host'), {
       target: { value: 'new' },
     });
@@ -1500,7 +1500,7 @@ describe('restore from a file', () => {
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     expect(await screen.findByText('Change #40')).toBeInTheDocument();
-    await waitFor(() => expect(api.getConfigRequest).toHaveBeenCalledWith(40));
+    await waitFor(() => expect(api.getConfigRequest).toHaveBeenCalledWith(40, expect.any(Number)));
     expect(screen.getByRole('button', { name: 'Restore configuration' })).toBeDisabled();
   });
 

@@ -1055,8 +1055,8 @@ export function submitConfigChange(changeSet: ConfigChangeSet): Promise<{ id: nu
   return configChangeWrite<{ id: number }>('/requests', changeSet);
 }
 
-export function getConfigRequest(id: number): Promise<ConfigRequest> {
-  return apiFetch<ConfigRequest>(`/admin/config/requests/${id}`);
+export function getConfigRequest(id: number, timeoutMs = 0): Promise<ConfigRequest> {
+  return apiFetch<ConfigRequest>(`/admin/config/requests/${id}`, undefined, timeoutMs);
 }
 
 /** The newest requests first, with their redacted diffs and host output. */
@@ -1372,8 +1372,8 @@ export function setAdminUserIdentity(
   });
 }
 
-export async function getAdminConfig(): Promise<AdminConfigView> {
-  return apiFetch<AdminConfigView>('/admin/config');
+export async function getAdminConfig(timeoutMs = 0): Promise<AdminConfigView> {
+  return apiFetch<AdminConfigView>('/admin/config', undefined, timeoutMs);
 }
 
 /** One runtime self-check. Same shape as `istota doctor --json` emits. */
