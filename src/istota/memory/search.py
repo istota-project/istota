@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import struct
 import threading
+import time
 from collections.abc import Collection, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -1327,6 +1328,107 @@ def forget_unposted_jobs(conn: sqlite3.Connection) -> int:
     removed = sum(len(chunk_ids) for chunk_ids in unposted.values())
     logger.info("Dropped %d chunks of jobs shared rooms were not shown", removed)
     return removed
+
+
+_FOLD_BATCH = 200
+# A writer waiting for the lock looks again every 100 ms, so a shorter gap
+# between two batches could pass it by until it gives up.
+_FOLD_PAUSE_SECONDS = 0.12
+
+# `user_row` and `room_row` are one chunk of one turn, and `fold_room_copies`
+# may join them.
+_TWINS_SQL = """
+    user_row.source_type = 'conversation' AND room_row.source_type = 'conversation'
+    AND room_row.user_id LIKE 'channel:%' AND user_row.user_id NOT LIKE 'channel:%'
+    AND user_row.room_namespace IS NULL AND room_row.room_namespace IS NULL
+    AND user_row.source_id = room_row.source_id
+    AND user_row.chunk_index = room_row.chunk_index
+    AND user_row.content_hash = room_row.content_hash
+    AND user_row.topic IS room_row.topic
+    AND user_row.entities IS room_row.entities
+    AND user_row.valid_from IS room_row.valid_from
+    AND user_row.valid_until IS room_row.valid_until
+    AND user_row.metadata_json IS room_row.metadata_json
+    AND ABS(strftime('%s', user_row.created_at) - strftime('%s', room_row.created_at)) <= 3600
+    AND NOT EXISTS (
+        SELECT 1 FROM memory_chunks AS other
+        WHERE other.room_namespace = room_row.user_id AND other.content_hash = room_row.content_hash)
+"""
+
+
+def _vector_of(conn: sqlite3.Connection, chunk_id: int) -> bytes | None:
+    row = conn.execute(
+        "SELECT embedding FROM memory_chunks_vec WHERE chunk_id = ?", (chunk_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _fold_pair(conn: sqlite3.Connection, user_row: int, room_row: int, has_vec: bool) -> bool:
+    """Fold one pair if it still is one. Inside the batch's transaction."""
+    twins = conn.execute(
+        "SELECT room_row.user_id FROM memory_chunks AS user_row, memory_chunks AS room_row "
+        f"WHERE user_row.id = ? AND room_row.id = ? AND {_TWINS_SQL}", (user_row, room_row),
+    ).fetchone()
+    if twins is None:
+        return False
+    if has_vec and _vector_of(conn, user_row) is None:
+        vector = _vector_of(conn, room_row)
+        if vector is not None:
+            conn.execute(
+                "INSERT INTO memory_chunks_vec (chunk_id, embedding) VALUES (?, ?)",
+                (user_row, vector))
+    delete_chunk_ids(conn, [room_row])
+    # `delete_chunk_ids` passes over a vector it could not delete.
+    if has_vec and _vector_of(conn, room_row) is not None:
+        raise sqlite3.OperationalError("a folded row's vector could not be deleted")
+    conn.execute("UPDATE memory_chunks SET room_namespace = ? WHERE id = ?", (twins[0], user_row))
+    return True
+
+
+def fold_room_copies(conn: sqlite3.Connection) -> int:
+    """Make one row of each room turn that is still stored as two, its user's
+    and its room's. Returns the rows folded.
+
+    Releases before `room_namespace` wrote every room turn that way, and
+    `reindex_all` still can. The user's row stays and the room reads it, so no
+    namespace gains or loses a turn. A pair that `_TWINS_SQL` refuses stays as
+    two rows, which every reader handles: rows that differ in what recall shows
+    or filters on, rows written more than an hour apart (one was indexed again
+    later, and its reader would lose the turn on the other's date), and a text
+    the room reads through another row already, which an older release run on
+    this table leaves and the unique index would refuse.
+
+    `conn` must have no transaction open. Each batch reads its rows again under
+    the write lock and commits on its own; an error rolls back its batch and is
+    raised, and the next run goes on from there.
+    """
+    has_vec = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'memory_chunks_vec'").fetchone() is not None
+    # Without it a row could go and its vector would stay.
+    if has_vec and not enable_vec_extension(conn):
+        return 0
+    pairs = [tuple(r) for r in conn.execute(
+        "SELECT user_row.id, room_row.id FROM memory_chunks AS user_row, memory_chunks AS room_row "
+        f"WHERE {_TWINS_SQL} ORDER BY room_row.id, user_row.id")]
+    folded = 0
+    try:
+        for start in range(0, len(pairs), _FOLD_BATCH):
+            if start:
+                time.sleep(_FOLD_PAUSE_SECONDS)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                done = sum(
+                    _fold_pair(conn, user_row, room_row, has_vec)
+                    for user_row, room_row in pairs[start:start + _FOLD_BATCH])
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            folded += done
+    finally:
+        if folded:
+            logger.info("Folded %d room copies into their users' rows in the memory index", folded)
+    return folded
 
 
 def reindex_durable_file(

@@ -31,6 +31,7 @@ from istota.memory.search import (
     delete_turn_chunks,
     enable_vec_extension,
     ensure_vec_table,
+    fold_room_copies,
     forget_deleted_rooms,
     forget_unposted_jobs,
     get_stats,
@@ -821,6 +822,7 @@ class World:
         # seed has to give one run.
         self.rooms, self.namespaces = [], list(self.USERS)
         self.seen = Counter()
+        self.folded = 0
         self.texts = {}
         for shared in (True, True, False):
             self.open_room(shared)
@@ -920,15 +922,23 @@ def room_shared_later(world):
     for number, (token, shared) in enumerate(world.rooms):
         if not shared:
             db.add_web_room_member(world.conn, token, "bob")
+            world.conn.commit()
             world.rooms[number] = (token, True)
             return
 
 
 def turn_from_an_older_release(world):
-    """Two rows for one turn, a job's among them."""
+    """Two rows for one turn, a job's among them. Some have two dates, from a
+    reindex that wrote one of them again."""
     user, room = world.rng.choice(world.USERS), world.room()
     source_type = world.rng.choice(["web", "scheduled"])
-    world.turn(world.task(user, room, source_type), (user, None), (f"channel:{room}", None))
+    task_id, words = world.task(user, room, source_type), world.words()
+    writes = [(user, None), (f"channel:{room}", None)]
+    if world.rng.random() < 0.6:
+        world.turn(task_id, *writes, words=words)
+    else:
+        for write in writes:
+            world.turn(task_id, write, words=words)
 
 
 def reindex_of_a_turn(world):
@@ -1033,6 +1043,14 @@ def removed_user(world):
     world.model.drop(user, lambda _text, _entry: True)
 
 
+def fold(world):
+    """The daily fold, of which no namespace is to see anything."""
+    before = len(_ids(world.conn))
+    folded = fold_room_copies(world.conn)
+    assert len(_ids(world.conn)) == before - folded
+    world.folded += folded
+
+
 # Each step and how often it comes up. A step acts on the index and on the model.
 STEPS = {
     own_turn_in_a_room: 30,
@@ -1040,7 +1058,7 @@ STEPS = {
     correspondents_turn: 6,
     job_whose_answer_went_elsewhere: 8,
     room_shared_later: 3,
-    turn_from_an_older_release: 8,
+    turn_from_an_older_release: 20,
     reindex_of_a_turn: 4,
     note_in_a_namespace: 6,
     retention_of_a_namespace: 8,
@@ -1050,6 +1068,7 @@ STEPS = {
     deleted_room: 5,
     unposted_jobs: 4,
     removed_user: 2,
+    fold: 8,
 }
 
 
@@ -1063,3 +1082,4 @@ class TestAgainstTheRulesOfTwoRows:
             world.check(f"seed {seed}, step {number}, {step.__name__}")
         assert set(steps) == set(STEPS)
         assert all(count > 200 for count in world.seen.values()) and len(world.seen) == 2, world.seen
+        assert world.folded > 8
