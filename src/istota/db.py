@@ -206,6 +206,10 @@ class Task:
     # halves of one attempt, not task state. The durable copy is what the
     # scheduler writes into the `result` column; there is no column here.
     partial_result: str | None = None
+    # The HTTP status of a provider failure that a retry cannot change
+    # (`BrainResult.permanent_api_status`, ISSUE-1530). The same hand-off as
+    # `partial_result`: set post-run by the executor, never loaded from a row.
+    permanent_api_status: int | None = None
     # The audio attachments that produced a non-empty transcript this attempt,
     # as the executor was handed them, each with its own text (ISSUE-611,
     # ISSUE-613). The same kind of hand-off as `partial_result`: the scheduler

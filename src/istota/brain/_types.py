@@ -394,6 +394,13 @@ class BrainResult:
     # Default False keeps every existing return site behaving as before.
     work_committed: bool = False
 
+    # The HTTP status of a provider failure that a repeat of the request cannot
+    # change (a bad key, an unknown model, a prompt that is too long), from the
+    # CLI's own `api_error_status`. None for every other outcome, a usage limit
+    # that arrives as a 400 included. The executor puts it on the task, where
+    # the scheduler reads it: the text alone does not say (ISSUE-1530).
+    permanent_api_status: int | None = None
+
     # What the model had written when a stop that discards the answer fired
     # (ISSUE-372). The `max_turns` / `loop_detected` backstops already deliver
     # the last text-bearing turn under a marker; the two stops a person is most
