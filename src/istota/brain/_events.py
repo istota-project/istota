@@ -12,7 +12,7 @@ other brains will produce the same events from different sources.
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # Tool-use rendering moved to istota.agent.events in Phase 0 of the agent-loop
 # migration (brain-agnostic; reused by the native loop). Re-exported here so
@@ -45,6 +45,9 @@ class ToolUseEvent:
     # This call is exactly one secret-link verb (`agent.events._lone_secret_link`).
     # A link asked for otherwise carries a caution (#1001).
     lone_secret_link: bool = False
+    # Every tool the frame called, this one first. The parser returns one event
+    # per line, so a second call in the frame has no event of its own.
+    frame_tools: tuple[str, ...] = ()
 
 
 @dataclass
@@ -472,7 +475,9 @@ def parse_stream_line(
         # prefers text — acceptable for v1, since the CLI emits thinking on its
         # own block/line in practice.
         if tool_events:
-            return tool_events[0]
+            return replace(
+                tool_events[0], frame_tools=tuple(e.tool_name for e in tool_events),
+            )
 
         if text_parts:
             return TextEvent(text="\n".join(text_parts))

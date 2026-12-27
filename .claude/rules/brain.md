@@ -80,6 +80,7 @@ Also `cwd`, `timeout_seconds`, `streaming`, `result_file`.
 - `usage: BrainUsage | None` (`istota.usage.telemetry`): retyped from `TaskUsage` because `input_tokens` there includes cache reads and `billed_input_tokens` does not; `from_task_usage` reconciles (`totals_source='derived'`). Set on every return.
 - `effort_used`, `model_used`, `brain_kind`: stamped at each brain's `execute` seam (ISSUE-418), so correct on the fallback path. `effort_requested` is the effort after the brain's default was filled and before the clamp; `effort_used` is the clamped level (`""` when the model takes none). Each brain clamps there (`brain._resolve.clamp_effort_level`): the CLI brains through `ClaudeCodeBrain.with_clamped_effort`, over the model's `anthropic/<id>` record, leaving a model the catalogue does not list unchecked, and `--effort` takes the level; native over `native_model_info`'s record, sending the `effort_map` wire value. `brain_kind` in `KNOWN_BRAIN_KINDS`.
 - `partial_text` (ISSUE-372), `work_committed` (vetoes in-brain retry).
+- `permanent_api_status` (ISSUE-1530): the HTTP status of a provider failure a repeat cannot change, from the CLI's `api_error_status`, only with `stop_reason="error"` and a status in `PERMANENT_STATUS_CODES` (so a spent credit balance, a 400, has none). It changes no `stop_reason` and no reroute. The executor puts it on the task, except for a fallback's result, since the next attempt asks the primary again. Native does not set it.
 
 ## ClaudeCodeBrain
 
@@ -100,7 +101,7 @@ Each brain converts paths to its wire shape; base64 never reaches rows or logs. 
 - **Native** `_initial_user_content`: text then images. Per-image refusals: no `supports_vision` (`_NO_VISION_NOTICE`), unreadable, over `_MAX_IMAGE_BYTES` (re-checked, the file can be swapped).
 - **Compaction**: `plan_image_pin` returns `(pin, summary_input)`; pinned blocks are removed from the summary input so the "no longer in context" notice covers only real drops. Refused above `_PIN_TOKEN_SHARE` of `keep_recent_tokens` (else `find_cut_point` returns 0 forever).
 - **CLI brains** use `Read`: `build_image_prompt` adds `IMAGE_DIRECTIVE_HEADER` with tools, `IMAGE_OMITTED_HEADER` without. An empty tool list is never filled implicitly (ISSUE-395, ISSUE-397). `executor.unread_images` audits the trace.
-- **Rejection re-issue** (`is_image_payload_rejection`): once, with `images=[]` and `build_withdrawn_image_prompt`. Skipped on success or `work_committed`; `result_file` unlinked first; timeout is the remainder floored at `_MIN_REISSUE_SECONDS`.
+- **Rejection re-issue** (`is_image_payload_rejection`): once, with `images=[]` and `build_withdrawn_image_prompt`. Skipped on success or `work_committed`; an image enters the CLI's context through a `Read`, so for a failure with a `permanent_api_status` the flag is clear when `Read` was the only tool the run used (`ToolUseEvent.frame_tools` counts every call of a frame) and set after a context-management frame, which hides its calls, or an in-brain retry; `result_file` unlinked first; timeout is the remainder floored at `_MIN_REISSUE_SECONDS`.
 
 ## API error helpers
 In `brain/claude_code.py`; `parse_api_error`, `is_transient_api_error`, `is_usage_limit_error` re-exported from `executor`.
@@ -109,9 +110,10 @@ In `brain/claude_code.py`; `parse_api_error`, `is_transient_api_error`, `is_usag
 - `is_permanent_api_error`: `PERMANENT_STATUS_CODES` (400/401/403/404/405/413/414/422), context length, content filter.
 - `api_error_stop_reason`: `usage_limit` > `error` > `transient_api_error` > None.
 - `is_api_error_banner`: text *is* a bare banner (anchored, length-gated). `claude -p` reports failures as success frames. The scheduler's masquerading-success guard and `_is_policy_refusal` key on this, not `parse_api_error`.
-- `parse_retry_after`: capped 60s. `is_usage_limit_error`: checked before transient everywhere. `is_image_payload_rejection`: 413, or a 400 naming an image.
+- `_result_frame_stop_reason`: whether a `subtype:"success"` frame is a failure, for the success branch and `_is_genuine_result` both. The CLI ends a refused request with `is_error: true` in words `is_api_error_banner` does not know (ISSUE-1530). Not read in `parse_stream_line`: a frame that is no success leaves `work_committed` unset, and a 529 after a tool call would start the CLI three times.
+- `parse_retry_after`: capped 60s. `is_usage_limit_error`: checked before transient everywhere. `is_image_payload_rejection`: 413, or a 400 naming an image, by the text's status or `permanent_api_status` (the CLI's 413 text has none).
 
-**Retry vs reroute**: `_is_retryable` vetoes retry on `work_committed`. Backoff sleeps in `_RETRY_SLEEP_SLICE_SECONDS` slices polling `cancel_check`.
+**Retry vs reroute**: `_is_retryable` vetoes retry on `work_committed` and `permanent_api_status`. Backoff sleeps in `_RETRY_SLEEP_SLICE_SECONDS` slices polling `cancel_check`.
 
 ## Configuration
 `[brain]`: `kind`, `fallback` (`""` = none), `fallback_on_transient`, `fallback_cooldown_seconds`, `room_selectable`; sub-blocks `claude_code`, `native` (`provider` names a `[providers.<id>]` record and has no default; the key is the provider's), `native.web_fetch`, `native.session_log`, `source_type_overrides`. Reference: `.claude/rules/config.md`.
