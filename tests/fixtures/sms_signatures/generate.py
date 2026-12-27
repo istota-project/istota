@@ -1,9 +1,13 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pynacl==1.6.2", "telnyx[webhooks]==4.178.0", "twilio==9.11.1"]
+# ///
 """Write `vectors.json`: requests and the Twilio and Telnyx SDKs' verdicts on them.
 
-Neither SDK is a dependency. Regenerate with:
+Neither SDK is a dependency of this project. The block above names what this
+script needs, and `uv run` installs that on its own. Regenerate with:
 
-    uv run --no-project --with twilio==9.11.1 --with 'telnyx[webhooks]==4.178.0' \\
-        python tests/fixtures/sms_signatures/generate.py
+    uv run tests/fixtures/sms_signatures/generate.py
 
 Every token, key, number and host here is made up.
 """
