@@ -35,6 +35,11 @@
   font-size: var(--feed-heading);
 }
 
+/* A heading the post opens with, however deep a mail nests it. */
+.feed-prose :is(h1, h2, h3, h4, h5, h6):first-child:not(.feed-prose :not(:first-child) *) {
+  margin-top: 0;
+}
+
 .feed-prose :is(ul, ol) {
   padding-left: var(--space-6);
 }

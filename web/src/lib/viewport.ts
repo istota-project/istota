@@ -95,7 +95,7 @@ const SETTLE_STABLE_TICKS = 3;
 const SETTLE_MIN_MS = 600;
 const SETTLE_MAX_MS = 3000;
 
-function isStandalone(): boolean {
+export function isStandalone(): boolean {
   return (
     window.matchMedia?.('(display-mode: standalone)').matches === true ||
     // iOS predates the display-mode query for home-screen apps.

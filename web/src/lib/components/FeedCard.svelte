@@ -361,18 +361,18 @@
     {/if}
     <span class="meta-end">
       {#if repeatCount > 0}
-        <span class="repeat-note" role="img" aria-label={repeatLabel} title={repeatLabel}>
+        <span class="card-icon repeat-note" role="img" aria-label={repeatLabel} title={repeatLabel}>
           <Icon icon={ImageOff} size="sm" />
         </span>
       {/if}
       {#if entry.status === 'read'}
-        <span class="seen-mark" role="img" aria-label="Seen" title="Seen">
+        <span class="card-icon seen-mark" role="img" aria-label="Seen" title="Seen">
           <Icon icon={Check} size="sm" />
         </span>
       {/if}
       <button
         type="button"
-        class="star-btn touch-target"
+        class="card-icon star-btn touch-target"
         class:starred={entry.starred}
         onclick={toggleStar}
         title={entry.starred ? 'Unstar' : 'Star'}
@@ -381,16 +381,15 @@
         <Icon icon={Star} size="sm" fill={entry.starred ? 'currentColor' : 'none'} />
       </button>
       {#if onOpen}
-        <span class="expand-btn">
-          <IconButton
-            size="sm"
-            label="Open post"
-            title="Open post"
-            icon={Maximize2}
-            onclick={onOpen}
-            touchTarget
-          />
-        </span>
+        <IconButton
+          class="card-icon expand-btn"
+          size="sm"
+          label="Open post"
+          title="Open post"
+          icon={Maximize2}
+          onclick={onOpen}
+          touchTarget
+        />
       {/if}
     </span>
   </div>

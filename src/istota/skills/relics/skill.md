@@ -42,7 +42,7 @@ What the user saved in the page is never shared. A page that shows only saved en
 - Give each entry in a list a key of its own (`item:<id>`) and write only the one that changed. A list under one key loses what another device added. A page has 500 keys at most, so group many small entries, for example one key for each day.
 - Do not call `location.reload()`: it breaks the page until the user opens it again. Redraw instead.
 - No microphone, camera or downloads. `window.print()` works, so give a document a print stylesheet.
-- Make it work by touch at phone size, inside the safe-area insets. A dashboard says when its data is from.
+- Make it work by touch at phone size. The page already lies clear of the phone's notch and home bar, so `env(safe-area-inset-*)` is 0 in it. A dashboard says when its data is from.
 
 ## Building it
 

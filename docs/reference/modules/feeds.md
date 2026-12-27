@@ -47,7 +47,7 @@ A card in the feed settings. Its changes apply at once and are not part of Save.
 | First read | The last 30 days, 100 mails at most |
 | Check every | 15 minutes by default, from 5 minutes to 7 days, for each label |
 | One read | 50 mails of a label. The rest follow in the next run |
-| Make feeds: one per sender or mailing list | The default. Told apart by the `List-Id` header, or by the sender's address where there is none. The title is the name of the list or the sender in the first mail, and does not change by itself |
+| Make feeds: one per sender or mailing list | The default. Told apart by the `List-Id` header, or by the sender's address where there is none. The title is the name of the list, the newsletter or the sender in the first mail, and does not change by itself |
 | Make feeds: one for the whole label | All mail goes to one feed with the name of the label |
 | A post | One mail. Attached files are not in it, and each reply in a conversation is a post of its own. The sender is shown where the name differs from the feed's |
 | After a long pause | Gmail keeps its list of changes for a limited time. After that, Istota looks for the mail that came since its last full read, 500 at most. Older mail that got the label meanwhile is missed |
@@ -57,7 +57,7 @@ A card in the feed settings. Its changes apply at once and are not part of Save.
 
 **What is under a label becomes readable to every task that can read your feeds.** That includes scheduled jobs and [briefings](../briefings.md#sources) that use them.
 
-Left out, by the subject and only where the mail has no `List-Id` header:
+Left out, by the subject and only where the mail has no `List-Id` header. A notice that a payment was unsuccessful is left out with one too:
 
 | | |
 |---|---|
@@ -76,7 +76,7 @@ The subject is compared with English phrases. A mail in another language, or one
 | Remove a feed | Deletes its posts, starred ones too, and leaves out later mail |
 | Restore | Gives a removed feed back, empty and with its last title |
 
-A mail is cleaned for reading: layout tables, hidden text and tracking pictures go. So does a first heading that repeats the subject. A Substack newsletter also loses its header, the author's photo, the offers and the buttons, and one that is cut off for readers who do not pay keeps the line that says so. A Semafor briefing loses its masthead, ads, share buttons, offers and footer. The other pictures are loaded by your browser from the sender's server. The date on the post opens its web version, or the mail in Gmail if it has none.
+A mail is cleaned for reading: layout tables, hidden text and tracking pictures go. So does a first heading that repeats the subject. A Substack newsletter also loses its header, the author's photo, the offers and the buttons, and one that is cut off for readers who do not pay keeps the line that says so. A Semafor briefing loses its masthead, ads, share buttons, offers and footer. Mail sent through Mailchimp, Buttondown or beehiiv loses what stands above the title, the lines about reading it in a browser or getting it from a friend, and the footer with the address. A picture that also opens the feed's earlier posts is taken for a logo and left out. The other pictures are loaded by your browser from the sender's server. The date on the post opens its web version, or the mail in Gmail if it has none.
 
 Without a working connection the labels and posts stay, and nothing new is read.
 

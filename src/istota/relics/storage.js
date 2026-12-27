@@ -142,5 +142,12 @@
     HTMLFormElement.prototype.requestSubmit = function (button) { submit(this, button ?? null); };
   }
 
+  // The viewer makes the frame shorter for the iOS app's keyboard, and WebKit
+  // leaves the field being typed in below the new edge.
+  window.addEventListener("resize", () => {
+    const field = document.activeElement;
+    if (field?.matches("input, textarea, select, [contenteditable]")) field.scrollIntoView({ block: "nearest" });
+  });
+
   document.currentScript.remove();
 })

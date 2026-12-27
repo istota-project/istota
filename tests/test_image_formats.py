@@ -8,6 +8,7 @@ caller with a format it does not take.
 
 import ast
 import io
+import os
 import re
 import struct
 import subprocess
@@ -315,17 +316,24 @@ print("decoded" if reencode_bytes(path.read_bytes()) else "refused")
 
 @pytest.mark.parametrize("site", sorted(LOSSLESS))
 def test_a_lossless_jpeg_ends_in_an_answer(site, tmp_path):
-    """In a child, so a decoder that dies fails this test and not the worker."""
+    """In a child, so a decoder that dies fails this test and not the worker.
+
+    Its config turns the sandbox off, since Linux refuses the decode where no
+    namespace can be made.
+    """
     size, answer, script = LOSSLESS[site]
     path = tmp_path / "photo.jpg"
     path.write_bytes(_lossless_jpeg(*size))
     with Image.open(path, formats=("JPEG",)) as opened:
         assert opened.size == size
+    config = tmp_path / "config.toml"
+    config.write_text("[security]\nsandbox_enabled = false\n")
 
     result = subprocess.run(
         [sys.executable, "-c", f"import sys, pathlib\npath = pathlib.Path(sys.argv[1])\n{script}",
          str(path)],
         capture_output=True, text=True, timeout=120,
+        env={**os.environ, "ISTOTA_CONFIG_PATH": str(config)},
     )
     assert result.returncode == 0, f"exit {result.returncode}\n{result.stderr[-2000:]}"
     assert answer in result.stdout

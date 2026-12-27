@@ -30,7 +30,8 @@ from bs4.builder import ParserRejectedMarkup
 from bs4.builder._htmlparser import BeautifulSoupHTMLParser, HTMLParserTreeBuilder
 from bs4.element import PreformattedString, Tag
 
-from istota.feeds.mail import semafor, substack
+from istota.feeds.mail import platforms, semafor, substack
+from istota.feeds.mail.blocks import letters
 from istota.feeds.models import safe_http_url
 from istota.feeds.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS
 from istota.lib.html_clean import (
@@ -77,9 +78,10 @@ def clean_mail(
 ) -> Cleaned:
     """Clean one message, given its decoded HTML and plain text parts.
 
-    A first heading that repeats ``subject`` is left out. ``list_post`` is the ``List-Post`` header, which some publishers point at
-    the mail's own page. HTML that is too big, too deep or empty once cleaned
-    falls back to the plain part.
+    A first heading that repeats ``subject`` is left out. ``list_post`` is the
+    ``List-Post`` header, which some publishers point at the mail's own page.
+    HTML that is too big, too deep or empty once cleaned falls back to the
+    plain part.
     """
     html, plain = html or "", (plain or "")[:MAX_INPUT_CHARS]
     address = own_address.strip()
@@ -96,6 +98,7 @@ def clean_mail(
         else:
             substack.drop_chrome(out)
             semafor.drop_chrome(out)
+            platforms.drop_chrome(out, subject)
             _drop_repeated_title(out, subject)
             body = "".join(out).strip() if found.shown else None
             text = "".join(survey.text)
@@ -292,7 +295,7 @@ _HEADING_RE = re.compile(r"<(h[1-6])[ >]")
 def _drop_repeated_title(out: list[str], title: str) -> None:
     """Take out the first heading when it says what the subject says, since the
     post has the subject as its title."""
-    wanted = _letters(title)
+    wanted = letters(title)
     if not wanted:
         return
     for start, piece in enumerate(out):
@@ -305,13 +308,9 @@ def _drop_repeated_title(out: list[str], title: str) -> None:
             return
         words = "".join(p for p in out[start:end] if not p.startswith("<"))
         has_picture = any(p.startswith(("<img", "<video")) for p in out[start:end])
-        if not has_picture and _letters(html_module.unescape(words)) == wanted:
+        if not has_picture and letters(html_module.unescape(words)) == wanted:
             out[start:end + 1] = []
         return
-
-
-def _letters(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text).casefold()
 
 
 class _Label(NamedTuple):
@@ -504,6 +503,7 @@ def _write(tag: Tag, writer: _Writer, around: _Around) -> _Found:
         if (
             not src.strip() or _is_pixel(tag, style)
             or substack.is_chrome_picture(src) or semafor.is_chrome_picture(src)
+            or platforms.is_chrome_picture(src)
         ):
             return _NOTHING
         writer.out.append(_open_tag(tag, "img", writer.address))

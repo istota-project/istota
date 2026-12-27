@@ -6,9 +6,15 @@
    *
    * What is entered goes where `view` says: to the server, to this browser
    * (`visitor.ts`), or, in the owner's preview, nowhere.
+   *
+   * The frame lies inside the phone's safe areas, so its page never deals with
+   * them (`document.py`). `back` draws a bar with a way out, for a window that
+   * has none of its own (`way-back.ts`).
    */
   import { onDestroy } from 'svelte';
-  import { Alert, Button } from '@minot/ui';
+  import { ArrowLeft } from '@lucide/svelte';
+  import { Alert, Button, IconButton, ShellHeader } from '@minot/ui';
+  import { onKeyboardGeometry } from '$lib/platform/native';
   import { startPolling } from '@minot/ui/ui/polling.svelte';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
   import { outsideLink, pageMessage, type OutsideLink } from './messages';
@@ -17,7 +23,17 @@
   import { audience, type OpenView } from './view';
   import { saveVisitorData, visitorData } from './visitor';
 
-  let { view, reload }: { view: OpenView; reload: () => void } = $props();
+  let {
+    view,
+    reload,
+    back = null,
+    leave = () => {},
+  }: {
+    view: OpenView;
+    reload: () => void;
+    back?: string | null;
+    leave?: (address: string) => void;
+  } = $props();
 
   // A page is opened once, with one view.
   // svelte-ignore state_referenced_locally
@@ -45,10 +61,14 @@
   let putOff = $state<string | null>(null);
   let reloading = $state(false);
   let changedElsewhere = $state(false);
-  // A reload that was asked for and would lose something.
+  // A reload, or going back, that was asked for and would lose something.
   let reloadHeld = $state(false);
+  let backHeld = $state(false);
   let anywayReady = $state(false);
   let leaving = false;
+  let goingBack = false;
+  // The iOS app lays its keyboard over the page and says how tall it is.
+  let keyboard = $state(0);
 
   const updated = $derived(version !== null && version !== view.version && version !== putOff);
 
@@ -80,7 +100,7 @@
 
   const saver = createSaver(save, (result) => {
     saved = result;
-    if (!saver.unsaved()) reloadHeld = false;
+    if (!saver.unsaved()) reloadHeld = backHeld = false;
     if (result === 'signed_out' || result === 'no_access') refusal = result;
     // Kept by this browser, it says nothing of what the server allows.
     else if (result === 'saved' && data !== undefined) refusal = null;
@@ -141,6 +161,7 @@
   const stop = [
     checkAddress ? startPolling(() => check(checkAddress), VERSION_CHECK_MS) : () => {},
     onDocumentVisible(() => void saver.flush()),
+    onKeyboardGeometry((height) => (keyboard = height)),
     () => document.removeEventListener('visibilitychange', onHidden),
     () => window.removeEventListener('message', onMessage),
     () => clearTimeout(linkTimer),
@@ -162,8 +183,8 @@
     return () => window.removeEventListener('beforeunload', askBeforeLeaving);
   });
 
-  async function reloadSaved() {
-    reloading = true;
+  /** Tries to save everything for a moment, and answers whether nothing is left. */
+  async function allSaved(): Promise<boolean> {
     let waited = false;
     const enough = new Promise<void>((resolve) =>
       setTimeout(() => {
@@ -177,15 +198,45 @@
       while (saver.unsaved() && saved === 'saved' && !waited);
     };
     await Promise.race([saveAll(), enough]);
-    if (!saver.unsaved()) {
+    return !saver.unsaved();
+  }
+
+  function offerAnyway() {
+    anywayReady = false;
+    clearTimeout(anywayTimer);
+    anywayTimer = setTimeout(() => (anywayReady = true), TAP_DELAY_MS);
+  }
+
+  async function reloadSaved() {
+    reloading = true;
+    if (await allSaved()) {
       reload();
       return;
     }
     reloading = false;
     reloadHeld = true;
-    anywayReady = false;
-    clearTimeout(anywayTimer);
-    anywayTimer = setTimeout(() => (anywayReady = true), TAP_DELAY_MS);
+    offerAnyway();
+  }
+
+  async function goBack(event: MouseEvent) {
+    // With nothing to save it is an ordinary link.
+    if (!back || !saver.unsaved()) return;
+    event.preventDefault();
+    if (goingBack) return;
+    goingBack = true;
+    const nothingLeft = await allSaved();
+    goingBack = false;
+    if (nothingLeft) {
+      leave(back);
+      return;
+    }
+    backHeld = true;
+    offerAnyway();
+  }
+
+  function backAnyway() {
+    leaving = true;
+    if (back) leave(back);
   }
 
   function reloadAnyway() {
@@ -200,8 +251,24 @@
   }
 </script>
 
-<div class="viewer">
-  <div class="viewer-stage" class:over-line={line}>
+<div class="viewer" class:over-keyboard={keyboard > 0} style:bottom="{keyboard}px">
+  {#if back}
+    <div class="viewer-bar">
+      <ShellHeader title={view.title}>
+        {#snippet leading()}
+          <IconButton
+            label="Back"
+            icon={ArrowLeft}
+            iconSize="lg"
+            touchTarget
+            href={back}
+            onclick={goBack}
+          />
+        {/snippet}
+      </ShellHeader>
+    </div>
+  {/if}
+  <div class="viewer-stage" class:under-bar={back} class:over-line={line}>
     <!-- `sandbox` and `name` stay before `src`. -->
     <iframe
       bind:this={frame}
@@ -274,6 +341,18 @@
         </Alert>
       {/if}
 
+      {#if backHeld}
+        <Alert variant="warn" title="Leave this page?" role="status">
+          <p>Some of what you entered isn’t saved yet. Leaving now loses it.</p>
+          <div class="viewer-actions">
+            <Button variant="danger" onclick={backAnyway} disabled={!anywayReady}
+              >Leave anyway</Button
+            >
+            <Button variant="secondary" onclick={() => (backHeld = false)}>Stay</Button>
+          </div>
+        </Alert>
+      {/if}
+
       {#if (updated || changedElsewhere) && refusal !== 'no_access'}
         <Alert variant="info" title={updated ? 'Updated' : `Changed ${elsewhere}`} role="status">
           {#if reloadHeld}
@@ -341,18 +420,44 @@
     inset: 0;
     display: flex;
     flex-direction: column;
+    background: var(--surface-base);
+  }
+
+  /* The app nav's fill, which the phone's status bar is coloured from too. */
+  .viewer-bar {
+    /* Whole pixels, or the frame's own white shows as a line at its edge. */
+    --app-bar-height: 2.625rem;
+    --touch-target-w: var(--touch-comfort);
+    --touch-target-h: var(--touch-comfort);
+    padding: var(--safe-top) var(--safe-right) 0 var(--safe-left);
+    background: var(--surface-card);
+  }
+
+  .viewer-bar :global(a) {
+    flex: none;
+  }
+
+  .viewer-bar :global(h1) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .viewer-stage {
-    --stage-safe-bottom: var(--safe-bottom);
     position: relative;
     flex: 1;
     min-height: 0;
+    margin: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   }
 
-  /* The line under it has the window's bottom edge. */
-  .viewer-stage.over-line {
-    --stage-safe-bottom: 0px;
+  /* The bar has the window's top edge, and the line its bottom one. */
+  .viewer-stage.under-bar {
+    margin-top: 0;
+  }
+
+  .viewer-stage.over-line,
+  .over-keyboard .viewer-stage {
+    margin-bottom: 0;
   }
 
   .relic-frame {
@@ -381,9 +486,9 @@
   .viewer-notices {
     position: absolute;
     z-index: var(--z-notice);
-    left: max(var(--space-3), var(--safe-left));
-    right: max(var(--space-3), var(--safe-right));
-    bottom: max(var(--space-3), var(--stage-safe-bottom));
+    left: var(--space-3);
+    right: var(--space-3);
+    bottom: var(--space-3);
     display: flex;
     flex-direction: column;
     gap: var(--space-2);

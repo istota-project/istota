@@ -55,7 +55,9 @@ def page(view: Mapping[str, object], title: str, files: Assets, *, manifest: str
     link = f'<link rel="manifest" href="{manifest}" crossorigin="use-credentials">\n' if manifest else ""
     return (
         '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+        # The script sets it to the theme. The iOS app takes its status bar's colour from it.
+        '<meta name="theme-color" content="#1a1a1a">\n'
         f"<title>{html.escape(title)}</title>\n"
         f'<link rel="icon" href="/istota/favicon.png">\n{link}'
         f'<link rel="stylesheet" href="{files.style.path}">\n'

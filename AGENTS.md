@@ -310,7 +310,7 @@ src/istota/
 ├── feeds/                # Native RSS/Atom/Tumblr/Are.na — poller, SQLite, routes, OPML, image_dedupe
 │   ├── sources.py        # A Gmail label as a source of many feeds, or of one: the store, the queue and cursor, routing, and remove/restore/merge/split; never commits → feeds.md
 │   ├── gmail_access.py   # Whether a user's Gmail may be read, and the token for it, which leaves the poll and the web process nowhere → feeds.md
-│   ├── mail/             # identity.py (which feed a message belongs to, and which mail is left out), clean.py (a message as an entry's HTML), substack.py and semafor.py (a publisher's own parts taken out, over blocks.py) → feeds.md
+│   ├── mail/             # identity.py (which feed a message belongs to, and which mail is left out), clean.py (a message as an entry's HTML), substack.py, semafor.py and platforms.py (a publisher's or a mailing service's own parts taken out, over blocks.py) → feeds.md
 │   └── providers/gmail.py  # The poll of one label: history since the cursor, then the queued messages one at a time → feeds.md
 ├── health/               # Body stats, bloodwork, biomarker trends, encounters, immunizations, Garmin, OCR
 ├── money/                # Accounting, invoices, work log, portfolio snapshots, the quarterly tax estimator → money.md

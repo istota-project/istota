@@ -48,6 +48,13 @@ class TestIdentity:
         ))
         assert found == Identity("list:8b7a1e2f1fmc.1234567.list-id.example.net", "Harbour Notes")
 
+    def test_mailchimp_adds_letters_to_the_id_in_the_phrase(self):
+        found = mail_identity(_headers(
+            list_id="8b7a1e2f1fmc list <8b7a1e2f1f.1234567.list-id.example.net>",
+            **{"from": '"Harbour Notes" <news@example.com>'},
+        ))
+        assert found == Identity("list:8b7a1e2f1f.1234567.list-id.example.net", "Harbour Notes")
+
     def test_substack_is_one_mail_feed_under_varying_from_names(self):
         found = {
             mail_identity(_headers(
@@ -55,7 +62,31 @@ class TestIdentity:
             ))
             for name in ("Slow Cinema", "Barbarella Kane from Slow Cinema", "Slow Cinema Podcast")
         }
-        assert found == {Identity("list:slowcinema.substack.com", "slowcinema")}
+        assert {identity.value for identity in found} == {"list:slowcinema.substack.com"}
+
+    @pytest.mark.parametrize("name, text, title", [
+        ("Slow Cinema", "", "Slow Cinema"),
+        ("Barbarella Kane from Slow Cinema", "", "Slow Cinema"),
+        ('Barbarella Kane from \\"Slow Cinema...\\"', "", "Slow Cinema..."),
+        ("Barbarella Kane", "You're currently a free subscriber to Slow Cinema.... For the full experience, upgrade",
+         "Slow Cinema..."),
+        ("Barbarella Kane", "Join the chat for Slow Cinema now in the Substack app", "Slow Cinema"),
+        ("Barbarella Kane", "the end. Subscribe to Slow Cinema to unlock the rest. Become", "Slow Cinema"),
+        ("kane@example.com", "", "slowcinema"),
+        ("", "", "slowcinema"),
+    ])
+    def test_a_substack_feed_has_the_name_of_the_newsletter(self, name, text, title):
+        headers = _headers(
+            list_id="<slowcinema.substack.com>", **{"from": f'"{name}" <slowcinema@substack.com>'},
+        )
+        assert mail_identity(headers, text).title == title
+
+    def test_a_newsletter_with_from_in_its_name(self):
+        headers = _headers(
+            list_id="<lettersfromtheharbour.substack.com>",
+            **{"from": "Letters from the Harbour <x@substack.com>"},
+        )
+        assert mail_identity(headers).title == "Letters from the Harbour"
 
     @pytest.mark.parametrize("sender, expected", [
         ('"Harbour Notes" <News@Example.com>', Identity("from:news@example.com", "Harbour Notes")),
@@ -137,6 +168,15 @@ class TestSkipReason:
         assert skip_reason(headers, skip_transactional=skip_transactional) == SKIP_AUTH
         assert skip_reason(
             headers, skip_auth=False, skip_transactional=skip_transactional) is None
+
+    @pytest.mark.parametrize("subject", [
+        "$30.00 payment to Example Inc. was unsuccessful", "30,00 € payment to Example was unsuccessful again",
+        "Your payment for Harbour Notes was unsuccessful",
+    ])
+    def test_a_failed_payment_is_skipped_from_a_mailing_list_too(self, subject):
+        headers = _headers(subject=subject, list_id="<harbour.example.com>")
+        assert skip_reason(headers) == SKIP_TRANSACTIONAL
+        assert skip_reason(headers, skip_transactional=False) is None
 
     @pytest.mark.parametrize("subject", TRANSACTIONAL)
     def test_receipts_are_skipped_unless_the_source_keeps_them(self, subject):

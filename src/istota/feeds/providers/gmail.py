@@ -21,13 +21,14 @@ Rules that hold throughout:
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -51,6 +52,7 @@ from istota.feeds.mail.identity import (
     Identity, label_identity, mail_identity, skip_reason,
 )
 from istota.feeds.poller import _backoff_interval, _rate_limit_interval, _schedule, body_fields
+from istota.feeds.sanitize import extract_images, image_identity
 from istota.mail import gmail_api
 from istota.mail.gmail_message import gmail_full_email, gmail_headers, label_named
 from istota.mail.marks import is_auth_mail
@@ -64,6 +66,9 @@ RELIST_OVERLAP_SECONDS = 600
 MAX_HISTORY_PAGES = 10
 MAX_MESSAGES_PER_RUN = 50
 MAX_MESSAGE_ATTEMPTS = 3
+# How many earlier posts, and how many pictures at the top of each, tell a logo.
+LOGO_POSTS = 10
+LOGO_PICTURES = 3
 
 
 class _PollFailed(Exception):
@@ -590,7 +595,7 @@ def _read_message(
     by_label = source.group_by == GROUP_BY_LABEL
     author = " ".join(mail.display_names.get(mail.sender.lower(), "").split())
     return _Issue(
-        identity=label_identity(source.label_name) if by_label else mail_identity(headers),
+        identity=label_identity(source.label_name) if by_label else mail_identity(headers, cleaned.text),
         item=FetchedItem(
             guid=sources.message_guid(message_id),
             title=" ".join(mail.subject.split()),
@@ -636,4 +641,30 @@ def _settle(
     )
     if feed_id is None:
         return 0
-    return sources.store_message(conn, feed_id, read.item, now=now)
+    return sources.store_message(conn, feed_id, _without_logo(conn, feed_id, read.item), now=now)
+
+
+def _without_logo(conn: sqlite3.Connection, feed_id: int, item: FetchedItem) -> FetchedItem:
+    """Take out a picture on top that the feed's other posts have on top too.
+
+    That is a logo or a sponsor, and the next picture is the one to show. The
+    first post of a feed keeps its logo, having nothing to be compared with.
+    """
+    shown: set[str] = set()
+    for row in conn.execute(
+        "SELECT image_urls, content_html FROM feed_entries "
+        "WHERE feed_id = ? AND guid != ? ORDER BY id DESC LIMIT ?",
+        (feed_id, item.guid, LOGO_POSTS),
+    ):
+        # Only from the top: a list of earlier posts further down has their pictures.
+        on_top = json.loads(row["image_urls"] or "[]") + extract_images(row["content_html"])
+        shown.update(image_identity(url) for url in on_top[:LOGO_PICTURES])
+    for _ in range(LOGO_PICTURES):
+        if not item.image_urls or image_identity(item.image_urls[0]) not in shown:
+            break
+        body = body_fields(item.content_html)
+        item = replace(
+            item, content_html=body.content_html, content_text=body.content_text,
+            image_urls=body.image_urls,
+        )
+    return item

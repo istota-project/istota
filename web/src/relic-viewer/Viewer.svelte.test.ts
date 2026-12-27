@@ -768,3 +768,77 @@ describe('a relic shared with this reader', () => {
     expect(screen.getByText(/gone when you close the page/)).toBeInTheDocument();
   });
 });
+
+describe('the way back', () => {
+  const RELICS = '/istota/files?view=relics';
+
+  function openWithBack() {
+    const leave = vi.fn();
+    render(Viewer, { view: VIEW, reload: vi.fn(), back: RELICS, leave });
+    return { frame: document.querySelector('iframe')!, leave };
+  }
+  const back = () => screen.getByRole('link', { name: 'Back' });
+
+  it('is drawn only where the window has none', () => {
+    open();
+    expect(screen.queryByRole('link', { name: 'Back' })).toBeNull();
+    cleanup();
+    openWithBack();
+    expect(back()).toHaveAttribute('href', RELICS);
+    expect(screen.getByRole('heading', { name: 'Words' })).toBeInTheDocument();
+  });
+
+  it('is an ordinary link while everything is saved', async () => {
+    const { leave } = openWithBack();
+    expect(await fireEvent.click(back())).toBe(true);
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('saves what was entered before it leaves', async () => {
+    const { frame, leave } = openWithBack();
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    expect(await fireEvent.click(back())).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves()).toEqual([{ set: { a: '1' } }]);
+    expect(leave).toHaveBeenCalledExactlyOnceWith(RELICS);
+  });
+
+  it('asks before it loses something', async () => {
+    status.data = 500;
+    const { frame, leave } = openWithBack();
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await fireEvent.click(back());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(leave).not.toHaveBeenCalled();
+    const anyway = screen.getByRole('button', { name: 'Leave anyway' });
+    expect(anyway).toBeDisabled();
+    await vi.advanceTimersByTimeAsync(600);
+    await fireEvent.click(anyway);
+    expect(leave).toHaveBeenCalledExactlyOnceWith(RELICS);
+  });
+
+  it('stops asking once it is saved', async () => {
+    status.data = 500;
+    const { frame } = openWithBack();
+    await say({ type: 'set', key: 'a', value: '1' }, frame.contentWindow);
+    await fireEvent.click(back());
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.getByText('Leave this page?')).toBeInTheDocument();
+    status.data = 200;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(screen.queryByText('Leave this page?')).toBeNull();
+  });
+});
+
+describe('the iOS app’s keyboard', () => {
+  it('takes its height off the page while it is up', async () => {
+    open();
+    const viewer = document.querySelector<HTMLElement>('.viewer')!;
+    window.dispatchEvent(Object.assign(new Event('keyboardWillShow'), { keyboardHeight: 336 }));
+    await tick();
+    expect(viewer.style.bottom).toBe('336px');
+    window.dispatchEvent(new Event('keyboardWillHide'));
+    await tick();
+    expect(viewer.style.bottom).toBe('0px');
+  });
+});

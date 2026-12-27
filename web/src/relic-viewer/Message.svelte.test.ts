@@ -33,6 +33,14 @@ describe('a page with no frame', () => {
   });
 });
 
+describe('the way back', () => {
+  it('is offered where the window has none', () => {
+    const back = '/istota/files?view=relics';
+    render(Message, { view: { state: 'missing', bot_name: 'Zoe' }, back });
+    expect(screen.getByRole('link', { name: 'Back to Zoe' })).toHaveAttribute('href', back);
+  });
+});
+
 describe('a link that opens nothing', () => {
   it('says nothing of why, and offers no way in', () => {
     render(Message, { view: { state: 'ended', bot_name: 'Zoe' } });
