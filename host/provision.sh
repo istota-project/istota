@@ -24,6 +24,9 @@
 #   DOMAIN, TLS_CERT_SOURCE, UPSTREAM_PROXY, LISTEN_ADDR, LISTEN_PORT
 #   RELEASE_SIGNING_KEY  the release key, one line of an SSH public key
 #   CLAUDE_CODE_VERSION  the Claude Code pin a build uses, when it uses one
+#   INSTALL_NODE         1 for Node.js and npm in the image, 0 for neither; when
+#                        absent, in the image only where the developer skill is on
+#                        and [devbox] is off (istota-stack)
 #   APT_MIRROR           a Debian mirror (http(s)://host/.../debian) in place of
 #                        deb.debian.org, for this host's apt and the images'
 #                        builds; removing it goes back to deb.debian.org

@@ -26,10 +26,12 @@ tested on its own because each fails differently:
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -556,28 +558,89 @@ class TestTheTools:
             target = args[args.index(flag) + 1]
             assert target == str(root / "alice" / (CACHE_UV if tool == "uv" else CACHE_NPM))
 
-    def test_a_missing_tool_never_becomes_a_filesystem_delete(self, tmp_path, toolbox):
-        """Neither binary on PATH: report it, remove nothing."""
+    def test_a_missing_uv_never_becomes_a_filesystem_delete(self, tmp_path, toolbox):
+        """No uv on PATH: report it, remove nothing of uv's."""
         root = tmp_path / "caches"
-        user_dir = _cache(root, "alice", uv=4 * MB, npm=4 * MB)
+        user_dir = _cache(root, "alice", uv=4 * MB)
         _age(root, 86400)
 
         outcomes = _by_user(sweep(root))
 
         assert outcomes["alice"].action == ACTION_NO_TOOLS
         assert (user_dir / CACHE_UV / "archive-v0" / "wheel").exists()
-        assert (user_dir / CACHE_NPM / "_cacache" / "content").exists()
 
     def test_one_missing_tool_still_runs_the_other(self, tmp_path, toolbox):
-        toolbox("uv")
+        toolbox("npm")
         root = tmp_path / "caches"
         _cache(root, "alice", uv=4 * MB, npm=4 * MB)
         _age(root, 86400)
 
         outcomes = _by_user(sweep(root))
 
-        assert {c[0] for c in toolbox.calls()} == {"uv"}
-        assert "npm" in outcomes["alice"].detail
+        assert {c[0] for c in toolbox.calls()} == {"npm"}
+        assert "uv" in outcomes["alice"].detail
+
+    def test_without_npm_its_cache_is_still_bounded(self, tmp_path, toolbox, caplog, monkeypatch):
+        """The daemon's image has no npm (ISSUE-1521), and a devbox or an older
+        image can have filled the cache. What goes is `_cacache`, which is all
+        `npm cache clean --force` removes, and nothing beside it."""
+        toolbox("uv")
+        root = tmp_path / "caches"
+        user_dir = _cache(root, "alice", uv=64 * 1024, npm=4 * MB)
+        _fill(user_dir / CACHE_NPM / "_logs", "a.log", 100)
+        _fill(user_dir / CACHE_NPM, "kept-by-npm", 100)
+        _age(root, 86400)
+
+        monkeypatch.setattr(sweeper, "sweep_caches", functools.partial(sweep_caches, floor_bytes=1))
+        with caplog.at_level("INFO"):
+            outcomes = _by_user(sweep_and_report(root, max_bytes=2 * MB))
+
+        assert outcomes["alice"].action == ACTION_WIPED
+        assert outcomes["alice"].detail == ""
+        assert sorted(p.name for p in (user_dir / CACHE_NPM).iterdir()) == ["_logs", "kept-by-npm"]
+        assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+
+    def test_without_npm_a_cache_under_the_ceiling_is_left_and_not_talked_about(self, tmp_path, toolbox, caplog):
+        toolbox("uv")
+        root = tmp_path / "caches"
+        user_dir = _cache(root, "alice", npm=64 * 1024)
+        _age(root, 86400)
+
+        with caplog.at_level("INFO"):
+            outcomes = _by_user(sweep_and_report(root))
+
+        assert outcomes["alice"].action == ACTION_RECLAIMED
+        assert outcomes["alice"].detail == ""
+        assert (user_dir / CACHE_NPM / "_cacache" / "content").exists()
+        assert "npm" not in caplog.text
+
+    @pytest.mark.parametrize("linked", [CACHE_NPM, f"{CACHE_NPM}/_cacache"])
+    def test_without_npm_no_link_is_followed(self, tmp_path, toolbox, linked):
+        """The tree is a task's to write: a link where the cache should be
+        leaves what it points at alone."""
+        toolbox("uv")
+        root = tmp_path / "caches"
+        bob = _cache(tmp_path / "elsewhere", "bob", npm=4 * MB)
+        user_dir = _cache(root, "alice", uv=64 * 1024)
+        link = user_dir / linked
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(bob / linked)
+
+        removed, detail = sweeper._clean_npm(user_dir, sweeper._identity(user_dir))
+
+        assert not removed and detail
+        assert (bob / CACHE_NPM / "_cacache" / "content").exists()
+
+    def test_without_npm_a_directory_swapped_in_is_left(self, tmp_path):
+        user_dir = _cache(tmp_path, "alice", npm=1024)
+        pinned = sweeper._identity(user_dir)
+        user_dir.rename(tmp_path / "aside")
+        other = _cache(tmp_path, "alice", npm=1024)
+
+        removed, detail = sweeper._clean_npm(other, pinned)
+
+        assert not removed and "changed identity" in detail
+        assert (other / CACHE_NPM / "_cacache" / "content").exists()
 
     def test_a_failing_tool_does_not_escalate_to_a_filesystem_delete(self, tmp_path, toolbox):
         toolbox("uv", fails=True)
@@ -688,6 +751,29 @@ class TestTheTools:
         assert seen
         for env in seen:
             assert env["npm_config_userconfig"] != env["npm_config_globalconfig"]
+
+    def test_the_sweepers_own_clean_removes_what_real_npms_does(self, tmp_path):
+        """`_clean_npm` stands in for `npm cache clean --force` and must neither
+        spare what npm removes nor remove what npm spares."""
+        npm_bin = shutil.which("npm")
+        if npm_bin is None:
+            pytest.skip("npm is not installed")
+        left = {}
+        for name in ("npm", "sweeper"):
+            user_dir = _cache(tmp_path / name, "alice", npm=1024)
+            for kept in ("_logs", "_npx", "_update-notifier-last-checked.d"):
+                _fill(user_dir / CACHE_NPM / kept, "f", 10)
+            if name == "npm":
+                with tempfile.TemporaryDirectory() as cwd:
+                    env = sweeper._tool_env(user_dir / CACHE_UV, user_dir / CACHE_NPM, Path(cwd))
+                    ok, detail = sweeper._run(
+                        sweeper._npm_argv(npm_bin, user_dir / CACHE_NPM, "clean"), cwd, env)
+            else:
+                ok, detail = sweeper._clean_npm(user_dir, None)
+            assert ok, detail
+            left[name] = {p.name for p in (user_dir / CACHE_NPM).iterdir()} - {"_update-notifier-last-checked"}
+        assert left["npm"] == left["sweeper"]
+        assert "_cacache" not in left["sweeper"] and "_npx" in left["sweeper"]
 
     def test_real_npm_accepts_the_environment_the_sweeper_builds(self, tmp_path):
         """The assertion above cannot see npm's own opinion of the two paths.

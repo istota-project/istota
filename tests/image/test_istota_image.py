@@ -390,6 +390,22 @@ class TestGroupBTheRuntime:
     def test_the_tool_is_present_and_runs(self, istota_image, command):
         assert_ok(sh(istota_image, command), command)
 
+    def test_claude_code_is_the_pinned_binary_and_runs_without_node(self, istota_image):
+        # ISSUE-1521. An ELF file, since the npm package's own `claude` is a
+        # link to a program too, and `--version` alone passes on either.
+        result = sh(istota_image, (
+            "claude --version && head -c 4 /usr/local/bin/claude | od -An -c && test ! -L /usr/local/bin/claude"
+        ))
+        out = assert_ok(result, "Claude Code in the image")
+        assert out.split()[0] == _dockerfile_arg("CLAUDE_CODE_VERSION")
+        assert "177   E   L   F" in out, out
+
+    @pytest.mark.parametrize("tool", ["node", "npm", "npx"])
+    def test_there_is_no_node_unless_the_build_asks(self, istota_image, tool):
+        result = sh(istota_image, f"command -v {tool} || true; ls -d /usr/include/node /usr/lib/node_modules 2>/dev/null; "
+                                  "echo READY=$ISTOTA_NODE_INSTALLED")
+        assert result.stdout.strip() == "READY=0", f"{result.stdout}\n{result.stderr}"
+
     @pytest.mark.parametrize("script", CONSOLE_SCRIPTS)
     def test_the_console_script_resolves_on_the_default_path(self, istota_image, script):
         # This pins the purpose of the Dockerfile's `ENV PATH` line: a console

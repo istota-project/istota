@@ -7893,6 +7893,11 @@ def check_developer_container(config: "Config", probe: bool) -> list[CheckResult
             why = "developer.repos_dir is empty, so there is no containment root"
         else:
             why = "[devbox] enabled is false"
+            if shutil.which("node") is None:
+                why += (
+                    ". There is no Node.js here, so a JavaScript project needs a "
+                    "devbox, or INSTALL_NODE=1 in host.env and a rebuilt image"
+                )
         return results + _container_results(
             names[1:], SKIP,
             f"development commands run on the host: {why}",

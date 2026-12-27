@@ -40,6 +40,8 @@ paths:
 
 Not covered: a package from a source other than PyPI and npm (the report names it; `@minot/ui` is one), what the browser image installs beyond the lines of its requirements file, the programs the Dockerfiles pin themselves (Claude Code, Chrome, `gh`, `glab`, `gitleaks`, `gws`, Go), and the Debian packages in the images.
 
+**Moving the Claude Code pin**: `python3 docker/istota/install-claude-code.py pins X.Y.Z` prints the three `ARG` lines for `docker/istota/Dockerfile`, the version and the registry's sha512 for each architecture. A test refuses a version changed without its hashes.
+
 ## Codenames
 
 Versions follow semver. A headline release, one with a large change at its centre (0.44.0's single install shape), also gets a codename, always a species of octopus: `scripts/release.sh 0.44.0 --codename "Coconut octopus"`. It goes on the version heading as `## [0.44.0] - DATE (Coconut octopus)`, the tag subject and the GitHub Release title, which `release.yml` reads back off the heading. Use a common name, and don't reuse one; the headings in `CHANGELOG.md` list the ones taken. A routine release gets none.

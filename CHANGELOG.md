@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
 - The bot's browser now reports Central European time (`Europe/Berlin`) to the sites it opens. It reported New York time before.
 - Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
+- Istota's own image no longer has Node.js and npm in it, and is about 200 MB smaller. Builds of JavaScript projects run in the devbox, which has both. Without a devbox, Node.js is still put in where the developer skill is on; set `INSTALL_NODE=1` in `host.env` and update to have it in any case, or `0` to keep it out.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
 
 ### Removed

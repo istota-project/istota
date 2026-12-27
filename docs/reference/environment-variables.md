@@ -28,10 +28,11 @@ The machine keeps both files beside the checkout. `istota setup` writes the keys
 | `ACME_EMAIL`, `ACME_SERVER` | certbot | Optional. The address to register with the certificate authority, and another authority to use |
 | `RCLONE_REMOTE` | `provision.sh`, the mount unit | The remote in `/srv/app/istota/rclone.conf` the mount uses (`nextcloud` when setup wrote the file) |
 | `RELEASE_SIGNING_KEY` | `istota-stack`, `provision.sh` | The release key, one line of an SSH public key, written to `allowed_signers`. The installer writes the project's key unless it was given another. An update that follows a release key rotation writes the new key here, and `provision.sh` never writes a key `release-key-history` retired into `allowed_signers` |
-| `CLAUDE_CODE_VERSION` | `istota-stack` | The Claude Code version a build pins, when it pins one |
+| `CLAUDE_CODE_VERSION` | `istota-stack` | The Claude Code version a build installs, in place of the release's own. The build takes its checksum from the npm registry and refuses a download that does not match. A version before 2.1.113 needs `INSTALL_NODE=1` |
+| `INSTALL_NODE` | `istota-stack` | `1` puts Node.js and npm in the daemon's image, `0` leaves them out. Absent or empty, they go in where the developer skill is on and `[devbox]` is off, since [builds then run in that image](../how-to/operate/run-devboxes.md#build-javascript-projects-without-a-devbox). A change needs a build of the image |
 | `APT_MIRROR` | `istota-stack`, `provision.sh` | A Debian mirror (`http://` or `https://`, a path ending in `debian`, no trailing slash) used instead of deb.debian.org for Debian's main archive, by the host's apt (set by `provision.sh`) and by the image builds. The security archive is unchanged. Removing it puts deb.debian.org back on the next `provision.sh` |
 | `APT_SNAPSHOT` | `provision.sh` | A snapshot.debian.org id (`YYYYMMDDTHHMMSSZ`) the host's apt reads Debian's archives at, through apt's `APT::Snapshot`. Set by release builds so the source of every package they ship stays available; unset on a server. Removing it puts the live archives back on the next `provision.sh` |
-| `ISTOTA_LOCAL_LAYERS` | `istota-stack` | The layers `istota-stack local-layers` builds on a release's loaded images, separated by spaces or commas: `claude-code`, `chrome`. Absent means both, empty means neither. Leaving `claude-code` out removes its layer, and the stack goes back to the release's own image. A server builds both into its images and never reads it |
+| `ISTOTA_LOCAL_LAYERS` | `istota-stack` | The layers `istota-stack local-layers` builds on a release's loaded images, separated by spaces or commas: `claude-code`, `chrome`. Absent means both, empty means neither. Leaving `claude-code` out removes its layer, and the stack goes back to the release's own image. The `claude-code` layer has Node.js too, where `INSTALL_NODE` says so. A server builds both into its images and never reads it |
 | `ISTOTA_DESKTOP_APP` | `istota-stack` | `1` on a VM the Mac's `istota-stack create --appliance` made, whose images are a release's loaded from its archive. A setup that needs Claude Code or the browser then builds the local layers rather than every image, and `check-image` names `local-layers`. Under `local` ingress setup also writes `[web] auth = ["local_code", "email"]`, the app's login codes. Empty on a server |
 | `SSL_CERT_FILE` | The daemon; the web service, through `istota-stack` | A certificate file for a server such as your mail server whose certificate comes from a private certificate authority. The path is the one inside the container: `/srv/app/istota/config` is `/data/config` there. The file replaces the certificates the container trusts by default, so it has to hold the system's (`/etc/ssl/certs/ca-certificates.crt`) and yours, and uid 10001 has to be able to read it. Run `istota-stack up` after a change. Absent or empty means the default |
 | `SSL_CERT_DIR` | The same | The same as a directory of certificates prepared with `openssl rehash`. `SSL_CERT_FILE` alone is enough. Set only this one, and the directory has to hold the system's certificates too |
@@ -133,6 +134,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `ISTOTA_VPN_SERVERS_DIR` | `/srv/app/istota/vpn-servers`, bound read-only at `/servers` in the VPN container: the provider's [server list](stack.md#the-vpn-container) |
 | `ISTOTA_VPN_PRESHARED_KEY_FILE` | The preshared key's path in the VPN container, empty when there is no such key |
 | `INSTALL_CLAUDE_CODE` | For a build: `1` when a brain in `config.toml` needs the `claude` program, else `0`, and the image is built without it. A value you set wins. Unset, as in a plain `docker compose build`, the image has it |
+| `INSTALL_NODE` | For a build: `1` or `0`, by the rule of `host.env`'s key. A value you set wins. Unset, as in a plain `docker compose build`, the image has no Node.js |
 | `CLAUDE_CODE_VERSION`, `APT_MIRROR` | `host.env`'s values, for a build. Unset there, they are unset here, and the build uses its own |
 
 Two more are for one command at a time:
@@ -159,6 +161,7 @@ What the compose file and the images set. Do not set these yourself.
 | `ISTOTA_WEB_STATIC_DIR`, `ISTOTA_WEB_RENDER_DIR` | image | The built web app, and the pages that are turned into images |
 | `ISTOTA_DEFAULT_LOG_FILE` | image | `/data/logs/istota.log`, used when `[logging]` has no `file` key. `file = ""` turns the file off |
 | `ISTOTA_CLAUDE_CODE_INSTALLED`, `ISTOTA_CLAUDE_CODE_VERSION` | image | What the build put in, which `istota doctor` compares with the config |
+| `ISTOTA_NODE_INSTALLED` | image | `1` when the build put Node.js in, which `istota-stack` compares with `host.env` and the config |
 | `ISTOTA_SITE` | `nginx` | `1` when a site is served at the root |
 | `ISTOTA_BAILEYS_SOCKET`, `ISTOTA_BAILEYS_SESSION_DIR`, `ISTOTA_BAILEYS_MEDIA_DIR` | `whatsapp-baileys` | Paths under `/data/db/whatsapp` |
 

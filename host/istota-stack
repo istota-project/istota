@@ -359,6 +359,17 @@ valid_apt_mirror() {
     [[ "$1" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~%-]+)+$ ]]
 }
 
+# The mirror a build is given: host.env's when it is valid, else nothing.
+build_apt_mirror() {
+    local mirror
+    mirror="$(env_get "$HOST_ENV" APT_MIRROR)"
+    if [ -n "$mirror" ] && ! valid_apt_mirror "$mirror"; then
+        log "WARNING: APT_MIRROR '${mirror}' is not an http(s) URL ending in a path; builds use deb.debian.org." >&2
+        return 0
+    fi
+    echo "$mirror"
+}
+
 # Set KEY=VALUE pairs in .env, keeping every other line, through a rename so a
 # reader never sees half a file.
 env_set() {
@@ -627,11 +638,7 @@ compose() {
         fi
     fi
     pin="$(env_get "$HOST_ENV" CLAUDE_CODE_VERSION)"
-    apt_mirror="$(env_get "$HOST_ENV" APT_MIRROR)"
-    if [ -n "$apt_mirror" ] && ! valid_apt_mirror "$apt_mirror"; then
-        log "WARNING: APT_MIRROR '${apt_mirror}' is not an http(s) URL ending in a path; builds use deb.debian.org."
-        apt_mirror=""
-    fi
+    apt_mirror="$(build_apt_mirror)"
     # The VPN's overlay. `stack_up` decides once for its calls and says so in
     # WITH_VPN; a bare `up` asks the same question. Any other verb takes the
     # stack as it is, with the overlay when a vpn container exists: `down` has to
@@ -1341,6 +1348,33 @@ kinds |= set((brain.get("source_type_overrides") or {}).values())
 kinds |= set(brain.get("room_selectable") or [])
 # tmux_claude is retired, and a config still naming it runs claude_code.
 print(1 if kinds & {"claude_code", "tmux_claude"} else 0)
+PY
+}
+
+# Whether tasks need Node in the daemon's image: host.env's INSTALL_NODE when it
+# says, else whether a config (config.toml, or the path given, a plan included)
+# turns the developer skill on with no devbox to send its commands to.
+# config.devbox_container_backend is the daemon's side of the rule.
+needs_node() {
+    local path="${1:-${CONFIG_DIR}/config.toml}" told
+    told="$(env_get "$HOST_ENV" INSTALL_NODE | tr -d "\"'")"
+    case "$told" in
+        0|1) echo "$told"; return ;;
+        "") ;;
+        *) log "WARNING: INSTALL_NODE '${told}' in host.env is not 0 or 1; config.toml decides." >&2 ;;
+    esac
+    [ -f "$path" ] || { echo 0; return; }
+    python3 -I - "$path" <<'PY'
+import json, sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    if sys.argv[1].endswith(".json"):
+        document = json.load(f).get("config") or {}
+    else:
+        document = tomllib.load(f)
+developer = document.get("developer") or {}
+devbox = document.get("devbox") or {}
+here = developer.get("enabled") is True and bool(developer.get("repos_dir")) and devbox.get("enabled") is not True
+print(1 if here else 0)
 PY
 }
 
@@ -3455,13 +3489,14 @@ build_services() {
 # compose.devbox.yml on disk was rendered by the previous release and may name
 # what this one no longer has, which compose refuses for the whole project.
 # Then the devbox file is rendered with the new image, and its images built.
-# An INSTALL_CLAUDE_CODE already set wins over config.toml: config-apply builds
-# for the config it is about to write.
+# An INSTALL_CLAUDE_CODE or INSTALL_NODE already set wins over config.toml:
+# config-apply builds for the config it is about to write.
 build_images() {
     local tag="$1" services
     services="$(WITHOUT_DEVBOX=1 ISTOTA_TAG="$tag" build_services)"
     # shellcheck disable=SC2086
     BUILDX_BUILDER=default WITHOUT_DEVBOX=1 ISTOTA_TAG="$tag" INSTALL_CLAUDE_CODE="${INSTALL_CLAUDE_CODE:-$(needs_claude_code)}" \
+        INSTALL_NODE="${INSTALL_NODE:-$(needs_node)}" \
         compose build $services
 }
 
@@ -3475,12 +3510,31 @@ build_devbox_images() {
     BUILDX_BUILDER=default ISTOTA_TAG="$tag" compose build $devbox
 }
 
+# One variable of an image's environment, or nothing.
+image_env() {
+    docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n "s/^$2=//p" || true
+}
+
 # Why the tag's image cannot run what config.toml (or the config path given)
 # asks for, or nothing when it can: Claude Code missing where a brain needs it,
-# or at another version than host.env's pin. A build reads the config, so the
-# image follows whatever the config said at build time; this is what catches a
-# config that changed since.
+# or at another version than host.env's pin, or Node missing where tasks need
+# it. A build reads the config, so the image follows whatever the config said at
+# build time; this is what catches a config that changed since.
 image_lacks_what_config_needs() {
+    local lacking
+    lacking="$(image_lacks_claude_code "$@")"
+    if [ -n "$lacking" ]; then echo "$lacking"; else image_lacks_node "$@"; fi
+}
+
+# An image that does not say is an older release's, which always has Node.
+image_lacks_node() {
+    local tag="$1" config="${2:-}"
+    [ "$(needs_node ${config:+"$config"})" = 1 ] || return 0
+    [ "$(image_env "$(stack_image "$tag")" ISTOTA_NODE_INSTALLED)" = 0 ] || return 0
+    echo "tasks here need Node (INSTALL_NODE in host.env, or the developer skill with no devbox), which the ${tag} image was built without"
+}
+
+image_lacks_claude_code() {
     local tag="$1" config="${2:-}" env installed version pin
     [ "$(needs_claude_code ${config:+"$config"})" = 1 ] || return 0
     env="$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(stack_image "$tag")" 2>/dev/null || true)"
@@ -3897,7 +3951,8 @@ claude_code_layer_version() {
 }
 
 # Whether a layer's image is there for the tag: Claude Code's at the version
-# it would install, and named by .env so the stack runs it.
+# it would install, and named by .env so the stack runs it. Node in that image
+# is not a layer and has no part in this (tag_wants_node).
 layer_ready() {
     local layer="$1" tag="$2" image env
     case "$layer" in
@@ -3905,20 +3960,67 @@ layer_ready() {
             image="$(cc_image "$tag")"
             [ "$(env_get "$ENV_FILE" ISTOTA_IMAGE)" = "$image" ] || return 1
             env="$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$image" 2>/dev/null)" || return 1
+            printf '%s\n' "$env" | grep -x 'ISTOTA_CLAUDE_CODE_INSTALLED=1' >/dev/null || return 1
             [ "$(printf '%s\n' "$env" | sed -n 's/^ISTOTA_CLAUDE_CODE_VERSION=//p')" = "$(claude_code_layer_version "$tag")" ] ;;
         chrome)
             docker image inspect "${BROWSER_IMAGE}:${tag}" >/dev/null 2>&1 ;;
     esac
 }
 
-# FROM the release's image, the npm install docker/istota/Dockerfile runs when
-# INSTALL_CLAUDE_CODE=1, and the two variables check-image and doctor read.
+# Whether the tag's -cc image has to carry Node: tasks need it (needs_node, of
+# the config path given or config.toml) and the release's image has none. Node is
+# no layer of its own, since .env's ISTOTA_IMAGE names one image and the Mac app
+# reads the layers' names.
+tag_wants_node() {
+    [ "$(needs_node ${2:+"$2"})" = 1 ] && [ "$(image_env "${IMAGE}:$1" ISTOTA_NODE_INSTALLED)" = 0 ]
+}
+
+# Whether the tag's Claude Code layer has Node just when $2 is 1. Node that the
+# release's own image has is not the layer's to drop.
+node_settled() {
+    if [ "$2" = 1 ]; then node_ready "$1"; return; fi
+    [ "$(image_env "$(cc_image "$1")" ISTOTA_NODE_INSTALLED)" != 1 ] \
+        || [ "$(image_env "${IMAGE}:$1" ISTOTA_NODE_INSTALLED)" != 0 ]
+}
+
+# Whether .env runs the tag's -cc image and that image has Node.
+node_ready() {
+    local image
+    image="$(cc_image "$1")"
+    [ "$(env_get "$ENV_FILE" ISTOTA_IMAGE)" = "$image" ] && [ "$(image_env "$image" ISTOTA_NODE_INSTALLED)" = 1 ]
+}
+
+# The checkout's Dockerfile, its `tools` stage on the release's image: Claude
+# Code ($3) and Node ($4), 1 or 0, by the steps and hashes a full build uses.
+build_tools_image() {
+    local tag="$1" log="$2" claude="$3" node="$4" version mirror args=()
+    if [ "$claude" = 1 ]; then
+        version="$(claude_code_layer_version "$tag")"
+        args=(--build-arg "CLAUDE_CODE_VERSION=${version}")
+    fi
+    # An image that has Node keeps saying so; an older release's has it and never did.
+    if [ "$(image_env "${IMAGE}:${tag}" ISTOTA_NODE_INSTALLED)" != 0 ]; then node=1; fi
+    mirror="$(build_apt_mirror)"
+    if [ -n "$mirror" ]; then args+=(--build-arg "APT_MIRROR=${mirror}"); fi
+    BUILDX_BUILDER=default docker build --target tools --build-arg "TOOLS_BASE=${IMAGE}:${tag}" \
+        --build-arg "INSTALL_CLAUDE_CODE=${claude}" ${args[@]+"${args[@]}"} --build-arg "INSTALL_NODE=${node}" \
+        -f "${SRC}/docker/istota/Dockerfile" -t "$(cc_image "$tag")" "$SRC" > "$log" 2>&1
+}
+
+# Claude Code on the release's image, with Node beside it when $3 is 1. A
+# checkout from before the `tools` stage gets the npm install its own Dockerfile
+# runs, and its image has the Node that takes.
 build_claude_code_layer() {
-    local tag="$1" log="$2" version dockerfile rc=0
+    local tag="$1" log="$2" node="${3:-0}" version dockerfile rc=0
     version="$(claude_code_layer_version "$tag")"
     if ! [[ "$version" =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]]; then
         echo "no Claude Code version to install: ${IMAGE}:${tag} names none and host.env pins none" > "$log"
         return 1
+    fi
+    # shellcheck disable=SC2016
+    if grep -x 'FROM ${TOOLS_BASE} AS tools' "${SRC}/docker/istota/Dockerfile" >/dev/null 2>&1; then
+        build_tools_image "$tag" "$log" 1 "$node"
+        return
     fi
     dockerfile="$(mktemp)"
     # The variables are the Dockerfile's, expanded by docker, not here.
@@ -3966,31 +4068,76 @@ chrome_layer_stale() {
     [ "$built" != "$pin" ]
 }
 
+# Node alone in the tag's -cc image, for a stack that wants no Claude Code.
+ensure_node_image() {
+    local tag="$1"
+    # A -cc image that still has Claude Code is one the operator opted out of.
+    if node_ready "$tag" && [ "$(image_env "$(cc_image "$tag")" ISTOTA_CLAUDE_CODE_INSTALLED)" != 1 ]; then
+        return 0
+    fi
+    log "building Node on ${IMAGE}:${tag}"
+    build_tools_image "$tag" "${LOCAL_LAYERS_DIR}/node.log" 0 1 || return 1
+    env_set "ISTOTA_IMAGE=$(cc_image "$tag")"
+    cc_built=1
+}
+
+# The Claude Code layer, with Node when $2 is 1. Node that cannot be fetched does
+# not cost the stack Claude Code: it is built again without. 2 when only Node is
+# missing at the end, 1 when Claude Code is.
+ensure_claude_code_layer() {
+    local tag="$1" node="$2" log="${LOCAL_LAYERS_DIR}/claude-code.log" rc=0
+    if ! build_claude_code_layer "$tag" "$log" "$node"; then
+        [ "$node" = 1 ] || return 1
+        cp -- "$log" "${LOCAL_LAYERS_DIR}/node.log" 2>/dev/null || true
+        rc=2
+        # What is there already is Claude Code without Node.
+        if layer_ready claude-code "$tag"; then return "$rc"; fi
+        build_claude_code_layer "$tag" "$log" 0 || return 1
+    fi
+    env_set "ISTOTA_IMAGE=$(cc_image "$tag")"
+    cc_built=1
+    return "$rc"
+}
+
 # Build each wanted layer the tag lacks, drop the Claude Code layer when it is
-# not wanted, and recreate a running stack whose image changed. Non-zero when a
-# wanted layer is not ready. update calls it on the left of ||, where set -e
-# is off, so each step checks its own status.
+# not wanted, put Node in the same image where tasks need it (by the config path
+# given, or config.toml), and recreate a running stack whose image changed.
+# Non-zero when a wanted layer or Node is not there. update calls it on the left
+# of ||, where set -e is off, so each step checks its own status.
 run_local_layers() {
-    local tag="$1" layer rc=0 before after browser_built=""
+    local tag="$1" config="${2:-}" layer rc=0 built before after browser_built="" cc_built="" node=0 node_failed=""
     before="$(env_get "$ENV_FILE" ISTOTA_IMAGE)"
     install -d -m 0700 "$LOCAL_LAYERS_DIR"
+    if tag_wants_node "$tag" "$config"; then node=1; fi
     for layer in $LOCAL_LAYER_NAMES; do
         if ! layer_wanted "$layer"; then
-            if [ "$layer" = claude-code ] && [ -n "$before" ]; then
+            if [ "$layer" = claude-code ] && [ "$node" = 1 ] && ensure_node_image "$tag"; then
+                :
+            elif [ "$layer" = claude-code ] && [ -n "$before" ]; then
                 log "Claude Code is not wanted (ISTOTA_LOCAL_LAYERS); the stack goes back to ${IMAGE}:${tag}"
                 env_set "ISTOTA_IMAGE="
             fi
+            if [ "$layer" = claude-code ] && [ "$node" = 1 ] && ! node_ready "$tag"; then node_failed=1; fi
             (cd "$LOCAL_LAYERS_DIR" && rm -f -- "${layer}.state" "${layer}.log")
             continue
         fi
-        if layer_ready "$layer" "$tag" && { [ "$layer" != chrome ] || ! chrome_layer_stale "$tag"; }; then
+        if layer_ready "$layer" "$tag" && { [ "$layer" != chrome ] || ! chrome_layer_stale "$tag"; } \
+                && { [ "$layer" != claude-code ] || node_settled "$tag" "$node"; }; then
             layer_state_set "$layer" ready "$tag"
             continue
         fi
         log "building the ${layer} layer for ${tag}"
         layer_state_set "$layer" building "$tag"
-        if "build_${layer//-/_}_layer" "$tag" "${LOCAL_LAYERS_DIR}/${layer}.log"; then
-            if [ "$layer" = claude-code ]; then env_set "ISTOTA_IMAGE=$(cc_image "$tag")"; fi
+        built=0
+        case "$layer" in
+            claude-code) ensure_claude_code_layer "$tag" "$node" || built=$? ;;
+            chrome) build_chrome_layer "$tag" "${LOCAL_LAYERS_DIR}/${layer}.log" || built=$? ;;
+        esac
+        if [ "$layer" = claude-code ] && [ "$built" -eq 2 ]; then
+            node_failed=1
+            built=0
+        fi
+        if [ "$built" -eq 0 ]; then
             if [ "$layer" = chrome ]; then browser_built=1; fi
             layer_state_set "$layer" ready "$tag"
             log "the ${layer} layer is ready"
@@ -4000,13 +4147,20 @@ run_local_layers() {
             rc=1
         fi
     done
+    if [ -n "$node_failed" ]; then
+        log "WARNING: tasks here need Node and it could not be added: ${LOCAL_LAYERS_DIR}/node.log. npm and npx are missing from them until \`istota-stack local-layers\` succeeds."
+        rc=1
+    else
+        rm -f -- "${LOCAL_LAYERS_DIR}/node.log"
+    fi
     after="$(env_get "$ENV_FILE" ISTOTA_IMAGE)"
-    # A new image for daemon and web, or the browser's, which stack_up leaves
-    # down on the app's VM until its layer exists.
+    # A new image for daemon and web, by name or built again under the one they
+    # run, or the browser's, which stack_up leaves down on the app's VM until its
+    # layer exists.
     if [ -n "$browser_built" ] && ! compose config --services 2>/dev/null | grep -x browser >/dev/null; then
         browser_built=""
     fi
-    if { [ "$after" != "$before" ] || [ -n "$browser_built" ]; } && [ -f "${CONFIG_DIR}/config.toml" ] \
+    if { [ "$after" != "$before" ] || [ -n "$cc_built" ] || [ -n "$browser_built" ]; } && [ -f "${CONFIG_DIR}/config.toml" ] \
             && [ -n "$(compose ps -q "$(main_service)" 2>/dev/null)" ]; then
         log "bringing the stack up on ${after:-${IMAGE}:${tag}} with the layers built"
         stack_up || { log "the stack did not come up on ${after:-${IMAGE}:${tag}}"; rc=1; }
@@ -4901,13 +5055,14 @@ setup_did_not_finish() {
 
 # The app VM's answer to image_lacks_what_config_needs: the local layers on the
 # release's archived image, never a build from source, which would replace it.
-# A failed layer is reported and left to `local-layers`; prints what the image
-# still lacks for the config (config.toml, or the path given), if anything.
+# A failed layer is reported and left to `local-layers`; prints whether the image
+# still lacks Claude Code for the config (config.toml, or the path given), which
+# is what config-apply refuses a request over.
 layers_for_what_config_needs() {
     local tag="$1" config="${2:-}"
-    run_local_layers "$tag" >&2 \
+    run_local_layers "$tag" "$config" >&2 \
         || log "WARNING: a local layer did not build; \`istota-stack local-layers --status\` says why, and \`istota-stack local-layers\` tries again." >&2
-    image_lacks_what_config_needs "$tag" ${config:+"$config"}
+    image_lacks_claude_code "$tag" ${config:+"$config"}
 }
 
 # A rebuild for what the new config needs and the tag's images lack: Claude
@@ -6341,7 +6496,7 @@ config_apply_one() (
     # failed build leaves the install as it was.
     tag="$(env_get "$ENV_FILE" ISTOTA_TAG)"
     if [ "$(cat "${dir}/claude-code")" = 1 ] && [ -n "$tag" ]; then
-        lacking="$(image_lacks_what_config_needs "$tag" "${dir}/plan.json")"
+        lacking="$(image_lacks_claude_code "$tag" "${dir}/plan.json")"
         if [ -n "$lacking" ]; then
             log "config-apply: request ${id}: building ${tag}"
             oneshot "$service" istota config-request mark --id "$id" --status building >/dev/null \
@@ -6356,7 +6511,7 @@ config_apply_one() (
                 fi
             else
                 echo "${lacking}: building ${tag} with Claude Code" >> "$out"
-                INSTALL_CLAUDE_CODE=1 build_images "$tag" >> "$out" 2>&1 || rc=$?
+                INSTALL_CLAUDE_CODE=1 INSTALL_NODE="$(needs_node "${dir}/plan.json")" build_images "$tag" >> "$out" 2>&1 || rc=$?
             fi
             if [ "$rc" -ne 0 ]; then
                 tail -n 40 "$out" > "${out}.tail" && mv "${out}.tail" "$out"
@@ -6401,6 +6556,13 @@ config_apply_one() (
     elif [ "$rc_put" -eq 2 ] || [ "$rc_apply" -eq 2 ] || [ -n "$push_key" ]; then
         status=applied
         written="the change"
+        # Node is not worth refusing a change over, nor a build in the middle of
+        # one: the change is in, and this says what tasks go without.
+        lacking="$(image_lacks_node "$tag" "${dir}/plan.json")"
+        if [ -n "$lacking" ]; then
+            echo "${lacking}: run \`$(image_remedy "$tag")\` on the host" >> "$out"
+            log "config-apply: request ${id}: ${lacking}: run \`$(image_remedy "$tag")\`."
+        fi
     else
         status=unchanged
     fi
