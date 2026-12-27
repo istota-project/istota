@@ -10859,6 +10859,10 @@ def execute_task(
         # would give the scheduler two candidates for one column.
         if not success and brain_result.partial_text:
             task.partial_result = brain_result.partial_text
+        # Not a fallback's: the next attempt asks the primary again.
+        task.permanent_api_status = (
+            None if success or _ran_fallback else brain_result.permanent_api_status
+        )
 
         # Record the model the brain actually used. Prefer the brain's reported
         # value (accurate even when the model was the brain/CLI default); fall

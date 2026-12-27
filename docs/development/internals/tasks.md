@@ -146,7 +146,7 @@ A retry waits 1 minute, then 4 minutes, then 16, and so on: each wait is four ti
 - a cancelled task
 - a policy refusal
 - a task killed for using too much memory
-- a permanent API error, such as an unknown model, an expired key or a prompt that is too long
+- a permanent API error, such as an unknown model, an expired key or a prompt that is too long. The Claude Code CLI reports a status for these. Where there is none, the text of the error decides
 - a command killed by SIGPIPE, since running the whole string again would repeat what it already did
 
 Transient API errors are retried inside the brain first, so they do not use up an attempt. See [Brain](brain.md#api-error-helpers).

@@ -304,6 +304,13 @@ class TestANewProcessGetsTheNotesAgain:
         assert [run[1:] for run in runs] == [[(frame_steer("note"), "before_result")]] * 2
 
 
+def _failed_request(status, text):
+    """What the CLI prints when the API refused the turn's request."""
+    return {"result_frame": {
+        "subtype": "success", "is_error": True, "api_error_status": status, "result": text,
+    }}
+
+
 def _late(turn, **first):
     """A plan whose answer is "the answer" and whose late note gets ``turn``."""
     return {"result": "the answer", **first, "late_turn": turn}
@@ -484,6 +491,20 @@ class TestASecondTurnThatFails:
         pytest.param(
             {"result": "You've hit your session limit · resets 1:10am (UTC)"},
             "usage_limit", id="usage-limit",
+        ),
+        pytest.param(
+            _failed_request(400, "Prompt is too long"), "error", id="refused-prompt-too-long",
+        ),
+        pytest.param(
+            _failed_request(400, "API Error: 400 messages.0.content: something is invalid"),
+            "error", id="refused-invalid-request",
+        ),
+        pytest.param(
+            _failed_request(401, "Invalid API key · Fix external API key"),
+            "error", id="refused-api-key",
+        ),
+        pytest.param(
+            _failed_request(413, "Request too large (max 32MB)."), "error", id="refused-too-large",
         ),
         pytest.param({"result": ""}, "completed", id="empty-result"),
         pytest.param(
