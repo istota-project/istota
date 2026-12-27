@@ -180,7 +180,7 @@
       <Checkbox
         bind:checked={skipAuth}
         label="Skip sign-in mail"
-        description="Login links, codes and password resets, told by their subject. If you keep them, a task that reads your feeds can read them too. Mail Istota itself sends you to sign in is always left out."
+        description="Login links, codes and password resets, told by their subject. If you keep them, a task that reads your feeds can read them too. Istota's own sign-in mail is always left out."
       />
     </FormStack>
   </LoadState>
