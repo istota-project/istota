@@ -14,6 +14,7 @@ from istota import db
 from istota.config import RelicsConfig, SiteConfig, UserConfig, WebConfig
 from istota.relics import check, store
 from istota.rooms import scopes as room_scopes
+from istota.sandbox import task_env
 from istota.skills import relics as skill
 from istota.skills._loader import effective_disabled_skills, load_skill_index
 from istota.transport.sms import sms_conversation_token
@@ -494,6 +495,31 @@ def _shared(cfg, relic, content=PAGE, **how):
     return share(cfg.db_path, relic, content=content.encode(), **how)[1]
 
 
+def _as_a_task_runs_it(cfg, monkeypatch):
+    """Give this process the environment the skill proxy starts the program with, and return what the model has."""
+    task_id = int(os.environ["ISTOTA_TASK_ID"])
+    with db.get_db(cfg.db_path) as conn:
+        task = db.get_task(conn, task_id)
+    temp, control = cfg.temp_dir / "alice", cfg.temp_dir / ".control" / "alice" / f"task_{task_id}"
+    temp.mkdir(parents=True, exist_ok=True)
+    control.mkdir(parents=True, exist_ok=True)
+    runtime = task_env.build_task_runtime(
+        cfg, task, user_temp_dir=temp, control_dir=control, task_attempt=1, selected_skills=[],
+        skill_index=load_skill_index(Path("/nonexistent-operator-skills")), is_admin=False,
+        user_resources=[], user_config=None,
+    )
+    proxy = runtime.proxy_ctx
+    given = dict(proxy.base_env)
+    for name in proxy.skill_credential_map.get("relics", set()):
+        if name in proxy.credential_env:
+            given[name] = proxy.credential_env[name]
+    for name in set(os.environ) - set(given) - {"PYTEST_CURRENT_TEST"}:
+        monkeypatch.delenv(name)
+    for name, value in given.items():
+        monkeypatch.setenv(name, value)
+    return {**runtime.env, **runtime.sandbox_env}
+
+
 def _scheduled(cfg, monkeypatch):
     task_id = _task(cfg, "scheduled", scheduled_job_id=_job(cfg))
     with db.get_db(cfg.db_path) as conn:
@@ -539,9 +565,22 @@ def test_a_page_with_no_file_is_not_offered(asking):
     assert _links(asking) == []
 
 
-def test_the_address_is_read_on_the_user_s_own_turn(asking, key):
+def test_a_version_saved_since_may_be_offered_too(asking):
+    _made(asking)
+    assert _run("share", "trip")["status"] == "ok"
+    for text, said in (("<p>2</p>", "ok"), ("<p>3</p>", "ok"), ("<p>4</p>", "too_many_links")):
+        store.save(asking.db_path, "alice", slug="trip", title="Trip", source_path="x", content=text.encode(),
+                   max_per_user=50)
+        answer = _run("share", "trip")
+        assert (answer.get("reason") or answer["status"]) == said
+    assert len(_sent(asking)) == 3
+
+
+def test_the_address_is_read_on_the_user_s_own_turn(asking, key, monkeypatch):
     relic = _made(asking)
     token = _shared(asking, relic)
+    model = _as_a_task_runs_it(asking, monkeypatch)
+    assert "ISTOTA_SECRET_KEY" not in os.environ and token not in str(model)
     [listed] = _run("list")["relics"]
     assert listed["shared"].pop("address") == f"https://istota.example.com/r/{token}"
     assert listed["shared"].pop("until") > relic.created_at
@@ -549,16 +588,29 @@ def test_the_address_is_read_on_the_user_s_own_turn(asking, key):
     store.save(asking.db_path, "alice", slug="trip", title="Trip", source_path="x", content=b"<p>new</p>",
                max_per_user=50)
     assert "older" in _run("list")["relics"][0]["shared"]["note"]
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
     _shared(asking, relic, "<p>new</p>", follows=True, days=None)
     shared = _run("list")["relics"][0]["shared"]
     assert (shared["versions"], shared["until"]) == ("this and later", "it is stopped")
     assert "note" not in shared
 
 
+def test_an_address_the_task_was_not_given_is_said_to_be_missing(asking, key, monkeypatch):
+    """The user shared it after this task began."""
+    relic = _made(asking)
+    _as_a_task_runs_it(asking, monkeypatch)
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    _shared(asking, relic)
+    shared = _run("list")["relics"][0]["shared"]
+    assert "address" not in shared and "next message" in shared["address_missing"]
+
+
 def test_a_scheduled_job_neither_shares_nor_reads_the_address(asking, key, monkeypatch):
     relic = _made(asking)
     token = _shared(asking, relic)
     _scheduled(asking, monkeypatch)
+    _as_a_task_runs_it(asking, monkeypatch)
+    assert "RELICS_SHARE_TOKENS" not in os.environ
     answer = _run("list")
     assert answer["relics"][0]["shared"]["versions"] == "one"
     assert token not in str(answer) and "/r/" not in str(answer)

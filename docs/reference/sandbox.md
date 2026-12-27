@@ -89,7 +89,7 @@ Every variable that a skill's manifest marks `sensitive` is taken out:
 
 - `CALDAV_PASSWORD`, `CARDDAV_PASSWORD`, `NC_PASS`, `ISTOTA_NEXTCLOUD_APP_PASSWORD`, `SMTP_PASSWORD`, `IMAP_PASSWORD`
 - `KARAKEEP_API_KEY`, `TUMBLR_API_KEY`, `NTFY_TOKEN`, `NTFY_PASSWORD`
-- `GITLAB_TOKEN`, `GITHUB_TOKEN`, `GOOGLE_WORKSPACE_CLI_TOKEN`, `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES`, `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN`
+- `GITLAB_TOKEN`, `GITHUB_TOKEN`, `GOOGLE_WORKSPACE_CLI_TOKEN`, `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES`, `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN`, `RELICS_SHARE_TOKENS`
 - the sensitive variables of an installed [skill plugin](plugin-packages.md#environment-variables)
 
 A skill may use a credential when that credential exists for this user, whether or not the skill was picked for the prompt. A fallback value that only the daemon's environment holds does not authorize a skill for every user.

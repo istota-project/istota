@@ -578,6 +578,14 @@ def share_token(db_path: Path, share: Share) -> str | None:
         return _token(conn, share)
 
 
+def share_tokens(db_path: Path, user_id: str) -> dict[str, str]:
+    """The token of each of the user's shares by the share's id, for a program that has no key to read one."""
+    with get_db(db_path) as conn:
+        rows = conn.execute(f"{_SHARE_ROWS} AND s.user_id = ?", (user_id,)).fetchall()
+        found = {row["id"]: _token(conn, _share(db_path, row)) for row in rows}
+    return {share_id: token for share_id, token in found.items() if token}
+
+
 def _token(conn: sqlite3.Connection, share: Share) -> str | None:
     return credential_store.get_secret(None, share.user_id, SHARE_SERVICE, share.id, connection=conn, touch=False)
 

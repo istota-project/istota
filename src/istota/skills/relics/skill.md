@@ -3,6 +3,7 @@ name: relics
 triggers: [page, app, game, dashboard, chart, report, itinerary, html, interactive, tool]
 description: Make the user a page, document, dashboard, game or small app that opens at its own web address on phone and computer
 cli: true
+env: [{"var":"RELICS_SHARE_TOKENS","from":"setup_env","sensitive":true}]
 requires_capability: [web, relics]
 shared_room: private
 egress: local

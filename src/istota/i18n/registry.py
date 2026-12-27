@@ -871,7 +871,7 @@ _TEMPLATES: tuple[Template, ...] = (
              note="Body for an unexpected failure while loading."),
     # What a relic is shared as (`relics/ShareChoices.svelte`), which the Relics page draws too.
     Template(id="page.relic_choices.preview", english="Open the page",
-             note="Link that opens the page as other people will see it."),
+             note="Link that opens the page, to look at before sharing it."),
     Template(id="page.relic_choices.source", english="View source",
              note="Link that shows the page's HTML as text."),
     Template(id="page.relic_choices.anyone",

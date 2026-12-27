@@ -262,7 +262,9 @@ async def test_the_address_comes_to_the_chat_it_was_asked_in(client, config, rel
     assert message["delivery_reference"].startswith(context._RELAY_REFERENCE_PREFIXES)
     # A reply to it hands the address to the agent, which may mail it.
     assert private_replies.is_relic_share_reference(message["delivery_reference"])
-    assert address in private_replies.text_for_model(message["body"], message["delivery_reference"])
+    assert address in private_replies.reply_snapshot(message["body"], message["delivery_reference"])
+    # Read any other way, by a scheduled job too, it is not there.
+    assert "/r/" not in private_replies.text_for_model(message["body"], message["delivery_reference"])
 
 
 async def test_the_address_of_a_share_that_was_stopped_is_not_sent(client, config, relic, link):

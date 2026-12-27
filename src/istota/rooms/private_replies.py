@@ -357,8 +357,11 @@ JOB_APPROVAL_SNAPSHOT = db.JOB_APPROVAL_SNAPSHOT
 
 
 #: The delivery reference of a shared relic's address (`enqueue_relic_share`). It opens for
-#: anyone who has it, so a push preview leaves it out. A model may read it.
+#: anyone who has it, so a push preview leaves it out. A model reads it in a reply the
+#: owner wrote to that message, and otherwise with `relics list`, which a scheduled job may not.
 RELIC_SHARE_REFERENCE_PREFIX = "private-relic_share:"
+#: What a model reading the room is told in its place.
+RELIC_SHARE_SNAPSHOT = "the address of a shared relic; `istota-skill relics list` has it"
 
 #: The delivery reference of an assignment notice posted to its home room.
 ASSIGNMENT_NOTICE_REFERENCE_PREFIX = "private-assignment:"
@@ -390,8 +393,8 @@ def is_job_approval_reference(reference: object) -> bool:
 
 def text_for_model(body: str | None, reference: object) -> str:
     """What a model may read of a room or Talk message: fixed text for a secret
-    link, a held mail notice or a job's approval notice, else the body with the
-    query of any one-use link taken out.
+    link, a held mail notice, a job's approval notice or a shared relic's address,
+    else the body with the query of any one-use link taken out.
 
     The one rule for every reader that hands a stored or fetched message to a
     model. ``reference`` is the `messages.delivery_reference` or the Talk
@@ -404,13 +407,17 @@ def text_for_model(body: str | None, reference: object) -> str:
         return DRAFT_REVIEW_SNAPSHOT
     if is_job_approval_reference(reference):
         return JOB_APPROVAL_SNAPSHOT
+    if is_relic_share_reference(reference):
+        return RELIC_SHARE_SNAPSHOT
     return redact_one_use_links(body or "")
 
 
 def reply_snapshot(body: str | None, reference: object) -> str:
     """The prompt snapshot of a quoted parent: `text_for_model`, capped, and
-    fenced as untrusted for an assignment notice."""
-    snapshot = text_for_model(body, reference)[:REPLY_SNAPSHOT_CHARS]
+    fenced as untrusted for an assignment notice. A shared relic's address is
+    whole here, since its owner answered the message that has it."""
+    text = redact_one_use_links(body or "") if is_relic_share_reference(reference) else text_for_model(body, reference)
+    snapshot = text[:REPLY_SNAPSHOT_CHARS]
     if isinstance(reference, str) and reference.startswith(ASSIGNMENT_NOTICE_REFERENCE_PREFIX):
         return frame_untrusted(snapshot, ASSIGNMENT_NOTICE_LABEL)
     return snapshot

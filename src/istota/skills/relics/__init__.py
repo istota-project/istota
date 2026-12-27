@@ -12,12 +12,16 @@ unless the user added `relics` to what those may reach. `link` then also asks
 what every link of this kind asks (`webui.secret_links.turn_refusal`), so a
 scheduled job sends none, and its answer never holds the link. `share` asks the
 same and shares nothing: it sends the user a link to the page where they decide.
-`list` gives the address of a shared relic on those same turns alone.
+`list` gives the address of a shared relic on those same turns alone, from what
+`setup_env` read when the task began: the key that opens a share's token is in no
+skill's environment.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import logging
 import os
 from typing import TYPE_CHECKING, NoReturn
 
@@ -33,6 +37,11 @@ from istota.webui import secret_links
 
 if TYPE_CHECKING:
     from istota.config import Config
+
+logger = logging.getLogger("istota.skills.relics")
+
+#: The tokens of the user's shares, as JSON by share id. The proxy gives it to this program alone.
+_TOKENS_VAR = "RELICS_SHARE_TOKENS"
 
 _MESSAGES = {
     "bad_name": "--name takes lowercase letters, digits, - and _ (at most 64), and --title may not be empty",
@@ -52,6 +61,33 @@ _MESSAGES = {
 
 
 _NO_SUCH_NAME = "the user has no relic of that name; `relics list` has the names"
+
+
+def setup_env(ctx) -> dict[str, str]:
+    """The user's share tokens, for a turn that may be told a shared relic's address."""
+    config, task = ctx.config, ctx.task
+    settings = getattr(config, "relics", None)
+    if settings is None or not settings.enabled or type(getattr(task, "id", None)) is not int:
+        return {}
+    # Opening a database that is not there would make an empty one.
+    if not config.db_path or not os.path.exists(config.db_path):
+        return {}
+    try:
+        tokens = store.share_tokens(config.db_path, task.user_id)
+        if not tokens or secret_links.turn_refusal(config, task.user_id, task.id) is not None:
+            return {}
+    except Exception as exc:
+        logger.warning("task %s: the relics' share links could not be read: %s", task.id, type(exc).__name__)
+        return {}
+    return {_TOKENS_VAR: json.dumps(tokens)}
+
+
+def _share_tokens() -> dict[str, str]:
+    try:
+        tokens = json.loads(os.environ.get(_TOKENS_VAR) or "{}")
+    except ValueError:
+        return {}
+    return tokens if isinstance(tokens, dict) else {}
 
 
 class Refusal(Exception):
@@ -160,8 +196,14 @@ def _shared(config: Config, relic: store.Relic, *, with_address: bool) -> dict |
     if share.missing or (not share.follows and share.digest != relic.digest):
         said["note"] = ("the shared copy is gone and the link opens nothing" if share.missing
                         else "the shared version is older than the saved one") + "; `relics share` offers the new one"
-    address = sharing.address_of(config, share) if with_address else None
-    return {**said, "address": address} if address else said
+    if not with_address:
+        return said
+    token = _share_tokens().get(share.id)
+    address = sharing.address(config, token) if token else None
+    if address:
+        return {**said, "address": address}
+    return {**said, "address_missing": "it cannot be read in this turn; it can from the user's next message on, "
+                                       "if they shared the relic just now"}
 
 
 def cmd_list(args: argparse.Namespace) -> dict:
@@ -182,15 +224,26 @@ def cmd_list(args: argparse.Namespace) -> dict:
     return {"status": "ok", "relics": listed}
 
 
-def _once_per_task(task_id: int, intent: str, relic_id: str):
-    """The ``check`` for `issue_and_queue`: a task sends the user one link of a kind to one relic, used or not."""
+#: Links of one kind to one relic a task may send, each for another version of it.
+_MAX_LINKS_PER_TASK = 3
+
+
+def _once_per_task(task_id: int, intent: str, relic_id: str, digest: str | None):
+    """The ``check`` for `issue_and_queue`: a task sends one link of a kind to one relic, used or not.
+
+    A link to share is for one version, so a page saved again since may have another.
+    """
     def check(conn) -> None:
-        if conn.execute(
-            "SELECT 1 FROM secret_links WHERE task_id = ? AND intent = ? "
-            "AND json_extract(params, '$.relic_id') = ? LIMIT 1", (task_id, intent, relic_id),
-        ).fetchone():
+        sent = [row[0] for row in conn.execute(
+            "SELECT json_extract(params, '$.digest') FROM secret_links WHERE task_id = ? AND intent = ? "
+            "AND json_extract(params, '$.relic_id') = ?", (task_id, intent, relic_id),
+        ).fetchall()]
+        if digest in sent:
             raise secret_links.LinkRefused(
                 "link_already_sent", "a link was already sent for this request; the user should use that one")
+        if len(sent) >= _MAX_LINKS_PER_TASK:
+            raise secret_links.LinkRefused(
+                "too_many_links", "this request sent several links already; the user can ask for a new one")
 
     return check
 
@@ -216,7 +269,7 @@ def _send_link(config: Config, relic: store.Relic, task_id: int, intent: str, te
     try:
         link, delivered_to = secret_links.issue_and_queue(
             config, user_id=relic.user_id, task_id=task_id, intent=intent, params={"relic_id": relic.id, **params},
-            compose=compose, check=_once_per_task(task_id, intent, relic.id))
+            compose=compose, check=_once_per_task(task_id, intent, relic.id, params.get("digest")))
     except secret_links.LinkRefused as exc:
         raise Refusal(exc.reason, exc.message) from None
     return {"status": "ok", "name": relic.slug, "expires_at": secret_links.iso_expiry(link),
