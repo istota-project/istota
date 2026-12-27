@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vocabulary trainer</title>
+    <style>
+      /* A look of its own: one bright theme, large type, large targets. */
+      :root {
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: grid;
+        align-content: center;
+        padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+          max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+        background: #17405c;
+        color: #fff8e7;
+        font:
+          1.125rem/1.4 ui-rounded,
+          'Arial Rounded MT Bold',
+          system-ui,
+          sans-serif;
+      }
+      main {
+        width: 100%;
+        max-width: 28rem;
+        margin: 0 auto;
+        text-align: center;
+      }
+      h1 {
+        font-size: 1.125rem;
+        margin: 0;
+        font-weight: 600;
+      }
+      .score {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 1.5rem;
+      }
+      .word {
+        background: #fff8e7;
+        color: #17405c;
+        border-radius: 1.5rem;
+        padding: 2.5rem 1rem;
+        margin-bottom: 1rem;
+      }
+      .word strong {
+        display: block;
+        font-size: clamp(2rem, 12vw, 3.25rem);
+        line-height: 1.15;
+      }
+      .answers {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.75rem;
+      }
+      button {
+        font: inherit;
+        font-weight: 600;
+        min-height: 4rem;
+        padding: 0.5rem;
+        border: 0;
+        border-radius: 1rem;
+        background: #ffc94d;
+        color: #17405c;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      button.right {
+        background: #7ddf9a;
+      }
+      button.wrong {
+        background: #f3a698;
+      }
+      button:focus-visible {
+        outline: 3px solid #ffffff;
+        outline-offset: 3px;
+      }
+      .said {
+        min-height: 3rem;
+        margin: 1rem 0;
+      }
+      .next {
+        width: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="score">
+        <h1>Italian words</h1>
+        <span id="score" aria-live="polite"></span>
+      </div>
+      <div class="word"><span>What is</span><strong id="word" lang="it"></strong></div>
+      <div class="answers" id="answers"></div>
+      <p class="said" id="said" role="status"></p>
+      <button type="button" class="next" id="next" hidden>Next word</button>
+    </main>
+    <script>
+      'use strict';
+      const words = [
+        ['la finestra', 'the window'],
+        ['il cucchiaio', 'the spoon'],
+        ['la pioggia', 'the rain'],
+        ['il ponte', 'the bridge'],
+        ['la farfalla', 'the butterfly'],
+        ['il pane', 'the bread'],
+        ['la chiave', 'the key'],
+        ['il ghiaccio', 'the ice'],
+      ];
+      const byId = (id) => document.getElementById(id);
+      const shuffled = (list) =>
+        list
+          .map((item) => [Math.random(), item])
+          .sort((a, b) => a[0] - b[0])
+          .map(([, item]) => item);
+      let best = Number(localStorage.getItem('best')) || 0;
+      let streak = 0;
+      let last = null;
+
+      function score() {
+        byId('score').textContent = `${streak} in a row, best ${best}`;
+      }
+
+      function ask() {
+        const [word, meaning] = shuffled(words.filter(([other]) => other !== last))[0];
+        last = word;
+        byId('word').textContent = word;
+        byId('said').textContent = '';
+        byId('next').hidden = true;
+        const wrong = shuffled(words.filter(([other]) => other !== word))
+          .slice(0, 3)
+          .map(([, other]) => other);
+        const buttons = shuffled([meaning, ...wrong]).map((text) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = text;
+          button.addEventListener('click', () => {
+            if (!byId('next').hidden) return;
+            const right = text === meaning;
+            streak = right ? streak + 1 : 0;
+            if (streak > best) {
+              best = streak;
+              localStorage.setItem('best', String(best));
+            }
+            button.classList.add(right ? 'right' : 'wrong');
+            buttons.find((other) => other.textContent === meaning).classList.add('right');
+            byId('said').textContent = right ? 'Right!' : `Not this time. It means “${meaning}”.`;
+            byId('next').hidden = false;
+            byId('next').focus();
+            score();
+          });
+          return button;
+        });
+        byId('answers').replaceChildren(...buttons);
+        score();
+      }
+
+      byId('next').addEventListener('click', ask);
+      ask();
+    </script>
+  </body>
+</html>

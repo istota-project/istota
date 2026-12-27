@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chores</title>
+    <style id="starter"></style>
+    <style>
+      .who {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.75rem;
+      }
+      .who p {
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wide">
+      <header>
+        <h1>Chores this week</h1>
+        <p class="soft">
+          From the family list, Sunday at 07:00. A new version comes every morning.
+        </p>
+      </header>
+      <dl class="stats" id="stats"></dl>
+      <div class="grid" id="people"></div>
+    </main>
+    <script>
+      'use strict';
+      const people = [
+        {
+          name: 'Holly',
+          chores: [
+            ['Water the plants', 'done', 'Friday'],
+            ['Clear the table', 'today', 'after dinner'],
+          ],
+        },
+        {
+          name: 'Guido',
+          chores: [
+            ['Take out the glass', 'late', 'since Thursday'],
+            ['Bathroom', 'today', 'before six'],
+            ['Vacuum the stairs', 'done', 'Saturday'],
+          ],
+        },
+        {
+          name: 'Séverine',
+          chores: [
+            ['Bins to the street', 'open', 'Tuesday evening'],
+            ['Laundry', 'done', 'Saturday'],
+          ],
+        },
+        { name: 'Marcello', chores: [] },
+      ];
+      const states = {
+        done: ['Done', 'good'],
+        today: ['Today', 'warn'],
+        late: ['Late', 'bad'],
+        open: ['Later', ''],
+      };
+
+      function make(tag, text, className) {
+        const node = document.createElement(tag);
+        if (text) node.textContent = text;
+        if (className) node.className = className;
+        return node;
+      }
+
+      const all = people.flatMap((person) => person.chores);
+      for (const [name, state] of [
+        ['Late', 'late'],
+        ['For today', 'today'],
+        ['Later', 'open'],
+        ['Done', 'done'],
+      ]) {
+        const pair = make('div');
+        pair.append(
+          make('dt', name),
+          make('dd', String(all.filter((chore) => chore[1] === state).length)),
+        );
+        document.getElementById('stats').append(pair);
+      }
+      for (const person of people) {
+        const card = make('section', '', 'card');
+        card.append(make('h2', person.name));
+        if (!person.chores.length) card.append(make('p', 'Nothing this week.', 'soft'));
+        else {
+          const list = make('ul', '', 'list');
+          for (const [chore, state, when] of person.chores) {
+            const item = make('li', '', 'who');
+            const what = make('div');
+            what.append(make('p', chore), make('p', when, 'soft small'));
+            item.append(what, make('span', states[state][0], `badge ${states[state][1]}`));
+            list.append(item);
+          }
+          card.append(list);
+        }
+        document.getElementById('people').append(card);
+      }
+    </script>
+  </body>
+</html>

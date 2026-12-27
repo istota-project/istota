@@ -16,6 +16,8 @@ from pathlib import Path
 from istota.relics.store import MAX_DATA_BYTES, MAX_DATA_KEYS
 
 _STORAGE_JS = Path(__file__).with_name("storage.js").read_text(encoding="utf-8")
+# The page `relics starter` prints. The mock server puts its stylesheet into the toy relics.
+STARTER = Path(__file__).with_name("starter.html")
 # From the function on, without the comment above it.
 _STORAGE_FUNCTION = _STORAGE_JS[_STORAGE_JS.index("(function"):].rstrip()
 

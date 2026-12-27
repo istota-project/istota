@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Trip plan</title>
+    <style id="starter"></style>
+    <style>
+      .stop {
+        display: grid;
+        grid-template-columns: 3.5rem 1fr;
+        gap: 0 0.75rem;
+      }
+      .stop time {
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+      }
+      .stop p {
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Four days in Porto</h1>
+        <p class="soft">Thursday 11 to Sunday 14 March, two people, by train from Lisbon.</p>
+      </header>
+      <div class="card">
+        <h2>First up</h2>
+        <p>
+          <strong>Thursday, 09:30</strong> from Lisboa Oriente, coach 4, seats 31 and 32. Be on the
+          platform by 09:15.
+        </p>
+      </div>
+      <div id="days"></div>
+      <section>
+        <h2>Packing</h2>
+        <ul class="list" id="packing"></ul>
+        <p class="soft small" id="packed" aria-live="polite"></p>
+      </section>
+      <label class="field no-print"
+        ><span>Notes</span><textarea id="notes" rows="4"></textarea>
+      </label>
+      <div class="row"><button type="button" id="print">Print the plan</button></div>
+    </main>
+    <script>
+      'use strict';
+      const days = [
+        {
+          name: 'Thursday 11 March',
+          stops: [
+            [
+              '09:30',
+              'Train to Porto Campanhã',
+              'Arrives 12:19. One ticket covers the local train on to São Bento.',
+            ],
+            [
+              '13:00',
+              'Lunch near São Bento',
+              'No booking. Look at the tiles in the station hall first.',
+            ],
+            [
+              '15:00',
+              'Check in',
+              'The key is in a box by the door. The code is in the mail from the host.',
+            ],
+          ],
+        },
+        {
+          name: 'Friday 12 March',
+          stops: [
+            [
+              '10:00',
+              'Livraria Lello',
+              'Timed entry, booked for two.',
+              'https://example.com/bookshop',
+            ],
+            ['12:30', 'Walk over the upper deck of the bridge', 'Best light before two.'],
+            ['16:00', 'Port cellar tour', 'In English, about an hour. Paid already.'],
+          ],
+        },
+        {
+          name: 'Saturday 13 March',
+          stops: [
+            [
+              '09:15',
+              'Tram 1 to Foz',
+              'It is slow and crowded after ten. Bus 500 goes the same way.',
+            ],
+            ['13:30', 'Fish lunch in Matosinhos', 'Booked under your name for 13:30.'],
+          ],
+        },
+        {
+          name: 'Sunday 14 March',
+          stops: [
+            ['11:00', 'Check out', 'Bags can stay until 15:00.'],
+            [
+              '15:52',
+              'Train home',
+              'Coach 2, seats 11 and 12. Arrives 19:01.',
+              'https://example.com/timetable',
+            ],
+          ],
+        },
+      ];
+      const things = [
+        'Train tickets',
+        'Rain jackets',
+        'Power bank',
+        'Swimwear',
+        'The book for the train',
+      ];
+
+      function make(tag, text, className) {
+        const node = document.createElement(tag);
+        if (text) node.textContent = text;
+        if (className) node.className = className;
+        return node;
+      }
+
+      for (const day of days) {
+        const section = make('section');
+        const list = make('ul', '', 'list');
+        section.append(make('h2', day.name), list);
+        for (const [at, title, note, link] of day.stops) {
+          const item = make('li', '', 'stop');
+          const what = make('div');
+          what.append(make('strong', title), make('p', note, 'soft'));
+          if (link) {
+            const address = make('a', 'Open the site');
+            address.href = link;
+            what.append(address);
+          }
+          item.append(make('time', at), what);
+          list.append(item);
+        }
+        document.getElementById('days').append(section);
+      }
+
+      let packed = [];
+      try {
+        packed = JSON.parse(localStorage.getItem('packed')) || [];
+      } catch {
+        /* what is there is not ours */
+      }
+      function count() {
+        document.getElementById('packed').textContent =
+          `${packed.length} of ${things.length} packed`;
+      }
+      for (const thing of things) {
+        const item = make('li');
+        const label = make('label', '', 'check');
+        const box = make('input');
+        box.type = 'checkbox';
+        box.checked = packed.includes(thing);
+        box.addEventListener('change', () => {
+          packed = packed.filter((other) => other !== thing);
+          if (box.checked) packed.push(thing);
+          localStorage.setItem('packed', JSON.stringify(packed));
+          count();
+        });
+        label.append(box, make('span', thing));
+        item.append(label);
+        document.getElementById('packing').append(item);
+      }
+      count();
+
+      const notes = document.getElementById('notes');
+      notes.value = localStorage.getItem('notes') || '';
+      notes.addEventListener('input', () => localStorage.setItem('notes', notes.value));
+      document.getElementById('print').addEventListener('click', () => window.print());
+    </script>
+  </body>
+</html>

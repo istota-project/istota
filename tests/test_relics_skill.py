@@ -12,7 +12,7 @@ import pytest
 
 from istota import db
 from istota.config import RelicsConfig, SiteConfig, UserConfig, WebConfig
-from istota.relics import check, store
+from istota.relics import check, document, store
 from istota.rooms import scopes as room_scopes
 from istota.sandbox import task_env
 from istota.skills import relics as skill
@@ -642,4 +642,37 @@ def test_somebody_else_s_relic_is_neither_shared_nor_stopped(asking, key):
 def test_the_text_names_only_what_the_program_has():
     text = (Path(skill.__file__).parent / "skill.md").read_text()
     verbs = set(re.findall(r"istota-skill relics ([a-z]+)", text))
-    assert verbs == {"save", "list", "link", "share", "unshare", "remove"}
+    assert verbs == {"starter", "save", "list", "link", "share", "unshare", "remove"}
+
+
+def test_the_starter_is_a_page_that_saves(config, capsys):
+    skill.main(["starter"])
+    page = capsys.readouterr().out
+    assert page.startswith("<!doctype html>")
+    assert _run("save", _page(config, page), "--name", "trip", "--title", "Trip")["status"] == "ok"
+
+
+def test_the_starter_has_every_class_and_colour_the_text_names():
+    text = (Path(skill.__file__).parent / "skill.md").read_text()
+    [building] = re.findall(r"## Building it\n(.*?)\nA game", text, re.S)
+    style = document.STARTER.read_text()
+    names = set(re.findall(r"`[a-z]*\.([a-z-]+)`", building))
+    assert {"card", "wide", "stats", "primary", "check"} <= names
+    assert [name for name in names if f".{name}" not in style] == []
+    colours = set(re.findall(r"--[a-z]+(?:-\d)?", building))
+    assert len(colours) >= 9 and [name for name in colours if f"{name}:" not in style] == []
+
+
+def test_the_starter_has_each_colour_in_both_themes():
+    light, dark = re.findall(r":root \{(.*?)\}", document.STARTER.read_text(), re.S)[:2]
+    names = [set(re.findall(r"(--[a-z0-9-]+):", block)) for block in (light, dark)]
+    assert names[0] - names[1] == {"--fill", "--on-fill"} and names[1] <= names[0]
+
+
+def test_the_mock_s_relics_would_save():
+    """They are what `web/vite-mock-api.ts` shows, so a page `save` refuses would preview something nobody can make."""
+    folder = Path(__file__).parents[1] / "web" / "mock-relics"
+    pages = sorted(folder.glob("*.html"))
+    assert len(pages) >= 5
+    for page in pages:
+        assert document.is_html(page.read_text()) and document.unloadable_refs(page.read_text()) == [], page.name
