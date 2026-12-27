@@ -5039,7 +5039,7 @@ def _gather_admin_stats() -> dict:
     the workspace mount and makes no request. The snapshot tree on the mount
     and the plan limits have endpoints of their own below.
     """
-    from istota import db
+    from istota import db, doctor
 
     db_path = _config.db_path
     now = datetime.now(timezone.utc)
@@ -5066,7 +5066,7 @@ def _gather_admin_stats() -> dict:
             except Exception as usage_exc:
                 logger.exception("admin usage section failed")
                 payload["usage"] = {"error": str(usage_exc)}
-            last_run, healthy = _admin_scheduler_health(conn, now)
+            last_run, healthy = doctor.loop_health(conn, _config, now)
             payload["system"]["last_scheduler_run"] = last_run
             payload["system"]["scheduler_healthy"] = healthy
     except Exception as exc:
@@ -6032,22 +6032,6 @@ def _admin_scheduler_section(conn: sqlite3.Connection) -> dict:
         "jobs": jobs,
         "last_errors": last_errors[:10],
     }
-
-
-def _admin_scheduler_health(conn: sqlite3.Connection, now: datetime) -> tuple[str | None, bool]:
-    row = conn.execute("SELECT MAX(updated_at) AS last_run FROM tasks").fetchone()
-    last_run_raw = row["last_run"] if row else None
-    last_run = _iso_utc(last_run_raw)
-    if not last_run_raw:
-        return None, False
-    try:
-        ts = datetime.fromisoformat(last_run_raw.replace(" ", "T"))
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        healthy = (now - ts) < timedelta(minutes=5)
-    except ValueError:
-        healthy = False
-    return last_run, healthy
 
 
 def _admin_tasks_section(conn: sqlite3.Connection, now: datetime) -> dict:

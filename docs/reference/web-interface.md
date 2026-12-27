@@ -207,7 +207,7 @@ Changing your password and "Sign out everywhere" end every session, also the one
 
 | Section | Contents |
 |---|---|
-| Status | Tasks, workers, databases, models, the [limits of a Claude plan](usage.md#the-claude-plans-limits) and [token usage](usage.md). A banner shows when the main model service is down and another one or none is used |
+| Status | Whether the scheduler is running (Stale when it has not reported for a few minutes), tasks, workers, databases, models, the [limits of a Claude plan](usage.md#the-claude-plans-limits) and [token usage](usage.md). A banner shows when the main model service is down and another one or none is used |
 | Users | Users, their sign-in and their [settings](#a-users-settings) |
 | Groups | [Groups](groups.md) |
 | Briefings | Every briefing, to pause or delete |

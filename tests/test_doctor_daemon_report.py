@@ -11,6 +11,10 @@ on its next tick.
 
 from __future__ import annotations
 
+import sqlite3
+import time
+from datetime import datetime, timezone
+
 import pytest
 
 from istota import db, doctor, scheduler
@@ -321,3 +325,40 @@ class TestTheCredentialGateAsksTheDaemon:
         bare = [m.group(0) for m in re.finditer(r"vault_isolation_refusal\b[^\n]*", text)
                 if "sandboxed=" not in m.group(0)]
         assert bare == [], bare
+
+
+class TestTheLoopSaysItIsAlive:
+    """#1536: the admin page's scheduler badge reads a stamp the main loop writes."""
+
+    def _gate(self, config):
+        return next(g for g in scheduler.build_interval_gates(config)
+                    if g.name == "loop-alive")
+
+    def _stamp(self, config):
+        with db.get_db(config.db_path) as conn:
+            return doctor.loop_health(conn, config, datetime.now(timezone.utc))
+
+    def test_the_gate_writes_it_from_the_loop_thread(self, config):
+        """On a thread, a stalled loop would go on reading as alive."""
+        gate = self._gate(config)
+        assert not gate.background
+        assert not gate.one_shot
+        assert gate.enabled(config)
+        assert gate.seed(config) == 0.0
+        assert 30 <= gate.interval(config) <= 60
+
+        assert self._stamp(config) == (None, False)
+        clocks = {"loop-alive": gate.seed(config)}
+        scheduler._tick_interval_gates([gate], clocks, config, time.time(), {})
+        at, alive = self._stamp(config)
+        assert at is not None and alive is True
+
+    def test_a_held_write_lock_skips_the_write(self, config, monkeypatch):
+        monkeypatch.setattr(doctor, "_REQUEST_POLL_BUSY_MS", 50)
+        with sqlite3.connect(config.db_path) as holder:
+            holder.execute("BEGIN IMMEDIATE")
+            started = time.monotonic()
+            self._gate(config).run(1.0)
+            assert time.monotonic() - started < 5
+            holder.rollback()
+        assert self._stamp(config) == (None, False)
