@@ -17,19 +17,19 @@ review_by = 2027-02-28
 [[accepted]]
 id = "GHSA-6655-6qjp-jx7x"
 package = "soupsieve"
-reason = "Python below 3.11.5 alone gets this version, and the fixes need a newer Python. The image runs 3.12 and gets 4.1.6. Only yfinance brings it in, and it parses Yahoo's page with no CSS selector, which is what soupsieve is for."
+reason = "Python below 3.11.5 alone gets this version, and the fixes need a newer Python. The image runs 3.12 and gets 4.1.6. Beautiful Soup brings it in, for yfinance and the feeds newsletter cleaner, and neither uses a CSS selector, which is what soupsieve is for."
 review_by = 2027-02-26
 
 [[accepted]]
 id = "GHSA-7g44-g9rc-x53w"
 package = "soupsieve"
-reason = "Python below 3.11.5 alone gets this version, and the fixes need a newer Python. The image runs 3.12 and gets 4.1.6. Only yfinance brings it in, and it uses no CSS selector."
+reason = "Python below 3.11.5 alone gets this version, and the fixes need a newer Python. The image runs 3.12 and gets 4.1.6. Beautiful Soup brings it in, for yfinance and the feeds newsletter cleaner, and neither uses a CSS selector."
 review_by = 2027-02-26
 
 [[accepted]]
 id = "GHSA-mmhr-3c5m-f64f"
 package = "soupsieve"
-reason = "Python below 3.11.5 alone gets this version, and the fixes need a newer Python. The image runs 3.12 and gets 4.1.6. Only yfinance brings it in, and it uses no CSS selector."
+reason = "Python below 3.11.5 alone gets this version, and the fixes need a newer Python. The image runs 3.12 and gets 4.1.6. Beautiful Soup brings it in, for yfinance and the feeds newsletter cleaner, and neither uses a CSS selector."
 review_by = 2027-02-26
 
 [[accepted]]

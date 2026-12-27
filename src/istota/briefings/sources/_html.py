@@ -37,13 +37,20 @@ from __future__ import annotations
 import html as html_module
 import logging
 import re
-from urllib.parse import parse_qsl, quote, unquote, urlparse
+from urllib.parse import quote, unquote
 
 from istota.lib.html_clean import HAS_NH3 as _HAS_NH3
 from istota.lib.html_clean import (
     clean_html,
+    drop_comments,
     drop_raw_text_elements,
     replace_control_characters,
+)
+from istota.lib.mail_links import (
+    HTTP_URL_RE,
+    NOISE_LABEL_RE,
+    NOISE_URL_RE,
+    unwrap_redirect,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,7 +70,6 @@ _KEEP_TAGS = [
     "strong", "b", "em", "i", "h1", "h2", "h3", "h4", "h5", "h6",
 ]
 
-_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 # Zero/one-pixel tracking images (same shape _strip_html drops).
 _PIXEL_RE = re.compile(
     r'<img[^>]*(?:width\s*=\s*["\']?[01]["\']?|height\s*=\s*["\']?[01]["\']?)[^>]*/?\s*>',
@@ -81,40 +87,7 @@ _HREF_RE = re.compile(
 )
 _TAG_RE = re.compile(r"<[^>]+>")
 
-# Destinations that are newsletter chrome rather than content.
-_NOISE_URL_RE = re.compile(
-    r"unsubscribe|opt[-_]?out|"
-    r"(?:email[-_]?)?preferences|manage[-_]?(?:your[-_]?)?(?:subscription|email)|"
-    r"view[-_a-z0-9]{0,12}browser|web[-_]?version|"
-    r"twitter\.com/intent|x\.com/intent|facebook\.com/sharer|"
-    r"linkedin\.com/(?:share|shareArticle)|reddit\.com/submit|"
-    r"t\.me/share|api\.whatsapp\.com/send|pinterest\.[a-z]+/pin/create",
-    re.IGNORECASE,
-)
-# The same chrome recognised by its label, for the redirect-wrapped case where
-# the URL is opaque.
-_NOISE_LABEL_RE = re.compile(
-    r"^(?:"
-    r"unsubscribe|un-?subscribe.*|view (?:this )?(?:in|on) (?:your )?browser|"
-    r"view (?:in|as) web.*|web version|manage (?:your )?(?:preferences|subscription|email).*|"
-    r"(?:email |notification )?preferences|update (?:your )?preferences|"
-    r"share on \w+|tweet this|forward to a friend|privacy policy|terms(?: of \w+)?|"
-    r"advertise|sponsor this newsletter"
-    r")$",
-    re.IGNORECASE,
-)
-
-# Query params that conservatively carry the real destination of a redirect
-# wrapper. Only unwrapped when the value is an absolute http(s) URL, which is
-# what keeps `?u=<user-id>` from being mistaken for a target.
-_REDIRECT_PARAMS = (
-    "url", "u", "redirect", "redirect_url", "redirect_uri", "redirecturl",
-    "target", "dest", "destination", "link",
-)
-_MAX_UNWRAP_HOPS = 3
-
 _WS_RE = re.compile(r"\s+")
-_HTTP_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
 
 # Anchors are replaced by a placeholder and spliced back only *after* the
 # flattening pass. Necessary because that pass ends in ``html.unescape``, which
@@ -125,39 +98,6 @@ _HTTP_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
 # it, and no newsletter body can forge one.
 _PLACEHOLDER = "\x02istota-link-{}\x02"
 _PLACEHOLDER_RE = re.compile(r"\x02istota-link-(\d+)\x02")
-
-
-def unwrap_redirect(url: str) -> str:
-    """Resolve a tracking wrapper to the destination it carries, if it does.
-
-    Conservative on purpose: only an allowlisted query param whose value is an
-    absolute ``http(s)`` URL is unwrapped. Anything else — an opaque
-    ``/click/<hash>``, a ``u=<user-id>``, a non-http target — is returned
-    unchanged, on the reasoning that a working tracked link still lands the
-    reader on the article, while a wrong guess sends them somewhere else.
-    """
-    current = url
-    for _ in range(_MAX_UNWRAP_HOPS):
-        try:
-            query = urlparse(current).query
-        except ValueError:
-            return current
-        if not query:
-            return current
-        params = dict(parse_qsl(query, keep_blank_values=False))
-        target = None
-        for key in _REDIRECT_PARAMS:
-            raw = params.get(key)
-            if not raw:
-                continue
-            candidate = unquote(raw)
-            if _HTTP_URL_RE.match(candidate):
-                target = candidate
-                break
-        if target is None or target == current:
-            return current
-        current = target
-    return current
 
 
 def _flatten(fragment: str) -> str:
@@ -207,10 +147,7 @@ def _normalize(html: str) -> str:
     for one (``< script >``) and for an install without nh3. What follows one
     that is never closed is kept.
     """
-    # Only up to the last comment that ends: the lazy pattern rescans the rest
-    # of the body for every one that does not.
-    commented, end, rest = html.rpartition("-->")
-    out = _COMMENT_RE.sub(" ", commented + end) + rest
+    out = drop_comments(html)
     out = drop_raw_text_elements(out, keep_unclosed=True)
     out = _PIXEL_RE.sub(" ", out)
     if not _HAS_NH3:
@@ -264,18 +201,18 @@ def html_to_markdown(
                 return label
             links.append(f"{label} <{address}>")
             return _PLACEHOLDER.format(len(links) - 1)
-        if not url or not _HTTP_URL_RE.match(url):
+        if not url or not HTTP_URL_RE.match(url):
             return label
         if not curate:
             if max_links and len(links) >= max_links:
                 return label
             links.append(url if label == url else f"[{label}]({_encode_url(url)})")
             return _PLACEHOLDER.format(len(links) - 1)
-        if _NOISE_LABEL_RE.match(label) or _NOISE_URL_RE.search(url):
+        if NOISE_LABEL_RE.match(label) or NOISE_URL_RE.search(url):
             dropped += 1
             return label
         url = unwrap_redirect(url)
-        if not _HTTP_URL_RE.match(url) or _NOISE_URL_RE.search(url):
+        if not HTTP_URL_RE.match(url) or NOISE_URL_RE.search(url):
             dropped += 1
             return label
         if url in kept:

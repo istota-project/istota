@@ -8,6 +8,9 @@ understands two variants of feed URL:
    — rewritten to ``{provider}:{id}`` and stored as ``source_type =
    'tumblr'`` or ``'arena'`` so the native poller dispatches to its own
    provider modules. Lets old exports import cleanly.
+
+A Gmail label is one outline, ``gmail:<label>``, in both directions. The feeds
+of its newsletters are in no export: reading the label makes them again.
 """
 
 from __future__ import annotations
@@ -18,10 +21,14 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 from istota.feeds import db as feeds_db
+from istota.feeds import sources
 from istota.feeds.models import (
+    GMAIL_SOURCE_SCHEME,
     FeedsContext,
     default_poll_interval_for,
     detect_source_type,
+    is_newsletter_feed_url,
+    is_source_url,
     normalize_feed_url,
     safe_http_url,
 )
@@ -59,7 +66,8 @@ def import_opml(ctx: FeedsContext, opml_text: str | bytes) -> ImportResult:
     Reads OPML ``outline`` elements. Top-level outlines without an
     ``xmlUrl`` become categories; nested outlines with ``xmlUrl`` become
     feeds. Existing feeds (matched by URL after bridger-rewrite) are
-    updated; new ones are inserted.
+    updated; new ones are inserted. A Gmail label already added is skipped,
+    with its settings as they are.
     """
     if isinstance(opml_text, bytes):
         root = ET.fromstring(opml_text)
@@ -100,6 +108,12 @@ def _import_outline(
 
     xml_url = outline.get("xmlUrl") or outline.get("xmlurl")
     if xml_url:
+        if is_source_url(xml_url):
+            _import_source(conn, xml_url, category_id=parent_category, result=result)
+            return
+        if is_newsletter_feed_url(xml_url):
+            result.feeds_skipped += 1
+            return
         # Leaf — a feed.
         title = outline.get("title") or outline.get("text") or None
         site_url = outline.get("htmlUrl") or outline.get("htmlurl")
@@ -162,34 +176,55 @@ def _import_outline(
         )
 
 
+def _import_source(
+    conn: sqlite3.Connection, url: str, *, category_id: int | None, result: ImportResult,
+) -> None:
+    try:
+        sources.add_source(conn, url, category_id=category_id)
+    except ValueError:
+        # Already added, or no label in it.
+        result.feeds_skipped += 1
+    else:
+        result.feeds_added += 1
+
+
 def export_opml(ctx: FeedsContext) -> str:
     """Serialise the user's subscriptions as OPML 2.0.
 
     Categories become top-level outlines; feeds nest under their category.
     Feeds whose URL uses the ``tumblr:`` / ``arena:`` scheme are exported
-    in that bare form; re-importing into istota round-trips fine.
+    in that bare form; re-importing into istota round-trips fine. A Gmail
+    label goes out under the name Gmail has for it now.
     """
     feeds_db.init_db(ctx.db_path)
     with feeds_db.connect(ctx.db_path) as conn:
         cats = feeds_db.list_categories(conn)
-        feeds = feeds_db.list_feeds(conn)
+        feeds = feeds_db.list_subscriptions(conn)
+        labels = sources.list_sources(conn)
 
     cat_by_id = {c.id: c for c in cats}
-    feeds_by_cat: dict[int | None, list] = {None: []}
+    outlines_by_cat: dict[int | None, list[dict[str, str]]] = {None: []}
     for c in cats:
-        feeds_by_cat[c.id] = []
+        outlines_by_cat[c.id] = []
     for f in feeds:
-        feeds_by_cat.setdefault(f.category_id, []).append(f)
+        outlines_by_cat.setdefault(f.category_id, []).append(_feed_outline(f))
+    for source in labels:
+        outlines_by_cat.setdefault(source.category_id, []).append({
+            "type": "rss",
+            "text": source.label_name,
+            "xmlUrl": f"{GMAIL_SOURCE_SCHEME}{source.label_name}",
+            "title": source.label_name,
+        })
 
     opml = ET.Element("opml", attrib={"version": "2.0"})
     head = ET.SubElement(opml, "head")
     ET.SubElement(head, "title").text = f"istota feeds — {ctx.user_id}"
     body = ET.SubElement(opml, "body")
 
-    for cat_id, cat_feeds in feeds_by_cat.items():
+    for cat_id, outlines in outlines_by_cat.items():
         if cat_id is None:
-            for f in cat_feeds:
-                _feed_outline(body, f)
+            for attrib in outlines:
+                ET.SubElement(body, "outline", attrib=attrib)
         else:
             cat = cat_by_id.get(cat_id)
             if not cat:
@@ -198,13 +233,13 @@ def export_opml(ctx: FeedsContext) -> str:
                 body, "outline",
                 attrib={"text": cat.title, "title": cat.title},
             )
-            for f in cat_feeds:
-                _feed_outline(cat_node, f)
+            for attrib in outlines:
+                ET.SubElement(cat_node, "outline", attrib=attrib)
 
     return ET.tostring(opml, encoding="unicode", xml_declaration=True)
 
 
-def _feed_outline(parent: ET.Element, feed) -> None:
+def _feed_outline(feed) -> dict[str, str]:
     attrib = {
         "type": "rss",
         "text": feed.title or feed.url,
@@ -215,7 +250,7 @@ def _feed_outline(parent: ET.Element, feed) -> None:
     site_url = safe_http_url(feed.site_url)
     if site_url:
         attrib["htmlUrl"] = site_url
-    ET.SubElement(parent, "outline", attrib=attrib)
+    return attrib
 
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")

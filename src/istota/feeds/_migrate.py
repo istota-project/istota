@@ -27,6 +27,8 @@ from istota.feeds.models import (
     FeedsContext,
     default_poll_interval_for,
     detect_source_type,
+    is_newsletter_feed_url,
+    is_source_url,
     normalize_feed_url,
     parse_image_urls,
 )
@@ -226,7 +228,8 @@ def migrate_legacy_toml(ctx: FeedsContext) -> dict | None:
             # can never fetch (ISSUE-432). `variants` covers a re-run against a
             # database that already holds the old spelling.
             url = normalize_feed_url(f.get("url"))
-            if not url:
+            # A Gmail label is no row in `feeds`, and this file is older.
+            if not url or is_source_url(url) or is_newsletter_feed_url(url):
                 continue
             url = variants.get(url, url)
             cat_slug = f.get("category")

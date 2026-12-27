@@ -2067,6 +2067,8 @@ export interface FeedsImportResult {
   status: string;
   feeds_added: number;
   feeds_updated: number;
+  /** Outlines left out: already added, or nothing Istota can read. */
+  feeds_skipped: number;
   categories_added: number;
   rewritten_bridger_urls: number;
 }
@@ -2118,8 +2120,148 @@ export function exportOpmlUrl(): string {
   return `${base}/api/feeds/export-opml`;
 }
 
-export async function refreshFeeds(): Promise<{ status: string; feeds_queued: number }> {
+export async function refreshFeeds(): Promise<{
+  status: string;
+  feeds_queued: number;
+  sources_queued: number;
+}> {
   return apiFetch('/feeds/refresh', { method: 'POST' });
+}
+
+/** Whether Istota can read the user's Gmail, by what is on record. */
+export type GmailAccess = 'ok' | 'not_connected' | 'access_not_granted' | 'reconnect_needed';
+
+/** One sender's newsletter under a label. Rows that share a `feed_id` were
+ * merged: they have one title, category and date. */
+export interface FeedNewsletter {
+  id: number;
+  /** Null once removed. */
+  feed_id: number | null;
+  title: string;
+  category: string | null;
+  /** On a newsletter split off from another: the text its issues contain. */
+  match_text: string;
+  last_issue_at: string | null;
+  removed: boolean;
+}
+
+/** A Gmail label that is read into feeds, one for each newsletter under it. */
+export interface FeedSource {
+  id: number;
+  label_id: string | null;
+  label: string;
+  category: string | null;
+  poll_interval_minutes: number;
+  skip_transactional: boolean;
+  /** The last time a read went well. */
+  last_fetched_at: string | null;
+  last_throttled_at: string | null;
+  last_error: string | null;
+  last_error_reason: string | null;
+  error_count: number;
+  skipped: { transactional: number; auth: number; unreadable: number };
+  newsletters: FeedNewsletter[];
+}
+
+export interface FeedSourcesResponse {
+  access: GmailAccess;
+  /** The saved categories, which are the ones a label or newsletter can take. */
+  categories: { slug: string; title: string }[];
+  sources: FeedSource[];
+}
+
+export interface GmailLabel {
+  id: string;
+  name: string;
+}
+
+export interface FeedSourceSettings {
+  category: string | null;
+  poll_interval_minutes: number;
+  skip_transactional: boolean;
+}
+
+/** What every change to a source answers: the source as it is now. */
+interface FeedSourceChange {
+  status: string;
+  source: FeedSource;
+}
+
+async function changeFeedSource(
+  path: string,
+  method: 'POST' | 'PATCH',
+  body?: unknown,
+): Promise<FeedSource> {
+  const result = await apiFetch<FeedSourceChange>(`/feeds/sources${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  });
+  return result.source;
+}
+
+export async function getFeedSources(): Promise<FeedSourcesResponse> {
+  return apiFetch<FeedSourcesResponse>('/feeds/sources');
+}
+
+export async function getGmailLabels(): Promise<GmailLabel[]> {
+  const result = await apiFetch<{ labels: GmailLabel[] }>('/feeds/sources/gmail/labels');
+  return result.labels;
+}
+
+export async function addFeedSource(
+  labelId: string,
+  settings: FeedSourceSettings,
+): Promise<FeedSource> {
+  return changeFeedSource('', 'POST', { label_id: labelId, ...settings });
+}
+
+export async function updateFeedSource(
+  id: number,
+  settings: FeedSourceSettings,
+): Promise<FeedSource> {
+  return changeFeedSource(`/${id}`, 'PATCH', settings);
+}
+
+export async function deleteFeedSource(id: number): Promise<void> {
+  await apiFetch(`/feeds/sources/${id}`, { method: 'DELETE' });
+}
+
+/** Has the next scheduled run read the label. */
+export async function refreshFeedSource(id: number): Promise<FeedSource> {
+  return changeFeedSource(`/${id}/refresh`, 'POST');
+}
+
+export async function updateNewsletter(
+  sourceId: number,
+  id: number,
+  changes: { title: string; category: string | null },
+): Promise<FeedSource> {
+  return changeFeedSource(`/${sourceId}/newsletters/${id}`, 'PATCH', changes);
+}
+
+export async function removeNewsletter(sourceId: number, id: number): Promise<FeedSource> {
+  return changeFeedSource(`/${sourceId}/newsletters/${id}/remove`, 'POST');
+}
+
+export async function restoreNewsletter(sourceId: number, id: number): Promise<FeedSource> {
+  return changeFeedSource(`/${sourceId}/newsletters/${id}/restore`, 'POST');
+}
+
+export async function mergeNewsletter(
+  sourceId: number,
+  id: number,
+  into: number,
+): Promise<FeedSource> {
+  return changeFeedSource(`/${sourceId}/newsletters/${id}/merge`, 'POST', { into });
+}
+
+export async function splitNewsletter(
+  sourceId: number,
+  id: number,
+  split: { match_text: string; title: string },
+): Promise<FeedSource> {
+  return changeFeedSource(`/${sourceId}/newsletters/${id}/split`, 'POST', split);
 }
 
 // Location types

@@ -39,7 +39,7 @@ _PARSED_BY_NAME = frozenset({
 })
 
 # Removed blocks leave a newline, or "one</section><section>two" becomes "onetwo".
-_BLOCKS = frozenset({
+BLOCKS = frozenset({
     "address", "article", "aside", "blockquote", "dd", "details", "dialog",
     "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
     "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "main",
@@ -86,7 +86,7 @@ def clean_html(
     """
     tags = set(tags)
     known = tags | _PARSED_BY_NAME
-    html = _escape_plain_text(html, tags)
+    html = escape_plain_text(html, tags)
     last_end = {m.group(1).lower(): m.start() for m in _DROPPED_END_RE.finditer(html)}
 
     def _alias(match: re.Match) -> str:
@@ -101,7 +101,7 @@ def clean_html(
         return attribute_filter(tag, name, value) if attribute_filter else value
 
     options = dict(
-        tags=tags | {_ALIAS + name for name in _BLOCKS - tags},
+        tags=tags | {_ALIAS + name for name in BLOCKS - tags},
         clean_content_tags=_DROPPED_WITH_CONTENT,
         # nh3 allows `title` on every tag unless "*" is given.
         attributes={"*": set(), **{tag: set(names) for tag, names in attributes.items()}},
@@ -141,7 +141,7 @@ def replace_control_characters(html: str) -> str:
     )
 
 
-def _escape_plain_text(html: str, tags: Collection[str]) -> str:
+def escape_plain_text(html: str, tags: Collection[str]) -> str:
     """Escape what a parser would eat although the author wrote it as text."""
     # nh3 takes UTF-8, which has no lone surrogates.
     html = html.encode("utf-8", "replace").decode("utf-8")
@@ -169,6 +169,17 @@ def _escape_plain_text(html: str, tags: Collection[str]) -> str:
         if not _CUT_IN_VALUE_RE.search(_QUOTED_VALUE_RE.sub("", tail)):
             html = html[:opened.start()] + tail.replace("<", "&lt;")
     return html
+
+
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def drop_comments(html: str) -> str:
+    """Remove the comments. What follows one that never ends is kept."""
+    # Only up to the last comment that ends: the lazy pattern rescans the rest
+    # of the body for every one that does not.
+    commented, end, rest = html.rpartition("-->")
+    return _COMMENT_RE.sub(" ", commented + end) + rest
 
 
 _RAW_TEXT_OPEN_RE = re.compile(r"<\s*(script|style)(?=[\s/>]|\Z)", re.IGNORECASE)

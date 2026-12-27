@@ -19,30 +19,14 @@ import os
 import sys
 
 from istota.sandbox.host_paths import stage_resolved
-from istota.skills._cli import emit as _output, invoke_click, parse_and_resolve, run_skill_cli
+from istota.skills._cli import (
+    emit as _output,
+    invoke_click,
+    parse_and_resolve,
+    run_skill_cli,
+    unwrap_inner_error,
+)
 from istota.skills._hostpath import NOT_A_PATH, READ, WRITE, host_path
-
-
-def _unwrap_inner_error(raw: str) -> str:
-    """If ``raw`` is itself an ``{"status":"error","error":"..."}``
-    envelope, return the inner ``error`` string. Otherwise return
-    ``raw`` unchanged. Keeps user-visible messages from gated subcommands
-    readable instead of becoming escaped JSON nested inside the facade's
-    outer envelope.
-    """
-    if not raw.startswith("{"):
-        return raw
-    try:
-        inner = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
-        return raw
-    if (
-        isinstance(inner, dict)
-        and inner.get("status") == "error"
-        and isinstance(inner.get("error"), str)
-    ):
-        return inner["error"]
-    return raw
 
 
 def _resolve_context():
@@ -100,7 +84,7 @@ def _run(args: list[str], *, text_key: str | None = None) -> dict:
         return {"status": "error", "error": f"{type(result.exception).__name__}: {result.exception}"}
     if result.exit_code not in (0, None):
         raw = (result.stdout or f"exit {result.exit_code}").strip()
-        return {"status": "error", "error": _unwrap_inner_error(raw)}
+        return {"status": "error", "error": unwrap_inner_error(raw)}
 
     output = (result.stdout or "").strip()
     if not output:

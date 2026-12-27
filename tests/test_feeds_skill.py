@@ -358,3 +358,92 @@ def test_entries_paging_reaches_the_click_command(istota_config, capsys):
     except SystemExit as e:
         assert e.code in (0, None), capsys.readouterr()
     assert json.loads(capsys.readouterr().out)["status"] == "ok"
+
+
+class TestGmailLabels:
+    """The Gmail verbs through `main`, down to the user's feeds database."""
+
+    @pytest.fixture
+    def run(self, istota_config, capsys):
+        from istota.skills.feeds import main
+
+        def _go(*args):
+            code = 0
+            try:
+                main(list(args))
+            except SystemExit as e:
+                code = e.code or 0
+            return code, json.loads(capsys.readouterr().out)
+
+        return _go
+
+    def _issue(self, config, identity, title):
+        """One issue's worth of routing, as a poll does it."""
+        from datetime import datetime, timezone
+
+        from istota.feeds import db as feeds_db
+        from istota.feeds import sources
+
+        with feeds_db.connect(_feeds_ctx(config).db_path) as conn:
+            [source] = sources.list_sources(conn)
+            feed_id = sources.route_identity(
+                conn, source.id, identity=identity, title=title, subject="Issue 1", text="",
+                now=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            )
+            conn.commit()
+        return feed_id
+
+    def test_add_remove_restore_merge_and_split(self, istota_config, run):
+        code, added = run("add", "--url", "gmail:Newsletters", "--category", "post")
+        assert (code, added["source"]["url"]) == (0, "gmail:Newsletters")
+        ledger = self._issue(istota_config, "list:ledger.example.com", "Weekly Ledger")
+        self._issue(istota_config, "from:harbour@example.com", "Harbour Notes")
+
+        assert [s["url"] for s in run("list")[1]["sources"]] == ["gmail:Newsletters"]
+        assert run("poll")[1]["sources"][0]["status"] == "scheduled"
+        assert run("refresh", "--id", str(ledger))[1]["sources"] == ["gmail:Newsletters"]
+
+        [gone] = run("remove", "--id", str(ledger))[1]["removed_newsletters"]
+        ids = {n["title"]: n["id"] for n in run("newsletters", "list")[1]["newsletters"]}
+        assert ids["Weekly Ledger"] == gone["id"]
+        assert self._issue(istota_config, "list:ledger.example.com", "Weekly Ledger") is None
+
+        assert run("newsletters", "restore", "--id", str(gone["id"]))[0] == 0
+        code, split = run(
+            "newsletters", "split", "--id", str(gone["id"]),
+            "--match-text", "Ledger at the weekend", "--title", "Weekend Ledger",
+        )
+        assert code == 0
+        code, merged = run(
+            "newsletters", "merge", "--id", str(gone["id"]), "--into", str(ids["Harbour Notes"]),
+        )
+        assert code == 0
+        rows = run("newsletters", "list")[1]["newsletters"]
+        assert {n["title"] for n in rows if n["feed_id"] == split["feed_id"]} == {"Weekend Ledger"}
+        assert {n["id"] for n in rows if n["feed_id"] == merged["feed_id"]} == {
+            gone["id"], ids["Harbour Notes"],
+        }
+
+        assert run("remove", "--url", "gmail:Newsletters")[1]["removed_url"] == "gmail:Newsletters"
+        assert run("newsletters", "list")[1]["count"] == 0
+
+    @pytest.mark.parametrize("args, error", [
+        (("newsletters", "restore", "--id", "99"), "newsletter 99 does not exist"),
+        (("add", "--url", "gmail:"), "Give the name of a Gmail label, as in gmail:Newsletters."),
+    ])
+    def test_a_refusal_reads_as_its_own_text(self, run, args, error):
+        assert run(*args) == (1, {"status": "error", "error": error})
+
+    def test_newsletters_needs_a_verb(self, istota_config):
+        from istota.skills.feeds import main
+
+        with pytest.raises(SystemExit) as exc_info:
+            main(["newsletters"])
+        assert exc_info.value.code == 2
+
+    def test_a_job_limited_in_its_reach_adds_no_label(self, run, monkeypatch):
+        monkeypatch.setenv("ISTOTA_EGRESS_LIMITED", "1")
+        code, out = run("add", "--url", "gmail:Newsletters")
+        assert (code, out["reason"]) == (1, "egress_limited")
+        monkeypatch.delenv("ISTOTA_EGRESS_LIMITED")
+        assert run("list")[1]["sources"] == []
