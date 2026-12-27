@@ -28,6 +28,7 @@ from istota.mail import drafts
 from istota.notifications import sources
 from istota.notifications import store
 from istota.config import Config, UserConfig
+from istota.lib import approval_question
 from istota.notifications.resolvers import confirmation as confirmation_source
 from istota.notifications.resolvers import connected_service as service_source
 from istota.notifications.resolvers import cron_job as cron_source
@@ -72,6 +73,20 @@ def _held_task(conn, prompt="Shall I proceed?"):
     db.set_task_confirmation(conn, task_id, prompt)
     confirmation_source.write(conn, "alice", task_id=task_id, title=prompt)
     return task_id
+
+
+def _room_with_turn(conn, task_id):
+    """`room-1` as Alice's room, with ``task_id``'s user turn stored in it."""
+    db.register_room(conn, "room-1", "alice", origin="web", name="Room")
+    if task_id is not None:
+        db.add_message(conn, "room-1", role="user", body="do the thing",
+                       origin_surface="web", task_id=task_id, author_user_id="alice")
+
+
+def _only_item(config, conn):
+    items, _total = store.list_open(config, conn, "alice")
+    assert len(items) == 1
+    return items[0]
 
 
 def _held_draft(conn, to="someone@example.invalid"):
@@ -207,7 +222,7 @@ class TestConfirmationResolver:
         db.set_task_confirmation(conn, task_id, gate_message)
         confirmation_source.write(
             conn, "alice", task_id=task_id, title="email from x — Hi",
-            body=confirmation_source.body_for(gate_message),
+            body=confirmation_source.body_for(gate_message), held_mail=True,
         )
         stored = conn.execute(
             "SELECT body FROM notifications WHERE dedup_key = ?",
@@ -215,6 +230,102 @@ class TestConfirmationResolver:
         ).fetchone()["body"]
         items, _total = store.list_open(config, conn, "alice")
         assert items[0].body == stored
+
+    def test_a_long_answer_keeps_the_question_that_closes_it(self, config, conn):
+        """#1526: a park stores the whole answer, and its question comes last."""
+        steps = "\n\n".join(f"Step {n}: checked the folder." for n in range(200))
+        task_id = _held_task(conn, f"{steps}\n\nShall I delete ~/old_files now?")
+        body = _only_item(config, conn).body
+        assert body.endswith("Shall I delete ~/old_files now?")
+        assert body.startswith("…")
+        assert "Step 0:" not in body
+        assert len(body) < 2000
+        assert db.get_task(conn, task_id).status == "pending_confirmation"
+
+    def test_one_long_paragraph_keeps_its_end_not_only_the_last_line(self, config, conn):
+        _held_task(conn, "word " * 1000 + "end of the reasons.\nShall I go on?")
+        body = _only_item(config, conn).body
+        assert body.endswith("end of the reasons.\nShall I go on?")
+        assert len(body) > 1000
+
+    def test_a_question_above_a_long_draft_is_shown_with_its_end(self, config, conn):
+        """An answer may ask first and put the text up for approval under it."""
+        draft = "\n".join(f"Line {n} of the letter." for n in range(200))
+        _held_task(conn, f"Done.\n\nShall I send this to Bob?\n\n{draft}")
+        body = _only_item(config, conn).body
+        assert body.startswith("Shall I send this to Bob?\n")
+        assert body.endswith("Line 199 of the letter.")
+
+    @pytest.mark.parametrize("ask, draft", [
+        ("**Should I proceed with this?**", "A line of the letter."),
+        ("Please confirm this letter:", "A line of the letter."),
+        ("Should I proceed with this?", "Can we meet on Tuesday?"),
+    ])
+    def test_the_paragraph_that_parked_it_leads(self, config, conn, ask, draft):
+        """The scheduler's own rule finds the question, whatever its shape and
+        whatever the draft under it asks."""
+        answer = f"Is this right? I checked.\n\n{ask}\n\n" + "\n\n".join([draft] * 100)
+        assert approval_question.asks_for_confirmation(answer)
+        _held_task(conn, answer)
+        assert _only_item(config, conn).body.startswith(f"{ask}\n…\n")
+
+    def test_a_question_already_in_view_is_not_repeated(self, config, conn):
+        _held_task(conn, "Did you mean the old folder?\n\n" + "A step.\n\n" * 300
+                   + "**Shall I delete ~/old_files now?**")
+        body = _only_item(config, conn).body
+        assert body.startswith("…")
+        assert body.count("Shall I delete ~/old_files now?") == 1
+
+    def test_a_short_answer_is_shown_whole_with_its_lines(self, config, conn):
+        _held_task(conn, "Two files match.\n\nShall I delete them?")
+        assert _only_item(config, conn).body == "Two files match.\nShall I delete them?"
+
+    def test_open_leads_to_the_turn_that_asked(self, config, conn):
+        """#1526: the approval is read with the conversation it came from."""
+        task_id = _held_task(conn)
+        _room_with_turn(conn, task_id)
+        item = _only_item(config, conn)
+        assert [a.id for a in item.actions] == ["confirm", "discard", "open"]
+        link = item.actions[-1]
+        assert (link.method, link.href) == ("LINK", f"/chat/r/room-1/t/{task_id}")
+
+    def test_open_falls_back_to_the_room_that_draws_the_parked_task(self, config, conn):
+        """No stored turn, but the room's view renders the task from its row."""
+        task_id = _held_task(conn)
+        _room_with_turn(conn, None)
+        assert _only_item(config, conn).actions[-1].href == f"/chat/r/room-1/t/{task_id}"
+
+    def test_no_open_to_a_room_the_user_cannot_see(self, config, conn):
+        task_id = _held_task(conn)
+        _room_with_turn(conn, task_id)
+        conn.execute("UPDATE rooms SET archived = 1 WHERE token = 'room-1'")
+        assert {a.id for a in _only_item(config, conn).actions} == {"confirm", "discard"}
+        conn.execute("UPDATE rooms SET archived = 0 WHERE token = 'room-1'")
+        conn.execute("DELETE FROM room_members WHERE room_token = 'room-1'")
+        assert {a.id for a in _only_item(config, conn).actions} == {"confirm", "discard"}
+
+    def test_open_passes_over_a_hidden_room(self, config, conn):
+        """The private room with the question is hidden, the asking room is not."""
+        task_id = _held_task(conn)
+        _room_with_turn(conn, task_id)
+        db.register_room(conn, "private-1", "alice", origin="web", name="Private")
+        db.add_message(conn, "private-1", role="system", body="Shall I proceed?",
+                       origin_surface="web",
+                       delivery_reference=f"private-confirmation:{task_id}:abc")
+        assert _only_item(config, conn).actions[-1].href == f"/chat/r/private-1/t/{task_id}"
+        db.dismiss_room(conn, "private-1", "alice")
+        assert _only_item(config, conn).actions[-1].href == f"/chat/r/room-1/t/{task_id}"
+
+    def test_mail_held_by_the_gate_has_no_open(self, config, conn):
+        """Its turn is withheld from every room, so there is nothing to open."""
+        task_id = db.create_task(
+            conn, prompt="untrusted", user_id="alice", source_type="email",
+            conversation_token="room-1",
+        )
+        db.set_task_confirmation(conn, task_id, "Email from x@example.invalid")
+        confirmation_source.write(conn, "alice", task_id=task_id, title="email from x")
+        _room_with_turn(conn, None)
+        assert {a.id for a in _only_item(config, conn).actions} == {"confirm", "discard"}
 
     def test_a_row_naming_another_users_task_is_never_rendered(self, config, conn):
         """`object_id` is a value on the row, so the resolver re-checks the owner."""

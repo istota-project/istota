@@ -31,7 +31,11 @@ if TYPE_CHECKING:
     import sqlite3
 
     from istota.config import Config
-    from istota.notifications.sources import NotificationRow, NotificationView
+    from istota.notifications.sources import (
+        NotificationAction,
+        NotificationRow,
+        NotificationView,
+    )
     from istota.notifications.store import RaiseResult
 
 logger = logging.getLogger(__name__)
@@ -51,13 +55,18 @@ SEVERITY = "warning"
 # stores would close every open row of this source with nothing logged anywhere.
 HELD_STATUS = "pending_confirmation"
 
-# How much of a bot-composed question survives into the notification body. The
+# How much of the gate's own message survives into the notification body. The
 # title already carries the one-line label; this is the rest of what was asked.
 _BODY_CHARS = 400
+# How much of a parked answer the bell shows, counted from its end.
+_QUESTION_CHARS = 1500
+# How much of a question asked above that end is put in front of it.
+_LEAD_CHARS = 300
 # A flagged hold's body is fixed words plus one address and the answer line, and
 # its command has to arrive whole, so it takes neither that cap nor the label rule.
 _FLAGGED_BODY_CHARS = 1000
 _FLAGGED_HOLD_PARAM = "flagged_hold"
+_HELD_MAIL_PARAM = "held_mail"
 
 # The stored title and body of a held room post (a `room post` or a guest
 # proposal), which is what a push carries: fixed words, never the preview.
@@ -109,27 +118,53 @@ def dedup_key(task_id: int | str) -> str:
 
 
 def body_for(confirmation_prompt: str | None) -> str:
-    """The notification body for a held task: its own question, flattened.
+    """The notification body for mail the inbound gate holds: its own message,
+    flattened as a label is, since it quotes a stranger's sender and subject.
 
-    One rule for **both** producers, and that is the point. This source has two
-    — the inbound email gate and the scheduler's mid-run park — and the row they
-    write is indistinguishable afterwards: same `source`, same `object_type`,
-    same `object_id`, and `source_type` is `email` on both, because an
-    email-origin task whose answer asks a question parks exactly like any other
-    (`.claude/rules/transport.md` records that as a deliberate decision). A
-    resolver branching on `source_type` therefore renders the *gate's* wording
-    over the *scheduler's* question — "nothing has been run, and the message
-    body is not shown", on a task that ran to completion.
-
-    `tasks.confirmation_prompt` is the one thing that is right in both cases: it
-    is the gate's own composed message for a hold, and the model's question for
-    a park. Neither is the withheld body — the gate's message carries the sender
-    and subject only, which is exactly what `describe` is allowed to show — and
-    flattening covers the fact that both spellings embed attacker-supplied text.
+    `tasks.confirmation_prompt` is right for both producers: the gate's own
+    message for a hold, the model's answer for a park. `source_type` is not a
+    way to tell them apart, being `email` on both, because an email-origin task
+    whose answer asks a question parks like any other; the gate marks its row
+    (`held_mail`), and :func:`question_for` renders the rest.
     """
     from istota.confirmations import flatten
 
     return flatten(confirmation_prompt or "")[:_BODY_CHARS]
+
+
+def question_for(answer: str | None) -> str:
+    """What the bell shows of the answer a task parked on (#1526).
+
+    The park stores the whole answer and its question usually closes it, so a
+    long one is cut at its start. An answer can also ask first and put a draft
+    under the question; the paragraph that asks then leads. Lines and `* _ ~`
+    are kept, as in any body: the text can name a path or a command.
+    """
+    from istota.lib.approval_question import asking_paragraph
+
+    from .task_alert import flatten_body
+
+    text = flatten_body(answer)
+    if len(text) <= _QUESTION_CHARS:
+        return text
+    cut = len(text) - _QUESTION_CHARS
+    # A line break near the cut, else a space: one long last paragraph must
+    # not be dropped for the short line under it.
+    for separator in ("\n", " "):
+        found = text.find(separator, cut, cut + _QUESTION_CHARS // 4)
+        if found != -1:
+            cut = found + 1
+            break
+    tail = text[cut:]
+    asking = flatten_body(asking_paragraph(answer or ""))[-_LEAD_CHARS:].lstrip()
+    if asking and asking not in tail:
+        return f"{asking}\n…\n{tail}"
+    return f"…\n{tail}"
+
+
+def _question_body(row: "NotificationRow", task) -> str:
+    render = body_for if row.params.get(_HELD_MAIL_PARAM) else question_for
+    return _with_declared_action(render(task.confirmation_prompt), task)
 
 
 def _with_declared_action(question: str, task) -> str:
@@ -161,6 +196,7 @@ def write(
     body: str = "",
     room_token: str | None = None,
     in_room: bool = True,
+    held_mail: bool = False,
     flagged_hold: bool = False,
 ) -> "RaiseResult | None":
     """Write the row on the producer's own connection, inside its transaction.
@@ -175,6 +211,9 @@ def write(
     whose question is in no room passes False and the push takes the user's
     whole alert routing: a private park with no private room, and the email
     gate, whose row is pushed only when its own prompt reached nobody.
+
+    ``held_mail`` is the gate's, and says the task's prompt quotes a stranger's
+    headers rather than being an answer (:func:`body_for`).
     """
     from dataclasses import replace
 
@@ -191,7 +230,11 @@ def write(
             actionable=True,
             object_type=OBJECT_TYPE,
             object_id=str(task_id),
-            params={_FLAGGED_HOLD_PARAM: True} if flagged_hold else None,
+            params={
+                name: True for name, given in (
+                    (_HELD_MAIL_PARAM, held_mail), (_FLAGGED_HOLD_PARAM, flagged_hold),
+                ) if given
+            } or None,
             room_token=room_token,
         ),
     )
@@ -234,6 +277,42 @@ def deep_link(room_token: str, task_id: int) -> str | None:
 
     href = f"/chat/r/{room_token}/t/{int(task_id)}"
     return href if SAFE_PATH_RE.match(href) else None
+
+
+def _open_action(
+    conn: "sqlite3.Connection", row: "NotificationRow", task,
+) -> "tuple[NotificationAction, ...]":
+    """Open, to the turn ``task`` asked from, or nothing (#1526).
+
+    The private room holding its question where there is one, else the room its
+    own turn is stored in, else the room whose view draws the parked task. Only
+    a room the user can open now. Mail held by the inbound gate is in no room,
+    its turn being withheld, so it gets none.
+    """
+    from istota import db
+    from istota.notifications.sources import NotificationAction
+    from istota.rooms.private_replies import note_room_for_task
+
+    user_id = row.user_id
+    rooms = [
+        note_room_for_task(conn, task.id, user_id),
+        db.room_for_task_turn(conn, task.id),
+    ]
+    if db.task_shown_in_room(conn, task.id, user_id, task.conversation_token):
+        rooms.append(task.conversation_token)
+    for room in rooms:
+        if (
+            room is None
+            or not db.is_room_member(conn, room, user_id)
+            or db.visible_room(conn, user_id, room) is None
+        ):
+            continue
+        href = deep_link(room, task.id)
+        if href is not None:
+            return (NotificationAction(
+                id="open", label="Open", kind="default", method="LINK", href=href,
+            ),)
+    return ()
 
 
 def bell_confirm_endpoint(task_id: int, digest: str) -> str:
@@ -299,6 +378,8 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
         id="discard", label="Discard", kind="danger", method="POST",
         endpoint=f"/chat/tasks/{task.id}/cancel",
     ))
+    if not rooms:
+        actions.extend(_open_action(conn, row, task))
     return NotificationView(
         title=confirmations.describe_title(conn, task), body=body,
         severity=row.severity, actions=tuple(actions),
@@ -347,13 +428,15 @@ class ConfirmationResolver:
             label = _TEXT_SURFACE_LABELS.get(by_text, by_text)
             # The question too: when its text did not arrive, the bell is
             # where the owed push sends the user to read it (#638).
-            question = _with_declared_action(body_for(task.confirmation_prompt), task)
+            question = _question_body(row, task)
             reply = f"Reply by {label} to answer this question."
             return NotificationView(
                 title=_title(conn, row, task),
                 body=f"{question}\n\n{reply}" if question else reply,
                 severity=row.severity,
-                actions=(),
+                actions=_open_action(conn, row, task),
+                # Open answers nothing, so Dismiss stays beside it.
+                dismissible=True,
             )
 
         if task.whatsapp_confirmation_request_id:
@@ -363,7 +446,7 @@ class ConfirmationResolver:
             title=_title(conn, row, task),
             body=(
                 flagged_body(row.body) if row.params.get(_FLAGGED_HOLD_PARAM)
-                else _with_declared_action(body_for(task.confirmation_prompt), task)
+                else _question_body(row, task)
             ),
             severity=row.severity,
             actions=(
@@ -375,6 +458,7 @@ class ConfirmationResolver:
                     id="discard", label="Discard", kind="danger", method="POST",
                     endpoint=f"/chat/tasks/{task_id}/cancel",
                 ),
+                *_open_action(conn, row, task),
             ),
         )
 

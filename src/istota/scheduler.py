@@ -125,6 +125,7 @@ from .consumers import (
 )
 from istota.maintenance.db_health import CheckReport, check_and_repair
 from .events import EventWriter, PROGRESS_MESSAGES
+from istota.lib.approval_question import approval_question_candidate, asks_for_confirmation
 from istota.sandbox.confined import open_dir
 from istota.sandbox.shell_exec import SIGPIPE_EXIT, SIGPIPE_NOTE, is_sigpipe_failure
 from .skills.briefing import (
@@ -323,183 +324,6 @@ def request_shutdown() -> None:
     global _shutdown_requested
     _shutdown_requested = True
 
-# Pattern to detect confirmation requests in Claude's output. Matched only
-# through `asks_for_confirmation`, never against the whole answer.
-CONFIRMATION_PATTERN = re.compile(
-    r'(?:'
-    r'I need your confirmation|'
-    r'Please confirm|'
-    r'Reply "?yes"?|'
-    r'Reply yes or no|'
-    r'Do you want me to proceed|'
-    r'Should I proceed|'
-    r'Can you confirm'
-    r')',
-    re.IGNORECASE
-)
-
-_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
-_INLINE_CODE_RE = re.compile(r"(`+)[^`]*?\1")
-
-
-def prose_paragraphs(text: str) -> list[str]:
-    """The paragraphs of ``text`` that are the model's own prose, in order.
-
-    Fenced blocks and ``>`` quoted lines are dropped, each acting as a
-    paragraph break, so neither a quoted message nor a code sample is one of
-    them. An unclosed fence runs to the end.
-    """
-    kept: list[str] = []
-    fence: str | None = None
-    for line in (text or "").splitlines():
-        opener = _FENCE_OPEN_RE.match(line)
-        if fence is not None:
-            if (opener and opener.group(1)[0] == fence[0]
-                    and len(opener.group(1)) >= len(fence)
-                    and not line.strip().strip(fence[0])):
-                fence = None
-            kept.append("")
-            continue
-        if opener:
-            fence = opener.group(1)
-            kept.append("")
-            continue
-        if line.lstrip().startswith(">"):
-            kept.append("")
-            continue
-        kept.append(line)
-    return [
-        p.strip() for p in re.split(r"\n[ \t]*\n", "\n".join(kept)) if p.strip()
-    ]
-
-
-def final_paragraph(text: str) -> str:
-    """The last of ``prose_paragraphs(text)``, or ``""``."""
-    paragraphs = prose_paragraphs(text)
-    return paragraphs[-1] if paragraphs else ""
-
-
-# A sentence ends at `.`, `!` or `?`, plus any closing quote or bracket.
-_SENTENCE_BREAK_RE = re.compile(r"[.!?][\"'\u201d\u2019)\]]*\s+")
-_TRAILING_CLOSERS = "*_\"'\u201d\u2019)] \t"
-_HEADING_RE = re.compile(r"^#{1,6}\s")
-_TRAILING_ASIDE_RE = re.compile(r"\s*\([^()]*\)$")
-
-
-def _introduces_what_follows(paragraph: str, approval_questions: bool = True) -> bool:
-    """Whether ``paragraph`` ends on a request that the text after it serves.
-
-    The paragraph's last sentence has to end in ``?`` or ``:`` and open with
-    the request, or carry it straight after a comma, semicolon or dash ("Before
-    I send it, please confirm:"). A phrase in the middle of a sentence, quoted
-    or not, is the answer talking about confirmations, and so is a heading.
-    """
-    if _HEADING_RE.match(paragraph):
-        return False
-    text = _INLINE_CODE_RE.sub(" ", paragraph).strip()
-    text = _TRAILING_ASIDE_RE.sub("", text).rstrip(_TRAILING_CLOSERS)
-    if not text.endswith(("?", ":")):
-        return False
-    last_sentence = _SENTENCE_BREAK_RE.split(text)[-1].lstrip("*_ \t")
-    for match in CONFIRMATION_PATTERN.finditer(last_sentence):
-        before = last_sentence[:match.start()].rstrip()
-        if not before or before[-1] in ",;\u2013\u2014-":
-            return True
-    if not approval_questions or not text.endswith("?") or _BOLD_LINE_RE.match(paragraph):
-        return False
-    return _is_approval_question(last_sentence) and bool(_POINTS_AHEAD_RE.search(last_sentence))
-
-
-# An approval question in the model's own words (#1317): an opener, at the
-# sentence's start or after a clause break, followed directly by the action
-# ("Shall I send", "Want me to go ahead and post", "Send this").
-_APPROVAL_ACTIONS = (
-    r"(?:send|post|publish|delete|remove|buy|purchase|pay|submit|proceed|"
-    r"book|forward|transfer|cancel)"
-)
-_APPROVAL_QUESTION_RE = re.compile(
-    r"(?:^|[,;\u2013\u2014]\s*|\s-\s*)(?:"
-    r"(?:(?:shall|should) I|(?:do|would) you (?:want|like) me to|want me to)"
-    rf"\s+(?:go ahead and\s+)?(?:{_APPROVAL_ACTIONS}|go ahead)\b"
-    rf"|(?:send|post) (?:this|it)\b|go ahead\b"
-    r")",
-    re.IGNORECASE,
-)
-# What sends the classifier a question the rule did not settle: wider than the
-# rule's verbs, since a model reads the question rather than its first words.
-_CANDIDATE_ACTION_RE = re.compile(
-    rf"\b(?:{_APPROVAL_ACTIONS}|go ahead|reply|share|email|message|text|order|invite|"
-    r"clear|empty|overwrite|archive)\b",
-    re.IGNORECASE,
-)
-# An earlier paragraph introduces what follows only when it points at it.
-_POINTS_AHEAD_RE = re.compile(r"\b(?:this|these|the following|below)\b", re.IGNORECASE)
-_BOLD_LINE_RE = re.compile(r"^\s*(\*\*|__).+\1\s*$", re.DOTALL)
-
-
-def _is_approval_question(sentence: str) -> bool:
-    return bool(_APPROVAL_QUESTION_RE.search(sentence))
-
-
-def _closing_question(paragraph: str) -> str | None:
-    """The paragraph's last sentence when it is a question, else None."""
-    if _HEADING_RE.match(paragraph):
-        return None
-    text = _INLINE_CODE_RE.sub(" ", paragraph).strip()
-    text = _TRAILING_ASIDE_RE.sub("", text).rstrip(_TRAILING_CLOSERS)
-    if not text.endswith("?"):
-        return None
-    return _SENTENCE_BREAK_RE.split(text)[-1].lstrip("*_ \t")
-
-
-def _question_sentences(paragraph: str) -> list[str]:
-    """Every sentence of the paragraph that is a question, in order."""
-    if _HEADING_RE.match(paragraph):
-        return []
-    text = _INLINE_CODE_RE.sub(" ", paragraph).strip()
-    text = _TRAILING_ASIDE_RE.sub("", text).rstrip(_TRAILING_CLOSERS)
-    # Cut after each terminator rather than splitting on the break, which
-    # would drop the `?` that marks a sentence as a question.
-    sentences = []
-    start = 0
-    for match in _SENTENCE_BREAK_RE.finditer(text):
-        sentences.append(text[start:match.start() + 1])
-        start = match.end()
-    sentences.append(text[start:])
-    questions = []
-    for sentence in sentences:
-        sentence = sentence.rstrip(_TRAILING_CLOSERS).lstrip("*_ \t")
-        if sentence.endswith("?"):
-            questions.append(sentence)
-    return questions
-
-
-def asks_for_confirmation(result: str, *, approval_questions: bool = True) -> bool:
-    """Whether an answer asks the user to approve something.
-
-    The final paragraph asks when it carries a request anywhere, with inline
-    code removed, or closes on an approval question ("Shall I send this?",
-    #1317): an answer that explains the confirmation card, or quotes
-    "Please confirm" from somewhere, is not itself a question (#625, a web
-    answer about confirmations that was parked as one). An earlier paragraph
-    asks when it ends on the request and so introduces what follows, a draft
-    or a list put up for approval (#634); an approval question there must
-    point at it ("this", "below"), since a draft can quote someone else's.
-    Every earlier paragraph is tried, since the draft under a request can hold
-    its own questions and headings. ``approval_questions=False`` is the phrase
-    rule alone, for work nobody typed.
-    """
-    paragraphs = prose_paragraphs(result)
-    if not paragraphs:
-        return False
-    if CONFIRMATION_PATTERN.search(_INLINE_CODE_RE.sub(" ", paragraphs[-1])):
-        return True
-    question = _closing_question(paragraphs[-1])
-    if approval_questions and question is not None and _is_approval_question(question):
-        return True
-    return any(_introduces_what_follows(p, approval_questions) for p in paragraphs[:-1])
-
-
 def consume_declared_ask(config: Config, task: db.Task) -> str | None:
     """Read and remove the marker `sensitive_actions ask` left, if any.
 
@@ -548,44 +372,10 @@ def consume_declared_ask(config: Config, task: db.Task) -> str | None:
     return ""
 
 
-#: How much of the answer's end the confirmation classifier is shown.
-_CONFIRMATION_CLASSIFIER_CHARS = 1500
 CONFIRMATION_CLASSIFIER_ORIGIN = "confirmation_detector"
 _CONFIRMATION_VERDICT_RE = re.compile(r"\s*[\"'*`]*(yes|no)\b", re.IGNORECASE)
 
 
-def approval_question_candidate(result: str) -> str | None:
-    """The end of an answer the confirmation classifier should judge, or None.
-
-    Only an answer the rule leaves undecided with a question naming an action
-    anywhere in its last two paragraphs ("Ready for me to send it?", or "Should
-    I delete all five?" with an aside after it); every other answer is settled
-    with no model call.
-    """
-    paragraphs = prose_paragraphs(result)
-    if not paragraphs or asks_for_confirmation(result):
-        return None
-    for paragraph in paragraphs[-2:]:
-        for question in _question_sentences(paragraph):
-            if _CANDIDATE_ACTION_RE.search(question):
-                return _classifier_window(paragraphs, question)
-    return None
-
-
-def _classifier_window(paragraphs: list[str], question: str) -> str:
-    """The answer's capped end, with the question that chose it kept in view.
-
-    A question ending the second-to-last paragraph can sit further back than the
-    cap when the last paragraph is long, and the classifier would then judge an
-    answer without the question that made it a candidate.
-    """
-    text = "\n\n".join(paragraphs)
-    tail = text[-_CONFIRMATION_CLASSIFIER_CHARS:]
-    if question in tail:
-        return tail
-    lead = question[:_CONFIRMATION_CLASSIFIER_CHARS // 3]
-    gap = "\n\n[...]\n\n"
-    return lead + gap + text[-(_CONFIRMATION_CLASSIFIER_CHARS - len(lead) - len(gap)):]
 
 
 def _confirmation_classifier_prompt(text: str) -> str:

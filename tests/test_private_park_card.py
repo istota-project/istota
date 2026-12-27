@@ -400,7 +400,9 @@ class TestTheBellCard:
             db.set_task_confirmation(conn, ident, "Proceed?")
             confirmation_source.write(conn, "alice", task_id=ident, title="Proceed?")
             (item,), _total = store.list_open(config, conn, "alice")
-        assert {a.id for a in item.actions} == {"confirm", "discard"}
+        actions = {a.id: a for a in item.actions}
+        assert set(actions) == {"confirm", "discard", "open"}
+        assert actions["open"].href == f"/chat/r/{room.token}/t/{ident}"
 
 
 # ---------------------------------------------------------------------------
@@ -444,7 +446,8 @@ class TestTheBellCardWithoutAPreviewRoom:
 
         item, stored, ident, digest = self._item(config)
         actions = {a.id: a for a in item.actions}
-        assert "open" not in actions
+        # The way to the turn that asked, beside the Confirm it does not replace.
+        assert actions["open"].href.endswith(f"/t/{ident}")
         confirm = actions["confirm"]
         assert confirm.method == "POST" and confirm.detail_only is True
         assert confirm.endpoint == f"/chat/tasks/{ident}/confirm/{digest}"
