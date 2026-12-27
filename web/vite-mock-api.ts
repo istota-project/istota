@@ -5293,6 +5293,7 @@ const _MODULE_SCHEMAS: Record<string, ServiceSchema[]> = {
       service: 'monarch',
       label: 'Monarch Money',
       used_by: ['money'],
+      custom_ui: true,
       fields: [
         { key: 'session_id', label: 'session_id cookie', type: 'password' },
         { key: 'csrftoken', label: 'csrftoken cookie', type: 'password' },
@@ -5373,9 +5374,21 @@ function mockModuleServices(module: string) {
   return {
     module,
     module_enabled: !mockDisabledModules.has(module),
-    services: schemas.map(buildServiceCard),
+    services: schemas.map((s) => {
+      const card = buildServiceCard(s);
+      if (s.service !== 'monarch') return card;
+      const stored = card.status === 'configured';
+      return {
+        ...card,
+        refused: stored && mockMonarchRefused,
+        last_updated: stored ? mockMonarchSignedInAt : null,
+      };
+    }),
   };
 }
+
+let mockMonarchRefused = false;
+let mockMonarchSignedInAt: string | null = null;
 
 // ---- Admin logs + configuration (ISSUE-203) ----
 
@@ -12790,6 +12803,9 @@ const handlers: MockHandler[] = [
         };
       }
       mockSecrets.monarch = { session_id: 'mock-session', csrftoken: 'mock-csrf' };
+      // `expired@…` signs in and is refused by the next sync.
+      mockMonarchRefused = b.email.startsWith('expired@');
+      mockMonarchSignedInAt = new Date().toISOString();
       return { ok: true };
     }
     const m = url.match(/^\/istota\/api\/settings\/secrets\/([^/]+)\/([^/?]+)$/);

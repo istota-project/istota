@@ -236,7 +236,7 @@
 {/snippet}
 
 {#snippet statusPill()}
-  <Badge tone="subtle" uppercase={false} variant={token.connected ? 'success' : 'neutral'}>
+  <Badge variant={token.connected ? 'success' : 'neutral'}>
     {token.connected ? 'Connected' : 'Not connected'}
   </Badge>
 {/snippet}

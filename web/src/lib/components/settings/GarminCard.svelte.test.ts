@@ -40,6 +40,21 @@ it('asks before it disconnects and says what connecting again needs', async () =
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
 
+it('says in the card head whether the account is connected', async () => {
+  render(GarminCard);
+  expect(await screen.findByText('Connected')).toBeInTheDocument();
+  cleanup();
+
+  vi.mocked(getGarminStatus).mockResolvedValue({
+    connected: true,
+    email: 'alice@example.com',
+    last_sync: null,
+    error: 'token_expired',
+  });
+  render(GarminCard);
+  expect(await screen.findByText('Reconnect needed')).toBeInTheDocument();
+});
+
 it('keeps the connection on Cancel', async () => {
   const dialog = await askDisconnect();
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
