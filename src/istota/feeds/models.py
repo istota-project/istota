@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from istota.lib.addresses import addresses_in_text
 from istota.lib.retry_after import parse_retry_after as _parse_retry_after
 from istota.lib.retry_after import retry_after_from_headers as _retry_after_from_headers
 from istota.sandbox.vpn_route import VpnRoute
@@ -25,9 +26,20 @@ from istota.sandbox.vpn_route import VpnRoute
 # to ``{provider}:{id}`` so old exports import cleanly on fresh machines.
 PROVIDER_SCHEMES = ("tumblr:", "arena:")
 
+# ``gmail:<label>`` is not in the list above: it names a row in
+# ``feed_sources``, which makes one feed per newsletter, and never a feed.
+GMAIL_SOURCE_SCHEME = "gmail:"
+# ``gmail-newsletter:<id>`` is the stored URL of one such feed. Only
+# ``feeds/sources.py`` writes it; no user may name one.
+NEWSLETTER_FEED_SCHEME = "gmail-newsletter:"
+
 # Default poll cadence and error-backoff cap (minutes).
 DEFAULT_POLL_INTERVAL_MINUTES = 30
 DEFAULT_BACKOFF_MAX_MINUTES = 24 * 60
+
+# A source with nothing new costs one request, so it is read more often.
+DEFAULT_SOURCE_POLL_INTERVAL_MINUTES = 15
+MIN_SOURCE_POLL_INTERVAL_MINUTES = 5
 
 # Per-source-type default poll cadence (minutes). Tumblr and Are.na have
 # tight per-key / per-IP rate limits, so we poll them less aggressively
@@ -36,6 +48,7 @@ DEFAULT_BACKOFF_MAX_MINUTES = 24 * 60
 _SOURCE_TYPE_POLL_DEFAULTS: dict[str, int] = {
     "tumblr": 60,
     "arena": 60,
+    "gmail": DEFAULT_SOURCE_POLL_INTERVAL_MINUTES,
 }
 
 
@@ -271,7 +284,7 @@ class FeedRecord:
     title: str | None
     site_url: str | None
     category_id: int | None
-    source_type: str            # 'rss' | 'tumblr' | 'arena'
+    source_type: str            # 'rss' | 'tumblr' | 'arena' | 'gmail'
     etag: str | None
     last_modified: str | None
     last_fetched_at: str | None
@@ -292,6 +305,35 @@ class FeedRecord:
     # A lease held by whichever process is fetching this feed now. Bounded, so
     # a process that dies mid-fetch delays the feed rather than stranding it.
     poll_claimed_until: str | None = None
+    # The source that made this feed, for a newsletter's. Such a feed is never
+    # polled by itself and is not part of the settings save.
+    source_id: int | None = None
+
+
+@dataclass
+class SourceRecord:
+    """A row from the ``feed_sources`` table, field for column."""
+    id: int
+    url: str                    # gmail:<label name as added>
+    provider: str               # 'gmail'
+    label_id: str | None        # None until a poll has resolved the name
+    label_name: str
+    mailbox: str | None
+    category_id: int | None
+    skip_transactional: bool
+    history_id: str | None
+    last_read_at: str | None
+    skipped_transactional: int
+    skipped_auth: int
+    skipped_unreadable: int
+    poll_interval_minutes: int
+    next_poll_at: str | None
+    poll_claimed_until: str | None
+    last_fetched_at: str | None
+    last_throttled_at: str | None
+    last_error: str | None
+    last_error_reason: str | None
+    error_count: int
 
 
 @dataclass
@@ -412,7 +454,37 @@ def detect_source_type(url: object) -> str:
         return "tumblr"
     if lo.startswith("arena:"):
         return "arena"
+    if lo.startswith((GMAIL_SOURCE_SCHEME, NEWSLETTER_FEED_SCHEME)):
+        return "gmail"
     return "rss"
+
+
+def is_source_url(url: object) -> bool:
+    """Whether this names a source, which makes feeds, rather than a feed."""
+    return _as_text(url).lower().startswith(GMAIL_SOURCE_SCHEME)
+
+
+def is_newsletter_feed_url(url: object) -> bool:
+    """Whether this is the stored URL of a feed a source made."""
+    return _as_text(url).lower().startswith(NEWSLETTER_FEED_SCHEME)
+
+
+def parse_gmail_source(value: object) -> str:
+    """The label in ``gmail:<label>``, whole: a label may hold ``/ ? #`` and spaces.
+
+    Raises ``ValueError``, with text for the user, when it names none.
+    """
+    if not is_source_url(value):
+        raise ValueError("A Gmail source is written gmail:<label>.")
+    label = _as_text(value)[len(GMAIL_SOURCE_SCHEME):].strip()
+    if not label:
+        raise ValueError("Give the name of a Gmail label, as in gmail:Newsletters.")
+    if addresses_in_text(label) == [label.lower()]:
+        raise ValueError(
+            "Give a Gmail label. To follow one sender, add a Gmail filter "
+            "that labels their mail."
+        )
+    return label
 
 
 # Neither identifier can hold a query or a fragment, and neither marker is
@@ -493,6 +565,12 @@ def normalize_feed_url(url: object) -> str:
     text = _as_text(url)
     if not text:
         return ""
+    if is_source_url(text):
+        # Ahead of the identifier rule, which cuts at "?", "#" and "/".
+        try:
+            return f"{GMAIL_SOURCE_SCHEME}{parse_gmail_source(text)}"
+        except ValueError:
+            return ""
     for scheme in PROVIDER_SCHEMES:
         if text.lower().startswith(scheme):
             ident = _normalize_provider_identifier(text[len(scheme):], scheme[:-1])

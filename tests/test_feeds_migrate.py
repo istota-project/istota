@@ -1,8 +1,9 @@
-"""Tests for the legacy ``feeds.toml`` → SQLite importer."""
+"""Tests for the legacy ``feeds.toml`` → SQLite importer and the v13 schema step."""
 
 from __future__ import annotations
 
 import logging
+import sqlite3
 
 import pytest
 
@@ -589,3 +590,109 @@ class TestBackfillImageDedup:
                 (_BACKFILL_SENTINEL_KEY,),
             ).fetchone()
         assert sentinel is not None
+
+
+def _v12_db(path):
+    """A database as schema v12 left it, holding a feed, an entry and a star."""
+    feeds_db.init_db(path)
+    with feeds_db.connect(path) as conn:
+        category = feeds_db.ensure_category(conn, "blogs")
+        feed_id = feeds_db.upsert_feed(
+            conn, url="https://example.com/feed.xml", title="Example", site_url=None,
+            source_type="rss", category_id=category, poll_interval_minutes=45,
+        )
+        feeds_db.insert_entries(conn, feed_id, [feeds_db.EntryRecord(
+            id=0, feed_id=feed_id, guid="g1", title="One", url=None, author=None,
+            content_html="<p>x</p>", content_text="x",
+            image_urls=["https://img.example.com/a.jpg"],
+            published_at="2026-05-01T10:00:00+00:00",
+            fetched_at="2026-05-02T00:00:00+00:00",
+        )])
+        conn.execute("UPDATE feed_entries SET starred = 1, status = 'read'")
+        conn.commit()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("DROP INDEX idx_feeds_source")
+        conn.execute("ALTER TABLE feeds DROP COLUMN source_id")
+        for table in ("feed_source_queue", "feed_newsletters", "feed_sources"):
+            conn.execute(f"DROP TABLE {table}")
+        conn.execute("UPDATE schema_meta SET value = '12' WHERE key = 'version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _rows(path):
+    """Every row of the tables v12 had, by column name."""
+    with feeds_db.connect(path) as conn:
+        return {
+            table: [
+                {k: r[k] for k in r.keys() if k != "source_id"}
+                for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")
+            ]
+            for table in ("feed_categories", "feeds", "feed_entries", "entry_images")
+        }
+
+
+def _schema(path):
+    """Tables by column, foreign key and index. Not the stored SQL: an added
+    column sits last in a migrated table, and in its place in a fresh one."""
+    with feeds_db.connect(path) as conn:
+        names = [r["name"] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+        )]
+        tables = {
+            name: (
+                {tuple(r)[1:] for r in conn.execute(f"PRAGMA table_info({name})")},
+                {tuple(r)[2:] for r in conn.execute(f"PRAGMA foreign_key_list({name})")},
+            )
+            for name in names
+        }
+        others = {
+            r["name"]: r["sql"] for r in conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type IN ('index', 'trigger')"
+            )
+        }
+    return tables, others
+
+
+class TestSchemaV13:
+    """Sources: three tables and ``feeds.source_id``, nothing rewritten."""
+
+    def test_every_row_is_kept(self, tmp_path):
+        path = tmp_path / "feeds.db"
+        _v12_db(path)
+        before = _rows(path)
+        assert before["feed_entries"] and before["entry_images"]
+
+        feeds_db.init_db(path)
+
+        assert _rows(path) == before
+        with feeds_db.connect(path) as conn:
+            assert [f.source_id for f in feeds_db.list_feeds(conn)] == [None]
+            version = conn.execute(
+                "SELECT value FROM schema_meta WHERE key = 'version'"
+            ).fetchone()["value"]
+        assert version == str(feeds_db.SCHEMA_VERSION)
+
+    def test_a_migrated_database_matches_a_fresh_one(self, tmp_path):
+        old, fresh = tmp_path / "old.db", tmp_path / "fresh.db"
+        _v12_db(old)
+        feeds_db.init_db(old)
+        feeds_db.init_db(fresh)
+
+        tables, others = _schema(fresh)
+        assert {"feed_sources", "feed_newsletters", "feed_source_queue"} <= set(tables)
+        assert {"idx_feeds_source", "idx_feed_sources_label"} <= set(others)
+        assert _schema(old) == (tables, others)
+
+    def test_a_second_opener_repeats_the_step_harmlessly(self, tmp_path):
+        """Two processes can both read version 12 before either writes 13."""
+        path = tmp_path / "feeds.db"
+        _v12_db(path)
+        feeds_db.init_db(path)
+        before = _schema(path)
+        with feeds_db.connect(path) as conn:
+            feeds_db._migrate_v12_to_v13(conn)
+            conn.commit()
+        assert _schema(path) == before
