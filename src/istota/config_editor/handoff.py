@@ -30,9 +30,10 @@ from __future__ import annotations
 
 import json
 import os
-import tomllib
 from pathlib import Path
 from typing import Any, Mapping
+
+import tomli
 
 from istota.config_editor import secrets
 
@@ -148,8 +149,8 @@ def build(
     if current is None:
         raise HandoffError(UNREADABLE_CONFIG)
     try:
-        document = tomllib.loads(taken.document_toml)
-    except tomllib.TOMLDecodeError as exc:
+        document = tomli.loads(taken.document_toml)
+    except tomli.TOMLDecodeError as exc:
         raise HandoffError(f"the stored document does not parse: {exc}") from None
     values = {name: value for name, value in taken.secrets.items() if name != PUSH_KEY_SECRET}
     file_secrets = {name: value for name, value in values.items() if name in SECRET_NAMES}

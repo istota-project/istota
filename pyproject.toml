@@ -17,7 +17,7 @@ dependencies = [
     "certifi>=2026.10.18",
     "urllib3>=2.8.1",
     "croniter>=2.0.0",
-    "tomli>=2.0.0",
+    "tomli>=2.4.0",
     "tomli-w>=1.0.0",
     "cryptography>=50",
     # Image pre-shrink for vision attachments runs on every task with an image
@@ -124,7 +124,7 @@ location = [
     # Offline lat/lon -> IANA zone, for following the user's timezone on travel.
     # Offline deliberately: a timezone lookup should not depend on the network
     # or leak the user's position to a third party.
-    "timezonefinder>=6.5",
+    "tzfpy>=2.2",
 ]
 web = [
     # 0.137 makes `router.routes` a tree; `serve.py` and tests read it as a list.

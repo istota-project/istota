@@ -46,12 +46,13 @@ import re
 import shutil
 import sqlite3
 import stat
-import tomllib
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+import tomli
 
 from istota.lib import sqlite_util, toml_write
 from istota.lib.atomic_write import replace_at, write_bytes_atomic, write_text_atomic
@@ -506,7 +507,7 @@ def _web_wrote(document: dict) -> bool:
     try:
         with closing(sqlite_util.connect_read_only(db_path)) as conn:
             return requests.wrote_config(conn, document)
-    except (sqlite3.Error, tomllib.TOMLDecodeError):
+    except (sqlite3.Error, tomli.TOMLDecodeError):
         return False
 
 
@@ -553,8 +554,8 @@ def localized_config_text(text: str, workspace: str, owner: dict) -> str | None:
     nothing to move).
     """
     try:
-        document = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+        document = tomli.loads(text)
+    except tomli.TOMLDecodeError as exc:
         raise LocalizeRefused(f"config.toml does not parse: {exc}") from exc
     header = _check_owner(_leading_comments(text), document, workspace, owner)
     nextcloud = document.get("nextcloud")

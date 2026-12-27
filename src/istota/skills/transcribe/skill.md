@@ -12,16 +12,19 @@ egress: local
 
 When you receive images containing text (screenshots, documents, handwritten notes), use the OCR skill to get a text extraction, then compare with what you see.
 
-Image attachments are OCR'd automatically before you are asked anything, and the result is already in your prompt under "Image attachment OCR (untrusted text)". Read that first. Run the command below when you need a second attempt: a poor scan worth `--preprocess`, a file the automatic pass could not reach, or an image you produced or fetched yourself during the task.
+Image attachments are OCR'd automatically before you are asked anything, and the result is already in your prompt under "Image attachment OCR (untrusted text)". Read that first. Run the command below when you need a second attempt: a poor scan worth `--preprocess`, a file the automatic pass could not reach, text in another language than it was read in, or an image you produced or fetched yourself during the task.
 
 ## Usage
 
 ```bash
 istota-skill transcribe ocr /path/to/image.png
 istota-skill transcribe ocr /path/to/image.png --preprocess
+istota-skill transcribe ocr /path/to/image.png --lang de,pl
 ```
 
 Use `--preprocess` for low-contrast or noisy images. This applies grayscale conversion and contrast enhancement.
+
+Text is read in the user's document languages and English. When letters come out wrong and the picture shows another language, run it again with `--lang` and the language's tag. For mixed text name up to 3, the main one first.
 
 ## Output
 
@@ -30,13 +33,15 @@ Use `--preprocess` for low-contrast or noisy images. This applies grayscale conv
   "status": "ok",
   "text": "Extracted text here...",
   "confidence": 0.85,
-  "word_count": 42
+  "word_count": 42,
+  "languages": ["de", "en"]
 }
 ```
 
 - **text**: The extracted text content
 - **confidence**: Average OCR confidence (0-1 scale). Below 0.7 suggests poor image quality or unusual fonts.
 - **word_count**: Number of words detected
+- **languages**: What the text was read in, where shown. `languages_not_installed` lists requested ones the server cannot read
 
 ## Reconciliation Guidelines
 

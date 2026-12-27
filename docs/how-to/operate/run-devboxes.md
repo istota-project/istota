@@ -46,6 +46,17 @@ A task's own `git`, `gh` and `glab` work without this. Only a build inside the d
    forge_users = ["alice"]
    ```
 
+## Build JavaScript projects without a devbox
+
+A devbox has Node.js and npm. With no devbox, builds run in the daemon's own image, which has Node.js only where the developer skill is on and `[devbox]` is off. That is decided when the image is built, so after a change to either setting, build it again. Where only some users have a devbox, or to have Node.js in any case, ask for it:
+
+```bash
+sudo istota-stack host-env INSTALL_NODE=1
+sudo istota-stack update vX.Y.Z    # the release you run now, as above
+```
+
+`INSTALL_NODE=0` keeps Node.js out, and an empty value goes back to the rule above. In the Mac app's VM, run `istota-stack local-layers` in place of `update`.
+
 ## If the network range is taken
 
 The devboxes use `172.30.0.0/24`. If your network has that range already, set another in both places, and keep them the same. The firewall that keeps devboxes out of your private network goes by it:

@@ -66,10 +66,11 @@ import re
 import secrets
 import sqlite3
 import sys
-import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+import tomli
 
 from istota import apply as apply_module
 from istota import setup_wizard as wizard
@@ -160,8 +161,8 @@ def read_source(root: Path) -> Source:
     if not manifest.get("source_root", "").startswith("/"):
         raise Refusal("MANIFEST names no absolute source_root")
     try:
-        config = tomllib.loads(bmi._read_text(root / "config.toml", "config.toml"))
-    except tomllib.TOMLDecodeError as exc:
+        config = tomli.loads(bmi._read_text(root / "config.toml", "config.toml"))
+    except tomli.TOMLDecodeError as exc:
         raise Refusal(f"config.toml does not parse: {exc}") from None
     snapshot, dbs, framework_db = bmi.find_snapshot(root / "db", "staging directory")
     admins_path = root / "admins"

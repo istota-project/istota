@@ -6,6 +6,11 @@
 # each VM builds this image from a signed tag, so the tag has to name the
 # bytes it builds from as far as a Dockerfile can. Debian packages still
 # resolve at build time. tests/test_docker_base_images.py requires the pins.
+
+# What the `tools` stage below is built on: this file's own `system` stage, or a
+# released image, for the Mac app's local layer.
+ARG TOOLS_BASE=system
+
 FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS web-builder
 
 WORKDIR /app/web
@@ -17,8 +22,8 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-# --- Runtime stage ---
-FROM python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+# --- System packages ---
+FROM python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS system
 
 ENV PYTHONUNBUFFERED=1
 ENV LANG=C.UTF-8
@@ -40,6 +45,10 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
     && mkdir -p /var/cache/apt-build/partial \
     && echo 'Dir::Cache::Archives "/var/cache/apt-build";' > /etc/apt/apt.conf.d/zz-build-cache \
     && apt-get update && apt-get upgrade -y \
+    # Every Tesseract language Debian has: a user picks theirs in Settings, and
+    # the image is not built again for one. `osd` finds a page's script; the
+    # script-* packages and `all`, which pulls them in, are left out.
+    && tesseract_packs="$(apt-cache pkgnames tesseract-ocr- | grep -Ev '^tesseract-ocr-(all|script-.*)$')" \
     && apt-get install -y --no-install-recommends \
     curl git sqlite3 \
     # Bubblewrap sandbox (per-invocation filesystem isolation)
@@ -47,15 +56,24 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
     # WeasyPrint (accounting/invoicing)
     libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 libffi-dev libcairo2 \
     # Tesseract OCR (transcribe skill)
-    tesseract-ocr \
+    tesseract-ocr ${tesseract_packs} \
     # pdftotext / pdftoppm (health module: text-native PDF extraction and
     # page rasterising for OCR)
     poppler-utils \
     && rm -f /etc/apt/apt.conf.d/zz-build-cache
 
-# Node.js (for Claude Code), from NodeSource's apt repository for one major
-# line. The signing key is checked against a pinned SHA-256 before apt trusts
-# it, rather than running NodeSource's setup script (ISSUE-1217). The line is
+# --- Node and Claude Code, each only when asked for ---
+# A stage of its own so `istota-stack local-layers` can add either to a released
+# image, which carries neither, with these same steps and hashes
+# (`--target tools --build-arg TOOLS_BASE=istota:<tag>`).
+FROM ${TOOLS_BASE} AS tools
+
+# Node.js, for tasks that run `npm` or `npx` in this container: nothing in the
+# image needs it. Off unless INSTALL_NODE=1, which `istota-stack` passes for
+# host.env's INSTALL_NODE, or for a developer skill with no devbox to run in.
+# From NodeSource's apt repository for one major line. The signing key is
+# checked against a pinned SHA-256 before apt trusts it, rather than running
+# NodeSource's setup script (ISSUE-1217). The line is
 # pinned and the version is not, so a rebuild picks up the line's security
 # releases. The apt preference keeps trixie's own older nodejs from winning,
 # and the version check fails the build if it did anyway. Same line and key as
@@ -65,11 +83,15 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
 # re-signed before without changing the key; when it moves, take the new file
 # only if `gpg --show-keys` on it shows fingerprint
 # 6F71F525282841EEDAF851B42F59B5F99B1BE0B4, and bump both Dockerfiles.
+ARG INSTALL_NODE=0
+ARG APT_MIRROR=
 ARG NODE_MAJOR=24
 ARG NODESOURCE_GPG_SHA256=b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d
 RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharing=locked \
     --mount=type=cache,id=istota-apt-lists,target=/var/lib/apt/lists,sharing=locked \
-    mkdir -p /var/cache/apt-build/partial \
+    case "${INSTALL_NODE}" in 1) ;; 0|"") exit 0 ;; *) echo "INSTALL_NODE is '${INSTALL_NODE}', not 0 or 1" >&2; exit 1 ;; esac; \
+    if [ -n "$APT_MIRROR" ]; then sed -i -E "s#^(URIs: )https?://deb\.debian\.org/debian\$#\1${APT_MIRROR}#" /etc/apt/sources.list.d/debian.sources; fi \
+    && mkdir -p /var/cache/apt-build/partial \
     && echo 'Dir::Cache::Archives "/var/cache/apt-build";' > /etc/apt/apt.conf.d/zz-build-cache \
     && install -d -m 0755 /etc/apt/keyrings \
     && curl -fsSL -o /etc/apt/keyrings/nodesource.asc https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
@@ -79,6 +101,7 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
     && apt-get update && apt-get install -y --no-install-recommends nodejs \
     && node --version | grep "^v${NODE_MAJOR}\." >/dev/null \
     && rm -f /etc/apt/apt.conf.d/zz-build-cache
+ENV ISTOTA_NODE_INSTALLED=${INSTALL_NODE:-0}
 
 # Claude Code, for the claude_code brain only, at a pinned
 # version. Proprietary, so the operator's own build fetches it and no artifact
@@ -88,16 +111,22 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
 # build (the test tiers, a checkout's `docker compose build`) gets. The
 # autoupdater is off so the pinned version stays the one that runs, and doctor
 # compares the running `claude --version` with ISTOTA_CLAUDE_CODE_VERSION.
+# The version and its two hashes move together: `python3
+# docker/istota/install-claude-code.py pins X.Y.Z` prints the three lines, and
+# tests/test_install_claude_code.py requires the hashes to be this version's.
+# After the Node step, since a version from before 2.1.113 is installed by npm.
 ARG INSTALL_CLAUDE_CODE=1
 ARG CLAUDE_CODE_VERSION=2.1.354
-RUN set -eu; \
-    if [ "${INSTALL_CLAUDE_CODE}" = "1" ]; then \
-        [ -n "${CLAUDE_CODE_VERSION}" ] || { echo "CLAUDE_CODE_VERSION is empty" >&2; exit 1; }; \
-        npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
-    fi
+ARG CLAUDE_CODE_PIN_AMD64="2.1.354 sha512-+e00FMo3DM/JLED7xUdhsT7DGKgzGuCuFQ4TsRxb0OqI2YJUKj2t6T4xUln5WAm3LEb9EMXOGCgA2hiUfhMDzQ=="
+ARG CLAUDE_CODE_PIN_ARM64="2.1.354 sha512-7NuhmtpsLy/A4SAg7MU1StPMSjnu20Ax1tB3Y22a1rinZR9bh2xl58eqotU8hltbcrQfrhvHkeUa0tfPl0TL4A=="
+RUN --mount=type=bind,source=docker/istota/install-claude-code.py,target=/run/install-claude-code.py \
+    if [ "${INSTALL_CLAUDE_CODE}" = "1" ]; then python3 -I /run/install-claude-code.py; fi
 ENV DISABLE_AUTOUPDATER=1
 ENV ISTOTA_CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION}
 ENV ISTOTA_CLAUDE_CODE_INSTALLED=${INSTALL_CLAUDE_CODE}
+
+# --- Runtime stage ---
+FROM tools
 
 # uv
 COPY --from=ghcr.io/astral-sh/uv:0.12.5@sha256:e85be844203885286c60ffad8a858d48afb6c5a5c237ca0e67f12e74b8f174b1 /uv /usr/local/bin/uv

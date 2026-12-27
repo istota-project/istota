@@ -183,7 +183,7 @@ On a narrow screen, the sections are behind the button at the top left.
 
 | Section | Contents |
 |---|---|
-| Account | Profile picture, display name, email addresses, timezone, [language](languages.md). Security: "Sign out everywhere", and for users with an email sign-in the login address and password |
+| Account | Profile picture, display name, email addresses, timezone, [language](languages.md), [document languages](languages.md#document-languages). Security: "Sign out everywhere", and for users with an email sign-in the login address and password |
 | Preferences | Theme and text size, unread marks, trusted and quiet senders, modules and skills to turn off, how much of outside mail shows in chat, whether [mail waits for your approval](messaging/email.md#which-outgoing-mail-waits), [mail from people you do not know](../how-to/chat/let-istota-answer-people-you-dont-know.md), text messages, the [quick notes](files/workspace.md#quick-notes) folder |
 | Notifications | [Push to the iPhone app](notifications.md#push-settings) |
 | Delivery | [Where results, questions, alerts and logs go](delivery-routing.md) |

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from istota.sandbox import decode_worker
@@ -52,16 +53,21 @@ def ocr_image_out_of_process(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     *,
     preprocess: bool = False,
+    languages: Sequence[str] = (),
     config: "Config | None" = None,
 ) -> dict:
     """OCR `path` and return the `ocr` command's result.
+
+    `languages` is the codes of `i18n.document_languages.resolve`; none is
+    Tesseract's default, English.
 
     A dict carrying `status` of `"ok"` or `"error"`, and on success `text`,
     `confidence` and `word_count`. Never raises: the caller treats OCR as
     best-effort context beside an image the model can see for itself.
     """
     try:
-        fields = _read(path, {"words": True, "preprocess": preprocess}, timeout, config)
+        params = {"words": True, "preprocess": preprocess, "languages": list(languages)}
+        fields = _read(path, params, timeout, config)
         confidence = decode_worker.field(fields, "confidence", (int, float))
         words = decode_worker.field(fields, "word_count", int)
         if not 0 <= confidence <= 1 or words < 0:
@@ -79,9 +85,12 @@ def ocr_image_out_of_process(
         return {"status": "error", "error": f"OCR failed ({type(exc).__name__})"}
 
 
-def ocr_text(path: str, timeout: float, *, config: "Config | None" = None) -> str:
+def ocr_text(
+    path: str, timeout: float, *, languages: Sequence[str] = (), config: "Config | None" = None,
+) -> str:
     """Tesseract's plain text of `path`. Raises `DecodeError` or `OSError`."""
-    return _text(_read(path, {"words": False, "preprocess": False}, timeout, config))
+    params = {"words": False, "preprocess": False, "languages": list(languages)}
+    return _text(_read(path, params, timeout, config))
 
 
 def _read(path: str, params: dict, timeout: float, config: "Config | None") -> dict:

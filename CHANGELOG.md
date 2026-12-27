@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `[transcription] model` chooses the model that turns voice messages into text: `cohere-2b` (the default), `cohere-nano` for machines with little memory, a GGUF file on Hugging Face, or an empty value to turn transcription off. `istota setup` asks for it, in the terminal, in the browser and with `--speech-model`. `istota doctor` says whether the model is there.
 - A voice message in a language the model does not know is usually refused, and the bot says which language it heard and asks for the text. Some still get through, mostly very short ones, and come back as wrong text.
 - When a recording gives no text, the bot says why: the model is still downloading, memory was short, the recording was too long, or no speech was heard.
+- The text in pictures and scans is read in your language, where it was always read as English before. Under Document languages in Settings you can choose up to 3 languages, and the bot can read one picture again in another. The image holds the data for every language Debian packages, which adds about 340 MB to it.
 
 ### Changed
 
@@ -33,7 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
 - The bot's browser now reports Central European time (`Europe/Berlin`) to the sites it opens. It reported New York time before.
 - Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
+- Istota's own image no longer has Node.js and npm in it, and is about 200 MB smaller. Builds of JavaScript projects run in the devbox, which has both. Without a devbox, Node.js is still put in where the developer skill is on; set `INSTALL_NODE=1` in `host.env` and update to have it in any case, or `0` to keep it out.
 - Text messages are sent and checked without the Twilio and Telnyx libraries, which makes the installation about 40 MB smaller. Settings, webhooks and delivery states are the same.
+- Finding the time zone you travelled to uses a smaller library, `tzfpy`, which makes the installation about 60 MB smaller. In Xinjiang the zone is now `Asia/Shanghai`, the official time there, where it was `Asia/Urumqi`.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
 - A task's `/tmp`, which is memory, holds at most 512 MB. A write past that fails with "No space left on device" and the task goes on. `[scheduler] task_tmp_max_mb` changes the size, and `0` removes it.
 - A task can use at most 512 MB of swap on top of its 2 GB of memory. **A task that needs more than about 2.5 GB is now killed**, where it used to go on slowly and take memory from the rest of the machine. `[scheduler] task_swap_max_mb` changes the limit, `0` removes it, and the log names the settings when a task is killed.
@@ -73,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alerts, the log, notifications and briefings no longer go to a room you have left, even when a setting still names it. A briefing for such a room does not run, and its page says why. They start again when you are back in the room, and for a default room once you have written there.
 - Chat leaves offline mode by itself once the server can be reached again. After a dropped connection the "Offline" notice could keep coming back until you reloaded the app. The notice now waits until a gap has lasted three seconds, so a weak connection no longer makes it flicker.
 - An email address that Istota takes from a user's Nextcloud account is now saved in their settings, and only if it is no other user's. This happens once, when a user from `config.toml` is first added to the database without an address, so one you remove stays removed. If two users' accounts have the same address, neither gets it and the log names both.
+- Every part of Istota now accepts the same TOML 1.1 files as the daemon. Admin > Configuration, `istota apply`, setup and the checks of `HEARTBEAT.md` refused a file with, for example, a comma before a closing brace. `istota-stack` still reads TOML 1.0, and now names the line it cannot read, where it took the VPN and the private hosts for switched off.
 - Development tasks are told to keep repository copies, package caches and trial installs on disk. A sandbox's `/tmp` is held in memory, and one task that built its test setup there took 2.8 GB and set off the host memory notice.
 - Posts in Feeds no longer show the code of a script or stylesheet as text. Feed posts and newsletters are now cleaned with `nh3`, which is maintained and faster, in place of `bleach`, which is not maintained any more.
 

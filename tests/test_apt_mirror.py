@@ -72,7 +72,7 @@ def _apt_runs(dockerfile: Path) -> list[str]:
 
 def _mirror_line(dockerfile: Path) -> str:
     lines = [line.strip() for line in dockerfile.read_text().splitlines() if '"$APT_MIRROR"' in line]
-    assert len(lines) == 1, f"{dockerfile} rewrites its sources in one line"
+    assert lines and len(set(lines)) == 1, f"{dockerfile} rewrites its sources in one way"
     return lines[0]
 
 

@@ -52,6 +52,15 @@ def test_configures_only_push_and_repeats_without_writes(deployment):
     assert not (config.parent / "state/app.db").exists()
 
 
+def test_it_reads_what_the_daemon_reads(deployment):
+    """TOML 1.1, and what it writes is 1.0."""
+    module, config, _, _, key, settings = deployment
+    config.write_text(config.read_text() + '\n[models.aliases]\nquick = {model = "example-model",}\n')
+    assert module.configure(config, settings, key) == 2
+    after = tomllib.loads(config.read_text())
+    assert after["models"]["aliases"]["quick"] == {"model": "example-model"} and after["push"]["enabled"] is True
+
+
 @pytest.mark.parametrize("invalid", ["key", "settings"])
 def test_invalid_input_writes_nothing(deployment, invalid):
     module, config, _, marker, key, settings = deployment

@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 import sqlite3
 import stat
-import tomllib
+
+import tomli
 
 from istota import apply, storage, user_briefings, user_profiles
 from istota.briefings import _migrate, db as bdb
@@ -72,7 +73,7 @@ def _gather(config_path, selected):
     if refusal or not raw:
         raise ExecutionError("config_unavailable", ["config"])
     try:
-        document = tomllib.loads(raw)
+        document = tomli.loads(raw)
         with collect_problems() as problems:
             config = profiles._load_config(parse_plan({"config": document}), Context(config_path))
         if any(problem["kind"] == "discarded" for problem in problems):

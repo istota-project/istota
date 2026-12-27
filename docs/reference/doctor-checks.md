@@ -22,6 +22,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 | `runtime.gws` | The `gws` binary is installed when Google Workspace is enabled. *image* |
 | `runtime.pdf_tools` | `pdftotext` and `pdftoppm` are installed for the health module. *image* |
 | `runtime.speech_model` | The [speech model](transcription.md) in `[transcription] model` is downloaded and the machine has the memory for it. Warns when it is not there yet, fails when the setting names no model, skips while transcription is off |
+| `runtime.document_languages` | Tesseract has data for every user's [document languages](languages.md#document-languages) and every language in `[i18n] languages`. Warns with the missing ones, skips without Tesseract |
 | `memory.vector_search` | sqlite-vec loads, so memory search uses vectors as well as BM25; warns with the load error when it does not, skips on an install without the memory-search extra. *image* |
 | `runtime.native_brain` | The native brain names a provider, and that provider has a key. Warns when `prompt_caching = false` is set for a model that caches only what is marked |
 | `runtime.framework_db` | The framework database opens, passes `quick_check` and has a schema |

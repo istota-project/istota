@@ -88,6 +88,7 @@
         next.answer_unknown_senders = next.answer_unknown_senders ?? '';
         next.correspondent_user_md = next.correspondent_user_md ?? '';
         next.language = next.language ?? '';
+        next.document_languages = next.document_languages ?? [];
       }
       profileDraft.reset(next);
       allModules = modResp.modules;
@@ -109,6 +110,7 @@
         display_name: profile.display_name,
         timezone: profile.timezone,
         language: profile.language ?? '',
+        document_languages: profile.document_languages ?? [],
         email_addresses: profile.email_addresses,
         trusted_email_senders: profile.trusted_email_senders,
         quiet_email_senders: profile.quiet_email_senders,

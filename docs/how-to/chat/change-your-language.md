@@ -22,6 +22,8 @@ An operator can set it for you: `istota user ensure --name alice --language pl`.
 
 The field still shows your language after you open Settings again. The next mail that is held for your approval has its notice in that language, in your private Talk or WhatsApp chat. Notices under the bell and on your phone stay English.
 
+The language of the pictures and scans you send is another setting, [Document languages](../../reference/languages.md#document-languages), in the same card.
+
 ## Related
 
 - [Languages](../../reference/languages.md)

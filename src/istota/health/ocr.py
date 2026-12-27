@@ -107,18 +107,20 @@ def _pdftotext(path: Path) -> str | None:
     return read.text
 
 
-def _ocr_image(path: Path, config=None) -> str | None:
+def _ocr_image(path: Path, config=None, user_id: str = "") -> str | None:
+    from istota.i18n import document_languages  # noqa: PLC0415
     from istota.sandbox.decode_worker import DecodeError  # noqa: PLC0415
     from istota.skills.transcribe.out_of_process import ocr_text  # noqa: PLC0415
 
     try:
-        return ocr_text(str(path), OCR_PAGE_SECONDS, config=config)
+        languages = document_languages.codes_for(config, user_id)
+        return ocr_text(str(path), OCR_PAGE_SECONDS, languages=languages, config=config)
     except (DecodeError, OSError) as e:
         logger.warning("health_ocr_image_failed path=%s error=%s", path, e)
         return None
 
 
-def _ocr_pdf_via_pdftoppm(path: Path, config=None) -> str | None:
+def _ocr_pdf_via_pdftoppm(path: Path, config=None, user_id: str = "") -> str | None:
     if not shutil.which("pdftoppm"):
         return None
     import tempfile
@@ -135,7 +137,7 @@ def _ocr_pdf_via_pdftoppm(path: Path, config=None) -> str | None:
             return None
         pages: list[str] = []
         for image_path in sorted(Path(tmp).glob("page-*.png")):
-            text = _ocr_image(image_path, config)
+            text = _ocr_image(image_path, config, user_id)
             if text is not None:
                 pages.append(text)
         return "\n\f\n".join(pages) if pages else None
@@ -150,20 +152,20 @@ def extract_text(ctx: HealthContext, panel: Panel, *, config=None) -> str:
     with _staged_source(ctx, panel, config) as source:
         if source is None:
             return ""
-        return _extract_text_from(source, panel, config)
+        return _extract_text_from(source, panel, config, ctx.user_id)
 
 
-def _extract_text_from(source: Path, panel: Panel, config=None) -> str:
+def _extract_text_from(source: Path, panel: Panel, config=None, user_id: str = "") -> str:
     mime = (panel.source_mime or "").lower()
 
     if mime.startswith("image/"):
-        return _ocr_image(source, config) or ""
+        return _ocr_image(source, config, user_id) or ""
 
     if mime == "application/pdf" or source.suffix.lower() == ".pdf":
         text = _pdftotext(source) or ""
         if len(text.strip()) >= _TEXT_NATIVE_MIN_CHARS:
             return text
-        fallback = _ocr_pdf_via_pdftoppm(source, config)
+        fallback = _ocr_pdf_via_pdftoppm(source, config, user_id)
         return fallback or text
 
     return ""
