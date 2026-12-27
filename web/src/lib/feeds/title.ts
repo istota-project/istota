@@ -26,13 +26,14 @@ const LEAD_IN = 40;
 /** A shorter title that merely starts the first sentence is still a title. */
 const MIN_REPEAT = 20;
 
+// Tumblr's cut can land on a full stop: "Leben. 1855….".
+const ELLIPSIS = /(\.{3,}|\.*…\.*)$/;
+
 /** Tumblr and other caption-only sources cut the title out of the body's first
  *  line, so drawing both says the same thing twice. */
 export function titleRepeatsBody(title: string, body: string): boolean {
-  // Tumblr's cut can land on a full stop: "Leben. 1855….".
-  const ellipsis = /(\.{3,}|\.*…\.*)$/;
-  const cut = ellipsis.test(title);
-  const head = squash(title.replace(ellipsis, ''));
+  const cut = ELLIPSIS.test(title);
+  const head = squash(title.replace(ELLIPSIS, ''));
   const text = squash(body);
   if (!head || !text) return false;
   if (head === text) return true;
@@ -47,4 +48,14 @@ const CAPTION_MAX = 320;
 /** A post that is its pictures, with at most a caption. */
 export function isPicturePost(entry: TitledPost): boolean {
   return entry.images.length > 0 && bodyText(entry.content).length <= CAPTION_MAX;
+}
+
+/** Whether the title says enough of a post whose body repeats it: it was cut
+ *  out of a caption. An article that opens with its title has more to show. */
+export function titleStandsForBody(entry: TitledPost): boolean {
+  const title = postTitle(entry);
+  return (
+    titleRepeatsBody(title, bodyText(entry.content)) &&
+    (ELLIPSIS.test(title) || isPicturePost(entry))
+  );
 }

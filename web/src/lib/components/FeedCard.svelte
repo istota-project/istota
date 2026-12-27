@@ -1,12 +1,12 @@
 <script lang="ts">
   import { Icon, IconButton, Timestamp } from '@minot/ui';
-  import { Check, FileText, Maximize2, Play, Star } from '@lucide/svelte';
+  import { Check, FileText, ImageOff, Maximize2, Play, Star } from '@lucide/svelte';
   import { base } from '$app/paths';
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
   import { externalLinks, watchClipped } from '$lib/feeds/prose';
-  import { bodyText, postTitle, titleRepeatsBody } from '$lib/feeds/title';
+  import { bodyText, postTitle, titleRepeatsBody, titleStandsForBody } from '$lib/feeds/title';
   import '$lib/styles/feedProse.css';
   import { markReadDelay } from '$lib/stores/feeds';
   import { notifyError } from '@minot/ui/stores/notices';
@@ -74,8 +74,12 @@
   // (reblog of a picture you just scrolled past). Noted rather than silent,
   // so a card that lost all its images doesn't just look empty.
   const repeatCount = $derived(entry.duplicate_image_count ?? 0);
+  const repeatLabel = $derived(
+    `${repeatCount} image${repeatCount > 1 ? 's' : ''} hidden, already shown by a more recent post`,
+  );
   const title = $derived(postTitle(entry));
   const repeatsTitle = $derived(titleRepeatsBody(title, bodyText(entry.content)));
+  const captionOnly = $derived(titleStandsForBody(entry));
   let clipped = $state(false);
   const permalink = $derived(linkUrl(entry.url) || linkUrl(entry.feed.site_url));
 
@@ -232,6 +236,7 @@
   class="card {hasHero ? 'image' : 'text'} feed-{feedSlug}"
   class:openable={!!onOpen}
   class:repeats-title={repeatsTitle}
+  class:caption-only={captionOnly}
   data-published={entry.published_at}
   data-added={entry.created_at}
   use:trackView
@@ -354,12 +359,12 @@
     {:else if entry.published_at}
       <Timestamp value={entry.published_at} options={DATE_OPTIONS} />
     {/if}
-    {#if repeatCount > 0}
-      <span class="repeat-note" title="Already shown by a more recent post">
-        {repeatCount} repeat{repeatCount > 1 ? 's' : ''} hidden
-      </span>
-    {/if}
     <span class="meta-end">
+      {#if repeatCount > 0}
+        <span class="repeat-note" role="img" aria-label={repeatLabel} title={repeatLabel}>
+          <Icon icon={ImageOff} size="sm" />
+        </span>
+      {/if}
       {#if entry.status === 'read'}
         <span class="seen-mark" role="img" aria-label="Seen" title="Seen">
           <Icon icon={Check} size="sm" />

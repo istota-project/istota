@@ -153,3 +153,28 @@ describe('display-toggle CSS contract', () => {
     expect(mobile).toMatch(/\.filter-group\s*\{[^}]*display:\s*none/);
   });
 });
+
+describe('a card whose text opens with its title', () => {
+  const title = 'The harbour in winter: part two';
+  const card = (content: string) =>
+    mount(entry({ title, content })).container.querySelector('.card')!;
+
+  it('leaves the text out for a caption and keeps it for an article', () => {
+    expect(card(`<p>${title}</p>`).classList).toContain('caption-only');
+    const article = card(`<h1>${title}</h1><p>${'A long story. '.repeat(60)}</p>`);
+    expect(article.classList).toContain('repeats-title');
+    expect(article.classList).not.toContain('caption-only');
+  });
+});
+
+describe('a card with repeated pictures left out', () => {
+  it('marks them with an icon and says so in its label', () => {
+    const { container, getByRole } = mount(entry({ duplicate_image_count: 2 }));
+    getByRole('img', { name: '2 images hidden, already shown by a more recent post' });
+    expect(container.querySelector('.meta')!.textContent).not.toContain('hidden');
+  });
+
+  it('has no mark when nothing was left out', () => {
+    expect(mount(entry()).container.querySelector('.repeat-note')).toBeNull();
+  });
+});
