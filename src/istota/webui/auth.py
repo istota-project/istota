@@ -224,6 +224,18 @@ def _retired_epoch(conn: sqlite3.Connection, user_id: str) -> int:
     return row["credential_epoch"] if row else 0
 
 
+def current_epoch(conn: sqlite3.Connection, user_id: str) -> int | None:
+    """The epoch a credential made for `user_id` now carries, or None while their login is disabled.
+
+    "Sign out everywhere", a new password and removing the login all change it,
+    for a user with an email identity and one without.
+    """
+    identity = _get_identity(conn, user_id)
+    if identity is None:
+        return _retired_epoch(conn, user_id)
+    return None if identity.disabled else identity.credential_epoch
+
+
 def get_retired_epoch(db_path: Path, user_id: str) -> int:
     """Return the generation retained after identity removal, or zero if never removed."""
     with get_db(db_path) as conn:

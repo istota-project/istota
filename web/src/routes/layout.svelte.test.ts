@@ -752,3 +752,29 @@ describe('the offline service worker', () => {
     expect(register).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 });
+
+describe('the way to the Relics page', () => {
+  it('is in the bar and in the menu, and marks the page that is open', async () => {
+    page.url = new URL('http://localhost/relics/');
+    const user = person();
+    user.features.relics = true;
+    getMe.mockResolvedValue(user);
+    const { container } = render(Layout, { children });
+    const link = await screen.findByRole('link', { name: 'Relics' });
+    expect(link).toHaveAttribute('href', '/relics/');
+    expect(link).toHaveClass('active');
+    expect(container.querySelector('main')).toHaveClass('app-content-fill');
+    await fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
+    expect(await screen.findByRole('menuitem', { name: 'Relics' })).toBeInTheDocument();
+  });
+
+  it('is absent where relics are switched off or the server predates them', async () => {
+    getMe.mockResolvedValue(person());
+    render(Layout, { children });
+    await screen.findByText('Alice');
+    expect(screen.queryByRole('link', { name: 'Relics' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
+    await screen.findByRole('menuitem', { name: /Chat/ });
+    expect(screen.queryByRole('menuitem', { name: 'Relics' })).toBeNull();
+  });
+});

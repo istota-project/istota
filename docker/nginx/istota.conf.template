@@ -202,6 +202,42 @@ location ^~ /istota/calendar/ {
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
 }
 
+# A relic (/istota/relics/<id>/): its viewer, its document and what its page
+# saves. An address here can carry the key a home-screen icon opens with, so
+# there is no access log, and no starting page for the reason set-password has
+# none. The cap is above the app's own (`MAX_BODY_BYTES` in relics/routes.py),
+# so a page over it gets the app's answer. `absolute_redirect off` for the
+# redirect nginx makes itself, `/istota/relics` to `/istota/relics/`.
+location ^~ /istota/relics/ {
+    access_log off;
+    error_log stderr crit;
+    absolute_redirect off;
+    proxy_request_buffering off;
+    client_max_body_size 7m;
+    proxy_pass http://$upstream_web;
+    proxy_http_version 1.1;
+    proxy_set_header Host $forwarded_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+}
+
+# A relic somebody shared (/r/<token>): it opens with no account, and the token
+# in the path is the whole credential, so no access log and no starting page. A
+# folder named `r` in an operator's site is behind this location.
+location ^~ /r/ {
+    access_log off;
+    error_log stderr crit;
+    absolute_redirect off;
+    client_max_body_size 1k;
+    proxy_pass http://$upstream_web;
+    proxy_http_version 1.1;
+    proxy_set_header Host $forwarded_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+}
+
 # Open Cloud Mesh, served on this hostname (the stack serves no Nextcloud, so
 # nothing else owns these paths). Present on every install; with
 # `[sharing.ocm] enabled` off the web app answers 404 here. Nextcloud reads

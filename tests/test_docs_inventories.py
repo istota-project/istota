@@ -386,7 +386,7 @@ class TestTheSkillsPage:
     #: What the page calls each capability a skill can require.
     NEEDS = {
         "browser": "The browser", "devbox": "Devboxes", "nextcloud": "A Nextcloud",
-        "servarr": "A media app", "web": "The web app", "whatsapp": "WhatsApp",
+        "relics": "Relics", "servarr": "A media app", "web": "The web app", "whatsapp": "WhatsApp",
     }
     #: Decided for each user in `effective_disabled_skills`, so in no metadata.
     USER_NEEDS = {"contacts": "Nextcloud contacts, or Google with contacts allowed"}

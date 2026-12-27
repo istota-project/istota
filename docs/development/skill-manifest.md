@@ -19,7 +19,7 @@ The skill's name is its directory's name. A `name` key has no effect. A boolean 
 | `experimental` | bool | Hidden until the operator turns on the feature flag `skill_<name>` |
 | `cli` | bool | The skill has a program |
 | `dependencies` | list | Python packages it needs. Hidden when one is missing |
-| `requires_capability` | list | Hidden unless the install has all of them: `browser`, `devbox`, `whatsapp`, `nextcloud`, `servarr` (at least one app is set up) or `web` (the web app has a public address). `devbox` is judged per user: the skill is hidden from everyone not in `[devbox] users` |
+| `requires_capability` | list | Hidden unless the install has all of them: `browser`, `devbox`, `whatsapp`, `nextcloud`, `servarr` (at least one app is set up), `web` (the web app has a public address) or `relics` (`web`, with `[relics]` on). `devbox` is judged per user: the skill is hidden from everyone not in `[devbox] users` |
 | `exclude_memory` | bool | A task with this skill loads no memory |
 | `exclude_persona` | bool | A task with this skill loads no persona |
 | `env` | list of JSON objects | The [variables](#where-a-value-comes-from) that its program needs |

@@ -141,6 +141,14 @@ def test_a_secret_link_row_keeps_preview_off_empty_and_an_older_one_never_previe
     assert older.body == "2 new messages: Anything else?"
 
 
+def test_a_shared_page_s_address_is_not_in_the_preview():
+    row = {"room_token": "rm_a", "room_id": 1, "room_name": "general", "created_at": "2033-05-18T03:33:20Z",
+           "delivery_reference": "private-relic_share:41",
+           "body": "You shared “Trip”. Anyone with this link can open it: https://example.com/r/TOKEN-sentinel"}
+    (push,) = dispatch._chat_pushes([row], 4, True, 0)
+    assert push.body == "The link to a page you shared is in the chat"
+
+
 def test_legacy_wire_output_matches_the_snapshot(wire):
     config, requests = wire
     replacements = _legacy_sweeps(config, requests)

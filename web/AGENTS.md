@@ -183,6 +183,8 @@ A new build is surfaced, not forced: the root layout watches SvelteKit's `update
 
 **Render bundles are a second build.** `src/render/<name>/main.ts` entries are built by `vite.render.config.ts` into self-contained `build-render/<name>.html` files the daemon sends to the browser service to turn into an image (the location share map for Talk and WhatsApp). They are not routes and the web never serves them. An entry calls `registerRenderer` from `src/render/host.ts` and mounts app components with `mount`; it makes no API call, since everything it draws arrives in the payload. The contract is in `.claude/rules/leaf-modules.md` under `browser/document_render.py`.
 
+The same config builds the relic viewer, `src/relic-viewer/`, into `build-render/relic-viewer/viewer.js` and `viewer.css`. That one is a page the web serves (`istota/relics/viewer.py`), under a content policy with no inline style or script, so its templates take no `style=` attribute; the build fails on one. It has no router and no `$lib/api`.
+
 `static/` holds the manifest and the four icons. Manifest paths stay **relative** and head links go through `%sveltekit.assets%`, because the whole app is served under the `/istota` base and at varying route depths.
 
 ## Checks

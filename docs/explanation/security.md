@@ -89,6 +89,26 @@ Marking text as untrusted does not stop a model from following it. That is why t
 
 A task's requests to change data go through files that the scheduler reads after the task. They cannot name another user, because the user always comes from the task. But the files are written by the model, in a directory that the user's later tasks share. One task can leave a file for a later one of the same user, and what the scheduler accepts from such a file is the limit.
 
+## Pages that Istota makes
+
+Istota can write [a page for you](../how-to/chat/make-a-small-app.md), such as a dashboard or a game, and give it an address. It calls such a page a relic. A relic can contain code. A model wrote that code, perhaps after reading something hostile, and it is served under the same name as the web app. So Istota treats it as code from a stranger.
+
+**It cannot act as you.** The browser runs a relic in a frame without an origin, which means that it counts as belonging to no site at all. It gets no cookie and no answer from the web app, so it cannot reach your account, your chats, your files or another relic. This holds in Chrome, Safari and Firefox, where it was tested. The page around the frame is Istota's own. It takes only a few kinds of message from the relic: an entry to save, and a link that you may then open.
+
+A domain of its own for relics is the usual answer to this problem. It would mean a second name and certificate for every install, and most would go without the feature. It would help in one case, when the browser itself has a flaw that lets a page out of its frame.
+
+**Whether it can send out what it holds depends on the browser.** The rules for a relic let it load nothing and connect to nothing. Two ways out are not covered by those rules in any browser: a direct connection between browsers, as used for calls, and a hint to prepare a connection, where the data is in the name that is looked up. A current Chrome can be told to close both, and Istota does. So can Edge and others that are built on it. Safari and Firefox cannot be told, and on an iPhone or iPad every browser is built on Safari's engine. There, the code in a relic could send out what that relic holds: what Istota wrote into it, and what somebody typed into it.
+
+This risk is accepted. The alternative was to turn off code in relics outside Chrome, and then no game or tool would work on an iPhone. Saving a relic refuses a page that uses either way openly. That catches a careless page and not a clever one. So do not put a password in a relic, and think before you type something private into one that was made from a web page or a mail.
+
+**It is yours alone until you share it.** Istota makes a relic without asking, because nobody else can open it. Sharing is when something leaves, so a person has to press Share, on a page that shows what will be shared. Istota can ask you to, and cannot do it for you. If a newer version is saved while you look, nothing is shared.
+
+**"This and later versions" gives that check up.** An instruction hidden in a mail could make a later task save something private into a page that others can open. A shared dashboard needs this choice, so it exists, and "This version" is the default. The default time is 30 days, because forgotten links are how things usually leak.
+
+**A device gets one relic, not your account.** A child's tablet can open one game and nothing else. "Sign out everywhere" ends these devices, since they open pages in your name. It leaves public links alone, since a visitor does nothing in your name. Removing or disabling an account ends both.
+
+**What people enter stays apart.** Your entries are on the server, and no command lets the model read them. A visitor of a shared relic does not get them. What a visitor enters stays in the visitor's browser.
+
 ## The browser
 
 Chrome opens pages that anyone could have written, so it gets its own limits, three deep.
@@ -158,7 +178,7 @@ On a Mac the stack runs in a VM, with a folder in your home (`~/Istota` by defau
 
 An install that answers only on its own computer is protected first of all by where it is: nobody else can open it. [Giving it a public address](../how-to/operate/reach-a-local-install-from-outside.md) gives that up. Turning it on is refused while nobody could sign in from outside, because the way out of that would be a weaker sign-in.
 
-**The sign-in page is then open to the internet.** Anyone can try passwords there. Istota limits attempts for each email address and each visitor, and a password that is used elsewhere or can be guessed is the most likely way in. The webhooks, the calendar feed and the folder-share addresses are open as well. They have to be, since programs without a sign-in call them. Each checks a token or a signature of its own, except for folder offers, which wait for the user to accept.
+**The sign-in page is then open to the internet.** Anyone can try passwords there. Istota limits attempts for each email address and each visitor, and a password that is used elsewhere or can be guessed is the most likely way in. The webhooks, the calendar feed, the folder-share addresses and the public links of relics are open as well. They have to be, since programs and people without a sign-in use them. Each checks a token or a signature of its own, except for folder offers, which wait for the user to accept.
 
 **Istota opens `127.0.0.1`, not `localhost`.** On a Mac, `localhost` can also mean `::1`, a second address of the same computer. The install listens at `127.0.0.1` alone, so a program of another account on the Mac could answer at `::1`. `localhost` works for bookmarks, with a sign-in of its own.
 
@@ -166,7 +186,7 @@ An install that answers only on its own computer is protected first of all by wh
 
 **With a Cloudflare tunnel, Cloudflare can read the traffic.** It ends the encryption at its own network. That is how such a tunnel works, and Istota cannot change it. It includes passwords, chats, files and the tokens in some addresses. A proxy of your own that holds the certificate avoids it, and leaves you to run that proxy.
 
-**Some addresses hold a token**: those of location trackers, of the calendar feed and of one-use links. Those programs can send nothing else. The stack's own nginx leaves these addresses out of its log. What Cloudflare or a proxy of yours records is not in Istota's hands.
+**Some addresses hold a token**: those of location trackers, of the calendar feed, of shared relics and of one-use links. The token is all that whoever uses such an address can send. The stack's own nginx leaves these addresses out of its log. What Cloudflare or a proxy of yours records is not in Istota's hands.
 
 **The tunnel's program is kept apart**, because it is somebody else's and it is connected to the internet. It runs in a container without rights, with a file system that it cannot write, on a network that has only nginx on it. It gets its own token and no other credential. The machine's firewall keeps it from your own network and from the machine. Whatever is entered in Cloudflare's dashboard can therefore lead to Istota's web server or to the internet, and not to your router, your Mac or another container. Two things weaken this. Docker's name lookups need port 53 open, also to private addresses, and the firewall rule covers IPv4 only.
 
@@ -217,6 +237,8 @@ The master key opens every stored credential, and every encrypted backup. Losing
 These risks remain on an install that is set up as intended:
 
 - On a local install with a public address through Cloudflare, Cloudflare can read all that passes.
+- In Safari, in Firefox and on an iPhone or iPad, code in a page that Istota made can send out what that page holds.
+- A page shared as "This and later versions" shows whatever a later task saves there.
 - A person's own chat turn can be steered by a page it reads, and can then send data that the turn holds to a public address.
 - A scheduled job that can write its owner's `CRON.md` can put what it holds into the text of a new public job, which may then send it anywhere. `[security] scheduled_job_max_unapproved = "limited"` closes that way. It does not close the next: rewriting a job that already has a host or a skill approved keeps that approval.
 - Users of one install share a browser container, and an escape from Chrome reaches all of their signed-in sites.

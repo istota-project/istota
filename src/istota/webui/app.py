@@ -94,6 +94,7 @@ from istota.storage import NOTES_MAX_BYTES
 from istota.workspace import text_files
 from istota.nextcloud.ocs import OcsError, ocs_data
 from istota.transport.registry import PERSON_SOURCE_TYPES
+from istota.relics.share_routes import NoCookies
 from istota.usage.telemetry import SYSTEM_USER_ID
 from istota.location.logic import (
     _location_discover_places,
@@ -567,6 +568,8 @@ class _LocalLoginHostGuard:
 
 
 app.add_middleware(_LocalLoginHostGuard)
+# A shared relic's address reads the same to everybody, signed in or not.
+app.add_middleware(NoCookies)
 # Last, so it is outermost and the refusals above have the headers too.
 app.add_middleware(ResponseHeaders)
 
@@ -779,17 +782,38 @@ def _verify_origin(request: Request) -> None:
         raise _ForbiddenException("missing origin")
     if not _config or not _config.site.hostname:
         raise _ForbiddenException("site.hostname not configured")
-    hostname, scheme = _request_origin(request)
-    expected_scheme: str | None = scheme
-    if not is_public_request(_config, request.headers.get("host")) and (scheme == "http" or not _https_only):
-        hostname = published_authority(hostname, request.headers.get("host") or "")
-        if scheme == "https":
-            # Insecure cookies on a public name say the front may be plain
-            # http, not that it is, so the scheme is left open there.
-            expected_scheme = None
-    refusal = origin_refusal(request.headers, hostname, expected_scheme)
+    refusal = origin_refusal(request.headers, *_browser_authority(request))
     if refusal:
         raise _ForbiddenException(refusal)
+
+
+def _browser_authority(request: Request) -> tuple[str, str | None]:
+    """The authority and scheme of the page a browser sent ``request`` from, the port included.
+
+    ``None`` for the scheme where it is not known: insecure cookies on a
+    public name say the front may be plain http, not that it is.
+    """
+    hostname, scheme = _request_origin(request)
+    if is_public_request(_config, request.headers.get("host")) or (scheme == "https" and _https_only):
+        return hostname, scheme
+    authority = published_authority(hostname, request.headers.get("host") or "")
+    return authority, None if scheme == "https" else scheme
+
+
+def _page_origin(request: Request) -> str | None:
+    """The origin of a page answering ``request``, as its content policy has to name it, or None.
+
+    Plain http where the scheme is not known, since a policy's ``http:``
+    matches the same address over https as well.
+    """
+    if _no_auth_mode():
+        host = (request.headers.get("host") or "").strip().lower()
+        return f"http://{host}" if host in no_auth_hosts(_no_auth_port(_config)) else None
+    try:
+        authority, scheme = _browser_authority(request)
+    except ValueError:
+        return None
+    return f"{scheme or 'http'}://{authority}"
 
 
 def _request_origin(request: Request) -> tuple[str, str]:
@@ -1143,7 +1167,7 @@ async def login(request: Request):
 def _requested_post_login_key(request: Request) -> str | None:
     """The `?next=` key of a login entry, or ``None`` unless the table has it."""
     key = request.query_params.get("next")
-    return key if key in _POST_LOGIN_TARGETS else None
+    return key if _is_post_login_key(key) else None
 
 
 def _landing_after_login(request: Request) -> str:
@@ -2381,11 +2405,15 @@ async def _draft_review_release(request: Request, link, token: str, action: str,
 
 
 def _peek_secret_link(token: object):
-    """The live link ``token`` names, or None, a failed read logged by its type only."""
+    """The live link ``token`` names, or None, a failed read logged by its type only.
+
+    A ``relic_device`` link that let a browser in counts until it expires: its
+    page then says so, or goes on to the relic.
+    """
     from istota.webui import secret_links
 
     try:
-        return secret_links.peek(_config.db_path, token)
+        return secret_links.peek(_config.db_path, token) or secret_links.peek_allowed(_config.db_path, token)
     except Exception as exc:
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         return None
@@ -2447,11 +2475,15 @@ _EMAIL_FIELDS = frozenset({"email"})
 _CODE_FIELDS = frozenset({"code"})
 _SET_PASSWORD_FIELDS = frozenset({"token", "password", "confirm_password"})
 # The intents the secret link page renders; any other reads as dead there.
-_SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review", "google_connect", "job_approval"})
+_SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review", "google_connect", "job_approval", "relic_device",
+                                        "relic_share"})
 _CREDENTIAL_LINK_FIELDS = frozenset({"token", "action", "value", "username"})
 _DRAFT_REVIEW_FIELDS = frozenset({"token", "action", "digest"})
 _JOB_APPROVAL_FIELDS = frozenset({"token", "action", "set_digest"})
 _GOOGLE_LINK_FIELDS = frozenset({"token", "action"})
+_RELIC_DEVICE_FIELDS = frozenset({"token", "action"})
+_RELIC_SHARE_FIELDS = frozenset({"token", "action", "version", "days"})
+_RELIC_SHARE_DAYS = {"7": 7, "30": 30, "none": None}
 
 
 async def _public_shell(request: Request, page: str) -> Response:
@@ -2512,7 +2544,7 @@ async def public_context(request: Request):
         if code_request is not None:
             fields["code_csrf"] = _csrf_token(request, code_request)
             key = request.session.get(_POST_LOGIN_KEY)
-            fields["next"] = key if key in _POST_LOGIN_TARGETS else None
+            fields["next"] = key if _is_post_login_key(key) else None
     return _public_answer("ok", mark=await _public_mark(), **fields)
 
 
@@ -2754,6 +2786,300 @@ async def secret_link_lookup(request: Request):
         return await _public_view_answer(request, "dead", 404, **(await _hinted_page_language(request)))
     page = await asyncio.to_thread(_page_language_for, link.user_id, link.intent)
     return await _public_view_answer(request, "live", intent=link.intent, **page)
+
+
+def _relic_device_lookup(token: object) -> dict | None:
+    """What a ``relic_device`` link's page shows, or None. Writes nothing.
+
+    ``used`` for one that let a browser in and has not expired. None for any
+    other link, an account changed since issue, and a relic that is gone or
+    that `[relics] enabled` has switched off.
+    """
+    from istota import db
+    from istota.i18n import render
+    from istota.relics import store
+    from istota.webui import secret_links
+
+    if not _config.relics.enabled:
+        return None
+    link = secret_links.peek(_config.db_path, token)
+    used = link is None
+    link = link or secret_links.peek_allowed(_config.db_path, token)
+    if link is None or link.intent != "relic_device":
+        return None
+    relic = store.get_for_owner(_config.db_path, link.user_id, link.params["relic_id"])
+    with db.get_db(_config.db_path) as conn:
+        if relic is None or _secret_link_account_refusal(conn, link.user_id, vault=False):
+            return None
+        page = _page_language(conn, link.user_id, "relic_device")
+        caution = secret_links.caution(link, r=functools.partial(render.render, conn, page["lang"]))
+    return {
+        "link": link, "used": used, "relic": relic, "caution": caution, "page": page,
+        "expires": secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at),
+                                            language=page["lang"]),
+    }
+
+
+@public_router.get("/relic-device")
+async def relic_device_view(request: Request):
+    """The relic a ``relic_device`` link opens on this browser. Writes nothing, since chat apps fetch links.
+
+    ``dead`` (400) for an unknown, expired, cancelled or superseded link,
+    another intent, an account changed since issue or a relic that is gone;
+    ``other_account`` (403) for a session of another user; ``used`` with the
+    relic's address alone for one that let a browser in; else ``pending`` with
+    the title, the address, the expiry and the link's caution. Whether *this*
+    browser was let in, the page asks at the relic's own address, the only one
+    its cookie is sent to. Language as `google_link_view`'s.
+    """
+    from istota.relics import routes as relic_routes
+
+    try:
+        view = await asyncio.to_thread(_relic_device_lookup, request.query_params.get("token", ""))
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return await _public_view_answer(request, "dead", 400, **(await _hinted_page_language(request)))
+    page = view["page"]
+    if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
+        return await _public_view_answer(request, "other_account", 403, **page)
+    address = relic_routes.address(view["relic"].id)
+    if view["used"]:
+        return await _public_view_answer(request, "used", relic={"address": address}, **page)
+    return await _public_view_answer(
+        request, "pending", relic={"title": view["relic"].title, "address": address},
+        expires=view["expires"], caution=view["caution"], **page)
+
+
+def _answer_relic_device(token: object, action: str, label: str) -> dict:
+    """Spend a live ``relic_device`` link on letting this browser in, or cancel it, in one ``BEGIN IMMEDIATE``.
+
+    Returns ``{"result": ...}``: ``invalid``, ``account_refused`` (link spent
+    ``failed``), ``cancelled``, ``too_many`` (link kept), or ``allowed`` with
+    the relic's id and the cookie.
+    """
+    from istota import db
+    from istota.relics import store
+    from istota.webui import secret_links
+
+    with db.get_db(_config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        link = secret_links.live_for_update(conn, token)
+        if link is None or link.intent != "relic_device" or not _config.relics.enabled:
+            return {"result": "invalid"}
+        if _secret_link_account_refusal(conn, link.user_id, vault=False):
+            secret_links.spend(conn, link.id, "failed")
+            return {"result": "account_refused"}
+        if action == "cancel":
+            secret_links.spend(conn, link.id, "cancelled")
+            return {"result": "cancelled"}
+        relic_id = link.params["relic_id"]
+        try:
+            cookie = store.allow_device(conn, link.user_id, relic_id, label)
+        except store.RelicError as exc:
+            return {"result": "too_many" if exc.reason == "too_many_devices" else "invalid"}
+        secret_links.spend(conn, link.id, "allowed")
+        return {"result": "allowed", "relic_id": relic_id, "cookie": cookie}
+
+
+@public_router.post("/relic-device")
+async def relic_device_answer(request: Request):
+    """Let this browser open the relic from now on, or cancel the link: ``{token, action}``.
+
+    The origin, the CSRF token and the JSON body are `_read_public_json`'s.
+    ``allow`` spends the link, sets the cookie that opens this one relic and
+    answers ``redirect`` to it. ``too_many`` (409) keeps the link, for after
+    one was removed; ``used`` (400) is a link that let a browser in before.
+    Language as the GET's.
+    """
+    from istota.relics import routes as relic_routes
+
+    try:
+        body = await _read_public_json(request, _RELIC_DEVICE_FIELDS)
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status, **(await _hinted_page_language(request)))
+    token, action = body["token"], body["action"]
+    if action not in ("allow", "cancel"):
+        return _public_answer("invalid_request", 400, **(await _hinted_page_language(request)))
+    try:
+        view = await asyncio.to_thread(_relic_device_lookup, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
+    link, page = view["link"], view["page"]
+    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
+        return _public_answer("other_account", 403, **page)
+    if view["used"]:
+        return _public_answer("used", 400, **page)
+    label = known_browser.describe(request.headers.get("user-agent", ""))
+    try:
+        outcome = await asyncio.to_thread(_answer_relic_device, token, action, label)
+    except Exception as exc:
+        logger.error("secret_link id=%s relic_device: answer failed: %s", link.id, type(exc).__name__)
+        return _public_answer("error", 500, **page)
+    result = outcome["result"]
+    logger.info("secret_link id=%s relic_device: %s", link.id, result)
+    if result in ("invalid", "account_refused"):
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
+    if result == "too_many":
+        return _public_answer("too_many", 409, **page)
+    if result == "cancelled":
+        return _public_answer("cancelled", **page)
+    answer = _public_answer("redirect", redirect=relic_routes.address(outcome["relic_id"]), **page)
+    relic_routes.remember_device(answer, outcome["relic_id"], outcome["cookie"], secure=_cookies_are_secure(request))
+    return answer
+
+
+def _relic_share_lookup(token: object) -> dict | None:
+    """What a live ``relic_share`` link's page shows, or None. Writes nothing.
+
+    None as `_relic_device_lookup`'s. ``changed`` when the relic is no longer
+    the version the link was made for.
+    """
+    from istota import db
+    from istota.i18n import render
+    from istota.relics import share_routes, store
+    from istota.webui import secret_links
+
+    if not _config.relics.enabled:
+        return None
+    link = secret_links.peek(_config.db_path, token)
+    if link is None or link.intent != "relic_share":
+        return None
+    relic = store.get_for_owner(_config.db_path, link.user_id, link.params["relic_id"])
+    with db.get_db(_config.db_path) as conn:
+        if relic is None or _secret_link_account_refusal(conn, link.user_id, vault=False):
+            return None
+        page = _page_language(conn, link.user_id, "relic_share")
+        caution = secret_links.caution(link, r=functools.partial(render.render, conn, page["lang"]))
+    key = secret_links.preview_key(link, token)
+    return {
+        "link": link, "page": page, "caution": caution,
+        "changed": store.document_digest(_config.db_path, relic.id) != link.params["digest"],
+        "relic": {
+            "title": relic.title, "preview": share_routes.preview_address(key),
+            "source": share_routes.preview_address(key, "source"),
+            "shared": store.share_of(_config.db_path, link.user_id, relic.id) is not None,
+        },
+        "expires": secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at),
+                                            language=page["lang"]),
+    }
+
+
+@public_router.get("/relic-share")
+async def relic_share_view(request: Request):
+    """The relic a ``relic_share`` link would share. Writes nothing, since chat apps fetch links.
+
+    ``dead`` (400) and ``other_account`` (403) as `relic_device_view`'s;
+    ``changed`` when the relic was saved again since the link was made; else
+    ``pending`` with the title, the addresses of the preview and the source,
+    whether it is shared now, the expiry and the link's caution.
+    """
+    try:
+        view = await asyncio.to_thread(_relic_share_lookup, request.query_params.get("token", ""))
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return await _public_view_answer(request, "dead", 400, **(await _hinted_page_language(request)))
+    page = view["page"]
+    if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
+        return await _public_view_answer(request, "other_account", 403, **page)
+    if view["changed"]:
+        return await _public_view_answer(request, "changed", **page)
+    return await _public_view_answer(
+        request, "pending", relic=view["relic"], expires=view["expires"], caution=view["caution"], **page)
+
+
+def _answer_relic_share(token: object, action: str, follows: bool, days: int | None) -> dict:
+    """Spend a live ``relic_share`` link on sharing the version it was made for, or cancel it.
+
+    One ``BEGIN IMMEDIATE`` for the link, the share and the message with its
+    address, which the daemon sends. Returns ``{"result": ...}``: ``invalid``,
+    ``account_refused`` (link spent ``failed``), ``cancelled``, ``changed`` or
+    ``error`` (link kept), or ``shared`` with the ``address`` and whether it is
+    ``sent`` to a chat.
+    """
+    from istota import db
+    from istota.confirmations import flatten
+    from istota.i18n import render
+    from istota.i18n.languages import language_for
+    from istota.relics import sharing, store
+    from istota.rooms import private_replies
+    from istota.lib.visible_text import visible_line
+    from istota.webui import secret_links
+
+    with db.get_db(_config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        link = secret_links.live_for_update(conn, token)
+        if link is None or link.intent != "relic_share" or not _config.relics.enabled:
+            return {"result": "invalid"}
+        if _secret_link_account_refusal(conn, link.user_id, vault=False):
+            secret_links.spend(conn, link.id, "failed")
+            return {"result": "account_refused"}
+        if action == "cancel":
+            secret_links.spend(conn, link.id, "cancelled")
+            return {"result": "cancelled"}
+        if secret_links.link_origin(_config) is None:
+            return {"result": "error"}
+        try:
+            share, share_token = store.share(
+                conn, _config.db_path, link.user_id, link.params["relic_id"], digest=link.params["digest"],
+                follows=follows, days=days, via="link")
+        except store.RelicError as exc:
+            results = {"not_found": "invalid", "missing": "changed", "changed": "changed"}
+            return {"result": results.get(exc.reason, "error")}
+        address = sharing.address(_config, share_token)
+        secret_links.spend(conn, link.id, "shared")
+        text = render.render(conn, language_for(conn, _config, link.user_id), "link.relic.shared",
+                             title=visible_line(flatten(share.title)), address=address)
+        sent = private_replies.enqueue_relic_share(conn, _config, link=link, share_id=share.id, text=text)
+    store.drop_old_copies(_config.db_path, share.relic_id)
+    return {"result": "shared", "address": address, "sent": sent is not None}
+
+
+@public_router.post("/relic-share")
+async def relic_share_answer(request: Request):
+    """Share the relic, or cancel the link: ``{token, action, version, days}``.
+
+    ``version`` is ``this`` or ``later``, ``days`` is ``7``, ``30`` or ``none``.
+    The origin, the CSRF token and the JSON body are `_read_public_json`'s.
+    ``shared`` carries the address and whether it is ``sent`` to a chat too.
+    ``changed`` (409) keeps the link and shares nothing. Language as the GET's.
+    """
+    try:
+        body = await _read_public_json(request, _RELIC_SHARE_FIELDS)
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status, **(await _hinted_page_language(request)))
+    token, action, version, days = body["token"], body["action"], body["version"], body["days"]
+    if action not in ("share", "cancel") or version not in ("this", "later") or days not in _RELIC_SHARE_DAYS:
+        return _public_answer("invalid_request", 400, **(await _hinted_page_language(request)))
+    try:
+        view = await asyncio.to_thread(_relic_share_lookup, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
+    link, page = view["link"], view["page"]
+    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
+        return _public_answer("other_account", 403, **page)
+    try:
+        outcome = await asyncio.to_thread(
+            _answer_relic_share, token, action, version == "later", _RELIC_SHARE_DAYS[days])
+    except Exception as exc:
+        logger.error("secret_link id=%s relic_share: answer failed: %s", link.id, type(exc).__name__)
+        return _public_answer("error", 500, **page)
+    result = outcome["result"]
+    logger.info("secret_link id=%s relic_share: %s", link.id, result)
+    if result in ("invalid", "account_refused"):
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
+    if result == "shared":
+        return _public_answer("shared", address=outcome["address"], sent=outcome["sent"], **page)
+    return _public_answer(result, {"changed": 409, "error": 500}.get(result, 200), **page)
 
 
 def _credential_link_payload(view: dict) -> dict:
@@ -3215,11 +3541,23 @@ _DEFAULT_POST_LOGIN_TARGET = "/istota/"
 _POST_LOGIN_KEY = "post_login_redirect"
 
 
+# A relic's viewer sends its reader here and back. The key has the id alone, in
+# the one form an id has, so it can name nothing but a relic's page.
+_RELIC_LOGIN_KEY = re.compile(r"relic-([0-9a-f]{16})")
+
+
 def _post_login_target(key: object) -> str:
     """Resolve a post-login landing page from an allowlisted key."""
-    if isinstance(key, str):
-        return _POST_LOGIN_TARGETS.get(key, _DEFAULT_POST_LOGIN_TARGET)
-    return _DEFAULT_POST_LOGIN_TARGET
+    if not isinstance(key, str):
+        return _DEFAULT_POST_LOGIN_TARGET
+    relic = _RELIC_LOGIN_KEY.fullmatch(key)
+    if relic:
+        return f"/istota/relics/{relic[1]}/"
+    return _POST_LOGIN_TARGETS.get(key, _DEFAULT_POST_LOGIN_TARGET)
+
+
+def _is_post_login_key(key: object) -> bool:
+    return _post_login_target(key) != _DEFAULT_POST_LOGIN_TARGET
 
 
 @auth_router.get("/reconnect")
@@ -3882,6 +4220,7 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
         "sharing": False,
         "sharing_ocm": False,
         "assignments": False,
+        "relics": False,
     }
     if _config:
         from istota.webui.assignment_routes import can_use as _can_use_assignments
@@ -3890,6 +4229,7 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
         # Calendar feeds have no switch of their own; the card needs the database.
         features["sharing"] = bool(_config.db_path)
         features["sharing_ocm"] = bool(_config.db_path) and bool(_config.sharing.ocm.enabled)
+        features["relics"] = bool(_config.db_path) and _config.relics.enabled
         features["feeds"] = _user_has_feeds(username)
         features["location"] = _user_has_location(username)
         features["money"] = _user_has_money(username)
@@ -23532,6 +23872,37 @@ from istota.sharing import ocm_routes as _ocm_routes
 app.include_router(_ocm_routes.router)
 app.dependency_overrides[_ocm_routes.current_config] = lambda: _config
 app.dependency_overrides[_ocm_routes.client_address] = _client_ip
+
+# Relics: the viewer, the page's HTML and its saved data, outside `/istota/api/`
+# because the viewer's policy names the path. No session is a 404 there, not a 401.
+from istota.relics import routes as _relic_routes
+
+
+def _relic_user(request: Request) -> str | None:
+    try:
+        return _require_api_auth(request)["username"]
+    except _UnauthorizedException:
+        return None
+
+
+app.include_router(_relic_routes.router)
+app.dependency_overrides[_relic_routes.current_config] = lambda: _config
+app.dependency_overrides[_relic_routes.signed_in_user] = _relic_user
+app.dependency_overrides[_relic_routes.page_origin] = _page_origin
+app.dependency_overrides[_relic_routes.cookies_are_secure] = _cookies_are_secure
+
+# What a relic is shared at (`relics/share_routes.py`), outside `/istota/`.
+from istota.relics import share_routes as _relic_share_routes
+
+app.include_router(_relic_share_routes.router)
+app.dependency_overrides[_relic_share_routes.client_address] = _client_ip
+
+# The Relics page's own API, on the shared stubs overridden above.
+from istota.relics import owner_routes as _relic_owner_routes
+
+app.include_router(_relic_owner_routes.router, prefix="/istota/api", tags=["relics"])
+app.dependency_overrides[_relic_owner_routes.link_would_be_dead] = (
+    lambda: functools.partial(_secret_link_account_refusal, vault=False))
 
 # Serve SvelteKit build as static files (catch-all for SPA routing)
 if _STATIC_DIR.is_dir():

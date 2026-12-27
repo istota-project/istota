@@ -45,6 +45,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 | `notes` | How notes are named and where they go | Everyone | | |
 | `ntfy` | A push message to your [ntfy](configuration/messaging.md#ntfy-push-notifications) | Everyone | | |
 | `relay` | [Asking another user](relay.md) something, usually after you approve it | Everyone | | |
+| `relics` | Pages, documents, dashboards and small apps made for you, each at its own address | Everyone | | The web app, Relics |
 | `reminders` | Reminders, by way of [`CRON.md`](files/cron-md.md) | Everyone | | |
 | `room` | In a [shared room](shared-rooms.md): sharing where you are, and writing to you privately | Everyone | | |
 | `rooms` | Which rooms you are in, and how to deliver to one | Everyone | | |
@@ -78,6 +79,7 @@ A skill that is offered may still have nothing to work with. `bookmarks`, for on
 | A Nextcloud | [`[nextcloud]`](configuration/integrations.md#nextcloud) |
 | A media app | [`[servarr.apps.<app>]`](configuration/integrations.md#servarrappsapp), for one app or more |
 | The web app | [`[web]`](configuration/core.md#web) turned on, and a public address under [`[site]`](configuration/core.md#site) |
+| Relics | [`[relics]`](configuration/core.md#relics), which is on unless you turn it off |
 | WhatsApp | [`[whatsapp]`](configuration/messaging.md#whatsapp) |
 
 `calendar`, `contacts`, `email`, `markets`, `transcribe` and `whisper` need Python libraries too. The stack's image has them all. A checkout may not.

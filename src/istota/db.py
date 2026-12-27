@@ -9683,14 +9683,14 @@ _SECRET_LINKS_DDL = """CREATE TABLE secret_links_rebuild (
     id INTEGER PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     user_id TEXT NOT NULL,
-    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review', 'job_approval')),
+    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review', 'job_approval', 'relic_device', 'relic_share')),
     params TEXT NOT NULL DEFAULT '{}',
     task_id INTEGER NOT NULL,
     room_token TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL,
     used_at TEXT,
-    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded', 'approved', 'denied')),
+    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded', 'approved', 'denied', 'allowed', 'shared')),
     failures INTEGER NOT NULL DEFAULT 0
 )"""
 
@@ -9700,30 +9700,38 @@ def _migrate_secret_links_checks(conn: sqlite3.Connection) -> None:
 
     Admits the `consent_started` outcome a Google link is spent with (#1000),
     the `draft_review` intent with its `sent` and `discarded` outcomes
-    (#1316), and the `job_approval` intent with its `approved` and `denied`
-    outcomes (#1336). A table from before any of them is rebuilt once, to all.
+    (#1316), the `job_approval` intent with its `approved` and `denied`
+    outcomes (#1336), and the relic intents with `allowed` and `shared`. A
+    table from before any of them is rebuilt once, to all.
 
     A CHECK cannot be altered, so the table is rebuilt: create, copy, drop,
     rename, indexes back, in one transaction. Nothing references the table
     by foreign key or trigger. Existing `connected` rows stay as they are:
     they may be consents that never finished, and nothing now can tell.
     A failure rolls back and the next boot retries. Idempotent on the
-    table's own SQL.
+    table's own SQL, which is read again under the write lock: the web and the
+    daemon start together, and the second one must not rebuild the first's.
     """
-    try:
+    def current() -> bool:
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='secret_links'"
         ).fetchone()
-        if row is None or "'job_approval'" in (row[0] or ""):
+        return row is None or "'relic_device'" in (row[0] or "")
+
+    try:
+        if current():
             return
-        cols = ",".join(r[1] for r in conn.execute("PRAGMA table_info(secret_links)"))
-        indexes = [r[0] for r in conn.execute(
-            "SELECT sql FROM sqlite_master WHERE tbl_name='secret_links' "
-            "AND type='index' AND sql IS NOT NULL"
-        )]
         conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if current():
+                conn.rollback()
+                return
+            cols = ",".join(r[1] for r in conn.execute("PRAGMA table_info(secret_links)"))
+            indexes = [r[0] for r in conn.execute(
+                "SELECT sql FROM sqlite_master WHERE tbl_name='secret_links' "
+                "AND type='index' AND sql IS NOT NULL"
+            )]
             conn.execute("DROP TABLE IF EXISTS secret_links_rebuild")
             conn.execute(_SECRET_LINKS_DDL)
             conn.execute(

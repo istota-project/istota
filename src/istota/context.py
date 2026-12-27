@@ -540,12 +540,13 @@ _REFERENCE_ID_PATTERN = re.compile(r"^istota:task:(\d+):(\w+)$")
 # room. A reply to one reaches its task framed, as the linked room's context.
 # A pass-on quotes an email correspondent's mail. A secret link, a held mail
 # notice's review links and a job's approval link are live capabilities the
-# model must never read.
+# model must never read. The address of a relic its owner shared is read with
+# `relics list`, on the owner's own turn and in no scheduled job.
 # An assignment notice carries a wake's words, and a wake reads the web.
 _RELAY_REFERENCE_PREFIXES = (
     "relay-question:", "relay-return:",
     "private-whisper:", "private-confirmation:", "private-proposal:",
-    "private-pass_on:", SECRET_LINK_REFERENCE_PREFIX, ASSIGNMENT_NOTICE_REFERENCE_PREFIX,
+    "private-pass_on:", "private-relic_share:", SECRET_LINK_REFERENCE_PREFIX, ASSIGNMENT_NOTICE_REFERENCE_PREFIX,
     DRAFT_REVIEW_REFERENCE_PREFIX, JOB_APPROVAL_REFERENCE_PREFIX,
 )
 

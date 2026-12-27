@@ -282,6 +282,11 @@ CASES: dict[tuple[str, str, str], Case] = {
         main="istota.skills.nextcloud",
         patch=("istota.skills.nextcloud._COMMANDS", ("files", "upload")),
     ),
+    ("relics", "save", "file"): Case(
+        argv=lambda p: ["save", p, "--name", "trip", "--title", "Trip"],
+        main="istota.skills.relics",
+        patch=("istota.skills.relics", "cmd_save"),
+    ),
     ("transcribe", "ocr", "image_path"): Case(
         argv=lambda p: ["ocr", p],
         main="istota.skills.transcribe",

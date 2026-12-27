@@ -13,8 +13,9 @@
    * be the same colour as the code's background and CSS padding on an inline
    * SVG is not.
    *
-   * Two consumers: location provisioning and the QR sign-in dialog. It stays in
-   * this app rather than minot because it depends on `uqr`.
+   * Three consumers: location provisioning, the QR sign-in dialog and the link
+   * that opens a relic on another device. It stays in this app rather than minot
+   * because it depends on `uqr`.
    */
   import { encode } from 'uqr';
 

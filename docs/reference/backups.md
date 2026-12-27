@@ -4,7 +4,7 @@ sidebar_label: Backups
 
 # Backups
 
-Istota backs up its databases and, where the workspace is a mount, its settings. It does not back up the workspace's files, the credential files or the master key. A configuration backup, made by hand in the web UI, can hold the installation's credentials.
+Istota backs up its databases and, where the workspace is a mount, its settings. It does not back up the workspace's files, the HTML files of [relics](configuration/core.md#relics), the credential files or the master key. A configuration backup, made by hand in the web UI, can hold the installation's credentials.
 
 ## What the daemon writes
 

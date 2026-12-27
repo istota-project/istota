@@ -105,6 +105,21 @@ describe('the service worker router — what it leaves alone', () => {
   });
 });
 
+describe('the service worker router — relics', () => {
+  it('never answers for a relic, its document, its data or the viewer’s files', () => {
+    const relic = `${base}/relics/0123456789abcdef/`;
+    // An icon on the home screen opens this address with a key in it.
+    expect(route(relic, { mode: 'navigate' })).toBe('passthrough');
+    expect(route(`${relic}?k=abc`, { mode: 'navigate' })).toBe('passthrough');
+    expect(route(`${relic}document`, { mode: 'navigate' })).toBe('passthrough');
+    expect(route(`${relic}version`)).toBe('passthrough');
+    expect(route(`${base}/relics/viewer-0123456789abcdef.js`)).toBe('passthrough');
+    // The page that lists them is the app's.
+    expect(route(`${base}/relics`, { mode: 'navigate' })).toBe('network-first');
+    expect(route(`${base}/relics/`, { mode: 'navigate' })).toBe('network-first');
+  });
+});
+
 describe('the service worker router — what it serves', () => {
   it('serves the hashed bundle from the cache first', () => {
     expect(route(`${base}/_app/immutable/entry/app.abc123.js`)).toBe('cache-first');

@@ -79,6 +79,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 | `vault-retire` | 3600s; only while a legacy vault import is pending | background |
 | `credential-backup` | `credential_backup_interval` (24h) | background |
 | `credential-maintenance` (history, audit, step-up, secret-link and config-request pruning) | 86400s | background |
+| `relics-reconcile` (relic files and rows a crash or a restore left out of step) | 3600s | background |
 | `operator-persona` | 300s | background |
 | `db-backup` | `db_backup_interval` (24h) | background |
 | `backup-stale-alert` | every tick | loop |

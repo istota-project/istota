@@ -46,3 +46,17 @@ export function renderDocument(name: string, js: string, css: string): string {
     '',
   ].join('\n');
 }
+
+/**
+ * Why the relic viewer's build cannot be served, or null. `istota/relics/viewer.py`
+ * serves two files and no other, and the viewer's content policy lets neither an
+ * inline style nor a `data:` image through.
+ */
+export function viewerProblem(files: string[], js: string, css: string): string | null {
+  const expected = 'viewer.css, viewer.js';
+  const built = [...files].sort().join(', ');
+  if (built !== expected) return `the relic viewer built ${built}; it must be ${expected}`;
+  if (/url\(/i.test(css)) return 'the relic viewer’s stylesheet loads something by url(';
+  const inline = /<[a-z][^<>]*\sstyle=/i.exec(js);
+  return inline ? `the relic viewer’s script holds markup with style=: ${inline[0]}` : null;
+}

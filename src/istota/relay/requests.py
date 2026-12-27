@@ -93,7 +93,7 @@ def _store_request(
     binding_fingerprint: str, preview: str | None = None,
     relay_snapshot: dict | None = None, request_id: str | None = None,
     relay_id: str | None = None, origin: dict | None = None,
-    destination: dict | None = None,
+    destination: dict | None = None, task_may_have_ended: bool = False,
 ) -> dict:
     """Internal insertion after rendering and surface validation by the host.
 
@@ -105,6 +105,9 @@ def _store_request(
     requester's approval of the exact preview. The two room kinds carry
     their own `origin` and `destination` here, where a relay keeps them on its
     `message_relays` row.
+
+    ``task_may_have_ended`` is for a message the user's own click on a page
+    caused (`rooms.private_replies.enqueue_relic_share`), later than the task.
     """
     from istota.relay import relays as message_relays
 
@@ -121,7 +124,7 @@ def _store_request(
     with write_transaction(conn):
         task = conn.execute("SELECT * FROM tasks WHERE id=? AND user_id=?",
                             (task_id, actor_user_id)).fetchone()
-        if task is None or task["status"] != "running":
+        if task is None or (task["status"] != "running" and not task_may_have_ended):
             raise RequestError("task_unavailable")
         existing = conn.execute(
             "SELECT * FROM whatsapp_skill_requests WHERE requester_user_id=? "
