@@ -32,7 +32,7 @@ Read each command's output before you go on.
 ## On a Mac
 
 1. If this is a new Mac, put the workspace folder back first, at `~/Istota`, from Time Machine or your own backup. Check that it has a file named `.istota-workspace` and that `Backups/config/` and `Backups/db/snapshots/` hold dated folders.
-2. Open Keychain Access and look for the item `istota.local` with the account `secret-key-istota`. If it is not there, add it in Terminal. The command asks for the password twice; paste your copy of the master key both times:
+2. Open Keychain Access and look for the item `istota.local` with the account `secret-key-istota`. If the file `.istota-workspace` has lines in it, each line gives a time and the account whose key opens the backups written from then on, and you need the item of the backup you restore. If the item is not there, add it in Terminal, with that account. The command asks for the password twice; paste your copy of the master key both times:
 
    ```bash
    security add-generic-password -s istota.local -a secret-key-istota -w

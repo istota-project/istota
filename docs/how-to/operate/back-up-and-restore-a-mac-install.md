@@ -11,7 +11,7 @@ This guide shows you how to make sure a Mac install can be rebuilt, and how to r
 Istota writes backups into the workspace folder on its own schedule, daily by default. A restore needs both of these:
 
 1. **The backups.** Look in `~/Istota/Backups/`: `db/snapshots/` holds a recent dated folder, and `config/` holds dated copies of the settings.
-2. **The master key.** Open Keychain Access and find the item `istota.local`, with the account `secret-key-istota`. The backups are encrypted, and nothing opens them without this key.
+2. **The master key.** Open Keychain Access and find the item `istota.local`, with the account `secret-key-istota`. The backups are encrypted, and nothing opens them without this key. If you made another VM later, there is an item for each key, such as `secret-key-istota:2`. Keep them all: [each opens the backups of its own VM](../../reference/backups.md#which-key-opens-a-backup-on-a-mac).
 
 Then keep a copy of both somewhere other than this Mac:
 
@@ -85,8 +85,9 @@ A restored bot answers messages and runs jobs as soon as it starts. If another c
 
 ## If the restore refuses
 
-- **The Keychain has no key.** Create the item again from your copy: in Keychain Access, add a password item named `istota.local`, account `secret-key-istota`, with the key as the password.
-- **The key is not the running VM's.** The key in the Keychain cannot open that VM's backups. The VM still has the right one, so do not delete it yet. Rename the `istota.local` item in Keychain Access, then run `istota-stack create`, which copies the VM's key into the Keychain.
+- **The Keychain has no key.** Create the item again from your copy: in Keychain Access, add a password item named `istota.local`, with the account that the message names and the key as the password.
+- **The key is not the running VM's.** The key in the Keychain cannot open that VM's backups. The VM still has the right one, so do not delete it yet. Run `istota-stack create`, which copies the VM's key into an item of its own.
+- **The settings and the database are from two VMs.** You made a new VM on the folder, and it has not written a complete backup yet. Name a day from before it, or one with both, with `--date`.
 - **The snapshot looks empty.** Choose an earlier day with `--date`. Add `--force` only when you know the database was empty.
 - **The backup is dated in the future.** Look at the folders in `Backups/config/` and `Backups/db/snapshots/`. If the Mac's clock was wrong when it was written, or you know it for another reason, add `--force`. Otherwise name the last good day with `--date`.
 - **The backup is not encrypted.** Istota encrypts every backup it writes when it has a master key, so nothing shows who wrote a plain file beside encrypted ones. It can be from before the install encrypted its backups, or a copy that you opened by hand. Name a day that has an encrypted copy with `--date`. Add `--force` only when you know where the plain file comes from.

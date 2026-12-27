@@ -81,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On a Mac whose Keychain still holds an earlier VM's master key, `istota-stack create` no longer stops at its last step. The new key gets an item of its own beside the old one, `restore` takes the key that each backup was written with, and `destroy --purge` deletes only the key of the VM it removes. `import-standalone` works there too.
 - `istota` commands no longer wait for a minute and then fail while another process holds the database's write lock. Loading the settings asked for that lock each time, even with nothing to write. A command that does need it says in one line that the database is locked.
 - The warning sign on a briefing block says which sources could not be read and why. A source that was read and had nothing new, such as no newsletters in the last 12 hours, no longer gives the warning or a group edition's "Incomplete sources" line.
 - On a phone, the fields of a row being edited in Health are as tall as every other field.

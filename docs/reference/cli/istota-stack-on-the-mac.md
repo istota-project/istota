@@ -104,7 +104,7 @@ A link is followed first, and capitals make no difference. A folder on an extern
 5. Runs the setup and starts the stack.
 6. Brings this command up to the same release, as [`update`](#setup-and-update) does, copies the master key into your login Keychain (service `istota.local`, account `secret-key-<instance>`), and prints a one-use link for your password. A link that is not at `http://127.0.0.1:<port>/`, or at `localhost` with the same port, is not shown.
 
-A failed step is printed with its command and its last 20 lines. Run `create` again, and it goes on from there with the release that is installed, unless you give `--tag`. It stops with 78 when the Keychain has a different key for this VM. **The backups in the folder can only be read with their own key**, so rename the old item and do not delete it.
+A failed step is printed with its command and its last 20 lines. Run `create` again, and it goes on from there with the release that is installed, unless you give `--tag`. When the Keychain holds an earlier VM's key, `create` leaves that item and stores the new key as `secret-key-<instance>:2`, or the next number that neither the Keychain nor the folder's older backups use. **The backups in the folder can only be read with their own key**, so do not delete the old item. [Which key opens a backup](../backups.md#which-key-opens-a-backup-on-a-mac) says how they are told apart.
 
 ## Start, port and size
 
@@ -179,7 +179,7 @@ It takes them from `main`, or with `--tag TAG` from that release, and makes or c
 istota-stack restore [--date YYYY-MM-DD] [--force] [--no-start] [the options of create]
 ```
 
-**It deletes the VM and makes a new one**, with the settings and databases of a backup in the workspace. What is in the VM and newer than the backup is lost. It first checks the marker, the backups, the key in the Keychain, the options and the free space, that the key is the running VM's own, and that the backup's date and form are ones [the VM's restore](../backups.md#what-istota-stack-restore-does) takes. Then it asks for the VM's name.
+**It deletes the VM and makes a new one**, with the settings and databases of a backup in the workspace. What is in the VM and newer than the backup is lost. It first checks the marker, the backups, the key in the Keychain, the options and the free space, that the Keychain has a copy of the VM's own key, that one key opens both the settings and the databases, and that the backup's date and form are ones [the VM's restore](../backups.md#what-istota-stack-restore-does) takes. Then it asks for the VM's name.
 
 | Option | Effect |
 |---|---|
@@ -199,7 +199,7 @@ istota-stack destroy [--force] [--purge]
 
 It refuses when the Keychain has no copy of the master key, or when the running VM has another one. `--force` skips that check. The backups are then lost if you have no other copy of the key.
 
-**`--purge` also deletes the workspace folder with every file and backup in it, the key and the saved options.** It first prints what it will delete. It keeps a folder without its marker, one that is reached through a link, and one that another VM uses, and with the folder also the key. It keeps the key of a VM whose folder it cannot find, too.
+**`--purge` also deletes the workspace folder with every file and backup in it, the key and the saved options.** It first prints what it will delete. It keeps a folder without its marker, one that is reached through a link, and one that another VM uses, and with the folder also the key. It deletes only the key of the VM it removes, and keeps that one too when another install of the same name may need it. It names the items of earlier VMs that it leaves. It keeps the key of a VM whose folder it cannot find, too.
 
 When `--purge` keeps the folder, it makes the same check of the key as `destroy`, and refuses with 78 before it deletes anything. `--force` skips that check too. **The backups in the kept folder are then lost if you have no other copy of the key.** To copy the key of a running VM into the Keychain, run `istota-stack create`. `--purge` asks for the VM's name with `--force` too.
 
@@ -211,7 +211,7 @@ istota-stack import-standalone [--from DIR] [--config FILE] [--dry-run] [the opt
 
 It moves an old install in `~/.istota` into the VM, and leaves the old one as it is. Without a VM, it makes one. `--dry-run` needs a VM that runs, and changes nothing.
 
-It refuses with 78 while the standalone install runs, when a file it needs is missing, and when the Keychain has a different key. On a VM that exists, it also refuses an option of `create` that differs from how the VM was made. At the end it runs `istota doctor` in the VM, and returns 1 when a check fails. Run it again after a failure: it goes on, and does nothing twice. 2 means that a part was not imported.
+It refuses with 78 while the standalone install runs, and when a file it needs is missing. When there is a VM, it also refuses one that already has another master key, and an option of `create` that differs from how the VM was made. At the end it runs `istota doctor` in the VM, and returns 1 when a check fails. Run it again after a failure: it goes on, and does nothing twice. 2 means that a part was not imported.
 
 [How to move from the standalone install](../../how-to/install/move-from-the-standalone-install.md) has the steps and says what is moved.
 

@@ -113,6 +113,8 @@ python3 -c 'import hashlib, hmac, sys; key = sys.stdin.read().strip().encode(); 
 
 On a server the key is in `/srv/app/istota/data/.secret_key`. On a Mac, take it from the Keychain in place of `< key-file`, by putting `security find-generic-password -s istota.local -a secret-key-istota -w |` in front of the command.
 
+If the backup has another VM's key, use the account of that item (below).
+
 `age` 1.0 or later (`apt install age`, `brew install age`) asks for the passphrase on the terminal:
 
 ```bash
@@ -123,6 +125,18 @@ gunzip istota.db.gz
 ```
 
 Each file takes a few seconds. A file that does not open was encrypted under a different master key, or is damaged. The passphrase opens every backup the key encrypted, so it is as private as the key. An opened `config.toml` can hold a credential.
+
+### Which key opens a backup on a Mac
+
+Every new VM makes a master key of its own. The first key is in the login Keychain as `istota.local`, account `secret-key-<instance>`. When that item holds an earlier VM's key, a new VM's goes into `secret-key-<instance>:2`, or the next free number, and the old item stays. The same happens when the folder has backups from an earlier VM and the Keychain has lost their key, so that you can put the key back under its own name.
+
+A folder can hold backups under several keys, after `destroy` and `create` on the same folder. Its marker, `.istota-workspace`, then has a line for each change:
+
+```
+2026-10-01T09:30:00Z secret-key-istota:2
+```
+
+The key in that item opens the backups written from that time on. Those from before the first line, and all of them when the file is empty, take the plain name. `istota-stack restore` reads this and takes the right key. It refuses with 78 when the settings and the database snapshot it would restore have different keys. Name a day with `--date` on which both have the same one.
 
 ## What `istota-stack restore` does
 

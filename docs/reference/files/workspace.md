@@ -168,7 +168,7 @@ They are under `/srv/app/istota` on the machine or in the VM.
 
 | Behaviour | Detail |
 |---|---|
-| The marker | An empty file, `.istota-workspace`, at the folder's root. Istota does not start without it. If it goes missing while Istota runs, `istota doctor` reports a failure, admins are alerted and backups stop. It tells the real folder from the empty one that appears in its place when the folder was renamed or its disk is not mounted. |
+| The marker | A file, `.istota-workspace`, at the folder's root. It is empty unless the folder has backups [under a later VM's master key](../backups.md#which-key-opens-a-backup-on-a-mac). Istota does not start without it. If it goes missing while Istota runs, `istota doctor` reports a failure, admins are alerted and backups stop. It tells the real folder from the empty one that appears in its place when the folder was renamed or its disk is not mounted. |
 | Speed | A file saved on either side is visible on the other within a fraction of a second. |
 | Upper and lower case | As on the Mac volume, which normally ignores case: `Notes.md` and `notes.md` are one file. |
 | Two writers | There is no locking between the Mac and the VM. When both write one file at the same time, the last write wins. |
