@@ -160,7 +160,48 @@ def _clean(html: str) -> str:
         url_schemes=ALLOWED_PROTOCOLS,
         attribute_filter=_filter_attribute,
     )
-    return _ensure_video_controls(cleaned)
+    return _drop_leading_blanks(_ensure_video_controls(cleaned))
+
+
+_LEADING_TAG_RE = re.compile(r'<(/?)([a-z][a-z0-9]*)(?:"[^"]*"|[^">])*>')
+# Blank to a reader: spaces, and what mail pads its preview line with.
+_LEADING_BLANK_RE = re.compile(r"(?:&nbsp;|[\s\u00ad\u034f\u200b-\u200d\u2060\ufeff])+")
+# Media, a rule, a table and preformatted text are content even when empty.
+_LEADING_WRAPPERS = frozenset({
+    "a", "abbr", "b", "blockquote", "cite", "code", "del", "div", "em", "figcaption",
+    "figure", "h1", "h2", "h3", "h4", "h5", "h6", "i", "ins", "li", "mark", "ol", "p",
+    "q", "s", "small", "span", "strong", "sub", "sup", "time", "u", "ul",
+})
+
+
+def _drop_leading_blanks(html: str) -> str:
+    """Take out the spaces, line breaks and empty elements a body begins with.
+
+    A card shows only the first lines, and a mail often opens with several
+    empty ones. Works on nh3's output, so the tags are lower case and closed.
+    """
+    # The opening tags met so far; the ones still here stand before content.
+    opened: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(html):
+        blank = _LEADING_BLANK_RE.match(html, pos)
+        if blank:
+            pos = blank.end()
+            continue
+        tag = _LEADING_TAG_RE.match(html, pos)
+        if tag is None:
+            break
+        closing, name = tag.groups()
+        if closing:
+            if not opened or opened[-1][0] != name:
+                break
+            opened.pop()
+        elif name in _LEADING_WRAPPERS:
+            opened.append((name, tag[0]))
+        elif name != "br":
+            break
+        pos = tag.end()
+    return "".join(tag for _, tag in opened) + html[pos:]
 
 
 _VIDEO_TAG_RE = re.compile(r"<video\b([^>]*)>", re.IGNORECASE)
