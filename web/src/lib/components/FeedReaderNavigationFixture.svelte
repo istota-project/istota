@@ -8,12 +8,14 @@
     onNeedMore,
     onView,
     onStarToggle,
+    onSelect,
   }: {
     entries: FeedEntry[];
     hasMore?: boolean;
     onNeedMore?: () => Promise<void>;
     onView?: (id: number) => void;
     onStarToggle?: (id: number, starred: boolean) => void;
+    onSelect?: (id: number) => void;
   } = $props();
   let index = $state<number | null>(null);
   let images = $state<string[]>([]);
@@ -28,6 +30,7 @@
   {onNeedMore}
   {onView}
   {onStarToggle}
+  {onSelect}
   onClose={() => (index = null)}
   onImageClick={(urls, i) => {
     images = urls;

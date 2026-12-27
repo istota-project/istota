@@ -19,7 +19,8 @@ The feed list deliberately mixes the known offenders:
   * Guardian    — 3 ``<media:content>`` resolution variants (was 3× hero).
   * PetaPixel   — lead image embedded in the body (was 2× hero).
   * The Verge / Ars — same body-embedded-lead shape, full-ish content.
-plus a couple of text-heavy feeds so text cards show up too.
+plus a couple of text-heavy feeds so text cards show up too, and a Tumblr blog
+and two Are.na channels for image posts, portrait ones included.
 """
 
 from __future__ import annotations
@@ -46,6 +47,10 @@ FEEDS: list[tuple[str, str, str]] = [
     ("https://feeds.arstechnica.com/arstechnica/index", "Ars Technica", "Tech"),
     ("https://www.thisiscolossal.com/feed/", "Colossal", "Art"),
     ("https://daringfireball.net/feeds/main", "Daring Fireball", "Blogs"),
+    # Image posts, many of them portrait.
+    ("https://nemfrog.tumblr.com/rss", "Nemfrog", "Tumblr"),
+    ("arena:arena-influences", "Are.na Influences", "Are.na"),
+    ("arena:posters", "Posters", "Are.na"),
 ]
 
 MAX_ENTRIES_PER_FEED = 12
@@ -58,7 +63,7 @@ def _feed_record(feed_id: int, url: str, title: str, category_id: int) -> FeedRe
         title=title,
         site_url=None,
         category_id=category_id,
-        source_type="rss",
+        source_type="arena" if url.startswith("arena:") else "rss",
         etag=None,
         last_modified=None,
         last_fetched_at=None,
@@ -100,10 +105,15 @@ def main() -> int:
             entries_out.append(
                 {
                     "id": entry_id,
-                    "title": item.title or "(untitled)",
+                    "title": item.title or "",
                     "url": item.url or site_url,
                     "content": item.content_html or "",
                     "images": item.image_urls,
+                    "duplicate_image_count": 0,
+                    "embed_url": item.embed_url or "",
+                    "file_url": item.file_url or "",
+                    "media_url": item.media_url or "",
+                    "media_type": item.media_type or "",
                     "feed": feed_source,
                     # First few unread so the Unseen filter has something to show.
                     "status": "unread" if entry_id <= 8 else "read",

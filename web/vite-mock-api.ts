@@ -3420,10 +3420,11 @@ function generateMockEntries(): MockEntry[] {
       const sizes = [2, 3, 4, 6];
       const galSize = sizes[Math.floor(i / 7) % sizes.length];
       for (let g = 0; g < galSize; g++) {
-        images.push(`https://picsum.photos/seed/feed-${i}-${g}/600/600`);
+        images.push(`https://picsum.photos/seed/feed-${i}-${g}/${i % 2 ? '600/600' : '600/900'}`);
       }
     } else if (isImage) {
-      images.push(`https://picsum.photos/seed/feed-${i}/800/500`);
+      // Every other one is a portrait, taller than the reader's panel.
+      images.push(`https://picsum.photos/seed/feed-${i}/${i % 2 ? '800/500' : '900/1500'}`);
     }
 
     // Every 8th image post stands in for a reblog whose picture the server
