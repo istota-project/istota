@@ -531,12 +531,30 @@ function setTrailingText(m: ChatMessage, text: string): void {
   }
 }
 
+/** Set the turn's final answer. An answer joined from two turns (a `!steer` or a
+ * notification that came with the first one) holds the earlier turn's text,
+ * which streamed into a block of its own above the later turn's tools. That
+ * block is dropped, as `_trace_segments` drops it from a reloaded turn. */
+function setAnswer(m: ChatMessage, text: string): void {
+  const last = m.segments[m.segments.length - 1];
+  const streamed = last?.kind === 'text' ? last.text.trim() : '';
+  setTrailingText(m, text);
+  if (streamed === text.trim()) return;
+  for (let i = m.segments.length - 2; i >= 0; i--) {
+    const s = m.segments[i];
+    if (s.kind === 'gate') return;
+    if (s.kind === 'text' && s.text.trim() && text.includes(s.text.trim())) {
+      m.segments.splice(i, 1);
+    }
+  }
+}
+
 /** Make the room's stored row the turn's answer (#659). The stored body is
  * the answer of record; the live stream's text was only a preview of it, and
  * for some tasks (an email thread, a briefing) not even that. Tool and
  * reasoning segments stay, so the activity above the answer is kept. */
 export function adoptStoredAnswer(m: ChatMessage, text: string): void {
-  setTrailingText(m, text);
+  setAnswer(m, text);
   m.text = answerText(m);
   m.storedAnswer = true;
 }
@@ -849,7 +867,7 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       // and the room's stored row outranks it either way (#659): a frame with
       // no text is a task whose turn is the row, or nothing.
       const text = String(payload.text ?? '');
-      if (text && !m.storedAnswer) setTrailingText(m, text);
+      if (text && !m.storedAnswer) setAnswer(m, text);
       m.text = answerText(m);
       m.progress = undefined;
       m.streaming = false;

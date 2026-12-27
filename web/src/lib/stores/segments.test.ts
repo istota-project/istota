@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  adoptStoredAnswer,
   applyEvent,
   answerText,
   isRenderable,
@@ -110,6 +111,46 @@ describe('applyEvent reducer', () => {
     ]);
     expect(answerText(m)).toBe('corrected');
     expect(texts(m)).toHaveLength(1);
+  });
+
+  describe('an answer joined from two turns', () => {
+    const streamed: [string, Record<string, unknown>][] = [
+      ['text_delta', { text: 'Let me look.' }],
+      ['tool_start', { tool_name: 'Bash', description: 'a', tool_call_id: 'c1' }],
+      ['tool_end', { tool_call_id: 'c1', success: true }],
+      ['text_delta', { text: 'Rent is 900.' }],
+      ['text_delta', { text: '\n\n' }],
+      ['tool_start', { tool_name: 'Bash', description: 'b', tool_call_id: 'c2' }],
+      ['tool_end', { tool_call_id: 'c2', success: true }],
+      ['text_delta', { text: 'In euros, 830.' }],
+    ];
+    const joined = 'Rent is 900.\n\nIn euros, 830.';
+
+    it('shows the first answer once when the result brings both', () => {
+      const m = freshAssistant();
+      feed(m, [...streamed, ['result', { text: joined }]]);
+      expect(m.segments.map((s) => s.kind)).toEqual(['text', 'tool', 'tool', 'text']);
+      expect(texts(m).map((s) => s.text)).toEqual(['Let me look.', joined]);
+    });
+
+    it('shows the first answer once when the stored row brings both', () => {
+      const m = freshAssistant();
+      feed(m, streamed);
+      adoptStoredAnswer(m, joined);
+      expect(texts(m).map((s) => s.text)).toEqual(['Let me look.', joined]);
+    });
+
+    it('keeps narration that the answer of a single turn happens to repeat', () => {
+      const m = freshAssistant();
+      feed(m, [
+        ['text_delta', { text: 'Checking rent.' }],
+        ['tool_start', { tool_name: 'Bash', description: 'a', tool_call_id: 'c1' }],
+        ['tool_end', { tool_call_id: 'c1', success: true }],
+        ['text_delta', { text: 'Checking rent. It is 900.' }],
+        ['result', { text: 'Checking rent. It is 900.' }],
+      ]);
+      expect(texts(m)).toHaveLength(2);
+    });
   });
 
   it('result with last segment a tool: appends a trailing text segment', () => {
