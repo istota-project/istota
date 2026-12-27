@@ -97,27 +97,40 @@ describe('migrated touch targets', () => {
   });
 });
 
-describe('reported touch controls', () => {
-  it.each([
-    [
-      'routes/feeds/+page.svelte',
-      '.feed-grid :global(.star-btn)',
-      'padding-inline-end: var(--space-3);',
-    ],
-    [
-      'routes/feeds/+page.svelte',
-      '.feed-grid :global(.star-btn)',
-      '--touch-target-w: var(--touch-comfort);',
-    ],
-    [
-      'routes/feeds/+page.svelte',
-      '.feed-grid :global(.star-btn)',
-      '--touch-target-h: var(--touch-comfort);',
-    ],
-  ])('gates %s %s %s on a coarse pointer', (file, selector, declaration) => {
-    const source = stripComments(readFileSync(resolve(SRC, file), 'utf8'));
-    const coarse = blockAfter(source, '@media (pointer: coarse)') ?? '';
-    expect(blockAfter(coarse, selector)).toContain(declaration);
+describe('feed card icons', () => {
+  const page = readFileSync(resolve(SRC, 'routes/feeds/+page.svelte'), 'utf8');
+  const styles = stripComments(styleBlocks('+page.svelte', page).join('\n'));
+  const coarse = blockAfter(styles, '@media (pointer: coarse)') ?? '';
+
+  it('gives every icon the same cell on touch, as wide as its target', () => {
+    const cell = blockAfter(coarse, '.feed-grid :global(.card-icon)') ?? '';
+    expect(cell).toContain('width: calc(var(--icon-sm) + var(--space-3));');
+    expect(cell).toContain('--touch-target-w: 100%;');
+    expect(cell).toContain('--touch-target-h: var(--touch-comfort);');
+    expect(blockAfter(coarse, '.feed-grid :global(.meta-end)')).toMatch(/gap:\s*0;/);
+  });
+
+  it('gives no single icon a box of its own on touch', () => {
+    const boxed = rules(coarse)
+      .filter(({ selector }) => /star-btn|expand-btn|seen-mark|repeat-note/.test(selector))
+      .filter(({ body }) => /(?:padding|margin|width|height|--touch-target)/.test(body));
+    expect(boxed).toEqual([]);
+  });
+
+  it('marks every icon in the card footer as one', () => {
+    const card = readFileSync(resolve(SRC, 'lib/components/FeedCard.svelte'), 'utf8');
+    const classes = [...card.matchAll(/class="([^"]+)"/g)].map((m) => m[1].split(' '));
+    for (const icon of ['repeat-note', 'seen-mark', 'star-btn', 'expand-btn']) {
+      const found = classes.filter((names) => names.includes(icon));
+      expect(found, icon).toHaveLength(1);
+      expect(found[0], icon).toContain('card-icon');
+    }
+  });
+
+  it('colours the star on hover only where a pointer can hover', () => {
+    const hover = blockAfter(styles, '@media (hover: hover)') ?? '';
+    expect(hover).toContain('.feed-grid :global(.star-btn:hover)');
+    expect(styles.split('.star-btn:hover').length).toBe(2);
   });
 });
 
