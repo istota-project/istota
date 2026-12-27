@@ -9,5 +9,10 @@ def route(path: str, **params) -> dict:
     return {"type": "route", "path": path, "params": {k: str(v) for k, v in params.items()}}
 
 
+def relic_link(relic_id: str) -> dict:
+    """The relic itself, which the server answers and the client's router does not know."""
+    return {"type": "relic", "id": relic_id}
+
+
 def file_link(path: str) -> dict:
     return {"type": "file", "path": path}

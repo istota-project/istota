@@ -37,6 +37,15 @@
         "relaxed": false,
         "error": null,
         "elapsed_ms": 0
+      },
+      {
+        "source": "relics",
+        "label": "Relics",
+        "results": [],
+        "has_more": false,
+        "relaxed": false,
+        "error": null,
+        "elapsed_ms": 0
       }
     ],
     "on_demand": [

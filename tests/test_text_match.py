@@ -75,6 +75,14 @@ def test_like_escaping_and_column_validation():
     assert like_predicate(["body"], [], "strict") == ("0", [])
 
 
+def test_text_matches_folded_ignores_case_and_accents():
+    assert text_matches("Wycieczka do Łodzi", parse_query("lodz WYCIECZKA"), "strict", fold=True)
+    assert not text_matches("Wycieczka do Łodzi", parse_query("lodz rower"), "strict", fold=True)
+    assert text_matches("Wycieczka do Łodzi", parse_query("rower lodz"), "relaxed", fold=True)
+    # A combining mark alone folds to nothing, which every text contains.
+    assert not text_matches("fox", [Term("\u0301", False)], "relaxed", fold=True)
+
+
 def test_text_matches_uses_substrings_and_ascii_case_folding():
     assert text_matches("Falcons red fox", parse_query('falc "red fox"'), "strict")
     assert text_matches("falcon", parse_query("blue falc"), "relaxed")

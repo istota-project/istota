@@ -70,6 +70,7 @@ The bot's folder and `config/` in it must be real folders. When one of them is a
 | Configuration, Skill instructions | `USER.md`, `CRON.md`, `TASKS.md`, `HEARTBEAT.md`, and the [overlays](skill-overlays.md) | Edit, with a check |
 | Scripts, Prompt files | What is in `scripts/`, and the jobs that use it | No |
 | From other servers | Folders [shared with Istota](../sharing.md#folders) | No, except to accept or decline |
+| Relics | Opens the page of your [relics](../../how-to/chat/make-a-small-app.md), unless they are [turned off](../configuration/core.md#relics) | On that page |
 | Linked folders | Folders the operator added for you | No |
 | Connections | Your own Nextcloud, and Google Drive | No |
 

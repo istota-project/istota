@@ -17,6 +17,8 @@ export const ROUTE_PATHS = [
 ] as const;
 
 export function hrefFor(link: SearchLink | null): string | null {
+  if (link?.type === 'relic')
+    return /^[0-9a-f]{16}$/.test(link.id) ? `${base}/relics/${link.id}/` : null;
   if (!link || link.type !== 'route' || !(ROUTE_PATHS as readonly string[]).includes(link.path))
     return null;
   const params = new URLSearchParams(link.params).toString();

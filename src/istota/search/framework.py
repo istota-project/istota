@@ -9,7 +9,7 @@ from istota.lib.text_match import fts5_match, like_predicate, make_snippet, term
 from istota.memory.knowledge_graph import CURRENT_FACT_SQL
 from istota.memory.search import search
 from istota.search.core import Provider, ProviderResult, SearchHit, open_with_deadline
-from istota.search.links import file_link, route
+from istota.search.links import file_link, relic_link, route
 from istota.webui.chat_files import ChatFileError, resolve_chat_file
 
 MEMORY_TYPES = ["memory_file", "user_memory", "channel_memory", "channel_memory_durable", "playbook"]
@@ -130,9 +130,29 @@ def facts(ctx, terms, mode, limit, offset):
         return ProviderResult(hits, len(rows) > limit)
 
 
+def relics(ctx, terms, mode, limit, offset):
+    """By title and name. What a page shows or saves is never read here."""
+    if not ctx.config.relics.enabled:
+        return ProviderResult([], False)
+    with open_with_deadline(lambda **options: db.get_db(ctx.config.db_path, **options), ctx.deadline) as conn:
+        rows = conn.execute(
+            "SELECT id, slug, title, updated_at FROM relics WHERE user_id=? ORDER BY updated_at DESC, slug",
+            (ctx.user_id,),
+        ).fetchall()
+    matched = [row for row in rows if text_matches(f"{row['title']} {row['slug']}", terms, mode, fold=True)]
+    hits = []
+    for row in matched[offset:offset + limit]:
+        shown = row["title"] if text_matches(row["title"], terms, "relaxed", fold=True) else row["slug"]
+        snippet, highlights = make_snippet(shown, terms, fold=True)
+        hits.append(SearchHit(f"relics:{row['id']}", "relic", row["title"], None, snippet, highlights,
+                              iso_utc(row["updated_at"]), relic_link(row["id"]), []))
+    return ProviderResult(hits, len(matched) > offset + limit)
+
+
 PROVIDERS = [
     Provider("chats", "Chats", 0, None, 2.0, False, chats),
     Provider("rooms", "Rooms", 1, None, 1.5, False, rooms),
     Provider("memory", "Memory", 2, None, 2.0, False, memory),
     Provider("facts", "Facts", 3, None, 1.5, False, facts),
+    Provider("relics", "Relics", 4, None, 1.5, False, relics),
 ]
