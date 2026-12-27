@@ -2205,6 +2205,12 @@ class ClaudeCodeBrain:
         last_text = ""
         stderr_lines: list[str] = []
 
+        if harness is not None and req.poll_steers is not None:
+            # The process below has only the prompt, so it needs the notes an
+            # earlier one was given. Before the spawn: a claim still under way
+            # can hold the feed, and a running CLI is waiting for its prompt.
+            req.poll_steers.rewind()
+
         # Per-task cgroup (A6), placed from the child rather than moved into
         # place afterwards. bwrap forks its inner process during namespace
         # setup, long before Popen returns, and cgroup v2 membership is
@@ -2261,10 +2267,6 @@ class ClaudeCodeBrain:
 
         stdin_thread: threading.Thread | None = None
         if harness is not None:
-            if req.poll_steers is not None:
-                # This process has only the prompt, so it needs the notes an
-                # earlier one was given.
-                req.poll_steers.rewind()
             harness.cli_input = CliInput(process.stdin, req.prompt, req.poll_steers)
             harness.cli_input.start()
         else:
@@ -2417,7 +2419,7 @@ class ClaudeCodeBrain:
                             failed_turns_end = len(execution_trace)
                         if _last_turn_wrote_text(execution_trace):
                             execution_trace.append({"type": "notification"})
-                            _report_progress(TextDeltaEvent("\n\n"))
+                            _report_progress(TaskNotificationEvent())
                         answered = accounting.get("answered")
                         if answered is not None and answered.later_turn_from is None:
                             answered.later_turn_from = len(execution_trace)

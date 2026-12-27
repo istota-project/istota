@@ -19,7 +19,7 @@ import pytest
 from istota import db, executor
 from istota.brain import _cli_input, claude_code
 from istota.brain._cli_input import CliInput
-from istota.brain._events import TextDeltaEvent
+from istota.brain._events import TaskNotificationEvent, TextDeltaEvent
 from istota.brain._steering import SteerFeed, frame_steer
 from istota.brain._types import ImageInput
 from istota.config import BrainConfig
@@ -195,6 +195,28 @@ class TestANewProcessGetsTheNotesAgain:
             ],
         ]
 
+    def test_the_rewind_does_not_keep_a_running_cli_waiting(
+        self, tmp_path, poll_fast, monkeypatch,
+    ):
+        """It can wait on a claim that waits on the database, and the CLI gives
+        up on a silent stdin after about three seconds."""
+        order = []
+        h = _Steered(tmp_path, _Claim())
+        feed = h.req.poll_steers
+        real_rewind, real_popen = feed.rewind, claude_code.subprocess.Popen
+        monkeypatch.setattr(feed, "rewind", lambda: order.append("rewind") or real_rewind())
+
+        def popen(cmd, *args, **kw):
+            if "--input-format" in cmd:
+                order.append("spawn")
+            return real_popen(cmd, *args, **kw)
+
+        monkeypatch.setattr(claude_code.subprocess, "Popen", popen)
+
+        h.run()
+
+        assert order == ["rewind", "spawn"]
+
     def test_the_image_reissue(self, tmp_path, poll_fast):
         image = tmp_path / "photo.png"
         image.write_bytes(b"not read here")
@@ -273,7 +295,7 @@ class TestASecondTurn:
         assert result.stop_reason == "error"
         assert "unexpected tools ['CronCreate']" in result.result_text
 
-    def test_the_live_text_is_separated(self, tmp_path, poll_never):
+    def test_the_live_view_is_told_of_the_further_turn(self, tmp_path, poll_never):
         events = []
         h = _Steered(
             tmp_path, _Claim("late"), on_progress=events.append,
@@ -282,8 +304,11 @@ class TestASecondTurn:
 
         h.run()
 
-        live = "".join(e.text for e in events if isinstance(e, TextDeltaEvent))
-        assert live == "the answer\n\nthe follow-up"
+        live = [
+            e.text if isinstance(e, TextDeltaEvent) else "further turn"
+            for e in events if isinstance(e, (TextDeltaEvent, TaskNotificationEvent))
+        ]
+        assert live == ["the answer", "further turn", "the follow-up"]
 
     def test_a_first_turn_with_no_text_leaves_no_boundary(self, tmp_path, poll_never):
         events = []
@@ -296,7 +321,7 @@ class TestASecondTurn:
 
         assert result.result_text == "the follow-up"
         assert [e["type"] for e in json.loads(result.execution_trace)] == ["text"]
-        assert TextDeltaEvent("\n\n") not in events
+        assert TaskNotificationEvent() not in events
 
     def test_the_usage_covers_both_turns(self, tmp_path, poll_never):
         """Cost and tokens are cumulative in the second frame. Turns and wall
@@ -357,7 +382,7 @@ def _texts(result):
 
 def _when_the_second_turn_begins(h, act):
     def on_progress(event):
-        if event == TextDeltaEvent("\n\n"):
+        if isinstance(event, TaskNotificationEvent):
             act()
 
     h.req.on_progress = on_progress

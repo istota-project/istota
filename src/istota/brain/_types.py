@@ -178,7 +178,8 @@ class BrainRequest:
     streaming: bool = True
 
     # Stream events forwarded to the caller (per ToolUseEvent, TextEvent,
-    # and ContextManagementEvent emitted by the brain). The executor wraps
+    # ContextManagementEvent, and a TaskNotificationEvent where a late steer's
+    # turn begins). The executor wraps
     # this to filter for tool-use vs text and rate-limit Talk progress.
     on_progress: Callable[[StreamEvent], None] | None = None
 

@@ -13,6 +13,7 @@ import pytest
 from istota import db
 from istota.brain._events import (
     ContextManagementEvent,
+    TaskNotificationEvent,
     TextDeltaEvent,
     TextEvent,
     ThinkingDeltaEvent,
@@ -224,6 +225,32 @@ class TestOrdering:
         adapter.on_event(ContextManagementEvent())
 
         assert writer.kinds() == ["thinking", "text_delta", "context_management"]
+
+
+    def test_a_short_answer_is_shown_when_a_further_turn_begins(self, task):
+        """A finished answer, not a lead-in: the next turn's tool must not drop
+        it, and that turn's own lead-in is still held."""
+        writer = RecordingWriter()
+        adapter = make_adapter(task, writer)
+
+        adapter.on_event(TextDeltaEvent(text="Rent is 900."))
+        adapter.on_event(TextEvent(text="Rent is 900."))
+        adapter.on_event(TaskNotificationEvent())
+        adapter.on_event(TextDeltaEvent(text="Let me convert that."))
+        adapter.on_event(ToolUseEvent(tool_name="Bash", description="convert"))
+        adapter.on_event(TextDeltaEvent(text="In euros, 830."))
+        adapter.finish()
+
+        assert writer.texts("text_delta") == ["Rent is 900.\n\n", "In euros, 830."]
+
+    def test_a_further_turn_shows_nothing_on_a_push_surface(self, task):
+        writer = RecordingWriter()
+        adapter = make_adapter(task, writer, stream_surface=False)
+
+        adapter.on_event(TextDeltaEvent(text="Rent is 900."))
+        adapter.on_event(TaskNotificationEvent())
+
+        assert writer.events == []
 
 
 class TestFailuresDoNotPropagate:
