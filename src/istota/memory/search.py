@@ -442,6 +442,58 @@ def _reads_sql(namespaces: Sequence[str], alias: str = "") -> tuple[str, list[st
 # Indexing
 # ---------------------------------------------------------------------------
 
+def _insert_unread(
+    conn: sqlite3.Connection, namespace: str, room: str | None, content_hash: str, row: tuple,
+) -> int:
+    """Insert `row` for `namespace` unless it already reads this text, joined to
+    `room` unless the room does. Returns the rows inserted.
+
+    One statement, so that no other writer gets between the check and the
+    insert: the unique indexes cover each column and not the two together.
+    """
+    reads, reads_params = _reads_sql([namespace])
+    joined, joined_params = "NULL", []
+    if room is not None:
+        room_reads, room_params = _reads_sql([room])
+        joined = (
+            "CASE WHEN NOT EXISTS "
+            f"(SELECT 1 FROM memory_chunks WHERE content_hash = ? AND {room_reads}) THEN ? END"
+        )
+        joined_params = [content_hash, *room_params, room]
+    return conn.execute(
+        "INSERT INTO memory_chunks "
+        "(user_id, room_namespace, source_type, source_id, chunk_index, content, content_hash, "
+        "metadata_json, topic, entities, valid_from, valid_until) "
+        f"SELECT ?, {joined}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
+        f"WHERE NOT EXISTS (SELECT 1 FROM memory_chunks WHERE content_hash = ? AND {reads}) "
+        "ON CONFLICT DO NOTHING",
+        (namespace, *joined_params, *row, content_hash, *reads_params),
+    ).rowcount
+
+
+def _add_missing_vectors(
+    conn: sqlite3.Connection, readers: Sequence[str], content_hash: str, embedding: list[float],
+) -> None:
+    """Give each row `readers` have of this text a vector, where it has none.
+
+    A row can predate this write, indexed while sqlite-vec could not load
+    (ISSUE-1096).
+    """
+    reads, params = _reads_sql(readers)
+    row_ids = [r[0] for r in conn.execute(
+        f"SELECT id FROM memory_chunks WHERE content_hash = ? AND {reads}",
+        (content_hash, *params),
+    ).fetchall()]
+    for row_id in row_ids:
+        if conn.execute(
+            "SELECT 1 FROM memory_chunks_vec WHERE chunk_id = ?", (row_id,),
+        ).fetchone() is None:
+            conn.execute(
+                "INSERT INTO memory_chunks_vec (chunk_id, embedding) VALUES (?, ?)",
+                (row_id, _serialize_embedding(embedding)),
+            )
+
+
 def _insert_chunks(
     conn: sqlite3.Connection,
     user_id: str,
@@ -455,8 +507,16 @@ def _insert_chunks(
     valid_from: str | None = None,
     valid_until: str | None = None,
     valid_until_per_chunk: list[str | None] | None = None,
+    *,
+    room_namespace: str | None = None,
 ) -> int:
-    """Insert chunks with embeddings. Returns number of chunks inserted.
+    """Insert chunks with embeddings. Returns number of rows inserted.
+
+    `room_namespace` (``channel:<token>``) is the room that reads the chunks
+    too, normally through the same row. A reader that already has a chunk's
+    text keeps the row it has, so the other one's new row is its own then: a
+    row names one source, and joining a room to the row of an earlier turn
+    would say that turn ran in it.
 
     `topic_per_chunk`, when provided, overrides `topic` per-chunk. The list
     must have the same length as `chunks`. Entries may be None for chunks
@@ -489,6 +549,7 @@ def _insert_chunks(
     if has_vec:
         embeddings = embed_batch(chunks)
 
+    readers = [user_id] if room_namespace is None else [user_id, room_namespace]
     inserted = 0
     for i, chunk in enumerate(chunks):
         ch = _content_hash(chunk)
@@ -496,37 +557,14 @@ def _insert_chunks(
         chunk_valid_until = (
             valid_until_per_chunk[i] if valid_until_per_chunk is not None else valid_until
         )
+        row = (source_type, source_id, i, chunk, ch, metadata_json,
+               chunk_topic, entities_json, valid_from, chunk_valid_until)
         try:
-            cursor = conn.execute(
-                "INSERT INTO memory_chunks "
-                "(user_id, source_type, source_id, chunk_index, content, content_hash, "
-                "metadata_json, topic, entities, valid_from, valid_until) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(user_id, content_hash) DO NOTHING",
-                (user_id, source_type, source_id, i, chunk, ch, metadata_json,
-                 chunk_topic, entities_json, valid_from, chunk_valid_until),
-            )
-            wants_vec = bool(has_vec and embeddings and embeddings[i])
-            row_id = None
-            if cursor.rowcount > 0:
-                inserted += 1
-                row_id = cursor.lastrowid
-            elif wants_vec:
-                # Already indexed, possibly while sqlite-vec could not load
-                # (ISSUE-1096): give it the vector it is missing.
-                existing = conn.execute(
-                    "SELECT id FROM memory_chunks WHERE user_id = ? AND content_hash = ?",
-                    (user_id, ch),
-                ).fetchone()
-                if existing and not conn.execute(
-                    "SELECT 1 FROM memory_chunks_vec WHERE chunk_id = ?", (existing[0],),
-                ).fetchone():
-                    row_id = existing[0]
-            if row_id is not None and wants_vec:
-                conn.execute(
-                    "INSERT INTO memory_chunks_vec (chunk_id, embedding) VALUES (?, ?)",
-                    (row_id, _serialize_embedding(embeddings[i])),
-                )
+            inserted += _insert_unread(conn, user_id, room_namespace, ch, row)
+            if room_namespace is not None:
+                inserted += _insert_unread(conn, room_namespace, None, ch, row)
+            if has_vec and embeddings and embeddings[i]:
+                _add_missing_vectors(conn, readers, ch, embeddings[i])
         except Exception as e:
             logger.debug("Failed to insert chunk %d for %s/%s: %s", i, source_type, source_id, e)
 
@@ -797,10 +835,15 @@ def index_conversation(
     entities: list[str] | None = None,
     valid_until: str | None = None,
     speaker: str = "User",
+    *,
+    room_namespace: str | None = None,
 ) -> int:
     """Index a conversation (prompt + result) into memory chunks.
 
-    Returns number of chunks inserted.
+    Returns number of rows inserted.
+
+    `room_namespace` (``channel:<token>``) is the room that reads the turn too.
+    Pass it rather than indexing the turn a second time under the room.
 
     `valid_until` sets an episode window on the conversation's chunks
     (ISSUE-109 #2) — pass it when the exchange is about a time-boxed episode.
@@ -824,7 +867,8 @@ def index_conversation(
     meta = metadata or {}
     meta["task_id"] = source_id
     return _insert_chunks(conn, user_id, "conversation", source_id, chunks, meta,
-                          topic=topic, entities=entities, valid_until=valid_until)
+                          topic=topic, entities=entities, valid_until=valid_until,
+                          room_namespace=room_namespace)
 
 
 def source_path(file_path: str | os.PathLike[str]) -> str:
@@ -1990,14 +2034,13 @@ def _rrf_fusion(
 def _dedup_by_content(results: list[SearchResult]) -> list[SearchResult]:
     """Collapse results that are the same text, keeping the highest-ranked one.
 
-    A completed task is indexed under its user *and* under
-    `channel:<token>` (`scheduler`), so that a different user in the same room
-    can recall it. For the task's own author `_recall_memories` searches both
-    namespaces in one call, and `UNIQUE(user_id, content_hash)` makes the two
-    rows distinct — same text, two chunk ids. They fuse to near-identical
+    A turn in a room is one row that its user and its room both read, but one
+    text can still be two rows where `_recall_memories` searches both: a text
+    the user repeats in another room, two people's turns with the same words,
+    and the turns an older release wrote twice. The rows fuse to near-identical
     scores because they *are* the same text, so once either ranks at all the
     other lands beside it and one memory takes two slots of a small fixed
-    recall budget. Measured at 10 of 50 slots across ten queries (ISSUE-471).
+    recall budget (ISSUE-471).
 
     `results` is already in descending relevance order at every call site, so
     the first occurrence is the highest-ranked one; which namespace it came
@@ -2006,9 +2049,8 @@ def _dedup_by_content(results: list[SearchResult]) -> list[SearchResult]:
 
     The key is the content alone, with no source component, so the collapse
     is wider than the case above: identical text reaching two `source_type`s
-    is also one memory. That only arises across namespaces, since
-    `UNIQUE(user_id, content_hash)` already makes a second copy under one
-    user impossible.
+    is also one memory. That only arises across namespaces, since one
+    namespace reads a text at most once (`_insert_unread`).
 
     Falls back to the content itself where `content_hash` is empty — a
     `SearchResult` built by hand rather than read out of a row — so distinct

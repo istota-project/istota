@@ -1,11 +1,16 @@
 """A room turn stored as one row that two namespaces read.
 
 `memory_chunks.user_id` is a row's first namespace and `room_namespace` the room
-that reads it too. The rows here are made by hand, so each reader is held to the
-rule on its own, whatever wrote the row.
+that reads it too. The readers and the deletes are tested on rows made by hand,
+so each is held to the rule on its own, whatever wrote the row. The writer has
+its own cases, and `TestAgainstTheRulesOfTwoRows` runs all of it together
+against a model of the index as it was with a row per namespace.
 """
 import json
+import random
 import sqlite3
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -16,9 +21,11 @@ from istota.memory import search as memory_search
 from istota.memory.search import (
     _content_hash,
     _delete_source_chunks,
+    _insert_chunks,
     _is_indexed,
     _serialize_embedding,
     channel_chunk_tokens,
+    chunk_text,
     cleanup_old_chunks,
     delete_room_chunks,
     delete_turn_chunks,
@@ -27,6 +34,8 @@ from istota.memory.search import (
     forget_deleted_rooms,
     forget_unposted_jobs,
     get_stats,
+    index_conversation,
+    index_file,
     purge_program_output,
     release_chunk_ids,
     search,
@@ -619,3 +628,438 @@ class TestPurgingProgramOutput:
             report = purge_program_output(conn, apply=True)
         assert report["deleted_chunks"] == 0
         assert report["arms"]["feeds_envelope"]["samples"] == []
+
+
+@pytest.fixture
+def embeds(conn, monkeypatch):
+    """The texts of each embedding call, with a plain table for the vectors:
+    the lean install has no sqlite-vec, and the writes are ordinary SQL."""
+    conn.execute(
+        "CREATE TABLE memory_chunks_vec (chunk_id INTEGER PRIMARY KEY, embedding BLOB)")
+    calls = []
+
+    def embed_batch(texts):
+        calls.append(list(texts))
+        return [[0.5] * 384 for _ in texts]
+
+    monkeypatch.setattr(memory_search, "enable_vec_extension", lambda conn: True)
+    monkeypatch.setattr(memory_search, "ensure_vec_table", lambda conn: True)
+    monkeypatch.setattr(memory_search, "embed_batch", embed_batch)
+    return calls
+
+
+def _with_a_vector(conn):
+    return {r[0] for r in conn.execute("SELECT chunk_id FROM memory_chunks_vec")}
+
+
+def _ids(conn):
+    return {r[0] for r in conn.execute("SELECT id FROM memory_chunks")}
+
+
+class TestWritingATurn:
+    def test_a_turn_in_a_room_is_one_row_one_vector_and_one_embedding(self, conn, embeds):
+        assert index_conversation(
+            conn, "alice", 7, "cottonwood", "Noted.", room_namespace="channel:r") == 1
+        assert rows(conn) == [("alice", "channel:r", "7")]
+        assert len(embeds) == 1
+        assert _with_a_vector(conn) == _ids(conn)
+        assert _found(conn, "cottonwood", "alice") == ["7"]
+        assert _found(conn, "cottonwood", "channel:r") == ["7"]
+
+    def test_a_turn_with_no_room_is_the_users_alone(self, conn, embeds):
+        assert index_conversation(conn, "alice", 7, "cottonwood", "Noted.") == 1
+        assert rows(conn) == [("alice", None, "7")]
+
+    def test_a_text_the_user_had_from_elsewhere_gets_the_room_a_row_of_its_own(
+        self, conn, embeds,
+    ):
+        """Joining the room to the first turn's row would say that turn ran in it."""
+        index_conversation(conn, "alice", 1, "ok", "Done.", room_namespace="channel:r")
+        assert index_conversation(
+            conn, "alice", 2, "ok", "Done.", room_namespace="channel:s") == 1
+        assert rows(conn) == sorted([
+            ("alice", "channel:r", "1"), ("channel:s", None, "2")], key=str)
+        assert _with_a_vector(conn) == _ids(conn)
+
+    def test_a_text_the_room_had_from_somebody_else_is_the_users_alone(self, conn, embeds):
+        index_conversation(conn, "alice", 1, "ok", "Done.", room_namespace="channel:r")
+        assert index_conversation(
+            conn, "bob", 2, "ok", "Done.", room_namespace="channel:r") == 1
+        assert rows(conn) == sorted([("alice", "channel:r", "1"), ("bob", None, "2")], key=str)
+
+    def test_a_text_the_room_has_in_a_row_of_its_own(self, conn, embeds):
+        index_conversation(conn, "channel:r", 1, "ok", "Done.")
+        assert index_conversation(
+            conn, "alice", 2, "ok", "Done.", room_namespace="channel:r") == 1
+        assert rows(conn) == sorted([("channel:r", None, "1"), ("alice", None, "2")], key=str)
+
+    def test_a_text_both_already_read_is_not_written(self, conn, embeds):
+        for task_id in (1, 2):
+            count = index_conversation(
+                conn, "alice", task_id, "ok", "Done.", room_namespace="channel:r")
+        assert count == 0
+        assert rows(conn) == [("alice", "channel:r", "1")]
+
+    def test_a_correspondents_text_a_room_reads_through_a_member(self, conn, embeds):
+        index_conversation(conn, "alice", 1, "ok", "Done.", room_namespace="channel:r")
+        assert index_conversation(conn, "channel:r", 2, "ok", "Done.") == 0
+        assert rows(conn) == [("alice", "channel:r", "1")]
+
+    def test_a_text_twice_in_one_turn_is_one_row(self, conn, embeds):
+        assert _insert_chunks(
+            conn, "alice", "conversation", "1", ["ok", "ok"], room_namespace="channel:r") == 1
+        assert rows(conn) == [("alice", "channel:r", "1")]
+
+    def test_a_rooms_own_row_has_the_columns_of_a_joined_one(self, conn, embeds):
+        index_conversation(conn, "alice", 1, "ok", "Done.")
+        for user, task_id, room in (("alice", 2, "channel:r"), ("bob", 3, "channel:s")):
+            index_conversation(
+                conn, user, task_id, "ok", "Done.", {"k": "v"}, topic="work",
+                entities=["acme"], valid_until="2027-01-01", room_namespace=room)
+        assert rows(conn) == sorted([
+            ("alice", None, "1"), ("channel:r", None, "2"), ("bob", "channel:s", "3"),
+        ], key=str)
+        stored = conn.execute(
+            "SELECT source_type, chunk_index, content, topic, entities, valid_until, metadata_json "
+            "FROM memory_chunks WHERE source_id != '1' ORDER BY id").fetchall()
+        assert [tuple(r) for r in stored] == [
+            ("conversation", 0, "User: ok\n\nBot: Done.", "work", '["acme"]', "2027-01-01",
+             json.dumps({"k": "v", "task_id": task_id}))
+            for task_id in ("2", "3")
+        ]
+
+    @pytest.mark.parametrize("first", [
+        # The two shapes one text can be in: one row for both, or a row each.
+        [("alice", "channel:r")], [("alice", None), ("channel:r", None)],
+    ])
+    def test_a_missing_vector_is_filled_in_for_either_reader(
+        self, conn, embeds, monkeypatch, first,
+    ):
+        monkeypatch.setattr(memory_search, "ensure_vec_table", lambda conn: False)
+        for namespace, room in first:
+            index_conversation(conn, namespace, 1, "ok", "Done.", room_namespace=room)
+        assert _with_a_vector(conn) == set()
+        monkeypatch.setattr(memory_search, "ensure_vec_table", lambda conn: True)
+        assert index_conversation(
+            conn, "alice", 2, "ok", "Done.", room_namespace="channel:r") == 0
+        assert _with_a_vector(conn) == _ids(conn)
+        assert len(_ids(conn)) == len(first)
+
+    def test_a_vector_missing_from_the_room_is_filled_in_by_the_room(self, conn, embeds):
+        index_conversation(conn, "alice", 1, "ok", "Done.", room_namespace="channel:r")
+        conn.execute("DELETE FROM memory_chunks_vec")
+        index_conversation(conn, "channel:r", 2, "ok", "Done.")
+        assert _with_a_vector(conn) == _ids(conn)
+
+
+class TestWritingAFile:
+    @pytest.mark.parametrize("source_type", ["channel_memory", "channel_memory_durable"])
+    def test_a_rooms_file_never_names_a_second_reader(self, conn, embeds, source_type):
+        index_file(conn, "channel:r", "/r/2026-12-01.md", "a note", source_type)
+        assert rows(conn) == [("channel:r", None, "/r/2026-12-01.md")]
+
+    def test_a_note_the_room_reads_as_a_turn_is_not_written(self, conn, embeds):
+        _insert_chunks(
+            conn, "alice", "conversation", "1", ["a note"], room_namespace="channel:r")
+        assert index_file(
+            conn, "channel:r", "/r/2026-12-01.md", "a note", "channel_memory") == 0
+        assert rows(conn) == [("alice", "channel:r", "1")]
+
+
+class TwoRowModel:
+    """The index as it was with a row per namespace, which the shared row has to
+    look like from outside.
+
+    Every namespace keeps a list of its own: one entry per text, and the first
+    source to bring a text keeps it. No entry knows of another namespace's.
+    """
+
+    def __init__(self):
+        self.lists = {}
+        self.tasks = {}
+
+    def write(self, namespaces, source, texts, *, age, kind="conversation"):
+        for namespace in namespaces:
+            entries = self.lists.setdefault(namespace, {})
+            for text in texts:
+                if text not in entries:
+                    entries[text] = {"source": source, "kind": kind, "age": age}
+
+    def drop(self, namespace, condition):
+        self.lists[namespace] = {
+            text: entry for text, entry in self.lists.get(namespace, {}).items()
+            if not condition(text, entry)
+        }
+
+    def drop_turns(self, sources):
+        for namespace in self.lists:
+            self.drop(namespace, lambda _text, entry:
+                      entry["kind"] == "conversation" and entry["source"] in sources)
+
+    def reads(self, namespace):
+        return {(_content_hash(text), entry["source"])
+                for text, entry in self.lists.get(namespace, {}).items()}
+
+
+class World:
+    """The real index and the model, with every step taken on both.
+
+    A step is a function in `STEPS` that changes the index through the code
+    under test and the model by the old rule, or not at all where no namespace
+    is to see a difference.
+    """
+
+    USERS = ("alice", "bob")
+    # Each half is a chunk, and the overlap between the two is filler, so a
+    # turn can repeat one half of an earlier one and not the other.
+    ASKED = ["ok", *(f"question {i} " + "filler " * 300 for i in range(6))]
+    ANSWERED = ["Done.", *(f"answer {i} " + "filler " * 300 for i in range(6))]
+
+    def __init__(self, conn, seed):
+        self.conn, self.rng, self.model = conn, random.Random(seed), TwoRowModel()
+        # In the order they came, not sorted: room tokens are random, and a
+        # seed has to give one run.
+        self.rooms, self.namespaces = [], list(self.USERS)
+        self.seen = Counter()
+        self.texts = {}
+        for shared in (True, True, False):
+            self.open_room(shared)
+
+    def open_room(self, shared):
+        token = _own_room(self.conn, "Plans")
+        if shared:
+            db.add_web_room_member(self.conn, token, "bob")
+        self.rooms.append((token, shared))
+        self.namespaces.append(f"channel:{token}")
+
+    def room(self):
+        return self.rng.choice(self.rooms)[0]
+
+    def words(self):
+        asked, answered = self.rng.choice(self.ASKED), self.rng.choice(self.ANSWERED)
+        texts = chunk_text(f"User: {asked}\n\nBot: {answered}")
+        assert len(texts) == (1 if "ok" == asked or "Done." == answered else 2)
+        self.texts.update((_content_hash(text), text) for text in texts)
+        return asked, answered, texts
+
+    def task(self, user, room, source_type="web"):
+        task_id = db.create_task(
+            self.conn, prompt="p", user_id=user, source_type=source_type,
+            conversation_token=room)
+        self.model.tasks[str(task_id)] = (room, source_type)
+        return task_id
+
+    def newest(self):
+        return self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM memory_chunks").fetchone()[0]
+
+    def set_age(self, newest):
+        """Give the rows written since `newest` one age in days, and return it."""
+        age = self.rng.randrange(100) + 0.5
+        when = datetime.now(timezone.utc) - timedelta(days=age)
+        self.conn.execute(
+            "UPDATE memory_chunks SET created_at = ? WHERE id > ?",
+            (when.strftime("%Y-%m-%d %H:%M:%S"), newest))
+        self.conn.commit()
+        return age
+
+    def turn(self, task_id, *writes, words=None):
+        """One turn, indexed by one `(namespace, room or None)` write or more."""
+        asked, answered, texts = words or self.words()
+        newest = self.newest()
+        for namespace, room in writes:
+            index_conversation(
+                self.conn, namespace, task_id, asked, answered, room_namespace=room)
+        readers = [n for write in writes for n in write if n]
+        self.model.write(readers, str(task_id), texts, age=self.set_age(newest))
+
+    def check(self, step):
+        conn = self.conn
+        stored = {n for row in conn.execute(
+            "SELECT user_id, room_namespace FROM memory_chunks") for n in row if n}
+        assert stored <= set(self.namespaces), step
+        for namespace in self.namespaces:
+            assert read_set(conn, namespace) == self.model.reads(namespace), (step, namespace)
+        assert _with_a_vector(conn) == _ids(conn), step
+        self.note_the_shapes()
+
+    def note_the_shapes(self):
+        """What the run went through, so that a run that tested little fails."""
+        shapes = self.conn.execute(
+            "SELECT source_id, room_namespace IS NOT NULL, user_id LIKE 'channel:%' "
+            "FROM memory_chunks WHERE source_type = 'conversation'").fetchall()
+        joined = {r[0] for r in shapes if r[1]}
+        rooms_own = {r[0] for r in shapes if r[2]}
+        self.seen["a joined row"] += bool(joined)
+        self.seen["a turn split between a joined row and the room's own"] += bool(joined & rooms_own)
+
+
+def own_turn_in_a_room(world):
+    user, room = world.rng.choice(world.USERS), world.room()
+    world.turn(world.task(user, room), (user, f"channel:{room}"))
+
+
+def own_turn_without_a_room(world):
+    user = world.rng.choice(world.USERS)
+    world.turn(world.task(user, None), (user, None))
+
+
+def correspondents_turn(world):
+    room = world.room()
+    world.turn(world.task("alice", room, "email"), (f"channel:{room}", None))
+
+
+def job_whose_answer_went_elsewhere(world):
+    """A shared room does not read it; a room of the user's own does, and can
+    be shared later."""
+    room, shared = world.rng.choice(world.rooms)
+    world.turn(world.task("alice", room, "scheduled"),
+               ("alice", None if shared else f"channel:{room}"))
+
+
+def room_shared_later(world):
+    for number, (token, shared) in enumerate(world.rooms):
+        if not shared:
+            db.add_web_room_member(world.conn, token, "bob")
+            world.rooms[number] = (token, True)
+            return
+
+
+def turn_from_an_older_release(world):
+    """Two rows for one turn, a job's among them."""
+    user, room = world.rng.choice(world.USERS), world.room()
+    source_type = world.rng.choice(["web", "scheduled"])
+    world.turn(world.task(user, room, source_type), (user, None), (f"channel:{room}", None))
+
+
+def reindex_of_a_turn(world):
+    """`reindex_all`: a turn its user no longer reads all of, written again
+    under the user alone."""
+    user, room, words = world.rng.choice(world.USERS), world.room(), world.words()
+    task_id = world.task(user, room)
+    world.turn(task_id, (user, f"channel:{room}"), words=words)
+    release_some(world, user)
+    world.turn(task_id, (user, None), words=words)
+
+
+def note_in_a_namespace(world):
+    """A dated memory written, or written again with another text."""
+    room = f"channel:{world.room()}"
+    namespace, kind = world.rng.choice([
+        (room, "channel_memory"), (world.rng.choice(world.USERS), "memory_file")])
+    text = world.rng.choice(list(world.texts.values()) or ["a note"])
+    path = f"/notes/{namespace[-6:]}/{world.rng.randrange(3)}.md"
+    texts = chunk_text(text)
+    world.texts.update((_content_hash(t), t) for t in texts)
+    newest = world.newest()
+    index_file(world.conn, namespace, path, text, kind)
+    age = world.set_age(newest)
+    world.model.drop(namespace, lambda _text, entry:
+                     (entry["kind"], entry["source"]) == (kind, path))
+    world.model.write([namespace], path, texts, age=age, kind=kind)
+
+
+def retention_of_a_namespace(world):
+    namespace = world.rng.choice(world.namespaces)
+    days = world.rng.choice([60, 75, 90])
+    before = len(world.model.reads(namespace))
+    lost = cleanup_old_chunks(world.conn, namespace, days)
+    world.model.drop(namespace, lambda _text, entry: entry["age"] > days)
+    assert lost == before - len(world.model.reads(namespace))
+
+
+def release_some(world, namespace=None):
+    """One namespace lets go of a few rows, asked for some it does not read too."""
+    namespace = namespace or world.rng.choice(world.namespaces)
+    stored = [tuple(r) for r in world.conn.execute(
+        "SELECT id, content_hash, source_id, user_id, room_namespace FROM memory_chunks")]
+    picked = world.rng.sample(stored, len(stored) // 4)
+    release_chunk_ids(world.conn, namespace, [r[0] for r in picked])
+    world.conn.commit()
+    lost = {r[1:3] for r in picked if namespace in r[3:]}
+    world.model.drop(namespace, lambda text, entry: (_content_hash(text), entry["source"]) in lost)
+
+
+def deleted_message(world):
+    turns = [r[0] for r in world.conn.execute(
+        "SELECT DISTINCT source_id FROM memory_chunks WHERE source_type = 'conversation' "
+        "ORDER BY source_id")]
+    if turns:
+        task_id = world.rng.choice(turns)
+        delete_turn_chunks(world.conn, int(task_id))
+        world.conn.commit()
+        world.model.drop_turns({task_id})
+
+
+def deleted_task_rows(world):
+    """Task retention, after which only the index says where a turn ran."""
+    for task_id in world.rng.sample(sorted(world.model.tasks), len(world.model.tasks) // 2):
+        world.conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        del world.model.tasks[task_id]
+    world.conn.commit()
+
+
+def deleted_room(world):
+    token, shared = world.rng.choice(world.rooms)
+    db._delete_room_rows(world.conn, token)
+    model, namespace = world.model, f"channel:{token}"
+    ran_here = {t for t, (room, _type) in model.tasks.items() if room == token}
+    ran_here |= {e["source"] for e in model.lists.get(namespace, {}).values()
+                 if e["kind"] == "conversation"}
+    model.drop(namespace, lambda _text, _entry: True)
+    model.drop_turns(ran_here)
+    model.tasks = {t: of for t, of in model.tasks.items() if of[0] != token}
+    world.rooms.remove((token, shared))
+    world.open_room(shared=world.rng.random() < 0.5)
+    world.conn.commit()
+
+
+def unposted_jobs(world):
+    """The daily pass over jobs that shared rooms were not shown."""
+    forget_unposted_jobs(world.conn)
+    for token, shared in world.rooms:
+        jobs = {t for t, of in world.model.tasks.items() if of == (token, "scheduled")}
+        if shared:
+            world.model.drop(f"channel:{token}", lambda _text, entry:
+                             entry["kind"] == "conversation" and entry["source"] in jobs)
+
+
+def removed_user(world):
+    """Everything one user reads, as `removal_archive.archive_memory` lets it go."""
+    user = world.rng.choice(world.USERS)
+    ids = [r[0] for r in world.conn.execute(
+        "SELECT id FROM memory_chunks WHERE user_id = ?", (user,))]
+    release_chunk_ids(world.conn, user, ids)
+    world.conn.commit()
+    world.model.drop(user, lambda _text, _entry: True)
+
+
+# Each step and how often it comes up. A step acts on the index and on the model.
+STEPS = {
+    own_turn_in_a_room: 30,
+    own_turn_without_a_room: 6,
+    correspondents_turn: 6,
+    job_whose_answer_went_elsewhere: 8,
+    room_shared_later: 3,
+    turn_from_an_older_release: 8,
+    reindex_of_a_turn: 4,
+    note_in_a_namespace: 6,
+    retention_of_a_namespace: 8,
+    release_some: 8,
+    deleted_message: 6,
+    deleted_task_rows: 4,
+    deleted_room: 5,
+    unposted_jobs: 4,
+    removed_user: 2,
+}
+
+
+class TestAgainstTheRulesOfTwoRows:
+    @pytest.mark.parametrize("seed", range(6))
+    def test_every_namespace_reads_what_it_did(self, conn, embeds, seed):
+        world = World(conn, seed)
+        steps = world.rng.choices(list(STEPS), weights=list(STEPS.values()), k=700)
+        for number, step in enumerate(steps):
+            step(world)
+            world.check(f"seed {seed}, step {number}, {step.__name__}")
+        assert set(steps) == set(STEPS)
+        assert all(count > 200 for count in world.seen.values()) and len(world.seen) == 2, world.seen

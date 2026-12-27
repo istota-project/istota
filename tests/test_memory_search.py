@@ -1117,9 +1117,10 @@ class TestSearch:
 class TestCrossNamespaceDedup:
     """ISSUE-471 — the user- and channel-namespace copies of one exchange are one memory.
 
-    `scheduler` indexes a completed task under the user *and* under
-    `channel:<token>`, and `_recall_memories` searches both in one call, so for
-    the task's own author both rows are in scope for the same query. They are
+    An older release indexed a completed task under the user *and* under
+    `channel:<token>`, and a text repeated in another room still makes two rows.
+    `_recall_memories` searches both namespaces in one call, so for the task's
+    own author both rows are in scope for the same query. They are
     byte-identical text, so they fuse to adjacent scores and both land in the
     result — spending two slots of a small fixed recall budget on one memory.
     """

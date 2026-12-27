@@ -3281,7 +3281,7 @@ def maintain_channel_memory(
             _reindex_channel_durable(config, conn, conversation_token)
 
     # Clean up old ephemeral memory_chunks for this channel: the dated files'
-    # rows and the room's copy of each indexed turn (ISSUE-1093), which the
+    # rows and the room's half of each indexed turn (ISSUE-1093), which the
     # user's own retention never reaches. channel_memory_durable (CHANNEL.md)
     # is outside the ephemeral types — it refreshes on edit, like USER.md.
     # Every alias recall reads too, such as a phone room's pre-room hash token.
