@@ -9039,6 +9039,8 @@ const secretLinkHandler: MockHandler = ({ url, method }) => {
     return { state: 'live', intent: 'job_approval', ...common };
   if (MOCK_RELIC_LINKS[token] && !mockRelicSpent.has(token))
     return { state: 'live', intent: 'relic_device', ...common };
+  if (MOCK_SHARE_LINKS[token] && !mockShareSpent.has(token))
+    return { state: 'live', intent: 'relic_share', ...common };
   return { __status: 404, state: 'dead', ...common };
 };
 
@@ -9105,8 +9107,8 @@ const googleLinkHandler: MockHandler = ({ url, method, body }) => {
 // ---- The link that opens a relic on one device (`routes/(public)/secret`) ----
 // Open `/istota/secret?token=mock-relic` (with the caution most of these
 // links carry), `mock-relic-used` (used in another browser), `mock-relic-full`
-// (ten devices already) or `mock-relic-other` (another account's). The mock
-// serves no relic, so allowing on `mock-relic` ends on an address with nothing.
+// (ten devices already) or `mock-relic-other` (another account's). Allowing on
+// `mock-relic` ends on the mock's own relic (`relicPageHandler`).
 const MOCK_RELIC_ADDRESS = '/istota/relics/0123456789abcdef/';
 const MOCK_RELIC_LINKS: Record<string, Record<string, unknown>> = {
   'mock-relic': {
@@ -9147,6 +9149,136 @@ const relicDeviceHandler: MockHandler = ({ url, method, body }) => {
   return { state: 'redirect', ...common, redirect: MOCK_RELIC_ADDRESS };
 };
 
+// ---- The link that shares a relic (`routes/(public)/secret`) ----
+// Open `/istota/secret?token=mock-share` (with the caution), `mock-share-again`
+// (shared already, and no chat to send the address to), `mock-share-changed`
+// (saved again since), `mock-share-late` (saved again before the tap) or
+// `mock-share-other` (another account's). The preview and the public address
+// they lead to are `relicPageHandler`'s.
+const MOCK_SHARE_LINKS: Record<string, Record<string, unknown>> = {
+  'mock-share': {
+    caution:
+      'This link was requested partway through other work. Only continue if you want other people to be able to open the page it names.',
+  },
+  'mock-share-again': { shared: true },
+  'mock-share-changed': { changed: true },
+  'mock-share-late': { late: true },
+  'mock-share-other': { other_account: true },
+};
+const mockShareSpent = new Set<string>();
+
+const relicShareHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/relic-share')) return undefined;
+  const common = { bot_name: 'Istota' };
+  const sent = (body ?? {}) as Record<string, string>;
+  const token =
+    method === 'GET'
+      ? (new URL(url, 'http://mock').searchParams.get('token') ?? '')
+      : (sent.token ?? '');
+  const link = MOCK_SHARE_LINKS[token];
+  const view = method === 'GET' ? { ...common, mark: null, csrf: 'mock-csrf' } : common;
+  if (!link || mockShareSpent.has(token)) return { __status: 400, state: 'dead', ...view };
+  if (link.other_account) return { __status: 403, state: 'other_account', ...view };
+  if (method === 'GET') {
+    if (link.changed) return { state: 'changed', ...view };
+    return {
+      state: 'pending',
+      ...view,
+      relic: {
+        title: 'Trip plan',
+        preview: `/istota/relics/preview/${token}/`,
+        source: `/istota/relics/preview/${token}/source`,
+        shared: !!link.shared,
+      },
+      expires: '11:14 UTC',
+      caution: link.caution ?? null,
+    };
+  }
+  if (sent.action === 'cancel') {
+    mockShareSpent.add(token);
+    return { state: 'cancelled', ...common };
+  }
+  if (link.late) return { __status: 409, state: 'changed', ...common };
+  mockShareSpent.add(token);
+  return {
+    state: 'shared',
+    ...common,
+    address: `https://istota.example.com/r/${mockToken()}`,
+    sent: !link.shared,
+  };
+};
+
+// ---- The relics themselves, and what a public link opens ----
+// The page around a relic is not the app's, so this serves the built one:
+// `npm run build:render` first. `/r/mock-share` is a shared relic, any other
+// `/r/` address a link that opens nothing, `/r/mock-old` what an old browser
+// gets. `/istota/relics/preview/<token>/` is the owner's look before sharing,
+// `/istota/relics/<id>/` the owner's own.
+const MOCK_RELIC_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Trip plan</title>
+<style>body{font:1rem/1.5 system-ui;max-width:34rem;margin:0 auto;padding:1.5rem;background:#fbf7f0;color:#2b2118}
+textarea{width:100%;box-sizing:border-box;font:inherit}</style></head><body><h1>Trip plan</h1>
+<p>Four days by train, with one change. <a href="https://example.com/timetable">The timetable</a></p>
+<label for="notes">Notes</label><textarea id="notes" rows="6"></textarea>
+<script>const notes=document.getElementById('notes');notes.value=localStorage.getItem('notes')||'';
+notes.addEventListener('input',()=>localStorage.setItem('notes',notes.value));</script></body></html>`;
+
+const isMockRelicPage = (url: string) =>
+  url.startsWith('/r/') || /^\/istota\/relics\/[^/?]+/.test(url);
+
+const relicPageHandler: MockHandler = ({ url, method }) => {
+  if (method !== 'GET' || !isMockRelicPage(url)) return undefined;
+  const path = url.split('?')[0];
+  const text = (raw: string, type: string) => ({
+    __raw: raw,
+    __contentType: `text/${type}; charset=utf-8`,
+    __disposition: 'inline',
+    __headers: { 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' },
+  });
+  const asset = /^\/istota\/relics\/viewer\.(js|css)$/.exec(path)?.[1];
+  if (asset) {
+    const file = resolve(__mockDir, 'build-render/relic-viewer', `viewer.${asset}`);
+    return text(readFileSync(file, 'utf-8'), asset === 'js' ? 'javascript' : 'css');
+  }
+  if (path.endsWith('/version')) return { version: '1', device: false };
+  if (path.endsWith('/source')) return text(MOCK_RELIC_HTML, 'plain');
+  if (path.endsWith('/document')) {
+    const storage = readFileSync(resolve(__mockDir, '../src/istota/relics/storage.js'), 'utf-8');
+    const saved = path.startsWith('/r/') ? 'null' : '[]';
+    const script = `<script>${storage}(${saved}, 1048576, 500);</script>`;
+    return text(MOCK_RELIC_HTML.replace('<head>', `<head>${script}`), 'html');
+  }
+  const open = {
+    state: 'open',
+    title: 'Trip plan',
+    sandbox: 'allow-scripts allow-modals',
+    document: `${path.replace(/\/$/, '')}/document`,
+    bot_name: 'Istota',
+  };
+  const view = path.startsWith('/istota/relics/preview/')
+    ? { ...open, shared: null }
+    : path.startsWith('/istota/')
+      ? {
+          ...open,
+          version: '1',
+          data: `${path}data`,
+          check: `${path}version`,
+          sign_in: '/istota/login',
+          device: false,
+        }
+      : path === '/r/mock-share'
+        ? { ...open, shared: '0123456789abcdef' }
+        : { state: path === '/r/mock-old' ? 'old_browser' : 'ended', bot_name: 'Istota' };
+  return text(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Trip plan</title>
+<link rel="stylesheet" href="/istota/relics/viewer.css">
+<script type="module" src="/istota/relics/viewer.js"></script></head>
+<body><main data-view='${JSON.stringify(view)}'></main></body></html>`,
+    'html',
+  );
+};
+
 // ---- The Relics page (`routes/relics`) ----
 /**
  * `/relics` lists one relic for each state: one with ten devices and so no room
@@ -9158,6 +9290,10 @@ const relicDeviceHandler: MockHandler = ({ url, method, body }) => {
  *   - "Shopping list": its link expires after 10 seconds.
  *   - A sixth unused link is refused, as on the server: open Add a device on six
  *     relics in a row.
+ *
+ * "Reading log" is shared, the long title too with an older version, "School
+ * timetable" with later versions and no end, "Chores" by a copy that is gone.
+ * The first Share on "Vocabulary trainer" finds it saved again meanwhile.
  *
  * `VITE_MOCK_RELICS=empty` starts with none (removing them all gets there too),
  * `local` is an install whose links open on its own computer alone, and `off` is
@@ -9176,6 +9312,15 @@ interface MockRelic {
   saved_at: string;
   missing: boolean;
   devices: { id: number; label: string; added_at: string; last_used_at: string | null }[];
+  share: MockRelicShare | null;
+}
+
+interface MockRelicShare {
+  follows: boolean;
+  older: boolean;
+  missing: boolean;
+  expires_at: string | null;
+  shared_at: string;
 }
 
 const mockAgo = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
@@ -9187,6 +9332,17 @@ function mockRelicDevice(label: string, added: number, used: number | null) {
     label,
     added_at: mockAgo(added),
     last_used_at: used === null ? null : mockAgo(used),
+  };
+}
+
+function mockRelicShare(days: number | null, more: Partial<MockRelicShare> = {}): MockRelicShare {
+  return {
+    follows: false,
+    older: false,
+    missing: false,
+    expires_at: days === null ? null : mockAgo(-24 * days),
+    shared_at: mockAgo(40),
+    ...more,
   };
 }
 
@@ -9208,6 +9364,7 @@ function mockRelic(
     saved_at: mockAgo(hours),
     missing: false,
     devices,
+    share: null,
     ...more,
   };
 }
@@ -9216,11 +9373,18 @@ const mockRelics: MockRelic[] =
   MOCK_RELICS === 'empty'
     ? []
     : [
-        mockRelic(1, 'reading-log', 'Reading log', 0.3, [
-          mockRelicDevice('Safari on iPad', 30, 1),
-          mockRelicDevice('Chrome on Android', 700, 90),
-          mockRelicDevice('Safari on iPhone', 1300, null),
-        ]),
+        mockRelic(
+          1,
+          'reading-log',
+          'Reading log',
+          50,
+          [
+            mockRelicDevice('Safari on iPad', 30, 1),
+            mockRelicDevice('Chrome on Android', 700, 90),
+            mockRelicDevice('Safari on iPhone', 1300, null),
+          ],
+          { share: mockRelicShare(28) },
+        ),
         mockRelic(2, 'trip-plan', 'Trip plan', 5),
         mockRelic(
           3,
@@ -9234,6 +9398,7 @@ const mockRelics: MockRelic[] =
               3,
             ),
           ],
+          { share: mockRelicShare(6, { older: true }) },
         ),
         mockRelic(
           4,
@@ -9247,6 +9412,7 @@ const mockRelics: MockRelic[] =
               i * 7 + 1,
             ),
           ),
+          { share: mockRelicShare(null, { follows: true }) },
         ),
         mockRelic(5, 'recipes', 'Recipes', 200, [mockRelicDevice('Safari on iPhone', 500, 210)], {
           missing: true,
@@ -9254,17 +9420,50 @@ const mockRelics: MockRelic[] =
         mockRelic(6, 'shopping', 'Shopping list', 260, [
           mockRelicDevice('Chrome on Android', 300, 261),
         ]),
-        mockRelic(7, 'chores', 'Chores', 400),
+        mockRelic(7, 'chores', 'Chores', 400, [], {
+          share: mockRelicShare(20, { missing: true }),
+        }),
         mockRelic(8, 'words', 'Vocabulary trainer', 900),
       ];
 
 /** The unused links by relic: when each was made and when it ends. */
 const mockRelicLive = new Map<string, { made: number; ends: number }>();
 
-const relicsHandler: MockHandler = ({ url, method }) => {
+let mockSavedMeanwhile = true;
+
+function mockShareState(relic: MockRelic) {
+  const origin = MOCK_RELICS === 'local' ? 'http://127.0.0.1:8181' : 'https://istota.example.com';
+  return {
+    digest: relic.missing ? null : `${relic.id}${mockSavedMeanwhile ? '' : '-saved-again'}`,
+    share: relic.share && {
+      ...relic.share,
+      address: `${origin}/r/${relic.id.replaceAll('0', 'Rk7')}`,
+    },
+    this_computer_only: MOCK_RELICS === 'local',
+  };
+}
+
+function mockShare(relic: MockRelic, sent: { version?: string; days?: number | null }) {
+  if (relic.name === 'words' && mockSavedMeanwhile) {
+    mockSavedMeanwhile = false;
+    return {
+      __status: 409,
+      error: 'changed',
+      detail:
+        'This relic was saved again while you were looking at it. Look at it again, then share it.',
+    };
+  }
+  relic.share = {
+    ...mockRelicShare(sent.days ?? null, { follows: sent.version === 'later' }),
+    shared_at: mockAgo(0),
+  };
+  return mockShareState(relic);
+}
+
+const relicsHandler: MockHandler = ({ url, method, body }) => {
   const match = url
     .split('?')[0]
-    .match(/^\/istota\/api\/relics(?:\/([^/]+)(?:\/(device-link|devices\/(\d+)))?)?$/);
+    .match(/^\/istota\/api\/relics(?:\/([^/]+)(?:\/(share|device-link|devices\/(\d+)))?)?$/);
   if (!match) return undefined;
   const gone = { __status: 404, error: 'not_found', detail: 'There is no such item.' };
   if (MOCK_RELICS === 'off') return gone;
@@ -9291,6 +9490,13 @@ const relicsHandler: MockHandler = ({ url, method }) => {
     const index = relic.devices.findIndex((device) => device.id === Number(deviceId));
     if (index < 0) return gone;
     relic.devices.splice(index, 1);
+    return { __status: 204 };
+  }
+  if (what === 'share') {
+    if (method === 'GET') return mockShareState(relic);
+    if (method === 'POST') return mockShare(relic, body ?? {});
+    if (!relic.share) return gone;
+    relic.share = null;
     return { __status: 204 };
   }
   if (what !== 'device-link' || method !== 'POST') return undefined;
@@ -11994,6 +12200,8 @@ const handlers: MockHandler[] = [
   credentialLinkHandler,
   googleLinkHandler,
   relicDeviceHandler,
+  relicShareHandler,
+  relicPageHandler,
   relicsHandler,
   publicContextHandler,
   signInHandler,
@@ -25429,7 +25637,8 @@ export function mockApi(): Plugin {
           !req.url?.startsWith('/istota/api/') &&
           !req.url?.startsWith('/istota/money/api/') &&
           !req.url?.startsWith('/istota/public/api/') &&
-          !(req.url === '/istota/logout' && req.method === 'POST')
+          !(req.url === '/istota/logout' && req.method === 'POST') &&
+          !isMockRelicPage(req.url ?? '')
         )
           return next();
 

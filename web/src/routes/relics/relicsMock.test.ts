@@ -28,6 +28,24 @@ function mockServer() {
     });
 }
 
+it('has a share in every state, and shares and stops as the server does', async () => {
+  const request = mockServer();
+  const list = async () => (await request('GET', '/relics')).body.relics as Relic[];
+  const relics = await list();
+  const shares = relics.map((relic) => relic.share).filter((share) => share !== null);
+  for (const state of ['follows', 'older', 'missing'] as const)
+    expect(shares.some((share) => share[state])).toBe(true);
+  expect(shares.some((share) => share.expires_at === null)).toBe(true);
+  const path = `/relics/${relics.find((relic) => !relic.share && !relic.missing)!.id}/share`;
+  expect((await request('GET', path)).body.share).toBeNull();
+  const made = (await request('POST', path)).body;
+  expect(Object.keys(made).sort()).toEqual(['digest', 'share', 'this_computer_only']);
+  expect(made.share.address).toMatch(/\/r\//);
+  expect(JSON.stringify(await list())).not.toContain('/r/');
+  expect((await request('DELETE', path)).status).toBe(204);
+  expect((await request('DELETE', path)).status).toBe(404);
+});
+
 it('has a relic in every state, and takes links and removals as the server does', async () => {
   const request = mockServer();
   const { relics, max_devices } = (await request('GET', '/relics')).body as {

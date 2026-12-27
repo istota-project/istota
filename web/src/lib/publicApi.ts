@@ -278,7 +278,12 @@ export function setPassword(
 
 /** The secret links the page at `/istota/secret` renders. */
 export type SecretLinkIntent =
-  'credential' | 'draft_review' | 'google_connect' | 'job_approval' | 'relic_device';
+  | 'credential'
+  | 'draft_review'
+  | 'google_connect'
+  | 'job_approval'
+  | 'relic_device'
+  | 'relic_share';
 
 /** `live` with the link's `intent`, else `dead` and the convention's own states. */
 export interface SecretLinkAnswer {
@@ -458,6 +463,55 @@ export async function relicOpensHere(address: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// ---- The link that shares a relic ---------------------------------------------
+
+/** The relic a link would share. The two addresses work as long as the link does. */
+export interface RelicToShare {
+  title: string;
+  /** The page as a visitor gets it. */
+  preview: string;
+  /** Its HTML, as text. */
+  source: string;
+  /** Whether it has a public link now, which sharing keeps. */
+  shared: boolean;
+}
+
+/**
+ * `pending` (with `relic`, `expires` and `caution`), `changed` once the relic
+ * was saved again, `dead`, `other_account`, and the convention's own states.
+ */
+export interface RelicShareAnswer {
+  relic?: RelicToShare;
+  expires?: string;
+  caution?: string | null;
+}
+
+/**
+ * `shared` with the public `address`, and whether it is `sent` to the user's
+ * chat too; `cancelled`; `changed`, `dead`, `other_account`, and the
+ * convention's own states.
+ */
+export interface RelicShareResult {
+  address?: string;
+  sent?: boolean;
+}
+
+export type ShareVersion = 'this' | 'later';
+export type ShareDays = '7' | '30' | 'none';
+
+export function getRelicShare(token: string): Promise<PublicAnswer & RelicShareAnswer> {
+  return publicGet<RelicShareAnswer>('/relic-share', { token });
+}
+
+export function answerRelicShare(
+  token: string,
+  action: 'share' | 'cancel',
+  choices: { version: ShareVersion; days: ShareDays },
+  csrf: string,
+): Promise<PublicAnswer & RelicShareResult> {
+  return publicPost<RelicShareResult>('/relic-share', { token, action, ...choices }, csrf);
 }
 
 // ---- The held-mail review link ---------------------------------------------

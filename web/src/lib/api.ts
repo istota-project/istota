@@ -2798,6 +2798,19 @@ export interface RelicDevice {
   last_used_at: string | null;
 }
 
+/** A relic's public link, as the list says it: not where it opens. */
+export interface RelicShare {
+  /** Serves later versions too, rather than a copy of the one shared. */
+  follows: boolean;
+  /** Visitors get an earlier version than the relic has now. */
+  older: boolean;
+  /** What it serves is gone, so it opens nothing until it is shared again. */
+  missing: boolean;
+  /** Null until somebody stops it. */
+  expires_at: string | null;
+  shared_at: string;
+}
+
 /** A page Istota made for the user. */
 export interface Relic {
   id: string;
@@ -2811,6 +2824,7 @@ export interface Relic {
   /** Its file is gone, so it opens nothing until it is saved again. */
   missing: boolean;
   devices: RelicDevice[];
+  share: RelicShare | null;
 }
 
 export interface RelicList {
@@ -2828,6 +2842,14 @@ export interface RelicDeviceLink {
   this_computer_only: boolean;
   /** The devices there were when the link was made: a later one came through it. */
   devices: RelicDevice[];
+}
+
+/** What the relic is now, and its share with the address. */
+export interface RelicShareState {
+  /** Names the version sharing would share; null when its file is gone. */
+  digest: string | null;
+  share: (RelicShare & { address: string | null }) | null;
+  this_computer_only: boolean;
 }
 
 /** The caller's relics, the last saved first. 404 while `[relics]` is off. */
@@ -2848,6 +2870,37 @@ export function removeRelicDevice(id: string, deviceId: number): Promise<void> {
 /** Make a link for one more device. It ends the relic's last unused one. */
 export function createRelicDeviceLink(id: string): Promise<RelicDeviceLink> {
   return apiFetch(`/relics/${encodeURIComponent(id)}/device-link`, { method: 'POST' });
+}
+
+/** A relic's HTML as text, for a link. */
+export function relicSourceAddress(id: string): string {
+  return `${base}/api/relics/${encodeURIComponent(id)}/source`;
+}
+
+export function getRelicShare(id: string): Promise<RelicShareState> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/share`);
+}
+
+/**
+ * Give a relic a public link, or its link another version or end. 409 `changed`
+ * when `digest` is not the version it has now.
+ */
+export function shareRelic(
+  id: string,
+  digest: string,
+  version: 'this' | 'later',
+  days: 7 | 30 | null,
+): Promise<RelicShareState> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ digest, version, days }),
+  });
+}
+
+/** End a relic's public link for good. */
+export function unshareRelic(id: string): Promise<void> {
+  return apiFetch(`/relics/${encodeURIComponent(id)}/share`, { method: 'DELETE' });
 }
 
 /** Revoke one device token, leaving the phone's location token alone. 404 for a row that is not the caller's. */

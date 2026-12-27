@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
-import type { Relic, RelicDevice } from '$lib/api';
+import type { Relic, RelicDevice, RelicShare } from '$lib/api';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
@@ -37,6 +37,7 @@ function relic(more: Partial<Relic> = {}): Relic {
     saved_at: '2026-12-20T10:00:00Z',
     missing: false,
     devices: [],
+    share: null,
     ...more,
   };
 }
@@ -61,6 +62,7 @@ beforeEach(() => {
   lists(relic());
   api.removeRelic.mockResolvedValue(undefined);
   api.removeRelicDevice.mockResolvedValue(undefined);
+  api.unshareRelic.mockResolvedValue(undefined);
 });
 afterEach(() => {
   cleanup();
@@ -174,4 +176,75 @@ it('reads the list again when the page comes back into view', async () => {
   lists(relic({ devices: [device(3, 'Safari on iPad')] }));
   document.dispatchEvent(new Event('visibilitychange'));
   expect(await screen.findByText('Safari on iPad')).toBeInTheDocument();
+});
+
+function share(more: Partial<RelicShare> = {}): RelicShare {
+  return {
+    follows: false,
+    older: false,
+    missing: false,
+    expires_at: '2027-01-26T10:00:00Z',
+    shared_at: '2026-12-27T10:00:00Z',
+    ...more,
+  };
+}
+
+it('says which relics are shared, what of them and until when', async () => {
+  lists(
+    relic({ share: share() }),
+    relic({
+      id: '1'.repeat(16),
+      title: 'Chart',
+      share: share({ follows: true, expires_at: null }),
+    }),
+    relic({ id: '2'.repeat(16), title: 'Notes' }),
+  );
+  render(Relics);
+  const one = within(await article('Trip plan'));
+  expect(one.getByText(/One version/)).toHaveTextContent(/^One version · until .*(Jan|2027)/);
+  expect(one.queryByText(/older than yours/)).toBeNull();
+  const later = within(await article('Chart'));
+  expect(later.getByText(/This and later versions/)).toHaveTextContent('until you stop it');
+  expect(within(await article('Notes')).queryByText('Shared')).toBeNull();
+});
+
+it('says when the shared version is older, and when its copy is gone', async () => {
+  lists(
+    relic({ share: share({ older: true }) }),
+    relic({ id: '1'.repeat(16), title: 'Chart', share: share({ older: true, missing: true }) }),
+    // Nothing to share again until the file is back.
+    relic({ id: '2'.repeat(16), title: 'Notes', missing: true, share: share({ older: true }) }),
+  );
+  render(Relics);
+  expect(within(await article('Trip plan')).getByText(/older than yours/)).toBeInTheDocument();
+  const gone = within(await article('Chart'));
+  expect(gone.getByText(/the link opens nothing/)).toBeInTheDocument();
+  expect(gone.queryByText(/older than yours/)).toBeNull();
+  const lost = within(await article('Notes'));
+  expect(lost.queryByText(/older than yours/)).toBeNull();
+  expect(lost.queryByRole('button', { name: 'Share Notes' })).toBeNull();
+  expect(lost.getByRole('button', { name: 'Stop sharing Notes' })).toBeInTheDocument();
+});
+
+it('asks before it ends a link, from the row and from the dialog', async () => {
+  lists(relic({ share: share() }));
+  api.getRelicShare.mockResolvedValue({
+    digest: 'd1',
+    share: { ...share(), address: 'https://istota.example.invalid/r/tok' },
+    this_computer_only: false,
+  });
+  render(Relics);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Stop sharing Trip plan' }));
+  let dialog = within(await screen.findByRole('dialog', { name: 'Stop sharing' }));
+  expect(dialog.getByText(/for everyone who has it, for good/)).toBeVisible();
+  await fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Share Trip plan' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Stop sharing' }));
+  dialog = within(await screen.findByRole('dialog', { name: 'Stop sharing' }));
+  expect(api.unshareRelic).not.toHaveBeenCalled();
+  await fireEvent.click(dialog.getByRole('button', { name: 'Stop sharing' }));
+  await waitFor(() => expect(api.unshareRelic).toHaveBeenCalledWith('0123456789abcdef'));
+  expect(notices.notifySuccess).toHaveBeenCalledWith('No longer shared.');
 });

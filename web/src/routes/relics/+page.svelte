@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * Relics: the pages Istota made for this user, and the devices that may open
-   * each without signing in. A relic opens at an address of the server's own,
+   * each without signing in, and its public link. A relic opens at an address of the server's own,
    * outside the app's router, so its link is a full page load.
    */
   import { onDestroy, onMount } from 'svelte';
@@ -12,11 +12,13 @@
     getRelics,
     removeRelic,
     removeRelicDevice,
+    unshareRelic,
     type Relic,
     type RelicDevice,
     type RelicList,
   } from '$lib/api';
   import AddDeviceDialog from '$lib/components/relics/AddDeviceDialog.svelte';
+  import ShareDialog from '$lib/components/relics/ShareDialog.svelte';
   import { getCurrentUser } from '$lib/userContext';
   import {
     Alert,
@@ -44,6 +46,8 @@
   let loading = $state(true);
   let loadError = $state('');
   const adding = createConfirm<Relic>();
+  const sharing = createConfirm<Relic>();
+  const stopping = createConfirm<Relic>();
   const removing = createConfirm<Relic>();
   const removingDevice = createConfirm<{ relic: Relic; device: RelicDevice }>();
   const loads = latest();
@@ -109,6 +113,16 @@
     await remove(() => removeRelicDevice(relic.id, device.id), 'Device removed.');
   }
 
+  function askToStop(relic: Relic) {
+    sharing.open = false;
+    stopping.ask(relic);
+  }
+
+  async function confirmStop() {
+    const relic = stopping.target;
+    if (relic) await remove(() => unshareRelic(relic.id), 'No longer shared.');
+  }
+
   function isFull(relic: Relic): boolean {
     return relic.devices.length >= (data?.max_devices ?? Infinity);
   }
@@ -159,6 +173,12 @@
                 <Button
                   variant="secondary"
                   size="sm"
+                  ariaLabel="Share {relic.title}"
+                  onclick={() => sharing.ask(relic)}>Share</Button
+                >
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={isFull(relic)}
                   ariaLabel="Add a device to {relic.title}"
                   onclick={() => adding.ask(relic)}>Add a device</Button
@@ -179,8 +199,43 @@
             </Alert>
           {/if}
 
+          {#if relic.share}
+            {@const { share } = relic}
+            <div class="relic-part">
+              <h3>Shared</h3>
+              <ul class="divided-list">
+                <li class="relic-row">
+                  <div class="relic-text">
+                    <span>Anyone with the link</span>
+                    <span class="caption">
+                      {share.follows ? 'This and later versions' : 'One version'} · until
+                      <Timestamp value={share.expires_at} empty="you stop it" />
+                    </span>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    ariaLabel="Stop sharing {relic.title}"
+                    onclick={() => stopping.ask(relic)}>Stop</Button
+                  >
+                </li>
+              </ul>
+              {#if share.missing && !relic.missing}
+                <Alert appearance="inline">
+                  The shared copy is missing, so the link opens nothing. Share it again to bring the
+                  link back.
+                </Alert>
+              {:else if share.older && !relic.missing}
+                <p class="caption">
+                  The shared version is older than yours. Share it again to put the new one behind
+                  the same link.
+                </p>
+              {/if}
+            </div>
+          {/if}
+
           {#if relic.devices.length > 0}
-            <div class="relic-devices">
+            <div class="relic-part">
               <h3>Devices</h3>
               <ul class="divided-list">
                 {#each relic.devices as device (device.id)}
@@ -221,11 +276,32 @@
   onAuthLost={() => identity.expireSession()}
 />
 
+<ShareDialog
+  bind:open={sharing.open}
+  relic={sharing.target}
+  {botName}
+  onChanged={() => refresh({ quiet: true })}
+  onStop={askToStop}
+  onAuthLost={() => identity.expireSession()}
+/>
+
+<ConfirmDialog
+  bind:open={stopping.open}
+  title="Stop sharing"
+  message={stopping.target
+    ? `Stop sharing ${stopping.target.title}? Its link stops working for everyone who has it, for good. Sharing again makes a new one.`
+    : ''}
+  confirmLabel="Stop sharing"
+  busyLabel="Stopping…"
+  confirmVariant="danger"
+  onConfirm={confirmStop}
+/>
+
 <ConfirmDialog
   bind:open={removing.open}
   title="Remove relic"
   message={removing.target
-    ? `Remove ${removing.target.title}? The page is deleted with everything saved in it, and its devices can no longer open it. This cannot be undone.`
+    ? `Remove ${removing.target.title}? The page is deleted with everything saved in it, and its devices and its public link no longer open it. This cannot be undone.`
     : ''}
   confirmLabel="Remove"
   busyLabel="Removing…"
@@ -265,11 +341,12 @@
   }
 
   /* The card's own padding ends the list. */
-  .relic-devices li:last-child {
+  .relic-part li:last-child {
     padding-bottom: 0;
   }
 
-  .relic-devices > .caption {
+  .relic-part > :global(.banner),
+  .relic-part > .caption {
     margin-top: var(--space-2);
   }
 </style>
