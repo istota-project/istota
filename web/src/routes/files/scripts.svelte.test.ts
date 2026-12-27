@@ -66,6 +66,11 @@ const scripts: WorkspaceScriptsIndex = {
   sources: { scripts: 'ok', cron: 'ok', heartbeat: 'ok' },
 };
 
+const outline = {
+  ...scripts,
+  files: scripts.files.map((file) => ({ ...file, description: null })),
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
@@ -73,6 +78,7 @@ beforeEach(() => {
   api.getWorkspacePins.mockResolvedValue({ pins: [] });
   api.getWorkspaceConfigFiles.mockResolvedValue({ files: [] });
   api.getWorkspaceScripts.mockResolvedValue(scripts);
+  api.getWorkspaceScriptsOutline.mockResolvedValue(outline);
   api.getWorkspacePlaces.mockResolvedValue({
     places: [home, { ...home, id: 'linked:1', kind: 'linked', label: 'Shared folder' }],
     notes: [],
@@ -108,11 +114,14 @@ it('lists Scripts and Prompt files in the bot section, with no per-script rows',
   expect(within(promptsLink).queryByRole('img')).toBeNull();
   expect(screen.queryByRole('link', { name: 'weekly.py' })).toBeNull();
   expect(screen.queryByRole('region', { name: 'Scripts' })).toBeNull();
-  expect(api.getWorkspaceScripts).toHaveBeenCalledTimes(1);
+  expect(api.getWorkspaceScriptsOutline).toHaveBeenCalledTimes(1);
+  expect(api.getWorkspaceScripts).not.toHaveBeenCalled();
 });
 
 it('hides Prompt files when there are none and keeps Scripts for an empty folder', async () => {
-  api.getWorkspaceScripts.mockResolvedValue({ ...scripts, files: [], broken: [] });
+  const none = { ...scripts, files: [], broken: [] };
+  api.getWorkspaceScripts.mockResolvedValue(none);
+  api.getWorkspaceScriptsOutline.mockResolvedValue(none);
   render(Files);
   const section = await botSection();
   const scriptsLink = await within(section).findByRole('link', { name: /^Scripts/ });
@@ -143,6 +152,8 @@ it('shows only scripts in the Scripts view and only prompts in the Prompt files 
   expect(within(prompts).getByRole('button', { name: 'prompts/daily.txt' })).toBeTruthy();
   expect(within(prompts).queryByText('weekly.py')).toBeNull();
   expect(within(prompts).queryByRole('note')).toBeNull();
+  // One read serves both views.
+  expect(api.getWorkspaceScripts).toHaveBeenCalledTimes(1);
 });
 
 it('opens a script in the shared viewer from its name and reveals its folder', async () => {

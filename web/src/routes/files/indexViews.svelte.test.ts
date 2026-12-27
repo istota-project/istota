@@ -111,6 +111,32 @@ it('has the relics below Groups, where relics are on', async () => {
   expect(labels.slice(2, 6)).toEqual(['Rooms', 'Groups', 'Relics', 'Configuration']);
 });
 
+it.each([
+  ['getWorkspacePlaces', () => ({ places: [home, room, group, linked], notes: [] })],
+  ['getWorkspacePins', () => ({ pins: [] })],
+  ['getWorkspaceConfigFiles', () => ({ files: configFiles })],
+  ['getWorkspaceScriptsOutline', () => ({ files: [], broken: [], truncated: false, sources: {} })],
+] as const)('draws the sidebar entries together, once %s has answered', async (name, answer) => {
+  identity.user.features.relics = true;
+  let settle: (value: unknown) => void = () => {};
+  api[name].mockReturnValueOnce(new Promise((done) => (settle = done)));
+  render(Files);
+  await new Promise((done) => setTimeout(done, 20));
+  const sidebar = screen.getByRole('complementary');
+  expect(within(sidebar).queryAllByRole('link')).toEqual([]);
+  settle(answer());
+  const section = await botSection();
+  for (const label of ['My files', 'Relics', 'Skill instructions'])
+    expect(within(section).getByRole('link', { name: label })).toBeTruthy();
+});
+
+it('still draws the entries it has when a request fails', async () => {
+  identity.user.features.relics = true;
+  api.getWorkspacePlaces.mockRejectedValueOnce(new Error('down'));
+  render(Files);
+  expect(within(await botSection()).getByRole('link', { name: 'Relics' })).toBeTruthy();
+});
+
 const tripPlan = {
   id: '0123456789abcdef',
   name: 'trip-plan',

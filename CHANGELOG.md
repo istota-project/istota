@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The sidebar in Files shows all its entries at once, where some appeared before others. With many scripts and files kept in Nextcloud it also loads faster, since the page no longer reads every script to draw it.
 - In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. A check there marks a post you have seen. The list still enlarges pictures.
 - Feed cards give the title its own row under the picture, and text that does not fit fades out. Large headings in a post no longer outgrow its title.
 - Sidebar sections stay open or closed as you left them: feed categories, accounts in Money, saved places and email threads in chat. Each browser remembers its own. Files did this already.

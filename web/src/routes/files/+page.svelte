@@ -48,6 +48,7 @@
     type WorkspacePlace,
     type WorkspaceListing,
     getWorkspaceScripts,
+    getWorkspaceScriptsOutline,
     type WorkspaceScriptsIndex,
     getWorkspaceRecent,
     type WorkspaceRecent,
@@ -151,7 +152,19 @@
   const identity = getCurrentUser();
   const botName = $derived(identity.user?.bot_name || 'Istota');
 
+  // The sidebar needs only which files there are and which are missing. The whole index opens
+  // every script for its description, so it waits until one of its two views is opened.
+  let scriptsOutline = $state<WorkspaceScriptsIndex | null>(null);
+  async function loadScriptsOutline() {
+    try {
+      const result = await getWorkspaceScriptsOutline();
+      if (active) scriptsOutline = result;
+    } catch {
+      // Opening Scripts reads the whole index and reports its own failure.
+    }
+  }
   let scriptsIndex = $state<WorkspaceScriptsIndex | null>(null);
+  const sidebarScripts = $derived(scriptsIndex ?? scriptsOutline);
   let scriptsLoading = $state(true);
   let scriptsError = $state('');
   async function loadScripts() {
@@ -202,10 +215,10 @@
   }, RECENT_REFRESH_MS);
 
   let scriptWarnings = $derived({
-    ...(scriptsIndex?.broken.some((item) => brokenKind(item) === 'script')
+    ...(sidebarScripts?.broken.some((item) => brokenKind(item) === 'script')
       ? { scripts: 'Jobs refer to missing scripts' }
       : {}),
-    ...(scriptsIndex?.broken.some((item) => brokenKind(item) === 'prompt')
+    ...(sidebarScripts?.broken.some((item) => brokenKind(item) === 'prompt')
       ? { prompts: 'Jobs refer to missing prompt files' }
       : {}),
   });
@@ -338,6 +351,9 @@
   let loading = $state(true);
   let error = $state('');
   let sidebarOpen = $state(false);
+  // The entries come from four requests and the user's own flags. They are drawn together once
+  // every request has settled, so none appears ahead of the rest; a later retry hides nothing.
+  let sidebarReady = $state(false);
   const drawer = createDrawerClose(
     () => sidebarOpen,
     () => (sidebarOpen = false),
@@ -360,7 +376,7 @@
       // The rest live in My files, so they need it.
       if (!places.some((p) => p.kind === 'home')) return false;
       if (item === 'skills') return configFiles.some((file) => file.kind === 'skill');
-      if (item === 'prompts') return !!scriptsIndex?.files.some((file) => file.kind === 'prompt');
+      if (item === 'prompts') return !!sidebarScripts?.files.some((file) => file.kind === 'prompt');
       return true;
     }),
   );
@@ -642,6 +658,7 @@
     listingError = '';
     listingLoading = false;
     if (value.view === 'recent') void loadRecent();
+    if ((value.view === 'scripts' || value.view === 'prompts') && !scriptsIndex) void loadScripts();
     if (value.view) return;
     if (!places.find((item) => item.id === value.place)?.browsable) return;
     listingLoading = true;
@@ -706,10 +723,9 @@
     }
   }
   onMount(() => {
-    void load();
-    void loadPins();
-    void loadConfigFiles();
-    void loadScripts();
+    void Promise.all([load(), loadPins(), loadConfigFiles(), loadScriptsOutline()]).then(() => {
+      if (active) sidebarReady = true;
+    });
     return () => {
       active = false;
       folderLoads.dispose();
@@ -733,39 +749,41 @@
     </ShellHeader>
   {/snippet}
   {#snippet sidebar()}
-    {#if places.length || hasIndex || pins.length || configFiles.length || configError}
+    {#if !sidebarReady || places.length || hasIndex || pins.length || configFiles.length || configError}
       <Sidebar title="Files" open={sidebarOpen} onClose={() => (sidebarOpen = false)}>
-        <PinnedList
-          {pins}
-          {places}
-          {botName}
-          busy={pinsBusy}
-          onRemove={removePin}
-          {configFiles}
-          onEdit={editConfigFile}
-          {revealAction}
-          {href}
-          onNavigate={navigate}
-        />
-        <BotSection
-          label={botName}
-          home={places.find((place) => place.kind === 'home')}
-          views={botViews}
-          warnings={scriptWarnings}
-          current={botCurrent}
-          viewOpen={view !== null}
-          {href}
-          {viewHref}
-          onNavigate={navigate}
-          onNavigateView={navigateView}
-        />
-        <PlaceList
-          places={places.filter((place) => sidebarKinds.includes(place.kind))}
-          {botName}
-          selected={selected?.place || ''}
-          {href}
-          onNavigate={navigate}
-        />
+        {#if sidebarReady}
+          <PinnedList
+            {pins}
+            {places}
+            {botName}
+            busy={pinsBusy}
+            onRemove={removePin}
+            {configFiles}
+            onEdit={editConfigFile}
+            {revealAction}
+            {href}
+            onNavigate={navigate}
+          />
+          <BotSection
+            label={botName}
+            home={places.find((place) => place.kind === 'home')}
+            views={botViews}
+            warnings={scriptWarnings}
+            current={botCurrent}
+            viewOpen={view !== null}
+            {href}
+            {viewHref}
+            onNavigate={navigate}
+            onNavigateView={navigateView}
+          />
+          <PlaceList
+            places={places.filter((place) => sidebarKinds.includes(place.kind))}
+            {botName}
+            selected={selected?.place || ''}
+            {href}
+            onNavigate={navigate}
+          />
+        {/if}
       </Sidebar>
     {/if}
   {/snippet}

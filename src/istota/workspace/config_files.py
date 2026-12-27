@@ -128,6 +128,7 @@ def list_files(config: "Config", user_id: str) -> list[dict]:
 
 def _list_rows(config, user_id, skills, user_root, names, directories, opened) -> list[dict]:
     rows = []
+    resolved_root = user_root.resolve() if user_root is not None else None
     for name in names:
         file = lookup(config, user_id, name, skills)
         assert file is not None
@@ -136,8 +137,8 @@ def _list_rows(config, user_id, skills, user_root, names, directories, opened) -
         directory = directories[file.kind]
         row = {"name": name, "kind": file.kind, "exists": False, "size": None, "editable": False, "view_path": None}
         if directory is not None:
-            if user_root is not None:
-                relative = (directory / file.leaf).relative_to(user_root.resolve())
+            if resolved_root is not None:
+                relative = (directory / file.leaf).relative_to(resolved_root)
                 row["view_path"] = f"/Users/{user_id}/{relative.as_posix()}"
             if file.kind not in opened:
                 opened[file.kind] = _open_directory(config, user_id, file)
