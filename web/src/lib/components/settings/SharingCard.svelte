@@ -28,6 +28,8 @@
   } from '@minot/ui';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import FolderShares from '$lib/components/sharing/FolderShares.svelte';
+  import FirstLine from '$lib/components/workspace/FirstLine.svelte';
+  import RowText from '$lib/components/workspace/RowText.svelte';
 
   let {
     settings,
@@ -63,7 +65,7 @@
   const removing = createConfirm<SharedFeed>();
   const atLimit = $derived(!!settings && settings.feeds.length >= settings.max_feeds);
 
-  function name(feed: SharedFeed): string {
+  function feedName(feed: SharedFeed): string {
     return feed.name || feed.host;
   }
 
@@ -206,8 +208,13 @@
       <ul class="divided-list">
         {#each settings.feeds as feed (feed.id)}
           <li class="shared-feed">
-            <div class="shared-feed-main">
-              <span>{name(feed)}</span>
+            <RowText>
+              {#snippet name()}{feedName(feed)}{/snippet}
+              {#snippet badges()}
+                <Badge size="sm" variant={feed.state === 'error' ? 'warn' : 'success'}
+                  >{feed.state === 'error' ? 'Not refreshing' : 'Active'}</Badge
+                >
+              {/snippet}
               <span class="caption"
                 ><span class="mono">feed:{feed.id}</span> · {feed.host} · read
                 <Timestamp value={feed.last_ok_at} format="relative" empty="never" /></span
@@ -215,11 +222,10 @@
               {#if feed.state === 'error'}
                 <span class="caption">{reason(feed.last_reason)}. Istota keeps trying.</span>
               {/if}
-            </div>
-            <Badge size="sm" variant={feed.state === 'error' ? 'warn' : 'success'}
-              >{feed.state === 'error' ? 'Not refreshing' : 'Active'}</Badge
-            >
-            <KebabMenu items={menu(feed)} ariaLabel="Actions for {name(feed)}" />
+            </RowText>
+            <FirstLine>
+              <KebabMenu items={menu(feed)} ariaLabel="Actions for {feedName(feed)}" />
+            </FirstLine>
           </li>
         {/each}
       </ul>
@@ -354,7 +360,7 @@
   bind:open={removing.open}
   title="Remove calendar"
   message={removing.target
-    ? `Are you sure you want to remove ${name(removing.target)}? Istota forgets its address and stops reading it.`
+    ? `Are you sure you want to remove ${feedName(removing.target)}? Istota forgets its address and stops reading it.`
     : ''}
   confirmLabel="Remove"
   confirmVariant="danger"
@@ -372,12 +378,5 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
-  }
-  .shared-feed-main {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
 </style>

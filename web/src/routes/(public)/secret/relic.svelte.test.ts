@@ -156,7 +156,7 @@ describe('a link that was not used', () => {
   });
 
   it.each([
-    [409, 'too_many', 'Too many devices', 'under Relics'],
+    [409, 'too_many', 'Too many devices', 'under Files > Relics'],
     [400, 'used', 'This link was already used', 'Ask Ada for a new link'],
     [400, 'dead', 'This link has expired or was already used', 'Ask Ada for a new one.'],
     [403, 'expired', 'This page was interrupted', 'No device was let in.'],

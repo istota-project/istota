@@ -1,4 +1,5 @@
 /** The dev server's relics: every state the page has is there, in the shapes the server answers. */
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -6,7 +7,7 @@ import type { ViteDevServer } from 'vite';
 import { mockApi } from '../../../vite-mock-api';
 import type { Relic } from '$lib/api';
 
-function mockServer() {
+function mockServer(prefix = '/istota/api', read: (raw: string) => unknown = JSON.parse) {
   let middleware: (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
   const configure = mockApi().configureServer as (server: ViteDevServer) => void;
   configure({
@@ -16,12 +17,12 @@ function mockServer() {
     new Promise<{ status: number; body: any }>((resolve) => {
       const req = Readable.from([]) as IncomingMessage;
       req.method = method;
-      req.url = `/istota/api${path}`;
+      req.url = `${prefix}${path}`;
       const res = {
         statusCode: 200,
         setHeader() {},
         end(raw: string) {
-          resolve({ status: res.statusCode, body: JSON.parse(raw) });
+          resolve({ status: res.statusCode, body: read(raw) });
         },
       } as unknown as ServerResponse;
       middleware(req, res, () => resolve({ status: 0, body: null }));
@@ -80,4 +81,23 @@ it('has a relic in every state, and takes links and removals as the server does'
   expect((await request('DELETE', `/relics/${full.id}`)).status).toBe(204);
   const left = (await request('GET', '/relics')).body.relics as Relic[];
   expect(left.some((relic) => relic.id === full.id)).toBe(false);
+});
+
+it('has a page of its own for every relic with a file, made with the starter or without', async () => {
+  const { relics } = (await mockServer()('GET', '/relics')).body as { relics: Relic[] };
+  const open = mockServer('', String);
+  const pages = new Map<string, string>();
+  for (const relic of relics.filter((listed) => !listed.missing)) {
+    expect((await open('GET', relic.address)).body).toContain('"state":"open"');
+    pages.set(relic.name, (await open('GET', `${relic.address}document`)).body as string);
+  }
+  expect(new Set(pages.values()).size).toBe(relics.length - 1);
+  const starter = readFileSync('../src/istota/relics/starter.html', 'utf-8');
+  const rule = /main \{\n[^}]*\}/.exec(starter)![0];
+  for (const [name, page] of pages) {
+    expect(page).not.toContain('<style id="starter"></style>');
+    expect(page.includes(rule)).toBe(name !== 'words');
+  }
+  const missing = relics.find((listed) => listed.missing)!;
+  expect((await open('GET', missing.address)).body).toContain('"state":"missing"');
 });

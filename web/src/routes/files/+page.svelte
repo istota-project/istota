@@ -94,6 +94,7 @@
   import { BotOff } from '@lucide/svelte';
   import PinnedList from '$lib/components/workspace/PinnedList.svelte';
   import IndexCaption from '$lib/components/workspace/IndexCaption.svelte';
+  import RelicIndex from '$lib/components/relics/RelicIndex.svelte';
   import FolderShares from '$lib/components/sharing/FolderShares.svelte';
   import { accessLabel, sharedFrom } from '$lib/components/sharing/folderShares';
   import FileTable from '$lib/components/workspace/FileTable.svelte';
@@ -283,6 +284,9 @@
   let notes = $state<string[]>([]);
   // Shares from other servers (#849): one index in the bot's section, not a sidebar row each.
   let shareIndex = $state(false);
+  // Neither index needs a place, so either one alone is a page.
+  const relicIndex = $derived(identity.user?.features?.relics === true);
+  const hasIndex = $derived(shareIndex || relicIndex);
   let sharing = $state<SharingSettings | null>(null);
   let sharingError = $state('');
   async function loadSharing() {
@@ -352,6 +356,7 @@
       if (item === 'rooms') return places.some((p) => p.kind === 'room');
       if (item === 'groups') return places.some((p) => p.kind === 'group');
       if (item === 'shares') return shareIndex;
+      if (item === 'relics') return relicIndex;
       // The rest live in My files, so they need it.
       if (!places.some((p) => p.kind === 'home')) return false;
       if (item === 'skills') return configFiles.some((file) => file.kind === 'skill');
@@ -520,9 +525,8 @@
     decode: (params) => {
       const view = parseIndexView(params.view);
       if (view) return { place: '', path: '', view };
-      // With nothing but shares from other servers, their index is the page.
-      if (!params.place && !places.length && shareIndex)
-        return { place: '', path: '', view: 'shares' };
+      if (!params.place && !places.length && hasIndex)
+        return { place: '', path: '', view: shareIndex ? 'shares' : 'relics' };
       return { place: params.place || places[0]?.id || 'home', path: params.path || '' };
     },
     read: () => selected,
@@ -579,6 +583,10 @@
       href: href(place.id, path),
       onClick: (event) => navigate(event, place.id, path),
     };
+  }
+  function homeRef(path: string): string | null {
+    const root = places.find((item) => item.kind === 'home')?.view_root;
+    return root ? `${root}/${path}` : null;
   }
   async function revealDrive(ref: string, place: string) {
     pinError = '';
@@ -690,7 +698,7 @@
       notes = result.notes;
       shareIndex = result.share_index ?? false;
       if (shareIndex) void loadSharing();
-      if (places.length || shareIndex) void loadFolder(selection.current()!);
+      if (places.length || hasIndex) void loadFolder(selection.current()!);
     } catch {
       error = 'Could not load your files.';
     } finally {
@@ -725,7 +733,7 @@
     </ShellHeader>
   {/snippet}
   {#snippet sidebar()}
-    {#if places.length || shareIndex || pins.length || configFiles.length || configError}
+    {#if places.length || hasIndex || pins.length || configFiles.length || configError}
       <Sidebar title="Files" open={sidebarOpen} onClose={() => (sidebarOpen = false)}>
         <PinnedList
           {pins}
@@ -746,7 +754,6 @@
           warnings={scriptWarnings}
           current={botCurrent}
           viewOpen={view !== null}
-          relicsHref={identity.user?.features?.relics ? `${base}/relics/` : undefined}
           {href}
           {viewHref}
           onNavigate={navigate}
@@ -777,7 +784,7 @@
     {error}
     loadingLabel="Loading files…"
     onRetry={load}
-    empty={!places.length && !shareIndex}
+    empty={!places.length && !hasIndex}
   >
     {#snippet emptyState()}
       <EmptyState>No files or connections are available.</EmptyState>
@@ -829,6 +836,13 @@
             places={places.filter((item) => item.kind === 'group')}
             {href}
             onNavigate={navigate}
+          />
+        {:else if view === 'relics'}
+          <RelicIndex
+            label={INDEX_VIEW_LABELS.relics}
+            {botName}
+            revealSource={(path) => revealAction(homeRef(path))}
+            onAuthLost={() => identity.expireSession()}
           />
         {:else if view === 'shares'}
           <section class="index share-index" aria-label="From other servers">

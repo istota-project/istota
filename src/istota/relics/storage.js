@@ -1,7 +1,8 @@
 // The first script in every relic. A page with no origin of its own has no
 // storage, so this stands in for it: reads come from a copy the server filled,
 // and each write is also posted to the viewer, which saves it. It hands links
-// to the viewer as well, since the frame can open nothing.
+// to the viewer as well, since the frame can open nothing. And it sends a form's
+// `submit` event, which a browser does not where the sandbox allows no forms.
 //
 // Someone the relic was shared with keeps what they enter in their own browser.
 // The server has none of it, so `saved` is null and the viewer leaves the pairs
@@ -113,6 +114,33 @@
     event.preventDefault();
     post({ type: "open", url: url.href });
   });
+
+  // What a browser does up to the point of sending a form. Nothing is sent.
+  function submit(form, button) {
+    if (!form.noValidate && !button?.formNoValidate && !form.reportValidity()) return;
+    const event = new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: button });
+    if (form.dispatchEvent(event) && (button?.formMethod || form.method) === "dialog") {
+      form.closest("dialog")?.close(button?.value);
+    }
+  }
+  const submits = (node) => /^(submit|image)$/.test(node.type) && node.form;
+
+  // Enter in a field arrives here too, as a click on the form's button.
+  window.addEventListener("click", (event) => {
+    const button = event.defaultPrevented ? null : event.composedPath().find(submits);
+    if (!button) return;
+    event.preventDefault();
+    submit(button.form, button);
+  });
+  window.addEventListener("keydown", (event) => {
+    const field = event.composedPath()[0];
+    if (event.key !== "Enter" || event.defaultPrevented || event.isComposing) return;
+    if (field.tagName !== "INPUT" || !field.form || /^(button|reset|file|color)$/.test(field.type)) return;
+    if (![...field.form.elements].some(submits)) submit(field.form, null);
+  });
+  if (window.HTMLFormElement) {
+    HTMLFormElement.prototype.requestSubmit = function (button) { submit(this, button ?? null); };
+  }
 
   document.currentScript.remove();
 })

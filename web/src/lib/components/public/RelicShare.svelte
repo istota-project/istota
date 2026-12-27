@@ -228,7 +228,7 @@
       <p class="link-help caption">
         {t(
           'page.relic_share.stop_help',
-          'To stop sharing, use the web app, under Relics, or ask {bot_name}.',
+          'To stop sharing, use the web app, under Files > Relics, or ask {bot_name}.',
           { bot_name: botName },
         )}
       </p>

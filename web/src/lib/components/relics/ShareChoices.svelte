@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * What a person decides when they share a relic: a look at it and at its
-   * source, which version others get, and for how long. The Relics page's Share
+   * source, which version others get, and for how long. The Relics view's Share
    * dialog and the page behind a link from chat (`public/RelicShare`) both draw
    * it. Nothing is shared here; the caller has the button.
    *

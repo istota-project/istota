@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Reading log</title>
+    <style id="starter"></style>
+    <style>
+      .bars {
+        display: grid;
+        grid-template-columns: max-content 1fr max-content;
+        gap: 0.5rem 0.75rem;
+        align-items: center;
+      }
+      .bars i {
+        display: block;
+        height: 1rem;
+        border-radius: 0 0.25rem 0.25rem 0;
+        background: var(--chart-1);
+      }
+      .book {
+        display: flex;
+        gap: 0.75rem;
+        align-items: baseline;
+        justify-content: space-between;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Reading log</h1>
+        <p class="soft">What you finished this year, and how much of it.</p>
+      </header>
+      <dl class="stats" id="stats"></dl>
+      <h2>Pages by month</h2>
+      <div class="bars" id="bars"></div>
+      <h2>Add a book</h2>
+      <form id="add">
+        <label class="field"
+          ><span>Title</span><input id="title" required maxlength="120" autocomplete="off"
+        /></label>
+        <div class="row">
+          <label class="field grow"
+            ><span>Pages</span
+            ><input id="pages" type="number" inputmode="numeric" min="1" max="5000" required
+          /></label>
+          <label class="field grow"
+            ><span>Finished in</span
+            ><select id="month"></select
+          ></label>
+        </div>
+        <button class="primary">Add the book</button>
+      </form>
+      <h2>Finished</h2>
+      <ul class="list" id="books"></ul>
+    </main>
+    <script>
+      'use strict';
+      const months = ['January', 'February', 'March', 'April', 'May', 'June'];
+      const first = [
+        { title: 'The Leopard', pages: 319, month: 0 },
+        { title: 'Zazie in the Metro', pages: 157, month: 1 },
+        { title: 'Middlemarch', pages: 880, month: 2 },
+        { title: 'The Summer Book', pages: 184, month: 3 },
+        { title: 'Invisible Cities', pages: 165, month: 3 },
+      ];
+      let books = first;
+      try {
+        const saved = JSON.parse(localStorage.getItem('books'));
+        if (Array.isArray(saved)) books = saved;
+      } catch {
+        /* start with the first list */
+      }
+      const byId = (id) => document.getElementById(id);
+      const number = new Intl.NumberFormat('en');
+
+      function make(tag, text, className) {
+        const node = document.createElement(tag);
+        if (text) node.textContent = text;
+        if (className) node.className = className;
+        return node;
+      }
+
+      function show() {
+        const pages = books.reduce((sum, book) => sum + book.pages, 0);
+        byId('stats').replaceChildren(
+          ...[
+            ['Books', books.length],
+            ['Pages', pages],
+            ['Pages a book', books.length ? Math.round(pages / books.length) : 0],
+          ].map(([name, value]) => {
+            const pair = make('div');
+            pair.append(make('dt', name), make('dd', number.format(value)));
+            return pair;
+          }),
+        );
+        const read = months.map((_, month) =>
+          books.filter((book) => book.month === month).reduce((sum, book) => sum + book.pages, 0),
+        );
+        const most = Math.max(...read, 1);
+        byId('bars').replaceChildren(
+          ...months.flatMap((name, month) => {
+            const track = make('div');
+            const bar = make('i');
+            bar.style.width = `${(read[month] / most) * 100}%`;
+            track.append(bar);
+            return [
+              make('span', name.slice(0, 3)),
+              track,
+              make('span', number.format(read[month]), 'num'),
+            ];
+          }),
+        );
+        byId('books').replaceChildren(
+          ...[...books].reverse().map((book) => {
+            const item = make('li', '', 'book');
+            item.append(
+              make('span', book.title),
+              make(
+                'span',
+                `${number.format(book.pages)} pages, ${months[book.month]}`,
+                'soft small',
+              ),
+            );
+            return item;
+          }),
+        );
+      }
+
+      months.forEach((name, month) => byId('month').append(new Option(name, month)));
+      byId('month').value = String(months.length - 1);
+      byId('add').addEventListener('submit', (event) => {
+        event.preventDefault();
+        books = [
+          ...books,
+          {
+            title: byId('title').value.trim(),
+            pages: Number(byId('pages').value),
+            month: Number(byId('month').value),
+          },
+        ];
+        localStorage.setItem('books', JSON.stringify(books));
+        byId('title').value = '';
+        byId('pages').value = '';
+        show();
+      });
+      show();
+    </script>
+  </body>
+</html>

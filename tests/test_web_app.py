@@ -965,6 +965,7 @@ class TestApiMe:
         from istota import db
         import istota.webui.app as mod
 
+        config.relics.enabled = False
         if mode == "nextcloud":
             # The mounted shape as load_config builds it: the mount is the workspace.
             config.nextcloud.url = "https://cloud.example.com"
@@ -982,8 +983,11 @@ class TestApiMe:
         response = await client.get("/istota/api/me", cookies=login.cookies)
         assert response.status_code == 200
         assert response.json()["features"]["workspace"] is expected
-        # With OCM off, the Files page is offered exactly where a workspace or a connection is.
+        # With OCM and relics off, the Files page is offered exactly where a workspace or a connection is.
         assert response.json()["features"]["files"] is expected
+        config.relics.enabled = True
+        response = await client.get("/istota/api/me", cookies=login.cookies)
+        assert response.json()["features"]["files"] is True
 
     async def test_workspace_router_mounted(self, client):
         import istota.webui.app as mod

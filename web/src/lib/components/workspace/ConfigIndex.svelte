@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FirstLine from './FirstLine.svelte';
   import IndexCaption from './IndexCaption.svelte';
   import { EmptyState, KebabMenu, type KebabItem, LoadState } from '@minot/ui';
   import type { WorkspaceConfigFile } from '$lib/api';
@@ -53,14 +54,16 @@
             >
             <span class="caption">{configFileDescription(file)}</span>
           </div>
-          <span class="caption index-detail">{configFileDetail(file)}</span>
-          <KebabMenu
-            ariaLabel={`Actions for ${file.name}`}
-            items={[
-              { label: 'Edit', disabled: !file.editable, onSelect: () => onEdit(file) },
-              revealAction(file.view_path, 'workspace', file.exists),
-            ]}
-          />
+          <FirstLine>
+            <span class="caption index-detail">{configFileDetail(file)}</span>
+            <KebabMenu
+              ariaLabel={`Actions for ${file.name}`}
+              items={[
+                { label: 'Edit', disabled: !file.editable, onSelect: () => onEdit(file) },
+                revealAction(file.view_path, 'workspace', file.exists),
+              ]}
+            />
+          </FirstLine>
         </li>
       {/each}
     </ul>

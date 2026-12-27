@@ -1,11 +1,12 @@
 /** Views that open an index in the main area rather than a folder. */
 export type IndexView =
-  'recent' | 'rooms' | 'groups' | 'shares' | 'config' | 'skills' | 'scripts' | 'prompts';
+  'recent' | 'rooms' | 'groups' | 'relics' | 'shares' | 'config' | 'skills' | 'scripts' | 'prompts';
 
 export const INDEX_VIEWS: readonly IndexView[] = [
   'recent',
   'rooms',
   'groups',
+  'relics',
   'config',
   'skills',
   'scripts',
@@ -17,6 +18,7 @@ export const INDEX_VIEW_LABELS: Record<IndexView, string> = {
   recent: 'Recent',
   rooms: 'Rooms',
   groups: 'Groups',
+  relics: 'Relics',
   // Not "Shared with me": My files has a `shared/` folder for Nextcloud shares to the bot.
   shares: 'From other servers',
   config: 'Configuration',
