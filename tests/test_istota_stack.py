@@ -2370,6 +2370,7 @@ class TestRestore:
         "STORAGE": ("host-folder", "local"),
         "ISTOTA_DEVBOX_SUBNET": ("", "192.0.2.0/24"),
         "CLAUDE_CODE_VERSION": ("", "0.0.1"),
+        "INSTALL_NODE": ("", "1"),
     }
     KEPT_ENV = {
         "ISTOTA_IMAGE": ("", "registry.example.test/other:1"),
@@ -8804,6 +8805,23 @@ class TestConfigApply:
         assert not any("--backup" in call for call in calls), calls
         assert list(fx.secrets.iterdir()) == []
 
+    def test_node_it_would_need_is_named_and_not_built(self, ca):
+        """A change is not refused, or held for a build, over Node: the request's
+        output says what tasks go without and the command that adds it."""
+        fx = ca
+        self._queue(fx, 13)
+        plan = fx.queue / "13" / "plan.json"
+        document = json.loads(plan.read_text())
+        document["config"]["developer"] = {"enabled": True, "repos_dir": "/data/repos"}
+        plan.write_text(json.dumps(document))
+        result = fx.run("config-apply", STUB_DRY_RC="2", STUB_APPLY_RC="2",
+                        STUB_IMAGE_ENV="ISTOTA_CLAUDE_CODE_INSTALLED=0\nISTOTA_NODE_INSTALLED=0")
+        assert result.returncode == 0, result.stdout + result.stderr
+        calls = fx.docker_calls()
+        assert not any(" build " in f"{call} " for call in calls), calls
+        assert any("config-request finish --id 13 --status applied" in call for call in calls), calls
+        assert "`istota-stack update v0`" in (fx.root / "docker-calls.output-13").read_text()
+
     def test_a_failure_after_put_files_wrote_restarts(self, ca):
         fx = ca
         self._queue(fx, 9, secrets={"istota_email_imap_password": "pw-9"})
@@ -9498,6 +9516,53 @@ class TestAConfigThisMachineCannotRead:
             "build_images v1",
         )
         assert "icc=1" in result.stdout, result.stdout + result.stderr
+
+    #: A `docker` that says what a build is told about Node.
+    NODE_BUILD = ('docker() { case " $* " in *" build "*) echo "node=$INSTALL_NODE" ;; esac; }; '
+                  "build_images v1")
+
+    def test_node_is_neither_needed_nor_not(self, unread):
+        result = _source(unread, "needs_node")
+        assert (result.returncode, result.stdout, result.stderr) == (1, "", "")
+
+    @pytest.mark.parametrize(("host", "node"), [("", "1"), ("INSTALL_NODE=0\n", "0"), ("INSTALL_NODE=1\n", "1")])
+    def test_a_build_takes_node_along_unless_host_env_says_no(self, unread, host, node):
+        (unread.stack / "host.env").write_text(f"INGRESS=local\n{host}")
+        result = _source(unread, self.NODE_BUILD)
+        assert f"node={node}" in result.stdout, result.stdout + result.stderr
+        assert result.stderr.count("could not be read") == 1
+
+    def test_check_image_says_nothing_of_node(self, unread):
+        result = _source(unread, "image_lacks_node v0", STUB_IMAGE_ENV=BARE_ENV)
+        assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+
+    @pytest.mark.parametrize("node", [True, False])
+    @pytest.mark.parametrize("env", [
+        "ISTOTA_IMAGE=istota:v0-cc\n",
+        # An update has cleared the image by now: the last tag's layer says.
+        "ISTOTA_IMAGE=\nISTOTA_PREVIOUS_TAG=v-1\n",
+    ])
+    def test_a_layer_keeps_the_node_it_had_and_is_given_none(self, unread, env, node):
+        (unread.stack / ".env").write_text(unread.env_text() + env)
+        result = _source(unread, "if tag_wants_node v0; then echo yes; else echo no; fi",
+                         STUB_IMAGE_ENV=BARE_ENV, STUB_IMAGE_ENV_CC=CC_NODE_ENV if node else CC_NO_NODE_ENV,
+                         STUB_CC_IMAGES="istota:v0-cc istota:v-1-cc")
+        assert (result.stdout.strip(), result.stderr) == ("yes" if node else "no", "")
+
+    def test_with_no_layer_yet_node_is_not_added(self, unread):
+        result = _source(unread, "if tag_wants_node v0; then echo yes; else echo no; fi", STUB_IMAGE_ENV=BARE_ENV)
+        assert (result.stdout.strip(), result.stderr) == ("no", "")
+
+    @pytest.mark.parametrize("node", [True, False])
+    def test_local_layers_builds_nothing_again_over_it(self, unread, node):
+        layer = CC_NODE_ENV if node else CC_NO_NODE_ENV
+        (unread.stack / "host.env").write_text("INGRESS=local\nCLAUDE_CODE_VERSION=2.1.296\n")
+        shutil.copytree(REPO / "docker" / "istota", unread.src / "docker" / "istota")
+        (unread.stack / ".env").write_text(unread.env_text() + "ISTOTA_IMAGE=istota:v0-cc\n")
+        result = unread.run("local-layers", STUB_IMAGE_ENV=BARE_ENV, STUB_IMAGE_ENV_CC=layer,
+                            STUB_CC_IMAGES="istota:v0-cc")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert [call for call in _layer_builds(unread) if "istota:v0-cc" in call] == []
 
     @pytest.mark.parametrize("front", [("--proxy",), ("--tunnel",)])
     def test_a_name_is_refused_before_anything_changes(self, public, front):
@@ -10718,6 +10783,227 @@ class TestLocalLayers:
         assert result.returncode == 1
         assert "istota-stack update" in result.stderr
         assert _layer_builds(fx) == []
+
+
+# Development tasks that run in the daemon's container: no devbox takes them.
+DEVELOPER_CONFIG = """[brain]
+kind = "native"
+
+[developer]
+enabled = true
+repos_dir = "/data/repos"
+"""
+#: The environment of a release's image from this one on, and of its layers.
+BARE_ENV = "ISTOTA_CLAUDE_CODE_INSTALLED=0\nISTOTA_CLAUDE_CODE_VERSION=2.1.300\nISTOTA_NODE_INSTALLED=0"
+CC_NODE_ENV = f"{CC_ENV}\nISTOTA_NODE_INSTALLED=1"
+CC_NO_NODE_ENV = f"{CC_ENV}\nISTOTA_NODE_INSTALLED=0"
+
+
+class TestNeedsNode:
+    """ISSUE-1521: the image has no Node unless something here needs one."""
+
+    def _needs(self, fx, config: str, host: str = "") -> subprocess.CompletedProcess:
+        (fx.stack / "host.env").write_text(f"INGRESS=local\n{host}")
+        (fx.stack / "config" / "config.toml").write_text(config)
+        result = _source(fx, "needs_node")
+        assert result.returncode == 0, result.stderr
+        return result
+
+    @pytest.mark.parametrize(("config", "expected"), [
+        ('[brain]\nkind = "claude_code"\n', "0"),
+        (DEVELOPER_CONFIG, "1"),
+        (DEVELOPER_CONFIG + "\n[devbox]\nenabled = false\n", "1"),
+        (DEVELOPER_CONFIG + "\n[devbox]\nenabled = true\n", "0"),
+        (DEVELOPER_CONFIG.replace("enabled = true", "enabled = false"), "0"),
+        (DEVELOPER_CONFIG.replace("/data/repos", ""), "0"),
+    ])
+    def test_the_config_decides(self, fx, config, expected):
+        assert self._needs(fx, config).stdout.strip() == expected
+
+    @pytest.mark.parametrize("told", ["0", "1", '"1"'])
+    def test_host_env_wins_either_way(self, fx, told):
+        for config in (DEVELOPER_CONFIG, '[brain]\nkind = "native"\n'):
+            assert self._needs(fx, config, f"INSTALL_NODE={told}\n").stdout.strip() == told.strip('"')
+
+    def test_a_word_that_is_neither_leaves_it_to_the_config(self, fx):
+        result = self._needs(fx, DEVELOPER_CONFIG, "INSTALL_NODE=yes\n")
+        assert result.stdout.strip() == "1"
+        assert "INSTALL_NODE 'yes'" in result.stderr
+
+    def test_the_rule_is_the_daemons(self, fx, tmp_path):
+        """The daemon sends development commands to the devbox by
+        `devbox_container_backend`; Node is for the installs where it does not."""
+        from istota.config import devbox_container_backend, load_config
+
+        for config in (DEVELOPER_CONFIG, DEVELOPER_CONFIG + "\n[devbox]\nenabled = true\n"):
+            path = tmp_path / "config.toml"
+            path.write_text(config)
+            assert self._needs(fx, config).stdout.strip() == ("0" if devbox_container_backend(load_config(path)) else "1")
+
+    def test_a_build_is_told(self, fx):
+        script = 'docker() { case " $* " in *" build "*) echo "node=$INSTALL_NODE" ;; esac; }; %s build_images v0'
+        assert _source(fx, script % "").stdout.strip() == "node=0"
+        (fx.stack / "config" / "config.toml").write_text(DEVELOPER_CONFIG)
+        assert _source(fx, script % "").stdout.strip() == "node=1"
+        assert _source(fx, script % "INSTALL_NODE=0").stdout.strip() == "node=0"
+
+    def test_check_image_says_when_the_image_lacks_it(self, fx):
+        (fx.stack / "config" / "config.toml").write_text(DEVELOPER_CONFIG)
+        result = fx.run("check-image", STUB_IMAGE_ENV=BARE_ENV)
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert "Node" in result.stdout and "istota-stack update v0" in result.stdout
+        assert fx.run("check-image", STUB_IMAGE_ENV=f"{BARE_ENV[:-1]}1").returncode == 0
+
+    def test_an_older_releases_image_says_nothing_and_has_node(self, fx):
+        (fx.stack / "config" / "config.toml").write_text(DEVELOPER_CONFIG)
+        assert fx.run("check-image", STUB_IMAGE_ENV="ISTOTA_CLAUDE_CODE_INSTALLED=0").returncode == 0
+
+    def test_claude_code_missing_is_said_first(self, fx):
+        (fx.stack / "config" / "config.toml").write_text(DEVELOPER_CONFIG.replace("native", "claude_code"))
+        result = fx.run("check-image", STUB_IMAGE_ENV=BARE_ENV)
+        assert result.returncode == 2 and "Claude Code" in result.stdout
+
+
+class TestTheToolsLayer:
+    """`local-layers` on a release whose Dockerfile has the `tools` stage: that
+    stage on the release's image, with Claude Code, Node or both. The status
+    lines and the layers' names stay as the Mac app reads them."""
+
+    ONLY_CHROME = 'INGRESS=local\nCLAUDE_CODE_VERSION=2.1.296\nISTOTA_LOCAL_LAYERS="chrome"\n'
+
+    @pytest.fixture
+    def tools(self, fx):
+        shutil.copytree(REPO / "docker" / "istota", fx.src / "docker" / "istota")
+        fx.env.update(STUB_IMAGE_ENV=BARE_ENV, STUB_MISSING_IMAGES="istota-browser:v0")
+        return fx
+
+    def _expected(self, fx, claude: int, node: int) -> str:
+        version = "--build-arg CLAUDE_CODE_VERSION=2.1.296 " if claude else ""
+        return (f"build --target tools --build-arg TOOLS_BASE=istota:v0 --build-arg INSTALL_CLAUDE_CODE={claude} "
+                f"{version}--build-arg INSTALL_NODE={node} -f {fx.src}/docker/istota/Dockerfile "
+                f"-t istota:v0-cc {fx.src}")
+
+    def _cc_builds(self, fx) -> list[str]:
+        return [call for call in _layer_builds(fx) if "istota:v0-cc" in call]
+
+    def test_claude_code_is_the_dockerfiles_own_step(self, tools):
+        result = tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._cc_builds(tools) == [self._expected(tools, claude=1, node=0)]
+        assert "ISTOTA_IMAGE=istota:v0-cc\n" in tools.env_text()
+        assert _status(tools, STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV)["claude-code"]["state"] == "ready"
+
+    @pytest.mark.parametrize("says", ["", "\nISTOTA_NODE_INSTALLED=1"])
+    def test_a_layer_on_an_image_that_has_node_still_says_so(self, tools, says):
+        """An older release's image has Node and no word of it."""
+        result = tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NODE_ENV,
+                           STUB_IMAGE_ENV=f"ISTOTA_CLAUDE_CODE_INSTALLED=0{says}")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._cc_builds(tools) == [self._expected(tools, claude=1, node=1)]
+
+    def test_node_goes_into_the_same_image(self, tools):
+        (tools.stack / "config" / "config.toml").write_text(DEVELOPER_CONFIG)
+        result = tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NODE_ENV)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._cc_builds(tools) == [self._expected(tools, claude=1, node=1)]
+
+    def test_a_layer_without_node_is_built_again_when_tasks_come_to_need_it(self, tools):
+        (tools.stack / ".env").write_text(tools.env_text() + "ISTOTA_IMAGE=istota:v0-cc\n")
+        env = {"STUB_CC_IMAGES": "istota:v0-cc", "STUB_MISSING_IMAGES": ""}
+        assert tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV, **env).returncode == 0
+        assert self._cc_builds(tools) == []
+        (tools.stack / "config" / "config.toml").write_text(DEVELOPER_CONFIG)
+        tools.calls.unlink()
+        # The stub's image keeps its old environment, so the run also says that
+        # Node is still not there.
+        tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV, **env)
+        assert self._cc_builds(tools) == [self._expected(tools, claude=1, node=1)]
+        calls = tools.docker_calls()
+        assert any(" up -d " in f"{call} " for call in calls), "the stack still runs the image it replaced"
+        tools.calls.unlink()
+        assert tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NODE_ENV, **env).returncode == 0
+        assert self._cc_builds(tools) == []
+
+    def test_a_layer_with_node_is_built_again_when_tasks_no_longer_need_it(self, tools):
+        (tools.stack / "host.env").write_text((tools.stack / "host.env").read_text() + "INSTALL_NODE=0\n")
+        (tools.stack / ".env").write_text(tools.env_text() + "ISTOTA_IMAGE=istota:v0-cc\n")
+        env = {"STUB_CC_IMAGES": "istota:v0-cc", "STUB_MISSING_IMAGES": ""}
+        assert tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NODE_ENV, **env).returncode == 0
+        assert self._cc_builds(tools) == [self._expected(tools, claude=1, node=0)]
+        tools.calls.unlink()
+        assert tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV, **env).returncode == 0
+        assert self._cc_builds(tools) == []
+
+    def test_the_layer_takes_the_hosts_debian_mirror(self, tools):
+        host_env = tools.stack / "host.env"
+        host_env.write_text(host_env.read_text() + "APT_MIRROR=http://mirror.example.net/debian\n")
+        assert tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV).returncode == 0
+        [build] = self._cc_builds(tools)
+        assert "--build-arg APT_MIRROR=http://mirror.example.net/debian " in build
+
+    def test_node_that_fails_does_not_cost_claude_code(self, tools):
+        (tools.stack / "config" / "config.toml").write_text(DEVELOPER_CONFIG)
+        result = tools.run("local-layers", STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV, STUB_BUILD_FAIL="INSTALL_NODE=1")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert self._cc_builds(tools) == [
+            self._expected(tools, claude=1, node=1), self._expected(tools, claude=1, node=0)]
+        assert "ISTOTA_IMAGE=istota:v0-cc\n" in tools.env_text()
+        assert "need Node" in result.stdout
+        assert "network request failed" in (tools.stack / "local-layers" / "node.log").read_text()
+        assert _status(tools, STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV)["claude-code"]["state"] == "ready"
+
+    def test_node_that_fails_leaves_a_claude_code_that_was_there(self, tools):
+        (tools.stack / "config" / "config.toml").write_text(DEVELOPER_CONFIG)
+        (tools.stack / ".env").write_text(tools.env_text() + "ISTOTA_IMAGE=istota:v0-cc\n")
+        result = tools.run("local-layers", STUB_CC_IMAGES="istota:v0-cc", STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV,
+                           STUB_BUILD_FAIL="istota:v0-cc")
+        assert result.returncode == 1
+        assert self._cc_builds(tools) == [self._expected(tools, claude=1, node=1)]
+        assert "ISTOTA_IMAGE=istota:v0-cc\n" in tools.env_text()
+        status = _status(tools, STUB_CC_IMAGES="istota:v0-cc", STUB_IMAGE_ENV_CC=CC_NO_NODE_ENV)
+        assert status["claude-code"]["state"] == "ready"
+
+    def test_everything_failing_leaves_the_stack_on_the_release_image(self, tools):
+        (tools.stack / "config" / "config.toml").write_text(DEVELOPER_CONFIG)
+        result = tools.run("local-layers", STUB_BUILD_FAIL="istota:v0-cc")
+        assert result.returncode == 1
+        assert "ISTOTA_IMAGE=istota" not in tools.env_text()
+        assert _status(tools)["claude-code"]["state"] == "failed"
+
+    def test_node_alone_where_claude_code_is_not_wanted(self, tools):
+        (tools.stack / "host.env").write_text(self.ONLY_CHROME + "INSTALL_NODE=1\n")
+        node_only = BARE_ENV[:-1] + "1"
+        result = tools.run("local-layers", STUB_IMAGE_ENV_CC=node_only)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._cc_builds(tools) == [self._expected(tools, claude=0, node=1)]
+        assert "ISTOTA_IMAGE=istota:v0-cc\n" in tools.env_text()
+        # What the app reads: Claude Code is absent because nobody wants it.
+        status = _status(tools, STUB_CC_IMAGES="istota:v0-cc", STUB_IMAGE_ENV_CC=node_only)["claude-code"]
+        assert status["state"] == "absent" and status["detail"].startswith("not wanted")
+        tools.calls.unlink()
+        assert tools.run("local-layers", STUB_CC_IMAGES="istota:v0-cc", STUB_IMAGE_ENV_CC=node_only).returncode == 0
+        assert self._cc_builds(tools) == []
+
+    def test_node_alone_is_not_claude_code(self, tools):
+        (tools.stack / ".env").write_text(tools.env_text() + "ISTOTA_IMAGE=istota:v0-cc\n")
+        node_only = "ISTOTA_CLAUDE_CODE_INSTALLED=0\nISTOTA_CLAUDE_CODE_VERSION=2.1.296\nISTOTA_NODE_INSTALLED=1"
+        env = {"STUB_CC_IMAGES": "istota:v0-cc", "STUB_IMAGE_ENV_CC": node_only}
+        assert _status(tools, **env)["claude-code"]["state"] == "absent"
+
+    def test_opting_out_of_claude_code_drops_it_even_when_node_fails(self, tools):
+        (tools.stack / "host.env").write_text(self.ONLY_CHROME + "INSTALL_NODE=1\n")
+        (tools.stack / ".env").write_text(tools.env_text() + "ISTOTA_IMAGE=istota:v0-cc\n")
+        result = tools.run("local-layers", STUB_CC_IMAGES="istota:v0-cc", STUB_IMAGE_ENV_CC=CC_NODE_ENV,
+                           STUB_BUILD_FAIL="istota:v0-cc")
+        assert result.returncode == 1
+        assert "ISTOTA_IMAGE=\n" in tools.env_text()
+
+    def test_node_is_dropped_with_nothing_left_that_wants_the_image(self, tools):
+        (tools.stack / "host.env").write_text(self.ONLY_CHROME)
+        (tools.stack / ".env").write_text(tools.env_text() + "ISTOTA_IMAGE=istota:v0-cc\n")
+        result = tools.run("local-layers", STUB_CC_IMAGES="istota:v0-cc", STUB_IMAGE_ENV_CC=BARE_ENV[:-1] + "1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ISTOTA_IMAGE=\n" in tools.env_text()
 
 
 class TestTheClaudeCodeLayerAcrossTags:

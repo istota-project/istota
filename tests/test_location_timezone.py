@@ -10,12 +10,12 @@ from zoneinfo import ZoneInfo
 import pytest
 
 try:
-    import timezonefinder  # noqa: F401
+    import tzfpy  # noqa: F401
     _has_tzf = True
 except ImportError:
     _has_tzf = False
 
-_needs_tzf = pytest.mark.skipif(not _has_tzf, reason="timezonefinder not installed")
+_needs_tzf = pytest.mark.skipif(not _has_tzf, reason="tzfpy not installed")
 
 from istota.location import db as location_db
 from istota.location import timezone as loc_tz
@@ -52,6 +52,57 @@ def _add(conn, minutes_ago: float, latlon, accuracy: float | None = 8.0, *, tz=N
 class TestTimezoneAt:
     def test_resolves_a_known_city(self):
         assert loc_tz.timezone_at(*WARSAW) == "Europe/Warsaw"
+
+    def test_does_not_swap_latitude_and_longitude(self):
+        """`tzfpy` takes the longitude first. Both orders of this pair are on
+        land, so a swapped call answers with a real zone, just the wrong one."""
+        assert loc_tz.timezone_at(52.16, 20.97) == "Europe/Warsaw"
+        assert loc_tz.timezone_at(20.97, 52.16) == "Asia/Riyadh"
+
+    @pytest.mark.parametrize("lat, lon, zone", [
+        (31.5727, 34.46957, "Asia/Gaza"),  # 300 m off the shore
+        (31.51, 34.4157, "Asia/Gaza"),  # 500 m off the shore
+        (31.59, 34.4825, "Asia/Gaza"),  # the same, with another zone 1 km away
+        (11.93648, -71.25204, "America/Bogota"),  # on the beach
+        (11.91589, -71.32744, "America/Bogota"),  # 200 m inland
+    ])
+    def test_a_shore_the_boundary_data_misses_still_has_its_zone(self, lat, lon, zone):
+        """The boundary data calls these points open sea."""
+        assert loc_tz.timezone_at(lat, lon) == zone
+
+    def test_a_point_well_out_to_sea_is_not_given_the_nearest_zone(self):
+        assert loc_tz.timezone_at(31.50, 34.30) is None
+
+    @pytest.mark.parametrize("km_to_shore, zone", [
+        (0.4, "Europe/Lisbon"), (1, None),
+    ])
+    def test_only_a_zone_within_half_a_kilometre_counts(self, monkeypatch, km_to_shore, zone):
+        shore = km_to_shore / 111.2
+        monkeypatch.setattr(loc_tz, "_finder", lambda: (
+            lambda lon, lat: "Europe/Lisbon" if lon > shore else "Etc/GMT"
+        ))
+        assert loc_tz.timezone_at(0.0, 0.0) == zone
+
+    def test_a_shore_between_two_zones_is_left_undecided(self, monkeypatch):
+        def two_zones(lon, lat):
+            if lon == 10.0:
+                return "Etc/GMT-1"
+            return "Europe/Warsaw" if lon > 10.0 else "Europe/Berlin"
+
+        monkeypatch.setattr(loc_tz, "_finder", lambda: two_zones)
+        assert loc_tz.timezone_at(50.0, 10.0) is None
+
+    @pytest.mark.parametrize("lat, lon", [
+        (float("nan"), 20.97), (52.16, float("inf")), (90.001, 0.0), (52.16, 180.001),
+        (-90.001, 0.0), (None, 20.97), ("north", 20.97),
+    ])
+    def test_a_coordinate_that_is_no_place_has_no_zone(self, lat, lon):
+        assert loc_tz.timezone_at(lat, lon) is None
+
+    def test_a_failed_lookup_logs_no_coordinate(self, caplog):
+        assert loc_tz.timezone_at("52.1612x", 20.97) is None
+        assert "Timezone lookup failed" in caplog.text
+        assert "52.1612" not in caplog.text
 
     def test_refuses_an_open_ocean_zone(self):
         """Mid-ocean resolves to an `Etc/GMT±N` offset, not a place.

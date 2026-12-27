@@ -4,6 +4,7 @@
 --unshare-pid
 --proc	/proc
 --dev	/dev
+--size	536870912
 --tmpfs	/tmp
 --ro-bind	<VENV>	<VENV>
 --ro-bind	<SRC>	<SRC>

@@ -18,7 +18,7 @@ import time
 
 from istota.sandbox import vpn_route
 from istota.sandbox.vpn_route import RELAY_PROXY_PORT, relay_proxy_host
-from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy, _pump
+from tests.support.connect_proxy import ACCEPTED, UNAVAILABLE, ConnectProxy, _pump, stop_listening
 
 WORKS = "works"
 DEAD = "dead"  # no relay on that address: the VPN's proxy says 503 at once
@@ -121,7 +121,7 @@ class VpnProxies(ConnectProxy):
 
     def close(self):
         for listener in self._listeners.values():
-            listener.close()
+            stop_listening(listener)
         super().close()
 
 

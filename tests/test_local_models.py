@@ -5,7 +5,9 @@ import logging
 import re
 import subprocess
 import sys
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -266,6 +268,33 @@ class TestAFileOutsideTheRegistry:
         other = self._resolve("org/speech-gguf/other.gguf")
         local_models.forget_resolved(self.ID)
         assert local_models.resolved_models() == {other.name: other}
+
+    def test_first_uses_at_once_are_all_remembered(self, hub, monkeypatch):
+        self._answer(hub)
+        read = local_models.resolved_models
+
+        def slow_read():
+            found = read()
+            time.sleep(0.02)
+            return found
+
+        monkeypatch.setattr(local_models, "resolved_models", slow_read)
+        names = [f"org/speech-gguf/{n}.gguf" for n in range(6)]
+        with ThreadPoolExecutor(len(names)) as pool:
+            models = list(pool.map(self._resolve, names))
+        assert read() == {model.name: model for model in models}
+
+    def test_the_first_answer_recorded_is_the_pin(self, hub, monkeypatch):
+        """A second first use that was still asking the Hub takes the same commit."""
+        self._answer(hub)
+        first = self._resolve()
+        self._answer(hub, commit_hash="e" * 40)
+        read, reads = local_models.resolved_models, []
+        monkeypatch.setattr(
+            local_models, "resolved_models", lambda: read() if reads or reads.append(1) else {},
+        )
+        assert self._resolve() == first
+        assert read() == {self.ID: first}
 
 
 class TestTheRecords:

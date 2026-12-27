@@ -2234,6 +2234,9 @@ def user_ensure_updates(args):
     language = getattr(args, "language", None)
     if language is not None:
         updates["language"] = language
+    document_language = getattr(args, "document_language", None)
+    if document_language is not None:
+        updates["document_languages"] = [tag for tag in document_language if tag]
     if args.email is not None:
         updates["email_addresses"] = list(args.email)
     sms_number = getattr(args, "sms_number", None)
@@ -2440,6 +2443,10 @@ def cmd_user_ensure(args):
         print(f"  disabled_modules: {', '.join(profile.disabled_modules)}")
     if profile.correspondent_scopes:
         print(f"  correspondent_scopes: {', '.join(profile.correspondent_scopes)}")
+    if profile.language:
+        print(f"  language: {profile.language}")
+    if profile.document_languages:
+        print(f"  document_languages: {', '.join(profile.document_languages)}")
     if profile.default_destination and profile.default_destination != "talk":
         print(f"  default_destination: {profile.default_destination}")
     if profile.default_room:
@@ -2502,6 +2509,8 @@ def cmd_user_show(args):
             "last_seen_at": binding.last_seen_at,
         },
         "timezone": profile.timezone,
+        "language": profile.language,
+        "document_languages": profile.document_languages,
         "log_channel": profile.log_channel,
         "alerts_channel": profile.alerts_channel,
         "max_foreground_workers": profile.max_foreground_workers,
@@ -5490,6 +5499,13 @@ def add_user_ensure_arguments(user_ensure_parser):
     user_ensure_parser.add_argument(
         "--language",
         help="Language of istota's own messages, a BCP 47 tag (e.g. pl, pt-BR); '' for English",
+    )
+    user_ensure_parser.add_argument(
+        "--document-language", action="append", metavar="TAG",
+        help=(
+            "A language text in the user's pictures and scans is in (repeatable, the most common "
+            "first, at most 3; replaces the stored list). English is always read last; '' clears the list"
+        ),
     )
     user_ensure_parser.add_argument(
         "--email", action="append", help="User email address (repeatable; replaces existing list when passed)"

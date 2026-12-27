@@ -220,6 +220,7 @@ Only the options you give are written. A repeatable option replaces the stored l
 | `--tz ZONE`, `--timezone ZONE` | The time zone, such as `Europe/Berlin`. Unset is read as UTC |
 | `--timezone-follow-location`, `--no-timezone-follow-location` | Whether the time zone follows the user's position once they settle somewhere else. Off by default; needs the location module |
 | `--language TAG` | The language of Istota's own messages, such as `pl` or `pt-BR`. `''` is English. See [Languages](../languages.md) |
+| `--document-language TAG` | Repeatable, up to 3, the most common first. The [languages of the user's pictures and scans](../languages.md#document-languages). `''` clears them |
 | `--email ADDRESS` | Repeatable. The addresses the user's mail comes from. Not their sign-in, which is [`istota auth`](#web-login-identities) |
 | `--sms-number NUMBER`, `--clear-sms-number` | One phone number in the form `+15550100`. **Whoever holds the number can start tasks and answer held questions as this user.** Clear it when the number changes hands. See [SMS](../messaging/sms.md) |
 | `--whatsapp-number NUMBER` | The user's WhatsApp number. The same warning holds. A new number clears what was learned about the old one |

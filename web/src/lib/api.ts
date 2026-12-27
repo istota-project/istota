@@ -3063,6 +3063,13 @@ export interface UserProfile {
   // Read-only: the languages the server offers, English first, each named in
   // its own language. Empty when the feature is off, which hides the field.
   language_options?: LanguageOption[];
+  // The languages text in the user's pictures is read in, the most common
+  // first; empty follows `language`. Absent on a server that predates it.
+  document_languages?: string[];
+  // Read-only: what the server has text recognition data for, named in
+  // English. Empty when it cannot say, and then only the stored ones can be kept or removed.
+  document_language_options?: LanguageOption[];
+  document_languages_max?: number;
   email_addresses: string[];
   trusted_email_senders: string[];
   quiet_email_senders: string[];

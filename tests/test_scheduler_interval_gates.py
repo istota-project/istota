@@ -110,6 +110,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     # spec, Stage 4), a fixed 15-minute look; each provider's TTL decides.
     ("model-catalogue", None),
     ("worktree-reap", "worktree_reap_interval"),
+    # Finished tasks' scratch directories (ISSUE-1514), a fixed half hour.
+    ("scratch-sweep", None),
     ("sandbox-cache-sweep", "sandbox_cache_sweep_interval"),
     ("avatar-import", "avatar_import_interval"),
     # Added after the baseline extraction: the WhatsApp pairing request poll,
@@ -176,6 +178,7 @@ EXPECTED_BACKGROUND = {
     "vpn-suspension",
     "model-catalogue",
     "worktree-reap",
+    "scratch-sweep",
     "sandbox-cache-sweep",
     "avatar-import",
     "skill-overlay-reindex",
@@ -558,6 +561,16 @@ class TestTheEnablingConditions:
         off = _config()
         off.scheduler.worktree_reap_interval = 0
         assert gate.enabled(off) is False
+
+    def test_scratch_sweep_needs_a_repos_tree(self, tmp_path):
+        gate = _by_name()["scratch-sweep"]
+
+        def _config(enabled=True, repos_dir=str(tmp_path / "repos")):
+            return Config(developer=DeveloperConfig(enabled=enabled, repos_dir=repos_dir))
+
+        assert gate.enabled(_config()) is True
+        assert gate.enabled(_config(enabled=False)) is False
+        assert gate.enabled(_config(repos_dir="")) is False
 
     def test_avatar_import_needs_web_nextcloud_and_the_switch(self):
         gate = _by_name()["avatar-import"]

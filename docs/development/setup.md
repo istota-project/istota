@@ -153,4 +153,4 @@ Each extra adds a feature. Install one with `uv sync --extra <name>`:
 
 What only the tests need is in the `dev` group, which `uv sync` always installs. The documentation site uses npm: see [Writing documentation](writing-documentation.md#build-and-check-the-site).
 
-Without the `transcribe` extra or the `tesseract` program, the model still sees each image, and the prompt says `OCR unavailable` in place of the text.
+Without the `transcribe` extra or the `tesseract` program, the model still sees each image, and the prompt says `OCR unavailable` in place of the text. Tesseract reads the languages whose data is installed (`tesseract --list-langs`): English alone with Homebrew's `tesseract`, all of them with `tesseract-lang` beside it.

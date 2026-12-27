@@ -178,6 +178,7 @@ def run_confined_command(
                     task.id,
                     task_cgroup.CgroupLimits(
                         memory_max_mb=config.scheduler.task_memory_max_mb,
+                        swap_max_mb=config.scheduler.task_swap_max_mb,
                         pids_max=config.scheduler.task_pids_max,
                         cpu_max_percent=config.scheduler.task_cpu_max_percent,
                     ),

@@ -58,7 +58,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 | `spec` | Writing plans for software, and keeping track of them | Everyone | | |
 | `tasks` | The bot's own tasks: their state, their record, and starting new ones | Admins | | |
 | `todos` | The format of to-do files | Everyone | | |
-| `transcribe` | Text in pictures | Everyone | `png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `tiff`, `tif`, `heic`, `heif` | |
+| `transcribe` | Text in pictures, in your [document languages](languages.md#document-languages) or one you name | Everyone | `png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `tiff`, `tif`, `heic`, `heif` | |
 | `untrusted_input` | How the bot reads what somebody else wrote | Everyone | | |
 | `usage` | [Tokens and cost](usage.md) | Everyone | | |
 | `wallet` | [Buying something](wallet.md) with a card, after you approve it or within limits you set | Everyone | | |

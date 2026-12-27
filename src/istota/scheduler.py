@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import tomllib
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -124,6 +125,7 @@ from .consumers import (
 )
 from istota.maintenance.db_health import CheckReport, check_and_repair
 from .events import EventWriter, PROGRESS_MESSAGES
+from istota.sandbox.confined import open_dir
 from istota.sandbox.shell_exec import SIGPIPE_EXIT, SIGPIPE_NOTE, is_sigpipe_failure
 from .skills.briefing import (
     get_briefings_for_user,
@@ -7863,9 +7865,16 @@ class _SweepFrame:
     inode: tuple[int, int] = (0, 0)
 
 
-def _sweep_temp_tree(root_fd: int, cutoff: float, root: str) -> int:
+def _sweep_temp_tree(
+    root_fd: int, cutoff: float | None, root: str, *, only: str | None = None,
+) -> int:
     """Delete old files and links under the directory open at ``root_fd``,
     and close it.
+
+    ``cutoff=None`` is everything, now: every kind of entry whatever its age,
+    and the directories, with a mode that keeps the daemon out opened up first
+    and a subtree past the depth cap moved up to be walked from there. ``only``
+    limits the walk to one entry of the root. The root itself always stays.
 
     Every task can write its own part of this tree and the sweep runs as the
     daemon, so nothing is reached by a path (ISSUE-1060): each child is
@@ -7873,14 +7882,16 @@ def _sweep_temp_tree(root_fd: int, cutoff: float, root: str) -> int:
     directory is opened ``O_NOFOLLOW`` and must be the inode that was stat'd,
     and the walk goes on in the directory it opened whatever its name points
     at afterwards. A link is unlinked as a link and never followed
-    (ISSUE-587). Old regular files and links go; other kinds stay.
+    (ISSUE-587). With a cutoff, old regular files and links go; other kinds
+    stay.
 
     Iterative, with a depth cap, so a tree a task nested a thousand levels
     deep costs only itself rather than a ``RecursionError`` that stops the
     sweep for every user listed after it.
     """
     count = 0
-    stack = [_SweepFrame(root_fd, _temp_sweep_names(root_fd, root), root)]
+    names = _temp_sweep_names(root_fd, root) if only is None else [only]
+    stack = [_SweepFrame(root_fd, names, root)]
     try:
         while stack:
             frame = stack[-1]
@@ -7892,13 +7903,21 @@ def _sweep_temp_tree(root_fd: int, cutoff: float, root: str) -> int:
             where = f"{frame.where}/{name}"
             try:
                 st = os.stat(name, dir_fd=frame.fd, follow_symlinks=False)
-                if stat.S_ISLNK(st.st_mode) or stat.S_ISREG(st.st_mode):
-                    if st.st_mtime < cutoff:
-                        os.unlink(name, dir_fd=frame.fd)
-                        count += 1
-                elif stat.S_ISDIR(st.st_mode):
+                if stat.S_ISDIR(st.st_mode):
+                    if cutoff is None and st.st_mode & 0o700 != 0o700:
+                        _open_up_sweep_dir(frame.fd, name, st)
                     if len(stack) > _TEMP_SWEEP_MAX_DEPTH:
-                        logger.debug("temp_sweep_too_deep path=%r", where)
+                        if cutoff is None:
+                            # Up to the tree's own top, already open, so any
+                            # depth is walked with a bounded number of fds.
+                            moved = f".deep-{uuid.uuid4().hex}"
+                            os.rename(
+                                name, moved,
+                                src_dir_fd=frame.fd, dst_dir_fd=stack[1].fd,
+                            )
+                            stack[1].names.append(moved)
+                        else:
+                            logger.debug("temp_sweep_too_deep path=%r", where)
                         continue
                     child = _open_temp_sweep_child(frame.fd, name, st, where)
                     if child is not None:
@@ -7907,6 +7926,12 @@ def _sweep_temp_tree(root_fd: int, cutoff: float, root: str) -> int:
                             parent_fd=frame.fd, name=name,
                             inode=(st.st_dev, st.st_ino),
                         ))
+                elif cutoff is None or (
+                    st.st_mtime < cutoff
+                    and (stat.S_ISLNK(st.st_mode) or stat.S_ISREG(st.st_mode))
+                ):
+                    os.unlink(name, dir_fd=frame.fd)
+                    count += 1
             except OSError as e:
                 logger.debug("temp_sweep_entry_skipped path=%r error=%s", where, e)
     finally:
@@ -7922,6 +7947,26 @@ def _temp_sweep_names(fd: int, where: str) -> list[str]:
     except OSError as e:
         logger.debug("temp_sweep_unlistable path=%r error=%s", where, e)
         return []
+
+
+def _open_up_sweep_dir(parent_fd: int, name: str, seen: os.stat_result) -> None:
+    """Give the daemon its own access to a directory a task closed to it.
+
+    Never a chmod by name, which follows a link swapped in after the stat.
+    ``O_PATH`` opens a directory of any mode, and ``/proc/self/fd`` then names
+    that inode. macOS has no ``O_PATH`` and can refuse the link itself.
+    """
+    o_path = getattr(os, "O_PATH", None)
+    if o_path is None:
+        os.chmod(name, 0o700, dir_fd=parent_fd, follow_symlinks=False)
+        return
+    fd = os.open(name, o_path | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    try:
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) == (seen.st_dev, seen.st_ino):
+            os.chmod(f"/proc/self/fd/{fd}", 0o700)
+    finally:
+        os.close(fd)
 
 
 def _open_temp_sweep_child(
@@ -7941,8 +7986,10 @@ def _open_temp_sweep_child(
     return child
 
 
-def _finish_temp_sweep_frame(frame: _SweepFrame, cutoff: float) -> None:
+def _finish_temp_sweep_frame(frame: _SweepFrame, cutoff: float | None) -> None:
     """Close a swept directory, removing it first if it is empty and old.
+
+    ``cutoff=None`` removes it at any age.
 
     Never sooner than the window: execute_task makes an empty per-user dir and
     writes its prompt a few seconds later, and an rmdir in between broke the
@@ -7950,7 +7997,9 @@ def _finish_temp_sweep_frame(frame: _SweepFrame, cutoff: float) -> None:
     was swept, so a swapped name is left alone.
     """
     try:
-        if frame.parent_fd is None or os.fstat(frame.fd).st_mtime >= cutoff:
+        if frame.parent_fd is None:
+            return
+        if cutoff is not None and os.fstat(frame.fd).st_mtime >= cutoff:
             return
         current = os.stat(frame.name, dir_fd=frame.parent_fd, follow_symlinks=False)
         if (current.st_dev, current.st_ino) == frame.inode:
@@ -8427,6 +8476,84 @@ def check_worktree_reap(config: Config) -> list:
     except Exception as exc:  # noqa: BLE001 - a periodic sweep must not kill the loop
         logger.error("worktree_reap_failed err=%s", exc, exc_info=True)
         return []
+
+
+#: Seconds between sweeps of finished tasks' scratch directories.
+SCRATCH_SWEEP_INTERVAL = 1800
+
+# What the developer skill tells a task to name it. No leading zero: no task id
+# has one, so such a name is somebody's own.
+_SCRATCH_DIR_NAME = re.compile(r"scratch-([1-9][0-9]{0,17})")
+
+_FINISHED_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
+
+
+def check_scratch_sweep(config: Config) -> int:
+    """Remove ``{repos_dir}/{user_id}/scratch-<id>`` once task ``<id>`` is
+    finished, and return how many went. Never raises.
+
+    A task is told to remove its own, and one that is killed, or forgets, leaves
+    gigabytes behind. The configured users are walked rather than the names in
+    ``repos_dir``, as the cache sweep does and for its reason. The tree is the
+    task's to write, so it is entered and deleted by descriptor alone.
+    """
+    dev = config.developer
+    if not dev.enabled or not dev.repos_dir:
+        return 0
+    root = Path(dev.repos_dir)
+    if not root.is_absolute():
+        logger.warning("scratch_sweep_skipped reason=repos_dir_not_absolute path=%r", dev.repos_dir)
+        return 0
+    removed = 0
+    for user_id in sorted(config.users):
+        try:
+            removed += _sweep_user_scratch(config, root, user_id)
+        except Exception as e:  # noqa: BLE001 - a periodic sweep must not kill the loop
+            logger.error("scratch_sweep_failed user=%s error=%s", user_id, e)
+    if removed:
+        logger.info("Removed %d finished task scratch dir(s)", removed)
+    return removed
+
+
+def _sweep_user_scratch(config: Config, root: Path, user_id: str) -> int:
+    user_fd = open_dir(root, user_id)
+    if user_fd is None:
+        return 0
+    removed = 0
+    try:
+        where = f"{root}/{user_id}"
+        for name in _temp_sweep_names(user_fd, where):
+            match = _SCRATCH_DIR_NAME.fullmatch(name)
+            # Asked per name, right before the delete: the sweep of an earlier
+            # one can take minutes, and a parked task can be resumed meanwhile.
+            if match is None or not _scratch_is_finished(config, int(match[1]), user_id):
+                continue
+            _sweep_temp_tree(os.dup(user_fd), None, where, only=name)
+            try:
+                os.stat(name, dir_fd=user_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                removed += 1
+            else:
+                logger.warning(
+                    "scratch_sweep_incomplete path=%s/%s; retried at the next sweep",
+                    where, name,
+                )
+    finally:
+        os.close(user_fd)
+    return removed
+
+
+def _scratch_is_finished(config: Config, task_id: int, user_id: str) -> bool:
+    with db.get_db(config.db_path) as conn:
+        task = db.get_task(conn, task_id)
+        if task is None:
+            # Retention deletes rows. An id past the last one ever issued was
+            # no task's, so `scratch-20261227` is somebody's own directory.
+            last = conn.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'tasks'"
+            ).fetchone()
+            return last is not None and task_id <= last[0]
+    return task.user_id == user_id and task.status in _FINISHED_TASK_STATUSES
 
 
 def sandbox_cache_sweep_targets(
@@ -12365,6 +12492,9 @@ def build_interval_gates(
     def _worktree_reap(now: float) -> None:
         check_worktree_reap(config)
 
+    def _scratch_sweep(now: float) -> None:
+        check_scratch_sweep(config)
+
     def _cache_sweep(now: float) -> None:
         check_sandbox_cache_sweep(config)
 
@@ -12831,6 +12961,15 @@ def build_interval_gates(
                 and c.developer.worktree_reap_enabled
                 and c.scheduler.worktree_reap_interval
             ),
+            background=True,
+        ),
+        # A fixed half hour, not the reap's six: what a finished task leaves
+        # here is gigabytes, and nothing about it needs a retention window.
+        IntervalGate(
+            name="scratch-sweep",
+            run=_scratch_sweep,
+            fixed_interval=SCRATCH_SWEEP_INTERVAL,
+            enabled=lambda c: bool(c.developer.enabled and c.developer.repos_dir),
             background=True,
         ),
         # ISSUE-317. Moving the caches off bwrap's root tmpfs is what makes them
@@ -13481,10 +13620,13 @@ def _report_task_cgroups(config: Config) -> None:
             return
         removed, surviving = task_cgroup.sweep_stale(root)
         logger.info(
-            "STARTUP Per-task cgroups: %s (memory.max=%s, pids.max=%d, cpu.max=%s)%s%s",
+            "STARTUP Per-task cgroups: %s (memory.max=%s, memory.swap.max=%s, "
+            "pids.max=%d, cpu.max=%s)%s%s",
             root,
             "max" if config.scheduler.task_memory_max_mb <= 0
             else f"{config.scheduler.task_memory_max_mb}M",
+            "max" if config.scheduler.task_swap_max_mb <= 0
+            else f"{config.scheduler.task_swap_max_mb}M",
             config.scheduler.task_pids_max,
             "unset" if config.scheduler.task_cpu_max_percent <= 0
             else f"{config.scheduler.task_cpu_max_percent}%",

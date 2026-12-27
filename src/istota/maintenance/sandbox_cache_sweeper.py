@@ -26,13 +26,18 @@ stated in bytes. Every visited cache gets the cheap reclaim first (``uv cache
 prune``, ``npm cache verify``), which removes unreachable entries and keeps the
 warm ones; only a cache still over its ceiling afterwards is wiped.
 
-**The sweeper never deletes a file itself.** Not the root, not a per-user
-directory, not a cache entry. It runs the package managers' own reclaim verbs
-and measures the result. A tool that is missing, that fails, or that times out
-is reported and the cache is left alone — there is no ``rm -rf`` fallback for a
-directory we could not get a tool to reclaim properly, because the difference
-between "uv's cache" and "everything the model put in this directory" is exactly
-what uv knows and this module does not.
+**The sweeper deletes one directory itself, and only where npm is missing.**
+Not the root, not a per-user directory, not a uv entry. It runs the package
+managers' own reclaim verbs and measures the result. A uv that is missing, and
+either tool when it fails or times out, is reported and the cache is left alone:
+there is no ``rm -rf`` fallback for a directory we could not get a tool to
+reclaim properly, because the difference between "uv's cache" and "everything
+the model put in this directory" is exactly what uv knows and this module does
+not. npm is the exception because the daemon's image has none (ISSUE-1521),
+while a devbox, or the image before it, can have filled the cache:
+:func:`_clean_npm` removes ``npm/_cacache``, which is the whole of what ``npm
+cache clean --force`` does, and there is no substitute for ``npm cache verify``,
+so a cache under its ceiling is left as it is.
 
 **The concurrency hazard, and the three guards that answer it.** A wipe that
 lands while a developer task is mid-``uv sync`` against the same cache breaks
@@ -635,6 +640,31 @@ def _npm_argv(binary: str, npm_dir: Path, verb: str) -> list[str]:
     return argv
 
 
+def _clean_npm(user_dir: Path, pinned: tuple[int, int] | None) -> tuple[bool, str]:
+    """``npm cache clean --force`` without npm: ``npm/_cacache`` and no more.
+
+    Opened level by level with no link followed, under the directory *pinned*
+    names, since a task can write every name in this tree. Never raises.
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fds: list[int] = []
+    try:
+        fds.append(os.open(user_dir, flags))
+        info = os.fstat(fds[0])
+        if pinned is not None and (info.st_dev, info.st_ino) != pinned:
+            return False, "the cache directory changed identity before the npm cache was removed"
+        fds.append(os.open(CACHE_NPM, flags, dir_fd=fds[0]))
+        shutil.rmtree("_cacache", dir_fd=fds[1])
+    except FileNotFoundError:
+        return True, ""
+    except OSError as exc:
+        return False, f"the npm cache could not be removed ({exc})"
+    finally:
+        for fd in fds:
+            os.close(fd)
+    return True, ""
+
+
 def _reclaim(
     user_dir: Path,
     verbs: tuple[str, str],
@@ -647,7 +677,8 @@ def _reclaim(
     Returns ``(ran, missing, notes)``. ``missing`` counts a tool whose cache
     subdirectory is *there* and whose binary is not — which is a different
     outcome from a cache that simply holds nothing of that tool's, and the
-    caller reports the two differently.
+    caller reports the two differently. npm is never counted: with no npm its
+    ``clean`` is :func:`_clean_npm`, and its ``verify`` is nothing to report.
 
     ``pinned`` is re-asserted immediately before **each** tool rather than once
     per round, and the two are far apart in wall-clock terms: the uv call can
@@ -670,6 +701,13 @@ def _reclaim(
             (npm_bin, "npm", npm_dir, _npm_argv(npm_bin or "", npm_dir, verbs[1])),
         ):
             if not directory.is_dir():
+                continue
+            if not binary and name == "npm":
+                if verbs[1] == "clean":
+                    ran += 1
+                    ok, detail = _clean_npm(user_dir, pinned)
+                    if not ok:
+                        notes.append(detail)
                 continue
             if not binary:
                 missing += 1

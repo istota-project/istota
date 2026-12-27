@@ -1,6 +1,15 @@
 <script lang="ts">
   import { uploadAvatar, deleteAvatar, AVATAR_ACCEPT, AuthError } from '$lib/api';
-  import { AvatarPicker, Select, Card, Field, Checkbox, Input, SettingsLayout } from '@minot/ui';
+  import {
+    AvatarPicker,
+    Select,
+    MultiSelect,
+    Card,
+    Field,
+    Checkbox,
+    Input,
+    SettingsLayout,
+  } from '@minot/ui';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import { getCurrentUser } from '$lib/userContext';
   import { SecurityCard } from '$lib/components/settings';
@@ -24,6 +33,29 @@
     const stored = profile?.language ?? '';
     if (options.length > 0 && stored && !offered.some((o) => o.code === stored))
       options.push({ value: stored, label: `${stored} (no longer offered, English is used)` });
+    return options;
+  });
+
+  /* What the server can read, plus a stored language it has no data for, which
+     stays a removable chip. At the limit only the rest is disabled: a disabled
+     pick would lose its remove button. */
+  const documentLanguageMax = $derived(profile?.document_languages_max ?? 3);
+  const documentLanguageOptions = $derived.by(() => {
+    const offered = profile?.document_language_options ?? [];
+    const picks = profile?.document_languages ?? [];
+    const full = picks.length >= documentLanguageMax;
+    const options = offered.map((o) => ({
+      value: o.code,
+      label: o.name,
+      disabled: full && !picks.includes(o.code),
+    }));
+    for (const tag of picks)
+      if (!offered.some((o) => o.code === tag))
+        options.push({
+          value: tag,
+          label: offered.length > 0 ? `${tag} (not installed)` : tag,
+          disabled: false,
+        });
     return options;
   });
 
@@ -221,6 +253,25 @@
             disabled={isManaged(profile, 'language')}
             onValueChange={(v) => {
               if (profile) profile.language = v;
+            }}
+          />
+        </Field>
+      {/if}
+      {#if documentLanguageOptions.length > 0}
+        <Field
+          label="Document languages"
+          badge={managedBadge(profile, 'document_languages')}
+          hint={`The languages text in your pictures and scans is read in. Choose up to ${documentLanguageMax}, the most common first. English is always read too. With none chosen, the language Istota writes its own messages to you in is used.`}
+        >
+          <MultiSelect
+            value={profile.document_languages ?? []}
+            options={documentLanguageOptions}
+            ariaLabel="Document languages"
+            placeholder="Search languages…"
+            chips="below"
+            disabled={isManaged(profile, 'document_languages')}
+            onValueChange={(tags) => {
+              if (profile) profile.document_languages = tags;
             }}
           />
         </Field>

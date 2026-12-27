@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .brain._types import ImageInput
+from .i18n import document_languages
 from istota.lib import image_sniff
 from istota.lib.filenames import filename_parts
 from istota.lib.untrusted import redact_markers
@@ -267,6 +268,7 @@ def prepare_image_attachments(
     bind_roots: list[Path] | None = None,
     temp_dir: Path | None = None,
     config: "Config | None" = None,
+    user_id: str = "",
 ) -> ImagePreparation:
     """Normalize and OCR the image attachments of one task.
 
@@ -311,7 +313,8 @@ def prepare_image_attachments(
     — and no copy is forced.
 
     `config` decides whether the decoder has to be confined
-    (`decode_worker.must_confine`).
+    (`decode_worker.must_confine`). `user_id` is who the task runs as, whose
+    document languages the text is read in.
     """
     if not attachments:
         return ImagePreparation(attachments, [], [])
@@ -391,7 +394,7 @@ def prepare_image_attachments(
             )
         )
 
-    _run_ocr(prepared, blocks, cancel_check, task_id, config)
+    _run_ocr(prepared, blocks, cancel_check, task_id, config, user_id)
 
     return ImagePreparation(
         attachments=result,
@@ -740,6 +743,7 @@ def _run_ocr(
     cancel_check: Callable[[], bool] | None,
     task_id: int,
     config: "Config | None" = None,
+    user_id: str = "",
 ) -> None:
     """One OCR pass per prepared image, inside one shared deadline.
 
@@ -774,6 +778,7 @@ def _run_ocr(
         return
 
     deadline = time.monotonic() + OCR_TOTAL_TIMEOUT_SECONDS
+    languages = document_languages.codes_for(config, user_id)
     per_image = min(OCR_MAX_CHARS_PER_IMAGE, OCR_MAX_CHARS_TOTAL // max(1, len(prepared)))
 
     def read(image: ImageInput, ocr_path: Path) -> dict | str:
@@ -786,7 +791,7 @@ def _run_ocr(
             return _OCR_DEADLINE
         try:
             return ocr_image_out_of_process(
-                str(ocr_path), timeout=remaining_time, config=config,
+                str(ocr_path), timeout=remaining_time, languages=languages, config=config,
             )
         except Exception as exc:
             # The runner's own contract is never to raise; this covers a caller

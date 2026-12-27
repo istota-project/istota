@@ -944,8 +944,13 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # delegated cgroup subtree; without one the daemon logs that it is unprotected.
 # task_cgroup_enabled = true        # place each task's tree in its own cgroup
 # task_memory_max_mb = 2048         # memory.max per task (0 = unbounded)
+# task_swap_max_mb = 512            # memory.swap.max per task, on top of task_memory_max_mb (0 = unbounded)
 # task_pids_max = 512               # pids.max per task — bounds a fork storm
 # task_cpu_max_percent = 200        # cpu.max as % of one core (200 = two cores; 0 = unset)
+
+# A sandbox's own /tmp is held in memory. A write past the cap fails with "No
+# space left on device". Set in every sandbox, with or without cgroups.
+# task_tmp_max_mb = 512             # size of a task's /tmp (0 = no cap)
 
 # Background sweeps and retention. Every interval is in seconds; 0 turns it off.
 # shared_file_check_interval = 120             # shared-file organization checks

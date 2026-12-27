@@ -7895,6 +7895,11 @@ def check_developer_container(config: "Config", probe: bool) -> list[CheckResult
             why = "developer.repos_dir is empty, so there is no containment root"
         else:
             why = "[devbox] enabled is false"
+            if shutil.which("node") is None:
+                why += (
+                    ". There is no Node.js here, so a JavaScript project needs a "
+                    "devbox, or INSTALL_NODE=1 in host.env and a rebuilt image"
+                )
         return results + _container_results(
             names[1:], SKIP,
             f"development commands run on the host: {why}",
@@ -12434,6 +12439,65 @@ def check_i18n_catalog(config: "Config", probe: bool) -> CheckResult:
     return CheckResult(name, OK, detail)
 
 
+def check_document_languages(config: "Config", probe: bool) -> CheckResult:
+    """Whether Tesseract has data for each language text may have to be read in.
+
+    That is each user's document languages, and `[i18n] languages`, which a
+    user who chose none is read in. A missing one is read with the others and
+    English, so letters come out wrong and nothing else says why.
+    """
+    from istota.i18n import document_languages, languages
+    from istota.user_profiles import stored_document_languages
+
+    name = "runtime.document_languages"
+    if shutil.which("tesseract") is None:
+        return CheckResult(name, SKIP, "Tesseract is not installed, so no text is read from pictures")
+    found = document_languages.installed()
+    if found is None:
+        return CheckResult(
+            name, WARN, "`tesseract --list-langs` does not answer, so pictures are read as English",
+            remedy="Run `tesseract --list-langs` as the user Istota runs as; it prints the error.",
+        )
+    missing: dict[str, int] = {}
+    if config.i18n.enabled:
+        for tag in document_languages.canonical_all(languages.allowed(config)):
+            if not found.code(tag):
+                missing[tag] = 0
+    db_path = Path(config.db_path)
+    if db_path.exists():
+        try:
+            conn = sqlite_util.connect_read_only(db_path)
+            try:
+                users = [row[0] for row in conn.execute(
+                    "SELECT user_id FROM user_profiles WHERE document_languages != '[]'",
+                )]
+                for user_id in users:
+                    for tag in document_languages.readable(stored_document_languages(conn, user_id)):
+                        if not found.code(tag):
+                            missing[tag] = missing.get(tag, 0) + 1
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 - a check never raises
+            return CheckResult(
+                name, WARN, f"could not read the document languages ({type(exc).__name__})",
+                remedy=("Check `runtime.framework_db`; a missing column means the "
+                        "database has not been migrated, which `istota init` does."),
+            )
+    if not missing:
+        return CheckResult(name, OK, f"{len(found.by_tag)} languages are installed, among them each one in use")
+    named = ", ".join(
+        f"{tag} ({count} user{'s' if count != 1 else ''})" if count else tag
+        for tag, count in sorted(missing.items())
+    )
+    return CheckResult(
+        name, WARN, f"no Tesseract data for {named}; text in these is read as English",
+        remedy=(
+            "The stack's image has every language of Debian's packages. Elsewhere, install the "
+            "Tesseract package for the language, or take it off the list."
+        ),
+    )
+
+
 def check_egress_open_jobs(config: "Config", probe: bool) -> CheckResult:
     """How many scheduled jobs still run with full access.
 
@@ -13245,6 +13309,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("security.wallet", check_wallet),
     ("security.egress_open_jobs", check_egress_open_jobs),
     ("i18n.catalog", check_i18n_catalog),
+    ("runtime.document_languages", check_document_languages),
     ("security.room_scope_confinement", check_room_scope_confinement),
     ("browser.api_token", check_browser_api_token),
     ("browser.chrome_version", check_browser_chrome_version),
@@ -13421,6 +13486,8 @@ CHECK_SCOPES: dict[str, str] = {
     "security.egress_open_jobs": DEPLOYMENT,
     # Deployment: it reads the install's profiles and `i18n_strings`.
     "i18n.catalog": DEPLOYMENT,
+    # The same: which languages are in use is in the profiles.
+    "runtime.document_languages": DEPLOYMENT,
     # Deployment: a room policy and a sandbox are properties of an install.
     "security.room_scope_confinement": DEPLOYMENT,
     "browser.api_token": DEPLOYMENT,

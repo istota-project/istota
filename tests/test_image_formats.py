@@ -248,7 +248,7 @@ def test_health_ocr_hands_tesseract_a_format_it_takes(tmp_path, monkeypatch, nam
     picture = Image.new("RGB", (32, 24), (10, 20, 30))
     extra = {"save_all": True, "append_images": [picture]} if name == "MPO" else {}
     picture.save(path, name, **extra)
-    monkeypatch.setattr("pytesseract.image_to_string", lambda image: tesseract.prepare(image)[1])
+    monkeypatch.setattr("pytesseract.image_to_string", lambda image, lang=None: tesseract.prepare(image)[1])
     decode_in_process(monkeypatch)
 
     assert health_ocr._ocr_image(path) == "PNG"
@@ -266,7 +266,7 @@ def test_health_ocr_leaves_the_pixels_to_tesseract(tmp_path, monkeypatch, mode, 
     Image.new(mode, (32, 24)).save(path, name, **options)
     seen = []
     monkeypatch.setattr(
-        "pytesseract.image_to_string", lambda image: seen.append(image.mode) or "",
+        "pytesseract.image_to_string", lambda image, lang=None: seen.append(image.mode) or "",
     )
     decode_in_process(monkeypatch)
 

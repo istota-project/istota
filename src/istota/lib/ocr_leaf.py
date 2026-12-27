@@ -78,15 +78,18 @@ def text_from_data(data: dict) -> str:
     return "\n".join(" ".join(line) for line in lines).strip()
 
 
-def read_words(image, preprocess: bool = False) -> dict:
+def read_words(image, preprocess: bool = False, lang: str | None = None) -> dict:
     """`text`, `confidence` (0 to 1) and `word_count` of an open image.
+
+    `lang` is Tesseract's own `code+code`, the main language first; None is its
+    default, English.
 
     One Tesseract pass, not two: text, confidence and word count all come out
     of the word table, and automatic attachment OCR runs this once per image.
     """
     if preprocess:
         image = preprocess_image(image)
-    data = pytesseract.image_to_data(image, output_type=pytesseract.Output.DICT)
+    data = pytesseract.image_to_data(image, lang=lang, output_type=pytesseract.Output.DICT)
 
     # -1 marks a row with no text.
     confidences = [c for c in data["conf"] if c > 0]
@@ -102,6 +105,6 @@ def read_words(image, preprocess: bool = False) -> dict:
     }
 
 
-def read_text(image) -> str:
+def read_text(image, lang: str | None = None) -> str:
     """Tesseract's own plain text of an open image."""
-    return pytesseract.image_to_string(image)
+    return pytesseract.image_to_string(image, lang=lang)

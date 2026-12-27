@@ -54,7 +54,7 @@ This is an accident guard, not a security boundary. Hitting it means you are abo
 
 Some deployments run the package managers and language runtimes (`npm`, `npx`, `pnpm`, `yarn`, `node`, `uv`, `uvx`, `pip`, `pip3`, `cargo`, `rustc`, `rustup`, `go`, `bundle`, `gem`) inside a per-user Linux container instead of on the host. That is the default list and an operator may change it. The worktree is the same directory on both sides at the same path, so the files you write with your ordinary tools are the files the build reads. **Run these commands from inside the worktree**: the container refuses a working directory outside `$DEVELOPER_REPOS_DIR`, and that refusal is the commonest failure here.
 
-Nothing about the invocation changes. `uv sync` is `uv sync`, output comes back as it is produced, and the exit status is the command's own: each stage of a pipeline you type is routed separately, so a shim always reports its own command's status. That is not the *pipeline's* status: the rule below about reading a test runner's result through a pipe still applies. Where the deployment does not route these commands, they run on the host as before and the rest of this section never comes up.
+Nothing about the invocation changes. `uv sync` is `uv sync`, output comes back as it is produced, and the exit status is the command's own: each stage of a pipeline you type is routed separately, so a shim always reports its own command's status. That is not the *pipeline's* status: the rule below about reading a test runner's result through a pipe still applies. Where the deployment does not route these commands, they run on the host as before and the rest of this section never comes up. The host may have no Node.js: `npm`, `npx` or `node` not found there means JavaScript projects need a devbox or `INSTALL_NODE=1` in `host.env`, both of which the operator turns on. Say so, and do not try to install Node yourself.
 
 Five things do change, and none is guessable from the error you get.
 
@@ -66,10 +66,10 @@ Five things do change, and none is guessable from the error you get.
 
 ### Where scratch work goes
 
-**`/tmp` is memory, not disk.** In the sandbox, every byte under it counts against this task's memory limit and is taken from the machine that every other task shares, until this task ends. Notes, a script and command output are fine there. A repository copy, a virtual environment, a package cache or a trial install is not: together they come to gigabytes.
+**`/tmp` is memory, not disk.** In the sandbox, every byte under it counts against this task's memory limit and is taken from the machine that every other task shares, until this task ends. Its size is capped, normally at 512 MB: a write past the cap fails with `No space left on device` while the disk has room. Delete what you no longer need there and move the work to disk. Notes, a script and command output are fine there. A repository copy, a virtual environment, a package cache or a trial install is not: together they come to gigabytes.
 
 - **To try a change on a repository**, make a worktree with its own slug (see "Creating a Worktree for Development"), not a copy under `/tmp`.
-- **For any other large throwaway tree**, use `$DEVELOPER_REPOS_DIR/scratch-$ISTOTA_TASK_ID`, which is on disk. Nothing sweeps it, so remove that one directory before you finish.
+- **For any other large throwaway tree**, use `$DEVELOPER_REPOS_DIR/scratch-$ISTOTA_TASK_ID`, which is on disk. It is removed for you once this task is finished, so keep nothing there that has to last.
 - **Leave `UV_CACHE_DIR`, `XDG_CACHE_HOME` and `npm_config_cache` as they are.** They already name a cache on disk that is kept between tasks and trimmed for you. One moved to `/tmp` downloads everything again, into memory.
 - **pytest keeps its temporary directories under `/tmp` too.** For a suite that writes a lot, create the scratch directory above and set `TMPDIR` to it in the same call as the run.
 
@@ -130,7 +130,7 @@ $DEVELOPER_REPOS_DIR/
 ├── namespace/project.git/                    # bare clone
 ├── namespace/project--{BOT_DIR}-42-add-auth/  # worktree for task 42
 ├── namespace/project--{BOT_DIR}-55-fix-bug/   # worktree for task 55
-├── scratch-42/                               # task 42's throwaway files; that task removes it
+├── scratch-42/                               # task 42's throwaway files; removed once that task is finished
 └── .package-caches/                          # uv + npm caches; leave it alone
 ```
 

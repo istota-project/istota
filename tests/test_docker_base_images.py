@@ -256,8 +256,9 @@ SHIPPED_DOCKERFILES = (
     Path("docker/whatsapp-baileys/Dockerfile"),
     Path("docker/browser/Dockerfile"),
 )
-# The browser's second stage builds on its first, or on the released copy of it.
-_STAGE_ARGS = {"${BROWSER_BASE}"}
+# A stage built on an earlier one, or on the released copy of it: the browser's
+# `chrome` and the daemon image's `tools`, by a global ARG naming that stage.
+_STAGE_ARGS = {"${BROWSER_BASE}": "BROWSER_BASE", "${TOOLS_BASE}": "TOOLS_BASE"}
 _COPY_FROM_RE = re.compile(r"^\s*COPY\s+--from=(?P<image>\S+)", re.IGNORECASE)
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 
@@ -271,7 +272,13 @@ def test_every_shipped_base_is_pinned_by_digest(rel: Path) -> None:
         for line in lines
         if _FROM_RE.match(line) and " as " in line.lower()
     }
-    images = [image for _, image in _from_images(path) if image not in _STAGE_ARGS]
+    images = []
+    for _, image in _from_images(path):
+        if image in _STAGE_ARGS:
+            default = re.search(rf"^ARG {_STAGE_ARGS[image]}=(\S+)$", path.read_text(), re.M)
+            assert default and default.group(1).lower() in stages, f"{rel}: {image} defaults to no stage of the file"
+        elif image.lower() not in stages:
+            images.append(image)
     for line in lines:
         match = _COPY_FROM_RE.match(line)
         if match and match.group("image").lower() not in stages:

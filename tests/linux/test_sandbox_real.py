@@ -191,6 +191,29 @@ def run_probe(script, config, task, user_temp, *, is_admin=False,
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
 
+class TestTheTmpSizeCap:
+    def test_a_write_past_the_cap_fails_and_tmp_works_after_a_delete(
+        self, layout, task, user_temp,
+    ):
+        layout.scheduler.task_tmp_max_mb = 8
+        result = run_probe(
+            "head -c 16777216 /dev/zero > /tmp/big; echo first=$?; "
+            "rm /tmp/big; echo again > /tmp/small && cat /tmp/small",
+            layout, task, user_temp,
+        )
+        assert "No space left on device" in result.stderr
+        assert "first=0" not in result.stdout
+        assert "again" in result.stdout
+
+    def test_the_same_write_fits_without_the_cap(self, layout, task, user_temp):
+        layout.scheduler.task_tmp_max_mb = 0
+        result = run_probe(
+            "head -c 16777216 /dev/zero > /tmp/big; echo first=$?",
+            layout, task, user_temp,
+        )
+        assert "first=0" in result.stdout, result.stderr
+
+
 class TestDatabaseMasks:
     def test_framework_db_dir_is_present_empty_and_unwritable(self, layout, task, user_temp):
         db_dir = Path(layout.db_path).parent

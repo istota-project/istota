@@ -21,6 +21,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import re
 import signal
 import sys
 
@@ -52,6 +53,10 @@ ENVIRONMENT = {
 #: Set for every operation. glibc reserves address space per thread arena, which
 #: `RLIMIT_AS` counts, and a decoder may start a thread per core.
 FIXED_ENVIRONMENT = {"MALLOC_ARENA_MAX": "2"}
+#: A Tesseract language's name: no option, path or `+` list.
+LANGUAGE_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_]{1,31}")
+#: Three a user may choose, and English.
+MAX_LANGUAGE_CODES = 4
 #: The largest file the child writes, where a decoder or Tesseract spools.
 FILE_BYTES = 512 * MIB
 
@@ -509,6 +514,7 @@ def ocr(data: bytes, params: dict) -> tuple[dict, list[bytes]]:
     """What Tesseract reads: the word table's text and confidence, or the plain text."""
     from istota.lib import ocr_leaf
 
+    lang = _language_argument(params.get("languages"))
     if ocr_leaf.pytesseract is None:
         raise Refused("ocr_missing")
     with _open(data) as opened:
@@ -518,12 +524,29 @@ def ocr(data: bytes, params: dict) -> tuple[dict, list[bytes]]:
         image = opened.copy() if opened.format in ("HEIF", "MPO") else opened
         try:
             if params["words"]:
-                return ocr_leaf.read_words(image, preprocess=params["preprocess"]), []
-            return {"text": ocr_leaf.read_text(image)}, []
+                return ocr_leaf.read_words(image, preprocess=params["preprocess"], lang=lang), []
+            return {"text": ocr_leaf.read_text(image, lang=lang)}, []
         except ocr_leaf.pytesseract.TesseractNotFoundError:
             raise Refused("tesseract_missing") from None
         except ocr_leaf.pytesseract.TesseractError:
             raise Refused("tesseract_failed") from None
+
+
+def _language_argument(codes) -> str | None:
+    """Tesseract's `-l` value for a list of codes, None for none.
+
+    The parent picks them from the installed ones; this holds them to a shape
+    that cannot be anything but a name (ISSUE-1522).
+    """
+    if codes is None or codes == []:
+        return None
+    if (
+        not isinstance(codes, list)
+        or len(codes) > MAX_LANGUAGE_CODES
+        or not all(isinstance(code, str) and LANGUAGE_CODE.fullmatch(code) for code in codes)
+    ):
+        raise Refused("request")
+    return "+".join(codes)
 
 
 def _encode(picture, output_format: str, **options) -> bytes:

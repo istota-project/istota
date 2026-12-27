@@ -41,6 +41,9 @@ class TestNormalize:
         ("pl", "pl"),
         ("PL", "pl"),
         ("pt_br", "pt-BR"),
+        # Not Babel's own alias for `srp`, which names the other script.
+        ("srp-Latn", "sr-Latn"),
+        ("por-BR", "pt-BR"),
         ("pt-br", "pt-BR"),
         (" de ", "de"),
         ("zh-hant", "zh-Hant"),

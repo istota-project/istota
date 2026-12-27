@@ -6,7 +6,9 @@ reached end of life on 2026-04-30, so no security release reaches either
 container however often it is rebuilt, and the piped script was the one
 download in the daemon image that nothing pinned or checked.
 
-Both images, and the devbox, now run Node 24. The two built on Debian install
+Both images, and the devbox, now run Node 24. The daemon image has it only when
+a build asks (ISSUE-1521): nothing in it needs Node, so it is off by default,
+and the last tests here hold that. The two built on Debian install
 it from NodeSource's `node_24.x` apt repository, with the signing key checked
 against a pinned SHA-256 and named by `Signed-By`, and an apt preference that
 keeps Debian's own older `nodejs` from winning. The sidecar and the web builder
@@ -21,9 +23,11 @@ runs.
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 DOCKER = REPO / "docker"
@@ -144,3 +148,51 @@ def test_the_base_reader_sees_through_a_platform_flag_and_a_registry(tmp_path: P
     path = tmp_path / "Dockerfile"
     path.write_text("FROM --platform=$BUILDPLATFORM docker.io/library/node:20-slim AS web\n")
     assert _node_bases(path) == ["node:20-slim"]
+
+
+class TestTheDaemonImagesNodeIsOptional:
+    """ISSUE-1521. Claude Code was the one reason the image had Node, at about
+    200 MB, and its package is now a binary of its own."""
+
+    ISTOTA = DOCKER / "istota" / "Dockerfile"
+
+    def test_it_is_off_unless_the_build_asks(self) -> None:
+        assert _build_args(self.ISTOTA)["INSTALL_NODE"] == "0"
+        assert "ENV ISTOTA_NODE_INSTALLED=${INSTALL_NODE:-0}" in _instructions(self.ISTOTA)
+
+    @pytest.mark.parametrize("value,installs,code", [("0", False, 0), ("", False, 0), ("1", True, 0), ("yes", False, 1)])
+    def test_the_step_does_nothing_without_it(self, tmp_path: Path, value: str, installs: bool, code: int) -> None:
+        """The step's own guard, run by sh ahead of everything that installs."""
+        guard = re.search(r"(case \"\$\{INSTALL_NODE\}\" .*? esac;)", _node_run(self.ISTOTA))
+        assert guard, "the Node step does not start with its guard"
+        before = _node_run(self.ISTOTA)[: guard.start()]
+        assert "apt-get" not in before and "curl" not in before
+        result = subprocess.run(["sh", "-c", f"{guard.group(1)} echo installing"], capture_output=True, text=True,
+                                env={"PATH": "/usr/bin:/bin", "INSTALL_NODE": value})
+        assert (result.returncode, "installing" in result.stdout) == (code, installs), result.stderr
+
+    def test_nothing_else_in_the_image_uses_npm(self) -> None:
+        text = self.ISTOTA.read_text()
+        runtime = text[text.index(" AS system\n"):]
+        assert not [i for i in _instructions(self.ISTOTA) if i.startswith("RUN ") and "npm install" in i]
+        assert "node_modules" not in runtime
+
+    def test_the_compose_build_passes_it(self) -> None:
+        args = yaml.safe_load((DOCKER / "docker-compose.yml").read_text())["services"]["daemon"]["build"]["args"]
+        assert "INSTALL_NODE" in args
+
+    def test_the_tools_stage_builds_on_a_released_image(self) -> None:
+        """`istota-stack local-layers` builds `--target tools` on istota:<tag>,
+        so everything the two steps need is declared inside that stage."""
+        instructions = _instructions(self.ISTOTA)
+        start = instructions.index("FROM ${TOOLS_BASE} AS tools")
+        end = instructions.index("FROM tools")
+        stage = instructions[start:end]
+        assert instructions.index("ARG TOOLS_BASE=system") < min(
+            i for i, instruction in enumerate(instructions) if instruction.startswith("FROM "))
+        for name in ("INSTALL_NODE", "APT_MIRROR", "NODE_MAJOR", "NODESOURCE_GPG_SHA256", "INSTALL_CLAUDE_CODE",
+                     "CLAUDE_CODE_VERSION", "CLAUDE_CODE_PIN_AMD64", "CLAUDE_CODE_PIN_ARM64"):
+            assert any(i.startswith(f"ARG {name}=") for i in stage), name
+        # The released image's own entrypoint, user and files are inherited, so
+        # the stage may set nothing but what it installs.
+        assert {i.split()[0] for i in stage} == {"FROM", "ARG", "RUN", "ENV"}
