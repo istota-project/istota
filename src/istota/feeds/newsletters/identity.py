@@ -1,0 +1,144 @@
+"""Which newsletter a message is an issue of, and which mail is not an issue.
+
+Both read headers and nothing else: a mapping of lower-cased header names to
+their values in wire order, decoded and unfolded. Fixed rules, no model call.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from email.utils import getaddresses
+
+Headers = Mapping[str, Sequence[str]]
+
+SKIP_AUTH = "auth"
+SKIP_TRANSACTIONAL = "transactional"
+
+
+@dataclass(frozen=True)
+class Identity:
+    """``value`` is ``list:<id>`` or ``from:<address>``; ``title`` names the
+    feed made for an identity not seen before."""
+
+    value: str
+    title: str
+
+
+def newsletter_identity(headers: Headers) -> Identity:
+    """The ``List-Id`` when there is one, otherwise the From address."""
+    name, address = _sender(headers)
+    list_id, phrase = _list_id(headers)
+    if not list_id:
+        return Identity(f"from:{address.lower()}", name or address)
+    if phrase and not _is_machine_phrase(phrase, list_id):
+        title = phrase
+    else:
+        # The one publisher rule: Substack changes the From name from issue to
+        # issue ("Ellen from Harbour Notes") and gives the list no phrase.
+        title = list_id.removesuffix(".substack.com")
+        if title == list_id:
+            title = name or address
+    return Identity(f"list:{list_id}", title)
+
+
+def _first(headers: Headers, name: str) -> str:
+    values = headers.get(name) or ("",)
+    return " ".join(values[0].split())
+
+
+def _sender(headers: Headers) -> tuple[str, str]:
+    """The From name and address, as ``("", "unknown sender")`` without one."""
+    people = getaddresses([_first(headers, "from")])
+    name, address = people[0] if people else ("", "")
+    return " ".join(name.split()), address or "unknown sender"
+
+
+def _list_id(headers: Headers) -> tuple[str, str]:
+    """The id, lower-cased, and the phrase before it. Both empty without a
+    ``List-Id``; one written without brackets is the id as a whole."""
+    value = _first(headers, "list-id")
+    phrase, opened, rest = value.rpartition("<")
+    list_id = "".join(rest.partition(">")[0].split()).lower() if opened else ""
+    if not list_id:
+        return value.strip("<> ").lower(), ""
+    return list_id, phrase.strip().strip('"').strip()
+
+
+# "8b7a1e2f1fmc list" in front of <8b7a1e2f1fmc.1234567.list-id.example.net>.
+_MACHINE_WORD_RE = re.compile(r"(?=[^\s]*\d)(?=[^\s]*[a-z])[a-z0-9_-]{8,}")
+
+
+def _is_machine_phrase(phrase: str, list_id: str) -> bool:
+    """Whether the phrase is itself an id, so that it names nothing to a person."""
+    words = phrase.casefold().split()
+    if len(words) == 1 and ("@" in words[0] or words[0] in list_id):
+        # "harbour" is a name although it is in harbour.example.com.
+        return "." in words[0] or "@" in words[0] or not words[0].isalpha()
+    return bool(_MACHINE_WORD_RE.fullmatch(words[0])) and (
+        len(words) == 1 or words[0] in list_id
+    )
+
+
+_SUBJECT_MAX_CHARS = 300
+_SUBJECT_PREFIX_RE = re.compile(r"^(?:(?:re|fwd?)\s*:\s*|\[[^\[\]]{0,60}\]\s*)+")
+
+# A few words of a sender's name: "your harbour notes login link".
+_NAME = r"(?:\S+ ){0,3}?"
+_SECRET = (
+    r"(?:sign[- ]?in|log[- ]?in|login|magic|verification|security|one[- ]time|"
+    r"access|confirmation|authentication)"
+)
+
+# Each is anchored to the start of the subject or is a whole phrase that mail
+# of the kind uses, because a miss costs one stray entry and a wrong match
+# costs an issue nobody is told about.
+_AUTH_SUBJECT_RE = re.compile(
+    r"^(?:sign|log)[- ]?in to\b"
+    r"|^(?:finish|complete|continue) (?:signing|logging) in\b"
+    r"|^(?:confirm|verify|approve|complete|finish) your (?:e-?mail|account|identity|(?:sign|log)[- ]?in)\b"
+    r"|^reset your password\b"
+    r"|^password reset\b"
+    rf"|^\d{{4,8}} is your {_NAME}(?:code|passcode|password|pin)\b"
+    rf"|\byour {_NAME}{_SECRET} (?:link|code|passcode|password)\b"
+    r"|\bverification code\b"
+    r"|\bone[- ]time (?:passcode|password|code)\b"
+)
+
+_TRANSACTIONAL_SUBJECT_RE = re.compile(
+    # "Your receipt from Example", "Your Example invoice is ready", "Invoice
+    # #12", and not "Receipts of the week" or "Invoice from the future".
+    rf"^your {_NAME}(?:receipt|invoice)"
+    r"(?:$| ?[#(\[:]| [-–—] | (?:from|for)\b| (?:no|nr|number)\b| \d| is (?:ready|available|attached|due)\b)"
+    r"|^(?:new )?(?:receipt|invoice)(?:$| ?[#:]| (?:no|nr|number)\b| \S*\d"
+    r"| for (?:your\b|order\b|payment\b|invoice\b|#))"
+    r"|^(?:new )?invoice from (?!the\b|an?\b)"
+    r"|^(?:order|payment|purchase) (?:confirmation|receipt)\b"
+    rf"|^(?:your {_NAME})?payment (?:failed|declined|received|due|overdue|unsuccessful)"
+    r"(?:$|[^\w\s]| [-–—(#]| (?:for|from|on|to)\b)"
+    rf"|^your {_NAME}payment (?:was|is|has|could not)\b"
+    r"|^(?:we couldn[’']t|we could not|unable to) process your payment\b"
+    r"|^your (?:credit |debit )?card (?:was|has been) declined\b"
+    r"|^update your (?:payment|billing)\b"
+    r"|^thank(?:s| you) for your (?:payment|purchase|order)\b"
+    rf"|^your {_NAME}(?:subscription|membership) (?:will renew|renews|has been renewed|was renewed)\b"
+)
+
+
+def skip_reason(headers: Headers, *, skip_transactional: bool = True) -> str | None:
+    """Why this message is not an issue, or ``None`` when it is one.
+
+    Mail with a ``List-Id`` always is. Sign-in mail from any service is always
+    skipped, because a task that may read feeds could otherwise read a login
+    link; receipts only with ``skip_transactional``.
+    """
+    if _list_id(headers)[0]:
+        return None
+    subject = _first(headers, "subject")[:_SUBJECT_MAX_CHARS].lower()
+    subject = _SUBJECT_PREFIX_RE.sub("", subject)
+    if _AUTH_SUBJECT_RE.search(subject):
+        return SKIP_AUTH
+    if skip_transactional and _TRANSACTIONAL_SUBJECT_RE.search(subject):
+        return SKIP_TRANSACTIONAL
+    return None

@@ -1,6 +1,9 @@
 """Tests for OPML import/export including bridger-URL rewriting."""
 
+from datetime import datetime, timezone
+
 from istota.feeds import db as feeds_db
+from istota.feeds import sources
 from istota.feeds.opml import (
     export_opml,
     import_opml,
@@ -124,3 +127,86 @@ class TestExportOpml:
         result = import_opml(ctx2, xml)
         assert result.feeds_added == 3
         assert result.categories_added == 2
+
+
+class TestGmailLabels:
+    def _ctx(self, tmp_path, user="alice"):
+        return synthesize_feeds_context(user, tmp_path / user)
+
+    def _with_a_label(self, tmp_path):
+        """A label in a category with one newsletter in it, beside a feed."""
+        ctx = self._ctx(tmp_path)
+        import_opml(ctx, """<opml version="2.0"><body>
+          <outline text="Post"><outline type="rss" text="x" xmlUrl="gmail:News/Weekly?"/></outline>
+          <outline type="rss" text="Example" xmlUrl="https://example.com/feed.xml"/>
+        </body></opml>""")
+        with feeds_db.connect(ctx.db_path) as conn:
+            [source] = sources.list_sources(conn)
+            sources.route_identity(
+                conn, source.id, identity="from:harbour@example.com", title="Harbour Notes",
+                subject="Issue 1", text="", now=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            )
+            conn.commit()
+        return ctx
+
+    def _state(self, ctx):
+        with feeds_db.connect(ctx.db_path) as conn:
+            cats = {c.id: c.title for c in feeds_db.list_categories(conn)}
+            return (
+                [(s.url, cats.get(s.category_id)) for s in sources.list_sources(conn)],
+                [(f.url, f.title, cats.get(f.category_id)) for f in feeds_db.list_subscriptions(conn)],
+            )
+
+    def test_export_has_the_label_and_not_its_newsletters(self, tmp_path):
+        xml = export_opml(self._with_a_label(tmp_path))
+        assert xml.count("gmail:") == 1
+        assert 'xmlUrl="gmail:News/Weekly?"' in xml
+        assert "gmail-newsletter:" not in xml
+        assert "Harbour Notes" not in xml
+
+    def test_it_round_trips_to_another_install(self, tmp_path):
+        ctx = self._with_a_label(tmp_path)
+        other = self._ctx(tmp_path, "bob")
+        result = import_opml(other, export_opml(ctx))
+        assert result.feeds_added == 2
+        assert self._state(other) == self._state(ctx) == (
+            [("gmail:News/Weekly?", "Post")],
+            [("https://example.com/feed.xml", "Example", None)],
+        )
+
+    def test_a_label_already_added_is_left_as_it_is(self, tmp_path):
+        ctx = self._with_a_label(tmp_path)
+        with feeds_db.connect(ctx.db_path) as conn:
+            [source] = sources.list_sources(conn)
+            sources.update_source(conn, source.id, category_id=None, poll_interval_minutes=60)
+            conn.commit()
+        result = import_opml(ctx, """<opml version="2.0"><body><outline text="Post">
+          <outline type="rss" text="x" xmlUrl="GMAIL:News/Weekly?"/></outline></body></opml>""")
+        assert (result.feeds_added, result.feeds_skipped) == (0, 1)
+        with feeds_db.connect(ctx.db_path) as conn:
+            [source] = sources.list_sources(conn)
+        assert (source.category_id, source.poll_interval_minutes) == (None, 60)
+
+    def test_a_label_renamed_in_gmail_is_exported_by_its_name_now(self, tmp_path):
+        """The name it was added under finds no label on another install. The
+        export still imports into the same one as nothing new."""
+        ctx = self._with_a_label(tmp_path)
+        with feeds_db.connect(ctx.db_path) as conn:
+            conn.execute("UPDATE feed_sources SET label_id = 'Label_7', label_name = 'Reading'")
+            conn.commit()
+        xml = export_opml(ctx)
+        assert 'xmlUrl="gmail:Reading"' in xml
+        assert import_opml(ctx, xml).feeds_skipped == 1
+        with feeds_db.connect(ctx.db_path) as conn:
+            assert len(sources.list_sources(conn)) == 1
+
+    def test_what_names_no_label_is_skipped_and_the_rest_imported(self, tmp_path):
+        ctx = self._ctx(tmp_path)
+        result = import_opml(ctx, """<opml version="2.0"><body>
+          <outline type="rss" text="a" xmlUrl="gmail-newsletter:3"/>
+          <outline type="rss" text="b" xmlUrl="gmail:"/>
+          <outline type="rss" text="c" xmlUrl="gmail:harbour@example.com"/>
+          <outline type="rss" text="Example" xmlUrl="https://example.com/feed.xml"/>
+        </body></opml>""")
+        assert (result.feeds_added, result.feeds_skipped) == (1, 3)
+        assert self._state(ctx) == ([], [("https://example.com/feed.xml", "Example", None)])

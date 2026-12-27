@@ -127,10 +127,13 @@ class TestServed:
 
 
 class TestRefusedInOrder:
-    def test_another_skill(self, env, tmp_path):
+    # `feeds` reads Gmail with a token the daemon gives its scheduled poll, so
+    # no command a model runs may get one here.
+    @pytest.mark.parametrize("skill", ["google_workspace", "feeds"])
+    def test_another_skill(self, env, tmp_path, skill):
         grant(env, [GMAIL_MODIFY])
         reply = exchange(proxy_for(env, tmp_path), {"type": "gmail_token", "purpose": "bogus"},
-                         skill="google_workspace")
+                         skill=skill)
         assert reply == {"ok": False, "reason": "skill_not_permitted"}
         assert env["minted"] == []
 

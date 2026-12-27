@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The text in pictures and scans is read in your language, where it was always read as English before. Under Document languages in Settings you can choose up to 3 languages, and the bot can read one picture again in another. The image holds the data for every language Debian packages, which adds about 340 MB to it.
 
 - **Relics.** Istota can make you a page that opens at its own address on your phone, tablet or computer: a report, an itinerary, a dashboard, a tool or a game. Only you can open it until you share it by link, and Relics in the Files sidebar lists them, adds a device with a QR code and stops a share. What you enter in one is on all your devices, and an open page says when it was changed on another. Search finds a relic by its title. In Safari, in Firefox and on an iPhone or iPad, code in such a page could send out what that page holds, so keep secrets out of it.
+- **Newsletters from Gmail.** Pick a Gmail label in the feed settings, and each newsletter under it becomes a feed you can read, star and sort into categories. Istota reads that label only and changes nothing in Gmail, where the mail stays. What is under the label can be read by any task that can read your feeds, so keep other mail out of it.
 
 ### Changed
 
@@ -66,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An approval opened from the bell shows the question. A long answer was cut off before it, so you saw only how the answer began. Open now takes you to the message in the chat that the approval is about.
 - `f` stars the feed post that is open. It starred the one under the pointer in the page behind it.
 - A long article in the feed list is marked as read. One more than two screens tall never was.
+- A feed post or newsletter with a very large number of `&` signs, no-break spaces or signs such as `©` and `«` no longer holds up the feed check, the Feeds page or a briefing for minutes.
 - Only the users in `[devbox] users` are offered the devbox, and only their builds run in it. Where some users had one, everyone else's tasks were offered it too, and their `npm`, `node`, `uv` and similar commands failed. Those now run in the task's sandbox. An empty list is nobody.
 - The bot's browser gets through a Cloudflare challenge page a few seconds sooner. It recognises the page by its title, presses the checkbox before doing anything else there, and waits less for a challenge that might clear by itself. If the press leads to a page on another host, the read fails with `navigation_mismatch` and no longer returns that page.
 - The Talk rooms `general`, `logs` and `alerts` are made even when Nextcloud is slow or down at the first start. They used to wait for the next restart, and alerts sent until then were lost. The daemon now tries again until the rooms are there, and a request that timed out is reported as one.
