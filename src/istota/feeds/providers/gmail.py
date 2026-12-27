@@ -34,6 +34,9 @@ import httpx
 
 from istota.feeds import db as feeds_db
 from istota.feeds import sources
+from istota.feeds.gmail_access import (
+    ACCESS_REASONS, ERROR_TEXTS, failure_reason, own_labels,
+)
 from istota.feeds.models import (
     DEFAULT_BACKOFF_MAX_MINUTES,
     DEFAULT_JITTER_FRACTION,
@@ -46,7 +49,7 @@ from istota.feeds.newsletters.clean import clean_newsletter
 from istota.feeds.newsletters.identity import Identity, newsletter_identity, skip_reason
 from istota.feeds.poller import _backoff_interval, _rate_limit_interval, _schedule, body_fields
 from istota.mail import gmail_api
-from istota.mail.gmail_message import gmail_full_email, gmail_headers, gmail_labels, label_named
+from istota.mail.gmail_message import gmail_full_email, gmail_headers, label_named
 from istota.mail.marks import is_auth_mail
 
 logger = logging.getLogger("istota.feeds.gmail")
@@ -59,25 +62,9 @@ MAX_HISTORY_PAGES = 10
 MAX_MESSAGES_PER_RUN = 50
 MAX_MESSAGE_ATTEMPTS = 3
 
-# What the user has to put right. Not errors: they end with the first token.
-ACCESS_REASONS = frozenset({"not_connected", "access_not_granted", "reconnect_needed"})
-
-_TRY_AGAIN = "Gmail could not be read. Istota will try again."
-_ERROR_TEXTS = {
-    "not_connected": "Google is not connected. Connect it in Settings.",
-    "access_not_granted": "Gmail access is not granted. Allow it in Settings.",
-    "reconnect_needed": "Google needs to be connected again.",
-    "label_not_found": "No label named {label} in Gmail.",
-    "label_already_added": "This label is already added.",
-    "mail_check_unavailable": "Could not check mail for sign-in codes, so nothing was stored.",
-    "token_error": _TRY_AGAIN,
-    "gmail_unavailable": _TRY_AGAIN,
-    "gmail_refused": _TRY_AGAIN,
-}
-
 
 class _PollFailed(Exception):
-    """The poll of this source ends here. ``reason`` is a key of `_ERROR_TEXTS`."""
+    """The poll of this source ends here. ``reason`` is a key of `ERROR_TEXTS`."""
 
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -194,9 +181,7 @@ def _poll_source(
         if e.status == 429:
             result.rate_limited = True
         else:
-            result.reason = {
-                "reconnect": "reconnect_needed", "gmail_refused": "gmail_refused",
-            }.get(e.reason, "gmail_unavailable")
+            result.reason = failure_reason(e)
     except (_SourceGone, sqlite3.Error):
         raise
     except Exception as e:  # noqa: BLE001 — an answer of a shape nobody expected
@@ -231,7 +216,7 @@ def _finish(conn: sqlite3.Connection, result: SourcePollResult, *, now: datetime
             next_poll_at = after(_rate_limit_interval(interval, None))
         elif result.reason:
             reason = result.reason
-            error = _ERROR_TEXTS[reason].format(label=source.label_name)
+            error = ERROR_TEXTS[reason].format(label=source.label_name)
             if reason in ACCESS_REASONS:
                 next_poll_at = after(interval)
             else:
@@ -302,9 +287,7 @@ def _identify(
     """
     address, history_id = _profile(token, client)
     # A name is all a system label shares with the user's own; none is read.
-    labels = [
-        label for label in gmail_labels(token, client=client) if label.get("type") != "system"
-    ]
+    labels = own_labels(token, client=client)
     with _transaction(conn):
         _current(conn, source.id)
         sources.set_mailbox(conn, source.id, address)

@@ -16,7 +16,7 @@ import pytest
 
 from istota import db
 from istota.feeds import db as feeds_db
-from istota.feeds import sources
+from istota.feeds import gmail_access, sources
 from istota.feeds.models import FeedsContext
 from istota.feeds.providers import gmail
 from istota.mail import gmail_api, gmail_message
@@ -731,7 +731,7 @@ _READS = {
 }
 
 
-@pytest.mark.parametrize("module", [gmail, gmail_message], ids=lambda m: m.__name__)
+@pytest.mark.parametrize("module", [gmail, gmail_access, gmail_message], ids=lambda m: m.__name__)
 def test_only_the_reading_half_of_the_client_is_used(module):
     """The token may be one that can send: Google does not narrow a full grant."""
     tree = ast.parse(source_of(module))

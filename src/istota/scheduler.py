@@ -3111,6 +3111,7 @@ def _feeds_gmail_env(
     if skill_name != "feeds":
         return {}
     from istota.feeds import db as feeds_db
+    from istota.feeds.gmail_access import mint_read_token
     from istota.feeds.jobs import (
         GMAIL_REFUSED_VAR, GMAIL_TOKEN_VAR, RUN_SCHEDULED_ARGS, RUN_SCHEDULED_JOB,
     )
@@ -3138,40 +3139,11 @@ def _feeds_gmail_env(
             task.user_id, type(e).__name__,
         )
         return {}
-    try:
-        token, refused = _mint_feeds_gmail_token(config, task.user_id)
-    except Exception as e:  # noqa: BLE001 — NarrowingRefused too; never the wide token
-        # The type only: an error's text can hold what was being minted.
-        logger.warning("feeds: no Gmail token user=%s: %s", task.user_id, type(e).__name__)
-        token, refused = None, "token_error"
-    if token is not None:
-        return {GMAIL_TOKEN_VAR: token}
-    logger.info("feeds: no Gmail token user=%s reason=%s", task.user_id, refused)
-    return {GMAIL_REFUSED_VAR: refused}
-
-
-def _mint_feeds_gmail_token(config: Config, user_id: str) -> tuple[str | None, str]:
-    """``(token, "")`` or ``(None, reason)``. Raises what minting raises."""
-    from .credentials import google_tokens
-    from .mail.job_posture import gmail_token_scopes
-
-    if not config.google_workspace.enabled:
-        return None, "not_connected"
-    with db.get_db(config.db_path) as conn:
-        usable = google_tokens.usable_scopes(conn, config, user_id)
-    if usable is None:
-        return None, "not_connected"
-    scopes = gmail_token_scopes(usable, "read")
-    if not scopes:
-        return None, "access_not_granted"
-    # On a connection of its own, which holds no lock and no snapshot while
-    # Google is asked: `narrowed_token_for` reads, asks, then may mark the row.
-    with db.get_db(config.db_path) as conn:
-        token = google_tokens.narrowed_token_for(conn, config, user_id, scopes)
-        if isinstance(token, str) and token:
-            return token, ""
-        state = db.google_token_state(conn, user_id)
-    return None, {None: "not_connected", "refused": "reconnect_needed"}.get(state, "token_error")
+    access = mint_read_token(config, task.user_id)
+    if access.token is not None:
+        return {GMAIL_TOKEN_VAR: access.token}
+    logger.info("feeds: no Gmail token user=%s reason=%s", task.user_id, access.refused)
+    return {GMAIL_REFUSED_VAR: access.refused or "token_error"}
 
 
 def _execute_skill_task(
