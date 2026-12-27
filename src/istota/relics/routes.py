@@ -40,6 +40,7 @@ from fastapi.responses import JSONResponse, Response
 
 from istota.db import get_db
 from istota.groups.policy import user_label
+from istota.lib.date_parse import iso_utc
 from istota.relics import audience, document, policy, store, viewer
 from istota.webui.request_guards import BodyError, read_bounded_body
 from istota.webui.router_stubs import verify_origin
@@ -169,6 +170,14 @@ def remember_device(response: Response, relic_id: str, cookie: str, *, secure: b
 
 def address(relic_id: str, what: str = "") -> str:
     return f"/istota/relics/{relic_id}/{what}"
+
+
+def listed_share(config, share: store.Share) -> dict:
+    """What a list says of a relic to those it is shared with: the title they are served, and nothing of a newer one."""
+    return {
+        "id": share.relic_id, "title": share.title, "address": address(share.relic_id),
+        "owner": user_label(config, share.user_id), "expires_at": iso_utc(share.expires_at),
+    }
 
 
 @router.get("/istota/relics/{relic_id}/", include_in_schema=False)

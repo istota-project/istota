@@ -27,8 +27,9 @@ page can read its own address: it learns the one its document is loaded with, an
 never the one people open. `/r/` finds a share by the digests of these, and a share
 with its link off has digests of values nobody has.
 
-`share_for_reader` and `shared_with` are the rule of who a share lets in as a
-reader. They ask for the live membership of a group each time, and copy it nowhere.
+`share_for_reader`, `shared_with` and `shared_with_group` are the rule of who a
+share lets in as a reader. They ask for the live membership of a group each time,
+and copy it nowhere.
 """
 
 from __future__ import annotations
@@ -764,32 +765,45 @@ def _reader_share(conn: sqlite3.Connection, db_path: Path, relic_id: str, user_i
 
 
 def shared_with(conn: sqlite3.Connection, config, user_id: str) -> list[Share]:
-    """Every share that opens for ``user_id`` as `share_for_reader` has it, the newest first.
-
-    Without those whose owner is not in the config.
-    """
+    """Every share that opens for ``user_id`` as `share_for_reader` has it, the newest first."""
     groups = list_user_groups(conn, user_id)
     named = f"a.kind = 'user' AND a.name = ? OR a.kind = 'group' AND a.name IN ({', '.join('?' * len(groups))})"
+    return [share for share in _live_shares(conn, config, named, (user_id, *groups)) if _lets_in(conn, share, user_id)]
+
+
+def shared_with_group(conn: sqlite3.Connection, config, group_id: str, user_id: str) -> list[Share]:
+    """Every share that opens for the group ``user_id`` is in, the newest first. None for anybody else.
+
+    The same list for each member, so it has their own, and not what reaches
+    somebody by name alone.
+    """
+    group = Reader("group", group_id)
+    shares = _live_shares(conn, config, "a.kind = 'group' AND a.name = ?", (group_id,))
+    return [share for share in shares if _entry_lets_in(conn, share, group, user_id)]
+
+
+def _live_shares(conn: sqlite3.Connection, config, named: str, params: tuple) -> list[Share]:
+    """The live shares with a reader ``named`` finds, but for those whose owner is not in the config or
+    that have nothing on disk to serve: the two things a page asks beside the reader's right."""
     rows = conn.execute(
         f"{_SHARE_ROWS} AND s.id IN (SELECT a.share_id FROM relic_share_readers a WHERE {named}) "
-        "ORDER BY s.created_at DESC, s.id", (user_id, *groups),
+        "ORDER BY s.created_at DESC, s.id", params,
     ).fetchall()
     found = [_share(conn, config.db_path, row) for row in rows if row["user_id"] in config.users]
-    return [share for share in found if _lets_in(conn, share, user_id)]
+    return [share for share in found if not share.missing]
 
 
 def _lets_in(conn: sqlite3.Connection, share: Share, user_id: str) -> bool:
     """Whether a live share opens for ``user_id``: named, or in a named group its owner is in too."""
     if user_id == share.user_id or current_epoch(conn, share.user_id) is None or current_epoch(conn, user_id) is None:
         return False
-    for reader in share.readers:
-        if reader.kind == "user" and reader.name == user_id:
-            return True
-        if reader.kind == "group" and all(
-            is_group_member(conn, reader.name, member) for member in (user_id, share.user_id)
-        ):
-            return True
-    return False
+    return any(_entry_lets_in(conn, share, reader, user_id) for reader in share.readers)
+
+
+def _entry_lets_in(conn: sqlite3.Connection, share: Share, reader: Reader, user_id: str) -> bool:
+    if reader.kind == "user":
+        return reader.name == user_id
+    return all(is_group_member(conn, reader.name, member) for member in (user_id, share.user_id))
 
 
 def shared_document(db_path: Path, share: Share) -> bytes | None:

@@ -222,6 +222,63 @@ def test_the_list_leaves_out_an_owner_the_config_no_longer_has(config, path, rel
         assert store.shared_with(conn, config, "bob") == []
 
 
+def test_the_list_leaves_out_what_has_nothing_to_serve(config, path, relic):
+    """The rule finds the share, and its page still refuses it."""
+    share(path, relic, BOB, FAMILY)
+    [copy] = store.relics_dir(path).glob("*.shared.html")
+    copy.unlink()
+    assert store.share_for_reader(path, relic.id, "bob").missing
+    with db.get_db(path) as conn:
+        assert store.shared_with(conn, config, "bob") == []
+        assert store.shared_with_group(conn, config, "family", "bob") == []
+
+
+# --- a group's list ----------------------------------------------------------------
+
+
+def of_group(config, user="bob", group="family"):
+    with db.get_db(config.db_path) as conn:
+        return [held.relic_id for held in store.shared_with_group(conn, config, group, user)]
+
+
+def test_a_group_s_list_is_the_same_for_each_member(config, path, relic):
+    """Its owner sees their relic in it as the others do, and nobody outside the group sees any."""
+    share(path, relic, FAMILY, store.Reader("user", "carol"))
+    assert of_group(config) == of_group(config, "alice") == [relic.id]
+    assert of_group(config, "carol") == of_group(config, "root") == of_group(config, "") == []
+    assert of_group(config, group="nobody") == []
+
+
+def test_a_group_s_list_has_nothing_that_only_reaches_a_member_by_name(config, path, relic):
+    share(path, relic, BOB, by_link=True)
+    assert opens(config, relic, "bob")
+    assert of_group(config) == of_group(config, "alice") == []
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_a_group_s_list_needs_its_owner_in_the_group(config, path, relic, disabled):
+    share(path, relic, BOB, FAMILY)
+    disable(path, "alice") if disabled else leave(path, "alice")
+    # By name it still opens for bob, unless the account is disabled.
+    assert opens(config, relic, "bob") is not disabled
+    assert of_group(config) == []
+
+
+def test_a_group_s_list_ends_with_the_share_the_group_and_the_owner(config, path, relic):
+    share(path, relic, FAMILY)
+    with db.get_db(path) as conn:
+        conn.execute("UPDATE relic_shares SET expires_at = datetime('now', '-1 second')")
+    assert of_group(config) == []
+    share(path, relic, FAMILY)
+    alice = config.users.pop("alice")
+    assert of_group(config) == []
+    config.users["alice"] = alice
+    assert of_group(config) == [relic.id]
+    with db.get_db(path) as conn:
+        assert db.archive_group(conn, "family")
+    assert of_group(config) == []
+
+
 # --- a removed account -------------------------------------------------------------
 
 

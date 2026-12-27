@@ -77,7 +77,27 @@ async def test_the_list_holds_the_owner_s_relics_and_their_devices(client, confi
         "devices": [{"id": device.id, "label": "Safari on iPhone",
                      "added_at": device.created_at.replace(" ", "T") + "Z", "last_used_at": None}],
         "share": None,
+    }], "shared_with_you": []}
+
+
+async def test_the_list_has_what_others_shared_as_they_are_served_it(client, config, relic, members):
+    """The version that was shared: nothing says that there is a newer one, or what its owner's agent calls it."""
+    with db.get_db(config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        made, _token = store.share(conn, config.db_path, "alice", relic.id, digest=relic.digest, follows=False,
+                                   days=None, via="web", readers=[store.Reader("user", "bob")], by_link=True,
+                                   together=False)
+    store.save(config.db_path, "alice", slug="words", title="Surprise", source_path="words.html",
+               content=b"<!doctype html>new", max_per_user=50)
+    answer = await _get(client, API, await _login(client, "bob"))
+    assert answer.json() == {"max_devices": 10, "relics": [], "shared_with_you": [{
+        "id": relic.id, "title": "Words", "address": f"/istota/relics/{relic.id}/",
+        "owner": {"user_id": "alice", "display_name": config.users["alice"].display_name or "alice"},
+        "expires_at": None,
     }]}
+    assert (await _get(client, API, await _login(client))).json()["shared_with_you"] == []
+    store.unshare(config.db_path, "alice", relic.id)
+    assert (await _get(client, API, await _login(client, "bob"))).json()["shared_with_you"] == []
 
 
 async def test_a_relic_whose_file_is_gone_is_listed_as_missing(client, config, relic):

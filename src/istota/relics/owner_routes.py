@@ -1,7 +1,8 @@
 """What Files > Relics calls (``/istota/api/relics``): the list, removing a relic or a device, the link for a
 new one, and sharing.
 
-Every route is the signed-in user's own and takes no user. A relic that is
+Every route is the signed-in user's own and takes no user. The list also has what
+others shared with them, which nothing here changes. A relic that is
 somebody else's, one that does not exist and every relic while
 ``[relics] enabled`` is off get one 404.
 
@@ -37,7 +38,7 @@ from istota.db import get_db
 from istota.i18n.languages import language_for
 from istota.lib.date_parse import iso_utc
 from istota.relics import audience, sharing, store
-from istota.relics.routes import address
+from istota.relics.routes import address, listed_share
 from istota.relics.share_routes import source_page
 from istota.webui import secret_links
 from istota.webui.origin import external_origin
@@ -87,7 +88,10 @@ def relics_list(request: Request, user: dict = Depends(require_auth)) -> Respons
     if not config.relics.enabled:
         return not_found()
     relics = [_listed(config, relic) for relic in store.list_for_user(config.db_path, user["username"])]
-    return JSONResponse({"max_devices": store.MAX_DEVICES, "relics": relics}, headers=NO_STORE)
+    with get_db(config.db_path) as conn:
+        shared = [listed_share(config, share) for share in store.shared_with(conn, config, user["username"])]
+    return JSONResponse({"max_devices": store.MAX_DEVICES, "relics": relics, "shared_with_you": shared},
+                        headers=NO_STORE)
 
 
 @router.delete("/relics/{relic_id}")
