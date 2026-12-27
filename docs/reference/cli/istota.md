@@ -551,10 +551,32 @@ For every Talk room, or one with `-t`, it copies the messages that Istota still 
 ```bash
 istota memory purge-program-output [--samples N]           # count, and show a few
 istota memory purge-program-output --apply                 # delete
-istota memory compact [--apply]                            # show the database's empty space; give it back
+istota memory compact                                      # how much of the database is empty space
+istota memory compact --apply                              # give it back, with nothing using the database
 ```
 
 Older releases put the output of skill and command jobs into the memory search. This finds it. Read the counts and the samples before `--apply`, which cannot be undone. Output that is older than the kept tasks and does not come from the feeds job is not found.
+
+### memory compact
+
+What is deleted from the memory search leaves empty space in the main database, `istota.db`, and the file does not shrink by itself. `compact` prints how much there is, and changes nothing. It can run while Istota does.
+
+| Line | What it says |
+|---|---|
+| `database file` | The size of the file, and the pages in it that are free. SQLite uses free pages again |
+| `vectors` | How many places for a passage's vector are in use. The empty ones are not used again |
+| `text index` | The size of the word index. How much of it is left over from deleted entries is not known before `--apply` |
+| `free space` | What `--apply` needs on the database's disk, and what is free. It needs twice the size of the pages in use, plus 64 MiB |
+
+The last line says whether `--apply` would run now, and why not. When there is little to give back, it says that too.
+
+`--apply` packs the vectors and the word index, checks both, and rewrites the file without its empty pages. No memory is lost or changed. The daemon and the web process must be stopped first. **On the stack, use [`istota-stack compact`](istota-stack.md#compact)**, which stops and starts them: from inside a container, this command cannot see a daemon that runs in another one.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done, or reported |
+| 1 | Failed. The database can still be used, and the command run again. When something still has the database open, the message says so |
+| 2 | Refused, and nothing was written: the daemon is running, there is too little free space, the vectors cannot be read because `sqlite-vec` does not load, or another `compact` is running |
 
 ## Local models
 

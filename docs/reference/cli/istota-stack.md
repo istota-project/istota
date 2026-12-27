@@ -53,7 +53,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 |---|---|
 | 0 | Done, or nothing to do |
 | 1 | Refused or failed. The reason is on stderr |
-| 2 | `apply`, `put-files` and `plugins sync`: something changed. `check-image`: build again. `localize-workspace`: copied, with some files skipped. `import-standalone`: done in part, and safe to run again. `restore`: done in part, and a second run is refused once the main database is back. See [the recovery steps](../../how-to/operate/recover-a-lost-installation.md) |
+| 2 | `apply`, `put-files` and `plugins sync`: something changed. `compact --apply`: refused, and nothing was written. `check-image`: build again. `localize-workspace`: copied, with some files skipped. `import-standalone`: done in part, and safe to run again. `restore`: done in part, and a second run is refused once the main database is back. See [the recovery steps](../../how-to/operate/recover-a-lost-installation.md) |
 | 3 | `rollback`: the previous release cannot run the database. Nothing changed. `setup --web`: the code was not entered within an hour, or an hour without a request. `localize-workspace`: a disk error partway |
 | 4 | `setup --web`: too many wrong setup codes |
 | 64 | A usage error |
@@ -66,7 +66,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 
 A verb that changes something takes a lock. A second one waits up to ten minutes, and then fails and names the verb that holds it. `setup --web` does not wait. `config-apply` ends quietly and tries again later. Both do wait for `vpn watch`, which a timer starts. `vpn watch` itself takes the lock only during an outage of the VPN and to fetch a new server list, and does nothing that minute if another verb holds it.
 
-These take no lock: `latest-tag`, `check-image`, `release-key`, `setup-code`, `setup-cancel`, `logs`, `exec`, `compose`, `stage`, `unstage`, `browser-grant-addresses`, `local-layers --status`, `plugins status`, `vpn status`, `public-address status`, and `hold`, `host-env KEY` and `reclaim` when they only print.
+These take no lock: `latest-tag`, `check-image`, `release-key`, `setup-code`, `setup-cancel`, `logs`, `exec`, `compose`, `stage`, `unstage`, `browser-grant-addresses`, `local-layers --status`, `plugins status`, `vpn status`, `public-address status`, and `hold`, `host-env KEY`, `reclaim` and `compact` when they only print.
 
 ## Update and rollback
 
@@ -113,6 +113,8 @@ The release's own `istota-stack` does the rest. It builds the images, writes `IS
 An update follows a change of the release key only when the tag carries it, signed by both keys. See [Release signing](../release-signing.md).
 
 `rollback` asks the previous release whether it can run the database, and exits 3 when it cannot. It needs that release's images. When they are gone, `istota-stack update <previous tag>` builds them. A tag that no longer names what the update recorded is refused with 65.
+
+Release 0.59.0 and older know only one reader for a turn in the [memory search](../memory.md#searching). While one of them runs on the database of a newer release, the other people in a room do not find the turns that were stored once for their author and the room. Removing a user, or a shorter `memory_retention_days` for users than for rooms, then deletes such turns for the room too. The next update brings back what is still there. Nobody can read more than before.
 
 ### What update removes
 
@@ -342,6 +344,22 @@ istota-stack compact --apply                 # stop the stack, give it back, sta
 An item that is kept, or that cannot be deleted, stays, and the command exits 1. A name it does not know exits 64.
 
 It also reports space in Docker's store that no image or container accounts for, and leaves it. An update warns when that is over 5 GB; some difference is normal. `docker system prune -a` may not free it, and removes the images that `rollback` needs.
+
+### compact
+
+Without `--apply` it prints [the report of `istota memory compact`](istota.md#memory-compact) and stops nothing.
+
+With `--apply` it stops the daemon, the web process and the WhatsApp sidecar, compacts the database, and starts the stack again, also when the compacting failed or was interrupted. A task that is running is cut off. It takes up to a few minutes. A stack that was stopped before stays stopped.
+
+It needs free space on the machine's disk: twice the size of the database's pages in use, plus 64 MiB. That is checked after the stop, so a refusal costs a short stop too. The report says beforehand whether there is enough.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done, or reported |
+| 1 | Failed, or done and the stack did not start again. Then run `istota-stack up` |
+| 2 | Refused by `istota memory compact`. Nothing was written |
+
+A second `compact --apply` at the same time waits for [the lock](#one-at-a-time), like every verb that changes something.
 
 ## Moving an install in
 

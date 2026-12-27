@@ -159,6 +159,15 @@ Removing an item cannot be undone. Read [what each one is](../../reference/cli/i
 
 Speech and memory-search models have their own command: `sudo istota local-models prune` lists files of theirs that nothing uses, and `--yes` deletes them ([local models](../../reference/cli/istota.md#local-models)).
 
+The database file keeps the space of what was deleted from memory search. To see how much, and to give it back:
+
+```bash
+sudo istota-stack compact           # how much is empty; stops nothing
+sudo istota-stack compact --apply   # stops Istota for up to a few minutes
+```
+
+It is worth it after `istota memory purge-program-output --apply`, after a shorter `memory_retention_days` took effect, and a day after an update from 0.59.0 or older, when the two copies those releases kept of a room's messages have become one. Run `--apply` when no important task is running. [What it needs and when it refuses](../../reference/cli/istota-stack.md#compact).
+
 ## Check that it worked
 
 `sudo istota-stack compose ps` shows the services you expect as running and healthy, and `sudo istota doctor` ends with no `FAIL` line. After a change of credential or model, send the bot a message.

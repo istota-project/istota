@@ -154,7 +154,9 @@ A file is taken as deleted only while the workspace can be reached. If its mount
 
 An older release left the turns of a deleted room in search. They are removed once a day, except turns that only a member's own part of the index still has. Nothing tells those from any other old conversation, and they stay until they get too old.
 
-"Too old" is `memory_retention_days` of [the user's](configuration/memory-and-skills.md#sleep_cycle) or [the room's](configuration/memory-and-skills.md#channel_sleep_cycle) setting. **It is `0` by default, and then nothing gets too old.** With a number, dated files and the entries for turns and dated files are deleted after that many days. `USER.md`, room notes and facts are not.
+"Too old" is `memory_retention_days` of [the user's](configuration/memory-and-skills.md#sleep_cycle) or [the room's](configuration/memory-and-skills.md#channel_sleep_cycle) setting. **It is `0` by default, and then nothing gets too old.** With a number, dated files and the entries for turns and dated files are deleted after that many days. `USER.md`, room notes and facts are not. A turn in a room is kept for its author and for the room by the setting of each, so one can still find it when it is too old for the other.
+
+The database file does not get smaller when entries go. [`istota-stack compact`](cli/istota-stack.md#compact) gives the space back.
 
 Also left, whatever you delete:
 

@@ -7,6 +7,7 @@ src/istota/memory/
 ├── __init__.py
 ├── sleep_cycle.py        # Cron pipeline (user + channel extraction, curation, retention)
 ├── search.py             # Hybrid BM25 + vector index, retention sweep
+├── compact.py            # Report and give back the database's empty space
 ├── knowledge_graph.py    # Temporal triples (subject, predicate, object)
 └── curation/
     ├── types.py          # SectionedDoc / Section
@@ -49,20 +50,38 @@ After every successful task, the scheduler indexes the conversation into `memory
 ```
 process_one_task → execute_task → success
                 ↓
-                index_conversation(conn, user_id, task_id, prompt, result)
-                ↓ (if conversation_token is set)
-                index_conversation under channel:{token} as well
+                index_conversation(conn, user_id, task_id, prompt, result,
+                                   room_namespace="channel:{token}")
 ```
+
+The turn is one row that two namespaces read, and it is embedded once. Who reads it depends on whose turn it is:
+
+| Turn | `user_id` | `room_namespace` |
+|---|---|---|
+| The user's own, in a room | the user | `channel:{token}` |
+| The user's own, without a room | the user | NULL |
+| A job's answer that a shared room was not shown | the user | NULL |
+| A correspondent's mail, on a thread room | `channel:{token}` | NULL |
+
+A room that was deleted before the write leaves nothing to index. `reindex_all` and `memory_search index conversation` write for the user alone.
 
 Filters that apply before indexing:
 
 - `[memory_search] enabled` and `auto_index_conversations` must both be true.
 - Silent scheduled jobs (`task.heartbeat_silent = True`) are skipped, since their output has no value for recall.
 - Incognito tasks, skill and command tasks (a program's output, not a model's answer), results with no final answer, and source types that deliver nowhere (an assignment wake) are skipped.
-- The user's own namespace takes only the user's own turns (`rooms.scopes.turn_author`). A guest's or a correspondent's turn is never indexed there; the `channel:{token}` namespace takes every turn except a guest's.
-- A scheduled job answering connected-account mail in its correspondent posture (`rooms.scopes.in_job_mail_posture`) is indexed in neither namespace, because a stranger's mail steered its answer. `reindex_all` and both sleep cycles leave it out too.
+- The user's own namespace reads only the user's own turns (`rooms.scopes.turn_author`). A guest's or a correspondent's turn never reaches it; the `channel:{token}` namespace reads every turn except a guest's.
+- A scheduled job answering connected-account mail in its correspondent posture (`rooms.scopes.in_job_mail_posture`) is indexed for neither, because a stranger's mail steered its answer. `reindex_all` and both sleep cycles leave it out too.
 
 `index_conversation()` chunks the text, content-hash dedupes, inserts into `memory_chunks` (FTS5 syncs via trigger), and embeds + writes `memory_chunks_vec` rows when `sqlite-vec` and the embedding model are both available. Indexing failures are caught and logged but never affect task completion.
+
+#### Who reads a row
+
+A namespace reads a row when it is the row's `user_id` or its `room_namespace`. `search._reads_sql` is the one statement of that rule, and every query for a namespace's rows goes through it. A query on `user_id` alone misses what a room shares with its members. `db._indexed_for_room` states the rule for itself.
+
+A namespace reads each text once. The two unique indexes, on `(user_id, content_hash)` and on `(room_namespace, content_hash)`, cannot see each other's column, so `_insert_unread` checks and inserts in one statement. When the user already has the text from an earlier turn and the room does not, or the other way round, the new row belongs to the one that lacks it. An existing row is not joined to a room: it names one source, and that turn did not run there.
+
+A row is let go in one of two ways. `release_chunk_ids(conn, namespace, chunk_ids)` ends one reader's half: the other reader keeps the row with its id, source and vector, and a row without another reader is deleted. Retention, user removal, a re-indexed file and `forget_unposted_jobs` use it. `delete_chunk_ids` deletes the row for everybody, vector included, and is for a deleted message or room and for `purge_program_output`, which matches a source in every namespace. Both leave the commit to the caller.
 
 The embedding model is `all-MiniLM-L6-v2`, run by `onnxruntime` in the calling process. `lib/local_models.py` pins its repository, commit and SHA-256, and downloads it (90 MB) into the Hugging Face cache on first use. It reads the first 256 tokens of a text and returns 384 values.
 
@@ -173,13 +192,23 @@ An install that still has the older sidecar files next to `USER.md` (`USER.md.au
 `[sleep_cycle] memory_retention_days` sets it. Retention runs once a day on its own scheduler gate, `memory-maintenance` (`scheduler.check_memory_maintenance`), whatever the night's extraction did, and behind neither `sleep_cycle.enabled` nor the brain breaker, since it makes no model call. For each configured user, `sleep_cycle.maintain_user_memory` runs:
 
 1. `cleanup_old_memory_files(config, user_id, retention_days)` — deletes dated files in `memories/` whose date prefix is older than the cutoff.
-2. `cleanup_old_chunks(conn, user_id, retention_days)` — deletes `memory_chunks` rows where `source_type ∈ ("conversation", "memory_file", "channel_memory")` and `created_at` is older than the cutoff. Vec rows cascade row-by-row (the vec table has no trigger; the FTS5 trigger handles `memory_chunks_fts` automatically). Durable `user_memory` chunks are never pruned by age.
+2. `cleanup_old_chunks(conn, user_id, retention_days)` — takes the rows this namespace reads out of its index (`release_chunk_ids`) where `source_type ∈ ("conversation", "memory_file", "channel_memory")` and `created_at` is older than the cutoff. Vec rows cascade row-by-row (the vec table has no trigger; the FTS5 trigger handles `memory_chunks_fts` automatically). Durable `user_memory` chunks are never pruned by age.
 3. `cleanup_old_playbooks(...)` — prunes playbooks on `[playbooks] retention_days` (90), measuring age from last *use* rather than creation, so a procedure that keeps proving useful survives. It takes the open connection, so the playbook's `memory_chunks` rows go with it.
 4. Knowledge-graph audit pruning — `knowledge_facts_audit` ages out on its own knob, independent of `memory_retention_days`.
 
 `sleep_cycle.run_channel_memory_maintenance` does the room half on `[channel_sleep_cycle] memory_retention_days`, through `maintain_channel_memory` per room: the dated files under `Channels/<token>/memories/`, and the ephemeral chunks under `channel:<ref>` for every alias of the room. The same step re-indexes the room's `CHANNEL.md` (`_reindex_channel_durable`), skipping an incognito room, so a hand edit in a quiet room reaches the index within a day and a deleted file's rows go. It visits every room `channel_retention_tokens` names: each folder under `Channels/` (a link is not followed) and each `channel:` namespace with indexed rows, so an idle room and a room with turns but no memory folder are both reached.
 
 The same pass brings the index in line with the files. A dated file that is gone, a user's or a room's, loses its rows, and an edited one is indexed again. Every file step is skipped when the workspace mount is not there (`_memory_files_are_there`), so an unmounted workspace does not read as deleted files. Before the rooms, `forget_deleted_rooms` drops what deleted rooms left in the index, the members' copies included. A copy whose room row retention has already pruned cannot be recognised, and stays until the retention of the member it belongs to, which by default is unlimited.
+
+The last step of the pass is `search.fold_room_copies`, whatever the memory-search settings say. It makes one row of a turn that is stored as two, one for its user and one for its room. Releases up to 0.59.0 wrote every room turn that way, and `reindex_all` can add a second row beside the room's. The user's row stays, takes the vector if only the room's row had one, and gets the room as its second reader, so no namespace gains or loses a turn. It works in batches of 200 with a pause between them, and each batch commits on its own.
+
+A pair stays two rows, which every reader handles, when:
+
+- the topic, the entities, the episode window or the metadata differ
+- they were written more than an hour apart, since each reader's retention counts from its own row
+- the room already reads the text through another row
+
+It does nothing when the vector table exists and `sqlite-vec` does not load.
 
 `cleanup_old_chunks()` formats its cutoff with `strftime('%Y-%m-%d %H:%M:%S')` so it matches SQLite's `datetime('now')` column default exactly. Python's `isoformat()` writes a `T` between date and time, which sorts after SQLite's space, and would delete up to a day of rows too many.
 
@@ -205,7 +234,7 @@ SQLite tables (`schema.sql`):
 |---|---|
 | `sleep_cycle_state` | Per-user `last_run_at`, `last_processed_task_id`, `last_processed_completed_at` |
 | `channel_sleep_cycle_state` | Same, keyed on `conversation_token` |
-| `memory_chunks` | Indexed text chunks; columns include `source_type`, `topic`, `entities`, `metadata_json`, `content_hash`, `created_at`, and `valid_from` / `valid_until` episode-window bounds |
+| `memory_chunks` | Indexed text chunks; columns include `source_type`, `topic`, `entities`, `metadata_json`, `content_hash`, `created_at`, `valid_from` / `valid_until` episode-window bounds, and `room_namespace`, the room that [reads the row too](#who-reads-a-row) |
 | `memory_chunks_fts` | FTS5 virtual table, trigger-synced from `memory_chunks` |
 | `memory_chunks_vec` | sqlite-vec table, lazy-created via `ensure_vec_table()` |
 | `knowledge_facts` | Temporal triples; `valid_from` / `valid_until` columns; unique-current index on `(user_id, subject, predicate, object) WHERE valid_until IS NULL` |
@@ -222,6 +251,12 @@ SQLite tables (`schema.sql`):
 | `channel_memory_durable` | `index_file()` for CHANNEL.md itself | Durable — never pruned by age |
 | `skill_overlay` | `reindex_skill_overlays()` for a per-skill overlay (`config/skills/<name>.md`), run by the scheduler's `skill-overlay-reindex` gate (every 6h) and by `reindex_all`; overlays have no CLI write path | Durable — never pruned by age. Only a file that actually binds is indexed, and a reindex reaps the rows of one that has gone |
 | `playbook` | Sleep-cycle playbook distillation | Pruned by `playbooks.retention_days`, aged from last use |
+
+### Compacting the file
+
+`memory/compact.py` is behind `istota memory compact`. `report()` reads sizes and writes nothing. `apply()` runs `python -m istota.memory.compact DB` as a child, because SQLite reads `SQLITE_TMPDIR` once, when it starts, and a container's `/tmp` is memory: the temporary copies have to go beside the database, into `.compact-tmp`. A lock on the database's directory keeps a second run out.
+
+The child copies the vectors whose row exists into a new table of the same definition (`search.VEC_TABLE_DDL`) and compares every one before it commits. It skips this below 1,024 empty slots, the size of one of sqlite-vec's blocks. Then it runs `optimize` and `integrity-check` on the text index, `VACUUM`, and a checkpoint that truncates the WAL. Each step leaves a database that can be used.
 
 ## Knowledge graph integration
 
@@ -242,7 +277,7 @@ The graph stores temporal validity in dedicated columns and not in the object st
 ## Failure modes and degradation
 
 - **`sqlite-vec` missing**: `enable_vec_extension()` returns False; search degrades to BM25-only. Indexing skips the vec write but still inserts `memory_chunks` and `memory_chunks_fts`.
-- **`sqlite-vec` installed but failing to load** (a wrong-architecture library, or a Python whose `sqlite3` cannot load extensions): the same degradation, cached for the process and logged once at WARNING. `istota doctor`'s `memory.vector_search` check reports it with the load error. `enable_vec_extension()` turns extension loading on for the one load and off again.
+- **`sqlite-vec` installed but failing to load** (a wrong-architecture library, or a Python whose `sqlite3` cannot load extensions): the same degradation, cached for the process and logged once at WARNING. `istota doctor`'s `memory.vector_search` check reports it with the load error. `enable_vec_extension()` turns extension loading on for the one load and off again, and loads once per connection: a second load fails while a statement is open, and FTS5 holds one open until its writes commit.
 - **Embedding model unavailable**: `_get_model()` returns None and search is BM25-only, as above. Either a package of the `memory-search` extra is missing, or the model file is not in the local cache and Hugging Face cannot be reached. The next call tries again, except that a process whose download failed waits five minutes before it asks Hugging Face again. A local copy is used as soon as it is there.
 - **Sleep cycle brain unavailable or timeout**: extraction is skipped for that user or channel and its state is not advanced, so a later poll tries the same window again. A `usage_limit` or `not_found` failure opens the availability breaker, which holds every further attempt off until its cooldown. (State does advance when the window has no data, or when the output is the no-new-memories sentinel or has no bullets.)
 - **Curation JSON parse failure**: logged with the raw output truncated; nothing is written, no audit entry. The next night re-attempts.
