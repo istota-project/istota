@@ -1546,7 +1546,9 @@ _SECRET_FILE_REFUSALS = {
     **{text: text for text in (
         "--out is required", "a source file is required", "source file exceeds the import limit",
         "source key file exceeds the import limit", "another file is being opened",
-        "the file's key derivation needs too much memory")},
+        "the file's key derivation needs too much memory",
+        "The file is encrypted with Twofish, which Istota does not read. "
+        "Save it again with AES or ChaCha20.")},
 }
 
 

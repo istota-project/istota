@@ -151,6 +151,7 @@ def _all_imports(path: Path) -> frozenset[str]:
 # entries honest.
 IMPORT_TO_DISTRIBUTION = {
     "argon2": "argon2-cffi",
+    "Cryptodome": "pycryptodomex",
     "yaml": "pyyaml",
     "PIL": "pillow",
     "dotenv": "python-dotenv",

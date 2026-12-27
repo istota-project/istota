@@ -302,6 +302,27 @@ def test_import_names_the_fields_it_keeps_and_removes(tmp_path, monkeypatch, cap
     assert secrets_store.get_secret(path, "alice", "vault_entries", "shop") == "live-password"
 
 
+def test_a_twofish_file_says_what_to_do(tmp_path, monkeypatch, capsys):
+    import sys
+    from types import SimpleNamespace
+    from istota.cli import _cmd_secret_file
+    from istota.config import Config, UserConfig
+    from istota.credentials import kdbx_import
+    from tests.support import kdbx_file
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    path = tmp_path / "test.db"
+    db.init_db(path)
+    source = tmp_path / "logins.kdbx"
+    source.write_bytes(kdbx_file.kdbx4("", cipher="twofish"))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda _: kdbx_file.PASSWORD)
+    with pytest.raises(SystemExit):
+        _cmd_secret_file(Config(db_path=path, users={"alice": UserConfig()}), SimpleNamespace(
+            action="import", user="alice", path=str(source), keyfile=None, include_changed=False))
+    assert kdbx_import.TWOFISH_REFUSAL in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("case, sentence", [
     ("empty", "this user has no credentials to export"),
     ("wrong_key", "a stored credential cannot be decrypted"),

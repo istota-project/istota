@@ -195,6 +195,8 @@ def _raise_refusal(reply: dict) -> NoReturn:
         raise kdbx_import.VaultCorrupt("the file is not a readable KeePass database")
     if error == "too_costly":
         raise kdbx_import.VaultTooCostly("the file's key derivation needs too much memory")
+    if error == "twofish":
+        raise kdbx_import.VaultTwofish(kdbx_import.TWOFISH_REFUSAL)
     if error == "installation_backup":
         raise kdbx_import.InstallationBackupRefused(kdbx_import.INSTALLATION_BACKUP_REFUSAL)
     if error == "library_missing":
@@ -401,6 +403,8 @@ def _serve(raw: bytes) -> dict:
         return {"ok": False, "error": "installation_backup"}
     except kdbx_import.VaultTooCostly:
         return {"ok": False, "error": "too_costly"}
+    except kdbx_import.VaultTwofish:
+        return {"ok": False, "error": "twofish"}
     except kdbx_import.VaultLibraryMissing:
         return {"ok": False, "error": "library_missing"}
     except kdbx_import.VaultCorrupt:

@@ -5,8 +5,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field as dataclass_field
 import hashlib
-
-import io
+import importlib.util
 import logging
 from istota.lib import totp
 from istota.credentials.names import (VaultError, VAULT_MAX_VALUE_BYTES, VAULT_NAME_MAX_CHARS, slug_name, _label)
@@ -376,12 +375,34 @@ SKIP_UNUSABLE_OTP = "the OTP source cannot be used"
 SKIP_OVERSIZE_VALUE = "the value is larger than the limit"
 
 
+#: What `kdbx.py` imports, all from the ``vault`` extra.
+KDBX_LIBRARIES = ("argon2", "Cryptodome", "lxml")
+
+
+def missing_libraries() -> list[str]:
+    """The libraries a KeePass file needs that are not installed, found
+    without importing any of them."""
+    missing = []
+    for name in KDBX_LIBRARIES:
+        try:
+            available = importlib.util.find_spec(name) is not None
+        except (ImportError, ValueError):
+            available = False
+        if not available:
+            missing.append(name)
+    return missing
+
+
 class VaultCorrupt(VaultError):
     """Bytes that are not a readable KeePass database."""
 
 
 class VaultTooCostly(VaultCorrupt):
     """The key derivation needs more memory than the process opening it has."""
+
+
+class VaultTwofish(VaultCorrupt):
+    """The file is encrypted with Twofish, which nothing here decrypts."""
 
 
 class VaultLocked(VaultError):
@@ -463,6 +484,8 @@ INSTALLATION_BACKUP_GROUP = "Istota installation backup"
 INSTALLATION_FORMAT_PROPERTY = "istota.format"
 INSTALLATION_FORMAT = "installation-backup"
 
+TWOFISH_REFUSAL = "The file is encrypted with Twofish, which Istota does not read. Save it again with AES or ChaCha20."
+
 INSTALLATION_BACKUP_REFUSAL = "Use Admin → Configuration to restore an installation backup."
 
 
@@ -474,12 +497,7 @@ def open_database(data: bytes, passphrase: str | None, *, keyfile: bytes | None 
     """``data`` opened in memory, or a mapped ``VaultError``. Nothing is read
     from the database here, and no exception text leaves."""
     try:
-        from pykeepass import PyKeePass
-        from pykeepass.exceptions import (
-            CredentialsError,
-            HeaderChecksumError,
-            PayloadChecksumError,
-        )
+        from istota.credentials import kdbx
         from argon2.exceptions import HashingError
     except ImportError as exc:
         raise VaultLibraryMissing(
@@ -487,16 +505,17 @@ def open_database(data: bytes, passphrase: str | None, *, keyfile: bytes | None 
         ) from exc
 
     try:
-        return PyKeePass(io.BytesIO(data), password=passphrase,
-                         keyfile=io.BytesIO(keyfile) if keyfile is not None else None)
-    except CredentialsError as exc:
+        return kdbx.load(data, password=passphrase, keyfile=keyfile)
+    except kdbx.CredentialsError as exc:
         raise VaultLocked(
             "the supplied credentials do not open this vault — check the passphrase "
             "and key file; hardware keys are not supported"
         ) from exc
     except (MemoryError, HashingError):
         raise VaultTooCostly("the file's key derivation needs too much memory") from None
-    except (HeaderChecksumError, PayloadChecksumError) as exc:
+    except kdbx.TwofishError as exc:
+        raise VaultTwofish(TWOFISH_REFUSAL) from exc
+    except (kdbx.HeaderChecksumError, kdbx.PayloadChecksumError, kdbx.NotKdbxError) as exc:
         raise VaultCorrupt("the file is not a readable KeePass database") from exc
     except Exception as exc:
         logger.warning(
@@ -710,10 +729,9 @@ def _map_groups(kp, digest: str) -> VaultRead:
             # blanking a password field must not delete the credential.
             held.add(name)
             continue
-        # `surrogatepass` is belt-and-braces rather than a live case: lxml
-        # refuses to serialize a lone surrogate, measured against pykeepass
-        # 4.2.0, so no KDBX can hold one. It is kept because the alternative is
-        # this measurement raising, and `secrets_store`'s own encode is strict
+        # `surrogatepass` is belt-and-braces rather than a live case: a KDBX
+        # holds UTF-8, which has no lone surrogate. It is kept because the
+        # alternative is this measurement raising, and `secrets_store`'s own encode is strict
         # — so a value that somehow carried one would abort a pass part-way
         # rather than being skipped here.
         size = len(value.encode("utf-8", "surrogatepass"))
@@ -817,8 +835,8 @@ def _take_entry(walk: _Walk, entry, group_path: tuple[str, ...]) -> None:
 
     otp_value = None
     otp_uri = entry.otp
-    # pykeepass reads an empty `otp` field as no field, and only the key tells them apart.
-    otp_unreadable = not otp_uri and "otp" in entry._get_string_field_keys()
+    # An empty `otp` field reads as None, like one the entry does not have.
+    otp_unreadable = not otp_uri and entry.has_otp_field
     try:
         if otp_uri:
             params = totp.parse_otpauth(otp_uri)

@@ -492,13 +492,10 @@ USER_VAULT_VALUE = "user-vault-value-40"
 
 
 @pytest.fixture
-def cheap(monkeypatch):
-    """pykeepass's database at a test-sized Argon2, through the same code."""
+def cheap():
+    """A test-sized Argon2, through the same code."""
     from istota.credentials import kdbx_export
-    from tests.support.kdbx import _template_bytes, create_database
 
-    _template_bytes()
-    monkeypatch.setattr("pykeepass.create_database", create_database)
     return kdbx_export.ExportOptions(64, 1, 1)
 
 
@@ -691,6 +688,14 @@ class TestRoundTrip:
         with pytest.raises(BackupError) as caught:
             await _open(b"not a keepass file at all", tmp_path / "db.sqlite")
         assert caught.value.code == "invalid_backup"
+
+    async def test_a_twofish_file_says_what_to_do(self, tmp_path):
+        from istota.credentials.kdbx_import import TWOFISH_REFUSAL
+        from tests.support import kdbx_file
+
+        with pytest.raises(BackupError) as caught:
+            await _open(kdbx_file.kdbx4("", cipher="twofish"), tmp_path / "db.sqlite", password=kdbx_file.PASSWORD)
+        assert (caught.value.code, str(caught.value)) == ("invalid_backup", TWOFISH_REFUSAL)
 
     async def test_a_restored_inline_origin_credential_goes_to_its_secret_file(self, install, cheap, tmp_path):
         bundle = _gather(install, f'[email]\nimap_host = "old"\nsmtp_password = "{SMTP_INLINE}"\n')

@@ -36,7 +36,7 @@ class BackupResult:
 
 
 def available() -> bool:
-    return all(importlib.util.find_spec(name) is not None for name in ("pyrage", "pykeepass"))
+    return importlib.util.find_spec("pyrage") is not None and not credential_read.missing_libraries()
 
 
 def parse_recipient(text: str) -> str:
