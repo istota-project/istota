@@ -31,9 +31,12 @@ from typing import NoReturn
 from istota.sandbox import deferred
 from istota.mail import connect as mail_connect
 from istota.mail import job_posture
+from istota.mail.gmail_message import (
+    gmail_attachment_parts, gmail_email, gmail_full_email, gmail_header_items, gmail_headers,
+    gmail_labels, gmail_part_bytes, label_named,
+)
 from istota.mail.marks import (
-    MessageMarks, gmail_marks, is_auth_mail, looks_like_message, marks_of, marks_of_bytes,
-    marks_of_source, merged,
+    MessageMarks, is_auth_mail, looks_like_message, marks_of, marks_of_bytes, marks_of_source,
 )
 from istota.lib.filenames import (
     filename_parts, numbered_name, safe_filename,
@@ -2834,107 +2837,10 @@ _GMAIL_LIST_FIELDS = (
 # Gmail's ceiling on one page of `messages.list`.
 _GMAIL_MAX_PAGE = 500
 _GMAIL_REFILL_PAGE = 50
-# A mail file opened before its message is shown: Istota's own are far smaller.
-_GMAIL_FILE_MAX_BYTES = 2 * 1024 * 1024
-_GMAIL_FILES_MAX = 10
 
 
 def _is_gmail_account(account: Account) -> bool:
     return account.backend == "gmail_api"
-
-
-def _gmail_header_items(message: dict) -> list[tuple[str, str]]:
-    """Every header of a Gmail message, in wire order."""
-    found = []
-    for header in (message.get("payload") or {}).get("headers") or []:
-        if not isinstance(header, dict):
-            continue
-        name, value = header.get("name"), header.get("value")
-        if isinstance(name, str) and isinstance(value, str):
-            found.append((name, value))
-    return found
-
-
-def _gmail_headers(message: dict) -> dict[str, list[str]]:
-    found: dict[str, list[str]] = {}
-    for name, value in _gmail_header_items(message):
-        found.setdefault(name.lower(), []).append(value)
-    return found
-
-
-def _gmail_header(headers: dict[str, list[str]], name: str) -> str | None:
-    values = headers.get(name)
-    return values[0] if values else None
-
-
-def _gmail_id_header(headers: dict[str, list[str]], name: str) -> str | None:
-    """A message-identifier header on one line, as `_decoded_header_str` gives it."""
-    value = _gmail_header(headers, name)
-    return " ".join(value.split()) if value else value
-
-
-def _gmail_parts(payload: dict) -> list[dict]:
-    """``payload`` and every part under it, breadth first."""
-    found: list[dict] = []
-    queue: list = [payload]
-    while queue:
-        part = queue.pop(0)
-        if not isinstance(part, dict):
-            continue
-        found.append(part)
-        queue.extend(part.get("parts") or [])
-    return found
-
-
-def _gmail_attachment_parts(message: dict) -> list[dict]:
-    return [
-        part for part in _gmail_parts(message.get("payload") or {})
-        if isinstance(part.get("filename"), str) and part["filename"]
-    ]
-
-
-def _gmail_email(message: dict) -> Email:
-    """A Gmail message (``format=full``) as the IMAP arm's `Email`."""
-    from ...mail import gmail_api
-    headers = _gmail_headers(message)
-    people = getaddresses(headers.get("from", [])[:1])
-    to_people = getaddresses(headers.get("to", []))
-    cc_people = getaddresses(headers.get("cc", []))
-    display_names: dict[str, str] = {}
-    for name, address in people + to_people + cc_people:
-        if name and address:
-            display_names.setdefault(address.lower(), name)
-    sender = people[0][1] if people and people[0][1] else "unknown"
-    attachment_parts = _gmail_attachment_parts(message)
-    plain, html_body = gmail_api.message_bodies(message.get("payload") or {})
-    thread_id = message.get("threadId")
-    return Email(
-        id=str(message.get("id") or ""),
-        subject=_gmail_header(headers, "subject") or "(no subject)",
-        sender=sender,
-        date=_gmail_header(headers, "date") or "",
-        body=plain or html_body,
-        attachments=[part["filename"] for part in attachment_parts],
-        message_id=_gmail_id_header(headers, "message-id"),
-        references=_gmail_id_header(headers, "references"),
-        to=tuple(address for _, address in to_people if address),
-        cc=tuple(address for _, address in cc_people if address),
-        body_text=plain,
-        body_html=html_body,
-        in_reply_to=_gmail_id_header(headers, "in-reply-to"),
-        attachment_manifest=[
-            {
-                "filename": part["filename"],
-                "size": (part.get("body") or {}).get("size"),
-                "content_type": part.get("mimeType"),
-            }
-            for part in attachment_parts
-        ],
-        display_names=display_names,
-        thread_id=thread_id if isinstance(thread_id, str) else None,
-        labels=tuple(message.get("labelIds") or ()),
-        marks=gmail_marks(message.get("payload") or {}),
-    )
 
 
 # The host Gmail names itself as, in the `Received` it writes when it accepts a
@@ -2996,14 +2902,14 @@ def _sender_verdict(from_headers, results, authserv_id: str, shown: str | None =
 
 def _gmail_sender_verified(message: dict) -> bool:
     """Whether Gmail itself recorded a DMARC pass for the domain in ``From``."""
-    headers = _gmail_headers(message)
+    headers = gmail_headers(message)
     return _gmail_stamped(message) and _sender_verdict(
         headers.get("from", []), headers.get("authentication-results", []), _GMAIL_MX,
     ) == "pass"
 
 
 def _gmail_envelope(message: dict) -> EmailEnvelope:
-    email = _gmail_email(message)
+    email = gmail_email(message)
     labels = message.get("labelIds") or []
     snippet = message.get("snippet")
     snippet = " ".join(_html_unescape(snippet).split()) if isinstance(snippet, str) else ""
@@ -3025,24 +2931,12 @@ def _gmail_envelope(message: dict) -> EmailEnvelope:
 
 
 def _gmail_label_id(account: Account, folder: str, client) -> str:
-    """The id of the label called ``folder``, or `AccountError` naming it.
-
-    A system label's id is its name (`INBOX`, `SENT`, `STARRED`), matched
-    case-insensitively as IMAP matches `INBOX`; a user label matches exactly.
-    """
-    from ...mail import gmail_api
+    """The id of the label called ``folder``, or `AccountError` naming it."""
     if folder.upper() == _DEFAULT_FOLDER:
         return _DEFAULT_FOLDER
-    labels = gmail_api.list_labels(account.gmail_token, client=client).get("labels") or []
-    labels = [label for label in labels if isinstance(label, dict)]
-    for label in labels:
-        if label.get("name") == folder and isinstance(label.get("id"), str):
-            return label["id"]
-    for label in labels:
-        name = label.get("name")
-        if (label.get("type") == "system" and isinstance(name, str)
-                and name.upper() == folder.upper() and isinstance(label.get("id"), str)):
-            return label["id"]
+    label = label_named(gmail_labels(account.gmail_token, client=client), folder)
+    if label is not None:
+        return label["id"]
     raise AccountError(
         "folder_not_found",
         f"Gmail has no label called {folder!r}. `email folders --account gmail` "
@@ -3112,34 +3006,6 @@ def _gmail_list_query(args) -> str:
     return " ".join(terms)
 
 
-def _gmail_part_bytes(account: Account, email_id: str, part: dict, client) -> bytes:
-    from ...mail import gmail_api
-    body = part.get("body") or {}
-    attachment_id = body.get("attachmentId")
-    if attachment_id:
-        answer = gmail_api.get_attachment(
-            account.gmail_token, email_id, attachment_id, client=client,
-        )
-        return gmail_api.b64url_bytes(answer.get("data") or "")
-    return gmail_api.b64url_bytes(body.get("data") or "")
-
-
-def _gmail_full_email(account: Account, message: dict, client=None) -> Email:
-    """`_gmail_email`, its marks covering the mail files Gmail left unopened,
-    which are fetched for it: their names alone can say what they hold."""
-    email = _gmail_email(message)
-    files = [
-        part for part in _gmail_attachment_parts(message)
-        if looks_like_message(part.get("mimeType"), part["filename"])
-        and (part.get("body") or {}).get("attachmentId")
-        and ((part.get("body") or {}).get("size") or 0) <= _GMAIL_FILE_MAX_BYTES
-    ][:_GMAIL_FILES_MAX]
-    email.marks = merged(email.marks, *(
-        marks_of_bytes(_gmail_part_bytes(account, email.id, part, client)) for part in files
-    ))
-    return email
-
-
 def _gmail_message(account: Account, email_id) -> tuple[dict | None, dict | None]:
     """One Gmail message, ``format=full``: ``(message, None)`` or ``(None, envelope)``."""
     from ...mail import gmail_api
@@ -3162,7 +3028,7 @@ def _gmail_thread(account: Account, email_id) -> tuple[list[Email] | None, dict 
             return None, {"status": "not_found", "id": email_id, "account": account.slug}
         raise
     thread = gmail_api.get_thread(account.gmail_token, found.get("threadId"), format="full")
-    members = [_gmail_full_email(account, m) for m in thread.get("messages") or [] if isinstance(m, dict)]
+    members = [gmail_full_email(m, token=account.gmail_token) for m in thread.get("messages") or [] if isinstance(m, dict)]
     with _auth_mail_check() as withheld:
         shown = [m for m in members if not withheld(m)]
     if any(m.id == email_id for m in members) and not any(m.id == email_id for m in shown):
@@ -3177,7 +3043,7 @@ def _gmail_download(account: Account, message: dict, dest: Path, *, max_count) -
     mkdir_resolved(dest)
     with gmail_api.new_client() as client, _auth_mail_check() as withheld:
         def payload_of(part: dict) -> bytes:
-            data = _gmail_part_bytes(account, email_id, part, client)
+            data = gmail_part_bytes(email_id, part, token=account.gmail_token, client=client)
             if looks_like_message(part.get("mimeType"), part.get("filename"), data) and withheld(
                 Email(id=email_id, subject="", sender="", date="", body="", attachments=[],
                       marks=marks_of_bytes(data))
@@ -3188,7 +3054,7 @@ def _gmail_download(account: Account, message: dict, dest: Path, *, max_count) -
 
         parts = [
             (part["filename"], lambda part=part: payload_of(part))
-            for part in _gmail_attachment_parts(message)
+            for part in gmail_attachment_parts(message)
         ]
         saved, _ = _save_attachments(
             parts, dest, email_id, max_total_bytes=None, max_count=max_count,
@@ -3332,7 +3198,7 @@ def _checked(email: Email | None, err: dict | None, email_id):
 def _gmail_one(account: Account, email_id) -> tuple[dict | None, Email | None, dict | None]:
     """One Gmail message, raw and parsed: ``(message, email, None)`` or an envelope last."""
     message, err = _gmail_message(account, email_id)
-    email = _gmail_full_email(account, message) if message is not None else None
+    email = gmail_full_email(message, token=account.gmail_token) if message is not None else None
     email, refused = _checked(email, err, email_id)
     if refused is not None:
         return None, None, {**refused, "account": account.slug}
@@ -3506,7 +3372,7 @@ def cmd_read(args):
     shown_headers = {}
     if want_headers:
         if gmail_message is not None:
-            headers = _gmail_header_items(gmail_message)
+            headers = gmail_header_items(gmail_message)
         else:
             headers = list(message_from_bytes(source).raw_items())
         shown_headers = {
@@ -3706,7 +3572,7 @@ def _posture_thread(account: Account, trigger: dict) -> tuple[list[Email], dict]
     trigger_verified = False
     for message in messages:
         if message.get("id") == message_id:
-            sender = _gmail_email(message).sender.lower()
+            sender = gmail_email(message).sender.lower()
             trigger_verified = _gmail_sender_verified(message)
     if sender is None or sender == "unknown":
         sender = None
@@ -3719,7 +3585,7 @@ def _posture_thread(account: Account, trigger: dict) -> tuple[list[Email], dict]
     unverified = 0
     kept = []
     with _auth_mail_check() as withheld:
-        opened = [(m, _gmail_full_email(account, m)) for m in messages]
+        opened = [(m, gmail_full_email(m, token=account.gmail_token)) for m in messages]
         readable = [(m, e) for m, e in opened if not withheld(e)]
     for message, email in readable:
         labels = set(message.get("labelIds") or [])
@@ -4955,7 +4821,7 @@ def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
                 if e.status == 404:
                     return None
                 raise
-            email = _gmail_full_email(account, message, client)
+            email = gmail_full_email(message, token=account.gmail_token, client=client)
             if withheld(email):
                 return None
             email.sender_verified = _gmail_sender_verified(message)

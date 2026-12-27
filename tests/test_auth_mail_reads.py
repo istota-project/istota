@@ -26,6 +26,7 @@ from imap_tools import MailMessage
 
 from istota import db
 from istota.mail import marks
+from istota.mail.gmail_message import gmail_email
 from istota.mail.send import OutboundMail
 from istota.skills import email as email_skill
 from istota.webui import auth_mail
@@ -222,7 +223,7 @@ def test_a_mail_is_recognised_in_every_shape(store, shape, kind):  # noqa: F811
         for read in (email_skill._msg_to_email, email_skill._msg_to_envelope,
                      email_skill._bare_envelope):
             assert marks.is_auth_mail(conn_, read(fetched)), read.__name__
-        assert marks.is_auth_mail(conn_, email_skill._gmail_email(_gmail_json("18c1", message)))
+        assert marks.is_auth_mail(conn_, gmail_email(_gmail_json("18c1", message)))
 
 
 def test_an_ordinary_mail_that_quotes_a_code_is_not_one(store):  # noqa: F811
@@ -231,7 +232,7 @@ def test_an_ordinary_mail_that_quotes_a_code_is_not_one(store):  # noqa: F811
         with db.get_db(store["path"]) as conn_:
             assert not marks.is_auth_mail(conn_, email_skill._msg_to_email(_fetched(7, message)))
             assert not marks.is_auth_mail(
-                conn_, email_skill._gmail_email(_gmail_json("18c1", message)))
+                conn_, gmail_email(_gmail_json("18c1", message)))
 
 
 def test_a_refill_is_bounded():
