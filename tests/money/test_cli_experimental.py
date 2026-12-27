@@ -69,35 +69,35 @@ class TestFacadeUnwrapsGatingEnvelope:
     """
 
     def test_unwrap_flattens_gating_envelope(self):
-        from istota.skills.money import _unwrap_inner_error
+        from istota.skills._cli import unwrap_inner_error
 
         raw = json.dumps({
             "status": "error",
             "error": "feature 'money_tax' is experimental and not enabled on this instance",
         })
-        msg = _unwrap_inner_error(raw)
+        msg = unwrap_inner_error(raw)
         assert "money_tax" in msg
         assert "experimental" in msg
         # The unwrapped string must not itself look like a JSON envelope.
         assert not msg.lstrip().startswith("{")
 
     def test_unwrap_passes_non_envelope_through(self):
-        from istota.skills.money import _unwrap_inner_error
+        from istota.skills._cli import unwrap_inner_error
 
-        assert _unwrap_inner_error("No ledgers configured") == "No ledgers configured"
-        assert _unwrap_inner_error("") == ""
+        assert unwrap_inner_error("No ledgers configured") == "No ledgers configured"
+        assert unwrap_inner_error("") == ""
 
     def test_unwrap_ignores_non_error_envelope(self):
-        from istota.skills.money import _unwrap_inner_error
+        from istota.skills._cli import unwrap_inner_error
 
         # A success envelope or non-string error field should not be unwrapped —
         # we'd lose the structure. Keep the raw text.
         raw = json.dumps({"status": "ok", "value": 42})
-        assert _unwrap_inner_error(raw) == raw
+        assert unwrap_inner_error(raw) == raw
         raw2 = json.dumps({"status": "error", "error": 42})
-        assert _unwrap_inner_error(raw2) == raw2
+        assert unwrap_inner_error(raw2) == raw2
 
     def test_unwrap_ignores_malformed_json(self):
-        from istota.skills.money import _unwrap_inner_error
+        from istota.skills._cli import unwrap_inner_error
 
-        assert _unwrap_inner_error("{not valid json") == "{not valid json"
+        assert unwrap_inner_error("{not valid json") == "{not valid json"

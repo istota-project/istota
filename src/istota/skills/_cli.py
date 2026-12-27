@@ -138,6 +138,28 @@ def invoke_click(cli: Any, argv: list[str], obj: Any) -> Any:
     return result
 
 
+def unwrap_inner_error(raw: str) -> str:
+    """If ``raw`` is itself an ``{"status":"error","error":"..."}``
+    envelope, return the inner ``error`` string. Otherwise return
+    ``raw`` unchanged. Keeps user-visible messages from gated subcommands
+    readable instead of becoming escaped JSON nested inside the facade's
+    outer envelope.
+    """
+    if not raw.startswith("{"):
+        return raw
+    try:
+        inner = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return raw
+    if (
+        isinstance(inner, dict)
+        and inner.get("status") == "error"
+        and isinstance(inner.get("error"), str)
+    ):
+        return inner["error"]
+    return raw
+
+
 def parse_and_resolve(
     parser: argparse.ArgumentParser, argv: Any = None,
 ) -> argparse.Namespace:
