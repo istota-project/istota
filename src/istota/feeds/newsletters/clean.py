@@ -51,10 +51,6 @@ MAX_DEPTH = 200
 # About ten times a long newsletter. An element costs over a kilobyte as an
 # object, and 2 MiB of markup can name half a million of them.
 MAX_ELEMENTS = 50_000
-# nh3 0.3.8 searches the rest of a text again at each "&" and no-break space it
-# writes, which made it take minutes over 2 MiB of them. A stored body is
-# sanitized each time it is served as well.
-MAX_ESCAPES = 20_000
 
 # A block left with this little text around a dropped link was there for it.
 _CHROME_BLOCK_CHARS = 80
@@ -81,7 +77,7 @@ def clean_newsletter(
 
     ``list_post`` is the ``List-Post`` header, which some publishers point at
     the issue's own page. HTML that is too big, too deep or empty once cleaned
-    falls back to the plain part. One too costly to sanitize is dropped.
+    falls back to the plain part.
     """
     html, plain = html or "", (plain or "")[:MAX_INPUT_CHARS]
     address = own_address.strip()
@@ -96,22 +92,16 @@ def clean_newsletter(
         except RecursionError:
             pass
         else:
-            body = _affordable("".join(out)) if found.shown else None
+            body = "".join(out).strip() if found.shown else None
             text = "".join(survey.text)
             web_url = web_url or survey.web_url
-    if body is None:
-        body = _affordable(_plain_as_html(plain, address))
+    if not body:
+        body = _plain_as_html(plain, address)
     return Cleaned(
-        html=body,
+        html=body or None,
         text=" ".join(f"{text} {plain}".split()),
         web_url=_clean_web_url(web_url, address),
     )
-
-
-def _affordable(body: str) -> str | None:
-    if body.count("&") + body.count("\xa0") > MAX_ESCAPES:
-        return None
-    return body.strip() or None
 
 
 def _web_url_of_list_post(value: str | None) -> str | None:

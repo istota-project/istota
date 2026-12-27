@@ -486,8 +486,6 @@ Three other flatteners stay separate because their readers want different things
 
 `BLOCKS`, `escape_plain_text` and `drop_comments` are used by other parsers of the same mail: `_html._normalize` drops comments with it, and `feeds/newsletters/clean.py` runs all three ahead of `html.parser`, which loses the rest of a body after a stray `&#` and rescans to the end for each comment that never ends.
 
-**`nh3` 0.3.8 is quadratic in `&` and no-break spaces inside one text** (measured: 200,000 `&amp;` in one paragraph take a second for each pass, 2 MiB of them over a minute). `clean_html` does not bound it. The newsletter cleaner does, with `MAX_ESCAPES`; an RSS body is bounded only by the fetch's 16 MiB.
-
 ## lib/mail_links.py
 
 What the links of a newsletter are: chrome, tracking wrappers or articles. Moved out of `briefings/sources/_html.py`, which turns newsletters into markdown for a prompt, when `feeds/newsletters/clean.py` needed the same rules for HTML. `NOISE_URL_RE` and `NOISE_LABEL_RE` name unsubscribe, preferences, view-in-browser and share links; `unwrap_redirect(url)` follows a wrapper only when an allowlisted param holds an absolute web address. Only the feeds use `WEB_VERSION_LABEL_RE`, which is wider than the two label forms in `NOISE_LABEL_RE` and finds the issue's own page, and `strip_tracking_params(url, *, own_address="")`, which drops `utm_*`, a fixed list of campaign and recipient params and any param holding the reader's own address, and leaves the rest byte for byte. The list has no `e`, `r`, `id` or `token`, since those can be what the page is. No rule here decides what is safe to open. Tests: `tests/test_newsletter_clean.py`, `tests/test_briefings_source_html.py`. stdlib-only leaf, never raises.
