@@ -24,6 +24,10 @@ _STORAGE_FUNCTION = _STORAGE_JS[_STORAGE_JS.index("(function"):].rstrip()
 # `<!-->` and `<!--->` are whole comments, and `--!>` ends one too.
 _COMMENT = re.compile(r"<!--(?:-?>|.*?--!?>)", re.S)
 
+# The viewer keeps the frame inside a phone's safe areas, but WebKit gives the
+# frame's page the window's insets, so a page that pads by them would do it twice.
+_INSET = re.compile(r"env\(\s*safe-area-inset-(?:top|right|bottom|left)\s*(?:,\s*[\w.%-]*\s*)?\)", re.I)
+
 _MAX_REF_CHARS = 200
 
 
@@ -40,6 +44,7 @@ def compose_for_visitor(html: str) -> bytes:
 
 
 def _with_storage(html: str, saved: str) -> bytes:
+    html = _INSET.sub("0px", html)
     at = _script_position(html)
     return (html[:at] + _storage_script(saved) + html[at:]).encode("utf-8")
 

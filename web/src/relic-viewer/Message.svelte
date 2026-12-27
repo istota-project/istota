@@ -4,7 +4,7 @@
   import PublicPage from '$lib/components/public/PublicPage.svelte';
   import type { MessageView } from './view';
 
-  let { view }: { view: MessageView } = $props();
+  let { view, back = null }: { view: MessageView; back?: string | null } = $props();
 
   const titles = {
     refused: 'This opens only for its owner',
@@ -32,6 +32,9 @@
     </p>
   {:else}
     <p class="message">Ask {view.bot_name} to save it again. What you saved in it is kept.</p>
+  {/if}
+  {#if back}
+    <Button variant="secondary" href={back}>Back to {view.bot_name}</Button>
   {/if}
 </PublicPage>
 

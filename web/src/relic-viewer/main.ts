@@ -11,15 +11,25 @@ import { applyTheme, theme } from '$lib/stores/theme';
 import Message from './Message.svelte';
 import Viewer from './Viewer.svelte';
 import { forgetLaunchKey, readView } from './view';
+import { wayBack } from './way-back';
 
 forgetLaunchKey();
 const main = document.querySelector('main')!;
 const view = readView(main);
 applyTheme(get(theme));
+const back = wayBack();
 if (view.state === 'open') {
   main.replaceChildren();
-  mount(Viewer, { target: main, props: { view, reload: () => location.reload() } });
+  mount(Viewer, {
+    target: main,
+    props: {
+      view,
+      back,
+      reload: () => location.reload(),
+      leave: (address) => location.assign(address),
+    },
+  });
 } else {
   main.remove();
-  mount(Message, { target: document.body, props: { view } });
+  mount(Message, { target: document.body, props: { view, back } });
 }

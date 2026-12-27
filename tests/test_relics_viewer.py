@@ -85,3 +85,11 @@ def test_an_asset_is_named_by_its_content(bundle):
 def test_a_half_built_bundle_is_no_bundle(bundle, missing):
     (bundle / missing).unlink()
     assert viewer.assets() is None
+
+
+def test_the_page_reaches_the_edges_of_a_phone_and_names_a_colour_for_them(bundle):
+    """Without `viewport-fit=cover` the iOS app reports no safe area and draws the page under the clock."""
+    markup = _Markup(viewer.page({}, "Words", viewer.assets()))
+    metas = {attrs.get("name"): attrs.get("content") for tag, attrs in markup.tags if tag == "meta"}
+    assert "viewport-fit=cover" in metas["viewport"]
+    assert re.fullmatch(r"#[0-9a-f]{6}", metas["theme-color"])
