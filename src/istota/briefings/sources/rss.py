@@ -100,7 +100,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         return GatheredSource(
             kind="rss", title=title,
             provenance=f"(no recent RSS entries in the last {int(lookback_hours)}h)",
-            ok=False,
+            ok=False, quiet=True,
         )
     return GatheredSource(
         kind="rss", title=title, items=items,

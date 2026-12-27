@@ -74,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The warning sign on a briefing block says which sources could not be read and why. A source that was read and had nothing new, such as no newsletters in the last 12 hours, no longer gives the warning or a group edition's "Incomplete sources" line.
 - On a phone, the fields of a row being edited in Health are as tall as every other field.
 - The menu button at the end of a table row is level with the row, where it sat a little above it. In a briefing's settings on a phone it is beside the title, no longer alone on a line below.
 - An open briefing's title is the size of every other page title, and on a phone the line under it no longer breaks in the middle of a fact.

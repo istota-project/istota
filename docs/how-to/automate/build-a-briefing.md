@@ -47,7 +47,7 @@ There is no button to run a personal briefing at once. Set the schedule to a few
 
 1. Look where it should arrive.
 2. Open Briefings. The edition is there too, whatever the delivery is.
-3. Read each block against its source. If one is missing, its source was empty or could not be read. "Some sources unavailable" on a block means that part of it is missing.
+3. Read each block against its source. If one is missing, its source was empty or could not be read. A warning sign on a block means that part of it is missing. Point at it or tap it to see which sources and why.
 4. Set the schedule back to the time you want, and save.
 
 From then on, Preview under Content shows the latest edition with your new order, titles and widths. It does not write anything new.

@@ -49,6 +49,9 @@ class GatheredSource:
     # True when there is content but part of what the source reads could not be
     # read; ``provenance`` says which part.
     partial: bool = False
+    # True when the read worked and there was nothing to report, such as no
+    # newsletters in the window. ``ok`` is still False, but nothing is missing.
+    quiet: bool = False
     # When True, the rendered content is wrapped in an untrusted-content
     # delimiter at prompt-assembly time (web-sourced curated content that a
     # trusted identity merely relayed — the content itself is untrusted).
@@ -59,6 +62,11 @@ class GatheredSource:
     @property
     def is_empty(self) -> bool:
         return not self.items and not self.text.strip()
+
+    @property
+    def incomplete(self) -> bool:
+        """Whether something this source should have contributed is missing."""
+        return self.partial or (not self.ok and not self.quiet)
 
 
 @dataclass

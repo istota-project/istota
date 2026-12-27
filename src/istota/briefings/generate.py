@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from istota.briefings import db as briefings_db
+from istota.briefings.document import source_note
 from istota.briefings.models import BriefingBlock, BriefingsContext, presentation_for_options
 from istota.briefings.sources import GatheredSource, SourceContext, gather_sources, raise_for_refused, resolve_source
 
@@ -315,7 +316,8 @@ def assemble_briefing_input(
             "sources": len(block.sources),
             "gathered": len(non_empty),
             "kinds": [g.kind for g in gathered],
-            "notes": [g.provenance for g in gathered if g.partial or not g.ok],
+            "notes": [source_note(g.title, g.provenance) for g in gathered if g.incomplete],
+            "quiet": [source_note(g.title, g.provenance) for g in gathered if g.quiet],
         }
         if not non_empty:
             continue  # omit an all-empty block — no empty header
@@ -326,7 +328,7 @@ def assemble_briefing_input(
             "render_mode": block.render_mode,
             "presentation": presentation_for_options(block.options),
             "source_count": len(gathered),
-            "source_status": "partial" if any(g.partial or not g.ok for g in gathered) else "complete",
+            "source_status": "partial" if any(g.incomplete for g in gathered) else "complete",
         })
         rendered += 1
         lines.append("")
@@ -442,7 +444,7 @@ def assemble_group_input(definition, gathered):
         # Document block fields, as in the personal manifest; body_md None awaits synthesis.
         section = {"block_id": block.id, "title": block.title, "kind": "markdown", "body_md": None,
                    "presentation": presentation_for_options(block.options),
-                   "source_status": "partial" if any(s.partial or not s.ok for s in block_sources) else "complete"}
+                   "source_status": "partial" if any(s.incomplete for s in block_sources) else "complete"}
         sections.append(section)
         if block.render_mode == "structured":
             section["body_md"] = _assemble_verbatim(sources)

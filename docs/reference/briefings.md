@@ -34,7 +34,7 @@ The name is made from the title and is what the commands use. `USER.md`, memorie
 
 The model gets everything that was read and has no tools. It cannot fetch anything more.
 
-A block without content is left out. If no block has any, the run fails, nothing is sent, and it is tried again as [a failed task](files/cron-md.md) is. If some sources failed, the block says "Some sources unavailable" in the web app. The mail has no such note.
+A block without content is left out. If no block has any, the run fails, nothing is sent, and it is tried again as [a failed task](files/cron-md.md) is. If some sources failed, the block has a warning sign in the web app. Point at it or tap it to see which sources and why. A source that was read and had nothing new, such as no newsletters since the last edition, gives no warning. The mail has no such note.
 
 Changes are for future editions. An edition keeps its titles, order and widths.
 
@@ -73,7 +73,7 @@ What Add block offers. Each is a block to start from.
 
 Pages, mail and feeds reach the model marked as text of other people.
 
-Calendars added by address and invitations from other people are not in the `calendar` source. An event that Istota also mailed as an invitation is shown once, as Istota has it: one that was moved or cancelled does not show at its old time. If only one side can be read, the block has its events and says "Some sources unavailable". If that side has none, the block is left out.
+Calendars added by address and invitations from other people are not in the `calendar` source. An event that Istota also mailed as an invitation is shown once, as Istota has it: one that was moved or cancelled does not show at its old time. If only one side can be read, the block has its events and the same warning sign. If that side has none, the block is left out.
 
 A file path starts at the user's own folder and names a `.txt`, `.md` or `.markdown` file of up to 256 KB. There is no default file. While the file does not exist, its source is left out.
 
@@ -120,7 +120,7 @@ Web research has a prompt of its own. It sees neither the instructions nor the g
 | Then | Runs that use it are cancelled, and copies not yet sent are left out. The briefing does not run again before a new approval or without the source |
 | Does not end | What was published, and what was sent |
 
-A source that needs approval and has none, or that the group may not read, stops the whole edition. One that is empty or not reachable is left out, and the edition says "Incomplete sources".
+A source that needs approval and has none, or that the group may not read, stops the whole edition. One that is empty or not reachable is left out. If one could not be read, the edition says "Incomplete sources".
 
 ## Editions of a group
 

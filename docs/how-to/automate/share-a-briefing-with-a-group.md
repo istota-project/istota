@@ -50,7 +50,7 @@ The next edition goes out at the next scheduled time. For one now, choose Genera
 After the first run, Editions shows it as Published, with how many copies were sent.
 
 - **Failed**: something stopped it, for example a file that is gone. Nothing was sent.
-- **"Incomplete sources" in the edition**: some sources were empty or not reachable, and the rest was used.
+- **"Incomplete sources" in the edition**: some sources could not be read, and the rest was used.
 - **Failed deliveries**: choose "Retry failed deliveries" in the menu of the edition. If a delivery is uncertain, the member may have it already, and then gets it twice.
 
 ## If you are asked to share a source

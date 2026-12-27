@@ -64,6 +64,7 @@
           body_md: previous?.body_md ?? 'Placeholder: no saved edition content for this block.',
           presentation: { width: width === 'wide' || width === 'full' ? width : 'auto' },
           source_status: previous?.source_status ?? 'complete',
+          ...(previous?.source_notes && { source_notes: previous.source_notes }),
         };
       }),
     };

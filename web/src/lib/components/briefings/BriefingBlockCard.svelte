@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { BriefingDocumentBlock } from '$lib/api';
   import { Maximize2, Settings2 } from '@lucide/svelte';
-  import { Card, HintPopover, IconButton } from '@minot/ui';
+  import { Card, IconButton } from '@minot/ui';
   import { fileLinks } from '$lib/fileViewer/links';
   import { renderMarkdown } from '$lib/markdown';
+  import SourceWarning from './SourceWarning.svelte';
 
   interface Props {
     block: BriefingDocumentBlock;
@@ -28,13 +29,7 @@
       <header class="block-head">
         <div class="block-title">
           <h2 class="micro-label">{block.title}</h2>
-          {#if block.source_status === 'partial'}
-            <HintPopover
-              variant="warning"
-              label="Some sources unavailable"
-              text="Some sources unavailable"
-            />
-          {/if}
+          <SourceWarning {block} />
         </div>
         <div class="block-actions">
           {#if onEdit}

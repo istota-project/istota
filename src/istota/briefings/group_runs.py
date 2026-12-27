@@ -12,7 +12,7 @@ from istota.groups.policy import GroupError
 from istota.groups.service import _transaction
 
 # Fixed wording: provider errors and private source names never reach the edition.
-INCOMPLETE_NOTICE = "Incomplete sources: some selected sources were unavailable or empty."
+INCOMPLETE_NOTICE = "Incomplete sources: some selected sources could not be read."
 
 
 def _current_run(conn, config, run_id, token, now):
@@ -220,7 +220,7 @@ def generate_task(task, config, *, now=None):
             raise GroupError(409, "generation_cancelled", "Generation task is no longer current")
         subject = format_briefing_title(definition["title"] or default_briefing_title(definition["name"]),
                                         due.astimezone(ZoneInfo(definition["timezone"])))
-        incomplete = any(not s.ok or s.is_empty for s in gathered)
+        incomplete = any(s.incomplete or (s.ok and s.is_empty) for s in gathered)
         document = None
         if definition["generation_mode"] == "blocks":
             if incomplete:

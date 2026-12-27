@@ -53,6 +53,7 @@ def _local_result(kind, result):
         # Calendar projections contain only approved fields, including time.
         text = "\n".join(json.dumps(item, ensure_ascii=False) for item in result["items"])
     return GatheredSource(kind=kind, title=kind, text=text, ok=bool(text.strip()), untrusted=True,
+                          quiet=status != "missing" and not text.strip(),
                           provenance=f"{kind}: {'missing leaf' if status == 'missing' else 'readable'}")
 
 
@@ -94,7 +95,7 @@ def _resolve_stored(source, ctx, conn, definition):
             result = builtins.resolve_markets(config, public_ctx, allow_browser=False)
     except Exception:
         return _failed(kind, "unavailable", "source_unavailable")
-    if not result.ok and result.failure_kind is None:
+    if result.incomplete and not result.ok and result.failure_kind is None:
         result.failure_kind = "unavailable"
         result.error_code = "source_unavailable"
     return result

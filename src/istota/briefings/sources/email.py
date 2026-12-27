@@ -141,7 +141,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         return GatheredSource(
             kind="email", title=title,
             provenance=f"(no shared newsletters in the last {int(lookback_hours)}h)",
-            ok=False,
+            ok=False, quiet=True,
         )
 
     # Pass 2: read the bodies of the kept messages in one session.

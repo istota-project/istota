@@ -11643,7 +11643,7 @@ const groupBriefingState = (() => {
         block_id: 0,
         title: 'Overview',
         kind: 'markdown',
-        body_md: `${partial ? 'Incomplete sources: some selected sources were unavailable or empty.\n\n' : ''}The release branch is green. Two reviews are waiting on design sign-off, and the migration is scheduled for Thursday.`,
+        body_md: `${partial ? 'Incomplete sources: some selected sources could not be read.\n\n' : ''}The release branch is green. Two reviews are waiting on design sign-off, and the migration is scheduled for Thursday.`,
         presentation: { width: 'full' },
         source_status: 'complete',
       },
@@ -11726,7 +11726,7 @@ const groupBriefingState = (() => {
     state: 'published',
     subject: 'Daily news — Thursday 15 October',
     body_md:
-      'Incomplete sources: some selected sources were unavailable or empty.\n\n1. Parliament passes the budget after a late session ([source](https://example.com/budget)).\n2. Rail strike called off ([source](https://example.com/rail)).\n3. Storm warning for the coast this weekend ([source](https://example.com/storm)).',
+      'Incomplete sources: some selected sources could not be read.\n\n1. Parliament passes the budget after a late session ([source](https://example.com/budget)).\n2. Rail strike called off ([source](https://example.com/rail)).\n3. Storm warning for the coast this weekend ([source](https://example.com/storm)).',
     document: null,
     created_at: ago(3),
     published_at: ago(3),
@@ -14281,6 +14281,10 @@ const handlers: MockHandler[] = [
               body_md: mockBlockBodies[b.id],
               presentation: b.options.presentation as { width: 'auto' | 'wide' | 'full' },
               source_status: b.id === 401 && day === 0 ? 'partial' : 'complete',
+              ...(b.id === 401 &&
+                day === 0 && {
+                  source_notes: ['AP News: browse could not load the page: timeout'],
+                }),
             })),
         };
         archive.push({

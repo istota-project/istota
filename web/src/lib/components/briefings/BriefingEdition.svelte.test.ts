@@ -147,3 +147,21 @@ it('opens the partial-source explanation on demand without adding text to the ca
   await fireEvent.click(warning);
   expect(await screen.findByText('Some sources unavailable')).toBeVisible();
 });
+
+it('names the sources that failed and why, in the card and the viewer', async () => {
+  const named = structuredClone(edition);
+  named.document!.blocks[0].source_notes = [
+    'Newsletters: email fetch failed',
+    'AP News: browse could not load the page: timeout',
+  ];
+  render(BriefingEdition, { edition: named });
+  await fireEvent.click(screen.getByRole('button', { name: 'Some sources unavailable' }));
+  const hint = await screen.findByText(/Newsletters: email fetch failed/);
+  expect(hint).toHaveTextContent('AP News: browse could not load the page: timeout');
+  await fireEvent.click(screen.getByRole('button', { name: 'Expand Headlines <em>today</em>' }));
+  const dialog = screen.getByRole('dialog', { name: 'Headlines <em>today</em>' });
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Some sources unavailable' }));
+  await waitFor(() =>
+    expect(screen.getAllByText(/Newsletters: email fetch failed/).length).toBeGreaterThan(0),
+  );
+});

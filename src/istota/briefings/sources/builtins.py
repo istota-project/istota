@@ -445,7 +445,7 @@ def resolve_todos(config: dict, ctx: SourceContext) -> GatheredSource:
             provenance="(no path configured; set the source path)", ok=False,
         )
     content = _read_workspace_text(ctx, path)
-    if not content:
+    if content is None:
         return GatheredSource(
             kind="todos", title="Todos",
             provenance="(no TODO file at configured path)", ok=False,
@@ -454,7 +454,7 @@ def resolve_todos(config: dict, ctx: SourceContext) -> GatheredSource:
     if not items:
         return GatheredSource(
             kind="todos", title="Todos",
-            provenance="(no pending todos)", ok=False,
+            provenance="(no pending todos)", ok=False, quiet=True,
         )
     items, dropped = _cap_todo_items(items, int(ctx.module_config.max_source_chars))
     provenance = f"{len(items)} pending"
@@ -479,7 +479,7 @@ def resolve_reminders(config: dict, ctx: SourceContext) -> GatheredSource:
             provenance="(no path configured; set the source path)", ok=False,
         )
     content = _read_workspace_text(ctx, path)
-    if not content:
+    if content is None:
         return GatheredSource(
             kind="reminders", title="Reminder",
             provenance="(no reminders file at configured path)", ok=False,
@@ -495,7 +495,7 @@ def resolve_reminders(config: dict, ctx: SourceContext) -> GatheredSource:
     if not reminder:
         return GatheredSource(
             kind="reminders", title="Reminder",
-            provenance="(no reminders)", ok=False,
+            provenance="(no reminders)", ok=False, quiet=True,
         )
     return GatheredSource(
         kind="reminders", title="Reminder", text=reminder,
@@ -546,10 +546,15 @@ def resolve_notes(config: dict, ctx: SourceContext) -> GatheredSource:
             provenance="(no path configured; set the source path)", ok=False,
         )
     content = _read_workspace_text(ctx, path)
-    if not content or not content.strip():
+    if content is None:
         return GatheredSource(
             kind="notes", title="Notes",
             provenance="(no notes file at configured path)", ok=False,
+        )
+    if not content.strip():
+        return GatheredSource(
+            kind="notes", title="Notes",
+            provenance="(the notes file is empty)", ok=False, quiet=True,
         )
     max_chars = int(ctx.module_config.max_source_chars)
     # Flattened before the cap so the budget counts what is emitted (ISSUE-215).

@@ -179,7 +179,7 @@ class TestOneSideFails:
         assembled = edition(cfg, "alice")
         assert assembled.manifest["blocks"][0]["source_status"] == "partial"
         (meta,) = assembled.block_meta.values()
-        assert meta["notes"] == [got.provenance]
+        assert meta["notes"] == [f"Calendar: {got.provenance}"]
 
     def test_istotas_calendar_failing_keeps_connected_events(self, cfg, monkeypatch):
         connect(cfg, monkeypatch, [("a@x", "Standup", TODAY + timedelta(hours=9))])

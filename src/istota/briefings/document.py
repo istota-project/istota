@@ -29,6 +29,35 @@ def edition_preview(body_md: str | None, document: dict | None = None) -> str:
     return plain if len(plain) <= PREVIEW_CHARS else plain[:PREVIEW_CHARS - 1].rstrip() + "…"
 
 
+def _unwrap(note: str) -> str:
+    return note[1:-1] if note.startswith("(") and note.endswith(")") else note
+
+
+def source_note(title: str, provenance: str) -> str:
+    """One source and what happened to it, as a line a reader can be shown."""
+    return f"{title}: {_unwrap(provenance)}"
+
+
+def document_with_source_notes(document: dict | None, block_meta: dict | None) -> dict | None:
+    """An archived document whose partial blocks say which sources failed and why.
+
+    The notes stay in the archive's ``block_meta``, so an edition made before
+    they were shown has them too; those lines have no source title.
+    """
+    if document is None:
+        return None
+    blocks = []
+    for block in document["blocks"]:
+        meta = (block_meta or {}).get(str(block["block_id"]))
+        stored = meta.get("notes") if isinstance(meta, dict) else None
+        notes = [_unwrap(n.strip()) for n in stored if isinstance(n, str)] if isinstance(stored, list) else []
+        notes = [n[0].upper() + n[1:] for n in notes if n]
+        if block["source_status"] == "partial" and notes:
+            block = {**block, "source_notes": notes}
+        blocks.append(block)
+    return {**document, "blocks": blocks}
+
+
 def validate_briefing_manifest(manifest: object) -> dict:
     """Validate the versioned snapshot before generation or completion."""
     if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] != 1:

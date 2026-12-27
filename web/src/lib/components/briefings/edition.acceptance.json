@@ -20,7 +20,8 @@
           "presentation": {
             "width": "wide"
           },
-          "source_status": "partial"
+          "source_status": "partial",
+          "source_notes": ["Browse: private failure"]
         },
         {
           "block_id": 2,
