@@ -13,6 +13,7 @@ job — see `scheduler.check_travel_timezone`. Nothing here writes anything.
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 from datetime import datetime, timedelta, timezone as _tz
 from zoneinfo import ZoneInfo
@@ -51,58 +52,85 @@ DEFAULT_MAX_PING_AGE_MINUTES = 120
 # Overland's densest (~10s) this covers well over the dwell window.
 _SCAN_LIMIT = 2000
 
-_finder_instance = None
+# How far around an open-sea answer to look for a zone, nearest first.
+#
+# The boundary data is simplified, and in places its zone stops at the beach or
+# a few hundred metres off it. Every zone reaches this much further out to sea
+# as well, the ones with territorial waters included, so keep it short.
+_NEARBY_SEARCH_M = (250, 500)
+_METERS_PER_DEGREE = 111_200
+
 _import_warned = False
 
 
 def _finder():
-    """The shared TimezoneFinder, or None when the dependency is absent.
+    """`tzfpy.get_tz`, or None when the dependency is absent.
 
-    Built once — construction loads the boundary data, which is the expensive
-    part; a lookup against it is well under a millisecond.
+    It takes the **longitude first**, the reverse of every other call here.
     """
-    global _finder_instance, _import_warned
-    if _finder_instance is None:
-        try:
-            from timezonefinder import TimezoneFinder
-        except ImportError:
-            if not _import_warned:
-                _import_warned = True
-                logger.warning(
-                    "timezonefinder is not installed, so following the timezone "
-                    "on travel does nothing. Install the 'location' extra "
-                    "(uv sync --extra location) to enable it."
-                )
-            return None
-        _finder_instance = TimezoneFinder()
-    return _finder_instance
+    global _import_warned
+    try:
+        from tzfpy import get_tz
+    except ImportError:
+        if not _import_warned:
+            _import_warned = True
+            logger.warning(
+                "tzfpy is not installed, so following the timezone on travel "
+                "does nothing. Install the 'location' extra "
+                "(uv sync --extra location) to enable it."
+            )
+        return None
+    return get_tz
 
 
 def timezone_at(lat: float, lon: float) -> str | None:
     """The IANA zone containing a coordinate, or None.
 
-    Returns None for a coordinate that resolves to no zone, for an `Etc/GMT±N`
-    offset, and when `timezonefinder` is not installed.
+    Returns None for a coordinate that is no place, for open sea, and when
+    `tzfpy` is not installed.
 
-    The `Etc/` exclusion is the interesting one: open ocean resolves to a fixed
-    nautical offset rather than to a place, and that is exactly what a phone
-    reports for most of a long overwater flight. Adopting it would set the
-    user's timezone to somewhere nobody lives, halfway to their destination.
+    Open sea is the interesting one: it resolves to a fixed `Etc/GMT±N` offset
+    rather than to a place, and that is exactly what a phone reports for most of
+    a long overwater flight. Adopting it would set the user's timezone to
+    somewhere nobody lives, halfway to their destination.
     """
-    finder = _finder()
-    if finder is None:
+    lookup = _finder()
+    if lookup is None:
         return None
     try:
-        name = finder.timezone_at(lat=lat, lng=lon)
-    except Exception:  # pragma: no cover - defensive, the library is pure lookup
-        # Deliberately no coordinates in the message: the app log is read
-        # cross-user in the admin pane and carries no user attribution here,
+        lat, lon = float(lat), float(lon)
+        name = lookup(lon, lat)
+        if name.startswith("Etc/"):
+            name = _zone_nearby(lookup, lat, lon)
+    except Exception as exc:
+        # The type alone, with no traceback: the exception's text can hold the
+        # value it refused, the app log is read cross-user in the admin pane,
         # and four decimals of latitude is a street address.
-        logger.warning("Timezone lookup failed", exc_info=True)
+        logger.warning("Timezone lookup failed (%s)", type(exc).__name__)
         return None
-    if not name or name.startswith("Etc/"):
-        return None
-    return name
+    return name or None
+
+
+def _zone_nearby(lookup, lat: float, lon: float) -> str | None:
+    """The zone nearest to a point no zone covers, or None if none is near.
+
+    None too when two zones are found at the same distance, since nothing here
+    says which of them the user is in.
+    """
+    for meters in _NEARBY_SEARCH_M:
+        lat_step = meters / _METERS_PER_DEGREE
+        lon_step = lat_step / math.cos(math.radians(lat))
+        zones = set()
+        for bearing in range(0, 360, 45):
+            angle = math.radians(bearing)
+            name = lookup(
+                lon + lon_step * math.sin(angle), lat + lat_step * math.cos(angle),
+            )
+            if name and not name.startswith("Etc/"):
+                zones.add(name)
+        if zones:
+            return zones.pop() if len(zones) == 1 else None
+    return None
 
 
 def same_wall_clock(a: str, b: str, when: datetime) -> bool:

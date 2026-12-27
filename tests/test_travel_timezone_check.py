@@ -11,12 +11,12 @@ from unittest.mock import patch
 import pytest
 
 try:
-    import timezonefinder  # noqa: F401
+    import tzfpy  # noqa: F401
     _has_tzf = True
 except ImportError:
     _has_tzf = False
 
-_needs_tzf = pytest.mark.skipif(not _has_tzf, reason="timezonefinder not installed")
+_needs_tzf = pytest.mark.skipif(not _has_tzf, reason="tzfpy not installed")
 
 from istota import db, user_profiles
 from istota.config import Config, UserConfig
@@ -60,7 +60,7 @@ def _seed_location_db(config, user, latlon, *, minutes_ago=(180, 90, 2)):
 
 
 class TestTravelTimezoneGating:
-    """The consent invariants. Deliberately outside the `timezonefinder` gate:
+    """The consent invariants. Deliberately outside the `tzfpy` gate:
     "never rewrite a timezone the user did not opt into" is the whole safety
     argument for this feature, and it must be checked on a lean install too."""
 
