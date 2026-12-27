@@ -51,7 +51,7 @@ A card in the feed settings. Its changes apply at once and are not part of Save.
 | After a long pause | Gmail keeps its list of changes for a limited time. After that, Istota looks for the mail that came since its last full read, 500 at most. Older mail that got the label meanwhile is missed |
 | A mail that cannot be read | Tried three times, then left out and counted |
 | A label renamed in Gmail | Goes on working |
-| Another Google account | The label is looked up by its name, and read from the time of the last read |
+| Another Google account | Noticed within a day. The label is looked up by its name, and read from the time of the last read |
 
 **What is under a label becomes readable to every task that can read your feeds.** That includes scheduled jobs and [briefings](../briefings.md#sources) that use them.
 

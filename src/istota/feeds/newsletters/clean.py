@@ -130,10 +130,8 @@ def _clean_web_url(url: str | None, address: str) -> str | None:
 
 
 def _clean_url(url: str, address: str) -> str:
-    return strip_tracking_params(
-        unwrap_redirect(strip_tracking_params(url, own_address=address)),
-        own_address=address,
-    )
+    # Unwrapped first: the param that carries the target may hold the address.
+    return strip_tracking_params(unwrap_redirect(url), own_address=address)
 
 
 def _plain_as_html(plain: str, address: str) -> str:

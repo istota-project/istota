@@ -24,6 +24,8 @@ A source is polled once and fills many feeds, one per newsletter. `sources.py` h
 
 One poll lists what Gmail's history shows since the cursor, and writes the ids and the new cursor in one transaction. Then it reads the queued messages one at a time, each stored or dropped in a transaction of its own. A run that is killed loses nothing and stores nothing twice. A cursor that Gmail no longer knows is replaced by a search from `last_read_at`, less ten minutes.
 
+A message that Gmail answers with a 5xx is passed over, and the attempt counts if Gmail answers for another message in that run. Two such failures in a row end the run as an outage.
+
 A message goes to the newsletter with its identity whose `match_text` it contains, else to the one with an empty `match_text`, else to a new one. A row with `removed_at` set, or without a feed, drops it.
 
 `gmail_access.py` makes the token. It runs in the poll process and, for the label list, in the web process, and the token goes no further. Its access reasons (`not_connected`, `access_not_granted`, `reconnect_needed`) are not counted as errors, so the poll goes on at the usual interval. The mark check for Istota's own sign-in mail fails closed: the source keeps its cursor and queue, and stores nothing.

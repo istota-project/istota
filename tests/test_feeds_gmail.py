@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.mime.message import MIMEMessage
 
+import httpx
 import pytest
 
 from istota import db
@@ -325,6 +326,17 @@ def test_another_mailbox_starts_over(feeds, mailbox):
     assert [c.url.path.rsplit("/", 1)[1] for c in mailbox.asked("message")] == ["18d002"]
 
 
+def test_another_mailbox_is_noticed_where_the_old_label_id_has_no_news(feeds, mailbox):
+    feeds.poll()
+    mailbox.address = "alice@other.example"
+    mailbox.labels[1:] = [{"id": "Label_1", "name": "Bank", "type": "user"},
+                          {"id": "Label_7", "name": "Newsletters", "type": "user"}]
+    mailbox.add(newsletter(subject="Issue 40"), labels=("Label_7",),
+                at=int(feeds.now.timestamp()) + 60)
+    feeds.poll(after=timedelta(days=1))
+    assert feeds.titles() == ["Issue 40"] and feeds.source()["label_id"] == "Label_7"
+
+
 # ---------------------------------------------------------------------------
 # One message
 # ---------------------------------------------------------------------------
@@ -410,7 +422,8 @@ def test_a_message_nobody_can_read_is_given_up_after_three_runs(feeds, mailbox, 
     [broken] = _issues(mailbox, 1, html="<p>broken</p>")
     _issues(mailbox, 1, start=2)
     [result] = feeds.poll()
-    assert feeds.titles() == ["Issue 2"] and result.reason is None and result.more
+    assert feeds.titles() == ["Issue 2"] and result.reason is None
+    assert not result.more and feeds.due() == []  # tried again at the next interval
     assert [(q["message_id"], q["attempts"]) for q in feeds.queue()] == [(broken, 1)]
     feeds.poll()
     _issues(mailbox, 1, start=3)
@@ -543,15 +556,52 @@ def test_a_failure_backs_off(feeds, mailbox, status, reason, text):
 
 
 def test_a_failure_halfway_keeps_what_was_stored_and_the_rest_waits(feeds, mailbox):
-    ids = _issues(mailbox, 3)
-    mailbox.failures[f"messages/{ids[1]}"] = 503
+    ids = _issues(mailbox, 4)
+    for mid in ids[1:]:
+        mailbox.failures[f"messages/{mid}"] = 503
     [result] = feeds.poll()
     assert result.reason == "gmail_unavailable" and result.new_entries == 1
-    assert [(q["message_id"], q["attempts"]) for q in feeds.queue()] == [(ids[1], 0), (ids[2], 0)]
-    assert feeds.due() == []
+    assert [q["message_id"] for q in feeds.queue()] == ids[1:]
+    assert len(mailbox.asked("message")) == 3 and feeds.due() == []
     mailbox.failures.clear()
     feeds.poll()
-    assert feeds.titles() == ["Issue 1", "Issue 2", "Issue 3"]
+    assert sorted(feeds.titles()) == ["Issue 1", "Issue 2", "Issue 3", "Issue 4"]
+
+
+def test_an_outage_uses_up_no_attempts(feeds, mailbox):
+    _issues(mailbox, 3)
+    for mid in mailbox.messages:
+        mailbox.failures[f"messages/{mid}"] = 503
+    for _ in range(5):
+        [result] = feeds.poll(after=timedelta(days=2))
+        assert result.reason == "gmail_unavailable"
+    assert [q["attempts"] for q in feeds.queue()] == [0, 0, 0]
+    assert feeds.source()["error_count"] == 5 and feeds.source()["skipped_unreadable"] == 0
+    mailbox.failures.clear()
+    feeds.poll(after=timedelta(days=2))
+    assert sorted(feeds.titles()) == ["Issue 1", "Issue 2", "Issue 3"]
+
+
+@pytest.mark.parametrize("bad", [1, 2, 3])
+@pytest.mark.parametrize("failure", [503, "timeout"])
+def test_messages_gmail_always_fails_on_do_not_block_the_rest(feeds, mailbox, bad, failure):
+    def answer(request):
+        if failure == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        return failure
+
+    ids = _issues(mailbox, bad + 2)
+    for mid in ids[:bad]:
+        mailbox.failures[f"messages/{mid}"] = answer
+    for _ in range(3):
+        feeds.poll(after=timedelta(days=2))
+    assert sorted(feeds.titles()) == [f"Issue {n}" for n in (bad + 1, bad + 2)]
+    for n in range(8):
+        _issues(mailbox, 1, start=20 + n)
+        feeds.poll(after=timedelta(days=2))
+    assert len(feeds.titles()) == 10 and feeds.queue() == []
+    assert feeds.source()["skipped_unreadable"] == bad
+    assert feeds.source()["last_error"] is None
 
 
 @pytest.mark.parametrize("where", ["history", "message"])

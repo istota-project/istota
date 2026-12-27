@@ -104,6 +104,15 @@ class TestAdd:
         assert [s.id for s in sources.sources_due_for_poll(conn, NOW)] == [source.id]
         assert sources.get_source(conn, source.id) == source
 
+    def test_a_renamed_label_gives_up_its_old_name(self, conn):
+        first = _add(conn, label_id="Label_1")
+        with pytest.raises(sources.SourceError, match="already added"):
+            _add(conn, label_id="Label_9")
+        sources.set_label(conn, first.id, label_id="Label_1", label_name="Old")
+        second = _add(conn, label_id="Label_9")
+        assert second.url == "gmail:Newsletters"
+        assert sources.get_source(conn, first.id).url == "gmail:Old"
+
     def test_the_settings_given_are_stored(self, conn):
         source = _add(
             conn, label_id="Label_7", poll_interval_minutes=60, skip_transactional=False,
@@ -676,6 +685,13 @@ class TestSplit:
         )
         sources.merge_newsletter(conn, _nid(conn, cinema), into=_nid(conn, ledger))
         assert _route(conn, source.id, text="Slow Cinema, no. 3") == ledger
+
+    def test_the_text_is_compared_with_its_spaces_as_one(self, conn, two):
+        source, ledger, _ = two
+        cinema = sources.split_newsletter(
+            conn, _nid(conn, ledger), match_text=" Slow \xa0Cinema\tLetter", title="Cinema",
+        )
+        assert _route(conn, source.id, text="The Slow Cinema Letter, no. 3") == cinema
 
     def test_a_removed_newsletter_is_refused(self, conn, two):
         _, ledger, _ = two

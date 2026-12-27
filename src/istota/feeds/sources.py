@@ -70,6 +70,13 @@ def add_source(
         if known is not None:
             raise SourceError(f'This label is already added, as "{known.label_name}".')
     stored_url = f"{GMAIL_SOURCE_SCHEME}{label}"
+    if label_id is not None:
+        # A label renamed in Gmail gives up its old name to a new label.
+        conn.execute(
+            "UPDATE OR IGNORE feed_sources SET url = ? || label_name "
+            "WHERE url = ? AND label_id != ? AND label_name != ?",
+            (GMAIL_SOURCE_SCHEME, stored_url, label_id, label),
+        )
     row = conn.execute(
         """
         INSERT INTO feed_sources(
@@ -375,6 +382,24 @@ def next_queued(conn: sqlite3.Connection, source_id: int, *, limit: int) -> list
     return [row["message_id"] for row in rows]
 
 
+def has_untried(conn: sqlite3.Connection, source_id: int) -> bool:
+    """Whether a message waits that no run has failed to read."""
+    return conn.execute(
+        "SELECT 1 FROM feed_source_queue WHERE source_id = ? AND attempts = 0 LIMIT 1",
+        (source_id,),
+    ).fetchone() is not None
+
+
+def requeue_last(
+    conn: sqlite3.Connection, source_id: int, message_ids: Iterable[str], *, now: datetime,
+) -> None:
+    """Put messages behind the others, with no attempt counted."""
+    conn.executemany(
+        "UPDATE feed_source_queue SET queued_at = ? WHERE source_id = ? AND message_id = ?",
+        [(feeds_db._utc_iso(now), source_id, message_id) for message_id in message_ids],
+    )
+
+
 def take_queued(conn: sqlite3.Connection, source_id: int, message_id: str) -> bool:
     """Take a message off the queue. ``False`` when another poll already has."""
     cur = conn.execute(
@@ -651,7 +676,8 @@ def split_newsletter(
     Returns the new feed's id. Stored issues stay where they are.
     """
     newsletter = _require_present(conn, newsletter_id)
-    match_text = match_text.strip()
+    # As the text of a message is, which it is looked for in.
+    match_text = " ".join(match_text.split())
     if len(match_text) < MIN_MATCH_TEXT_LENGTH:
         raise SourceError(
             f"The text to look for must have at least {MIN_MATCH_TEXT_LENGTH} characters."

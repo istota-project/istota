@@ -205,7 +205,9 @@ def _finish(conn: sqlite3.Connection, result: SourcePollResult, *, now: datetime
     with _transaction(conn):
         # Read again: the user may have changed the interval in the meantime.
         source = _current(conn, result.source_id)
-        if sources.next_queued(conn, source.id, limit=1):
+        # One that failed waits for the usual interval: its next try is worth
+        # more once some time has passed.
+        if sources.has_untried(conn, source.id):
             result.more = True
         interval = source.poll_interval_minutes
         error, reason, errors = source.last_error, source.last_error_reason, source.error_count
@@ -365,6 +367,7 @@ def _read_history(
     start = cursor = source.history_id or ""
     page_token = None
     checked = False
+    first_today = (source.last_read_at or "")[:10] < now.date().isoformat()
     for _ in range(MAX_HISTORY_PAGES):
         if _past(deadline):
             return True
@@ -376,9 +379,10 @@ def _read_history(
         found = _labelled_messages(records, source.label_id or "")
         current = _history_id(page) or start
         # Another account may have a label with this id, and a history this
-        # cursor fits. Asked only here, so that a poll with no news stays one
-        # request: before anything is read, or when the history went back.
-        if not checked and (found or int(current) < int(start)):
+        # cursor fits. Asked before anything is read and when the history went
+        # back, so that a poll with no news stays one request. Once a day all
+        # the same: the other account's label may never have news.
+        if not checked and (found or first_today or int(current) < int(start)):
             address, _ = _profile(token, client)
             if address.casefold() != (source.mailbox or "").casefold():
                 raise _OtherMailbox
@@ -453,12 +457,41 @@ def drain(
     """Read this run's share of the queue, adding what is new to ``result``.
 
     A message that cannot be read goes behind the others and is tried again in
-    the next run. Raises when it is Gmail, or the sign-in check, that failed;
-    the queue then stays as it is.
+    a later run. Raises when it is Gmail, or the sign-in check, that failed.
+
+    A 5xx or no answer can be either. The next message tells: when Gmail
+    answers for any message of the run, the failure was the message's own, and
+    two failures in a row are an outage. A run in which Gmail answered for none
+    counts against no message, but sends the two behind the others, or a pair
+    that always fails would be the start of every run.
     """
+    answered = False
+    unclear: list[str] = []
+
+    def count_failed(message_ids: list[str]) -> None:
+        with _transaction(conn):
+            _current(conn, source.id)
+            for failed in message_ids:
+                sources.count_failed_attempt(
+                    conn, source.id, failed, max_attempts=MAX_MESSAGE_ATTEMPTS,
+                )
+
+    def settle_unclear() -> None:
+        if answered and unclear:
+            logger.warning(
+                "feeds: source_id=%s Gmail did not give %d message(s)", source.id, len(unclear),
+            )
+            count_failed(unclear)
+        elif unclear:
+            with _transaction(conn):
+                _current(conn, source.id)
+                sources.requeue_last(conn, source.id, unclear, now=clock())
+        unclear.clear()
+
+    unavailable: gmail_api.GmailError | None = None
     for message_id in sources.next_queued(conn, source.id, limit=MAX_MESSAGES_PER_RUN):
         if _past(deadline):
-            return
+            break
         if framework_conn is None:
             raise _PollFailed("mail_check_unavailable")
         try:
@@ -471,17 +504,31 @@ def drain(
         except (_PollFailed, _SourceGone, sqlite3.Error):
             raise
         except Exception as e:  # noqa: BLE001 — one message, not the source
-            if isinstance(e, gmail_api.GmailError) and not _is_about_one_message(e):
+            is_gmail = isinstance(e, gmail_api.GmailError)
+            if is_gmail and _is_unclear(e):
+                unavailable = e
+                unclear.append(message_id)
+                if len(unclear) == 2:
+                    settle_unclear()
+                    raise
+                continue
+            if is_gmail and not _is_about_one_message(e):
                 raise
             logger.warning(
                 "feeds: source_id=%s a message could not be read: %s", source.id,
-                e.reason if isinstance(e, gmail_api.GmailError) else type(e).__name__,
+                e.reason if is_gmail else type(e).__name__,
             )
-            with _transaction(conn):
-                _current(conn, source.id)
-                sources.count_failed_attempt(
-                    conn, source.id, message_id, max_attempts=MAX_MESSAGE_ATTEMPTS,
-                )
+            count_failed([message_id])
+        answered = True
+        settle_unclear()
+    settle_unclear()
+    if unavailable is not None and not answered:
+        raise unavailable
+
+
+def _is_unclear(error: gmail_api.GmailError) -> bool:
+    """Whether this may be Gmail failing, or Gmail failing on one message."""
+    return error.reason == "gmail_unavailable" and (error.status is None or error.status >= 500)
 
 
 def _is_about_one_message(error: gmail_api.GmailError) -> bool:

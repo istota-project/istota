@@ -447,3 +447,10 @@ def test_no_module_runs_a_css_selector_on_a_parsed_document():
         used |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         used |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         assert not used & selectors, path
+
+
+def test_a_link_whose_target_holds_the_readers_address_keeps_its_target():
+    link = ("https://click.example.net/c?url=https%3A%2F%2Fexample.com%2Fa%3Fid%3D7%26u%3D"
+            + READER.replace("@", "%2540"))
+    html = clean_newsletter(f'<p><a href="{link}">Read it</a></p>', "", own_address=READER).html
+    assert 'href="https://example.com/a?id=7"' in html
