@@ -1,4 +1,4 @@
-/** `src/istota/relics/storage.js` gives a relic the `submit` event its sandbox takes away. */
+/** What `src/istota/relics/storage.js` does for a relic's forms: the `submit` event its sandbox takes away, and the keyboard. */
 import { readFileSync } from 'node:fs';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
@@ -58,4 +58,14 @@ it('takes Enter in a form with no button, and leaves the rest to the browser', (
 it('sends one for requestSubmit', () => {
   document.querySelector('form')!.requestSubmit();
   expect(submitted).toHaveBeenCalledOnce();
+});
+
+it('keeps the field being typed in on screen when the keyboard makes the page shorter', () => {
+  const field = document.querySelector('input')!;
+  field.scrollIntoView = vi.fn();
+  window.dispatchEvent(new Event('resize'));
+  expect(field.scrollIntoView).not.toHaveBeenCalled();
+  field.focus();
+  window.dispatchEvent(new Event('resize'));
+  expect(field.scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' });
 });

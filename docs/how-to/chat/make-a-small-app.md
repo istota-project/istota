@@ -28,6 +28,8 @@ The bot cannot make one in an incognito room.
 
 ## Open it on your phone
 
+In the iPhone app, open Files and choose Relics. The arrow at the top of a relic goes back to where you opened it. To open a relic in a phone's browser without signing in, use a link.
+
 When you ask for a new page on WhatsApp or in Talk, the bot also sends a message with a link. If it did not, ask: "Send me a link that opens it on my phone." The link comes to your private chat, also when you asked in a group.
 
 1. Tap the link on the phone. It works once and expires after 15 minutes. Opening it does not use it up.
