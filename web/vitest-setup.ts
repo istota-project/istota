@@ -62,25 +62,37 @@ if (!('hasPointerCapture' in Element.prototype)) {
   });
 }
 
-// jsdom runs on an opaque origin, where `window.localStorage` is absent — so
-// anything reached through `@minot/ui/ui/persisted` silently no-ops unless a test
-// stands one up. `theme.test.ts` and `fontSize.test.ts` each carried their own
-// copy of this; it lives here once instead. (`chat.view.test.ts` is a
-// different approach, not a third copy — it mocks the `persisted` module
-// itself and never touches storage, so it is unaffected either way.)
-if (typeof globalThis.localStorage === 'undefined') {
-  const data = new Map<string, string>();
-  const stub: Storage = {
-    get length() {
-      return data.size;
-    },
-    clear: () => data.clear(),
-    getItem: (k) => data.get(k) ?? null,
-    key: (i) => [...data.keys()][i] ?? null,
-    removeItem: (k) => void data.delete(k),
-    setItem: (k, v) => void data.set(k, String(v)),
-  };
-  Object.defineProperty(globalThis, 'localStorage', { value: stub, configurable: true });
+// Installed on every Node version, since which `localStorage` a test would get
+// differs by version. The prototype methods let `Storage.prototype` be mocked.
+class MemoryStorage implements Storage {
+  [name: string]: unknown;
+  readonly #data = new Map<string, string>();
+
+  get length(): number {
+    return this.#data.size;
+  }
+  clear(): void {
+    this.#data.clear();
+  }
+  getItem(key: string): string | null {
+    return this.#data.get(String(key)) ?? null;
+  }
+  key(index: number): string | null {
+    return [...this.#data.keys()][index] ?? null;
+  }
+  removeItem(key: string): void {
+    this.#data.delete(String(key));
+  }
+  setItem(key: string, value: string): void {
+    this.#data.set(String(key), String(value));
+  }
+}
+for (const [name, value] of [
+  ['Storage', MemoryStorage],
+  ['localStorage', new MemoryStorage()],
+  ['sessionStorage', new MemoryStorage()],
+] as const) {
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 }
 
 // jsdom implements no part of the Web Animations API, and Svelte 5 drives every

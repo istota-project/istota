@@ -523,9 +523,7 @@ describe('sendQueue — size bounds', () => {
 
   it('a queue that fits does not make the next room unwritable', () => {
     // ISSUE-216's shape, on this key: the oversized write has to *fit* and
-    // then poison every later write for the bug to exist at all. jsdom has no
-    // localStorage on an opaque origin, so `vitest-setup.ts` installs a plain
-    // object and the ceiling has to be stubbed on that object.
+    // then poison every later write for the bug to exist at all.
     const quota = 1_000_000;
     const real = localStorage.setItem.bind(localStorage);
     let refused = 0;
