@@ -5002,14 +5002,16 @@ def _ptrace_scope(path: Path = _PTRACE_SCOPE) -> int | None:
 def check_credential_library(config: "Config", probe: bool) -> CheckResult:
     """Check optional credential file libraries without loading secret material."""
     import importlib.util
-    missing = []
-    for name in ("pykeepass", "pyrage"):
-        try:
-            available = importlib.util.find_spec(name) is not None
-        except (ImportError, ValueError):
-            available = False
-        if not available:
-            missing.append(name)
+
+    from istota.credentials import kdbx_import
+
+    missing = kdbx_import.missing_libraries()
+    try:
+        pyrage = importlib.util.find_spec("pyrage") is not None
+    except (ImportError, ValueError):
+        pyrage = False
+    if not pyrage:
+        missing.append("pyrage")
     return CheckResult("security.credential_library", WARN if missing else OK,
         "missing credential libraries: " + ", ".join(missing) if missing else "credential libraries are available",
         remedy="Install the vault extra: uv sync --extra vault." if missing else "",

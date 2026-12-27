@@ -375,10 +375,38 @@ class TestTheModuleIsGone:
         assert not (REPO / "src" / "istota" / "user_vault_config.py").exists()
 
 
+def _imported_names(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            yield from (f"{node.module}.{alias.name}" for alias in node.names)
+
+
 def test_keepass_writes_belong_only_to_export():
+    users, writers = set(), set()
     for path in (REPO / "src").rglob("*.py"):
         source = path.read_text()
-        if "pykeepass" not in source or path.name == "kdbx_export.py":
+        if "kdbx" not in source:
             continue
-        calls = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call)]
-        assert not any(isinstance(n.func, ast.Attribute) and n.func.attr == "save" for n in calls), path
+        tree = ast.parse(source)
+        imported = {name.rpartition(".")[2] for name in _imported_names(tree)}
+        if not imported & {"kdbx", "kdbx_import", "kdbx_export"}:
+            continue
+        if "kdbx" in imported:
+            users.add(path.name)
+        calls = [ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)]
+        # A database is `kp` everywhere; `app.py` saves other things too.
+        saves = [call for call in calls if call == "kp.save" or "kdbx" in imported and call.endswith(".save")]
+        if saves or "kdbx.create" in calls:
+            writers.add(path.name)
+    assert users == {"kdbx_import.py", "kdbx_export.py"}
+    assert writers == {"kdbx_export.py"}
+
+
+def test_nothing_shipped_imports_pykeepass():
+    """It is GPL-3.0 and beancount GPL-2.0-only, so it is a test dependency."""
+    for path in (REPO / "src").rglob("*.py"):
+        source = path.read_text()
+        if "pykeepass" in source:
+            assert not [n for n in _imported_names(ast.parse(source)) if n.split(".")[0] == "pykeepass"], path

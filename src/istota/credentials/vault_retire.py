@@ -25,6 +25,8 @@ RETRY_SECONDS = 7 * 86400
 _FAILURE_TEXT = {
     "VaultLocked": "the stored passphrase did not unlock the file, or the file needs a key file",
     "VaultCorrupt": "the file could not be read as a KeePass database",
+    "VaultTwofish": "the file is encrypted with Twofish, which Istota does not read. "
+                    "Save it again with AES or ChaCha20",
     "VaultTooCostly": "opening the file needs too much memory",
     "WorkerTimeout": "opening the file took too long for seven days",
     "WorkerTooLarge": "the file holds more than an import reads",

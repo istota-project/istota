@@ -55,7 +55,7 @@ Measure a new default the same way before you add it. There is no `allow_npm` sw
 | Stored credentials, Google OAuth tokens | `src/istota/credentials/store.py`, `db.upsert_google_token` | `tests/test_doctor_crypto_posture.py` for the posture checks |
 | Web OAuth tokens | `src/istota/webui/tokens.py` | |
 | Credential backup archive | `src/istota/credentials/backup_export.py` | |
-| KeePass export and installation backup | `src/istota/credentials/kdbx_export.py`, `src/istota/config_editor/backup.py` | `tests/test_kdbx_export.py` |
+| KeePass export and installation backup | `src/istota/credentials/kdbx.py`, `src/istota/credentials/kdbx_export.py`, `src/istota/config_editor/backup.py` | `tests/test_kdbx.py`, `tests/test_kdbx_export.py` |
 | Database snapshots and config copies | `src/istota/maintenance/db_backup.py` | |
 | `rclone.conf` | `src/istota/lib/rclone_conf.py` | |
 | Tokens and links, web passwords | `src/istota/lib/tokens.py`, `src/istota/webui/auth.py` | |

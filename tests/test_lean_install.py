@@ -151,6 +151,7 @@ def _all_imports(path: Path) -> frozenset[str]:
 # entries honest.
 IMPORT_TO_DISTRIBUTION = {
     "argon2": "argon2-cffi",
+    "Cryptodome": "pycryptodomex",
     "yaml": "pyyaml",
     "PIL": "pillow",
     "dotenv": "python-dotenv",
@@ -219,6 +220,44 @@ RUNS_IN_AN_IMAGE = {
 
 def _in_image(path: Path) -> bool:
     return path.relative_to(REPO_ROOT).as_posix() in RUNS_IN_AN_IMAGE
+
+
+# Scripts under `tests/` that a person runs by hand with `uv run`, on the
+# packages each declares inline (PEP 723) and without this project. The value is
+# the distribution of each import that is not named after its own; it is not in
+# `IMPORT_TO_DISTRIBUTION`, whose entries the lean install has to declare.
+DECLARES_ITS_OWN_PACKAGES = {
+    "tests/fixtures/sms_signatures/generate.py": {"nacl": "pynacl"},
+}
+
+
+def _has_its_own_install(path: Path) -> bool:
+    return _in_image(path) or path.relative_to(REPO_ROOT).as_posix() in DECLARES_ITS_OWN_PACKAGES
+
+
+def _inline_requirements(source: str) -> list[str]:
+    """The `dependencies` of a PEP 723 `script` block, or none without one."""
+    block = re.search(r"(?m)^# /// script\n((?:#(?: .*)?\n)+?)# ///$", source)
+    if block is None:
+        return []
+    lines = [line[2:] for line in block.group(1).splitlines()]
+    return tomllib.loads("\n".join(lines)).get("dependencies", [])
+
+
+def _undeclared_inline(source: str, distributions: dict[str, str]) -> set[str]:
+    """What a script imports and does not declare in its own block.
+
+    `_repo_local_modules` is not consulted: this project is not installed where
+    the script runs, and that list has every file stem in the tree, so
+    `providers/twilio.py` and `providers/telnyx.py` would excuse the two SDKs.
+    """
+    declared = _requirement_names(_inline_requirements(source))
+    return {
+        module
+        for module in _names_from(ast.walk(ast.parse(source)))
+        if module not in sys.stdlib_module_names
+        and distributions.get(module, module).replace("-", "_").lower() not in declared
+    }
 
 
 def _build_context_modules(context: Path) -> frozenset[str]:
@@ -388,7 +427,7 @@ class TestTheTestOnlyDependenciesAreDeclared:
         return sorted(
             p.relative_to(REPO_ROOT).as_posix()
             for p in _TEST_MODULES
-            if not _in_image(p) and module in _all_imports(p)
+            if not _has_its_own_install(p) and module in _all_imports(p)
         )
 
     def test_every_package_the_suite_imports_is_reachable_on_a_lean_install(self):
@@ -397,7 +436,7 @@ class TestTheTestOnlyDependenciesAreDeclared:
 
         unreachable = {}
         for path in _TEST_MODULES:
-            if _in_image(path):
+            if _has_its_own_install(path):
                 continue
             for module in _all_imports(path):
                 if module in sys.stdlib_module_names or module in local:
@@ -465,6 +504,42 @@ class TestTheTestOnlyDependenciesAreDeclared:
             "import tests.image.browser_checkout",
         ):
             assert "browser_checkout" in _every_imported_name_part(source), source
+
+    def test_a_script_on_its_own_packages_declares_every_one_it_imports(self):
+        # The other half of the `DECLARES_ITS_OWN_PACKAGES` exemption.
+        undeclared = {}
+        for script, distributions in DECLARES_ITS_OWN_PACKAGES.items():
+            missing = _undeclared_inline((REPO_ROOT / script).read_text(), distributions)
+            if missing:
+                undeclared[script] = sorted(missing)
+        assert not undeclared, (
+            "these scripts import packages their inline `# /// script` block "
+            f"does not declare: {undeclared}"
+        )
+
+    def test_the_inline_check_sees_a_package_named_like_a_repo_module(self):
+        # Control for the check above, on the two names the sweep cannot see.
+        assert {"twilio", "telnyx"} <= _repo_local_modules()
+        imports = "import json\nimport nacl.signing\nimport telnyx.lib\nfrom twilio import x\n"
+        names = {"nacl": "pynacl"}
+        assert _undeclared_inline(imports, names) == {"nacl", "telnyx", "twilio"}
+        block = '# /// script\n# dependencies = ["pynacl==1", "telnyx[webhooks]==1"]\n# ///\n'
+        assert _undeclared_inline(block + imports, names) == {"twilio"}
+
+    def test_no_test_module_imports_a_script_on_its_own_packages(self):
+        # Matched on the directory, or on the bare stem at the top level:
+        # `generate` is also the name of modules the suite does import.
+        importers = sorted(
+            f"{p.relative_to(REPO_ROOT).as_posix()}: {script}"
+            for script in DECLARES_ITS_OWN_PACKAGES
+            for p in _TEST_MODULES
+            if p != REPO_ROOT / script
+            and (
+                Path(script).parent.name in _every_imported_name_part(p.read_text())
+                or Path(script).stem in _all_imports(p)
+            )
+        )
+        assert not importers, f"these test modules import a hand-run script: {importers}"
 
     def test_a_declaration_outside_the_lean_install_does_not_count(self):
         # The control for the check above, and the reason it resolves against

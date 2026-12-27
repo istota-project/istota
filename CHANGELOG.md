@@ -36,7 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
 - The bot's browser now reports Central European time (`Europe/Berlin`) to the sites it opens. It reported New York time before.
 - Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
+- Text messages are sent and checked without the Twilio and Telnyx libraries, which makes the installation about 40 MB smaller. Settings, webhooks and delivery states are the same.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
+- KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
 
 ### Removed
 
@@ -72,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chat leaves offline mode by itself once the server can be reached again. After a dropped connection the "Offline" notice could keep coming back until you reloaded the app. The notice now waits until a gap has lasted three seconds, so a weak connection no longer makes it flicker.
 - An email address that Istota takes from a user's Nextcloud account is now saved in their settings, and only if it is no other user's. This happens once, when a user from `config.toml` is first added to the database without an address, so one you remove stays removed. If two users' accounts have the same address, neither gets it and the log names both.
 - Development tasks are told to keep repository copies, package caches and trial installs on disk. A sandbox's `/tmp` is held in memory, and one task that built its test setup there took 2.8 GB and set off the host memory notice.
+- Posts in Feeds no longer show the code of a script or stylesheet as text. Feed posts and newsletters are now cleaned with `nh3`, which is maintained and faster, in place of `bleach`, which is not maintained any more.
 
 ## [0.59.0] - 2026-12-25
 

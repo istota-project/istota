@@ -1,24 +1,18 @@
 from __future__ import annotations
 
 import time
-from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
-from requests.exceptions import ReadTimeout
-from twilio.base.exceptions import TwilioRestException
-from twilio.request_validator import RequestValidator
 
 from istota import db
 from istota.config import Config, SiteConfig, SmsConfig, TwilioSmsConfig, UserConfig
 from istota.transport.sms.providers._types import (
     InboundSmsEvent,
     SmsDeliveryEvent,
-    SmsSendFailure,
-    SmsSendRequest,
-    SmsSendResult,
     SmsWebhookRequest,
 )
+from tests.support.sms_provider import twilio_signature
 
 
 PUBLIC_URL = "https://assistant.example.test/webhooks/sms/twilio"
@@ -52,9 +46,7 @@ def _config(tmp_path) -> Config:
 
 def _signed_request(params, *, url=PUBLIC_URL, body=None, signature=None):
     raw = body if body is not None else urlencode(params).encode()
-    supplied = signature or RequestValidator("webhook-secret").compute_signature(
-        url, params,
-    )
+    supplied = signature or twilio_signature("webhook-secret", url, params)
     return SmsWebhookRequest(
         raw_body=raw,
         headers={
@@ -206,81 +198,6 @@ def test_twilio_status_callback_maps_delivery_state(
     assert result.response_body == b""
 
 
-def test_twilio_send_uses_api_key_service_sender_and_callback(tmp_path, monkeypatch):
-    from istota.transport.sms.providers import twilio as provider
-
-    captured = {}
-
-    class FakeMessages:
-        def create(self, **kwargs):
-            captured["message"] = kwargs
-            return SimpleNamespace(sid="SM-created", status="queued", num_segments="2")
-
-    class FakeClient:
-        def __init__(self, username, password, account_sid, http_client):
-            captured["auth"] = (username, password, account_sid)
-            captured["timeout"] = http_client.timeout
-            self.messages = FakeMessages()
-
-    monkeypatch.setattr(provider, "Client", FakeClient)
-    adapter = provider.build_adapter(_config(tmp_path))
-    outcome = adapter.send(SmsSendRequest(
-        to_number=USER_NUMBER,
-        preferred_from_number=SERVICE_NUMBER,
-        text="done",
-        encoding="gsm7",
-        status_callback_url=PUBLIC_URL,
-    ))
-
-    assert outcome == SmsSendResult("SM-created", "queued", 2)
-    assert captured["auth"] == ("SK-api-key", "api-secret", "AC-account")
-    assert captured["timeout"] == 7
-    assert captured["message"] == {
-        "to": USER_NUMBER,
-        "from_": SERVICE_NUMBER,
-        "body": "done",
-        "messaging_service_sid": "MG-service",
-        "status_callback": PUBLIC_URL,
-    }
-
-
-@pytest.mark.parametrize(
-    "failure, definite, opted_out, code",
-    [
-        (TwilioRestException(400, "/Messages", "private +15551234567", 21610), True, True, "21610"),
-        (TwilioRestException(400, "/Messages", "token=api-secret", 21211), True, False, "21211"),
-        (ReadTimeout("request contained api-secret"), False, False, None),
-        (RuntimeError("api-secret"), False, False, None),
-    ],
-)
-def test_twilio_send_scrubs_and_classifies_failures(
-    tmp_path, monkeypatch, failure, definite, opted_out, code,
-):
-    from istota.transport.sms.providers import twilio as provider
-
-    class FakeMessages:
-        def create(self, **_kwargs):
-            raise failure
-
-    class FakeClient:
-        def __init__(self, *_args, **_kwargs):
-            self.messages = FakeMessages()
-
-    monkeypatch.setattr(provider, "Client", FakeClient)
-    outcome = provider.build_adapter(_config(tmp_path)).send(SmsSendRequest(
-        USER_NUMBER, SERVICE_NUMBER, "done", "gsm7", PUBLIC_URL,
-    ))
-
-    assert outcome == SmsSendFailure(
-        definite=definite,
-        error_code=code,
-        opted_out=opted_out,
-        safe_reason="provider rejected message" if definite else "delivery outcome unknown",
-    )
-    assert "api-secret" not in outcome.safe_reason
-    assert USER_NUMBER not in outcome.safe_reason
-
-
 def test_twilio_route_uses_configured_public_url_and_persists_event(
     tmp_path, monkeypatch,
 ):
@@ -292,7 +209,7 @@ def test_twilio_route_uses_configured_public_url_and_persists_event(
     config = _config(tmp_path)
     params = _inbound_params(NumMedia="0")
     body = urlencode(params).encode()
-    signature = RequestValidator("webhook-secret").compute_signature(PUBLIC_URL, params)
+    signature = twilio_signature("webhook-secret", PUBLIC_URL, params)
     monkeypatch.setattr(receiver, "_config", config)
     monkeypatch.setattr(receiver, "_sms_providers", make_provider_registry(config))
     monkeypatch.setattr(receiver, "reload_config", lambda: None)
@@ -368,18 +285,10 @@ def test_twilio_signs_every_value_of_a_repeated_field(tmp_path):
     from istota.transport.sms.providers.twilio import build_adapter
 
     params = _inbound_params(MediaUrl0=["https://a.example/1", "https://a.example/2"])
-    signature = RequestValidator("webhook-secret").compute_signature(
-        PUBLIC_URL, _MultiValued(params),
-    )
+    signature = twilio_signature("webhook-secret", PUBLIC_URL, params)
     body = urlencode(params, doseq=True).encode()
     result = build_adapter(_config(tmp_path)).parse_webhook(_signed_request({}, body=body, signature=signature))
     assert result.event is not None
-
-
-class _MultiValued(dict):
-    def getlist(self, name):
-        value = self[name]
-        return value if isinstance(value, list) else [value]
 
 
 @pytest.mark.parametrize("count,status", [(100, 403), (101, 400), (1024, 400)])

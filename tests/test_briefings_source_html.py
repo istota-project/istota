@@ -6,6 +6,8 @@ deletes every ``<a href>`` and keeps only the anchor text, so the URL was gone
 before the model ever saw it.
 """
 
+import pytest
+
 from istota.briefings.sources._html import html_to_markdown, unwrap_redirect
 
 
@@ -124,17 +126,17 @@ class TestHtmlToMarkdown:
         assert "%20" in out or "https://x.com/a" in out
         assert " (b)" not in out.split("](")[-1]
 
-    def test_regex_fallback_without_bleach(self, monkeypatch):
+    def test_regex_fallback_without_nh3(self, monkeypatch):
         """The link-preserving behaviour must not depend on the feeds extra."""
         import istota.briefings.sources._html as mod
-        monkeypatch.setattr(mod, "_HAS_BLEACH", False)
+        monkeypatch.setattr(mod, "_HAS_NH3", False)
         out = html_to_markdown(_NEWSLETTER)
         assert "[Iran tensions escalate](https://semafor.com/a/iran)" in out
         assert "unsubscribe/xyz" not in out
 
     def test_single_quoted_and_unquoted_href(self, monkeypatch):
         import istota.briefings.sources._html as mod
-        monkeypatch.setattr(mod, "_HAS_BLEACH", False)
+        monkeypatch.setattr(mod, "_HAS_NH3", False)
         out = html_to_markdown(
             "<a href='https://x.com/a'>one</a> <a href=https://x.com/b>two</a>"
         )
@@ -262,3 +264,94 @@ class TestEntityShapedQueryStrings:
         )
         assert "istota-link-0" in out
         assert "[real](https://x.com/a)" in out
+
+
+class TestNewsletterMarkup:
+    """ISSUE-1515. What a newsletter ships that a parser can trip over."""
+
+    @pytest.fixture(params=[True, False], ids=["nh3", "fallback"], autouse=True)
+    def _parser(self, request, monkeypatch):
+        import istota.briefings.sources._html as mod
+        if not request.param:
+            monkeypatch.setattr(mod, "_HAS_NH3", False)
+
+    @pytest.mark.parametrize("raw", [
+        "<script>var x=1;</script>", "<style>.x{color:red}</style>",
+        "< script >var x=1;< / script >", "<STYLE type='text/css'>.x{}</style\n>",
+        "<script>x('</style>')</script>",
+    ])
+    def test_script_and_style_contents_are_dropped(self, raw):
+        assert html_to_markdown(f"<p>a</p>{raw}<p>b</p>").split() == ["a", "b"]
+
+    def test_an_unclosed_style_does_not_take_the_rest(self):
+        out = html_to_markdown(
+            '<p>a</p><style>.x{color:red} <p><a href="https://x.com/b">b</a></p>'
+        )
+        assert out.split()[0] == "a"
+        assert "[b](https://x.com/b)" in out
+
+    def test_an_element_whose_name_only_starts_like_one_is_kept(self):
+        out = html_to_markdown(
+            "a <style-guide>Use Inter</style-guide> <script-box>two</script-box> end"
+        )
+        assert out == "a Use Inter two end"
+
+    @pytest.mark.parametrize("url", [
+        "https://intranet.example.com:PORT/a", "https://{{host}}/a",
+        "https://x.example.com:99999/", "HTTPS://x.example.com/a",
+    ])
+    @pytest.mark.parametrize("curate", [True, False])
+    def test_an_address_is_kept_as_written(self, url, curate):
+        out = html_to_markdown(f'<p><a HREF = "{url}">t</a> href=x</p>', curate=curate)
+        assert out.startswith("[t](") and out.endswith(") href=x")
+        assert url.split("/")[-1] in out
+
+    def test_only_web_and_mail_addresses_become_links(self):
+        for url in ("javascript:alert(1)", "data:text/html,x", "tel:1", "/a"):
+            assert html_to_markdown(f'<a href="{url}">t</a>', curate=False) == "t"
+
+    def test_conditional_comments(self):
+        out = html_to_markdown(
+            "<!--[if mso]><table><tr><td>MSO <style>.x{}</style></td></tr></table><![endif]-->"
+            "<!--[if !mso]><!--><p>shown</p><!--<![endif]--><p>b</p>"
+        )
+        assert out.split() == ["shown", "b"]
+
+    def test_the_title_and_head_are_read_as_text(self):
+        out = html_to_markdown(
+            "<html><head><meta charset=utf-8><title>Weekly <b>news</b></title></head>"
+            "<body><p>b</p></body></html>"
+        )
+        assert out.split() == ["Weekly", "news", "b"]
+
+    def test_links_inside_noscript_and_table_headers(self):
+        out = html_to_markdown(
+            '<noscript><a href="https://x.com/n">n</a></noscript><table><tr>'
+            '<th><a href="https://x.com/a">one</a></th>'
+            '<th><a href="https://x.com/b">two</a></th></tr></table>'
+        )
+        assert out.split() == [
+            "[n](https://x.com/n)[one](https://x.com/a)[two](https://x.com/b)"
+        ] or out.split() == [
+            "[n](https://x.com/n)", "[one](https://x.com/a)[two](https://x.com/b)"
+        ]
+
+    @pytest.mark.parametrize("mark", ["\x02", "&#2;"])
+    def test_a_body_cannot_forge_a_link_placeholder(self, mark):
+        out = html_to_markdown(
+            f'<p>{mark}istota-link-0{mark} {mark}istota-link-9{mark}</p>'
+            '<a href="https://x.com/a">real</a>'
+        )
+        assert out.count("https://x.com/a") == 1
+        assert "[real](https://x.com/a)" in out
+        assert "istota-link-9" in out
+        assert "\x02" not in out
+
+    @pytest.mark.parametrize("opened", ["<script>", "<!--", "<script></script "])
+    def test_what_is_never_closed_is_linear(self, opened):
+        import time
+        from istota.briefings.sources._html import _normalize
+        started = time.monotonic()
+        _normalize("<p>kept</p>" + opened * 20000)
+        _normalize("<p>kept</p><script>" + "</script " * 20000)
+        assert time.monotonic() - started < 2

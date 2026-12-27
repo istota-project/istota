@@ -18,7 +18,7 @@ So what matters most is where Istota encrypts to a classical public key and some
 | Stored credentials: connected services, mail account passwords, Garmin tokens, Open Cloud Mesh secrets, calendar feed addresses, the public links of relics, config changes waiting to be applied, and the Google OAuth tokens in their own table | Fernet (AES-128-CBC with HMAC-SHA256). The key is scrypt of `ISTOTA_SECRET_KEY` under a fixed salt, N=2^14, r=8, p=1 | None from Shor. Grover leaves AES-128 at category 1 |
 | Web OAuth tokens, only with `[web] token_storage = "encrypted"` | Fernet under a second key, `ISTOTA_WEB_TOKEN_KEY`, with the same scrypt parameters | As above |
 | Credential backup archive | The KeePass file and its `PASSWORD.txt` in a tar, encrypted with age to an X25519 recipient | Yes. X25519 alone protects the archive, and the user keeps the file wherever they like |
-| KeePass export and installation backup | KDBX 4, AES-256, Argon2id: 256 MiB and 8 iterations for an interactive export, 64 MiB and 2 for a backup | None |
+| KeePass export and installation backup | KDBX 4, ChaCha20 with a 256-bit key, Argon2id: 256 MiB and 8 iterations for an interactive export, 64 MiB and 2 for a backup | None |
 | Database snapshots, with a master key | gzip, then age with a passphrase, mode 0600. The passphrase is HKDF-SHA256 of the master key with no salt and the info string `istota-db-backup-v1`, 32 bytes as 64 hex characters | None |
 | Database snapshots, without a master key | gzip only. Every column but the Fernet-sealed ones is readable wherever the workspace is synced | Not encrypted |
 | Config copies, with a master key | age with the same passphrase, mode 0600 | None |

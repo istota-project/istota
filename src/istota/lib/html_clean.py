@@ -1,0 +1,213 @@
+"""One allowlist pass over HTML somebody else wrote, with ``nh3``.
+
+``nh3`` parses as a browser with scripting on does: a ``<noscript>`` or an
+``<iframe>`` holds text, ``<svg>`` and ``<math>`` go with everything in them
+(and so does a stray ``<text>``), and ``&copy=2`` in a printed address is a
+copyright sign. Feed posts and newsletters are read for their words, links and
+pictures, so :func:`clean_html` rewrites those spellings first. The rewriting is
+textual and decides nothing about safety: ``nh3`` runs on its result.
+
+``nh3`` comes with the ``feeds`` extra. Without it ``HAS_NH3`` is false and the
+caller decides what is left; :func:`drop_raw_text_elements` needs no package.
+"""
+
+import re
+from collections.abc import Callable, Collection, Mapping
+from html.entities import html5 as _HTML5_REFERENCES
+
+try:
+    import nh3
+    HAS_NH3 = True
+except ImportError:
+    HAS_NH3 = False
+
+AttributeFilter = Callable[[str, str, str], str | None]
+
+# Dropped with their contents when they are closed. An opening tag alone would
+# take the rest of the body with it, and is as likely to be a post that names
+# the tag without escaping it. Any other element outside the allowlist loses its
+# tags and keeps what is inside.
+_DROPPED_WITH_CONTENT = {"script", "style"}
+_DROPPED_END_RE = re.compile(r"</(script|style)[\s/>]", re.IGNORECASE)
+
+# Left for the parser to know by name although they are removed: these have no
+# contents, and the table ones decide where the cells go.
+_PARSED_BY_NAME = frozenset({
+    "area", "base", "col", "embed", "frame", "input", "link", "meta",
+    "param", "source", "track", "wbr", "br", "img",
+    "caption", "colgroup", "table", "tbody", "td", "tfoot", "th", "thead", "tr",
+})
+
+# Removed blocks leave a newline, or "one</section><section>two" becomes "onetwo".
+_BLOCKS = frozenset({
+    "address", "article", "aside", "blockquote", "dd", "details", "dialog",
+    "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "main",
+    "nav", "ol", "p", "pre", "section", "ul",
+})
+
+# Any other removed element is parsed under a name nothing knows, so that what
+# is inside it is read like the markup around it.
+_ALIAS = "istota-x-"
+_TAG_NAME_RE = re.compile(r"(</?)([A-Za-z][^\t\n\f\r />]*)")
+_ALIAS_RE = re.compile(rf"(</?){_ALIAS}")
+_ALIASED_BLOCK_RE = re.compile(rf"<(/?){_ALIAS}[a-z0-9]+>")
+
+_MAX_PASSES = 4
+
+_REFERENCE_RE = re.compile(r"&(?:(#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);)?")
+# A reference to a control character that _CONTROL_RE names. It shows nothing.
+_CONTROL_REFERENCE_RE = re.compile(
+    r"&#(?:0*(?:[1-8]|1[124-9]|2[0-9]|3[01])|[xX]0*(?:[1-8bBcCeEfF]|1[0-9a-fA-F]));"
+)
+_NOT_AN_END_TAG_RE = re.compile(r"</(?=[^A-Za-z>])([^<>]*)")
+_OPEN_TAG_RE = re.compile(r"<(?=/?[A-Za-z])")
+_QUOTED_VALUE_RE = re.compile(r"""=\s*(?:"[^"]*"|'[^']*')(?!\s*\Z)""")
+_CUT_IN_VALUE_RE = re.compile(r"=\s*(?:[\"']|\Z)")
+
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_TAG_OR_CONTROL_RE = re.compile(r"<[^>]*>|[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def clean_html(
+    html: str,
+    *,
+    tags: Collection[str],
+    attributes: Mapping[str, Collection[str]],
+    url_schemes: Collection[str],
+    attribute_filter: AttributeFilter | None = None,
+) -> str:
+    """``html`` with only ``tags`` and ``attributes`` left. Needs ``HAS_NH3``.
+
+    An absolute URL in ``href``, ``src`` or ``poster`` is dropped when its
+    scheme is not in ``url_schemes`` or no browser could open it. ``srcset`` is
+    not checked. ``attribute_filter`` sees the decoded value of every kept
+    attribute after that check, and nothing checks what it returns.
+    """
+    tags = set(tags)
+    known = tags | _PARSED_BY_NAME
+    html = _escape_plain_text(html, tags)
+    last_end = {m.group(1).lower(): m.start() for m in _DROPPED_END_RE.finditer(html)}
+
+    def _alias(match: re.Match) -> str:
+        name = match.group(2).lower()
+        if name in known or match.start() <= last_end.get(name, -1):
+            return match.group(0)
+        return match.group(1) + _ALIAS + match.group(2)
+
+    def _filter(tag: str, name: str, value: str) -> str | None:
+        if _ALIAS in value:
+            value = _ALIAS_RE.sub(r"\1", value)
+        return attribute_filter(tag, name, value) if attribute_filter else value
+
+    options = dict(
+        tags=tags | {_ALIAS + name for name in _BLOCKS - tags},
+        clean_content_tags=_DROPPED_WITH_CONTENT,
+        # nh3 allows `title` on every tag unless "*" is given.
+        attributes={"*": set(), **{tag: set(names) for tag, names in attributes.items()}},
+        attribute_filter=_filter,
+        url_schemes=set(url_schemes),
+        link_rel=None,
+    )
+    cleaned = _TAG_NAME_RE.sub(_alias, html)
+    # Misnested markup (a link inside a table inside a link) parses differently
+    # once written out, so it is read back until it stays the same.
+    for _ in range(_MAX_PASSES):
+        previous = cleaned
+        cleaned = _one_pass(previous, options)
+        if cleaned == previous:
+            break
+    return cleaned
+
+
+def _one_pass(html: str, options: dict) -> str:
+    cleaned = nh3.clean(html, **options)
+    # nh3 escapes `<` and `>` in text and in values, so these match only tags.
+    cleaned = _ALIASED_BLOCK_RE.sub(
+        lambda m: "" if m.group(1) or not m.start() else "\n", cleaned,
+    )
+    # A parser drops the first newline of a <pre>, so one that is there now
+    # belongs to the text and needs another in front of it.
+    cleaned = cleaned.replace("<pre>\n", "<pre>\n\n")
+    return replace_control_characters(cleaned)
+
+
+def replace_control_characters(html: str) -> str:
+    """Control characters in the text as ``?``; those inside a tag stay."""
+    if not _CONTROL_RE.search(html):
+        return html
+    return _TAG_OR_CONTROL_RE.sub(
+        lambda m: m.group(0) if m.group(0)[0] == "<" else "?", html,
+    )
+
+
+def _escape_plain_text(html: str, tags: Collection[str]) -> str:
+    """Escape what a parser would eat although the author wrote it as text."""
+    # nh3 takes UTF-8, which has no lone surrogates.
+    html = html.encode("utf-8", "replace").decode("utf-8")
+
+    def _reference(match: re.Match) -> str:
+        name = match.group(1)
+        if name and (name[0] == "#" or name + ";" in _HTML5_REFERENCES):
+            return match.group(0)
+        return "&amp;" + match.group(0)[1:]
+
+    def _slash(match: re.Match) -> str:
+        malformed = match.group(1).strip().lower() in tags
+        return match.group(0) if malformed else "&lt;/" + match.group(1)
+
+    html = _CONTROL_REFERENCE_RE.sub("", html)
+    html = _REFERENCE_RE.sub(_reference, html)
+    html = _NOT_AN_END_TAG_RE.sub(_slash, html)  # "I </3 you"
+
+    # "if a <b then c", with no ">" before the end. A tag cut off in or
+    # after a quoted value, or after "=", is markup and is left to be dropped.
+    last = html.rfind(">") + 1
+    opened = _OPEN_TAG_RE.search(html, last)
+    if opened:
+        tail = html[opened.start():]
+        if not _CUT_IN_VALUE_RE.search(_QUOTED_VALUE_RE.sub("", tail)):
+            html = html[:opened.start()] + tail.replace("<", "&lt;")
+    return html
+
+
+_RAW_TEXT_OPEN_RE = re.compile(r"<\s*(script|style)(?=[\s/>]|\Z)", re.IGNORECASE)
+_RAW_TEXT_CLOSE_RE = {
+    name: re.compile(rf"<\s*/\s*{name}(?=[\s/>])[^<>]*>", re.IGNORECASE)
+    for name in _DROPPED_WITH_CONTENT
+}
+
+
+def drop_raw_text_elements(html: str, *, keep_unclosed: bool = False) -> str:
+    """Remove ``<script>`` and ``<style>`` elements, bodies included.
+
+    A linear scan: a lazy regex rescans to the end of the input for every
+    unclosed opening tag, which is quadratic on hostile input. An unclosed
+    element runs to the end of the input, as it does in a browser, unless
+    ``keep_unclosed`` leaves it where it is.
+    """
+    parts = []
+    pos = 0
+    search_from = 0
+    never_closed: set[str] = set()
+    while True:
+        opened = _RAW_TEXT_OPEN_RE.search(html, search_from)
+        if opened is None:
+            break
+        name = opened.group(1).lower()
+        closed = (
+            None if name in never_closed
+            else _RAW_TEXT_CLOSE_RE[name].search(html, opened.end())
+        )
+        if closed is None:
+            if not keep_unclosed:
+                parts.append(html[pos:opened.start()])
+                return "".join(parts)
+            never_closed.add(name)
+            search_from = opened.end()
+            continue
+        parts.append(html[pos:opened.start()])
+        parts.append(" ")
+        pos = search_from = closed.end()
+    parts.append(html[pos:])
+    return "".join(parts)

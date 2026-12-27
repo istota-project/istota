@@ -3,7 +3,6 @@ from istota.credentials import kdbx_import as kdbx_import
 
 from dataclasses import dataclass
 import hashlib
-import io
 import threading
 
 from istota import db
@@ -66,24 +65,16 @@ def new_database(*, password: str | None, keyfile: bytes | None, options: Export
     comes before any work it would waste.
     """
     try:
-        import pykeepass
+        from istota.credentials import kdbx
     except ImportError:
         raise kdbx_import.VaultLibraryMissing("Install the vault extra") from None
-    kp = pykeepass.create_database(io.BytesIO(), password=password,
-                                   keyfile=io.BytesIO(keyfile) if keyfile is not None else None)
-    params = kp.kdbx.header.value.dynamic_header.kdf_parameters.data.dict
-    params["$UUID"].value = bytes.fromhex("9e298b1956db4773b23dfc3ec6f0a1e6")
-    params["M"].value = options.argon2_memory_kib * 1024
-    params["I"].value = options.argon2_iterations
-    params["P"].value = options.argon2_parallelism
-    return kp
+    return kdbx.create(password=password, keyfile=keyfile, memory_kib=options.argon2_memory_kib,
+                       iterations=options.argon2_iterations, parallelism=options.argon2_parallelism)
 
 
 def serialize(kp) -> bytes:
     """The encrypted file, built in memory and never written to disk."""
-    out = io.BytesIO()
-    kp.save(out)
-    return out.getvalue()
+    return kp.save()
 
 
 def _write_generated_entry(entry, values: dict[str, str]) -> None:
@@ -110,7 +101,7 @@ def _write_generated_entry(entry, values: dict[str, str]) -> None:
 def build_kdbx(db_path, user_id, *, password: str, keyfile: bytes | None,
                options: ExportOptions) -> tuple[bytes, ExportSummary]:
     try:
-        import pykeepass  # noqa: F401 - the missing extra refuses before any read
+        from istota.credentials import kdbx
     except ImportError:
         raise kdbx_import.VaultLibraryMissing("Install the vault extra") from None
     if keyfile is not None and keyfile_refusal(keyfile):
@@ -188,6 +179,12 @@ def build_kdbx(db_path, user_id, *, password: str, keyfile: bytes | None,
             tags.append(kdbx_import.VAULT_NO_GRANT_TAG)
         entry.tags = tags
         for name, value in members.items():
-            if name not in known:
-                entry.set_custom_property(name.removeprefix(owner + "_"), value, protect=True)
+            if name in known:
+                continue
+            key = name.removeprefix(owner + "_")
+            # Only `otp` can be one: the names are lower case. An import reads
+            # `OTP` back as the same name.
+            if key in kdbx.RESERVED_FIELDS:
+                key = key.upper()
+            entry.set_custom_property(key, value, protect=True)
     return serialize(kp), ExportSummary(len(entries), generated_count, otp_count, recovery_count)

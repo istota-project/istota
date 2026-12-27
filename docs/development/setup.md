@@ -144,7 +144,8 @@ Each extra adds a feature. Install one with `uv sync --extra <name>`:
 | `feeds`, `money`, `markets`, `garmin` | Those modules. `garmin` needs Python 3.12 |
 | `transcribe`, `whisper` | Text in images, and speech |
 | `memory-search` | Search by meaning in memory |
-| `signaling`, `sms`, `whatsapp`, `push` | Those channels |
+| `signaling`, `whatsapp`, `push` | Those channels |
+| `sms` | Nothing: SMS needs no extra. The name is there for installs that ask for it |
 | `vault` | Import and export of KeePass files |
 | `local` | A small set: `web`, `feeds`, `calendar`, `email`, `markets` |
 | `all` | Every feature |
