@@ -269,7 +269,9 @@ def build_withdrawn_image_prompt(req: BrainRequest, images, reason: str) -> str:
 _IMAGE_REJECTION_RE = re.compile(r"image|media_?type|attachment", re.IGNORECASE)
 
 
-def is_image_payload_rejection(text: str, has_images: bool) -> bool:
+def is_image_payload_rejection(
+    text: str, has_images: bool, status: int | None = None,
+) -> bool:
     """Whether `text` is the provider refusing this request's images.
 
     Deferring to the existing classification is what makes this necessary
@@ -277,24 +279,24 @@ def is_image_payload_rejection(text: str, has_images: bool) -> bool:
     `is_permanent_api_error` maps them to `stop_reason="error"`, and `error` is
     in the never-fallback set — so an oversized image payload would kill an
     otherwise valid text task with no answer and no fallback attempt.
+
+    ``status`` is `BrainResult.permanent_api_status`: the CLI rewords some
+    rejections, the 413 among them, into a text with no status in it.
     """
     if not has_images or not text:
         return False
-    parsed = parse_api_error(text)
-    if not parsed:
-        return False
-    status = parsed.get("status_code")
-    if status == 413:
+    parsed = parse_api_error(text) or {"status_code": status, "message": text}
+    if parsed["status_code"] == 413:
         return True
-    if status == 400:
+    if parsed["status_code"] == 400:
         return bool(_IMAGE_REJECTION_RE.search(parsed.get("message") or ""))
     return False
 
 
-def _rejection_reason(text: str) -> str:
+def _rejection_reason(text: str, status: int | None = None) -> str:
     """A short, bounded quote of the provider's own diagnostic."""
-    parsed = parse_api_error(text) or {}
-    status = parsed.get("status_code") or "?"
+    parsed = parse_api_error(text) or {"status_code": status, "message": text}
+    status = parsed["status_code"] or "?"
     message = (parsed.get("message") or "").strip()
     if len(message) > 200:
         message = message[:199] + "…"
@@ -329,7 +331,8 @@ def _warn_if_cli_envelope(frames) -> None:
 
 
 def _parse_simple_json_output(stdout: str):
-    """Read `--output-format json` stdout into `(answer_text, BrainUsage | None)`.
+    """Read `--output-format json` stdout into `(answer_text, BrainUsage | None,
+    result_frame | None)`.
 
     **Two shapes are real and both must be read** (ISSUE-271). The CLI's help
     has always described the flag as "json (single result)", but 2.1.227 emits
@@ -340,12 +343,11 @@ def _parse_simple_json_output(stdout: str):
     none of them `task`, including the code reviewer (whose findings parser
     then reported `malformed_output` for every diff).
 
-    Returns `(None, None)` for anything that is neither shape, and that
+    Returns `(None, None, None)` for anything that is neither shape, and that
     fallback is load-bearing rather than defensive: roughly ninety tests across
     six files patch `subprocess.run` with plain-text stdout, and a deployment
-    running a CLI that ignores the flag behaves the same way. A `(None, None)`
-    answer means the caller treats stdout as the answer exactly as it did
-    before.
+    running a CLI that ignores the flag behaves the same way. The caller then
+    treats stdout as the answer exactly as it did before.
 
     A bare object only counts as the terminal frame when its `type` is
     `result`. Several daemon callers ask the model for a JSON answer, so a
@@ -371,14 +373,14 @@ def _parse_simple_json_output(stdout: str):
     of these rows is that, not corruption.
     """
     if not stdout:
-        return None, None
+        return None, None, None
     head = stdout.lstrip()[:1]
     if head not in ("[", "{"):
-        return None, None
+        return None, None, None
     try:
         decoded = json.loads(stdout)
     except (json.JSONDecodeError, ValueError):
-        return None, None
+        return None, None, None
 
     if isinstance(decoded, list):
         frames = decoded
@@ -391,9 +393,9 @@ def _parse_simple_json_output(stdout: str):
             # Warning only from the list branch below would leave that one as
             # silent as the original.
             _warn_if_cli_envelope([decoded])
-            return None, None
+            return None, None, None
     else:
-        return None, None
+        return None, None, None
 
     result_frame = None
     model_seen = ""
@@ -411,7 +413,7 @@ def _parse_simple_json_output(stdout: str):
                 api_key_source = str(frame["apiKeySource"])
     if result_frame is None:
         _warn_if_cli_envelope(frames)
-        return None, None
+        return None, None, None
 
     usage = usage_types.from_cli_result(
         result_frame, [], api_key_source, model_hint=model_seen,
@@ -435,8 +437,8 @@ def _parse_simple_json_output(stdout: str):
         # whose `result` is genuinely the empty string keeps it: that is a
         # degenerate answer, not a provider failure, and handing the caller the
         # raw envelope instead would put JSON where the answer goes.
-        return None, usage
-    return answer, usage
+        return None, usage, result_frame
+    return answer, usage, result_frame
 
 
 def parse_api_error(text: str) -> dict | None:
@@ -798,7 +800,7 @@ def _is_retryable(result: "BrainResult") -> bool:
     re-invoking the same prompt would repeat those side effects. Such a failure
     is reroute-only — the executor sends it to the fallback brain.
     """
-    if result.work_committed:
+    if result.work_committed or result.permanent_api_status is not None:
         return False
     if result.stop_reason == "transient_api_error":
         return True
@@ -823,9 +825,47 @@ def _success_frame_stop_reason(text: str) -> str | None:
     return None
 
 
+def _result_frame_stop_reason(text: str, frame: dict | None) -> str | None:
+    """The stop_reason when a ``subtype:"success"`` frame is a failure, or None
+    when it is a genuine answer.
+
+    The CLI ends a refused request with ``subtype:"success"`` and
+    ``is_error: true``, in words the banner detectors need not know. It is read
+    here and not in `parse_stream_line`: a frame that is no success goes to the
+    branch that leaves `work_committed` unset, and a 529 after a tool call would
+    then start the CLI again and repeat the call.
+    """
+    text = text.strip()
+    reason = _success_frame_stop_reason(text)
+    if reason is None and (frame or {}).get("is_error"):
+        return _failure_stop_reason(text)
+    return reason
+
+
 def _is_genuine_result(event: ResultEvent) -> bool:
     """Whether a turn ended in an answer, and not in an error or a banner."""
-    return event.success and _success_frame_stop_reason(event.text.strip()) is None
+    return event.success and _result_frame_stop_reason(event.text, event.raw) is None
+
+
+def _permanent_api_status(stop_reason: str, frame: dict | None) -> int | None:
+    """`BrainResult.permanent_api_status` for a failed ``result`` frame.
+
+    The stop_reason goes first: the provider refuses a spent credit balance with
+    a 400, and that one ends.
+    """
+    status = (frame or {}).get("api_error_status")
+    if stop_reason != "error" or type(status) is not int:
+        return None
+    return status if status in PERMANENT_STATUS_CODES else None
+
+
+def _only_reads(event: ToolUseEvent) -> bool:
+    """Whether a frame's calls can be made again with nothing repeated.
+
+    `Read` alone, which is how this CLI gets an image: the one tool the image
+    re-issue has to allow.
+    """
+    return set(event.frame_tools or (event.tool_name,)) == {"Read"}
 
 
 def _last_turn_wrote_text(trace: list[dict]) -> bool:
@@ -1617,7 +1657,7 @@ class ClaudeCodeBrain:
         result = self._execute_attempt(attempt)
 
         if result.success or not is_image_payload_rejection(
-            result.result_text, bool(req.images)
+            result.result_text, bool(req.images), result.permanent_api_status,
         ):
             # `success` first, and not merely belt-and-braces: an answer that
             # *quotes* a provider error — summarising an incident, explaining a
@@ -1625,16 +1665,14 @@ class ClaudeCodeBrain:
             # replace their answer with one written without the images.
             return result
 
-        reason = _rejection_reason(result.result_text)
+        reason = _rejection_reason(result.result_text, result.permanent_api_status)
 
         # The same veto `_is_retryable` applies, for the same reason and using
         # the same flag: a run that reached the model may already have sent an
         # email or pushed a commit, and re-invoking the identical prompt repeats
-        # those side effects. A 413 on the *first* API call — the case this
-        # branch is for — never reaches the model, so it arrives as an ordinary
-        # failure with the flag clear; a 413 later in a run, caused by the
-        # accumulated context the images are still in, arrives with it set and
-        # is a reroute, not a re-issue.
+        # those side effects. An image enters the context through a `Read`, so
+        # the rejection comes after a call, and the flag is clear when `Read`
+        # was the only tool the run used.
         if result.work_committed:
             logger.warning(
                 "claude_code: image payload rejected (%s) after the run had "
@@ -1986,7 +2024,7 @@ class ClaudeCodeBrain:
         # stdout, and every real deployment predating this flag behaves the same
         # way. Anything that decodes as neither shape is treated as the answer
         # text exactly as before.
-        answer_text, simple_usage = _parse_simple_json_output(output)
+        answer_text, simple_usage, frame = _parse_simple_json_output(output)
         if answer_text is not None:
             output = answer_text
         accounting["usage"] = simple_usage
@@ -2015,11 +2053,12 @@ class ClaudeCodeBrain:
         # default to stop_reason="completed", never match the fallback trigger
         # set, and get delivered to the user as the reply.
         if result.returncode == 0 and output:
-            reclassified = _success_frame_stop_reason(output)
+            reclassified = _result_frame_stop_reason(output, frame)
             if reclassified:
                 return BrainResult(
                     success=False, result_text=output, stop_reason=reclassified,
                     work_committed=True,
+                    permanent_api_status=_permanent_api_status(reclassified, frame),
                 )
             return BrainResult(success=True, result_text=output)
         if result.returncode == 0 and req.result_file and req.result_file.exists():
@@ -2032,9 +2071,10 @@ class ClaudeCodeBrain:
                 )
             return BrainResult(success=True, result_text=file_text)
         if output:
+            stop_reason = _failure_stop_reason(output)
             return BrainResult(
-                success=False, result_text=output,
-                stop_reason=_failure_stop_reason(output),
+                success=False, result_text=output, stop_reason=stop_reason,
+                permanent_api_status=_permanent_api_status(stop_reason, frame),
             )
         if result.stderr.strip():
             stderr = result.stderr.strip()
@@ -2080,6 +2120,11 @@ class ClaudeCodeBrain:
 
             if result.success:
                 return result
+
+            if attempt and result.permanent_api_status is not None:
+                # The flag covers this start only, and an earlier one may have
+                # run a tool. The image re-issue would repeat that.
+                result.work_committed = True
 
             last_trace = result.execution_trace
             # Carried across attempts for the same reason `last_usage` is: the
@@ -2203,6 +2248,7 @@ class ClaudeCodeBrain:
         accounting["actions"] = actions_descriptions
         accounting["trace"] = execution_trace
         last_text = ""
+        only_read = True
         stderr_lines: list[str] = []
 
         if harness is not None and req.poll_steers is not None:
@@ -2445,12 +2491,15 @@ class ClaudeCodeBrain:
                         # retry or the fallback.
                         harness.cli_input.finish(claim=genuine)
                 elif isinstance(event, ContextManagementEvent):
+                    # The frame's own tool calls, if it had any, are not shown.
+                    only_read = False
                     execution_trace.append({"type": "cm_boundary"})
                     continue  # don't stream CM markers
                 elif isinstance(event, TaskNotificationEvent):
                     execution_trace.append({"type": "notification"})
                     continue  # trace boundary only, never notification payload
                 elif isinstance(event, ToolUseEvent):
+                    only_read = only_read and _only_reads(event)
                     actions_descriptions.append(event.description)
                     tool_entry = {"type": "tool", "text": event.description}
                     if event.invocation:
@@ -2616,15 +2665,19 @@ class ClaudeCodeBrain:
                 # detectors: the broad keyword ones would misread a genuine
                 # answer that merely quotes a limit word or an earlier API error
                 # (e.g. a memory extraction summarising a past outage).
-                reclassified = _success_frame_stop_reason(result_text)
+                reclassified = _result_frame_stop_reason(result_text, final_result.raw)
                 if reclassified:
+                    status = _permanent_api_status(reclassified, final_result.raw)
                     return BrainResult(
                         success=False,
-                        result_text=result_text,
+                        result_text=result_text or stderr_output or "Unknown error",
                         execution_trace=trace_json,
                         stop_reason=reclassified,
                         model_used=model_seen or req.model,
-                        work_committed=True,
+                        # Exact for a permanent failure, which only the image
+                        # re-issue can start again.
+                        work_committed=status is None or not only_read,
+                        permanent_api_status=status,
                     )
                 return BrainResult(
                     success=True,
@@ -2634,12 +2687,16 @@ class ClaudeCodeBrain:
                     model_used=model_seen or req.model,
                 )
             failure_text = result_text or stderr_output or "Unknown error"
+            stop_reason = _failure_stop_reason(failure_text)
+            status = _permanent_api_status(stop_reason, final_result.raw)
             return BrainResult(
                 success=False,
                 result_text=failure_text,
                 execution_trace=trace_json,
-                stop_reason=_failure_stop_reason(failure_text),
+                stop_reason=stop_reason,
                 model_used=model_seen or req.model,
+                work_committed=status is not None and not only_read,
+                permanent_api_status=status,
             )
 
         if req.result_file and req.result_file.exists():

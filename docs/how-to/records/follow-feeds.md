@@ -4,7 +4,7 @@ sidebar_label: Follow feeds
 
 # How to follow feeds
 
-This guide shows you how to subscribe to websites, blogs and channels, read the mail under a Gmail label beside them, and move your list in or out.
+This guide shows you how to bring websites, Tumblr blogs, Are.na channels and the mail under a Gmail label into one reader, and how to move your list in or out.
 
 ## Subscribe
 
@@ -119,4 +119,5 @@ The row of the feed shows when it was last read. If it shows "err:", point at it
 ## Related
 
 - [Feeds, with every setting and limit](../../reference/modules/feeds.md)
+- [About feeds](../../explanation/feeds.md), and why mail comes by label
 - [How to build a briefing](../automate/build-a-briefing.md), which can use your feeds

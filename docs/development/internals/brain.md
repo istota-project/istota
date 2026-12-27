@@ -133,6 +133,7 @@ The dataclass the executor populates per task. The brain treats it as immutable 
 | `model_used` / `effort_used` | The model and the clamped effort the brain actually ran with. Empty when unknown; the executor then records the requested values |
 | `effort_requested` | The effort after the brain's default was filled and before it was clamped. The executor adds an `effort` trace entry when it differs from `effort_used` |
 | `work_committed` | True when the run reached the model and may have run tools before failing (a success frame carrying a provider error banner). The in-brain retry loop does not re-run it; the failure goes to the fallback brain instead |
+| `permanent_api_status` | The HTTP status of a provider failure that a repeat cannot change, such as a bad key, an unknown model or a prompt that is too long. Set by ClaudeCodeBrain from the status the CLI reports. The scheduler does not retry the task, and chooses the user's message by it. `None` for everything else, usage limits included |
 | `partial_text` | What the model had written when a timeout or a `!stop` discarded the answer. A separate field so the scheduler's exact matches on `result_text` stay unchanged; `None` when nothing was written |
 
 ## ClaudeCodeBrain

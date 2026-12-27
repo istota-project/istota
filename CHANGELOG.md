@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cards have a shaded title bar, and the icons in every sidebar have the accent colour that those in Files had.
 - The sidebar in Files shows all its entries at once, where some appeared before others. With many scripts and files kept in Nextcloud it also loads faster, since the page no longer reads every script to draw it.
 - Every list in Files is laid out the same way: an icon, the name, then badges such as Read-write, Shared or Not created yet beside the name. Relics whose shared version is older or missing say so in the badge. Show hidden is now beside Folders first, and checkboxes appear only where files can be deleted.
+- The lists in Groups are laid out like those in Files: a member's role, a room's kind and a briefing's draft state are beside the name. A room's unread count stays at the right edge. The members in Admin › Groups are drawn the same way.
 - In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. A check there marks a post you have seen. The list still enlarges pictures.
 - Feed cards give the title its own row under the picture, and text that does not fit fades out. Large headings in a post no longer outgrow its title.
 - A picture card whose article opens with its title shows the article's text. Pictures left out because a newer post has them are marked with a small icon at the bottom of the card, which leaves the feed's name its room.
@@ -60,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A development task's scratch directory (`scratch-<task id>` beside the repositories) is removed within half an hour after the task is finished.
 - KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
 - The libraries Istota is built on are updated, in the server, the web UI and the browser. That closes the security advisories published for the old versions which could reach an install. Stored credentials, sessions and calendars carry over as they are.
+- The list of actions in a chat answer shows each action in full, on a phone too, and marks the one that is running. The header stays in view while you scroll a long list, so you can close it from anywhere. The moving highlight stays smooth with hundreds of actions.
 
 ### Removed
 
@@ -74,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An approval opened from the bell shows the question. A long answer was cut off before it, so you saw only how the answer began. Open now takes you to the message in the chat that the approval is about.
 - On a phone the icons at the bottom of a feed card are evenly spaced, and the tap areas of the star and the expand button are the same size and centred on their icons. A star you take off no longer stays amber after the tap.
 - `f` stars the feed post that is open. It starred the one under the pointer in the page behind it.
+- On the Claude Code brain, "Prompt is too long", "Invalid API key" and a few more refusals reached you as the bot's answer, and after a `!steer` note they replaced the answer you already had. The task fails now, is not tried again, and the message says what the problem is. When a picture made the request too large, the bot answers without it and says so.
 - A long article in the feed list is marked as read. One more than two screens tall never was.
 - A feed post or newsletter with a very large number of `&` signs, no-break spaces or signs such as `©` and `«` no longer holds up the feed check, the Feeds page or a briefing for minutes.
 - Only the users in `[devbox] users` are offered the devbox, and only their builds run in it. Where some users had one, everyone else's tasks were offered it too, and their `npm`, `node`, `uv` and similar commands failed. Those now run in the task's sandbox. An empty list is nobody.
