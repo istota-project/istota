@@ -20,14 +20,12 @@
   import AddDeviceDialog from '$lib/components/relics/AddDeviceDialog.svelte';
   import DevicesDialog from '$lib/components/relics/DevicesDialog.svelte';
   import ShareDialog from '$lib/components/relics/ShareDialog.svelte';
-  import FirstLine from '$lib/components/workspace/FirstLine.svelte';
   import IndexCaption from '$lib/components/workspace/IndexCaption.svelte';
-  import RowText from '$lib/components/workspace/RowText.svelte';
+  import IndexRow from '$lib/components/workspace/IndexRow.svelte';
   import {
     Badge,
     ConfirmDialog,
     EmptyState,
-    Icon,
     KebabMenu,
     LoadState,
     Timestamp,
@@ -186,66 +184,66 @@
       <ul class="list-reset">
         {#each data.relics as relic (relic.id)}
           {@const path = ownPath(relic)}
-          <li class="record-row record-row--divided index-row" aria-label={relic.title}>
-            <FirstLine accent><Icon icon={AppWindow} size="sm" /></FirstLine>
-            {#snippet state()}
+          {#snippet state()}
+            {#if relic.missing}
+              <Badge size="sm" variant="warn">File missing</Badge>
+            {/if}
+            {#if relic.share?.missing}
+              <Badge size="sm" variant="warn">Shared copy missing</Badge>
+            {:else if relic.share?.older}
+              <Badge size="sm" variant="warn">Older version shared</Badge>
+            {:else if relic.share}
+              <Badge size="sm" variant="info">Shared</Badge>
+            {/if}
+          {/snippet}
+          <IndexRow
+            aria-label={relic.title}
+            icon={AppWindow}
+            badges={relic.missing || relic.share ? state : undefined}
+          >
+            {#snippet name()}
               {#if relic.missing}
-                <Badge size="sm" variant="warn">File missing</Badge>
-              {/if}
-              {#if relic.share}
-                <Badge
-                  size="sm"
-                  variant={relic.share.missing || relic.share.older ? 'warn' : 'info'}>Shared</Badge
-                >
+                <span class="index-name">{relic.title}</span>
+              {:else}
+                <a class="index-name" href={relic.address} data-sveltekit-reload>{relic.title}</a>
               {/if}
             {/snippet}
-            <RowText badges={relic.missing || relic.share ? state : undefined}>
-              {#snippet name()}
-                {#if relic.missing}
-                  <span class="index-name">{relic.title}</span>
-                {:else}
-                  <a class="index-name link-quiet" href={relic.address} data-sveltekit-reload
-                    >{relic.title}</a
-                  >
-                {/if}
-              {/snippet}
+            <span class="caption">
+              Saved <Timestamp value={relic.saved_at} format="relative" />
+              {#if relic.devices.length}
+                · {relic.devices.length}
+                {relic.devices.length === 1 ? 'device' : 'devices'}
+              {/if}
+            </span>
+            {#if relic.share}
               <span class="caption">
-                Saved <Timestamp value={relic.saved_at} format="relative" />
-                {#if relic.devices.length}
-                  · {relic.devices.length}
-                  {relic.devices.length === 1 ? 'device' : 'devices'}
-                {/if}
+                Anyone with the link gets {relic.share.follows
+                  ? 'this and later versions'
+                  : 'one version'}, until
+                <Timestamp value={relic.share.expires_at} empty="you stop it" />
               </span>
-              {#if relic.share}
-                <span class="caption">
-                  Anyone with the link gets {relic.share.follows
-                    ? 'this and later versions'
-                    : 'one version'}, until
-                  <Timestamp value={relic.share.expires_at} empty="you stop it" />
-                </span>
-              {/if}
-              {#if relic.missing}
-                <span class="caption">
-                  It does not open. Ask {botName} to save it again.
-                  {#if path}It was made from {path}.{/if}
-                  What was saved in it and its devices are kept.
-                </span>
-              {:else if relic.share?.missing}
-                <span class="caption">
-                  The shared copy is missing, so the link opens nothing. Share it again to bring the
-                  link back.
-                </span>
-              {:else if relic.share?.older}
-                <span class="caption">
-                  The shared version is older than yours. Share it again to put the new one behind
-                  the same link.
-                </span>
-              {/if}
-            </RowText>
-            <FirstLine>
+            {/if}
+            {#if relic.missing}
+              <span class="caption lead">
+                It does not open. Ask {botName} to save it again.
+                {#if path}It was made from {path}.{/if}
+                What was saved in it and its devices are kept.
+              </span>
+            {:else if relic.share?.missing}
+              <span class="caption lead">
+                The shared copy is missing, so the link opens nothing. Share it again to bring the
+                link back.
+              </span>
+            {:else if relic.share?.older}
+              <span class="caption lead">
+                The shared version is older than yours. Share it again to put the new one behind the
+                same link.
+              </span>
+            {/if}
+            {#snippet trailing()}
               <KebabMenu ariaLabel="Actions for {relic.title}" items={actions(relic)} />
-            </FirstLine>
-          </li>
+            {/snippet}
+          </IndexRow>
         {/each}
       </ul>
     {/if}
@@ -318,12 +316,5 @@
     flex-direction: column;
     min-height: 0;
     overflow-y: auto;
-  }
-  /* A record row (table.css), ruled like the file table beside it. */
-  .index-row {
-    align-items: center;
-  }
-  .index-name {
-    color: var(--text-primary);
   }
 </style>

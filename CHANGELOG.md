@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The sidebar in Files shows all its entries at once, where some appeared before others. With many scripts and files kept in Nextcloud it also loads faster, since the page no longer reads every script to draw it.
+- Every list in Files is laid out the same way: an icon, the name, then badges such as Read-write, Shared or Not created yet beside the name. Relics whose shared version is older or missing say so in the badge. Show hidden is now beside Folders first, and checkboxes appear only where files can be deleted.
 - In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. A check there marks a post you have seen. The list still enlarges pictures.
 - Feed cards give the title its own row under the picture, and text that does not fit fades out. Large headings in a post no longer outgrow its title.
 - Sidebar sections stay open or closed as you left them: feed categories, accounts in Money, saved places and email threads in chat. Each browser remembers its own. Files did this already.
@@ -59,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The menu button at the end of a table row is level with the row, where it sat a little above it. In a briefing's settings on a phone it is beside the title, no longer alone on a line below.
+- An open briefing's title is the size of every other page title, and on a phone the line under it no longer breaks in the middle of a fact.
 - An approval opened from the bell shows the question. A long answer was cut off before it, so you saw only how the answer began. Open now takes you to the message in the chat that the approval is about.
 - `f` stars the feed post that is open. It starred the one under the pointer in the page behind it.
 - A long article in the feed list is marked as read. One more than two screens tall never was.

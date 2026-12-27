@@ -24,7 +24,6 @@
   .task-reach {
     display: inline-flex;
     flex-shrink: 0;
-    margin-left: auto;
     color: var(--accent-blue);
   }
 </style>

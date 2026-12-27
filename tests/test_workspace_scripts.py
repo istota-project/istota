@@ -352,6 +352,30 @@ def test_scan_scripts_bounds_and_descriptions(index_tree, monkeypatch):
     ]
 
 
+def test_scripts_index_without_descriptions_opens_no_script(config, index_tree, monkeypatch):
+    from dataclasses import replace
+    from istota import db
+    from istota.cron_loader import CronJob
+    from istota.workspace import scripts
+    (index_tree / "scripts/report.py").write_text("# Build the report")
+    (index_tree / "scripts/prompts/daily.txt").write_text("Summarise the day")
+    folder = "/Users/alice/istota/scripts"
+    _write_jobs(index_tree, [
+        CronJob(name="report", cron="0 9 * * *", command=f"python {folder}/report.py"),
+        CronJob(name="gone", cron="0 9 * * *", command=f"python {folder}/gone.py"),
+    ])
+    full = _index(config)
+    assert [f.description for f in full.files] == ["Summarise the day", "Build the report"]
+    assert list(full.broken) == ["gone.py"] and list(full.referenced_by) == ["report.py"]
+
+    def opened(*args, **kwargs):
+        raise AssertionError("a script was opened")
+    monkeypatch.setattr(scripts, "read_overlay_bytes", opened)
+    with db.get_db(config.db_path) as conn:
+        outline = scripts.scripts_index(config, conn, "alice", descriptions=False)
+    assert outline == replace(full, files=[replace(f, description=None) for f in full.files])
+
+
 def test_scripts_index_truncation_checks_unlisted_targets(config, index_tree, monkeypatch):
     from istota.cron_loader import CronJob
     from istota.workspace import scripts

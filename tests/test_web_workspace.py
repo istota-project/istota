@@ -1419,6 +1419,9 @@ async def test_scripts_flatten_references_for_authenticated_user(client, config,
         {"source": "heartbeat", "name": "backup", "field": "command", "kind": "runs", "state": "enabled"},
     ]}]
 
+    outline = (await client.get("/workspace/scripts", params={"descriptions": "false"})).json()
+    assert outline == {**data, "files": [{**file, "description": None} for file in data["files"]]}
+
 
 @pytest.mark.parametrize("unavailable", ["config", "workspace", "user_root"])
 async def test_scripts_unavailable(client, app, config, monkeypatch, unavailable):
@@ -1437,7 +1440,7 @@ async def test_scripts_unavailable(client, app, config, monkeypatch, unavailable
 async def test_scripts_unexpected_error_does_not_expose_host_path(app, config, monkeypatch):
     from istota.workspace import scripts
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise RuntimeError(f"Could not read {config.workspace_path}/private")
 
     monkeypatch.setattr(scripts, "scripts_index", fail)

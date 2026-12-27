@@ -436,7 +436,9 @@ _SAVE_REFUSALS = {
 
 
 @router.get("/scripts")
-async def api_workspace_scripts(request: Request, user: dict = Depends(require_auth)):
+async def api_workspace_scripts(
+    request: Request, descriptions: bool = True, user: dict = Depends(require_auth),
+):
     config = getattr(request.app.state, "istota_config", None)
     refusal = _no_workspace(config)
     if refusal is not None:
@@ -444,7 +446,9 @@ async def api_workspace_scripts(request: Request, user: dict = Depends(require_a
 
     def query():
         with db.get_db(config.db_path) as conn:
-            index = scripts.scripts_index(config, conn, user["username"])
+            index = scripts.scripts_index(
+                config, conn, user["username"], descriptions=descriptions,
+            )
         if index is None:
             return None
         return {

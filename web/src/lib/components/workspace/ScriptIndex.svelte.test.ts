@@ -58,7 +58,7 @@ it('sorts broken paths by kind and shows partial-index notes', () => {
   };
   render(ScriptIndex, { ...props, index });
   const note = screen.getByRole('note');
-  expect(note).toHaveTextContent('gone.sh: CRON.md: backup (suspended)');
+  expect(note).toHaveTextContent('gone.sh, used by CRON.md: backup (suspended)');
   expect(note).not.toHaveTextContent('gone.md');
   expect(screen.getAllByRole('status').map((node) => node.textContent)).toEqual([
     'Some files are not shown because the listing reached its limit.',
@@ -68,7 +68,7 @@ it('sorts broken paths by kind and shows partial-index notes', () => {
   ]);
   cleanup();
   render(ScriptIndex, { ...props, kind: 'prompt', index });
-  expect(screen.getByRole('note')).toHaveTextContent('gone.md: CRON.md: review');
+  expect(screen.getByRole('note')).toHaveTextContent('gone.md, used by CRON.md: review');
   expect(screen.getByRole('note')).not.toHaveTextContent('gone.sh');
 });
 
@@ -109,9 +109,7 @@ it('summarises references and mentions on the row, as text', () => {
   });
   const list = screen.getByRole('list');
   expect(within(list).getByText('<b>Report</b>').querySelector('b')).toBeNull();
-  expect(
-    within(list).getByText(
-      'Used by CRON.md: weekly (not synced yet), HEARTBEAT.md: check · mentioned in 1 prompt',
-    ),
-  ).toBeTruthy();
+  expect(list).toHaveTextContent(
+    'Used by CRON.md: weekly (not synced yet), HEARTBEAT.md: check · mentioned in 1 prompt',
+  );
 });

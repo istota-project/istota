@@ -110,6 +110,8 @@ Open Files > Relics in the web app. The relic is there with the time it was save
 
 [Search](search.md) finds a relic by its title.
 
+If the bot says that you have as many relics as the server allows, remove one first. If it says that it cannot make one in this conversation, ask in your own private room: a guest and an incognito room cannot make one either.
+
 If a page does not open, it says why:
 
 | The page says | Do this |

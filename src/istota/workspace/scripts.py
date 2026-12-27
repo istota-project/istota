@@ -172,8 +172,12 @@ class ScriptsIndex:
     sources: dict[str, str]
 
 
-def scan_scripts(root: Path) -> tuple[list[ScriptFile], bool]:
-    """Walk a user's bot/scripts tree, checking every component below the user."""
+def scan_scripts(root: Path, *, descriptions: bool = True) -> tuple[list[ScriptFile], bool]:
+    """Walk a user's bot/scripts tree, checking every component below the user.
+
+    ``descriptions=False`` opens no file: on a network mount each open can be
+    a request of its own.
+    """
     user_root = root.parent.parent
     base = [root.parent.name, root.name]
     try:
@@ -215,10 +219,12 @@ def scan_scripts(root: Path) -> tuple[list[ScriptFile], bool]:
                     return sorted(files, key=lambda file: file.path), True
                 path = PurePosixPath(*parts, entry.name)
                 kind = "prompt" if path.parts[0] == "prompts" and path.suffix in {".txt", ".md"} else "script"
-                head, _, _ = read_overlay_bytes(
-                    root / path, dir_fd=directory_fd,
-                    max_bytes=DESCRIPTION_HEAD_BYTES, head_only=True,
-                )
+                head = None
+                if descriptions:
+                    head, _, _ = read_overlay_bytes(
+                        root / path, dir_fd=directory_fd,
+                        max_bytes=DESCRIPTION_HEAD_BYTES, head_only=True,
+                    )
                 files.append(ScriptFile(
                     path=path.as_posix(), kind=kind, size=entry.size,
                     modified=datetime.fromtimestamp(entry.modified, timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -282,7 +288,9 @@ def _cron_state(job: cron_loader.CronJob, row: db.ScheduledJob | None, is_admin:
     return "enabled"
 
 
-def scripts_index(config: "Config", conn: sqlite3.Connection, user_id: str) -> ScriptsIndex | None:
+def scripts_index(
+    config: "Config", conn: sqlite3.Connection, user_id: str, *, descriptions: bool = True,
+) -> ScriptsIndex | None:
     if not config.has_workspace or config.workspace_root(user_id) is None:
         return None
     root = storage.resolve_user_scripts_dir(config, user_id)
@@ -292,7 +300,7 @@ def scripts_index(config: "Config", conn: sqlite3.Connection, user_id: str) -> S
         sources["scripts"] = "refused"
     else:
         try:
-            files, truncated = scan_scripts(root)
+            files, truncated = scan_scripts(root, descriptions=descriptions)
         except (ListingError, OSError) as exc:
             sources["scripts"] = "refused"
             logger.warning("scripts_dir_refused user=%s reason=%s", user_id, type(exc).__name__)

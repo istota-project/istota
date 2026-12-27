@@ -190,7 +190,7 @@ The rest is fixed:
 | | |
 |---|---|
 | File | One HTML file in UTF-8, at most 10 MB, with its styles, scripts, pictures and fonts inside it |
-| Refused when saved | A page that loads something from elsewhere, and one that openly uses WebRTC, WebTransport or a connection hint such as `preconnect`. A script that hides such a use is not found |
+| Refused when saved | A page that loads something from elsewhere, and one that openly uses WebRTC, WebTransport or a connection hint such as `preconnect`. A script that hides such a use is not found. A page that takes longer than 15 seconds to check is refused too |
 | Saved entries | At most 1 MB and 500 keys for each relic, the same on every device of the owner. A visitor of a shared relic has as much in their own browser |
 | Not available | Other hosts, the microphone, the camera, downloads, use without a connection |
 | Can send out what it holds | Not in a current Chrome or Edge. In Safari, in Firefox and in every browser on an iPhone or iPad, code in the page could |

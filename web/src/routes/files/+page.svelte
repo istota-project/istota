@@ -20,7 +20,6 @@
     type KebabItem,
     PageLoading,
     LoadState,
-    Checkbox,
     LoadMore,
     Meter,
     ShellScrollReset,
@@ -48,6 +47,7 @@
     type WorkspacePlace,
     type WorkspaceListing,
     getWorkspaceScripts,
+    getWorkspaceScriptsOutline,
     type WorkspaceScriptsIndex,
     getWorkspaceRecent,
     type WorkspaceRecent,
@@ -151,7 +151,19 @@
   const identity = getCurrentUser();
   const botName = $derived(identity.user?.bot_name || 'Istota');
 
+  // The sidebar needs only which files there are and which are missing. The whole index opens
+  // every script for its description, so it waits until one of its two views is opened.
+  let scriptsOutline = $state<WorkspaceScriptsIndex | null>(null);
+  async function loadScriptsOutline() {
+    try {
+      const result = await getWorkspaceScriptsOutline();
+      if (active) scriptsOutline = result;
+    } catch {
+      // Opening Scripts reads the whole index and reports its own failure.
+    }
+  }
   let scriptsIndex = $state<WorkspaceScriptsIndex | null>(null);
+  const sidebarScripts = $derived(scriptsIndex ?? scriptsOutline);
   let scriptsLoading = $state(true);
   let scriptsError = $state('');
   async function loadScripts() {
@@ -202,10 +214,10 @@
   }, RECENT_REFRESH_MS);
 
   let scriptWarnings = $derived({
-    ...(scriptsIndex?.broken.some((item) => brokenKind(item) === 'script')
+    ...(sidebarScripts?.broken.some((item) => brokenKind(item) === 'script')
       ? { scripts: 'Jobs refer to missing scripts' }
       : {}),
-    ...(scriptsIndex?.broken.some((item) => brokenKind(item) === 'prompt')
+    ...(sidebarScripts?.broken.some((item) => brokenKind(item) === 'prompt')
       ? { prompts: 'Jobs refer to missing prompt files' }
       : {}),
   });
@@ -338,6 +350,9 @@
   let loading = $state(true);
   let error = $state('');
   let sidebarOpen = $state(false);
+  // The entries come from four requests and the user's own flags. They are drawn together once
+  // every request has settled, so none appears ahead of the rest; a later retry hides nothing.
+  let sidebarReady = $state(false);
   const drawer = createDrawerClose(
     () => sidebarOpen,
     () => (sidebarOpen = false),
@@ -360,7 +375,7 @@
       // The rest live in My files, so they need it.
       if (!places.some((p) => p.kind === 'home')) return false;
       if (item === 'skills') return configFiles.some((file) => file.kind === 'skill');
-      if (item === 'prompts') return !!scriptsIndex?.files.some((file) => file.kind === 'prompt');
+      if (item === 'prompts') return !!sidebarScripts?.files.some((file) => file.kind === 'prompt');
       return true;
     }),
   );
@@ -399,6 +414,10 @@
   let listingLoading = $state(false);
   let listingError = $state('');
   let showHidden = $state(loadSetting<boolean>('workspace.showHidden', false) === true);
+  function setShowHidden(on: boolean) {
+    showHidden = on;
+    saveSetting('workspace.showHidden', on);
+  }
   let fileInput = $state<HTMLInputElement>();
   let folderOpen = $state(false);
   let folderName = $state('');
@@ -642,6 +661,7 @@
     listingError = '';
     listingLoading = false;
     if (value.view === 'recent') void loadRecent();
+    if ((value.view === 'scripts' || value.view === 'prompts') && !scriptsIndex) void loadScripts();
     if (value.view) return;
     if (!places.find((item) => item.id === value.place)?.browsable) return;
     listingLoading = true;
@@ -706,10 +726,9 @@
     }
   }
   onMount(() => {
-    void load();
-    void loadPins();
-    void loadConfigFiles();
-    void loadScripts();
+    void Promise.all([load(), loadPins(), loadConfigFiles(), loadScriptsOutline()]).then(() => {
+      if (active) sidebarReady = true;
+    });
     return () => {
       active = false;
       folderLoads.dispose();
@@ -717,6 +736,8 @@
     };
   });
 </script>
+
+{#snippet botOff()}<Icon icon={BotOff} size="xs" />{/snippet}
 
 <AppShell>
   {#snippet header()}
@@ -733,39 +754,41 @@
     </ShellHeader>
   {/snippet}
   {#snippet sidebar()}
-    {#if places.length || hasIndex || pins.length || configFiles.length || configError}
+    {#if !sidebarReady || places.length || hasIndex || pins.length || configFiles.length || configError}
       <Sidebar title="Files" open={sidebarOpen} onClose={() => (sidebarOpen = false)}>
-        <PinnedList
-          {pins}
-          {places}
-          {botName}
-          busy={pinsBusy}
-          onRemove={removePin}
-          {configFiles}
-          onEdit={editConfigFile}
-          {revealAction}
-          {href}
-          onNavigate={navigate}
-        />
-        <BotSection
-          label={botName}
-          home={places.find((place) => place.kind === 'home')}
-          views={botViews}
-          warnings={scriptWarnings}
-          current={botCurrent}
-          viewOpen={view !== null}
-          {href}
-          {viewHref}
-          onNavigate={navigate}
-          onNavigateView={navigateView}
-        />
-        <PlaceList
-          places={places.filter((place) => sidebarKinds.includes(place.kind))}
-          {botName}
-          selected={selected?.place || ''}
-          {href}
-          onNavigate={navigate}
-        />
+        {#if sidebarReady}
+          <PinnedList
+            {pins}
+            {places}
+            {botName}
+            busy={pinsBusy}
+            onRemove={removePin}
+            {configFiles}
+            onEdit={editConfigFile}
+            {revealAction}
+            {href}
+            onNavigate={navigate}
+          />
+          <BotSection
+            label={botName}
+            home={places.find((place) => place.kind === 'home')}
+            views={botViews}
+            warnings={scriptWarnings}
+            current={botCurrent}
+            viewOpen={view !== null}
+            {href}
+            {viewHref}
+            onNavigate={navigate}
+            onNavigateView={navigateView}
+          />
+          <PlaceList
+            places={places.filter((place) => sidebarKinds.includes(place.kind))}
+            {botName}
+            selected={selected?.place || ''}
+            {href}
+            onNavigate={navigate}
+          />
+        {/if}
       </Sidebar>
     {/if}
   {/snippet}
@@ -888,6 +911,7 @@
         {:else if view === 'config' || view === 'skills'}
           <ConfigIndex
             label={INDEX_VIEW_LABELS[view]}
+            {botName}
             caption={view === 'config'
               ? `${botName} reads these as instructions.`
               : "Added to a skill's instructions whenever it loads."}
@@ -910,43 +934,45 @@
       <EmptyState>This place is no longer available.</EmptyState>
     {:else}
       <div class="folder-toolbar toolbar toolbar--bar">
-        <nav aria-label="Folder path">
-          <ol>
-            {#if parentView}
+        <div class="folder-title hstack wrap">
+          <nav aria-label="Folder path">
+            <ol>
+              {#if parentView}
+                <li>
+                  <a
+                    href={viewHref(parentView)}
+                    onclick={(event) => navigateView(event, parentView!)}
+                    >{INDEX_VIEW_LABELS[parentView]}</a
+                  ><span class="muted" aria-hidden="true">/</span>
+                </li>
+              {/if}
               <li>
-                <a href={viewHref(parentView)} onclick={(event) => navigateView(event, parentView!)}
-                  >{INDEX_VIEW_LABELS[parentView]}</a
-                ><span class="muted" aria-hidden="true">/</span>
-              </li>
-            {/if}
-            <li>
-              <a
-                href={href(place.id)}
-                onclick={(event) => navigate(event, place.id)}
-                aria-current={!selected?.path ? 'page' : undefined}>{place.label}</a
-              >
-            </li>
-            {#each (selected?.path || '').split('/').filter(Boolean) as part, i}
-              {@const parts = selected!.path.split('/').filter(Boolean)}
-              <li>
-                <span class="muted" aria-hidden="true">/</span><a
-                  href={href(place.id, parts.slice(0, i + 1).join('/'))}
-                  onclick={(event) => navigate(event, place!.id, parts.slice(0, i + 1).join('/'))}
-                  aria-current={i === parts.length - 1 ? 'page' : undefined}
-                  >{breadcrumbLabel(part)}</a
+                <a
+                  href={href(place.id)}
+                  onclick={(event) => navigate(event, place.id)}
+                  aria-current={!selected?.path ? 'page' : undefined}>{place.label}</a
                 >
               </li>
-            {/each}
-          </ol>
-        </nav>
-        <div class="folder-actions hstack wrap">
+              {#each (selected?.path || '').split('/').filter(Boolean) as part, i}
+                {@const parts = selected!.path.split('/').filter(Boolean)}
+                <li>
+                  <span class="muted" aria-hidden="true">/</span><a
+                    href={href(place.id, parts.slice(0, i + 1).join('/'))}
+                    onclick={(event) => navigate(event, place!.id, parts.slice(0, i + 1).join('/'))}
+                    aria-current={i === parts.length - 1 ? 'page' : undefined}
+                    >{breadcrumbLabel(part)}</a
+                  >
+                </li>
+              {/each}
+            </ol>
+          </nav>
           {#if place.kind === 'nextcloud'}
-            <Badge size="sm"
-              ><span class="only-you"><Icon icon={BotOff} size="xs" />Only you</span></Badge
-            >
+            <Badge size="sm" icon={botOff}>Only you</Badge>
           {:else}
             <ReachBadge access={place.reach.private} />
           {/if}
+        </div>
+        <div class="folder-actions hstack wrap">
           {#if place.kind === 'group'}
             <HeaderNav
               ariaLabel="Group"
@@ -984,15 +1010,6 @@
                 enqueue(Array.from(event.currentTarget.files || []));
                 event.currentTarget.value = '';
               }}
-            />
-          {/if}
-          {#if place.browsable && place.kind !== 'drive'}
-            <Checkbox
-              class="hidden-toggle"
-              label="Show hidden"
-              tone="muted"
-              bind:checked={showHidden}
-              onchange={() => saveSetting('workspace.showHidden', showHidden)}
             />
           {/if}
         </div>
@@ -1108,6 +1125,7 @@
             onRefresh={() => loadFolder(selected!)}
             {place}
             {showHidden}
+            onShowHidden={setShowHidden}
             {href}
             {pins}
             pinsBusy={pinsBusy || pinsLoading}
@@ -1125,7 +1143,7 @@
     bind:open={editorOpen}
     fileKey={editing.name}
     title={editing.name}
-    description={configFileDescription(editing)}
+    description={configFileDescription(editing, botName)}
     ariaLabel={`${editing.name} (markdown)`}
     placeholder="This file is empty."
     loadFailed="Couldn't load this file."
@@ -1180,11 +1198,6 @@
 </FormModal>
 
 <style>
-  .only-you {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-  }
   .pin-error {
     padding: var(--space-2) var(--space-3);
     display: flex;
@@ -1248,6 +1261,7 @@
     justify-content: space-between;
     font-size: var(--text-sm);
   }
+  .folder-title,
   nav {
     min-width: 0;
   }
@@ -1278,20 +1292,11 @@
   a:hover {
     text-decoration: underline;
   }
-  .folder-toolbar :global(.hidden-toggle) {
-    white-space: nowrap;
-  }
-  .folder-toolbar :global(.ui-checkbox-input) {
-    margin: 0;
-  }
   @media (pointer: coarse) {
     li a {
       min-height: var(--touch-min);
       display: inline-flex;
       align-items: center;
-    }
-    .folder-toolbar :global(.hidden-toggle) {
-      min-height: var(--touch-min);
     }
   }
 </style>

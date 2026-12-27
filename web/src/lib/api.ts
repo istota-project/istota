@@ -8505,6 +8505,10 @@ export interface WorkspaceScriptsIndex {
 export function getWorkspaceScripts(): Promise<WorkspaceScriptsIndex> {
   return apiFetch('/workspace/scripts');
 }
+/** The same index with every `description` null: the server opens no script to answer it. */
+export function getWorkspaceScriptsOutline(): Promise<WorkspaceScriptsIndex> {
+  return apiFetch('/workspace/scripts?descriptions=false');
+}
 
 export interface WorkspaceRecentFile {
   /** Below My files; `view_path` is what the viewer opens. */
