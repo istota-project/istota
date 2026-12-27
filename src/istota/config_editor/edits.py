@@ -24,10 +24,11 @@ import difflib
 import json
 import os
 import re
-import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Collection, Mapping
+
+import tomli
 
 from istota.config_editor import secrets
 from istota.lib import toml_write
@@ -222,8 +223,8 @@ def _snippet_value(path: tuple[str, ...], snippet: Any) -> Any:
     if not isinstance(snippet, str):
         raise ChangeError("set_toml takes TOML text")
     try:
-        parsed = tomllib.loads(snippet)
-    except tomllib.TOMLDecodeError as exc:
+        parsed = tomli.loads(snippet)
+    except tomli.TOMLDecodeError as exc:
         raise ChangeError(f"the TOML for {secrets.label(path)} does not parse: {exc}") from None
     if list(parsed) != [path[-1]]:
         name = secrets.label(path[-1:])
@@ -278,8 +279,8 @@ def apply_raw(text: Any) -> dict:
     if not isinstance(text, str):
         raise ChangeError("raw is not TOML text")
     try:
-        return tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+        return tomli.loads(text)
+    except tomli.TOMLDecodeError as exc:
         raise ChangeError(f"the TOML does not parse: {exc}") from None
 
 
@@ -503,12 +504,12 @@ def restore_change_set(document_toml: str, current_text: str, base_digest: str) 
     non-blocking warning. Credentials and the admin list are never restored.
     """
     try:
-        stored = tomllib.loads(document_toml)
-    except tomllib.TOMLDecodeError as exc:
+        stored = tomli.loads(document_toml)
+    except tomli.TOMLDecodeError as exc:
         raise ChangeError(f"the stored document does not parse: {exc}") from None
     try:
-        current = tomllib.loads(current_text)
-    except tomllib.TOMLDecodeError:
+        current = tomli.loads(current_text)
+    except tomli.TOMLDecodeError:
         current = {}
     document, dropped = secrets.drop_missing_sentinels(stored, current)
     try:
@@ -825,8 +826,8 @@ async def preview(
     if not isinstance(change_set, dict):
         raise ChangeError("the change set is not an object")
     try:
-        base = tomllib.loads(current_text)
-    except tomllib.TOMLDecodeError:
+        base = tomli.loads(current_text)
+    except tomli.TOMLDecodeError:
         raise ChangeError(UNREADABLE_CONFIG) from None
     ops = change_set.get("ops") or []
     raw = change_set.get("raw")

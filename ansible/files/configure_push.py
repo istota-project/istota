@@ -7,10 +7,10 @@ from pathlib import Path
 import re
 import stat
 import sys
-import tomllib
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+import tomli
 
 from istota import apply
 from istota.config import PUSH_DELIVERY_MODES, PushConfig
@@ -55,7 +55,7 @@ def configure(config_path, settings, key_data, *, replace_signing_key=False):
     if key_dir.is_symlink() or key_path.is_symlink():
         raise ValueError("The APNs destination must not be a symlink")
     with engine.apply_lock(config_path):
-        document = tomllib.loads(config_path.read_text())
+        document = tomli.loads(config_path.read_text())
         live = dict(document.get("push", {}))
         if "delivery" not in settings and live.get("delivery", "direct") != "direct":
             raise ValueError("The live config uses relay delivery; set delivery in istota_push_config "

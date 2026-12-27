@@ -10,7 +10,8 @@ def test_libraries_name_missing_extra(monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     result = doctor.check_credential_library(Config(), False)
     assert result.status == doctor.WARN
-    assert "pykeepass" in result.detail and "pyrage" in result.detail
+    for name in ("argon2", "Cryptodome", "lxml", "pyrage"):
+        assert name in result.detail
     assert "vault" in result.remedy
 
 

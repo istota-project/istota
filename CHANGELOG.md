@@ -34,7 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The bot's browser now reports Central European time (`Europe/Berlin`) to the sites it opens. It reported New York time before.
 - Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
 - Istota's own image no longer has Node.js and npm in it, and is about 200 MB smaller. Builds of JavaScript projects run in the devbox, which has both. Without a devbox, Node.js is still put in where the developer skill is on; set `INSTALL_NODE=1` in `host.env` and update to have it in any case, or `0` to keep it out.
+- Text messages are sent and checked without the Twilio and Telnyx libraries, which makes the installation about 40 MB smaller. Settings, webhooks and delivery states are the same.
 - Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
+- KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
 
 ### Removed
 
@@ -69,7 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alerts, the log, notifications and briefings no longer go to a room you have left, even when a setting still names it. A briefing for such a room does not run, and its page says why. They start again when you are back in the room, and for a default room once you have written there.
 - Chat leaves offline mode by itself once the server can be reached again. After a dropped connection the "Offline" notice could keep coming back until you reloaded the app. The notice now waits until a gap has lasted three seconds, so a weak connection no longer makes it flicker.
 - An email address that Istota takes from a user's Nextcloud account is now saved in their settings, and only if it is no other user's. This happens once, when a user from `config.toml` is first added to the database without an address, so one you remove stays removed. If two users' accounts have the same address, neither gets it and the log names both.
+- Every part of Istota now accepts the same TOML 1.1 files as the daemon. Admin > Configuration, `istota apply`, setup and the checks of `HEARTBEAT.md` refused a file with, for example, a comma before a closing brace. `istota-stack` still reads TOML 1.0, and now names the line it cannot read, where it took the VPN and the private hosts for switched off.
 - Development tasks are told to keep repository copies, package caches and trial installs on disk. A sandbox's `/tmp` is held in memory, and one task that built its test setup there took 2.8 GB and set off the host memory notice.
+- Posts in Feeds no longer show the code of a script or stylesheet as text. Feed posts and newsletters are now cleaned with `nh3`, which is maintained and faster, in place of `bleach`, which is not maintained any more.
 
 ## [0.59.0] - 2026-12-25
 

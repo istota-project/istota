@@ -281,6 +281,8 @@ A reply that quotes the link's message shows the bot "the secret link message" i
 
 | | |
 |---|---|
+| Format | KDBX 3.1, 4.0 and 4.1, encrypted with AES or ChaCha20. A file encrypted with Twofish is refused: save it again with AES or ChaCha20 |
+| To open it | A passphrase, with or without a key file. Hardware keys are not supported |
 | Size | At most 8 MiB, 512 entries and eight levels of groups |
 | Opening the file | In a process of its own, for up to 15 seconds and 1 GiB of memory, one at a time in the install, together with uploaded installation backups. A file whose key derivation needs more is refused; lower it in your password manager |
 | How often | 12 previews and imports in ten minutes for each user, in the web app |

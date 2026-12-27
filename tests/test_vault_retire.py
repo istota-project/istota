@@ -77,6 +77,13 @@ def test_permanent_failures_retire_without_exception_text(configured, monkeypatc
     assert PASSPHRASE not in caplog.text
 
 
+def test_every_answer_about_the_file_has_its_text():
+    from istota.credentials import vault_retire
+    assert "Save it again with AES or ChaCha20" in vault_retire._FAILURE_TEXT["VaultTwofish"]
+    for error in (credential_read.VaultCorrupt, *credential_read.VaultCorrupt.__subclasses__()):
+        assert error.__name__ in vault_retire._FAILURE_TEXT
+
+
 @pytest.mark.parametrize("failure", [credential_migration.VaultMissing, credential_migration.VaultUnreadable, OSError])
 def test_transient_failures_retry_for_seven_days(configured, monkeypatch, failure):
     from istota.credentials import vault_retire

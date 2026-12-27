@@ -567,7 +567,7 @@ def cmd_config_request_take(args) -> int:
     cannot be turned into files is recorded `refused` and prints nothing.
     """
     import hashlib
-    import tomllib
+    import tomli
 
     from istota import apply
     from istota.config_editor import handoff, requests
@@ -577,8 +577,8 @@ def cmd_config_request_take(args) -> int:
     raw = config_path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        current = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        current = tomli.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomli.TOMLDecodeError):
         current = None
     admins = sorted(config.admin_users)
     managed = apply.read_managed(config_path.parent, fail_closed=True)
@@ -1546,7 +1546,9 @@ _SECRET_FILE_REFUSALS = {
     **{text: text for text in (
         "--out is required", "a source file is required", "source file exceeds the import limit",
         "source key file exceeds the import limit", "another file is being opened",
-        "the file's key derivation needs too much memory")},
+        "the file's key derivation needs too much memory",
+        "The file is encrypted with Twofish, which Istota does not read. "
+        "Save it again with AES or ChaCha20.")},
 }
 
 

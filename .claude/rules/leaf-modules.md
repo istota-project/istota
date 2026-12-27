@@ -279,7 +279,7 @@ stdlib-only leaf: imports nothing, never raises.
 
 ## lib/toml_write.py
 
-The tree's one TOML writer: `toml_string` (basic-string escaping, control characters as `\uXXXX`) and `dumps` (nested tables, arrays of tables, inline arrays and tables, dates), written so `tomllib.loads(dumps(doc)) == doc`. It replaced three: the old standalone wizard's escaper, the container wizard's `tomli_w`, and the testbed's `toml_dumps`, which imports this. `istota apply` renders through it. `None` is refused rather than dropped, since a plan saying null means something TOML cannot. `tests/test_toml_write.py` holds the round trip and sweeps `src/`, `testbed/` and the upgrade tier's harness (`tests/support/`, `tests/image/`, which write a `config.toml` an image boots) for a new copy; `cron_loader`'s CRON.md escaper (its backtick rule) and money's `tomli_w` calls write other documents and are named there. stdlib-only leaf, imports nothing: the testbed imports it.
+The tree's one TOML writer: `toml_string` (basic-string escaping, control characters as `\uXXXX`) and `dumps` (nested tables, arrays of tables, inline arrays and tables, dates), written as TOML 1.0, so the host's `tomllib` reads it too and `tomllib.loads(dumps(doc)) == doc`. It replaced three: the old standalone wizard's escaper, the container wizard's `tomli_w`, and the testbed's `toml_dumps`, which imports this. `istota apply` renders through it. `None` is refused rather than dropped, since a plan saying null means something TOML cannot. `tests/test_toml_write.py` holds the round trip and sweeps `src/`, `testbed/` and the upgrade tier's harness (`tests/support/`, `tests/image/`, which write a `config.toml` an image boots) for a new copy; `cron_loader`'s CRON.md escaper (its backtick rule) and money's `tomli_w` calls write other documents and are named there. stdlib-only leaf, imports nothing: the testbed imports it.
 
 ## lib/rclone_conf.py
 
@@ -459,6 +459,23 @@ Why a host could not be reached, as a fixed plain message: `unreachable_message`
 **The caller bounds the input.** The lazy emphasis patterns are quadratic on a long line of repeated openers, and `re` holds the GIL, so an unbounded body would stall the whole daemon, not just the push sweep's thread. `_chat_pushes` passes at most `_PREVIEW_SOURCE_MAX` (4000) characters. The block patterns are written to stay linear on a long line on their own, which `tests/test_markdown_plain.py` times.
 
 Three other flatteners stay separate because their readers want different things: `skills/briefing.strip_markdown` keeps bullets and, with `preserve_links`, link URLs for plain-text email; the SMS renderer keeps URLs, since a text cannot hold a link label; the WhatsApp renderer keeps single `*` and `_`, which WhatsApp renders. Inbox notification pushes are not flattened, because the web inbox shows those bodies as text and the push matches it. Not a parser, and deliberately no `markdown-it-py`: it is only a transitive dependency of `rich`. stdlib-only leaf, never raises.
+
+## lib/html_clean.py
+
+`clean_html(html, *, tags, attributes, url_schemes, attribute_filter=None)`: one allowlist pass with `nh3` over HTML somebody else wrote, for feed bodies (`feeds/sanitize.py`) and mail (`briefings/sources/_html.py`, which the email skill's `plain_part` uses too). `HAS_NH3` is false on an install without the `feeds` extra, and each caller then has its own fallback: feeds keep escaped text only, mail keeps the regex link pass.
+
+`nh3` parses as a browser with scripting on does, and these bodies are read for their words, links and pictures, so the input is rewritten first. The rewriting is textual and decides nothing about safety, because `nh3` runs after it.
+
+- **A removed element is parsed under an unknown name** (`istota-x-…`), except voids, table parts and closed `<script>` and `<style>`. Under its own name `<noscript>`, `<iframe>`, `<title>` or `<textarea>` holds text, so the picture inside a lazy loader's `<noscript>` would print as markup, and `nh3` drops `<template>`, `<svg>`, `<math>` and stray SVG names such as `<text>` with everything in them. The alias is taken out of attribute values in the filter.
+- **A `<script>` or `<style>` that is never closed keeps what follows it.** It is as likely a post that names the tag without escaping it. With an end tag anywhere after it the element is closed, as in a browser, and feedparser reads an RSS body the same way before this module sees it.
+- **Removed blocks leave a newline**, so words on either side stay apart in `html_to_text`.
+- **`&` counts only in a complete, known reference**, so `?a=1&copy=2` in prose stays an address. `</3`, and a `<b` with no `>` after it, stay text.
+- **`nh3` calls `attribute_filter` after its URL check**, and nothing checks what the filter returns, so a filter must never build an address.
+- **`nh3` drops an address no browser could open** (a space or an unfilled `*|TAG|*` in the host, a port over 65535). Feeds take that, and the link's text stays. In mail the address is text for a reader, so `_html._normalize` passes `href` under another name, which `nh3` does not check, and `html_to_markdown` takes only http(s) and mailto from it.
+- **Read back until it stays the same**, up to four passes. Misnested links parse differently once written out, and a stored body is cleaned again when served.
+- Control characters in text become `?`. Mail's link placeholders are fenced with one, so a body must not be able to write it.
+
+`drop_raw_text_elements` removes script and style elements in one linear scan with no package, for the two fallbacks and for spellings no parser takes for one (`< script >`). Tests: `tests/test_feeds_sanitize.py`, `tests/test_briefings_source_html.py`. Imports nothing from istota.
 
 ## lib/markdown_headings.py
 

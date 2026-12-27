@@ -3,8 +3,8 @@
 from contextlib import closing, contextmanager
 from dataclasses import asdict, fields, replace
 import sqlite3
-import tomllib
 
+import tomli
 from croniter import croniter
 
 from istota import cron_loader, db, heartbeat, storage
@@ -52,7 +52,7 @@ def _cron_document(content, config, user):
     doc = cron_loader.parse_cron_document(content, config, user)
     if doc is None or doc.errors or doc.skipped_entries or doc.refused_names:
         raise ExecutionError("cron_file_invalid", path)
-    data = tomllib.loads(doc.block) if doc.block is not None else {}
+    data = tomli.loads(doc.block) if doc.block is not None else {}
     definitions = [_cron_definition(job) for job in doc.jobs]
     try:
         # The parser intentionally tolerates unknown fields. A rewrite cannot
@@ -238,7 +238,7 @@ def _heartbeat_document(content, user):
     if diagnostics:
         raise ExecutionError("heartbeat_file_invalid", [*field_path, diagnostics[0]])
     span = find_toml_block(content)
-    data = tomllib.loads(content[span[0]:span[1]]) if span is not None else {}
+    data = tomli.loads(content[span[0]:span[1]]) if span is not None else {}
     raw = {name: data[name] for name in ("settings", "checks") if name in data}
     try:
         validate_user_plan(user, {"heartbeat": raw})

@@ -4,6 +4,7 @@ when it is over, whatever restarts in between."""
 from __future__ import annotations
 
 import logging
+import sys
 
 import pytest
 
@@ -134,6 +135,11 @@ def test_a_vpn_turned_off_ends_without_a_word(host, sent, daemon):
     "[vpn]\nenabled = true\nhosts = []\n",
     "vpn = 1\n",
     "[vpn\n",
+    # TOML 1.1: the daemon reads it, and the host's tomllib does not.
+    pytest.param(
+        '[vpn]\nenabled = true\nhosts = ["example.com"]\nexits = {a = ["pl-waw-wg-101"],}\n',
+        marks=pytest.mark.skipif(sys.version_info >= (3, 15), reason="tomllib reads TOML 1.1 there"),
+    ),
 ])
 def test_a_vpn_turned_off_in_the_file_ends_without_a_word(host, sent, daemon, tmp_path, after):
     """The host drops the state before the daemon restarts with the new config."""

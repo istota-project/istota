@@ -134,7 +134,7 @@ class WhatsAppProviderAdapter:
 
     **`send` is awaitable and the other two are not**, which is where this
     seam departs from the SMS one it copies. There both halves are synchronous
-    because the Twilio and Telnyx SDKs are; here the whole send path from
+    because a send is one blocking POST; here the whole send path from
     `deliver_whatsapp` down is `async`, the Cloud API is reached over an
     `httpx.AsyncClient`, and a second provider receiving over a socket will
     await a round trip for its own reasons. `parse_webhook` and

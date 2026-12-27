@@ -928,7 +928,7 @@ def build_config_view(
     view is the read-only one without it. ``secrets_dir`` is where the stack's
     secret files are, whose sizes alone decide a credential's ``source``.
     """
-    import tomllib
+    import tomli
 
     from istota.apply import without_own_header
     from istota.config_editor import backup, edits, schema, secrets
@@ -938,8 +938,8 @@ def build_config_view(
     parsed = None
     if document is not None:
         try:
-            parsed = tomllib.loads(document)
-        except tomllib.TOMLDecodeError:
+            parsed = tomli.loads(document)
+        except tomli.TOMLDecodeError:
             parsed = None
     managed_by = managed_state(managed)
     applier_state = dict(applier) if applier is not None else dict(NO_APPLIER)

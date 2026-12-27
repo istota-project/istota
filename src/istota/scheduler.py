@@ -8192,7 +8192,9 @@ _VPN_ANNOUNCED_KEY = "announced"
 def _vpn_turned_off(config: Config) -> bool:
     """Whether nothing uses `[vpn]`, by this process or by the file since it
     started: the host goes by the file, before the restart that brings it here.
-    True for a file that cannot be read, which the host takes for a VPN that is off."""
+    True for a file that cannot be read, which the host takes for a VPN that is off.
+    So this reads with `tomllib`, as `istota-stack` does, and not the loader's `tomli`,
+    which accepts more."""
     if not config.vpn.in_use():
         return True
     if config.config_path is None:
@@ -10809,7 +10811,7 @@ def _cron_prompt_dirs(app_config: Config, user_id: str, doc) -> list[str]:
     whose `prompt_file` could not be read: that file appearing is a change the
     sync has to see.
     """
-    import tomllib
+    import tomli
 
     from .nextcloud import tree_watch
     from .sandbox.host_paths import owner_path_parts
@@ -10817,8 +10819,8 @@ def _cron_prompt_dirs(app_config: Config, user_id: str, doc) -> list[str]:
     if doc is None or not doc.block:
         return []
     try:
-        jobs = tomllib.loads(doc.block).get("jobs") or []
-    except (tomllib.TOMLDecodeError, AttributeError):
+        jobs = tomli.loads(doc.block).get("jobs") or []
+    except (tomli.TOMLDecodeError, AttributeError):
         return []
     covered = (
         tree_watch.user_config_dir(app_config, user_id),

@@ -6,6 +6,11 @@ variants), plus the inline-``<video>`` rules. Pure functions — no network,
 no feedparser.
 """
 
+import subprocess
+import sys
+
+import pytest
+
 from istota.feeds.sanitize import (
     dedupe_image_variants,
     extract_images,
@@ -171,7 +176,7 @@ class TestVideoPlayability:
 
     def test_source_child_video_gets_controls(self):
         out = sanitize_html('<video><source src="https://x.test/clip.mp4"></video>')
-        assert "<video controls>" in out
+        assert '<video controls="">' in out
 
     def test_preserves_loop_and_muted(self):
         out = sanitize_html('<video loop muted src="https://x.test/clip.mp4"></video>')
@@ -199,6 +204,10 @@ class TestVideoStripping:
         out = sanitize_html('<video width="1920" height="1080" src="https://x.test/c.mp4"></video>')
         assert "1920" not in out
         assert "1080" not in out
+
+    def test_a_boolean_attribute_keeps_no_value(self):
+        out = sanitize_html('<video controls="x" loop="loop" src="/c.mp4"></video>')
+        assert out == '<video controls="" loop="" src="/c.mp4"></video>'
 
     def test_strips_event_handlers(self):
         out = sanitize_html('<video onerror="alert(1)" src="https://x.test/c.mp4"></video>')
@@ -258,6 +267,192 @@ class TestBodyLinkProtocols:
         assert sanitize_html(once) == once
 
 
+class TestScriptAndStyleContent:
+    """ISSUE-1515. A script or a stylesheet is not part of what a post says."""
+
+    @pytest.mark.parametrize("html", [
+        "<p>Hello</p><style>.a{color:red}</style><script>var x=1;</script>",
+        "<p>Hello</p><SCRIPT type=module>var x=1;</SCRIPT >",
+        "<p>Hello</p><svg><style>.a{color:red}</style></svg>",
+        "<p>Hello</p><script>var a='<script>';</script>",
+    ])
+    def test_contents_are_dropped(self, html):
+        assert sanitize_html(html) == "<p>Hello</p>"
+
+    def test_a_tag_that_is_never_closed_does_not_take_the_rest(self):
+        # What a post that names the tag without escaping it looks like.
+        out = sanitize_html("<p>Put a <script> in the head.</p><p>Then a <style>.</p>")
+        assert out == "<p>Put a  in the head.</p><p>Then a .</p>"
+        out = sanitize_html("<script>a()</script><p>Use <script> once.</p>")
+        assert out == "<p>Use  once.</p>"
+
+    def test_escaped_script_in_prose_is_kept(self):
+        html = "<pre><code>&lt;script src=x&gt;&lt;/script&gt;</code></pre>"
+        assert sanitize_html(html) == html
+
+
+class TestAttributeAllowlist:
+    def test_title_is_dropped_on_a_tag_that_does_not_allow_it(self):
+        out = sanitize_html(
+            '<p title="t">a</p><td title="t">b</td><video title="t" src="/c.mp4"></video>'
+        )
+        assert "title" not in out
+
+    def test_no_rel_is_added_to_a_link(self):
+        assert sanitize_html('<a href="https://x.test/">t</a>') == '<a href="https://x.test/">t</a>'
+
+
+_JAVASCRIPT = [
+    "javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)",
+    "java\tscript:alert(1)", "java\nscript:alert(1)", "\x01javascript:alert(1)",
+    "&#1;javascript:alert(1)", "java\x7fscript:alert(1)", "java\0script:alert(1)",
+    "\x85javascript:alert(1)", "\xa0javascript:alert(1)", "&#106;avascript:alert(1)",
+    "javascript&colon;alert(1)", "java&Tab;script:alert(1)", "javascript :alert(1)",
+    "`javascript:alert(1)`", "&#0000106avascript:alert(1)", "&amp;#106;avascript:alert(1)",
+]
+
+
+class TestJavascriptAddresses:
+    @pytest.mark.parametrize("address", _JAVASCRIPT)
+    @pytest.mark.parametrize("html, attribute", [
+        ('<a href="{}">t</a>', "href"),
+        ('<img src="{}" alt="a">', "src"),
+        ('<video src="{}"></video>', "src"),
+        ('<video><source src="{}"></video>', "src"),
+        ('<video poster="{}"></video>', "poster"),
+        ('<img alt="a" srcset="{}">', "srcset"),
+        ('<img alt="a" srcset="{} 2x">', "srcset"),
+        ('<picture><source srcset="{} 2x"></picture>', "srcset"),
+    ])
+    def test_the_attribute_is_dropped(self, html, attribute, address):
+        out = sanitize_html(html.format(address))
+        assert attribute not in out
+        assert "script" not in out
+
+    def test_the_other_srcset_candidates_are_kept(self):
+        out = sanitize_html(
+            '<img srcset="https://x.test/a.jpg 1x, javascript:alert(1) 2x, /b.jpg 3x">'
+        )
+        assert out == '<img srcset="https://x.test/a.jpg 1x, /b.jpg 3x">'
+
+    @pytest.mark.parametrize("srcset", [
+        "https://x.test/a.jpg 1x, https://x.test/b.jpg 2x",
+        "https://x.test/a.jpg 480w,https://x.test/b.jpg 800w",
+        "https://x.test/w_1,h_2/a.jpg 1x,//x.test/w_3,h_4/a.jpg 2x",
+        "data:image/png;base64,AA 1x, b.jpg 2x",
+        "/a/b:c.jpg 1x", "a.jpg", "", ",,", "a.jpg (x, y) 1x, b.jpg",
+        "10:30-notes.jpg 2x, b.jpg",
+    ])
+    def test_an_ordinary_srcset_is_untouched(self, srcset):
+        assert f'srcset="{srcset}"' in sanitize_html(f'<img srcset="{srcset}">')
+
+
+    def test_a_long_srcset_is_linear(self):
+        import time
+        started = time.monotonic()
+        for part in ("a (,", "a,", ",", "a (", "(a"):
+            sanitize_html(f'<img srcset="{part * 50000}">')
+        assert time.monotonic() - started < 5
+
+
+class TestWhatTheParserMustNotLose:
+    """Markup nh3 on its own reads as text, or drops with its contents."""
+
+    def test_a_lazy_loaded_picture_inside_noscript(self):
+        out = sanitize_html(
+            '<figure><img src="data:image/gif;base64,R0">'
+            '<noscript><img src="https://x.test/r.jpg"></noscript></figure>'
+        )
+        assert out == (
+            '<figure><img src="data:image/gif;base64,R0">'
+            '<img src="https://x.test/r.jpg"></figure>'
+        )
+
+    @pytest.mark.parametrize("tag", [
+        "iframe", "noembed", "noframes", "noscript", "textarea", "title", "xmp",
+        "template", "TEMPLATE",
+    ])
+    def test_markup_inside_a_removed_element(self, tag):
+        out = sanitize_html(f'<{tag} x="1"><b>kept</b></{tag}><p>after</p>')
+        assert out == "<b>kept</b><p>after</p>"
+
+    def test_text_in_svg_and_math(self):
+        assert sanitize_html("<p><svg><text>label</text></svg></p>") == "<p>label</p>"
+        assert sanitize_html(
+            "<p><math><mi>x</mi><mo>=</mo><mn>2</mn></math></p>"
+        ) == "<p>x=2</p>"
+        assert sanitize_html("<p>a <text>b</text> <mi>c</mi></p>") == "<p>a b c</p>"
+
+    def test_the_blank_line_a_code_block_starts_with(self):
+        html = "<pre>\n\n  a</pre>"
+        assert sanitize_html(html) == html
+
+    def test_a_tag_name_quoted_in_an_attribute(self):
+        out = sanitize_html('<img src="/a.png" alt="the <title> and </iframe> tags">')
+        assert out == '<img src="/a.png" alt="the &lt;title&gt; and &lt;/iframe&gt; tags">'
+
+    def test_removed_blocks_keep_their_words_apart(self):
+        out = sanitize_html("<section>one</section><SECTION class=x>two</SECTION>")
+        assert html_to_text(out) == "one two"
+
+    @pytest.mark.parametrize("html, text", [
+        ("if a <b then c", "if a <b then c"),
+        ("I </3 you<p>more</p>", "I </3 you more"),
+        ("</3</3 <b>x</b>", "</3</3 x"),
+        ("a < b && c > d", "a < b && c > d"),
+        ('for (i=0;i<n;i++) s="a"; done', 'for (i=0;i<n;i++) s="a"; done'),
+        ("if (a<b) x = 'q'; return", "if (a<b) x = 'q'; return"),
+        ("https://x.test/?a=1&copy=2&section=3&notit;", "https://x.test/?a=1&copy=2&section=3&notit;"),
+        ("AT&T &copy; &#8212; &hellip;", "AT&T \u00a9 \u2014 \u2026"),
+    ])
+    def test_plain_text_with_markup_characters(self, html, text):
+        assert html_to_text(sanitize_html(html)) == text
+
+    def test_a_tag_cut_off_inside_its_attributes_is_dropped(self):
+        assert sanitize_html('<p>a</p><img src="https://x.test/a') == "<p>a</p>"
+        assert sanitize_html("<p>a</p><img src=") == "<p>a</p>"
+        assert sanitize_html('<p>a</p><img src="https://x.test/a.jpg" ') == "<p>a</p>"
+
+    def test_control_characters_do_not_reach_the_text(self):
+        assert sanitize_html("a\x01b\x02<b>c\x1b</b>") == "a?b?<b>c?</b>"
+        assert sanitize_html("a&#1;b&#x0B;c&#031;d&#9;e&#33;") == "abcd\te!"
+
+    def test_a_lone_surrogate_does_not_raise(self):
+        assert "b" in sanitize_html("<p>a\ud800b</p>")
+
+    def test_a_block_holding_only_a_raw_no_break_space_is_still_empty(self):
+        html = sanitize_html('<p><img src="https://x.test/a.jpg">\xa0</p><p>t</p>')
+        assert remove_images(html, ["https://x.test/a.jpg"]) == "<p>t</p>"
+
+    def test_the_authors_own_spacing_outlives_a_removed_image(self):
+        html = sanitize_html(
+            '<p><img src="https://x.test/a.jpg"></p><p>a</p><p>&nbsp;</p>'
+            '<p>b&nbsp;<img src="https://x.test/a.jpg">&nbsp;c</p>'
+        )
+        assert remove_images(html, ["https://x.test/a.jpg"]) == (
+            "<p>a</p><p>&nbsp;</p><p>b&nbsp;&nbsp;c</p>"
+        )
+
+
+class TestCleaningTwice:
+    @pytest.mark.parametrize("html", [
+        '<video src="https://x.test/c.mp4"></video>',
+        '<video><source src="https://x.test/c.mp4"></video>',
+        '<video src="https://x.test/c.mp4" controls="controls" muted loop></video>',
+        "<p>a\xa0b &nbsp; &copy; &amp;lt; &unknown; \x01 <b x",
+        "<p>a<section><p>b</section>c<table>x<tr><td>d",
+        "<ul><li>a<article><li>b</article></ul>",
+        '<a href="/1">one <a href="/2">two</a></a>',
+        '<a href="/1">a<table><tr><td>b<a href="/2">c</a></table>d',
+        "<svg><title><b>x</b></title></svg><noscript><p>y</noscript>",
+        '<img alt="<iframe> &quot;q&quot; it\'s > <" src="/a?b=1&copy=2">',
+        "<b><i>x</b>y</i><pre>\n\n a</pre>",
+    ])
+    def test_changes_nothing(self, html):
+        once = sanitize_html(html)
+        assert sanitize_html(once) == once
+
+
 class TestHtmlToText:
     """ISSUE-957. ``content_text`` is plain text, so character references
     in the HTML are decoded rather than stored as literal ``&#x27;``."""
@@ -276,33 +471,33 @@ class TestHtmlToText:
         assert html_to_text("<p>a&nbsp;&nbsp;b&#10;c</p>") == "a b c"
 
 
-class TestWithoutBleach:
-    """ISSUE-780. With bleach missing, no HTML is stored at all.
+class TestWithoutNh3:
+    """ISSUE-780. With nh3 missing, no HTML is stored at all.
 
     The old fallback was a regex blacklist that passed an unquoted or
     entity-encoded ``javascript:`` href straight through.
     """
 
-    def _no_bleach(self, monkeypatch):
+    def _no_nh3(self, monkeypatch):
         import istota.feeds.sanitize as mod
-        monkeypatch.setattr(mod, "_HAS_BLEACH", False)
+        monkeypatch.setattr(mod, "_HAS_NH3", False)
 
     def test_unquoted_javascript_href_leaves_no_markup(self, monkeypatch):
-        self._no_bleach(monkeypatch)
+        self._no_nh3(monkeypatch)
         out = sanitize_html("<a href=javascript:alert(1)>x</a>")
         assert "<" not in out
         assert "href" not in out
         assert "x" in out
 
     def test_entity_encoded_javascript_href_leaves_no_markup(self, monkeypatch):
-        self._no_bleach(monkeypatch)
+        self._no_nh3(monkeypatch)
         out = sanitize_html('<a href="&#106;avascript:alert(1)">y</a>')
         assert "<" not in out
         assert "href" not in out
         assert "y" in out
 
     def test_text_is_escaped_and_script_bodies_dropped(self, monkeypatch):
-        self._no_bleach(monkeypatch)
+        self._no_nh3(monkeypatch)
         out = sanitize_html(
             "<p>1 &lt; 2 &amp; <b>bold</b></p><script>steal()</script>"
             "<style>p{}</style>&lt;img src=x onerror=alert(1)&gt;"
@@ -314,23 +509,36 @@ class TestWithoutBleach:
         assert "p{}" not in out
 
     def test_escaped_entity_text_is_not_decoded_twice(self, monkeypatch):
-        self._no_bleach(monkeypatch)
+        self._no_nh3(monkeypatch)
         assert sanitize_html("<p>&amp;lt;tag&amp;gt; it&#x27;s</p>") == "&amp;lt;tag&amp;gt; it's"
 
     def test_markup_only_input_is_none(self, monkeypatch):
-        self._no_bleach(monkeypatch)
+        self._no_nh3(monkeypatch)
         assert sanitize_html('<img src="https://x.test/a.jpg">') is None
 
     def test_unclosed_script_tags_are_linear(self, monkeypatch):
         # A lazy regex over unclosed tags took about ten seconds on this.
         import time
-        self._no_bleach(monkeypatch)
+        self._no_nh3(monkeypatch)
         started = time.monotonic()
         out = sanitize_html("<p>kept</p>" + "<script>" * 20000)
         assert time.monotonic() - started < 2
         assert out == "kept"
 
     def test_closed_script_and_style_with_text_after(self, monkeypatch):
-        self._no_bleach(monkeypatch)
+        self._no_nh3(monkeypatch)
         out = sanitize_html("a<SCRIPT type=x>bad()</Script >b<style>p{}</style>c")
         assert out == "a b c"
+
+    def test_an_install_that_lacks_the_package(self):
+        code = (
+            "import sys; sys.modules['nh3'] = None\n"
+            "from istota.feeds.sanitize import sanitize_html\n"
+            "from istota.briefings.sources._html import html_to_markdown\n"
+            "print(sanitize_html('<b>a</b><script>x</script>'))\n"
+            "print(html_to_markdown('<p><a href=\"https://x.test/1\">b</a></p><style>x</style>'))\n"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=True,
+        )
+        assert out.stdout.splitlines() == ["a", "[b](https://x.test/1)"]

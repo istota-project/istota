@@ -4,7 +4,7 @@ sidebar_label: CRON.md
 
 # `CRON.md`
 
-A user's scheduled jobs, in their folder at `Users/<user>/<bot>/config/CRON.md`. The jobs are in the file's first `toml` block, one `[[jobs]]` table for each. Settings > Scheduled jobs reads and writes the same file, and so does the bot. A commented example is in `examples/CRON.md` in the same folder.
+A user's scheduled jobs, in their folder at `Users/<user>/<bot>/config/CRON.md`. The jobs are in the file's first `toml` block, one `[[jobs]]` table for each. The block is [TOML 1.1](https://toml.io/en/v1.1.0). Settings > Scheduled jobs reads and writes the same file, and so does the bot. A commented example is in `examples/CRON.md` in the same folder.
 
 ````markdown
 # Scheduled jobs

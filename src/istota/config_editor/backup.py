@@ -47,9 +47,10 @@ import json
 import math
 import os
 import stat
-import tomllib
 from pathlib import Path
 from typing import Any, Collection, Mapping
+
+import tomli
 
 from istota.config_editor import secrets
 from istota.config_editor.edits import PUSH_KEY_SECRET
@@ -523,8 +524,8 @@ def _read_state(
         raise BackupError("config_unreadable", "config.toml could not be read.") from None
     files = {name: _read_secret_file(secrets_dir, name) for name in _gathered_names()}
     try:
-        document = tomllib.loads(config_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        document = tomli.loads(config_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, tomli.TOMLDecodeError):
         document = {}  # `_build` refuses it
     key_path = push_key_path(document, environ)
     push_key = _read_push_key_file(Path(key_path)) if key_path else None
@@ -584,8 +585,8 @@ def _build(
     from istota.setup_wizard import DAEMON_ONLY_SECRETS, GENERATED_SECRETS, TUNNEL_SECRETS, VPN_SECRETS
 
     try:
-        document = tomllib.loads(config_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        document = tomli.loads(config_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, tomli.TOMLDecodeError):
         raise BackupError("config_unreadable", edits.UNREADABLE_CONFIG) from None
     read = edits.normalized(document)
     paths_by_name = {name: path for path, name in schema.file_credentials().items()}
@@ -682,9 +683,9 @@ def deployment_secrets_dir(environ: Mapping[str, str] | None = None) -> Path:
 
 def encrypted_backup_available() -> bool:
     """Whether the vault extra, which writes and reads the KDBX, is installed."""
-    import importlib.util
+    from istota.credentials import kdbx_import
 
-    return importlib.util.find_spec("pykeepass") is not None
+    return not kdbx_import.missing_libraries()
 
 
 def _open_request(db_path: Path | None) -> bool:
@@ -757,8 +758,8 @@ MOVED_ELEMENT_REASON = (
 
 def _backup_document(bundle: Bundle) -> dict:
     try:
-        return tomllib.loads(bundle.config_toml)
-    except tomllib.TOMLDecodeError:
+        return tomli.loads(bundle.config_toml)
+    except tomli.TOMLDecodeError:
         raise BackupError("invalid_backup", "The backup's configuration does not parse.") from None
 
 
@@ -806,8 +807,8 @@ def restore_change_set(
 
     environ = os.environ if environ is None else environ
     try:
-        current = tomllib.loads(current_text)
-    except tomllib.TOMLDecodeError:
+        current = tomli.loads(current_text)
+    except tomli.TOMLDecodeError:
         raise ChangeError(UNREADABLE_CONFIG) from None
     by_destination = {credential.destination: credential for credential in bundle.credentials}
     chosen = []
@@ -904,8 +905,8 @@ def read_plain_backup(data: bytes) -> Bundle:
     if not text.strip():
         raise _invalid("The file is empty.")
     try:
-        document = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+        document = tomli.loads(text)
+    except tomli.TOMLDecodeError:
         raise _invalid("The file is not a TOML configuration.") from None
     _, held = secrets.extract_inline_secrets(document)
     if any(edits._holds_value(value) for value in held.values()):
@@ -1015,8 +1016,8 @@ def credential_statuses(
 
     environ = os.environ if environ is None else environ
     try:
-        current = tomllib.loads(current_text)
-    except tomllib.TOMLDecodeError:
+        current = tomli.loads(current_text)
+    except tomli.TOMLDecodeError:
         raise ChangeError(UNREADABLE_CONFIG) from None
     backup_document = _backup_document(bundle)
     rows = []
@@ -1211,7 +1212,7 @@ def build_installation_kdbx(
 
     configuration = kp.add_entry(root, CONFIGURATION_TITLE, "", "")
     configuration.set_custom_property(_ENTRY_ROLE, "configuration")
-    configuration.add_attachment(kp.add_binary(config_bytes), CONFIG_ATTACHMENT)
+    configuration.add_attachment(CONFIG_ATTACHMENT, config_bytes)
 
     if bundle.file_credentials:
         group = kp.add_group(root, DEPLOYMENT_GROUP)
@@ -1344,8 +1345,8 @@ def _configuration(entry: dict, manifest: Manifest) -> str:
         raise _invalid("The backup's configuration does not match its manifest.")
     try:
         text = data.decode("utf-8")
-        tomllib.loads(text)
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        tomli.loads(text)
+    except (UnicodeDecodeError, tomli.TOMLDecodeError):
         raise _invalid("The backup's configuration does not parse.") from None
     return text
 
@@ -1501,6 +1502,8 @@ async def open_installation_backup(
         raise BackupError("backup_locked", "Wrong password or key file.") from None
     except kdbx_import.VaultLibraryMissing:
         raise BackupError("vault_unavailable", "Install the vault extra to open encrypted backups.") from None
+    except kdbx_import.VaultTwofish:
+        raise _invalid(kdbx_import.TWOFISH_REFUSAL) from None
     except kdbx_import.VaultCorrupt:
         raise _invalid() from None
     return parse_installation_backup(opened)

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import re
+import time
 from collections.abc import Mapping
 
-from telnyx import APIStatusError, Telnyx
-from telnyx.lib.webhook_verification import WebhookVerificationError
-from telnyx.lib.webhooks_ed25519 import verify_ed25519
+import httpx
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ....config import Config
+from ._http import post_once
 from ._types import (
     MAX_WEBHOOK_BODY,
     InboundSmsEvent,
@@ -19,6 +23,7 @@ from ._types import (
     SmsOptOutAction,
     SmsProviderAdapter,
     SmsSendFailure,
+    SmsSendOutcome,
     SmsSendRequest,
     SmsSendResult,
     SmsWebhookError,
@@ -46,6 +51,15 @@ _OPT_OUT_TYPES: dict[str, SmsOptOutAction] = {
 _STOP_KEYWORDS = frozenset({"STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"})
 _START_KEYWORDS = frozenset({"START", "UNSTOP"})
 _HELP_KEYWORDS = frozenset({"HELP", "INFO"})
+# The replay protection, in either direction.
+_SIGNATURE_WINDOW_SECONDS = 300
+_ED25519_PRIME = 2**255 - 19
+# The y coordinates of the points of order 1, 2, 4 and 8.
+_LOW_ORDER_Y = frozenset({
+    0, 1, _ED25519_PRIME - 1,
+    0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826,
+    0x7A03AC9277FDC74EC6CC392CFA53202A0F67100D760B3CBA4FD84D3D706A17C7,
+})
 _PUBLIC_ERROR_CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
 
 
@@ -140,7 +154,7 @@ def _nonnegative_integer(value: object) -> int | None:
         return None
     try:
         result = int(value)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return None
     return result if result >= 0 else None
 
@@ -198,10 +212,43 @@ def _parse_event(
     return SmsWebhookResult(event, 204, None, b"")
 
 
+def _weak_point(point: bytes) -> bool:
+    """Whether an encoded Ed25519 point is of low order or not canonical.
+
+    Anyone can sign for such a key, and OpenSSL does not refuse it.
+    """
+    y = int.from_bytes(point, "little") & (2**255 - 1)
+    return y >= _ED25519_PRIME or y in _LOW_ORDER_Y
+
+
+def _valid_signature(public_key: str, raw_body: bytes, headers: Mapping[str, str]) -> bool:
+    """Whether Telnyx signed this body, within the last or next five minutes.
+
+    The Ed25519 signature is over ``<timestamp>|<body>``.
+    """
+    signature = header_value(headers, "telnyx-signature-ed25519")
+    timestamp = header_value(headers, "telnyx-timestamp")
+    if not signature or not timestamp:
+        return False
+    try:
+        if abs(int(time.time()) - int(timestamp)) > _SIGNATURE_WINDOW_SECONDS:
+            return False
+        raw_body.decode("utf-8")
+        key, signed = base64.b64decode(public_key), base64.b64decode(signature)
+        if _weak_point(key) or _weak_point(signed[:32]):
+            return False
+        Ed25519PublicKey.from_public_bytes(key).verify(
+            signed, timestamp.encode() + b"|" + raw_body,
+        )
+    except (InvalidSignature, ValueError):
+        return False
+    return True
+
+
 def _parse_webhook(
     request: SmsWebhookRequest,
     *,
-    client: Telnyx,
+    public_key: str,
     messaging_profile_id: str,
     service_numbers: frozenset[str],
 ) -> SmsWebhookResult:
@@ -210,10 +257,8 @@ def _parse_webhook(
         raise TelnyxWebhookError("unsupported content type", 415)
     if len(request.raw_body) > MAX_WEBHOOK_BODY:
         raise TelnyxWebhookError("webhook body too large", 413)
-    try:
-        verify_ed25519(client, request.raw_body, request.headers)
-    except (WebhookVerificationError, UnicodeDecodeError, ValueError):
-        raise TelnyxWebhookError("invalid signature") from None
+    if not _valid_signature(public_key, request.raw_body, request.headers):
+        raise TelnyxWebhookError("invalid signature")
     try:
         body = json.loads(request.raw_body)
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -225,57 +270,57 @@ def _parse_webhook(
     )
 
 
-def _response_status(data: object) -> SmsDeliveryStatus | None:
-    recipients = getattr(data, "to", None)
+def _response_status(message: Mapping[str, object]) -> SmsDeliveryStatus | None:
+    recipients = message.get("to")
     if not isinstance(recipients, list) or len(recipients) != 1:
         return None
-    value = getattr(recipients[0], "status", None)
+    recipient = recipients[0]
+    value = recipient.get("status") if isinstance(recipient, Mapping) else None
     if not isinstance(value, str):
         return None
     return _STATUS_MAP.get(value.strip().lower())
 
 
-def _exception_error_code(exc: APIStatusError) -> str | None:
-    body = exc.body
-    if not isinstance(body, Mapping):
-        return None
-    errors = body.get("errors")
-    if not isinstance(errors, list):
-        return None
-    for item in errors:
-        if isinstance(item, Mapping):
-            code = _public_error(item.get("code"))
-            if code is not None:
-                return code
-    return None
-
-
-def _send(client: Telnyx, config: Config, request: SmsSendRequest):
+def _rejection_code(response: httpx.Response) -> str | None:
     try:
-        response = client.messages.send(
-            to=request.to_number,
-            from_=request.preferred_from_number,
-            text=request.text,
-            type="SMS",
-            encoding=request.encoding,
-            messaging_profile_id=config.sms.telnyx.messaging_profile_id,
-            webhook_url=request.status_callback_url,
-            use_profile_webhooks=False,
+        return _first_error_code(response.json())
+    except Exception:
+        return None
+
+
+def _messages_url() -> str:
+    base = os.environ.get("TELNYX_BASE_URL") or "https://api.telnyx.com/v2"
+    return base.rstrip("/") + "/messages"
+
+
+def _send(config: Config, request: SmsSendRequest) -> SmsSendOutcome:
+    telnyx = config.sms.telnyx
+    try:
+        response = post_once(
+            _messages_url(),
+            timeout=config.sms.request_timeout_seconds,
+            headers={"Authorization": f"Bearer {telnyx.api_key}"},
+            json={
+                "to": request.to_number,
+                "encoding": request.encoding,
+                "from": request.preferred_from_number,
+                "messaging_profile_id": telnyx.messaging_profile_id,
+                "text": request.text,
+                "type": "SMS",
+                "use_profile_webhooks": False,
+                "webhook_url": request.status_callback_url,
+            },
         )
-        data = getattr(response, "data", None)
-        message_id = str(getattr(data, "id", "") or "")
-        status = _response_status(data)
+        if not response.is_success:
+            code = _rejection_code(response)
+            return SmsSendFailure(True, code, code == "40300", "provider rejected message")
+        message = response.json()["data"]
+        message_id = str(message.get("id") or "")
+        status = _response_status(message)
         if not message_id or status is None:
             return SmsSendFailure(False, None, False, "delivery outcome unknown")
         return SmsSendResult(
-            message_id,
-            status,
-            _nonnegative_integer(getattr(data, "parts", None)),
-        )
-    except APIStatusError as exc:
-        code = _exception_error_code(exc)
-        return SmsSendFailure(
-            True, code, code == "40300", "provider rejected message",
+            message_id, status, _nonnegative_integer(message.get("parts")),
         )
     except Exception:
         return SmsSendFailure(False, None, False, "delivery outcome unknown")
@@ -284,23 +329,17 @@ def _send(client: Telnyx, config: Config, request: SmsSendRequest):
 def build_adapter(config: Config) -> SmsProviderAdapter:
     """Build a Telnyx adapter whose exceptions never cross its boundary."""
     telnyx = config.sms.telnyx
-    client = Telnyx(
-        api_key=telnyx.api_key,
-        public_key=telnyx.public_key,
-        timeout=config.sms.request_timeout_seconds,
-        max_retries=0,
-    )
 
     def parse(request: SmsWebhookRequest) -> SmsWebhookResult:
         return _parse_webhook(
             request,
-            client=client,
+            public_key=telnyx.public_key,
             messaging_profile_id=telnyx.messaging_profile_id,
             service_numbers=frozenset(config.sms.service_numbers),
         )
 
-    def send(request: SmsSendRequest):
-        return _send(client, config, request)
+    def send(request: SmsSendRequest) -> SmsSendOutcome:
+        return _send(config, request)
 
     return SmsProviderAdapter(name="telnyx", parse_webhook=parse, send=send)
 

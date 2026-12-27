@@ -1332,10 +1332,11 @@ deployed_after() {
 # given, which may be a plan.json (its `config` table is read). With no config
 # yet, no: `istota-stack setup` says so when the answers need it.
 # config_editor/handoff.py's needs_claude_code is the request's copy of the rule.
+# Fails, with why on stderr, for a file that cannot be read.
 needs_claude_code() {
-    local path="${1:-${CONFIG_DIR}/config.toml}"
+    local path="${1:-${CONFIG_DIR}/config.toml}" unread=""
     [ -f "$path" ] || { echo 0; return; }
-    python3 -I - "$path" <<'PY'
+    if ! python3 -I - "$path" 2>/dev/null <<'PY'
 import json, sys, tomllib
 with open(sys.argv[1], "rb") as f:
     if sys.argv[1].endswith(".json"):
@@ -1349,6 +1350,47 @@ kinds |= set(brain.get("room_selectable") or [])
 # tmux_claude is retired, and a config still naming it runs claude_code.
 print(1 if kinds & {"claude_code", "tmux_claude"} else 0)
 PY
+    then
+        [ -n "${1:-}" ] || unread="$(config_unread)"
+        echo "[istota-stack] WARNING: ${unread:-${path} could not be read.}" >&2
+        return 1
+    fi
+}
+
+IFS= read -r -d '' CONFIG_UNREAD_PY <<'PY' || true
+import os, re, stat, sys, tomllib
+why = hint = ""
+try:
+    # Opened as the readers below open it.
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            tomllib.loads(f.read(1 << 20).decode())
+        else:
+            why = "not a regular file"
+except tomllib.TOMLDecodeError as exc:
+    # The place alone: the rest of the message can quote the file.
+    place = re.search(r"\((at (?:line \d+, column \d+|end of document))\)$", str(exc))
+    why = place.group(1) if place else "not TOML 1.0"
+    hint = (" The daemon also takes what TOML 1.1 added, such as a comma before a closing brace, "
+            "an inline table over several lines, or \\e and \\x in a string; istota-stack reads "
+            "TOML 1.0. Correct that line, or save a change on Admin > Configuration, which writes "
+            "the file again in TOML 1.0.")
+except UnicodeDecodeError:
+    why = "not UTF-8"
+except (OSError, RecursionError) as exc:
+    why = getattr(exc, "strerror", None) or type(exc).__name__
+if why:
+    print(f"{sys.argv[1]} could not be read on this machine ({why}).{hint}")
+PY
+
+# Why istota-stack cannot read config.toml, or nothing when it can. The host's
+# Python reads TOML 1.0 and the daemon TOML 1.1, and the readers below take a file
+# they cannot read for one without the setting, so whoever asks them says this.
+config_unread() {
+    local path="${CONFIG_DIR}/config.toml"
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then return 0; fi
+    python3 -I -X utf8 -c "$CONFIG_UNREAD_PY" "$path" 2>/dev/null || true
 }
 
 # Whether tasks need Node in the daemon's image: host.env's INSTALL_NODE when it
@@ -2530,7 +2572,10 @@ cmd_public_address_status() {
     if [ ! -e "${CONFIG_DIR}/config.toml" ] && [ ! -L "${CONFIG_DIR}/config.toml" ]; then
         known=not_set_up
     else
-        settings="$(read_public_address)" || die "${CONFIG_DIR}/config.toml could not be read."
+        settings="$(read_public_address)" || {
+            reason="$(config_unread)"
+            die "${reason:-${CONFIG_DIR}/config.toml could not be read.}"
+        }
         hostname="$(setting_field "$settings" hostname)"
         reason="$(setting_field "$settings" problem)"
         if [ -n "$settings" ]; then front="$(setting_field "$settings" tunnel)"; front="${front:-proxy}"; fi
@@ -2716,7 +2761,7 @@ tunnel_as_configured() {
 
 cmd_public_address_set() {
     local name="${1:-}" front="" token_file="" token=- rc=0 stored="" prompt again guide="" stack_is_down="" id deadline
-    local ingress problem
+    local ingress problem unread
     case "$name" in ''|-*) usage >&2; exit 64 ;; esac
     shift
     while [ "$#" -gt 0 ]; do
@@ -2743,6 +2788,12 @@ cmd_public_address_set() {
     ingress="$(env_get "$HOST_ENV" INGRESS)"
     if [ -n "$ingress" ] && [ "$ingress" != local ]; then
         refuse_address "this install is served at its own address already (INGRESS=${ingress}). Nothing was changed."
+    fi
+    # The one-shot takes a file this machine cannot read, and the tunnel's container
+    # would then be removed as one no config names. A link is written over with a file.
+    if [ ! -L "${CONFIG_DIR}/config.toml" ]; then
+        unread="$(config_unread)"
+        [ -z "$unread" ] || refuse_address "${unread} Nothing was changed."
     fi
 
     if [ "$front" = cloudflare ]; then
@@ -3206,7 +3257,15 @@ cmd_vpn_resume() {
 }
 
 cmd_vpn() {
+    local unread
     [ "$#" -eq 1 ] || { usage >&2; exit 64; }
+    case "$1" in
+        # Each would take the VPN for off, and resume would drop its state. watch runs
+        # every minute, and drops it so that no read stays direct on a setting nobody can read.
+        status|rotate|resume)
+            unread="$(config_unread)"
+            [ -z "$unread" ] || die "$unread" ;;
+    esac
     case "$1" in
         status) cmd_vpn_status ;;
         rotate) cmd_vpn_rotate ;;
@@ -3399,7 +3458,7 @@ up_with_what_starts() {
 # `down` nor `--remove-orphans` stops its container. One-off containers (setup,
 # apply) are left alone.
 stack_up() {
-    local active services tag missing="" withheld="" vpn=0 tunnel=0 up_args=(up -d --remove-orphans)
+    local active services tag unread missing="" withheld="" vpn=0 tunnel=0 up_args=(up -d --remove-orphans)
     if egress_held && ! egress_hold_table_present; then
         die "the stack is held (${EGRESS_HOLD_FILE}), but ${HELD_WITHOUT_TABLE}"
     fi
@@ -3426,6 +3485,8 @@ stack_up() {
     # A changed browser grant need not wait for the timer. Not a child of
     # this: that unit asks this script for the addresses, and takes no lock to do it.
     systemctl start --no-block istota-browser-grants.service 2>/dev/null || true
+    unread="$(config_unread)"
+    [ -z "$unread" ] || log "WARNING: ${unread} Until then the containers start without its [vpn], [private_hosts] and [site]."
     # A config change starts here, and the daemon it starts reads the state at once.
     if vpn_state_there; then vpn_state_settle "$(vpn_settings)"; fi
     # Decided once, for the service list and the `up` alike. Left out, a running
@@ -3490,12 +3551,14 @@ build_services() {
 # what this one no longer has, which compose refuses for the whole project.
 # Then the devbox file is rendered with the new image, and its images built.
 # An INSTALL_CLAUDE_CODE or INSTALL_NODE already set wins over config.toml:
-# config-apply builds for the config it is about to write.
+# config-apply builds for the config it is about to write. A config.toml this
+# machine cannot read may need Claude Code, and an image that has it runs either,
+# so that builds it in.
 build_images() {
     local tag="$1" services
     services="$(WITHOUT_DEVBOX=1 ISTOTA_TAG="$tag" build_services)"
     # shellcheck disable=SC2086
-    BUILDX_BUILDER=default WITHOUT_DEVBOX=1 ISTOTA_TAG="$tag" INSTALL_CLAUDE_CODE="${INSTALL_CLAUDE_CODE:-$(needs_claude_code)}" \
+    BUILDX_BUILDER=default WITHOUT_DEVBOX=1 ISTOTA_TAG="$tag" INSTALL_CLAUDE_CODE="${INSTALL_CLAUDE_CODE:-$(needs_claude_code || echo 1)}" \
         INSTALL_NODE="${INSTALL_NODE:-$(needs_node)}" \
         compose build $services
 }

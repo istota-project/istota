@@ -16,10 +16,11 @@ import logging
 import os
 import json
 import sqlite3
-import tomllib
 from importlib.resources import as_file, files
 from pathlib import Path
 from typing import Any
+
+import tomli
 
 from istota.money import config_store
 from istota.money.cli import UserContext
@@ -73,7 +74,7 @@ def _read_toml(path: Path) -> dict:
         from istota.money._config_io import read_toml_config
         return read_toml_config(path)
     with path.open("rb") as fh:
-        return tomllib.load(fh)
+        return tomli.load(fh)
 
 
 def _section_already_populated(db_path: Path, section: str) -> bool:

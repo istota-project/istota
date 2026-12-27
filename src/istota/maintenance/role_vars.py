@@ -42,11 +42,11 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import tomli
 import yaml
 
 from istota import apply as apply_module
@@ -393,12 +393,12 @@ def main(argv: list[str] | None = None) -> int:
             if not isinstance(loaded, dict):
                 raise Refusal(f"{path}: not a mapping of variables")
             old.update(loaded)
-        config = tomllib.loads(_read(args.config)) if args.config else None
+        config = tomli.loads(_read(args.config)) if args.config else None
         host_env = parse_env(_read(args.host_env), "host.env") if args.host_env else None
         stack_env = parse_env(_read(args.stack_env), ".env") if args.stack_env else None
         rclone_conf = _read(args.rclone_conf) if args.rclone_conf else None
         result = convert(old, config=config, host_env=host_env, stack_env=stack_env, rclone_conf=rclone_conf)
-    except (Refusal, OSError, yaml.YAMLError, tomllib.TOMLDecodeError) as exc:
+    except (Refusal, OSError, yaml.YAMLError, tomli.TOMLDecodeError) as exc:
         print(f"refused: {exc}", file=err)
         return EXIT_REFUSED
 

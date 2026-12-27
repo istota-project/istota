@@ -213,7 +213,7 @@ async def api_feeds(
 
         cat_by_id = {c.id: c for c in cats}
         feed_by_id = {f.id: f for f in feeds}
-        # Mapped here, off the event loop: each body goes through bleach.
+        # Mapped here, off the event loop: each body goes through nh3.
         return {
             "feeds": [_map_feed(f, cat_by_id) for f in feeds],
             "entries": [

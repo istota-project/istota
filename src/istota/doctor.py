@@ -706,9 +706,9 @@ def _legacy_native_sources(config: "Config") -> list:
     path = getattr(config, "config_path", None)
     if path:
         try:
-            import tomllib
+            import tomli
 
-            document = tomllib.loads(Path(path).read_text())
+            document = tomli.loads(Path(path).read_text())
         except Exception:  # noqa: BLE001 - an unreadable file names no legacy source
             document = {}
     try:
@@ -886,9 +886,9 @@ def _config_document(config: "Config") -> dict:
     if not path:
         return {}
     try:
-        import tomllib
+        import tomli
 
-        document = tomllib.loads(Path(path).read_text())
+        document = tomli.loads(Path(path).read_text())
     except Exception:  # noqa: BLE001 - an unreadable file says nothing here
         return {}
     return document if isinstance(document, dict) else {}
@@ -4781,12 +4781,12 @@ def check_inline_credentials(config: "Config", probe: bool) -> CheckResult:
         return CheckResult(name, SKIP, "this process built its config in memory, so there "
                            "is no config.toml to read", scope=DEPLOYMENT)
     try:
-        import tomllib  # noqa: PLC0415
+        import tomli  # noqa: PLC0415
 
         from istota.config_editor.edits import inline_file_credentials  # noqa: PLC0415
 
         with open(path, "rb") as handle:
-            document = tomllib.load(handle)
+            document = tomli.load(handle)
         inline = inline_file_credentials(document)
     except Exception as exc:
         return CheckResult(
@@ -5002,14 +5002,16 @@ def _ptrace_scope(path: Path = _PTRACE_SCOPE) -> int | None:
 def check_credential_library(config: "Config", probe: bool) -> CheckResult:
     """Check optional credential file libraries without loading secret material."""
     import importlib.util
-    missing = []
-    for name in ("pykeepass", "pyrage"):
-        try:
-            available = importlib.util.find_spec(name) is not None
-        except (ImportError, ValueError):
-            available = False
-        if not available:
-            missing.append(name)
+
+    from istota.credentials import kdbx_import
+
+    missing = kdbx_import.missing_libraries()
+    try:
+        pyrage = importlib.util.find_spec("pyrage") is not None
+    except (ImportError, ValueError):
+        pyrage = False
+    if not pyrage:
+        missing.append("pyrage")
     return CheckResult("security.credential_library", WARN if missing else OK,
         "missing credential libraries: " + ", ".join(missing) if missing else "credential libraries are available",
         remedy="Install the vault extra: uv sync --extra vault." if missing else "",
@@ -7943,13 +7945,11 @@ def _container_backend_result(config: "Config", backend: str, config_module) -> 
             f"this process built its config in memory, so there is no rendered "
             f"file to compare backend={backend!r} against",
         )
-    try:
-        import tomllib  # noqa: PLC0415
-    except ModuleNotFoundError:  # pragma: no cover - 3.10 and older
-        import tomli as tomllib  # type: ignore[no-redef]  # noqa: PLC0415
+    import tomli  # noqa: PLC0415
+
     try:
         with open(path, "rb") as handle:
-            data = tomllib.load(handle)
+            data = tomli.load(handle)
     except (OSError, ValueError) as exc:
         return CheckResult(
             name, WARN,
