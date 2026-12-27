@@ -117,7 +117,11 @@ def install(installer, registry, tmp_path, monkeypatch):
     monkeypatch.setattr(installer, "REGISTRY", registry.url)
     monkeypatch.setattr(installer, "BINARY", root / "bin" / "claude")
     monkeypatch.setattr(installer, "LICENCE", root / "doc" / "LICENSE.md")
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    # Empty, because a machine can have npm in /usr/bin, and a version from
+    # before the platform packages is installed globally with the npm it finds.
+    commands = tmp_path / "no-commands"
+    commands.mkdir()
+    monkeypatch.setenv("PATH", str(commands))
 
     def run(version: str = VERSION, **pins: str) -> Path:
         installer.install(version, {"x64": pins.get("x64", ""), "arm64": pins.get("arm64", "")})
