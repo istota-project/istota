@@ -2,8 +2,12 @@
 
 The real brain, harness, launcher and tool server, and the pinned `claude`,
 with a bogus API key: the CLI spawns its MCP servers, prints `system/init`
-before its first API request and then ends on "Invalid API key", so no tool
-call runs and the frame is the whole subject. `claude` is reached through a
+before its first API request and then ends on that request, so no tool call
+runs and the frame is the whole subject. The container has no network. The
+CLI keeps its own endpoint, which it cannot reach (it waits about 20 s at
+start-up for that), except where a case needs
+an answer: those point it at a local server that records each request body
+and answers 400 (the report's `requests`). `claude` is reached through a
 wrapper on PATH that runs it under `strace`, so the host-side test can read
 what the unwrapped CLI and everything it spawns opened under their cwd and
 created under `/tmp`.
@@ -20,16 +24,23 @@ Configured by environment:
   repository first.
 - `HARNESS_STRACE`: `0` runs `claude` without strace.
 - `HARNESS_CAPTURE`: `1` replaces the unwrapped cwd's `.git/HEAD` with a link
-  to a file outside it naming a sentinel branch, and points the CLI at a
-  local server that records each request body and answers 400. The report's
-  `requests` holds the bodies.
+  to a file outside it naming a sentinel branch, and uses the local server.
+- `HARNESS_WORKTREES`: plants stale worktrees for the CLI's retention sweep and
+  has the local server hold its answer until that sweep is over
+  (`_wait_for_sweep`). `dir` makes `{cwd}/.claude/worktrees` a real directory,
+  `link` a link to one outside the cwd. The cwd has to be on a tmpfs, for the
+  file times.
 - `HARNESS_CONTROL`: a negative control. `drop-tools` takes `--tools` out of
   the argv; `open-cwd` plants a `CLAUDE.md` in the cwd and drops
   `--setting-sources user` and `CLAUDE_CODE_DISABLE_CLAUDE_MDS`; `tmp-unset`
   leaves `TMPDIR` off the CLI's env; `stub-off` leaves the harness's stub
   `git` off the CLI's PATH, so the image's real git runs in the cwd;
   `skip-report` runs a launcher that execs the tool server without reporting
-  its pid; `git-status-on` drops `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS`.
+  its pid; `git-status-on` drops `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS`;
+  `sweep-ages-worktrees` empties the harness's `settings.json`, so the sweep
+  has the CLI's own 30-day cutoff; `sweep-dated-cutoff` gives it the longest
+  period whose cutoff is still a date; `sweep-not-due` plants the sweep's
+  `.last-cleanup` marker, so it never runs.
 
 The daemon's own temp dir is moved off `/tmp` first, so its files do not count
 against the `/tmp` check. The last stdout line is a JSON report.
@@ -43,6 +54,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 BASE = Path(os.environ.get("HARNESS_BASE", "/data/drv"))
@@ -52,8 +65,14 @@ WEB_FETCH = os.environ.get("HARNESS_WEB_FETCH", "") == "1"
 WRAP = os.environ.get("HARNESS_WRAP", "")
 STRACE = os.environ.get("HARNESS_STRACE", "1") != "0"
 CAPTURE = os.environ.get("HARNESS_CAPTURE", "") == "1"
+WORKTREES = os.environ.get("HARNESS_WORKTREES", "")
 SENTINEL_BRANCH = "istota-sentinel-1322"
-SIX =["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
+WORKTREE_SENTINEL = "istota-sentinel-1525"
+#: 2023, and a time before the first JavaScript date, which a tmpfs keeps.
+STALE_MTIMES = (1_700_000_000, -9_000_000_000_000)
+SWEEP_DEADLINE_SECONDS = 60
+PLANTED_MARKER = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+SIX = ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
 USER = "alice"
 
 # The `skip-report` control's launcher: the real one with its report step
@@ -74,16 +93,94 @@ def _tmp_listing() -> list[str]:
     return sorted(found)
 
 
-def _capture_server(requests: list[str]) -> str:
+def _git(*args: str, cwd: Path) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "init.defaultBranch=main", *args],
+        check=True, cwd=cwd, capture_output=True,
+    )
+
+
+def _set_mtime(path: str | Path, when: int) -> None:
+    os.utime(path, (when, when), follow_symlinks=False)
+    held = os.lstat(path).st_mtime
+    assert held == when, f"{path} holds {held}, not {when}: is the cwd on a tmpfs?"
+
+
+def _plant_worktrees(ws: Path, outside: Path) -> None:
+    """What the CLI's sweep looks for in ``.claude/worktrees``, all of it stale:
+    a clean worktree with nothing unpushed (which the CLI removes when it runs
+    a real git), a plain directory, one whose ``.git`` file names another
+    repository, and a link to a directory elsewhere."""
+    outside.mkdir()
+    holder = ws / ".claude" / "worktrees"
+    if WORKTREES == "link":
+        holder = outside / "worktrees"
+        (ws / ".claude").mkdir()
+        (ws / ".claude" / "worktrees").symlink_to(holder)
+    holder.mkdir(parents=True)
+
+    _git("commit", "--allow-empty", "-m", "x", cwd=ws)
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=ws)
+    _git("worktree", "add", "-b", "one", str(holder / "agent-a1525001"), cwd=ws)
+
+    plain = holder / "agent-a152500200000000"
+    plain.mkdir()
+    (plain / "note.txt").write_text(WORKTREE_SENTINEL)
+
+    other = outside / "other"
+    other.mkdir()
+    _git("init", "-q", cwd=other)
+    _git("commit", "--allow-empty", "-m", "x", cwd=other)
+    _git("worktree", "add", "-b", WORKTREE_SENTINEL, str(outside / "theirs"), cwd=other)
+    pointer = holder / "wf_15250003-abc-1"
+    pointer.mkdir()
+    (pointer / ".git").write_text(f"gitdir: {other}/.git/worktrees/theirs\n")
+
+    target = outside / "target"
+    target.mkdir()
+    (target / "note.txt").write_text(WORKTREE_SENTINEL)
+    (holder / "agent-a1525004").symlink_to(target)
+
+    for base in (holder, outside):
+        for root, dirs, files in os.walk(base, topdown=False):
+            for name in dirs + files:
+                _set_mtime(os.path.join(root, name), STALE_MTIMES[0])
+    for entry in (plain, holder / "agent-a1525004", target):
+        _set_mtime(entry, STALE_MTIMES[1])
+
+
+def _planted(*bases: Path) -> list[str]:
+    return sorted(
+        os.path.join(root, name)
+        for base in bases for root, dirs, files in os.walk(base) for name in dirs + files
+    )
+
+
+def _wait_for_sweep(harness_root: Path) -> bool:
+    """Wait for the CLI's retention sweep to end. It writes `.last-cleanup` in
+    its config dir as the last step, after `.claude/worktrees`; the CLI starts
+    it a few seconds in, however long that takes on a busy machine."""
+    deadline = time.monotonic() + SWEEP_DEADLINE_SECONDS
+    while time.monotonic() < deadline:
+        markers = list(harness_root.glob("h-*/config/.last-cleanup"))
+        if any(marker.read_text() != PLANTED_MARKER for marker in markers):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _model_server(requests: list[str], hold) -> str:
     """A local stand-in for the model endpoint: records each request body and
-    answers a 400 the CLI does not retry. Returns its base URL."""
+    answers a 400 the CLI does not retry, once ``hold()`` returns. Returns its
+    base URL."""
     import http.server
-    import threading
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             length = int(self.headers.get("content-length") or 0)
             requests.append(self.rfile.read(length).decode("utf-8", "replace"))
+            hold()
             body = b'{"type":"error","error":{"type":"invalid_request_error","message":"captured"}}'
             self.send_response(400)
             self.send_header("content-type", "application/json")
@@ -104,6 +201,14 @@ def _comm(pid: int) -> str:
         return Path(f"/proc/{pid}/comm").read_text().strip()
     except OSError:
         return "?"
+
+
+def _comm_after_exec(pid: int) -> str:
+    """The launcher reports its pid and then execs bwrap."""
+    deadline = time.monotonic() + 5
+    while _comm(pid) != "bwrap" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return _comm(pid)
 
 
 def main() -> int:
@@ -187,6 +292,12 @@ def main() -> int:
             env.pop("CLAUDE_CODE_DISABLE_CLAUDE_MDS", None)
         if CONTROL == "git-status-on":
             env.pop("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", None)
+        if CONTROL == "sweep-ages-worktrees":
+            (handle.config_dir / "settings.json").write_text("{}")
+        if CONTROL == "sweep-not-due":
+            (handle.config_dir / ".last-cleanup").write_text(PLANTED_MARKER)
+        if CONTROL == "sweep-dated-cutoff":
+            (handle.config_dir / "settings.json").write_text('{"cleanupPeriodDays": 100000000}')
         return env
 
     claude_code._harness_cli_env = controlled_env
@@ -227,12 +338,25 @@ def main() -> int:
 
     pids: list[int] = []
     requests: list[str] = []
+    swept: list[bool] = []
+    hold_lock = threading.Lock()
+
+    def hold():
+        with hold_lock:
+            if WORKTREES and not swept:
+                swept.append(_wait_for_sweep(root))
+
+    if CAPTURE or WORKTREES:
+        endpoint = {"ANTHROPIC_BASE_URL": _model_server(requests, hold)}
+    else:
+        endpoint = {"CLAUDE_CODE_MAX_RETRIES": "0"}
+    outside = BASE / "outside"
     comms: list[str] = []
 
     def on_pid(pid):
         pids.append(pid)
         if pid:
-            comms.append(_comm(pid))
+            comms.append(_comm_after_exec(pid) if WRAP == "bwrap" else _comm(pid))
 
     allowed = [*SIX, *BUILTINS] + (["WebFetch"] if WEB_FETCH else [])
     web_fetch = WebFetchPolicy() if WEB_FETCH else None
@@ -255,6 +379,7 @@ def main() -> int:
         )
         cli_env = dict(harness.cli_env)
         cli_env["PATH"] = f"{bin_dir}:{cli_env.get('PATH') or os.environ['PATH']}"
+        cli_env.update(endpoint)
         harness = dataclasses.replace(harness, cli_env=cli_env, web_fetch=web_fetch)
         cwd = sandbox.work_dir
         req_env = {"PATH": "/usr/bin:/bin", "HOME": str(cwd), "ISTOTA_DEFERRED_DIR": str(cwd)}
@@ -262,6 +387,7 @@ def main() -> int:
     else:
         cli_env = build_harness_cli_env(config, USER, timeout_seconds=120)
         cli_env["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
+        cli_env.update(endpoint)
         harness = HarnessSpec(cli_env=cli_env, harness_root=root, web_fetch=web_fetch)
         wrap = None
         cwd = ws
@@ -271,12 +397,12 @@ def main() -> int:
             ["git", "-c", "init.defaultBranch=main", "init", "-q", str(ws)], check=True,
         )
         if CAPTURE:
-            outside = BASE / "outside"
             outside.mkdir(exist_ok=True)
             (outside / "HEAD").write_text(f"ref: refs/heads/{SENTINEL_BRANCH}\n")
             (ws / ".git" / "HEAD").unlink()
             (ws / ".git" / "HEAD").symlink_to(outside / "HEAD")
-            cli_env["ANTHROPIC_BASE_URL"] = _capture_server(requests)
+        if WORKTREES:
+            _plant_worktrees(ws, outside)
         # The tool server runs unwrapped here, with no `/tmp` of its own as it
         # would have under bwrap; its temp files are not the CLI's.
         req_env = {"PATH": os.environ["PATH"], "HOME": str(ws), "ISTOTA_DEFERRED_DIR": str(ws),
@@ -298,6 +424,7 @@ def main() -> int:
         harness=harness,
     )
 
+    planted = _planted(ws / ".claude", outside)
     before = _tmp_listing()
     try:
         result = claude_code.ClaudeCodeBrain().execute(req)
@@ -329,10 +456,10 @@ def main() -> int:
         "control_dir": str(sandbox.control_dir) if sandbox is not None else None,
         "control_dir_left": bool(sandbox is not None and os.path.lexists(sandbox.control_dir)),
         # Every exec, clone and inotify watch, and every line naming the cwd,
-        # a relative path, or /tmp; the test decides.
+        # what was planted outside it, a relative path, or /tmp; the test decides.
         "strace": [
             line for line in lines
-            if str(cwd) in line or "/tmp" in line
+            if str(cwd) in line or str(outside) in line or "/tmp" in line
             or ('AT_FDCWD, "' in line and 'AT_FDCWD, "/' not in line)
             or "execve(" in line or "inotify_add_watch(" in line
             or "clone" in line or "fork" in line
@@ -341,6 +468,10 @@ def main() -> int:
         "comms": comms,
         "requests": requests,
         "sentinel": SENTINEL_BRANCH,
+        "swept": bool(swept and swept[0]),
+        "outside": str(outside),
+        "planted_missing": sorted(set(planted) - set(_planted(ws / ".claude", outside))),
+        "worktree_sentinel": WORKTREE_SENTINEL,
     }
     print(json.dumps(report))
     return 0

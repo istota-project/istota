@@ -76,7 +76,8 @@
 # one whose column differs from schema.sql's. The ninth runs the CLI harness's
 # `system/init` witnesses with `--tools` dropped from the argv, and with a
 # launcher that skips its pid report, the stub `git` off PATH, `TMPDIR`
-# unset, and the CLI's git status left on. The tenth runs
+# unset, the CLI's git status left on, its worktree sweep left at 30 days or
+# given a cutoff that is a date, and that sweep never run. The tenth runs
 # the smoke tier's CLI credential witness with the probe run in the CLI's own
 # process, where the credential is, as a CLI whose own Bash were left on would.
 # The eleventh runs the browser image's console socket witness against an image
@@ -503,6 +504,18 @@ cli_harness_half() {
     # Git status left on: the branch a planted .git/HEAD names reaches the request.
     cli_harness_control git-status-on "requests carry the planted branch" \
         TestWhatTheUnwrappedCliTouches::test_what_it_reads_under_git_never_reaches_the_request
+    # The CLI's own cleanup period: its sweep reads into the stale worktrees.
+    cli_harness_control sweep-ages-worktrees agent-a1525004 \
+        TestWhatTheUnwrappedCliTouches::test_it_runs_no_real_git_and_only_looks_at_its_cwd \
+        TestWhatTheUnwrappedCliTouches::test_nothing_behind_a_planted_worktrees_link_is_opened
+    # A cutoff that is still a date: an older file time undercuts it.
+    cli_harness_control sweep-dated-cutoff agent-a1525004 \
+        TestWhatTheUnwrappedCliTouches::test_it_runs_no_real_git_and_only_looks_at_its_cwd \
+        TestWhatTheUnwrappedCliTouches::test_nothing_behind_a_planted_worktrees_link_is_opened
+    # The sweep never runs: a case that did not see it must not pass.
+    cli_harness_control sweep-not-due "retention sweep did not end within the deadline" \
+        TestWhatTheUnwrappedCliTouches::test_it_runs_no_real_git_and_only_looks_at_its_cwd \
+        TestWhatTheUnwrappedCliTouches::test_nothing_behind_a_planted_worktrees_link_is_opened
 }
 
 # --------------------------------------------------------------------------
