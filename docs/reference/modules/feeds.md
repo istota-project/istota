@@ -13,6 +13,7 @@ What the feed reader can read, how often it asks, and how long it keeps posts. T
 | `https://…` or `http://…` | RSS and Atom |
 | `tumblr:NAME` | A Tumblr blog, with an API key in the feed settings. Images, text, links and videos |
 | `arena:CHANNEL` | An Are.na channel. No key |
+| `gmail:LABEL` | The newsletters under one of your Gmail labels, a feed for each. Added [on a card of its own](#newsletters-from-gmail) or by the bot, not as a subscription |
 
 A user name and password in an address are sent to that host only. They are stored with the feed as they are, and are in the OPML export. Over plain `http`, anybody on the way can read them and the feed.
 
@@ -34,6 +35,48 @@ In the feed settings, behind the cog. Empty is the default.
 A feed can have an interval of its own. Saving writes the whole list: a feed that you took off the page is removed, with its posts. A save is refused when the list was changed elsewhere since the page read it. A changed address makes a new feed and removes the old one. The new one has the title that is in the dialog, so empty it to have the new feed's own.
 
 A title that you give a feed stays. Without one, the feed is shown by its address until the first read, and then has the feed's own title, which does not follow a later change by the feed. Empty the title and save to have the feed's own again after the next read. Are.na and Tumblr give none, so those are shown by their address.
+
+## Newsletters from Gmail
+
+A card in the feed settings. Its changes apply at once and are not part of Save. It needs [Google connected](../google-workspace.md) with Gmail at Read-only or more.
+
+| | |
+|---|---|
+| What is read | Mail under the labels you add, and only labels you made yourself. Mail in the trash or in spam is left out |
+| What changes in Gmail | Nothing. No mail is marked as read, moved or deleted |
+| First read | The last 30 days, 100 mails at most |
+| Check every | 15 minutes by default, from 5 minutes to 7 days, for each label |
+| One read | 50 mails of a label. The rest follow in the next run |
+| A feed | One for each newsletter, told apart by its `List-Id` header, or by the sender's address where there is none. The title is the name of the list or the sender in its first mail, and does not change by itself |
+| After a long pause | Gmail keeps its list of changes for a limited time. After that, Istota looks for the mail that came since its last full read, 500 at most. Older mail that got the label meanwhile is missed |
+| A mail that cannot be read | Tried three times, then left out and counted |
+| A label renamed in Gmail | Goes on working |
+| Another Google account | Noticed within a day. The label is looked up by its name, and read from the time of the last read |
+
+**What is under a label becomes readable to every task that can read your feeds.** That includes scheduled jobs and [briefings](../briefings.md#sources) that use them.
+
+Left out, by the subject and only where the mail has no `List-Id` header:
+
+| | |
+|---|---|
+| Sign-in codes, sign-in links and password resets | Always |
+| Receipts, invoices and payment notices | Unless "Skip receipts and payment notices" is off at the label |
+
+The subject is compared with English phrases. A mail in another language, or one that says it differently, is stored as an issue. [Sign-in mail from Istota itself](../messaging/email.md#mail-the-bot-does-not-read) is left out by other marks, also when it is attached to another mail. When those marks cannot be checked, nothing is stored and the read is tried again.
+
+| Action | Effect |
+|---|---|
+| Edit a label | A new category also moves the newsletters that are still in the old one |
+| Remove a label | Deletes its newsletters and all their issues, starred ones too |
+| Edit a newsletter | Changes its title or category |
+| Merge into | Moves the issues to another newsletter of the same label, which keeps its title and category. Stars and what you read stay. It cannot be undone |
+| Split | Sends later issues that contain a text to a new feed. The text has 4 characters or more, and capitals do not matter. It is looked for in the subject and the mail. Stored issues stay |
+| Remove a newsletter | Deletes its issues, starred ones too, and leaves out later ones |
+| Restore | Gives a removed newsletter an empty feed with its last title |
+
+An issue is cleaned for reading: layout tables, hidden text and tracking pictures go. The other pictures are loaded by your browser from the publisher's server. The date on the issue opens its web version, or the mail in Gmail if it has none.
+
+Without a working connection the labels and issues stay, and nothing new is read.
 
 ## What is deleted
 
@@ -97,7 +140,7 @@ A picture that a newer post showed already is hidden in the older one, with a no
 
 ## With the bot
 
-It can list, add and remove feeds, read posts, start a poll, and import and export OPML, without asking you first. A [scheduled job with limited network access](../sandbox.md#what-each-task-may-reach) cannot add a feed or import a list, and gets `egress_limited`, since it could choose an address that way that it may not reach.
+It can list, add and remove feeds, read posts, start a poll, and import and export OPML, without asking you first. With Gmail labels it can do the same, and restore, merge and split newsletters. A [scheduled job with limited network access](../sandbox.md#what-each-task-may-reach) cannot add a feed or import a list, and gets `egress_limited`, since it could choose an address that way that it may not reach.
 
 On another person's message in a shared room, your feeds are out of its reach.
 

@@ -31,17 +31,28 @@
   // Mounted per open, so the opening draft is the whole story.
   let draft = $state<FeedDraft>(untrack(() => ({ ...initial })));
   const adding = $derived(mode === 'add');
+  let urlError = $state('');
+
+  function submit() {
+    // The server refuses these with the whole list, long after this is closed.
+    if (/^\s*gmail(-newsletter)?:/i.test(draft.url)) {
+      urlError = 'Add a Gmail label under Newsletters from Gmail, further down this page.';
+      return false;
+    }
+    urlError = '';
+    onSubmit(draft);
+  }
 </script>
 
 <FormModal
   open={true}
   title={adding ? 'Add subscription' : 'Edit subscription'}
   submitLabel={adding ? 'Add' : 'Save'}
-  onSubmit={() => onSubmit(draft)}
+  onSubmit={submit}
   {onCancel}
 >
   <div class="vstack" style:--vstack-gap="var(--space-2)">
-    <Field label="URL">
+    <Field label="URL" error={urlError}>
       <Input
         type="text"
         placeholder={adding ? 'https://example.com/feed.xml | tumblr:user | arena:slug' : undefined}

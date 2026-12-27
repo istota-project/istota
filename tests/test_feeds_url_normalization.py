@@ -24,7 +24,10 @@ from istota.feeds.cli import cli
 from istota.feeds.models import (
     FeedRecord,
     detect_source_type,
+    is_newsletter_feed_url,
+    is_source_url,
     normalize_feed_url,
+    parse_gmail_source,
     provider_identifier,
 )
 from istota.feeds.poller import poll_feed
@@ -159,6 +162,48 @@ class TestDetectSourceType:
 
     def test_an_rss_url_is_still_rss(self):
         assert detect_source_type("https://example.com/feed.xml") == "rss"
+
+
+class TestGmailSource:
+    """``gmail:<label>`` names a source. A label is free text, so none of the
+    provider identifier rules may cut it."""
+
+    @pytest.mark.parametrize("raw, expected", [
+        ("gmail:Newsletters", "gmail:Newsletters"),
+        ("  GMAIL: Newsletters \n", "gmail:Newsletters"),
+        ("gmail:News/Weekly reads", "gmail:News/Weekly reads"),
+        ("gmail:/odd/", "gmail:/odd/"),
+        ("gmail:Read? #2", "gmail:Read? #2"),
+        ("gmail:reads @ home", "gmail:reads @ home"),
+        ("gmail:", ""),
+        ("gmail:   ", ""),
+        ("gmail:Harbour@Example.com", ""),
+    ])
+    def test_the_label_is_kept_whole(self, raw, expected):
+        assert normalize_feed_url(raw) == expected
+
+    def test_parse_gives_the_label(self):
+        assert parse_gmail_source("Gmail:News/Weekly?") == "News/Weekly?"
+
+    def test_an_address_is_refused_with_the_way_to_do_it(self):
+        with pytest.raises(ValueError, match="add a Gmail filter"):
+            parse_gmail_source("gmail:harbour@example.com")
+
+    @pytest.mark.parametrize("raw", ["gmail:", "Newsletters", "gmail-newsletter:3", "", None])
+    def test_a_value_with_no_label_is_refused(self, raw):
+        with pytest.raises(ValueError):
+            parse_gmail_source(raw)
+
+    def test_a_source_and_a_newsletter_feed_are_told_apart(self):
+        assert is_source_url(" Gmail:Newsletters")
+        assert not is_source_url("gmail-newsletter:3")
+        assert not is_source_url("https://example.com/gmail:x")
+        assert is_newsletter_feed_url("Gmail-Newsletter:3")
+        assert not is_newsletter_feed_url("gmail:Newsletters")
+
+    def test_both_are_of_the_gmail_type(self):
+        assert detect_source_type("GMAIL:Newsletters") == "gmail"
+        assert detect_source_type("gmail-newsletter:3") == "gmail"
 
 
 class TestThePollReachesTheRealChannel:

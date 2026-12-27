@@ -451,7 +451,8 @@
     "storage",
     "polling",
     "retention",
-    "content"
+    "content",
+    "newsletters-from-gmail"
   ],
   "/development/internals/health/": [
     "storage",
@@ -2158,7 +2159,8 @@
     "move-your-subscriptions-in-or-out",
     "unsubscribe",
     "check-that-it-worked",
-    "related"
+    "related",
+    "add-newsletters-from-gmail"
   ],
   "/how-to/records/import-bank-transactions/": [
     "get-the-file",
@@ -2694,7 +2696,8 @@
     "a-link-from-chat",
     "where-it-can-be-used",
     "what-is-stored",
-    "used-by"
+    "used-by",
+    "newsletters-for-the-feed-reader"
   ],
   "/reference/groups/": [
     "what-a-group-has",
@@ -2821,7 +2824,8 @@
     "in-the-reader",
     "what-the-author-of-a-feed-can-do",
     "with-the-bot",
-    "used-by"
+    "used-by",
+    "newsletters-from-gmail"
   ],
   "/reference/modules/health/": [
     "who-can-see-it",

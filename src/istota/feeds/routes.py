@@ -16,11 +16,15 @@ import hashlib
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from istota.feeds import db as feeds_db
+from istota.feeds import gmail_access, sources
 from istota.feeds._loader import UserNotFoundError, resolve_for_user
 from istota.feeds._migrate import ensure_initialised
 from istota.feeds.image_dedupe import (
@@ -30,21 +34,28 @@ from istota.feeds.image_dedupe import (
     plan_suppression,
 )
 from istota.feeds.models import (
+    GMAIL_SOURCE_SCHEME,
     FeedsContext,
+    NewsletterRecord,
+    SourceRecord,
     default_poll_interval_for,
     detect_source_type,
     http_image_url,
+    is_newsletter_feed_url,
+    is_source_url,
     normalize_feed_url,
     safe_http_url,
 )
 from istota.feeds.retention import resolve_max_entries_per_feed
 from istota.feeds.sanitize import image_identity, sanitize_html
+from istota.mail.gmail_api import GmailError
 from istota.webui.request_guards import BodyError, read_bounded_upload
 from istota.webui.router_stubs import (  # noqa: F401
     make_get_user_context,
     require_auth,  # re-exported: `webui/app.py` keys `dependency_overrides` on it
     verify_origin,
 )
+from istota.webui.settings_http import request_config
 
 
 logger = logging.getLogger("istota.feeds.routes")
@@ -482,15 +493,17 @@ async def api_get_config(ctx: FeedsContext = Depends(get_user_context)):
             revision = _config_revision(conn)
             cats = feeds_db.list_categories(conn)
             feeds = feeds_db.list_feeds(conn)
+            subscriptions = feeds_db.list_subscriptions(conn)
             default_interval = feeds_db.get_default_poll_interval(conn)
             image_dedupe_window = feeds_db.get_image_dedupe_window_days(conn)
             retention_days = feeds_db.get_entry_retention_days(conn)
             max_entries = feeds_db.get_max_entries_per_feed(conn)
             total_entries = feeds_db.count_entries(conn)
             unread = feeds_db.count_entries(conn, status="unread")
+            polled = [*feeds, *sources.list_sources(conn)]
         cfg = _config_payload_from_db(
             cats,
-            feeds,
+            subscriptions,
             default_interval,
             image_dedupe_window,
             entry_retention_days=retention_days,
@@ -506,7 +519,7 @@ async def api_get_config(ctx: FeedsContext = Depends(get_user_context)):
             # on no surface at all (ISSUE-347).
             "throttled_feeds": sum(1 for f in feeds if f.last_throttled_at),
             "last_poll_at": max(
-                (f.last_fetched_at for f in feeds if f.last_fetched_at),
+                (p.last_fetched_at for p in polled if p.last_fetched_at),
                 default=None,
             ),
         }
@@ -518,7 +531,7 @@ async def api_get_config(ctx: FeedsContext = Depends(get_user_context)):
                 "error_count": f.error_count,
                 "last_throttled_at": f.last_throttled_at,
             }
-            for f in feeds
+            for f in subscriptions
         ]
         return cfg, revision, diagnostics, feed_state
 
@@ -539,6 +552,7 @@ async def api_put_config(
 ):
     """Replace the user's subscriptions with the request body. Wholesale-
     replace semantics: feeds and categories not in the payload are removed.
+    The feeds a source made are outside it, and are neither read nor removed.
 
     ``revision`` is what the page's GET returned. A save without one, or with
     one the stored list has moved past, is refused before anything is written:
@@ -599,20 +613,24 @@ async def api_refresh(
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
 ):
-    """Mark every feed due now. The scheduled job ``_module.feeds.run_scheduled``
+    """Mark every feed and source due now, except the feeds a source makes, which
+    are not polled themselves. The scheduled job ``_module.feeds.run_scheduled``
     (cron ``*/5``) picks them up out-of-process — keeping the long sequential
     poll out of the web request lifecycle so shutdown is fast and one user's
     refresh can't tie up uvicorn workers.
     """
 
-    def _reset() -> int:
+    def _reset() -> tuple[int, int]:
         with feeds_db.connect(ctx.db_path) as conn:
-            cur = conn.execute("UPDATE feeds SET next_poll_at = NULL")
+            cur = conn.execute("UPDATE feeds SET next_poll_at = NULL WHERE source_id IS NULL")
+            labels = sources.make_due(conn, release_claim=False)
             conn.commit()
-            return cur.rowcount or 0
+            return cur.rowcount or 0, len(labels)
 
-    queued = await asyncio.to_thread(_reset)
-    return {"status": "queued", "feeds_queued": queued}
+    feeds_queued, sources_queued = await asyncio.to_thread(_reset)
+    return {
+        "status": "queued", "feeds_queued": feeds_queued, "sources_queued": sources_queued,
+    }
 
 
 OPML_IMPORT_MAX_BYTES = 5 * 1024 * 1024
@@ -653,9 +671,406 @@ async def api_import_opml(
         "status": "ok",
         "feeds_added": result.feeds_added,
         "feeds_updated": result.feeds_updated,
+        "feeds_skipped": result.feeds_skipped,
         "categories_added": result.categories_added,
         "rewritten_bridger_urls": result.rewritten_bridger_urls,
     }
+
+
+# ---------------------------------------------------------------------------
+# Sources — newsletters from Gmail
+#
+# These act at once and are not part of the save above. A change answers with
+# the source as it then stands, in the shape the list has. The mailbox and a
+# newsletter's identity are in no answer, since both are mail addresses.
+# ---------------------------------------------------------------------------
+
+
+# As many as SQLite can bind; more is an error in the driver.
+_MAX_ID = 2**63 - 1
+RowId = Annotated[int, Path(ge=1, le=_MAX_ID)]
+
+
+class _NoGmail(Exception):
+    """Gmail was not read. ``reason`` is a key of `gmail_access.ERROR_TEXTS`."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _newsletter_payload(newsletter: NewsletterRecord, slugs: dict[int, str]) -> dict:
+    return {
+        "id": newsletter.id,
+        "feed_id": newsletter.feed_id,
+        "title": newsletter.title,
+        "category": slugs.get(newsletter.category_id or 0),
+        "match_text": newsletter.match_text,
+        "last_issue_at": newsletter.last_issue_at,
+        "removed": newsletter.removed,
+    }
+
+
+def _source_payload(
+    conn: sqlite3.Connection, source: SourceRecord, slugs: dict[int, str],
+) -> dict:
+    return {
+        "id": source.id,
+        "label_id": source.label_id,
+        "label": source.label_name,
+        "category": slugs.get(source.category_id or 0),
+        "poll_interval_minutes": source.poll_interval_minutes,
+        "skip_transactional": source.skip_transactional,
+        "last_fetched_at": source.last_fetched_at,
+        "last_throttled_at": source.last_throttled_at,
+        "last_error": source.last_error,
+        "last_error_reason": source.last_error_reason,
+        "error_count": source.error_count,
+        "skipped": {
+            "transactional": source.skipped_transactional,
+            "auth": source.skipped_auth,
+            "unreadable": source.skipped_unreadable,
+        },
+        "newsletters": [
+            _newsletter_payload(n, slugs) for n in sources.list_newsletters(conn, source.id)
+        ],
+    }
+
+
+async def _json_object(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise sources.SourceError("The request must be a JSON object.")
+    return body
+
+
+def _text(body: dict, key: str) -> str:
+    value = body.get(key)
+    if not isinstance(value, str):
+        raise sources.SourceError(f"{key} must be text.")
+    return value
+
+
+def _source_settings(body: dict) -> dict:
+    """The settings a request names, apart from the category, by type alone."""
+    given: dict = {}
+    if "poll_interval_minutes" in body:
+        minutes = body["poll_interval_minutes"]
+        if isinstance(minutes, bool) or not isinstance(minutes, int):
+            raise sources.SourceError("poll_interval_minutes must be a whole number.")
+        given["poll_interval_minutes"] = minutes
+    if "skip_transactional" in body:
+        if not isinstance(body["skip_transactional"], bool):
+            raise sources.SourceError("skip_transactional must be true or false.")
+        given["skip_transactional"] = body["skip_transactional"]
+    return given
+
+
+def _named_category(conn: sqlite3.Connection, body: dict) -> dict:
+    """``{"category_id": …}`` when the request names a category, else ``{}``.
+
+    ``null`` is no category. Only a saved one will do: the settings page's
+    draft may hold others.
+    """
+    if "category" not in body:
+        return {}
+    if body["category"] is None:
+        return {"category_id": None}
+    category = feeds_db.get_category_by_slug(conn, _text(body, "category"))
+    if category is None:
+        raise sources.SourceError("There is no such category. Save it first, or pick another.")
+    return {"category_id": category.id}
+
+
+def _refused_source_change(error: Exception) -> JSONResponse:
+    """The answer to a request for a source that did not go through."""
+    if isinstance(error, _NoGmail):
+        # 409 for what the user has to put right, 502 for what passes by itself.
+        status = 409 if error.reason in gmail_access.ACCESS_REASONS else 502
+        return JSONResponse(
+            {"error": gmail_access.ERROR_TEXTS[error.reason], "code": error.reason},
+            status_code=status,
+        )
+    if isinstance(error, LookupError):
+        return JSONResponse(
+            {"error": "There is no such label or newsletter."}, status_code=404,
+        )
+    return JSONResponse({"error": str(error)}, status_code=400)
+
+
+async def _change_source(
+    ctx: FeedsContext, work: Callable[[sqlite3.Connection], int], *, status: str = "ok",
+) -> dict | JSONResponse:
+    """Run ``work``, which returns the source's id, in one transaction."""
+
+    def _apply() -> dict:
+        with feeds_db.connect(ctx.db_path) as conn:
+            # The lock before the first read, so that a poll's issue is stored
+            # either before the change or after it.
+            conn.execute("BEGIN IMMEDIATE")
+            source = sources.get_source(conn, work(conn))
+            if source is None:
+                raise LookupError
+            slugs = {c.id: c.slug for c in feeds_db.list_categories(conn)}
+            payload = _source_payload(conn, source, slugs)
+            conn.commit()
+        return payload
+
+    try:
+        payload = await asyncio.to_thread(_apply)
+    except (LookupError, sources.SourceError) as e:
+        return _refused_source_change(e)
+    return {"status": status, "source": payload}
+
+
+async def _change_newsletter(
+    ctx: FeedsContext, source_id: int, newsletter_id: int,
+    work: Callable[[sqlite3.Connection], object],
+) -> dict | JSONResponse:
+    """:func:`_change_source`, for a newsletter that is this source's own."""
+
+    def _checked(conn: sqlite3.Connection) -> int:
+        newsletter = sources.get_newsletter(conn, newsletter_id)
+        if newsletter is None or newsletter.source_id != source_id:
+            raise LookupError
+        work(conn)
+        return source_id
+
+    return await _change_source(ctx, _checked)
+
+
+def _own_gmail_labels(config, user_id: str) -> list[dict]:
+    """The user's labels as Gmail has them now. Raises :class:`_NoGmail`."""
+    access = gmail_access.mint_read_token(config, user_id)
+    if access.token is None:
+        raise _NoGmail(access.refused or "token_error")
+    try:
+        return gmail_access.own_labels(access.token)
+    except GmailError as e:
+        raise _NoGmail(gmail_access.failure_reason(e)) from None
+
+
+@router.get("/sources")
+async def api_sources(
+    ctx: FeedsContext = Depends(get_user_context), config=Depends(request_config),
+):
+    """The sources with their newsletters, the saved categories and ``access``,
+    which is what is on record: this is a page load, and Google is not asked."""
+
+    def _read() -> dict:
+        refused = gmail_access.access_refusal(config, ctx.user_id)
+        with feeds_db.connect(ctx.db_path) as conn:
+            conn.execute("BEGIN")
+            categories = feeds_db.list_categories(conn)
+            slugs = {c.id: c.slug for c in categories}
+            found = [_source_payload(conn, s, slugs) for s in sources.list_sources(conn)]
+        return {
+            "access": refused or "ok",
+            "categories": [{"slug": c.slug, "title": c.title} for c in categories],
+            "sources": found,
+        }
+
+    return await asyncio.to_thread(_read)
+
+
+@router.get("/sources/gmail/labels")
+async def api_gmail_labels(
+    ctx: FeedsContext = Depends(get_user_context), config=Depends(request_config),
+):
+    try:
+        labels = await asyncio.to_thread(_own_gmail_labels, config, ctx.user_id)
+    except _NoGmail as e:
+        return _refused_source_change(e)
+    labels.sort(key=lambda label: label["name"].casefold())
+    return {"labels": [{"id": label["id"], "name": label["name"]} for label in labels]}
+
+
+@router.post("/sources")
+async def api_add_source(
+    request: Request,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
+):
+    """Add a label. Its name is the one Gmail gives for the id, never the page's."""
+    try:
+        body = await _json_object(request)
+        label_id = _text(body, "label_id")
+        given = _source_settings(body)
+        labels = await asyncio.to_thread(_own_gmail_labels, config, ctx.user_id)
+    except (_NoGmail, sources.SourceError) as e:
+        return _refused_source_change(e)
+    label = next((label for label in labels if label["id"] == label_id), None)
+    if label is None:
+        return JSONResponse(
+            {
+                "error": "This label is no longer in Gmail. Pick another.",
+                "code": "label_not_found",
+            },
+            status_code=400,
+        )
+
+    def _add(conn: sqlite3.Connection) -> int:
+        try:
+            return sources.add_source(
+                conn, f"{GMAIL_SOURCE_SCHEME}{label['name']}", label_id=label_id,
+                **given, **_named_category(conn, body),
+            ).id
+        except ValueError as e:
+            # A label named like an address is refused with a plain ValueError.
+            raise sources.SourceError(str(e)) from None
+
+    return await _change_source(ctx, _add)
+
+
+@router.patch("/sources/{source_id}")
+async def api_update_source(
+    source_id: RowId,
+    request: Request,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+):
+    """Change the settings the body names: category, interval, skip setting."""
+    try:
+        body = await _json_object(request)
+        given = _source_settings(body)
+    except sources.SourceError as e:
+        return _refused_source_change(e)
+    return await _change_source(ctx, lambda conn: sources.update_source(
+        conn, source_id, **given, **_named_category(conn, body),
+    ).id)
+
+
+@router.delete("/sources/{source_id}")
+async def api_delete_source(
+    source_id: RowId,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+):
+    """Remove a source with its feeds and their entries. Gmail keeps the mail."""
+
+    def _delete() -> bool:
+        with feeds_db.connect(ctx.db_path) as conn:
+            deleted = sources.delete_source(conn, source_id)
+            conn.commit()
+        return deleted
+
+    if not await asyncio.to_thread(_delete):
+        return _refused_source_change(LookupError())
+    return {"status": "ok"}
+
+
+@router.post("/sources/{source_id}/refresh")
+async def api_refresh_source(
+    source_id: RowId,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+):
+    """Have the next scheduled run read this source."""
+
+    def _due(conn: sqlite3.Connection) -> int:
+        sources.make_due(conn, source_id, release_claim=False)
+        return source_id
+
+    return await _change_source(ctx, _due, status="queued")
+
+
+@router.patch("/sources/{source_id}/newsletters/{newsletter_id}")
+async def api_update_newsletter(
+    source_id: RowId,
+    newsletter_id: RowId,
+    request: Request,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+):
+    """Change a newsletter's title or category, whichever the body names."""
+    try:
+        body = await _json_object(request)
+        given = {"title": _text(body, "title")} if "title" in body else {}
+    except sources.SourceError as e:
+        return _refused_source_change(e)
+    return await _change_newsletter(
+        ctx, source_id, newsletter_id,
+        lambda conn: sources.update_newsletter(
+            conn, newsletter_id, **given, **_named_category(conn, body),
+        ),
+    )
+
+
+@router.post("/sources/{source_id}/newsletters/{newsletter_id}/remove")
+async def api_remove_newsletter(
+    source_id: RowId,
+    newsletter_id: RowId,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+):
+    return await _change_newsletter(
+        ctx, source_id, newsletter_id,
+        lambda conn: sources.remove_newsletter(
+            conn, newsletter_id, now=datetime.now(timezone.utc),
+        ),
+    )
+
+
+@router.post("/sources/{source_id}/newsletters/{newsletter_id}/restore")
+async def api_restore_newsletter(
+    source_id: RowId,
+    newsletter_id: RowId,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+):
+    return await _change_newsletter(
+        ctx, source_id, newsletter_id,
+        lambda conn: sources.restore_newsletter(conn, newsletter_id),
+    )
+
+
+@router.post("/sources/{source_id}/newsletters/{newsletter_id}/merge")
+async def api_merge_newsletter(
+    source_id: RowId,
+    newsletter_id: RowId,
+    request: Request,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+):
+    """Move the newsletter into the feed of ``into``, another one of this source."""
+    try:
+        into = (await _json_object(request)).get("into")
+        if isinstance(into, bool) or not isinstance(into, int):
+            raise sources.SourceError("into must be a newsletter's id.")
+    except sources.SourceError as e:
+        return _refused_source_change(e)
+    if not 0 < into <= _MAX_ID:
+        return _refused_source_change(LookupError())
+    return await _change_newsletter(
+        ctx, source_id, newsletter_id,
+        lambda conn: sources.merge_newsletter(conn, newsletter_id, into=into),
+    )
+
+
+@router.post("/sources/{source_id}/newsletters/{newsletter_id}/split")
+async def api_split_newsletter(
+    source_id: RowId,
+    newsletter_id: RowId,
+    request: Request,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+):
+    """Send later issues that contain ``match_text`` to a new feed, ``title``."""
+    try:
+        body = await _json_object(request)
+        match_text, title = _text(body, "match_text"), _text(body, "title")
+    except sources.SourceError as e:
+        return _refused_source_change(e)
+    return await _change_newsletter(
+        ctx, source_id, newsletter_id,
+        lambda conn: sources.split_newsletter(
+            conn, newsletter_id, match_text=match_text, title=title,
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -675,6 +1090,8 @@ def _validate_feeds_config(cfg: dict) -> str | None:
         raw_url = str(f.get("url") or "").strip()
         if not raw_url:
             return "every feed needs a non-empty url"
+        if is_source_url(raw_url) or is_newsletter_feed_url(raw_url):
+            return "A Gmail label is added under Newsletters from Gmail, not as a subscription."
         # A provider identifier that normalizes away — `arena:`, `arena:/` —
         # is refused here rather than skipped in the apply loop (ISSUE-432).
         # The save is wholesale-replace, so a skipped feed is also a *deleted*
@@ -816,7 +1233,8 @@ def _config_revision(conn: sqlite3.Connection) -> str:
     Covers every value the save replaces, but not an RSS feed's title or site:
     a poll fills an empty title and follows the feed's site, so counting them
     would refuse a save because a poll ran. A title changed elsewhere since
-    the page was read is therefore written back as the page has it.
+    the page was read is therefore written back as the page has it. Nor does
+    it cover a source's feeds, which appear by themselves and are not saved.
     """
     feeds = conn.execute(
         """
@@ -824,6 +1242,7 @@ def _config_revision(conn: sqlite3.Connection) -> str:
                CASE WHEN f.source_type = 'rss' THEN NULL ELSE f.title END,
                CASE WHEN f.source_type = 'rss' THEN NULL ELSE f.site_url END
         FROM feeds f LEFT JOIN feed_categories c ON c.id = f.category_id
+        WHERE f.source_id IS NULL
         ORDER BY f.url
         """
     ).fetchall()
@@ -987,7 +1406,7 @@ def _apply_config_to_db(
             else:
                 feeds_updated += 1
 
-        for feed in feeds_db.list_feeds(conn):
+        for feed in feeds_db.list_subscriptions(conn):
             if feed.url not in payload_urls:
                 feeds_db.delete_feed(conn, feed.url)
                 feeds_removed += 1

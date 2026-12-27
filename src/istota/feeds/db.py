@@ -27,6 +27,8 @@ from istota.feeds.models import (
     CategoryRecord,
     EntryRecord,
     FeedRecord,
+    FetchedItem,
+    http_image_url,
     is_http_url,
     media_type_for_url,
     normalize_feed_url,
@@ -42,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 # Raise this with every schema change: a database already at it skips the
 # schema pass, SCHEMA_SQL included.
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 
 _FTS_STATEMENTS = (
@@ -66,6 +68,59 @@ _FTS_STATEMENTS = (
         INSERT INTO feed_entries_fts(rowid, title, author, content_text)
         VALUES (new.id, new.title, new.author, new.content_text);
     END""",
+)
+
+
+# Sources (schema v13): one row polled once, making one feed per newsletter.
+_SOURCE_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS feed_sources (
+        id INTEGER PRIMARY KEY,
+        -- gmail:<label name as added>. A rename in Gmail changes label_name only.
+        url TEXT NOT NULL UNIQUE,
+        provider TEXT NOT NULL,
+        label_id TEXT,
+        label_name TEXT NOT NULL,
+        mailbox TEXT,
+        category_id INTEGER REFERENCES feed_categories(id) ON DELETE SET NULL,
+        skip_transactional INTEGER NOT NULL DEFAULT 1,
+        -- The cursor: every message before it is stored, dropped or queued.
+        history_id TEXT,
+        last_read_at TEXT,
+        skipped_transactional INTEGER NOT NULL DEFAULT 0,
+        skipped_auth INTEGER NOT NULL DEFAULT 0,
+        skipped_unreadable INTEGER NOT NULL DEFAULT 0,
+        poll_interval_minutes INTEGER NOT NULL DEFAULT 15,
+        next_poll_at TEXT,
+        poll_claimed_until TEXT,
+        last_fetched_at TEXT,
+        last_throttled_at TEXT,
+        last_error TEXT,
+        last_error_reason TEXT,
+        error_count INTEGER NOT NULL DEFAULT 0
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS idx_feed_sources_label
+        ON feed_sources(provider, label_id) WHERE label_id IS NOT NULL""",
+    """CREATE TABLE IF NOT EXISTS feed_newsletters (
+        id INTEGER PRIMARY KEY,
+        source_id INTEGER NOT NULL REFERENCES feed_sources(id) ON DELETE CASCADE,
+        -- list:<id> or from:<address>
+        identity TEXT NOT NULL,
+        match_text TEXT NOT NULL DEFAULT '',
+        -- The feed's last title, for a restore.
+        title TEXT NOT NULL,
+        feed_id INTEGER REFERENCES feeds(id) ON DELETE SET NULL,
+        removed_at TEXT,
+        UNIQUE (source_id, identity, match_text)
+    )""",
+    """CREATE TABLE IF NOT EXISTS feed_source_queue (
+        source_id INTEGER NOT NULL REFERENCES feed_sources(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        queued_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (source_id, message_id)
+    )""",
+    """CREATE INDEX IF NOT EXISTS idx_feeds_source
+        ON feeds(source_id) WHERE source_id IS NOT NULL""",
 )
 
 
@@ -101,6 +156,9 @@ CREATE TABLE IF NOT EXISTS feeds (
     last_error TEXT,
     error_count INTEGER NOT NULL DEFAULT 0,
     poll_interval_minutes INTEGER NOT NULL DEFAULT 30,
+    -- The source that made this feed, for a newsletter's; NULL for every feed
+    -- the user subscribed to.
+    source_id INTEGER REFERENCES feed_sources(id) ON DELETE CASCADE,
     next_poll_at TEXT
 );
 
@@ -193,7 +251,7 @@ CREATE TABLE IF NOT EXISTS schema_meta (
 """
 
 
-SCHEMA_SQL += "\n" + ";\n".join(_FTS_STATEMENTS) + ";\n"
+SCHEMA_SQL += "\n" + ";\n".join(_SOURCE_STATEMENTS + _FTS_STATEMENTS) + ";\n"
 
 
 def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
@@ -674,6 +732,19 @@ def _migrate_v11_to_v12(conn: sqlite3.Connection) -> None:
             )
 
 
+def _migrate_v12_to_v13(conn: sqlite3.Connection) -> None:
+    """Add the source tables and ``feeds.source_id`` (ISSUE-1524).
+
+    Additive: every existing feed keeps NULL, which reads as "subscribed to by
+    the user", and is polled and saved as before.
+    """
+    sqlite_util.add_columns(conn, "feeds", {
+        "source_id": "INTEGER REFERENCES feed_sources(id) ON DELETE CASCADE",
+    })
+    for statement in _SOURCE_STATEMENTS:
+        conn.execute(statement)
+
+
 _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -686,6 +757,7 @@ _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (10, _migrate_v9_to_v10),
     (11, _migrate_v10_to_v11),
     (12, _migrate_v11_to_v12),
+    (13, _migrate_v12_to_v13),
 ]
 
 
@@ -859,20 +931,22 @@ def upsert_feed(
     source_type: str,
     category_id: int | None,
     poll_interval_minutes: int,
+    source_id: int | None = None,
 ) -> int:
     """Insert or update a feed by URL. Returns the row id.
 
     No title, or one :func:`given_title` refuses, leaves a stored one alone.
     Doesn't touch fetch state (etag, last_modified, error_count) — those are
-    owned by the poller.
+    owned by the poller. ``source_id`` is set when the row is made and never
+    changed after.
     """
     cur = conn.execute(
         """
         INSERT INTO feeds(
             url, title, site_url, source_type, category_id,
-            poll_interval_minutes
+            poll_interval_minutes, source_id
         )
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(url) DO UPDATE SET
             title = COALESCE(excluded.title, feeds.title),
             site_url = COALESCE(excluded.site_url, feeds.site_url),
@@ -883,7 +957,7 @@ def upsert_feed(
         """,
         (
             url, given_title(title, url), safe_http_url(site_url), source_type,
-            category_id, poll_interval_minutes,
+            category_id, poll_interval_minutes, source_id,
         ),
     )
     return int(cur.fetchone()["id"])
@@ -931,6 +1005,11 @@ def list_feeds(conn: sqlite3.Connection) -> list[FeedRecord]:
         "SELECT * FROM feeds ORDER BY title COLLATE NOCASE, url"
     ).fetchall()
     return [_row_to_feed(r) for r in rows]
+
+
+def list_subscriptions(conn: sqlite3.Connection) -> list[FeedRecord]:
+    """The feeds the user subscribed to: all but those a source made."""
+    return [feed for feed in list_feeds(conn) if feed.source_id is None]
 
 
 def feeds_due_for_poll(
@@ -1006,18 +1085,34 @@ def rekey_entry(conn: sqlite3.Connection, feed_id: int, old_guid: str, new_guid:
 
 
 def has_due_feeds(conn: sqlite3.Connection, now: datetime | None = None) -> bool:
-    """Whether :func:`feeds_due_for_poll` would return anything.
+    """Whether :func:`feeds_due_for_poll` or ``sources.sources_due_for_poll``
+    would return anything.
 
     The scheduler asks this before it queues a ``run-scheduled`` task, so a
-    tick with nothing due costs one read rather than a task (#933).
+    tick with nothing due costs one read rather than a task (#933). A source
+    with messages still queued is due already, unless it is waiting out an
+    error, so the queue is not asked.
     """
-    where, params = _due_for_poll_where(now)
-    row = conn.execute(f"SELECT 1 FROM feeds WHERE {where} LIMIT 1", params).fetchone()
-    return row is not None
+    now = now or datetime.now(timezone.utc)
+    feeds_where, feeds_params = _due_for_poll_where(now)
+    sources_where, sources_params = due_and_unclaimed_where(now)
+    row = conn.execute(
+        f"SELECT EXISTS (SELECT 1 FROM feeds WHERE {feeds_where}) "
+        f"OR EXISTS (SELECT 1 FROM feed_sources WHERE {sources_where})",
+        (*feeds_params, *sources_params),
+    ).fetchone()
+    return bool(row[0])
 
 
 def _due_for_poll_where(now: datetime | None) -> tuple[str, tuple[str, str]]:
-    """The due-and-unclaimed predicate shared by the two readers above."""
+    """Which feeds a poll may take: due, unclaimed, and not made by a source,
+    which is what gets polled for those."""
+    where, params = due_and_unclaimed_where(now)
+    return f"{where} AND source_id IS NULL", params
+
+
+def due_and_unclaimed_where(now: datetime | None) -> tuple[str, tuple[str, str]]:
+    """The due-and-unclaimed predicate, for ``feeds`` and ``feed_sources`` alike."""
     now = now or datetime.now(timezone.utc)
     # Both comparisons are lexical on ISO strings, so an offset other than
     # +00:00 compares wrong by that offset — eastward a live claim reads as
@@ -1043,7 +1138,7 @@ def claim_feed_for_poll(
     One conditional update, committed before the caller's network call, so a
     competing process sees the claim rather than fetching the same feed. It
     succeeds only when the feed is due and its claim is null or expired — the
-    same two predicates :func:`feeds_due_for_poll` filters on, restated here
+    same predicate :func:`feeds_due_for_poll` filters on, applied again here
     because the interval between that SELECT and the fetch is precisely the
     race this closes.
 
@@ -1059,17 +1154,11 @@ def claim_feed_for_poll(
     # a lease that reader misjudges by exactly that offset — which for an
     # eastward one means two processes fetching the same feed, the race this
     # function exists to close.
-    iso = _utc_iso(now)
+    where, params = _due_for_poll_where(now)
     until = _utc_iso(now + timedelta(seconds=lease_seconds))
     cur = conn.execute(
-        """
-        UPDATE feeds
-        SET poll_claimed_until = ?
-        WHERE id = ?
-          AND (next_poll_at IS NULL OR next_poll_at <= ?)
-          AND (poll_claimed_until IS NULL OR poll_claimed_until <= ?)
-        """,
-        (until, feed_id, iso, iso),
+        f"UPDATE feeds SET poll_claimed_until = ? WHERE id = ? AND {where}",
+        (until, feed_id, *params),
     )
     conn.commit()
     return bool(cur.rowcount)
@@ -1588,6 +1677,33 @@ def mark_entries_seen(
     return updated
 
 
+def entry_record(feed_id: int, item: FetchedItem, *, fetched_at: str) -> EntryRecord:
+    """A fetched item as the row to store, unread.
+
+    Every provider's URLs pass the same scheme check here, at the one seam they
+    all reach, so a `javascript:` link from a hostile feed is never stored
+    (ISSUE-774).
+    """
+    return EntryRecord(
+        id=0,
+        feed_id=feed_id,
+        guid=item.guid,
+        title=item.title,
+        url=safe_http_url(item.url),
+        author=item.author,
+        content_html=item.content_html,
+        content_text=item.content_text,
+        image_urls=[url for url in map(http_image_url, item.image_urls) if url],
+        embed_url=safe_http_url(item.embed_url),
+        file_url=safe_http_url(item.file_url),
+        media_url=safe_http_url(item.media_url),
+        media_type=item.media_type if safe_http_url(item.media_url) else None,
+        published_at=normalize_published_at(item.published_at, fetched_at),
+        fetched_at=fetched_at,
+        status="unread",
+    )
+
+
 def insert_entries(
     conn: sqlite3.Connection,
     feed_id: int,
@@ -2104,6 +2220,7 @@ def _row_to_feed(row: sqlite3.Row) -> FeedRecord:
         poll_claimed_until=(
             row["poll_claimed_until"] if "poll_claimed_until" in row.keys() else None
         ),
+        source_id=row["source_id"] if "source_id" in row.keys() else None,
     )
 
 

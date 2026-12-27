@@ -3584,6 +3584,204 @@ function feedsConfigResponse() {
   };
 }
 
+// The Gmail labels of the feeds settings page. `VITE_MOCK_GMAIL_FEEDS` picks what
+// it opens on: `empty` (no labels yet), `not_connected`, `access_not_granted` or
+// `reconnect_needed`; unset is two labels, one of them failing. Without a
+// restart, open `/istota/api/feeds/sources/mock-state?access=<reason>&labels=none`
+// in the browser and load the page again. Both are optional: `access` is `ok`, a
+// reason above or `fail` (the card's own load fails), and `labels=none` drops the
+// labels. Each such request starts from the seed again.
+interface MockNewsletter {
+  id: number;
+  feed_id: number | null;
+  title: string;
+  category: string | null;
+  match_text: string;
+  last_issue_at: string | null;
+  removed: boolean;
+}
+const MOCK_GMAIL_LABELS = [
+  { id: 'Label_11', name: 'Newsletters' },
+  { id: 'Label_12', name: 'Work/Suppliers/Trade press and association bulletins, weekly' },
+  { id: 'Label_13', name: 'Recipes' },
+  { id: 'Label_14', name: 'Travel' },
+];
+
+function mockGmailSources() {
+  let nextId = 900;
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
+  function newsletter(title: string, changes: Partial<MockNewsletter> = {}): MockNewsletter {
+    const id = ++nextId;
+    return {
+      id,
+      feed_id: id + 1000,
+      title,
+      category: 'blogs',
+      match_text: '',
+      last_issue_at: ago(30),
+      removed: false,
+      ...changes,
+    };
+  }
+  function label(id: string, changes: Record<string, unknown> = {}) {
+    return {
+      id: ++nextId,
+      label_id: id as string | null,
+      label: MOCK_GMAIL_LABELS.find((l) => l.id === id)?.name ?? id,
+      category: 'blogs' as string | null,
+      poll_interval_minutes: 15,
+      skip_transactional: true,
+      last_fetched_at: null as string | null,
+      last_throttled_at: null as string | null,
+      last_error: null as string | null,
+      last_error_reason: null as string | null,
+      error_count: 0,
+      skipped: { transactional: 0, auth: 0, unreadable: 0 },
+      newsletters: [] as MockNewsletter[],
+      ...changes,
+    };
+  }
+  function seed() {
+    const merged = newsletter('The Harbour Letter', { last_issue_at: ago(3) });
+    return [
+      label('Label_11', {
+        last_fetched_at: ago(0.1),
+        skipped: { transactional: 3, auth: 1, unreadable: 2 },
+        newsletters: [
+          newsletter(
+            'A very long newsletter title that its publisher writes out in full every single week, with the subtitle and the name of the town',
+            { last_issue_at: ago(200), category: 'arena' },
+          ),
+          newsletter('Field Notes Weekly'),
+          newsletter('Field Notes Weekly: Garden edition', {
+            match_text: 'You get this because you signed up for the garden edition',
+            category: null,
+          }),
+          merged,
+          { ...merged, id: ++nextId },
+          newsletter('Quiet Quarterly', { last_issue_at: null, category: null }),
+          newsletter('Daily Deals Digest', { removed: true, feed_id: null, last_issue_at: null }),
+          newsletter('Daily Deals Digest', {
+            removed: true,
+            feed_id: null,
+            last_issue_at: null,
+            match_text: 'Weekend deals',
+          }),
+        ],
+      }),
+      label('Label_12', {
+        last_fetched_at: ago(50),
+        category: null,
+        last_error: `No label named ${MOCK_GMAIL_LABELS[1].name} in Gmail.`,
+        last_error_reason: 'label_not_found',
+        error_count: 4,
+        poll_interval_minutes: 1440,
+        newsletters: [newsletter('Example Trade Bulletin', { category: null })],
+      }),
+    ];
+  }
+
+  const opening = process.env.VITE_MOCK_GMAIL_FEEDS ?? '';
+  let access = opening && opening !== 'empty' ? opening : 'ok';
+  let sources = opening === 'empty' ? [] : seed();
+  const notFound = { __status: 404, error: 'There is no such label or newsletter.' };
+  const refuse = (error: string) => ({ __status: 400, error });
+  const refusals: Record<string, string> = {
+    not_connected: 'Google is not connected. Connect it in Settings.',
+    access_not_granted: 'Gmail access is not granted. Allow it in Settings.',
+    reconnect_needed: 'Google needs to be connected again.',
+  };
+
+  function handler({ url, method, body }: MockReq): unknown {
+    const [path, query] = url.split('?');
+    const prefix = '/istota/api/feeds/sources';
+    if (path !== prefix && !path.startsWith(`${prefix}/`)) return undefined;
+    const parts = path.slice(prefix.length).split('/').filter(Boolean);
+
+    if (parts[0] === 'mock-state') {
+      const params = new URLSearchParams(query ?? '');
+      access = params.get('access') || 'ok';
+      sources = params.get('labels') === 'none' ? [] : seed();
+      return { access, labels: sources.length };
+    }
+    if (parts[0] === 'gmail') {
+      if (access in refusals) return { __status: 409, error: refusals[access], code: access };
+      return { labels: [...MOCK_GMAIL_LABELS].sort((a, b) => a.name.localeCompare(b.name)) };
+    }
+    if (!parts.length && method === 'GET') {
+      if (access === 'fail') return { __status: 503, error: 'Your feeds could not be read.' };
+      return { access, categories: mockFeedsConfig.categories, sources };
+    }
+    if (!parts.length && method === 'POST') {
+      const found = MOCK_GMAIL_LABELS.find((l) => l.id === body?.label_id);
+      if (!found)
+        return {
+          ...refuse('This label is no longer in Gmail. Pick another.'),
+          code: 'label_not_found',
+        };
+      if (sources.some((s) => s.label_id === found.id))
+        return refuse('This label is already added.');
+      const { label_id: _id, ...settings } = body;
+      const added = label(found.id, settings);
+      sources.push(added);
+      return { status: 'ok', source: added };
+    }
+
+    const source = sources.find((s) => s.id === Number(parts[0]));
+    if (!source) return notFound;
+    if (parts.length === 1 && method === 'DELETE') {
+      sources = sources.filter((s) => s !== source);
+      return { status: 'ok' };
+    }
+    if (parts.length === 1 && method === 'PATCH') {
+      const before = source.category;
+      Object.assign(source, body);
+      for (const n of source.newsletters) {
+        if (!n.removed && n.category === before) n.category = source.category;
+      }
+      return { status: 'ok', source };
+    }
+    if (parts[1] === 'refresh') return { status: 'queued', source };
+
+    const target = source.newsletters.find((n) => n.id === Number(parts[2]));
+    if (!target) return notFound;
+    const together = source.newsletters.filter(
+      (n) => n === target || (n.feed_id !== null && n.feed_id === target.feed_id),
+    );
+    if (parts[3] === 'restore') {
+      Object.assign(target, { removed: false, feed_id: ++nextId, category: source.category });
+    } else if (target.removed) {
+      return refuse('This newsletter was removed. Restore it first.');
+    } else if (parts[3] === 'remove') {
+      for (const n of together) {
+        Object.assign(n, { removed: true, feed_id: null, category: null, last_issue_at: null });
+      }
+    } else if (parts[3] === 'merge') {
+      const into = source.newsletters.find((n) => n.id === body?.into && !n.removed);
+      if (!into) return notFound;
+      const { feed_id, title, category, last_issue_at } = into;
+      for (const n of together) Object.assign(n, { feed_id, title, category, last_issue_at });
+    } else if (parts[3] === 'split') {
+      if (String(body?.match_text ?? '').trim().length < 4)
+        return refuse('The text to look for must have at least 4 characters.');
+      source.newsletters.push(
+        newsletter(body.title, {
+          match_text: body.match_text,
+          category: source.category,
+          last_issue_at: null,
+        }),
+      );
+    } else {
+      for (const n of together) Object.assign(n, body);
+    }
+    source.newsletters.sort((a, b) => a.title.localeCompare(b.title));
+    return { status: 'ok', source };
+  }
+
+  return { handler, count: () => sources.length };
+}
+const mockGmailFeeds = mockGmailSources();
+
 interface MockPlace {
   id: number;
   name: string;
@@ -14022,6 +14220,8 @@ const handlers: MockHandler[] = [
     };
   })(),
 
+  mockGmailFeeds.handler,
+
   // Feeds settings: config GET/PUT
   ({ url, method, body }) => {
     if (url !== '/istota/api/feeds/config') return undefined;
@@ -14059,6 +14259,7 @@ const handlers: MockHandler[] = [
       status: 'ok',
       feeds_added: 1,
       feeds_updated: 0,
+      feeds_skipped: 1,
       categories_added: 1,
       rewritten_bridger_urls: 0,
     };
@@ -14128,7 +14329,11 @@ const handlers: MockHandler[] = [
   },
   ({ url, method }) => {
     if (url !== '/istota/api/feeds/refresh' || method !== 'POST') return undefined;
-    return { status: 'ok' };
+    return {
+      status: 'queued',
+      feeds_queued: mockFeedsConfig.feeds.length,
+      sources_queued: mockGmailFeeds.count(),
+    };
   },
   ({ url }) => {
     if (url !== '/istota/api/location/settings-info') return undefined;

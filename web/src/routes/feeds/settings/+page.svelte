@@ -37,6 +37,7 @@
     SettingsLayout,
   } from '@minot/ui';
   import { ServiceCard } from '$lib/components/settings';
+  import GmailSources from './GmailSources.svelte';
   import FeedSubscriptionModal, {
     type FeedDraft,
   } from '$lib/components/FeedSubscriptionModal.svelte';
@@ -77,6 +78,8 @@
   const importTarget = createConfirm<File>();
 
   let fileInput: HTMLInputElement | undefined = $state();
+  // Its labels are no part of the draft, and it reads them itself.
+  let gmailSources: ReturnType<typeof GmailSources> | undefined = $state();
 
   const categorySelectOptions: SelectOption[] = $derived([
     { value: '', label: '(none)' },
@@ -159,6 +162,8 @@
       draft.reset(settled(sent));
       draft.value = settled(edited);
       revision = result.revision;
+      // A deleted category is gone from the labels, a new one can be picked.
+      void gmailSources?.reload();
       // Pull diagnostics back so last_poll_at etc. update. The revision there is
       // not taken: it may name a feed this page's list does not have.
       const data = await getFeedsConfig();
@@ -346,7 +351,9 @@
     info = '';
     try {
       const result = await refreshFeeds();
-      info = `Queued ${result.feeds_queued} feed${result.feeds_queued === 1 ? '' : 's'} for an immediate poll. Reload the page in a moment to see updated diagnostics.`;
+      const feeds = `${result.feeds_queued} feed${result.feeds_queued === 1 ? '' : 's'}`;
+      const labels = `${result.sources_queued} Gmail label${result.sources_queued === 1 ? '' : 's'}`;
+      info = `Queued ${feeds}${result.sources_queued ? ` and ${labels}` : ''} for an immediate poll. Reload the page in a moment to see updated diagnostics.`;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Refresh failed';
     } finally {
@@ -371,10 +378,15 @@
     info = '';
     try {
       const result = await importOpml(file);
-      info = `Imported: ${result.feeds_added} feeds added, ${result.feeds_updated} updated, ${result.categories_added} new categories, ${result.rewritten_bridger_urls} bridger URLs rewritten.`;
+      const skipped = result.feeds_skipped
+        ? ` ${result.feeds_skipped} left out: already added, or not something Istota can read.`
+        : '';
+      info = `Imported: ${result.feeds_added} feeds added, ${result.feeds_updated} updated, ${result.categories_added} new categories, ${result.rewritten_bridger_urls} bridger URLs rewritten.${skipped}`;
       // Edited while the import ran: keep that, and offer the reload instead.
-      if (JSON.stringify(config) !== before) conflicted = true;
-      else await refresh();
+      if (JSON.stringify(config) !== before) {
+        conflicted = true;
+        void gmailSources?.reload();
+      } else await refresh();
     } catch (e) {
       error = e instanceof Error ? e.message : 'OPML import failed';
     } finally {
@@ -663,6 +675,8 @@
         </div>
       {/if}
     </Card>
+
+    <GmailSources bind:this={gmailSources} />
 
     <Card title="OPML">
       <p class="description">

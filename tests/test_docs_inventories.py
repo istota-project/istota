@@ -56,6 +56,7 @@ from istota.feeds import image_dedupe as feeds_image_dedupe
 from istota.feeds import jobs as feeds_jobs
 from istota.feeds import models as feeds_models
 from istota.feeds import poller as feeds_poller
+from istota.feeds.providers import gmail as feeds_gmail
 from istota.health import db as health_db
 from istota.health import immunizations as health_immunizations
 from istota.health.models import STAT_METRICS
@@ -1833,6 +1834,12 @@ class TestTheFeedsPage:
                 f"Once a day, at {int(hour):02}:{int(minute):02}:",
                 f"the last {feeds_models.MIN_ENTRIES_PER_FEED} of a feed",
                 f"nothing is deleted for {feeds_models.UPGRADE_GRACE_DAYS} days",
+                f"The last {feeds_gmail.FIRST_FILL_DAYS} days, {feeds_gmail.FIRST_FILL_MESSAGES} mails",
+                f"{feeds_models.DEFAULT_SOURCE_POLL_INTERVAL_MINUTES} minutes by default, from "
+                f"{feeds_models.MIN_SOURCE_POLL_INTERVAL_MINUTES} minutes to "
+                f"{feeds_models.MAX_SOURCE_POLL_INTERVAL_MINUTES // (24 * 60)} days",
+                f"{feeds_gmail.MAX_MESSAGES_PER_RUN} mails of a label",
+                f"since its last full read, {feeds_gmail.RELIST_MESSAGES} at most",
             ],
         }
 

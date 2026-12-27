@@ -1,7 +1,7 @@
 """Gmail over its REST API: plain functions over httpx.
 
-The one Gmail client, shared by the email skill's ``gmail`` account and the
-``my_email`` briefing source. A caller passes the access token; minting it is
+The one Gmail client, shared by the email skill's ``gmail`` account, the
+``my_email`` briefing source and Gmail feed sources. A caller passes the access token; minting it is
 ``credentials.google_tokens.access_token_for`` in the daemon and the skill
 proxy's ``gmail_token`` channel for the email CLI, which holds no key.
 

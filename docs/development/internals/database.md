@@ -264,7 +264,10 @@ See [token usage and cost](../../reference/usage.md) for what is recorded and ho
 | Table | Purpose |
 |---|---|
 | `feed_categories` | User-defined feed categories |
-| `feeds` | Subscribed RSS/Atom/Tumblr/Are.na sources + per-feed poll state |
+| `feeds` | Subscribed RSS/Atom/Tumblr/Are.na feeds with their poll state, and one row per newsletter of a source (`source_id` set, never polled itself) |
+| `feed_sources` | A Gmail label that is read into feeds: its category, interval, cursor, poll state and the counts of skipped mail |
+| `feed_newsletters` | Which newsletter of a source goes to which feed, by `identity` and `match_text`. A row with `feed_id` null and `removed_at` set is a removed one, whose later issues are dropped |
+| `feed_source_queue` | Message ids found under a label and not stored yet, with the attempts so far |
 | `feed_entries` | Aggregated feed content + read/star state, plus `embed_url` (an inline video player) and `file_url` (an attachment such as a PDF) |
 | `feed_entries_fts` | FTS5 index over entry title, author and text, kept in step by triggers |
 | `entry_images` | Repeat-image index (`entry_id`, `image_key`, `seen_ts`) backing the reader's reblog-image suppression |

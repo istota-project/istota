@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import pytest
 
 from istota import db
 from istota.config import Config, UserConfig
@@ -1045,6 +1046,26 @@ class TestRunScheduledOnlyWhenAFeedIsDue:
 
         assert len(self._poll_tasks(conn)) == 1
         assert self._last_run(conn) != self.SEEDED_LAST_RUN
+
+    @pytest.mark.parametrize("due", [True, False])
+    def test_a_source_counts_when_no_feed_is_due(self, tmp_path, due):
+        from datetime import datetime, timedelta, timezone
+
+        from istota.feeds import db as feeds_db
+        from istota.feeds import sources
+
+        app_config, conn = self._setup(tmp_path)
+        later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        self._feeds_db(app_config, next_poll_at=later)
+        with feeds_db.connect(app_config.module_db_path("alice", "feeds")) as feeds_conn:
+            sources.add_source(feeds_conn, "gmail:Newsletters")
+            if not due:
+                feeds_conn.execute("UPDATE feed_sources SET next_poll_at = ?", (later,))
+            feeds_conn.commit()
+
+        self._run(conn, app_config)
+
+        assert len(self._poll_tasks(conn)) == int(due)
 
     def test_a_broken_pre_check_queues_the_task(self, tmp_path):
         from unittest.mock import patch

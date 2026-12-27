@@ -33,6 +33,7 @@ const imported = {
   status: 'ok',
   feeds_added: 1,
   feeds_updated: 0,
+  feeds_skipped: 0,
   categories_added: 0,
   rewritten_bridger_urls: 0,
 };
@@ -97,6 +98,13 @@ describe('an OPML import', () => {
     await typeTitle('After');
     await get(headerSave)!.save();
     expect(vi.mocked(putFeedsConfig).mock.calls[0][1]).toBe('rev-2');
+  });
+
+  it('says how many entries of the file were left out', async () => {
+    vi.mocked(importOpml).mockResolvedValue({ ...imported, feeds_skipped: 2 });
+    const pickFile = await mountPage();
+    await pickFile();
+    expect(await screen.findByText(/2 left out: already added/)).toBeInTheDocument();
   });
 
   it('keeps an edit made while the import ran, and says the list has moved', async () => {

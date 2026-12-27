@@ -45,8 +45,9 @@ import logging
 import random
 import sqlite3
 import time
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from typing import Callable
+from typing import Callable, NamedTuple
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
@@ -63,7 +64,6 @@ from istota.feeds.models import (
     DEFAULT_RATE_LIMIT_BACKOFF_MINUTES,
     MAX_RATE_LIMIT_BACKOFF_MINUTES,
     UNREACHABLE_HOSTS_BEFORE_STOP,
-    EntryRecord,
     FeedRateLimited,
     FeedRecord,
     FetchedItem,
@@ -403,6 +403,40 @@ def _plain_title(parsed, key: str) -> str | None:
     return html_to_text(value)
 
 
+class BodyFields(NamedTuple):
+    content_html: str | None
+    content_text: str | None
+    image_urls: list[str]
+
+
+def body_fields(html: str | None, media_images: Sequence[str] = ()) -> BodyFields:
+    """What is stored of an HTML body: sanitized, with its lead image taken out.
+
+    Hero/gallery images are the lead image (the first one embedded in the body)
+    plus ``media_images``, which a feed sends beside the body. We deliberately
+    take only the *lead* body image, not every inline image, so images the
+    author placed mid-article stay in the body. Resolution variants of one image
+    (e.g. the Guardian's ?width=140/460/700) collapse to the widest.
+    """
+    cleaned_html = sanitize_html(html)
+    body_images = extract_images(cleaned_html)
+
+    # Only a lead image the hero can show is hoisted; any other (a `data:`
+    # src the sanitizer admitted) stays in the body rather than vanishing.
+    lead = http_image_url(body_images[0]) if body_images else None
+    lead_body_image = [lead] if lead else []
+    image_urls = dedupe_image_variants([*lead_body_image, *media_images])
+
+    # Drop the hero image(s) from the body so the reader doesn't paint it twice
+    # (once as the hero, once at the top of the excerpt). Only images promoted
+    # to image_urls are removed; every other inline image is preserved.
+    # The raw lead spelling goes in too: an extensionless `//` src keys on the
+    # full URL, so its https form alone would not match the body copy.
+    hoisted_raw = [body_images[0]] if lead else []
+    cleaned_html = remove_images(cleaned_html, image_urls + hoisted_raw)
+    return BodyFields(cleaned_html, html_to_text(cleaned_html), image_urls)
+
+
 def _rss_entry_to_item(entry) -> FetchedItem:
     """Convert a ``feedparser`` entry dict to :class:`FetchedItem`."""
     guid = entry.get("id") or entry.get("guid") or entry.get("link")
@@ -417,14 +451,6 @@ def _rss_entry_to_item(entry) -> FetchedItem:
     if not content_html:
         content_html = entry.get("summary") or entry.get("description")
 
-    cleaned_html = sanitize_html(content_html)
-
-    # Hero/gallery images = the article's lead image (the first one embedded in
-    # the body) plus any enclosure / media:content images. We deliberately take
-    # only the *lead* body image, not every inline image, so images the author
-    # placed mid-article stay in the body. Resolution variants of one image
-    # (e.g. the Guardian's ?width=140/460/700) collapse to the widest.
-    body_images = extract_images(cleaned_html)
     media_images: list[str] = []
     playable: list[tuple[str, str]] = []
     for enc in entry.get("enclosures", []) or []:
@@ -438,33 +464,20 @@ def _rss_entry_to_item(entry) -> FetchedItem:
             untyped="image",
         )
 
-    # Only a lead image the hero can show is hoisted; any other (a `data:`
-    # src the sanitizer admitted) stays in the body rather than vanishing.
-    lead = http_image_url(body_images[0]) if body_images else None
-    lead_body_image = [lead] if lead else []
-    image_urls = dedupe_image_variants(lead_body_image + media_images)
-
-    # Drop the hero image(s) from the body so the reader doesn't paint it twice
-    # (once as the hero, once at the top of the excerpt). Only images promoted
-    # to image_urls are removed; every other inline image is preserved.
-    # The raw lead spelling goes in too: an extensionless `//` src keys on the
-    # full URL, so its https form alone would not match the body copy.
-    hoisted_raw = [body_images[0]] if lead else []
-    cleaned_html = remove_images(cleaned_html, image_urls + hoisted_raw)
-    content_text = html_to_text(cleaned_html)
+    body = body_fields(content_html, media_images)
 
     published_at = _published_iso(entry)
 
     media_url, media_type = playable[0] if playable else (None, None)
 
     return FetchedItem(
-        guid=str(guid) if guid else _content_guid(entry.get("title"), content_text),
+        guid=str(guid) if guid else _content_guid(entry.get("title"), body.content_text),
         title=title,
         url=url,
         author=author,
-        content_html=cleaned_html,
-        content_text=content_text,
-        image_urls=image_urls,
+        content_html=body.content_html,
+        content_text=body.content_text,
+        image_urls=body.image_urls,
         media_url=media_url,
         media_type=media_type,
         published_at=published_at,
@@ -792,32 +805,8 @@ def _persist_poll(
         )
 
     if admitted:
-        # Every provider's URLs pass the same scheme check here, at the one
-        # seam they all reach, so a `javascript:` link from a hostile feed is
-        # never stored (ISSUE-774).
         records = [
-            EntryRecord(
-                id=0,
-                feed_id=feed.id,
-                guid=item.guid,
-                title=item.title,
-                url=safe_http_url(item.url),
-                author=item.author,
-                content_html=item.content_html,
-                content_text=item.content_text,
-                image_urls=[
-                    url for url in map(http_image_url, item.image_urls) if url
-                ],
-                embed_url=safe_http_url(item.embed_url),
-                file_url=safe_http_url(item.file_url),
-                media_url=safe_http_url(item.media_url),
-                media_type=item.media_type if safe_http_url(item.media_url) else None,
-                published_at=feeds_db.normalize_published_at(
-                    item.published_at, fetched_iso,
-                ),
-                fetched_at=fetched_iso,
-                status="unread",
-            )
+            feeds_db.entry_record(feed.id, item, fetched_at=fetched_iso)
             for item in admitted
         ]
         new_count = feeds_db.insert_entries(conn, feed.id, records)
