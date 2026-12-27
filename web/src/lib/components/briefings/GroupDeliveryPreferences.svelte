@@ -11,11 +11,12 @@
     type BriefingTarget,
     type GroupBriefingDefinition,
   } from '$lib/api';
-  import { EmptyState, Card, Checkbox } from '@minot/ui';
+  import { Newspaper, Users } from '@lucide/svelte';
+  import { Card, Checkbox, DataTable, EmptyState, Icon, type DataTableColumn } from '@minot/ui';
   import { useHeaderSave } from '@minot/ui/stores/headerSave';
   import { notifyError } from '@minot/ui/stores/notices';
   import { trackChanges } from '@minot/ui/ui/draft.svelte';
-  import { channelLabel } from './settings/briefingSettings';
+  import { channelLabel, derivedTitle } from './settings/briefingSettings';
 
   // A member's own choices about group briefings: one row per group for every
   // briefing in it, including later ones, then one per briefing. A mute at
@@ -89,8 +90,63 @@
     }
   }
 
+  /** A line of the table: a whole group, or one briefing in it. */
+  type Line = { entry: Entry; row: Row | null };
+  const lines = $derived(
+    entries.flatMap((entry): Line[] => [
+      { entry, row: null },
+      ...entry.rows.map((row) => ({ entry, row })),
+    ]),
+  );
+  const nameOf = ({ entry, row }: Line) =>
+    row ? row.definition.title || derivedTitle(row.definition.name) : entry.target.label;
+  // What a checkbox mutes, for its name: "every Research briefing", or the one.
+  const scopeOf = (line: Line) =>
+    line.row ? nameOf(line) : `every ${line.entry.target.label} briefing`;
+  const columns: DataTableColumn<Line>[] = [
+    { key: 'name', label: 'Briefing', value: nameOf, primary: true },
+    {
+      key: 'outbound_muted',
+      label: 'Mute delivery',
+      value: () => null,
+      width: '5.5rem',
+    },
+    {
+      key: 'in_app_muted',
+      label: 'Mute notices',
+      value: () => null,
+      width: '5.5rem',
+    },
+  ];
+
   useHeaderSave(() => (loaded && !failed ? { dirty: changes.dirty, saving, save } : null));
 </script>
+
+{#snippet cell(line: Line, col: DataTableColumn<Line>)}
+  {@const { entry, row } = line}
+  {#if col.key === 'name'}
+    <span class="name" class:within={!!row}>
+      <span class="name-icon"><Icon icon={row ? Newspaper : Users} size="sm" /></span>
+      <span class:title-card={!row}>{nameOf(line)}</span>
+    </span>
+    <p class="caption" class:within={!!row}>
+      {row ? channelLabel(row.definition.channel) : 'Every briefing, now and later'}
+    </p>
+  {:else}
+    {@const key = col.key as 'outbound_muted' | 'in_app_muted'}
+    {@const ariaLabel = `${col.label}${key === 'outbound_muted' ? ' of' : ' for'} ${scopeOf(line)}`}
+    {#if row}
+      <Checkbox
+        checked={entry.group[key] || row.prefs[key]}
+        disabled={entry.group[key]}
+        onchange={(on) => (row.prefs[key] = on)}
+        {ariaLabel}
+      />
+    {:else}
+      <Checkbox bind:checked={entry.group[key]} {ariaLabel} />
+    {/if}
+  {/if}
+{/snippet}
 
 <Card
   title="Group briefings"
@@ -101,77 +157,30 @@
   {:else if loaded && !entries.length}
     <EmptyState size="sm">You are not in any group with briefings.</EmptyState>
   {:else if entries.length}
-    <div class="table-scroll">
-      <table class="table">
-        <thead>
-          <tr>
-            <th>Briefing</th>
-            <th class="toggle">Mute delivery</th>
-            <th class="toggle">Mute notifications</th>
-          </tr>
-        </thead>
-        {#each entries as entry (entry.target.group_id)}
-          <tbody>
-            <tr class="group-row">
-              <th scope="row">
-                <span>All {entry.target.label} briefings</span>
-              </th>
-              <td class="toggle">
-                <Checkbox
-                  bind:checked={entry.group.outbound_muted}
-                  ariaLabel={`Mute delivery of all ${entry.target.label} briefings`}
-                />
-              </td>
-              <td class="toggle">
-                <Checkbox
-                  bind:checked={entry.group.in_app_muted}
-                  ariaLabel={`Mute notifications for all ${entry.target.label} briefings`}
-                />
-              </td>
-            </tr>
-            {#each entry.rows as row (row.definition.id)}
-              <tr>
-                <td>
-                  <span class="name">
-                    <span>{row.definition.title || row.definition.name}</span>
-                    <span class="caption">{channelLabel(row.definition.channel)}</span>
-                  </span>
-                </td>
-                <td class="toggle">
-                  <Checkbox
-                    checked={entry.group.outbound_muted || row.prefs.outbound_muted}
-                    disabled={entry.group.outbound_muted}
-                    onchange={(on) => (row.prefs.outbound_muted = on)}
-                    ariaLabel={`Mute delivery of ${row.definition.title || row.definition.name}`}
-                  />
-                </td>
-                <td class="toggle">
-                  <Checkbox
-                    checked={entry.group.in_app_muted || row.prefs.in_app_muted}
-                    disabled={entry.group.in_app_muted}
-                    onchange={(on) => (row.prefs.in_app_muted = on)}
-                    ariaLabel={`Mute notifications for ${row.definition.title || row.definition.name}`}
-                  />
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        {/each}
-      </table>
-    </div>
+    <DataTable
+      {columns}
+      rows={lines}
+      {cell}
+      rowKey={({ entry, row }) => `${entry.target.group_id}/${row?.definition.id ?? ''}`}
+      label="Group briefings"
+      bleed
+    />
   {/if}
 </Card>
 
 <style>
-  .toggle {
-    width: 9rem;
-    text-align: center;
-  }
-  .group-row th {
-    font-weight: var(--weight-semibold);
-  }
   .name {
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+    overflow-wrap: anywhere;
+  }
+  .name-icon {
+    display: inline-flex;
+    color: var(--accent-amber);
+  }
+  /* A briefing sits under the group it belongs to. */
+  .within {
+    padding-inline-start: var(--space-4);
   }
 </style>

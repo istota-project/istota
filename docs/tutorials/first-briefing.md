@@ -38,7 +38,7 @@ When it says that the file is there, we look for ourselves. Choose **Files** in 
 5. Leave **Delivery** at **Web**. The briefing then arrives in your chat.
 6. Choose **Create briefing**.
 
-The page of the new briefing opens. **Enabled** is off, so nothing runs yet. Under **Content** it says "No blocks yet."
+The page of the new briefing opens. Beside **Schedule and delivery** it says **Off**, so nothing runs yet. Under **Content** it says "No blocks yet."
 
 ## Add the feed block
 
@@ -63,9 +63,9 @@ The list has two blocks, "Earthquakes today" and "This week". Blocks are saved a
 A briefing runs at its time, so we give it one that is close.
 
 1. Look at the clock and add five minutes. At 14:05 that is 14:10.
-2. Under **Schedule and delivery**, write that time in **Schedule**, the minute first and then the hour. For 14:10 it is `10 14 * * *`.
-3. Turn on **Enabled**.
-4. Choose **Save changes** at the top of the page.
+2. Under **Schedule and delivery**, choose **Edit**, and write that time in **Schedule**, the minute first and then the hour. For 14:10 it is `10 14 * * *`.
+3. Choose **Save**. After **Runs** it now says "Every day at 14:10".
+4. Choose **Turn on**. The mark beside the title changes to **On**.
 
 Now wait until the time has passed. The writing itself takes another minute or two.
 
@@ -83,8 +83,8 @@ The words are the model's own and differ each day. The same edition is also in *
 ## Set the time for every morning
 
 1. Choose the cog titled **Briefing settings**, and open **Good morning** if it is not open.
-2. Write `0 7 * * *` in **Schedule**.
-3. Choose **Save changes**.
+2. Under **Schedule and delivery**, choose **Edit**, and write `0 7 * * *` in **Schedule**.
+3. Choose **Save**.
 
 The next edition arrives when it is seven o'clock again.
 

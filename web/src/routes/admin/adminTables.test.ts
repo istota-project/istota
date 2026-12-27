@@ -262,22 +262,6 @@ const TABLES: Table[] = [
     floor: 5.5,
   },
   {
-    // The Briefings page's Personal and Group tables (one snippet). The
-    // Briefing column holds the title over its name; twelve rem, as for Job.
-    page: 'src/routes/admin/briefings/+page.svelte',
-    grid: '.briefings-grid',
-    unsized: '.col-briefing',
-    sized: [
-      '.col-owner',
-      '.col-schedule',
-      '.col-delivery',
-      '.col-state',
-      '.col-last',
-      '.col-actions',
-    ],
-    floor: 12,
-  },
-  {
     // The Languages page. Translation holds the translated template or the
     // reason the English is used; fourteen rem keeps a short notice on a few
     // lines beside the sized English column.

@@ -27,8 +27,8 @@ The name is made from the title and is what the commands use. `USER.md`, memorie
 | Title | Text | The heading |
 | Sources | One or more | [What is read](#sources). A source that is switched off is kept and not read. In a group it has to be removed |
 | Width | Automatic, Wide, Full width | How much of the page it takes: one column, two, or all. On a phone each has one |
-| Directive | Text | What the model is told about this block |
-| Render mode | Synthesis, Structured | The model writes it, or the text is taken as it is |
+| Format | Summarized, As is | The model writes it, or the text is taken as it is. The command line calls these `synthesis` and `structured` |
+| Instructions | Text | What the model is told about this block, `--directive` on the command line. In a group, a block that is shown as is has none, since no model reads it. The same goes for the next two |
 | Story count | Number | How many stories to choose |
 | Tone | Text | How to write |
 
@@ -88,7 +88,7 @@ From each source, 5,000 characters are read, and 20,000 from a web page, unless 
 | | |
 |---|---|
 | Items | `- [ ]`, bullets and numbered lines. `- [x]` is done and left out |
-| Sections | Each item keeps the nearest heading above it, so a directive can say "only what is under NOW" |
+| Sections | Each item keeps the nearest heading above it, so the instructions can say "only what is under NOW" |
 | Headings | One kind for each file, the first of these that it uses: `### NOW`, an underlined title, `**NOW**`, `NOW:` |
 | Front matter | Left out |
 | Too long | Whole items are left out from the end, and the model is told how many. The first one always stays |
@@ -153,11 +153,11 @@ A save is refused when somebody else changed the briefing since it was opened. A
 
 A section that is made once for the install and that any briefing can read. Only admins who are named in the admins file write them. Every user can read them.
 
-| Render mode | Made by |
-|---|---|
-| `synthesis` | One model call over its sources: `browse`, `markets` or `email`. If the main brain is not available, the run is left out |
-| `structured` | The text of its sources, without a model |
-| `agent` | A sandboxed task that has web reading and nothing of any user. Never trusted |
+| Format | In the web app | Made by |
+|---|---|---|
+| `synthesis` | Summarized | One model call over its sources: `browse`, `markets` or `email`. If the main brain is not available, the run is left out |
+| `structured` | As is | The text of its sources, without a model |
+| `agent` | Agent | A sandboxed task that has web reading and nothing of any user. Never trusted |
 
 If a run brings nothing, the last content stays. A block runs once at a time.
 

@@ -24,88 +24,50 @@
 {#if fullContent}
   {@render body()}
 {:else}
-  <Card class="briefing-block" data-width={block.presentation.width} aria-label={block.title}>
-    <div data-masonry-content>
-      <header class="block-head">
-        <div class="block-title">
-          <h2 class="micro-label">{block.title}</h2>
-          <SourceWarning {block} />
-        </div>
-        <div class="block-actions">
-          {#if onEdit}
-            <IconButton
-              class="briefing-action"
-              touchTarget
-              size="sm"
-              label={`Settings for ${block.title}`}
-              title="Block settings"
-              onclick={onEdit}
-              icon={Settings2}
-            />
-          {/if}
-          <IconButton
-            class="briefing-action"
-            touchTarget
-            size="sm"
-            label={`Expand ${block.title}`}
-            title="Expand block"
-            onclick={() => onReadFull?.(block)}
-            icon={Maximize2}
-          />
-        </div>
-      </header>
-      {@render body()}
-    </div>
+  <Card
+    title={block.title}
+    class="briefing-block"
+    data-width={block.presentation.width}
+    aria-label={block.title}
+  >
+    {#snippet status()}<SourceWarning {block} />{/snippet}
+    {#snippet actions()}
+      {#if onEdit}
+        <IconButton
+          touchTarget
+          size="sm"
+          label={`Settings for ${block.title}`}
+          title="Block settings"
+          onclick={onEdit}
+          icon={Settings2}
+        />
+      {/if}
+      <IconButton
+        touchTarget
+        size="sm"
+        label={`Expand ${block.title}`}
+        title="Expand block"
+        onclick={() => onReadFull?.(block)}
+        icon={Maximize2}
+      />
+    {/snippet}
+    {@render body()}
   </Card>
 {/if}
 
 <style>
-  [data-masonry-content] {
-    display: flow-root;
-  }
-
-  .block-head {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
-    margin-bottom: var(--space-2);
-  }
-
-  .block-title {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
-    flex: 1;
-    min-width: 0;
-  }
-  .block-actions {
-    display: flex;
-    flex-shrink: 0;
-    gap: var(--space-1);
-  }
-
-  .block-actions :global(.briefing-action) {
-    width: 1.25rem;
-    height: 1.25rem;
-    min-height: 0;
-    padding: 0;
-    border-radius: var(--radius-sm);
-    color: var(--text-dim);
-  }
-
-  /* A section label rather than a heading the size of the content's own, so
-     the block's name and the stories inside it never read as one level. */
-  h2 {
-    margin: 0;
-    line-height: 1.25rem;
-    overflow-wrap: anywhere;
-  }
-
   .block-body {
     font-size: var(--text-base);
     line-height: var(--leading-normal);
     color: var(--text-reading);
     overflow-wrap: anywhere;
     min-width: 0;
+  }
+  /* The card's own padding is the space around the text. */
+  .block-body > :global(:first-child) {
+    margin-top: 0;
+  }
+  .block-body > :global(:last-child) {
+    margin-bottom: 0;
   }
 </style>

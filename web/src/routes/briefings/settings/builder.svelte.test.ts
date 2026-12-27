@@ -3,6 +3,7 @@ import { tick } from 'svelte';
 import { page } from '../../../../vitest-stubs/app-state.svelte';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
+import { pickOption, selectName } from '$lib/test/select';
 import type { BriefingBlock, BriefingBlockTemplate, User } from '$lib/api';
 import { edition } from '$lib/components/briefings/edition.fixture';
 
@@ -202,6 +203,13 @@ async function menu(title: string, action: string) {
   await fireEvent.keyDown(screen.getByLabelText(`Actions for ${title}`), { key: 'Enter' });
   await fireEvent.click(await screen.findByRole('menuitem', { name: action }));
 }
+/** The blocks in the order the list shows them. */
+const titles = () =>
+  screen
+    .getAllByLabelText(/^Actions for /)
+    .map((button) => button.getAttribute('aria-label')!.replace('Actions for ', ''));
+const width = (editor: HTMLElement) =>
+  within(editor).getByRole('button', { name: selectName('Width') });
 async function edit(title = 'Headlines') {
   await menu(title, 'Edit');
   return screen.findByRole('dialog', { name: 'Edit block' });
@@ -219,7 +227,7 @@ describe('briefing block builder', () => {
     await fireEvent.click(within(picker).getByRole('button', { name: 'Calendar' }));
     const editor = await screen.findByRole('dialog', { name: 'New block' });
     expect(api.putBriefingBlock).not.toHaveBeenCalled();
-    await fireEvent.click(within(editor).getByRole('radio', { name: /Full width/ }));
+    await pickOption(width(editor), 'Full width');
     await fireEvent.click(within(editor).getByRole('button', { name: 'Save block' }));
     await waitFor(() => expect(api.putBriefingBlock).toHaveBeenCalledTimes(1));
     expect(api.putBriefingBlock).toHaveBeenCalledWith({
@@ -242,7 +250,7 @@ describe('briefing block builder', () => {
     await fireEvent.input(within(editor).getByRole('textbox', { name: 'URL' }), {
       target: { value: 'https://example.com/new' },
     });
-    await fireEvent.click(within(editor).getByRole('radio', { name: /Full width/ }));
+    await pickOption(width(editor), 'Full width');
     expect(api.putBriefingBlock).not.toHaveBeenCalled();
     await fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
     const confirm = await screen.findByRole('dialog', { name: 'Discard block changes' });
@@ -298,7 +306,7 @@ describe('briefing block builder', () => {
     await fireEvent.click(within(editor).getByRole('button', { name: 'Save block' }));
     expect(await within(editor).findByRole('alert')).toHaveTextContent('Could not save block');
     expect(within(editor).getByRole('textbox', { name: 'Title' })).toHaveValue('Keep this draft');
-    expect(screen.getByRole('heading', { name: 'Headlines' })).toBeInTheDocument();
+    expect(titles()).toEqual(['Headlines', 'Tasks']);
   });
 
   it('moves by keyboard, disables the boundary, and announces the saved position', async () => {
@@ -319,11 +327,7 @@ describe('briefing block builder', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Headlines moved to position 2 of 2',
     );
-    expect(
-      within(screen.getByRole('list', { name: 'Briefing blocks' }))
-        .getAllByRole('heading')
-        .map((h) => h.textContent),
-    ).toEqual(['Tasks', 'Headlines']);
+    expect(titles()).toEqual(['Tasks', 'Headlines']);
   });
 
   it('keeps saved order after a failed move and permits a retry', async () => {
@@ -331,11 +335,7 @@ describe('briefing block builder', () => {
     await mount();
     await menu('Headlines', 'Move down');
     await waitFor(() => expect(notices.notifyError).toHaveBeenCalledWith('Order was not saved'));
-    expect(
-      within(screen.getByRole('list', { name: 'Briefing blocks' }))
-        .getAllByRole('heading')
-        .map((h) => h.textContent),
-    ).toEqual(['Headlines', 'Tasks']);
+    expect(titles()).toEqual(['Headlines', 'Tasks']);
     await menu('Headlines', 'Move down');
     await waitFor(() => expect(api.putBriefingBlock).toHaveBeenCalledTimes(2));
   });
@@ -363,7 +363,7 @@ describe('briefing block builder', () => {
     expect(api.deleteBriefingBlock).not.toHaveBeenCalled();
     await fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(api.deleteBriefingBlock).toHaveBeenCalledWith(1));
-    expect(screen.queryByRole('heading', { name: 'Headlines' })).toBeNull();
+    expect(titles()).toEqual(['Tasks']);
   });
 
   it('keeps a failed delete visible in its confirmation dialog', async () => {
@@ -394,11 +394,7 @@ describe('briefing block builder', () => {
       ),
     );
     expect(api.putBriefingBlock).not.toHaveBeenCalled();
-    expect(
-      within(screen.getByRole('list', { name: 'Briefing blocks' }))
-        .getAllByRole('heading')
-        .map((heading) => heading.textContent),
-    ).toEqual(['Headlines', 'Tasks']);
+    expect(titles()).toEqual(['Headlines', 'Tasks']);
   });
 
   it('keeps legacy zero-source blocks when duplicating a whole briefing', async () => {
@@ -431,13 +427,13 @@ describe('briefing block builder', () => {
   it('edits every schedule row, with no administrator lock, keyed by its id alone', async () => {
     await mount();
     expect(screen.queryByText('Set by your administrator')).toBeNull();
-    expect(screen.getByRole('textbox', { name: /^Schedule/ })).toBeEnabled();
-    expect(screen.getByRole('checkbox', { name: /^Enabled/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Turn off' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
     await fireEvent.keyDown(screen.getByLabelText('Briefing actions'), { key: 'Enter' });
     expect(await screen.findByRole('menuitem', { name: 'Duplicate' })).toBeInTheDocument();
   });
 
-  it('shows an administrator hold, locks Enabled alone, and marks it in the sidebar', async () => {
+  it('shows an administrator hold, locks the switch alone, and marks it in the sidebar', async () => {
     const listed = await api.getBriefings();
     listed.briefings[0].held = { at: '2026-10-15T09:00:00+00:00', by_label: 'Rosa Admin' };
     api.getBriefings.mockResolvedValue(listed);
@@ -452,8 +448,8 @@ describe('briefing block builder', () => {
     expect(
       screen.getByText('This briefing will not run until an administrator resumes it.'),
     ).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: /^Enabled/ })).toBeDisabled();
-    expect(screen.getByRole('textbox', { name: /^Schedule/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Turn off' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
     expect(await screen.findByTitle('Paused by an administrator')).toBeInTheDocument();
     expect(screen.getAllByTitle('Off')).toHaveLength(1);
   });
@@ -465,7 +461,7 @@ describe('briefing block builder', () => {
     page.url = new URL('http://localhost/istota/briefings/settings?name=morning');
     await mount();
     expect(screen.getByText("You are not in this briefing's room")).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: /^Enabled/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Turn off' })).toBeEnabled();
   });
 
   it('opens an empty disabled schedule by URL with its schedule beside its content', async () => {
@@ -474,22 +470,35 @@ describe('briefing block builder', () => {
     expect(
       screen.getByText('No blocks yet. Add a block to start this briefing.'),
     ).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: /^Schedule/ })).toHaveValue('0 18 * * *');
-    expect(screen.getByRole('checkbox', { name: /^Enabled/ })).not.toBeChecked();
-    expect(screen.getByText(/^Just me · Web · Off$/)).toBeInTheDocument();
+    expect(screen.getByText('Every day at 18:00')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Turn on' })).toBeEnabled();
+  });
+
+  it('turns a briefing off with the rest of its schedule as saved', async () => {
+    await mount();
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
+    await waitFor(() =>
+      expect(api.upsertBriefing).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'morning',
+          cron: '0 7 * * *',
+          output: 'email',
+          enabled: false,
+        }),
+      ),
+    );
   });
 
   it('edits synthesis controls without losing source state or other options', async () => {
     await mount();
     const editor = await edit();
-    await fireEvent.click(within(editor).getByText('Advanced').closest('summary')!);
-    await fireEvent.input(within(editor).getByRole('textbox', { name: /Directive/ }), {
+    await fireEvent.input(within(editor).getByRole('textbox', { name: /^Instructions/ }), {
       target: { value: 'Only local news' },
     });
-    await fireEvent.input(within(editor).getByRole('spinbutton', { name: 'Story count' }), {
+    await fireEvent.input(within(editor).getByRole('spinbutton', { name: /^Story count/ }), {
       target: { value: '7' },
     });
-    await fireEvent.input(within(editor).getByRole('textbox', { name: 'Tone' }), {
+    await fireEvent.input(within(editor).getByRole('textbox', { name: /^Tone/ }), {
       target: { value: 'brief' },
     });
     await fireEvent.click(within(editor).getByRole('button', { name: 'Save block' }));
@@ -503,6 +512,15 @@ describe('briefing block builder', () => {
           ],
         }),
       ),
+    );
+  });
+
+  it('keeps the instructions of an As is block on screen, since the model reads them', async () => {
+    await mount();
+    const editor = await edit();
+    await pickOption(within(editor).getByRole('button', { name: selectName('Format') }), /^As is/);
+    expect(within(editor).getByRole('textbox', { name: /^Instructions/ })).toHaveValue(
+      'Be concise',
     );
   });
 
@@ -569,9 +587,7 @@ describe('briefing block builder', () => {
     await mount();
     await menu('Headlines', 'Duplicate');
     await waitFor(() => expect(notices.notifyError).toHaveBeenCalledWith('Copy was not saved'));
-    expect(
-      within(screen.getByRole('list', { name: 'Briefing blocks' })).getAllByRole('listitem'),
-    ).toHaveLength(2);
+    expect(titles()).toHaveLength(2);
     expect(api.putBriefingSource).not.toHaveBeenCalled();
   });
 
@@ -591,13 +607,10 @@ describe('briefing block builder', () => {
     await fireEvent.click(within(editor).getByRole('button', { name: 'Save block' }));
     expect(await within(editor).findByRole('alert')).toHaveTextContent('Add at least one source');
     expect(api.putBriefingBlock).not.toHaveBeenCalled();
-    const addSource = within(editor).getByRole('button', { name: /^Add source(?: |$)/ });
-    await fireEvent.pointerDown(addSource, { pointerType: 'mouse', button: 0 });
-    await fireEvent.pointerUp(addSource, { pointerType: 'mouse', button: 0 });
-    await fireEvent.click(addSource);
-    const calendar = await screen.findByRole('option', { name: 'Calendar' });
-    await fireEvent.pointerUp(calendar, { pointerType: 'mouse', button: 0 });
-    await fireEvent.click(calendar);
+    await fireEvent.keyDown(within(editor).getByRole('button', { name: 'Add source' }), {
+      key: 'Enter',
+    });
+    await fireEvent.click(await screen.findByText('Calendar', { selector: '[role="menuitem"]' }));
     await fireEvent.click(within(editor).getByRole('button', { name: 'Save block' }));
     await waitFor(() =>
       expect(api.putBriefingBlock).toHaveBeenCalledWith(
@@ -641,7 +654,7 @@ it('previews an unsaved block title and width while keeping the editor draft int
   await fireEvent.input(within(editor).getByLabelText('Title'), {
     target: { value: 'Draft title' },
   });
-  await fireEvent.click(within(editor).getByRole('radio', { name: /Full width/ }));
+  await pickOption(width(editor), 'Full width');
   api.previewBriefing.mockRejectedValueOnce(new Error('Preview unavailable'));
   const opener = within(editor).getByRole('button', { name: 'Preview' });
   opener.focus();
@@ -660,7 +673,7 @@ it('previews an unsaved block title and width while keeping the editor draft int
   );
   expect(within(editor).getByLabelText('Title')).toHaveValue('Draft title');
   await waitFor(() => expect(opener).toHaveFocus());
-  expect(within(editor).getByRole('radio', { name: /Full width/ })).toBeChecked();
+  expect(width(editor)).toHaveTextContent('Full width');
   expect(api.putBriefingBlock).not.toHaveBeenCalled();
 });
 
@@ -697,17 +710,12 @@ it('keeps a pending block mutation attached to its originating briefing', async 
     await tick();
   };
   await select('muted');
-  expect(await screen.findByRole('heading', { name: 'Muted notes' })).toBeInTheDocument();
+  await waitFor(() => expect(titles()).toEqual(['Muted notes']));
   finish({ status: 'ok', reordered: 2 });
   await tick();
-  expect(screen.getByRole('heading', { name: 'Muted notes' })).toBeInTheDocument();
-  expect(screen.queryByRole('heading', { name: 'Headlines' })).toBeNull();
+  expect(titles()).toEqual(['Muted notes']);
   await select('morning');
-  expect(
-    within(screen.getByRole('list', { name: 'Briefing blocks' }))
-      .getAllByRole('heading')
-      .map((h) => h.textContent),
-  ).toEqual(['Tasks', 'Headlines']);
+  expect(titles()).toEqual(['Tasks', 'Headlines']);
 });
 
 it('opens the linked block editor and keeps it closed after cancel', async () => {

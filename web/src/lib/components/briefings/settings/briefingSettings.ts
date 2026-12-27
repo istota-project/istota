@@ -51,6 +51,49 @@ export function sourceKindLabel(kind: string): string {
   return SOURCE_KIND_LABELS[kind] ?? kind;
 }
 
+type Choice = { value: string; label: string };
+
+/** One source in a line: what it is and what it reads, by name where the page knows one. */
+export function sourceLabel(
+  source: { kind: string; config: Record<string, unknown> },
+  known: {
+    feeds?: Choice[];
+    sites?: Choice[];
+    calendars?: Choice[];
+    accounts?: { id: string; label: string }[];
+  } = {},
+): string {
+  const kind = sourceKindLabel(source.kind);
+  const { config } = source;
+  const named = (choices: Choice[] | undefined, value: string) =>
+    choices?.find((choice) => choice.value === value)?.label;
+
+  if (source.kind === 'rss') {
+    const ref = config.feed_ref as { kind: string; value: number } | undefined;
+    // The feed list's own label already says "Feed" or "Category".
+    return (ref && named(known.feeds, `${ref.kind}:${ref.value}`)) || kind;
+  }
+  if (source.kind === 'browse') {
+    if (config.preset)
+      return named(known.sites, `preset:${config.preset}`) ?? `${kind}: ${config.preset}`;
+    return config.url ? `${kind}: ${shortUrl(String(config.url))}` : kind;
+  }
+  if (source.kind === 'my_email') {
+    const account = known.accounts?.find((item) => item.id === config.account);
+    return account ? `${kind}: ${account.label}` : kind;
+  }
+  if (source.kind === 'personal_calendar')
+    return `${kind}: ${contributionLabel({ kind: source.kind, config }, known.calendars)}`;
+  if (config.path) return `${kind}: ${config.path}`;
+  if (config.name) return `${kind}: ${config.name}`;
+  return kind;
+}
+
+/** A web address without its scheme and trailing slash, for a list. */
+function shortUrl(url: string): string {
+  return url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '');
+}
+
 /** Briefing settings are addressed by URL, so the sidebar and every editor agree. */
 export type BriefingSettingsTarget =
   | { kind: 'personal'; name: string }
