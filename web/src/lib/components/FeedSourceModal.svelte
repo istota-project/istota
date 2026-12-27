@@ -124,8 +124,7 @@
   >
     {#snippet emptyState()}
       <p class="caption">
-        Your Gmail has no labels yet. Make one in Gmail, put the newsletters you want to read here
-        under it, then come back.
+        Your Gmail has no labels yet. Make one in Gmail, put the mail you want to read here under it, then come back.
       </p>
     {/snippet}
     <FormStack>
@@ -146,8 +145,8 @@
       <Field
         label="Category"
         description={start
-          ? 'New newsletters go here. Those still in the old category move too.'
-          : 'New newsletters go here. Each one can be moved later.'}
+          ? 'New feeds go here. Those still in the old category move too.'
+          : 'New feeds go here. Each one can be moved later.'}
       >
         <Select bind:value={category} options={categoryOptions} fullWidth />
       </Field>

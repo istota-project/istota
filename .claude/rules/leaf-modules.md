@@ -479,13 +479,12 @@ Three other flatteners stay separate because their readers want different things
 - **`nh3` calls `attribute_filter` after its URL check**, and nothing checks what the filter returns, so a filter must never build an address.
 - **`nh3` drops an address no browser could open** (a space or an unfilled `*|TAG|*` in the host, a port over 65535). Feeds take that, and the link's text stays. In mail the address is text for a reader, so `_html._normalize` passes `href` under another name, which `nh3` does not check, and `html_to_markdown` takes only http(s) and mailto from it.
 - **Read back until it stays the same**, up to four passes. Misnested links parse differently once written out, and a stored body is cleaned again when served.
+- **`&` and U+0080 to U+00BF get a mark in front of them** (`_mark_escaped`), a `&gt;` and a noncharacter, taken out again at the end. After each of them `nh3` 0.3.8 searches the text or value on to its next `<` or `>`, mostly to the end, so a body with many took time quadratic in its size (ISSUE-1527). A limit on their number is no bound, since the cost is the number times the length. Three rules hold it: a mark goes only in front of such a character and never of another reference, because `nh3` judges an address's scheme with the marks in it; the filter works on the value without marks and puts them back; and a mark the author wrote becomes U+FFFD. The first 256 go unmarked, because `nh3` drops an address with a mark in its host, so in a body with more than that a later link to a host like `col·legi.test` keeps only its text.
 - Control characters in text become `?`. Mail's link placeholders are fenced with one, so a body must not be able to write it.
 
 `drop_raw_text_elements` removes script and style elements in one linear scan with no package, for the two fallbacks and for spellings no parser takes for one (`< script >`). Tests: `tests/test_feeds_sanitize.py`, `tests/test_briefings_source_html.py`. Imports nothing from istota.
 
 `BLOCKS`, `escape_plain_text` and `drop_comments` are used by other parsers of the same mail: `_html._normalize` drops comments with it, and `feeds/newsletters/clean.py` runs all three ahead of `html.parser`, which loses the rest of a body after a stray `&#` and rescans to the end for each comment that never ends.
-
-**`nh3` 0.3.8 is quadratic in `&` and no-break spaces inside one text** (measured: 200,000 `&amp;` in one paragraph take a second for each pass, 2 MiB of them over a minute). `clean_html` does not bound it. The newsletter cleaner does, with `MAX_ESCAPES`; an RSS body is bounded only by the fetch's 16 MiB.
 
 ## lib/mail_links.py
 

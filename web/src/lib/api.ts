@@ -2131,21 +2131,21 @@ export async function refreshFeeds(): Promise<{
 /** Whether Istota can read the user's Gmail, by what is on record. */
 export type GmailAccess = 'ok' | 'not_connected' | 'access_not_granted' | 'reconnect_needed';
 
-/** One sender's newsletter under a label. Rows that share a `feed_id` were
+/** The mail of a label that goes to one feed. Rows that share a `feed_id` were
  * merged: they have one title, category and date. */
-export interface FeedNewsletter {
+export interface MailFeed {
   id: number;
   /** Null once removed. */
   feed_id: number | null;
   title: string;
   category: string | null;
-  /** On a newsletter split off from another: the text its issues contain. */
+  /** On one split off from another: the text its mail contains. */
   match_text: string;
-  last_issue_at: string | null;
+  last_post_at: string | null;
   removed: boolean;
 }
 
-/** A Gmail label that is read into feeds, one for each newsletter under it. */
+/** A Gmail label that is read into feeds. */
 export interface FeedSource {
   id: number;
   label_id: string | null;
@@ -2160,12 +2160,12 @@ export interface FeedSource {
   last_error_reason: string | null;
   error_count: number;
   skipped: { transactional: number; auth: number; unreadable: number };
-  newsletters: FeedNewsletter[];
+  feeds: MailFeed[];
 }
 
 export interface FeedSourcesResponse {
   access: GmailAccess;
-  /** The saved categories, which are the ones a label or newsletter can take. */
+  /** The saved categories, which are the ones a label or mail feed can take. */
   categories: { slug: string; title: string }[];
   sources: FeedSource[];
 }
@@ -2232,36 +2232,36 @@ export async function refreshFeedSource(id: number): Promise<FeedSource> {
   return changeFeedSource(`/${id}/refresh`, 'POST');
 }
 
-export async function updateNewsletter(
+export async function updateMailFeed(
   sourceId: number,
   id: number,
   changes: { title: string; category: string | null },
 ): Promise<FeedSource> {
-  return changeFeedSource(`/${sourceId}/newsletters/${id}`, 'PATCH', changes);
+  return changeFeedSource(`/${sourceId}/feeds/${id}`, 'PATCH', changes);
 }
 
-export async function removeNewsletter(sourceId: number, id: number): Promise<FeedSource> {
-  return changeFeedSource(`/${sourceId}/newsletters/${id}/remove`, 'POST');
+export async function removeMailFeed(sourceId: number, id: number): Promise<FeedSource> {
+  return changeFeedSource(`/${sourceId}/feeds/${id}/remove`, 'POST');
 }
 
-export async function restoreNewsletter(sourceId: number, id: number): Promise<FeedSource> {
-  return changeFeedSource(`/${sourceId}/newsletters/${id}/restore`, 'POST');
+export async function restoreMailFeed(sourceId: number, id: number): Promise<FeedSource> {
+  return changeFeedSource(`/${sourceId}/feeds/${id}/restore`, 'POST');
 }
 
-export async function mergeNewsletter(
+export async function mergeMailFeed(
   sourceId: number,
   id: number,
   into: number,
 ): Promise<FeedSource> {
-  return changeFeedSource(`/${sourceId}/newsletters/${id}/merge`, 'POST', { into });
+  return changeFeedSource(`/${sourceId}/feeds/${id}/merge`, 'POST', { into });
 }
 
-export async function splitNewsletter(
+export async function splitMailFeed(
   sourceId: number,
   id: number,
   split: { match_text: string; title: string },
 ): Promise<FeedSource> {
-  return changeFeedSource(`/${sourceId}/newsletters/${id}/split`, 'POST', split);
+  return changeFeedSource(`/${sourceId}/feeds/${id}/split`, 'POST', split);
 }
 
 // Location types

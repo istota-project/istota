@@ -35,8 +35,8 @@
 
   function submit() {
     // The server refuses these with the whole list, long after this is closed.
-    if (/^\s*gmail(-newsletter)?:/i.test(draft.url)) {
-      urlError = 'Add a Gmail label under Newsletters from Gmail, further down this page.';
+    if (/^\s*gmail(-mailFeed)?:/i.test(draft.url)) {
+      urlError = 'Add a Gmail label on the Gmail labels card, further down this page.';
       return false;
     }
     urlError = '';

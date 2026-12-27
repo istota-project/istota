@@ -393,8 +393,8 @@ class TestHostileInput:
     """At the size limit, where a pass that is not linear takes minutes.
 
     The comment over a case names what is slow on it without its guard. Taking
-    out the parser's, the declarations', the cut tag's or the escape limit's
-    runs past 25 seconds.
+    out the parser's, the declarations', the cut tag's or the marks in
+    ``clean_html`` runs past 25 seconds.
     """
 
     @pytest.mark.parametrize("html", [
@@ -425,8 +425,9 @@ class TestHostileInput:
         # A second or two alone; the rest is room for a busy machine.
         assert time.monotonic() - started < 20
 
-    def test_a_plain_part_of_only_ampersands_is_dropped(self):
-        assert _html("", "& " * 100_000) is None
+    def test_a_plain_part_of_only_ampersands_is_kept(self):
+        out = _stored("", "& " * 100_000).content_html
+        assert out.count("&amp;") == 100_000
 
     def test_the_size_limit_holds_for_the_plain_part(self):
         out = _html("", "x" * (clean.MAX_INPUT_CHARS + 10))

@@ -3591,13 +3591,13 @@ function feedsConfigResponse() {
 // in the browser and load the page again. Both are optional: `access` is `ok`, a
 // reason above or `fail` (the card's own load fails), and `labels=none` drops the
 // labels. Each such request starts from the seed again.
-interface MockNewsletter {
+interface MockMailFeed {
   id: number;
   feed_id: number | null;
   title: string;
   category: string | null;
   match_text: string;
-  last_issue_at: string | null;
+  last_post_at: string | null;
   removed: boolean;
 }
 const MOCK_GMAIL_LABELS = [
@@ -3610,7 +3610,7 @@ const MOCK_GMAIL_LABELS = [
 function mockGmailSources() {
   let nextId = 900;
   const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
-  function newsletter(title: string, changes: Partial<MockNewsletter> = {}): MockNewsletter {
+  function mailFeed(title: string, changes: Partial<MockMailFeed> = {}): MockMailFeed {
     const id = ++nextId;
     return {
       id,
@@ -3618,7 +3618,7 @@ function mockGmailSources() {
       title,
       category: 'blogs',
       match_text: '',
-      last_issue_at: ago(30),
+      last_post_at: ago(30),
       removed: false,
       ...changes,
     };
@@ -3637,34 +3637,34 @@ function mockGmailSources() {
       last_error_reason: null as string | null,
       error_count: 0,
       skipped: { transactional: 0, auth: 0, unreadable: 0 },
-      newsletters: [] as MockNewsletter[],
+      feeds: [] as MockMailFeed[],
       ...changes,
     };
   }
   function seed() {
-    const merged = newsletter('The Harbour Letter', { last_issue_at: ago(3) });
+    const merged = mailFeed('The Harbour Letter', { last_post_at: ago(3) });
     return [
       label('Label_11', {
         last_fetched_at: ago(0.1),
         skipped: { transactional: 3, auth: 1, unreadable: 2 },
-        newsletters: [
-          newsletter(
+        feeds: [
+          mailFeed(
             'A very long newsletter title that its publisher writes out in full every single week, with the subtitle and the name of the town',
-            { last_issue_at: ago(200), category: 'arena' },
+            { last_post_at: ago(200), category: 'arena' },
           ),
-          newsletter('Field Notes Weekly'),
-          newsletter('Field Notes Weekly: Garden edition', {
+          mailFeed('Field Notes Weekly'),
+          mailFeed('Field Notes Weekly: Garden edition', {
             match_text: 'You get this because you signed up for the garden edition',
             category: null,
           }),
           merged,
           { ...merged, id: ++nextId },
-          newsletter('Quiet Quarterly', { last_issue_at: null, category: null }),
-          newsletter('Daily Deals Digest', { removed: true, feed_id: null, last_issue_at: null }),
-          newsletter('Daily Deals Digest', {
+          mailFeed('Quiet Quarterly', { last_post_at: null, category: null }),
+          mailFeed('Daily Deals Digest', { removed: true, feed_id: null, last_post_at: null }),
+          mailFeed('Daily Deals Digest', {
             removed: true,
             feed_id: null,
-            last_issue_at: null,
+            last_post_at: null,
             match_text: 'Weekend deals',
           }),
         ],
@@ -3676,7 +3676,7 @@ function mockGmailSources() {
         last_error_reason: 'label_not_found',
         error_count: 4,
         poll_interval_minutes: 1440,
-        newsletters: [newsletter('Example Trade Bulletin', { category: null })],
+        feeds: [mailFeed('Example Trade Bulletin', { category: null })],
       }),
     ];
   }
@@ -3684,7 +3684,7 @@ function mockGmailSources() {
   const opening = process.env.VITE_MOCK_GMAIL_FEEDS ?? '';
   let access = opening && opening !== 'empty' ? opening : 'ok';
   let sources = opening === 'empty' ? [] : seed();
-  const notFound = { __status: 404, error: 'There is no such label or newsletter.' };
+  const notFound = { __status: 404, error: 'There is no such label or feed.' };
   const refuse = (error: string) => ({ __status: 400, error });
   const refusals: Record<string, string> = {
     not_connected: 'Google is not connected. Connect it in Settings.',
@@ -3736,45 +3736,45 @@ function mockGmailSources() {
     if (parts.length === 1 && method === 'PATCH') {
       const before = source.category;
       Object.assign(source, body);
-      for (const n of source.newsletters) {
+      for (const n of source.feeds) {
         if (!n.removed && n.category === before) n.category = source.category;
       }
       return { status: 'ok', source };
     }
     if (parts[1] === 'refresh') return { status: 'queued', source };
 
-    const target = source.newsletters.find((n) => n.id === Number(parts[2]));
+    const target = source.feeds.find((n) => n.id === Number(parts[2]));
     if (!target) return notFound;
-    const together = source.newsletters.filter(
+    const together = source.feeds.filter(
       (n) => n === target || (n.feed_id !== null && n.feed_id === target.feed_id),
     );
     if (parts[3] === 'restore') {
       Object.assign(target, { removed: false, feed_id: ++nextId, category: source.category });
     } else if (target.removed) {
-      return refuse('This newsletter was removed. Restore it first.');
+      return refuse('This feed was removed. Restore it first.');
     } else if (parts[3] === 'remove') {
       for (const n of together) {
-        Object.assign(n, { removed: true, feed_id: null, category: null, last_issue_at: null });
+        Object.assign(n, { removed: true, feed_id: null, category: null, last_post_at: null });
       }
     } else if (parts[3] === 'merge') {
-      const into = source.newsletters.find((n) => n.id === body?.into && !n.removed);
+      const into = source.feeds.find((n) => n.id === body?.into && !n.removed);
       if (!into) return notFound;
-      const { feed_id, title, category, last_issue_at } = into;
-      for (const n of together) Object.assign(n, { feed_id, title, category, last_issue_at });
+      const { feed_id, title, category, last_post_at } = into;
+      for (const n of together) Object.assign(n, { feed_id, title, category, last_post_at });
     } else if (parts[3] === 'split') {
       if (String(body?.match_text ?? '').trim().length < 4)
         return refuse('The text to look for must have at least 4 characters.');
-      source.newsletters.push(
-        newsletter(body.title, {
+      source.feeds.push(
+        mailFeed(body.title, {
           match_text: body.match_text,
           category: source.category,
-          last_issue_at: null,
+          last_post_at: null,
         }),
       );
     } else {
       for (const n of together) Object.assign(n, body);
     }
-    source.newsletters.sort((a, b) => a.title.localeCompare(b.title));
+    source.feeds.sort((a, b) => a.title.localeCompare(b.title));
     return { status: 'ok', source };
   }
 
