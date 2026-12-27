@@ -348,7 +348,7 @@ def device(probe, context, relic):
     done["violations"] = in_page(session, "probeViolations")
     picture(page, "device-removed")
     page.goto(f"{address(relic)}?k={key}")
-    page.get_by_role("heading", name="This opens only for its owner").wait_for()
+    page.get_by_role("heading", name="You can’t open this page").wait_for()
     done["refused_url"] = page.evaluate("location.href")
     page.close()
     return done

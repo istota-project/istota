@@ -1,6 +1,6 @@
 // Collects what a page saves and sends it on, one request at a time and in the
-// order it was written. Where it is sent is the caller's: the server for an
-// owner, this browser for a visitor.
+// order it was written. Where it is sent is the caller's: the server or this
+// browser.
 
 import type { StorageChange } from './messages';
 
@@ -11,7 +11,7 @@ export interface Change {
   set?: Record<string, string>;
 }
 
-export type SaveResult = 'saved' | 'failed' | 'signed_out' | 'full';
+export type SaveResult = 'saved' | 'failed' | 'signed_out' | 'no_access' | 'full';
 
 export interface Saver {
   add(change: StorageChange): void;

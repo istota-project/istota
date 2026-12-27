@@ -4,28 +4,26 @@
    * edge. The frame's page is untrusted: it reaches the viewer through
    * `messages.ts` alone, and nothing it sends is drawn as markup.
    *
-   * A shared one has a line under the frame that says so. What is entered in it
-   * stays in this browser (`visitor.ts`), or, in the owner's preview, nowhere.
+   * What is entered goes where `view` says: to the server, to this browser
+   * (`visitor.ts`), or, in the owner's preview, nowhere.
    */
   import { onDestroy } from 'svelte';
   import { Alert, Button } from '@minot/ui';
   import { startPolling } from '@minot/ui/ui/polling.svelte';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
   import { outsideLink, pageMessage, type OutsideLink } from './messages';
-  import { currentVersion, putData } from './remote';
+  import { currentVersion, putData, type Refusal } from './remote';
   import { createSaver, type Change, type SaveResult } from './saver';
-  import type { OpenView, SharedView } from './view';
+  import type { OpenView } from './view';
   import { saveVisitorData, visitorData } from './visitor';
 
-  let { view, reload }: { view: OpenView | SharedView; reload: () => void } = $props();
+  let { view, reload }: { view: OpenView; reload: () => void } = $props();
 
-  // A page is opened once, as one or the other.
+  // A page is opened once, with one view.
   // svelte-ignore state_referenced_locally
-  const shared = 'shared' in view ? view : null;
-  // svelte-ignore state_referenced_locally
-  const own = 'shared' in view ? null : view;
+  const { data, shared, check: checkAddress, line } = view;
   // The frame's page starts with these: `storage.js` reads them from its name.
-  const entered = shared?.shared ? JSON.stringify(visitorData(shared.shared)) : undefined;
+  const entered = shared === undefined ? undefined : JSON.stringify(visitorData(shared));
 
   const VERSION_CHECK_MS = 5 * 60_000;
   // How long a button is on screen before it works, where a finger may already be
@@ -37,7 +35,7 @@
   let link = $state<OutsideLink | null>(null);
   let linkReady = $state(false);
   let saved = $state<SaveResult>('saved');
-  let signedOut = $state(false);
+  let refusal = $state<Refusal | null>(null);
   let version = $state<string | null>(null);
   let putOff = $state<string | null>(null);
   let reloading = $state(false);
@@ -47,10 +45,11 @@
   let anywayReady = $state(false);
   let leaving = false;
 
-  const updated = $derived(version !== null && version !== own?.version && version !== putOff);
+  const updated = $derived(version !== null && version !== view.version && version !== putOff);
 
   // The server's count of changes to the entries, as this page last heard it.
-  let known = own?.data_version;
+  // svelte-ignore state_referenced_locally
+  let known = view.data_version;
   let saving = false;
   let savesBegun = 0;
 
@@ -60,11 +59,11 @@
   }
 
   async function save(change: Change): Promise<SaveResult> {
-    if (!own) return shared?.shared ? saveVisitorData(shared.shared, change) : 'saved';
+    if (data === undefined) return shared === undefined ? 'saved' : saveVisitorData(shared, change);
     saving = true;
     savesBegun += 1;
     try {
-      const answer = await putData(own.data, change);
+      const answer = await putData(data, change);
       if (typeof answer === 'string') return answer;
       heard(answer.before);
       known = answer.after;
@@ -77,8 +76,9 @@
   const saver = createSaver(save, (result) => {
     saved = result;
     if (!saver.unsaved()) reloadHeld = false;
-    if (result === 'signed_out') signedOut = true;
-    else if (result === 'saved') signedOut = false;
+    if (result === 'signed_out' || result === 'no_access') refusal = result;
+    // Kept by this browser, it says nothing of what the server allows.
+    else if (result === 'saved' && data !== undefined) refusal = null;
   });
 
   let linkTimer: ReturnType<typeof setTimeout> | undefined;
@@ -119,12 +119,12 @@
     const begun = savesBegun;
     const duringSave = saving;
     const answer = await currentVersion(address);
-    if (answer === 'signed_out') signedOut = true;
+    if (answer === 'signed_out' || answer === 'no_access') refusal = answer;
     else if (answer !== 'failed') {
       version = answer.version;
-      signedOut = false;
+      refusal = null;
       // Beside a save of this page's own, nobody can say whose change was counted.
-      if (!duringSave && begun === savesBegun) heard(answer.data_version);
+      if (data !== undefined && !duringSave && begun === savesBegun) heard(answer.data_version);
     }
   }
 
@@ -134,7 +134,7 @@
 
   document.addEventListener('visibilitychange', onHidden);
   const stop = [
-    own ? startPolling(() => check(own.check), VERSION_CHECK_MS) : () => {},
+    checkAddress ? startPolling(() => check(checkAddress), VERSION_CHECK_MS) : () => {},
     onDocumentVisible(() => void saver.flush()),
     () => document.removeEventListener('visibilitychange', onHidden),
     () => window.removeEventListener('message', onMessage),
@@ -152,7 +152,7 @@
 
   // Only while it can matter: a page with this listener is not kept for Back.
   $effect(() => {
-    if (!own || saved === 'saved') return;
+    if (data === undefined || saved === 'saved') return;
     window.addEventListener('beforeunload', askBeforeLeaving);
     return () => window.removeEventListener('beforeunload', askBeforeLeaving);
   });
@@ -196,7 +196,7 @@
 </script>
 
 <div class="viewer">
-  <div class="viewer-stage" class:over-line={shared}>
+  <div class="viewer-stage" class:over-line={line}>
     <!-- `sandbox` and `name` stay before `src`. -->
     <iframe
       bind:this={frame}
@@ -209,25 +209,48 @@
     ></iframe>
 
     <div class="viewer-notices">
-      {#if signedOut && own?.device}
+      {#if refusal && view.device}
         <Alert variant="warn" title="This device can no longer open this page" role="status">
           <p>
             What you change here isn’t saved. Ask for a new link to this page and open it in this
             browser, and it will be. Keep this page open.
           </p>
         </Alert>
-      {:else if signedOut}
+      {:else if refusal === 'no_access'}
+        <Alert
+          variant="warn"
+          title={line?.kind === 'reader'
+            ? 'This page is no longer shared with you'
+            : 'You can no longer open this page'}
+          role="status"
+        >
+          {#if data === undefined}
+            <p>It stays here until you close it, and then it does not open again.</p>
+          {:else}
+            <p>
+              It was removed, or this browser is signed in as somebody else. What you change here
+              isn’t saved.
+            </p>
+          {/if}
+        </Alert>
+      {:else if refusal}
         <Alert variant="warn" title="You are signed out" role="status">
-          <p>What you change here isn’t saved until you sign in again. Keep this page open.</p>
+          {#if data === undefined}
+            <p>What you enter is kept in this browser. Sign in to open this page again later.</p>
+          {:else}
+            <p>What you change here isn’t saved until you sign in again. Keep this page open.</p>
+          {/if}
           <div class="viewer-actions">
-            <Button variant="primary" href={own?.sign_in} target="_blank" rel="noopener"
+            <Button variant="primary" href={view.sign_in} target="_blank" rel="noopener"
               >Sign in</Button
             >
           </div>
         </Alert>
-      {:else if saved !== 'saved'}
+      {/if}
+
+      {#if saved !== 'saved' && (!refusal || data === undefined)}
         <Alert variant="warn" title="Not saved" role="status">
-          {#if shared}
+          {#if data === undefined}
             This browser does not keep what you enter here, so it is gone when you close the page.
           {:else if saved === 'full'}
             This page has more to save than there is room for. If you close it, what isn’t saved is
@@ -238,7 +261,7 @@
         </Alert>
       {/if}
 
-      {#if updated || changedElsewhere}
+      {#if (updated || changedElsewhere) && refusal !== 'no_access'}
         <Alert
           variant="info"
           title={updated ? 'Updated' : 'Changed on another device'}
@@ -287,12 +310,14 @@
       {/if}
     </div>
   </div>
-  {#if shared}
+  {#if line}
     <footer class="viewer-line caption">
-      {#if shared.shared}
-        Shared from {shared.bot_name}
-      {:else}
+      {#if line.kind === 'link'}
+        Shared from {line.name}
+      {:else if line.kind === 'preview'}
         Preview: what anyone with the link would see
+      {:else}
+        Shared by {line.name}
       {/if}
     </footer>
   {/if}

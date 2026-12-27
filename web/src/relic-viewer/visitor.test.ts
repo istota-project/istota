@@ -35,6 +35,16 @@ describe('what a visitor enters', () => {
     expect(visitorData(OTHER)).toEqual([]);
   });
 
+  it('is one reader’s own, where two use one browser', () => {
+    const names = [ID, `${ID}:alice`, `${ID}:bob`];
+    for (const name of names) saveVisitorData(name, { set: { who: name } });
+    for (const name of names) expect(visitorData(name)).toEqual([['who', name]]);
+    saveVisitorData(`${ID}:bob`, { clear: true });
+    expect(visitorData(`${ID}:bob`)).toEqual([]);
+    expect(visitorData(ID)).toEqual([['who', ID]]);
+    expect(visitorData(`${ID}:alice`)).toEqual([['who', `${ID}:alice`]]);
+  });
+
   it('is cleared for one share alone', () => {
     localStorage.setItem('istota-theme', 'dark');
     saveVisitorData(ID, { set: { a: '1' } });

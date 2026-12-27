@@ -13,6 +13,17 @@ export interface Merged {
   after: number;
 }
 
+/** Why the server refused this browser: nobody is signed in, or somebody the page is not open to. */
+export type Refusal = 'signed_out' | 'no_access';
+
+async function refusalIn(answer: Response): Promise<Refusal | null> {
+  if (answer.status === 401) return 'signed_out';
+  if (answer.status !== 403) return null;
+  // The origin check, or a server in front of this one, answers 403 too.
+  const said = (await answer.json().catch(() => null)) as { error?: unknown } | null;
+  return said?.error === 'no_access' ? 'no_access' : null;
+}
+
 /** Neither call sets a `mode`: with no referrer sent, anything but the default
  *  goes out as `Origin: null`, which the server refuses. */
 export async function putData(
@@ -32,8 +43,8 @@ export async function putData(
     const { before, after } = (await answer.json()) as Partial<Merged>;
     return typeof before === 'number' && typeof after === 'number' ? { before, after } : 'failed';
   }
-  if (answer.status === 401) return 'signed_out';
-  return answer.status === 413 ? 'full' : 'failed';
+  if (answer.status === 413) return 'full';
+  return (await refusalIn(answer)) ?? 'failed';
 }
 
 export interface Versions {
@@ -42,14 +53,13 @@ export interface Versions {
 }
 
 /** What the server has now, or why there is no answer. */
-export async function currentVersion(address: string): Promise<Versions | 'signed_out' | 'failed'> {
+export async function currentVersion(address: string): Promise<Versions | Refusal | 'failed'> {
   try {
     const answer = await fetch(address, {
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (answer.status === 401) return 'signed_out';
-    if (!answer.ok) return 'failed';
+    if (!answer.ok) return (await refusalIn(answer)) ?? 'failed';
     const { version, data_version } = (await answer.json()) as Partial<Versions>;
     return typeof version === 'string' && typeof data_version === 'number'
       ? { version, data_version }

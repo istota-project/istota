@@ -104,6 +104,28 @@ it('has a page of its own for every relic with a file, made with the starter or 
   expect((await open('GET', missing.address)).body).toContain('"state":"missing"');
 });
 
+it('opens one as its owner, its reader, a visitor and in the preview, with the view each gets', async () => {
+  const open = mockServer('', String);
+  const view = async (path: string) => {
+    const page = (await open('GET', path)).body as string;
+    return JSON.parse(/data-view='([^']*)'/.exec(page)![1]);
+  };
+  const reader = '/istota/relics/fedcba9876543210/';
+  expect(await view('/istota/relics/0123456789abcdef/')).toMatchObject({ data_version: 0 });
+  const read = await view(reader);
+  expect(read).toMatchObject({
+    line: { kind: 'reader', name: 'Carol' },
+    check: `${reader}version`,
+  });
+  expect(read).not.toHaveProperty('data');
+  expect((await open('GET', `${reader}document`)).body).toContain('(null, ');
+  expect((await view('/r/mock-share')).line.kind).toBe('link');
+  expect(await view('/istota/relics/preview/mock/')).toMatchObject({ line: { kind: 'preview' } });
+  const ended = await view('/istota/relics/fedcba9876543211/');
+  const answer = await open('GET', ended.check);
+  expect([answer.status, JSON.parse(answer.body)]).toEqual([403, { error: 'no_access' }]);
+});
+
 it('keeps what two open pages add to one list, and counts each change once', async () => {
   const { relics } = (await mockServer()('GET', '/relics')).body as { relics: Relic[] };
   const { address } = relics.find((relic) => relic.name === 'shopping')!;

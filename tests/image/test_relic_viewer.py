@@ -263,7 +263,7 @@ def test_a_removed_device_is_told_how_to_come_back(report):
 def test_the_viewer_keeps_to_its_own_policy(report):
     assert report["works"]["violations"] == []
     refusal = report["works"]["refusal"]
-    assert "This opens only for its owner" in refusal["text"]
+    assert "You can’t open this page" in refusal["text"]
     assert (refusal["frames"], refusal["violations"]) == (1, [])
 
 

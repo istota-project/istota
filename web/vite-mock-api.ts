@@ -9444,7 +9444,12 @@ const relicShareHandler: MockHandler = ({ url, method, body }) => {
 // `/r/mock-share` is a shared relic, any other `/r/` address a link that opens
 // nothing, `/r/mock-old` what an old browser gets.
 // `/istota/relics/preview/<token>/` is the owner's look before sharing. These
-// and the device link's relic all show the trip plan.
+// and the device link's relic all show the trip plan. So do two that Carol
+// shared with this user: `/istota/relics/fedcba9876543210/`, and
+// `/istota/relics/fedcba9876543211/`, which she stops sharing once it is open:
+// go to another tab and come back.
+const MOCK_RELIC_AS_READER = '/istota/relics/fedcba9876543210/';
+const MOCK_RELIC_NO_LONGER = '/istota/relics/fedcba9876543211/';
 const MOCK_RELIC_PAGES = resolve(__mockDir, 'mock-relics');
 const mockRelicData = new Map<string, Map<string, string>>();
 const mockRelicChanges = new Map<string, number>();
@@ -9491,11 +9496,14 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
   }
   const html = mockRelicHtml(relic && !relic.missing ? relic.name : 'trip-plan');
   const version = createHash('sha256').update(html).digest('hex');
+  if (path === `${MOCK_RELIC_NO_LONGER}version`) return { __status: 403, error: 'no_access' };
   if (path.endsWith('/version')) return { version, data_version: changes, device: false };
   if (path.endsWith('/source')) return text(html, 'plain');
   if (path.endsWith('/document')) {
     const storage = readFileSync(resolve(__mockDir, '../src/istota/relics/storage.js'), 'utf-8');
-    const entries = path.startsWith('/r/')
+    const entries = [MOCK_RELIC_AS_READER, MOCK_RELIC_NO_LONGER, '/r/'].some((address) =>
+      path.startsWith(address),
+    )
       ? 'null'
       : JSON.stringify([...saved]).replaceAll('<', '\\u003c');
     const script = `<script>${storage}(${entries}, 1048576, 500);</script>`;
@@ -9510,28 +9518,33 @@ const relicPageHandler: MockHandler = ({ url, method, body }) => {
     title,
     sandbox: 'allow-scripts allow-modals',
     document: `${path.replace(/\/$/, '')}/document`,
-    bot_name: 'Istota',
   };
-  const own = {
+  const checked = {
     ...open,
     version,
-    data_version: changes,
-    data: `${path}data`,
     check: `${path}version`,
     sign_in: '/istota/login',
     device: false,
   };
+  const own = { ...checked, data_version: changes, data: `${path}data` };
+  const read = {
+    ...checked,
+    shared: '0123456789abcdef:alice',
+    line: { kind: 'reader', name: 'Carol' },
+  };
   const view = path.startsWith('/istota/relics/preview/')
-    ? { ...open, shared: null }
+    ? { ...open, line: { kind: 'preview' } }
     : relic?.missing
       ? { state: 'missing', bot_name: 'Istota' }
       : relic || path === MOCK_RELIC_ADDRESS
         ? own
-        : path.startsWith('/istota/')
-          ? { state: 'refused', bot_name: 'Istota', sign_in: '/istota/login' }
-          : path === '/r/mock-share'
-            ? { ...open, shared: '0123456789abcdef' }
-            : { state: path === '/r/mock-old' ? 'old_browser' : 'ended', bot_name: 'Istota' };
+        : path === MOCK_RELIC_AS_READER || path === MOCK_RELIC_NO_LONGER
+          ? read
+          : path.startsWith('/istota/')
+            ? { state: 'refused', bot_name: 'Istota', sign_in: '/istota/login' }
+            : path === '/r/mock-share'
+              ? { ...open, shared: '0123456789abcdef', line: { kind: 'link', name: 'Istota' } }
+              : { state: path === '/r/mock-old' ? 'old_browser' : 'ended', bot_name: 'Istota' };
   return text(
     `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
