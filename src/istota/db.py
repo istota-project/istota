@@ -3119,21 +3119,22 @@ def cleanup_obsolete_resources(db_path: Path) -> int:
     """Delete rows from ``user_resources`` whose type is no longer recognized.
 
     Idempotent: a missing DB or table is treated as a no-op. Returns the
-    number of rows removed; intended to run once at scheduler startup after
-    the secrets-store import has absorbed the credentials.
+    number of rows removed. Runs on every config load, after the secrets-store
+    import has absorbed the credentials, so it reads first and takes the write
+    lock only when a row is there to drop (ISSUE-1532). A failed delete raises.
     """
     if db_path is None or not Path(db_path).exists():
         return 0
     placeholders = ",".join("?" * len(_OBSOLETE_RESOURCE_TYPES))
-    try:
-        with get_db(db_path) as conn:
-            cur = conn.execute(
-                f"DELETE FROM user_resources WHERE resource_type IN ({placeholders})",
-                _OBSOLETE_RESOURCE_TYPES,
-            )
-            return cur.rowcount or 0
-    except sqlite3.OperationalError:
-        return 0
+    obsolete = f"FROM user_resources WHERE resource_type IN ({placeholders})"
+    with get_db(db_path) as conn:
+        try:
+            found = conn.execute(f"SELECT 1 {obsolete} LIMIT 1", _OBSOLETE_RESOURCE_TYPES).fetchone()
+        except sqlite3.OperationalError:
+            return 0
+        if found is None:
+            return 0
+        return conn.execute(f"DELETE {obsolete}", _OBSOLETE_RESOURCE_TYPES).rowcount or 0
 
 
 def get_briefing_last_run(conn: sqlite3.Connection, user_id: str, briefing_name: str) -> str | None:

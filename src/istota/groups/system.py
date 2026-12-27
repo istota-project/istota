@@ -63,12 +63,36 @@ def sync_account_membership(conn, user_id: str, *, enabled: bool = True) -> None
 
 
 def eligible_user_ids(conn, config) -> set[str]:
-    profiles = {row["user_id"] for row in conn.execute("SELECT user_id FROM user_profiles")}
-    # A deleted profile leaves `config.users` only at the next refresh.
-    stale = config._profile_user_ids - profiles - (config._configured_user_ids or set())
-    users = (set(config.users) - stale) | profiles
+    """The accounts on the installation: a profile row or a config.toml entry.
+
+    `config.users` can hold more: a deleted profile until the next refresh, and
+    the owner of a resource or briefing row with no account, whom only a full
+    load adds. Counting those made processes disagree, so one opened the
+    membership the other had ended (ISSUE-1532).
+    """
+    users = set(config.users)
+    if config._configured_user_ids is not None:
+        users &= config._configured_user_ids
+    users |= {row["user_id"] for row in conn.execute("SELECT user_id FROM user_profiles")}
     disabled = {row["user_id"] for row in conn.execute("SELECT user_id FROM web_auth_identities WHERE disabled = 1")}
     return {user for user in users - disabled if not user.startswith("__")}
+
+
+def _membership_changes(conn, config, group_id: str, *, registry_complete: bool) -> tuple[list[str], list[str]]:
+    """Who joins and who leaves. Nobody leaves on an incomplete registry."""
+    members = set(db.list_group_members(conn, group_id))
+    eligible = eligible_user_ids(conn, config)
+    leaving = members - eligible if registry_complete else set()
+    return sorted(eligible - members), sorted(leaving)
+
+
+def _reconciliation_pending(conn, config, group_id: str) -> bool:
+    """Whether `reconcile_all_users` would change anything, from the reads it uses."""
+    complete = config._user_registry_complete
+    from istota.briefings.source_grants import lapsed_source_grants
+    if any(lapsed_source_grants(conn, config, registry_complete=complete)):
+        return True
+    return any(_membership_changes(conn, config, group_id, registry_complete=complete))
 
 
 def reconcile_all_users(conn, config, *, registry_complete: bool | None = None) -> dict:
@@ -93,13 +117,11 @@ def reconcile_all_users_in_transaction(conn, config, *, registry_complete: bool 
         _event(conn, group_id, "__system__", "created", details={"system_key": ALL_USERS})
     else:
         group_id = row["group_id"]
-    eligible = eligible_user_ids(conn, config)
-    for user_id in sorted(eligible):
+    joining, leaving = _membership_changes(conn, config, group_id, registry_complete=complete)
+    for user_id in joining:
         sync_account_membership(conn, user_id)
-    if complete:
-        for user_id in db.list_group_members(conn, group_id):
-            if user_id not in eligible:
-                sync_account_membership(conn, user_id, enabled=False)
+    for user_id in leaving:
+        sync_account_membership(conn, user_id, enabled=False)
     return db.get_group(conn, group_id)
 
 
@@ -108,16 +130,23 @@ def ensure_all_users_group(conn, config) -> dict:
 
 
 def refresh_all_users(config, *, provision: bool = False, busy_timeout_ms: int | None = None) -> None:
-    """Refresh existing installations after registry loads; provision at startup."""
+    """Refresh existing installations after registry loads; provision at startup.
+
+    Takes the write lock only when there is something to change: this runs on
+    every config load (ISSUE-1532).
+    """
     if not config.db_path or not config.db_path.exists():
         return
     with db.get_db(config.db_path, busy_timeout_ms=busy_timeout_ms) as conn:
-        if provision or conn.execute("SELECT 1 FROM groups WHERE system_key = ?", (ALL_USERS,)).fetchone():
-            group = reconcile_all_users(conn, config)
-        else:
+        row = conn.execute("SELECT group_id FROM groups WHERE system_key = ?", (ALL_USERS,)).fetchone()
+        if row is None and not provision:
             return
+        if row is None or _reconciliation_pending(conn, config, row["group_id"]):
+            group_id = reconcile_all_users(conn, config)["group_id"]
+        else:
+            group_id = row["group_id"]
     if provision:
         try:
-            storage.ensure_group_directories(config, group["group_id"], display_name="All users")
+            storage.ensure_group_directories(config, group_id, display_name="All users")
         except OSError:
             logger.warning("All users storage is unavailable")
