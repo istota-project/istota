@@ -36,14 +36,22 @@ def label(conn: sqlite3.Connection, config, reader: Reader) -> str:
     """The name to show for ``reader``: their display name, or the id of one that has none."""
     if reader.kind == "user":
         return user_label(config, reader.name)["display_name"]
-    group = get_group(conn, reader.name, include_archived=True)
-    return (group["display_name"] if group else "") or reader.name
+    return _group_label(conn, reader.name)
+
+
+def _group_label(conn: sqlite3.Connection, group_id: str) -> str:
+    group = get_group(conn, group_id, include_archived=True)
+    return (group["display_name"] if group else "") or group_id
 
 
 def state(conn: sqlite3.Connection, config, owner: str, reader: Reader) -> State:
     """Whether ``reader`` in a share of ``owner`` lets anybody in: the rule `store.share_for_reader` asks per request."""
     if reader.kind == "user":
         return "ok" if is_enabled_user(conn, config, reader.name) else "disabled"
-    if is_group_member(conn, reader.name, owner):
+    return _group_state(conn, owner, reader.name)
+
+
+def _group_state(conn: sqlite3.Connection, owner: str, group_id: str) -> State:
+    if is_group_member(conn, group_id, owner):
         return "ok"
-    return "archived" if get_group(conn, reader.name) is None else "left"
+    return "archived" if get_group(conn, group_id) is None else "left"
