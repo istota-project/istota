@@ -358,6 +358,19 @@ class NewsletterRecord:
 
 
 @dataclass
+class SourcePollResult:
+    """What one poll of a source did, for the run's report."""
+    source_id: int
+    new_entries: int = 0
+    # The source's ``last_error_reason``, or None when the poll went well. A
+    # 429 is not an error, as for a feed, and sets ``rate_limited`` alone.
+    reason: str | None = None
+    rate_limited: bool = False
+    # Messages are left for the next run, so the source is still due.
+    more: bool = False
+
+
+@dataclass
 class CategoryRecord:
     """A row from the ``feed_categories`` table."""
     id: int

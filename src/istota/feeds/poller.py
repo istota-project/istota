@@ -64,7 +64,6 @@ from istota.feeds.models import (
     DEFAULT_RATE_LIMIT_BACKOFF_MINUTES,
     MAX_RATE_LIMIT_BACKOFF_MINUTES,
     UNREACHABLE_HOSTS_BEFORE_STOP,
-    EntryRecord,
     FeedRateLimited,
     FeedRecord,
     FetchedItem,
@@ -806,32 +805,8 @@ def _persist_poll(
         )
 
     if admitted:
-        # Every provider's URLs pass the same scheme check here, at the one
-        # seam they all reach, so a `javascript:` link from a hostile feed is
-        # never stored (ISSUE-774).
         records = [
-            EntryRecord(
-                id=0,
-                feed_id=feed.id,
-                guid=item.guid,
-                title=item.title,
-                url=safe_http_url(item.url),
-                author=item.author,
-                content_html=item.content_html,
-                content_text=item.content_text,
-                image_urls=[
-                    url for url in map(http_image_url, item.image_urls) if url
-                ],
-                embed_url=safe_http_url(item.embed_url),
-                file_url=safe_http_url(item.file_url),
-                media_url=safe_http_url(item.media_url),
-                media_type=item.media_type if safe_http_url(item.media_url) else None,
-                published_at=feeds_db.normalize_published_at(
-                    item.published_at, fetched_iso,
-                ),
-                fetched_at=fetched_iso,
-                status="unread",
-            )
+            feeds_db.entry_record(feed.id, item, fetched_at=fetched_iso)
             for item in admitted
         ]
         new_count = feeds_db.insert_entries(conn, feed.id, records)

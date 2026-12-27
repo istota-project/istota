@@ -551,6 +551,7 @@ _KNOWN = {
     "briefings/sources/email.py": {"resolve"},
     "briefings/sources/my_email.py": {
         "_resolve_bot", "_resolve_mail_account", "_window_items", "_resolve_gmail"},
+    "feeds/providers/gmail.py": {"_read_message"},
     # The poller moves its cursor over every mail and skips the bot's own.
     "transport/email/inbound.py": None,
     "transport/email/held_attachments.py": None,  # a mail the user approved

@@ -13,6 +13,7 @@ what is one transaction.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import fields
 from datetime import datetime, timedelta
 from typing import Any
@@ -24,11 +25,13 @@ from istota.feeds.models import (
     MIN_SOURCE_POLL_INTERVAL_MINUTES,
     NEWSLETTER_FEED_SCHEME,
     POLL_CLAIM_SECONDS,
+    FetchedItem,
     NewsletterRecord,
     SourceRecord,
     default_poll_interval_for,
     parse_gmail_source,
 )
+from istota.feeds.retention import plan_admission, resolve_max_entries_per_feed
 
 
 UNCHANGED = feeds_db.UNCHANGED
@@ -201,6 +204,190 @@ def claim_source_for_poll(
         (until, source_id, *params),
     )
     return bool(cur.rowcount)
+
+
+def set_mailbox(conn: sqlite3.Connection, source_id: int, mailbox: str) -> None:
+    """Record whose mail this is, and start over when it was somebody else's.
+
+    A label id, a history id and the queued message ids all belong to one
+    mailbox. ``last_read_at`` stays: it bounds how far back the new start looks.
+    """
+    source = _require_source(conn, source_id)
+    if source.mailbox and source.mailbox.casefold() != mailbox.casefold():
+        conn.execute(
+            "UPDATE feed_sources SET label_id = NULL, history_id = NULL WHERE id = ?",
+            (source_id,),
+        )
+        conn.execute("DELETE FROM feed_source_queue WHERE source_id = ?", (source_id,))
+    conn.execute("UPDATE feed_sources SET mailbox = ? WHERE id = ?", (mailbox, source_id))
+
+
+def set_label(
+    conn: sqlite3.Connection, source_id: int, *, label_id: str | None, label_name: str,
+) -> None:
+    """Record the label a poll found, or ``None`` when Gmail has none by the name.
+
+    Raises :class:`SourceError` when another source already has that label.
+    """
+    if label_id is not None and conn.execute(
+        "SELECT 1 FROM feed_sources AS s JOIN feed_sources AS other "
+        "ON other.provider = s.provider AND other.id <> s.id "
+        "WHERE s.id = ? AND other.label_id = ?",
+        (source_id, label_id),
+    ).fetchone():
+        raise SourceError("This label is already added.")
+    conn.execute(
+        "UPDATE feed_sources SET label_id = ?, label_name = ? WHERE id = ?",
+        (label_id, label_name, source_id),
+    )
+
+
+def save_cursor(
+    conn: sqlite3.Connection,
+    source_id: int,
+    history_id: str,
+    *,
+    finished_at: datetime | None = None,
+) -> None:
+    """Move the cursor. In one transaction with the ids it says are queued.
+
+    ``finished_at`` is the start of a run that has seen everything there is.
+    """
+    conn.execute(
+        "UPDATE feed_sources SET history_id = ?, last_read_at = COALESCE(?, last_read_at) "
+        "WHERE id = ?",
+        (history_id, feeds_db._utc_iso(finished_at) if finished_at else None, source_id),
+    )
+
+
+def finish_poll(
+    conn: sqlite3.Connection,
+    source_id: int,
+    *,
+    next_poll_at: str,
+    last_fetched_at: str | None,
+    last_throttled_at: str | None,
+    last_error: str | None,
+    last_error_reason: str | None,
+    error_count: int,
+) -> None:
+    """Store how a poll went, and give up its claim."""
+    conn.execute(
+        """
+        UPDATE feed_sources
+        SET next_poll_at = ?, last_fetched_at = ?, last_throttled_at = ?,
+            last_error = ?, last_error_reason = ?, error_count = ?,
+            poll_claimed_until = NULL
+        WHERE id = ?
+        """,
+        (
+            next_poll_at, last_fetched_at, last_throttled_at,
+            last_error, last_error_reason, error_count, source_id,
+        ),
+    )
+
+
+# -- the queue ----------------------------------------------------------------
+
+
+def message_guid(message_id: str) -> str:
+    return f"gmail:{message_id}"
+
+
+def queue_messages(
+    conn: sqlite3.Connection, source_id: int, message_ids: Iterable[str], *, now: datetime,
+) -> int:
+    """Write down messages to be read. Returns how many were not there yet.
+
+    One already stored in any of the source's feeds is left out, since Gmail
+    may name a message again.
+    """
+    queued = 0
+    for message_id in message_ids:
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO feed_source_queue(source_id, message_id, queued_at)
+            SELECT ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM feeds f JOIN feed_entries e ON e.feed_id = f.id
+                WHERE f.source_id = ? AND e.guid = ?
+            )
+            """,
+            (
+                source_id, message_id, feeds_db._utc_iso(now),
+                source_id, message_guid(message_id),
+            ),
+        )
+        queued += cur.rowcount
+    return queued
+
+
+def next_queued(conn: sqlite3.Connection, source_id: int, *, limit: int) -> list[str]:
+    """The messages to read next: those that failed before come last."""
+    rows = conn.execute(
+        "SELECT message_id FROM feed_source_queue WHERE source_id = ? "
+        "ORDER BY attempts, queued_at, message_id LIMIT ?",
+        (source_id, limit),
+    ).fetchall()
+    return [row["message_id"] for row in rows]
+
+
+def take_queued(conn: sqlite3.Connection, source_id: int, message_id: str) -> bool:
+    """Take a message off the queue. ``False`` when another poll already has."""
+    cur = conn.execute(
+        "DELETE FROM feed_source_queue WHERE source_id = ? AND message_id = ?",
+        (source_id, message_id),
+    )
+    return bool(cur.rowcount)
+
+
+_SKIP_COUNTERS = {
+    "auth": "skipped_auth",
+    "transactional": "skipped_transactional",
+    "unreadable": "skipped_unreadable",
+}
+
+
+def count_skipped(conn: sqlite3.Connection, source_id: int, kind: str) -> None:
+    """Add one to the count of mail that was not stored, by why."""
+    column = _SKIP_COUNTERS[kind]
+    conn.execute(
+        f"UPDATE feed_sources SET {column} = {column} + 1 WHERE id = ?", (source_id,),
+    )
+
+
+def count_failed_attempt(
+    conn: sqlite3.Connection, source_id: int, message_id: str, *, max_attempts: int,
+) -> None:
+    """Put a message that could not be read behind the others, or give it up."""
+    row = conn.execute(
+        "UPDATE feed_source_queue SET attempts = attempts + 1 "
+        "WHERE source_id = ? AND message_id = ? RETURNING attempts",
+        (source_id, message_id),
+    ).fetchone()
+    if row is not None and row["attempts"] >= max_attempts:
+        take_queued(conn, source_id, message_id)
+        count_skipped(conn, source_id, "unreadable")
+
+
+def store_issue(
+    conn: sqlite3.Connection, feed_id: int, item: FetchedItem, *, now: datetime,
+) -> int:
+    """Store one issue in the feed :func:`route_identity` gave. Returns how many are new.
+
+    The feed's observation marker and the entry's get the same time, which is
+    what the retention rules read (``retention.py``).
+    """
+    stamp = feeds_db._utc_iso(now)
+    admitted = plan_admission(
+        conn, feed_id, [item], max_entries_per_feed=resolve_max_entries_per_feed(conn),
+    )
+    new = feeds_db.insert_entries(
+        conn, feed_id,
+        [feeds_db.entry_record(feed_id, i, fetched_at=stamp) for i in admitted],
+    )
+    conn.execute("UPDATE feeds SET last_items_seen_at = ? WHERE id = ?", (stamp, feed_id))
+    return new
 
 
 # -- newsletters --------------------------------------------------------------

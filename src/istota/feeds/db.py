@@ -27,6 +27,8 @@ from istota.feeds.models import (
     CategoryRecord,
     EntryRecord,
     FeedRecord,
+    FetchedItem,
+    http_image_url,
     is_http_url,
     media_type_for_url,
     normalize_feed_url,
@@ -1664,6 +1666,33 @@ def mark_entries_seen(
         )
         updated += max(cur.rowcount, 0)
     return updated
+
+
+def entry_record(feed_id: int, item: FetchedItem, *, fetched_at: str) -> EntryRecord:
+    """A fetched item as the row to store, unread.
+
+    Every provider's URLs pass the same scheme check here, at the one seam they
+    all reach, so a `javascript:` link from a hostile feed is never stored
+    (ISSUE-774).
+    """
+    return EntryRecord(
+        id=0,
+        feed_id=feed_id,
+        guid=item.guid,
+        title=item.title,
+        url=safe_http_url(item.url),
+        author=item.author,
+        content_html=item.content_html,
+        content_text=item.content_text,
+        image_urls=[url for url in map(http_image_url, item.image_urls) if url],
+        embed_url=safe_http_url(item.embed_url),
+        file_url=safe_http_url(item.file_url),
+        media_url=safe_http_url(item.media_url),
+        media_type=item.media_type if safe_http_url(item.media_url) else None,
+        published_at=normalize_published_at(item.published_at, fetched_at),
+        fetched_at=fetched_at,
+        status="unread",
+    )
 
 
 def insert_entries(
