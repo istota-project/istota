@@ -74,8 +74,8 @@ async def test_an_allowed_device_opens_the_relic_without_signing_in(client, conf
     page = await _document(client, relic.id, device)
     assert page.status_code == 200 and "Słowa" in page.text
     version = await _get(client, _url(relic.id, "version"), device)
-    assert version.json() == {"version": relic.digest, "device": True}
-    assert (await _put(client, relic.id, {"set": {"a": "1"}}, device)).status_code == 204
+    assert version.json() == {"version": relic.digest, "data_version": 0, "device": True}
+    assert (await _put(client, relic.id, {"set": {"a": "1"}}, device)).status_code == 200
     assert store.read_data(config.db_path, "alice", relic.id) == {"a": "1"}
 
 

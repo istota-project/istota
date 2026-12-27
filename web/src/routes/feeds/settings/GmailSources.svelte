@@ -75,14 +75,14 @@
       label: 'Category',
       value: (row) => categoryTitle(row.feeds[0].category),
       width: '9rem',
-      class: 'mail-feed-fact mail-feed-category',
+      class: 'truncate mail-feed-fact mail-feed-category',
     },
     {
       key: 'last_post',
       label: 'Last post',
       value: (row) => row.feeds[0].last_post_at,
       width: '8rem',
-      class: 'mail-feed-fact',
+      class: 'truncate mail-feed-fact',
     },
     {
       key: 'actions',
@@ -521,12 +521,6 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
     overflow-wrap: anywhere;
-  }
-
-  .mail-feeds :global(td.mail-feed-fact) {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   /* As cards, the date and the category share the line under the title, the

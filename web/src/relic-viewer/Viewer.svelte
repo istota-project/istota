@@ -28,9 +28,9 @@
   const entered = shared?.shared ? JSON.stringify(visitorData(shared.shared)) : undefined;
 
   const VERSION_CHECK_MS = 5 * 60_000;
-  // How long a new address is on screen before it can be opened, so that a page
-  // cannot put one under a finger that is already on its way down.
-  const LINK_DELAY_MS = 600;
+  // How long a button is on screen before it works, where a finger may already be
+  // on its way down: a page's new address, and a reload that loses something.
+  const TAP_DELAY_MS = 600;
   const RELOAD_WAIT_MS = 2000;
 
   let frame = $state<HTMLIFrameElement>();
@@ -41,28 +41,55 @@
   let version = $state<string | null>(null);
   let putOff = $state<string | null>(null);
   let reloading = $state(false);
+  let changedElsewhere = $state(false);
+  // A reload that was asked for and would lose something.
+  let reloadHeld = $state(false);
+  let anywayReady = $state(false);
+  let leaving = false;
 
   const updated = $derived(version !== null && version !== own?.version && version !== putOff);
 
+  // The server's count of changes to the entries, as this page last heard it.
+  let known = own?.data_version;
+  let saving = false;
+  let savesBegun = 0;
+
+  function heard(count: number) {
+    if (count !== known) changedElsewhere = true;
+    known = count;
+  }
+
   async function save(change: Change): Promise<SaveResult> {
-    if (own) return putData(own.data, change);
-    return shared?.shared ? saveVisitorData(shared.shared, change) : 'saved';
+    if (!own) return shared?.shared ? saveVisitorData(shared.shared, change) : 'saved';
+    saving = true;
+    savesBegun += 1;
+    try {
+      const answer = await putData(own.data, change);
+      if (typeof answer === 'string') return answer;
+      heard(answer.before);
+      known = answer.after;
+      return 'saved';
+    } finally {
+      saving = false;
+    }
   }
 
   const saver = createSaver(save, (result) => {
     saved = result;
+    if (!saver.unsaved()) reloadHeld = false;
     if (result === 'signed_out') signedOut = true;
     else if (result === 'saved') signedOut = false;
   });
 
   let linkTimer: ReturnType<typeof setTimeout> | undefined;
+  let anywayTimer: ReturnType<typeof setTimeout> | undefined;
 
   function offer(next: OutsideLink) {
     if (next.href === link?.href) return;
     link = next;
     linkReady = false;
     clearTimeout(linkTimer);
-    linkTimer = setTimeout(() => (linkReady = true), LINK_DELAY_MS);
+    linkTimer = setTimeout(() => (linkReady = true), TAP_DELAY_MS);
   }
 
   function closeLink() {
@@ -89,11 +116,15 @@
   window.addEventListener('message', onMessage);
 
   async function check(address: string) {
+    const begun = savesBegun;
+    const duringSave = saving;
     const answer = await currentVersion(address);
     if (answer === 'signed_out') signedOut = true;
     else if (answer !== 'failed') {
       version = answer.version;
       signedOut = false;
+      // Beside a save of this page's own, nobody can say whose change was counted.
+      if (!duringSave && begun === savesBegun) heard(answer.data_version);
     }
   }
 
@@ -108,16 +139,59 @@
     () => document.removeEventListener('visibilitychange', onHidden),
     () => window.removeEventListener('message', onMessage),
     () => clearTimeout(linkTimer),
+    () => clearTimeout(anywayTimer),
   ];
   onDestroy(() => stop.forEach((end) => end()));
 
+  function askBeforeLeaving(event: BeforeUnloadEvent) {
+    if (saved === 'saved' || leaving) return;
+    event.preventDefault();
+    // For a browser that goes by the older way alone.
+    event.returnValue = true;
+  }
+
+  // Only while it can matter: a page with this listener is not kept for Back.
+  $effect(() => {
+    if (!own || saved === 'saved') return;
+    window.addEventListener('beforeunload', askBeforeLeaving);
+    return () => window.removeEventListener('beforeunload', askBeforeLeaving);
+  });
+
   async function reloadSaved() {
     reloading = true;
-    await Promise.race([
-      saver.flush(),
-      new Promise((resolve) => setTimeout(resolve, RELOAD_WAIT_MS)),
-    ]);
+    let waited = false;
+    const enough = new Promise<void>((resolve) =>
+      setTimeout(() => {
+        waited = true;
+        resolve();
+      }, RELOAD_WAIT_MS),
+    );
+    const saveAll = async () => {
+      // Again for what the page writes meanwhile.
+      do await saver.flush();
+      while (saver.unsaved() && saved === 'saved' && !waited);
+    };
+    await Promise.race([saveAll(), enough]);
+    if (!saver.unsaved()) {
+      reload();
+      return;
+    }
+    reloading = false;
+    reloadHeld = true;
+    anywayReady = false;
+    clearTimeout(anywayTimer);
+    anywayTimer = setTimeout(() => (anywayReady = true), TAP_DELAY_MS);
+  }
+
+  function reloadAnyway() {
+    leaving = true;
     reload();
+  }
+
+  function later() {
+    putOff = version;
+    changedElsewhere = false;
+    reloadHeld = false;
   }
 </script>
 
@@ -156,19 +230,41 @@
           {#if shared}
             This browser does not keep what you enter here, so it is gone when you close the page.
           {:else if saved === 'full'}
-            This page has more to save than there is room for.
+            This page has more to save than there is room for. If you close it, what isn’t saved is
+            lost.
           {:else}
-            Istota keeps trying while this page is open.
+            Istota keeps trying while this page is open. If you close it, what isn’t saved is lost.
           {/if}
         </Alert>
       {/if}
 
-      {#if updated}
-        <Alert variant="info" title="Updated" role="status">
-          <p>There is a newer version of this page.</p>
+      {#if updated || changedElsewhere}
+        <Alert
+          variant="info"
+          title={updated ? 'Updated' : 'Changed on another device'}
+          role="status"
+        >
+          {#if reloadHeld}
+            <p>Some of what you entered isn’t saved yet. Reloading now loses it.</p>
+          {:else if updated && changedElsewhere}
+            <p>
+              There is a newer version of this page, and what is saved in it was changed on another
+              device.
+            </p>
+          {:else if updated}
+            <p>There is a newer version of this page.</p>
+          {:else}
+            <p>This page shows what was saved before that.</p>
+          {/if}
           <div class="viewer-actions">
-            <Button variant="primary" onclick={reloadSaved} disabled={reloading}>Reload</Button>
-            <Button variant="secondary" onclick={() => (putOff = version)}>Later</Button>
+            {#if reloadHeld}
+              <Button variant="danger" onclick={reloadAnyway} disabled={!anywayReady}
+                >Reload anyway</Button
+              >
+            {:else}
+              <Button variant="primary" onclick={reloadSaved} disabled={reloading}>Reload</Button>
+            {/if}
+            <Button variant="secondary" onclick={later} disabled={reloading}>Later</Button>
           </div>
         </Alert>
       {/if}

@@ -7,9 +7,18 @@ const TIMEOUT_MS = 60_000;
 // larger one outright.
 const KEEPALIVE_BYTES = 60_000;
 
+/** The server's count of changes to the saved data, on both sides of one save. */
+export interface Merged {
+  before: number;
+  after: number;
+}
+
 /** Neither call sets a `mode`: with no referrer sent, anything but the default
  *  goes out as `Origin: null`, which the server refuses. */
-export async function putData(address: string, change: Change): Promise<SaveResult> {
+export async function putData(
+  address: string,
+  change: Change,
+): Promise<Merged | Exclude<SaveResult, 'saved'>> {
   const body = JSON.stringify(change);
   const answer = await fetch(address, {
     method: 'PUT',
@@ -19,15 +28,21 @@ export async function putData(address: string, change: Change): Promise<SaveResu
     keepalive: new TextEncoder().encode(body).length <= KEEPALIVE_BYTES,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  if (answer.ok) return 'saved';
+  if (answer.ok) {
+    const { before, after } = (await answer.json()) as Partial<Merged>;
+    return typeof before === 'number' && typeof after === 'number' ? { before, after } : 'failed';
+  }
   if (answer.status === 401) return 'signed_out';
   return answer.status === 413 ? 'full' : 'failed';
 }
 
-/** The version the server has now, or why there is no answer. */
-export async function currentVersion(
-  address: string,
-): Promise<{ version: string } | 'signed_out' | 'failed'> {
+export interface Versions {
+  version: string;
+  data_version: number;
+}
+
+/** What the server has now, or why there is no answer. */
+export async function currentVersion(address: string): Promise<Versions | 'signed_out' | 'failed'> {
   try {
     const answer = await fetch(address, {
       redirect: 'error',
@@ -35,8 +50,10 @@ export async function currentVersion(
     });
     if (answer.status === 401) return 'signed_out';
     if (!answer.ok) return 'failed';
-    const { version } = (await answer.json()) as { version?: unknown };
-    return typeof version === 'string' ? { version } : 'failed';
+    const { version, data_version } = (await answer.json()) as Partial<Versions>;
+    return typeof version === 'string' && typeof data_version === 'number'
+      ? { version, data_version }
+      : 'failed';
   } catch {
     return 'failed';
   }

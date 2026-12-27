@@ -5,6 +5,7 @@ import os
 import sqlite3
 import stat
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -141,7 +142,7 @@ def test_only_the_owner_finds_a_relic(path):
     for user, relic_id in (("bob", relic.id), ("alice", "0" * 16), ("alice", "../" + relic.id), ("alice", "")):
         assert store.get_for_owner(path, user, relic_id) is None
         assert store.read_data(path, user, relic_id) is None
-        assert store.merge_data(path, user, relic_id, store.DataChange(set={"a": "b"})) is False
+        assert store.merge_data(path, user, relic_id, store.DataChange(set={"a": "b"})) is None
         assert store.remove(path, user, relic_id) is False
     assert store.read_data(path, "alice", relic.id) == {}
     assert store.list_for_user(path, "bob") == []
@@ -169,7 +170,23 @@ def test_devices_changing_different_keys_both_keep_their_change(path):
     assert store.read_data(path, "alice", relic.id) == {"word": "pies", "level": "2"}
     assert merge(set={"fresh": "\ud83d \u2028"}, clear=True)
     assert store.read_data(path, "alice", relic.id) == {"fresh": "\ud83d \u2028"}
-    assert store.get_for_owner(path, "alice", relic.id) == relic
+    assert store.get_for_owner(path, "alice", relic.id) == replace(relic, data_version=4)
+
+
+def test_the_counter_rises_with_a_change_and_stays_without_one(path):
+    relic, other = _save(path), _save(path, slug="other")
+    merge = lambda **change: store.merge_data(path, "alice", relic.id, store.DataChange(**change))  # noqa: E731
+    assert relic.data_version == 0
+    assert merge(set={"a": "1"}) == store.Merged(before=0, after=1)
+    assert merge(set={"a": "1"}, remove=("never-there",)) == store.Merged(before=1, after=1)
+    assert merge(set={"a": "1"}, clear=True) == store.Merged(before=1, after=1)
+    assert merge(remove=("a",)) == store.Merged(before=1, after=2)
+    with pytest.raises(store.RelicError):
+        merge(set={"k": "x" * store.MAX_DATA_BYTES})
+    assert store.get_for_owner(path, "alice", relic.id).data_version == 2
+    # Another version of the page is no change to what was entered in it.
+    assert _save(path, content=PAGE + b"new").data_version == 2
+    assert store.get_for_owner(path, "alice", other.id).data_version == 0
 
 
 @pytest.mark.parametrize("items", [
@@ -249,6 +266,16 @@ def test_an_older_database_gets_the_table(path):
         conn.execute("DROP TABLE relics")
     db.init_db(path)
     assert _save(path).slug == "syllables"
+
+
+def test_an_older_table_gets_the_counter_and_keeps_its_rows(path):
+    relic = _save(path)
+    store.merge_data(path, "alice", relic.id, store.DataChange(set={"word": "kot"}))
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE relics DROP COLUMN data_version")
+    db.init_db(path)
+    assert store.read_data(path, "alice", relic.id) == {"word": "kot"}
+    assert store.merge_data(path, "alice", relic.id, store.DataChange(set={"word": "pies"})) == store.Merged(0, 1)
 
 
 def test_a_removed_user_s_files_are_deleted_and_the_rows_archived(config, path):

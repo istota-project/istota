@@ -138,26 +138,21 @@
         document.getElementById('days').append(section);
       }
 
-      let packed = [];
-      try {
-        packed = JSON.parse(localStorage.getItem('packed')) || [];
-      } catch {
-        /* what is there is not ours */
-      }
+      // A key for each thing, so that two people can pack on two phones.
+      const isPacked = (thing) => localStorage.getItem(`packed:${thing}`) !== null;
       function count() {
         document.getElementById('packed').textContent =
-          `${packed.length} of ${things.length} packed`;
+          `${things.filter(isPacked).length} of ${things.length} packed`;
       }
       for (const thing of things) {
         const item = make('li');
         const label = make('label', '', 'check');
         const box = make('input');
         box.type = 'checkbox';
-        box.checked = packed.includes(thing);
+        box.checked = isPacked(thing);
         box.addEventListener('change', () => {
-          packed = packed.filter((other) => other !== thing);
-          if (box.checked) packed.push(thing);
-          localStorage.setItem('packed', JSON.stringify(packed));
+          if (box.checked) localStorage.setItem(`packed:${thing}`, 'yes');
+          else localStorage.removeItem(`packed:${thing}`);
           count();
         });
         label.append(box, make('span', thing));

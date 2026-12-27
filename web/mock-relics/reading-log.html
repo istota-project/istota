@@ -65,13 +65,18 @@
         { title: 'The Summer Book', pages: 184, month: 3 },
         { title: 'Invisible Cities', pages: 165, month: 3 },
       ];
-      let books = first;
-      try {
-        const saved = JSON.parse(localStorage.getItem('books'));
-        if (Array.isArray(saved)) books = saved;
-      } catch {
-        /* start with the first list */
+      // Every book added is saved under a key of its own, `book:<id>`, so that one
+      // added on another device stays.
+      const added = [];
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith('book:')) continue;
+        try {
+          added.push(JSON.parse(localStorage.getItem(key)));
+        } catch {
+          /* what is there is not ours */
+        }
       }
+      const books = [...first, ...added.sort((a, b) => a.added - b.added)];
       const byId = (id) => document.getElementById(id);
       const number = new Intl.NumberFormat('en');
 
@@ -132,15 +137,15 @@
       byId('month').value = String(months.length - 1);
       byId('add').addEventListener('submit', (event) => {
         event.preventDefault();
-        books = [
-          ...books,
-          {
-            title: byId('title').value.trim(),
-            pages: Number(byId('pages').value),
-            month: Number(byId('month').value),
-          },
-        ];
-        localStorage.setItem('books', JSON.stringify(books));
+        const book = {
+          title: byId('title').value.trim(),
+          pages: Number(byId('pages').value),
+          month: Number(byId('month').value),
+          added: Date.now(),
+        };
+        books.push(book);
+        const id = `${book.added}-${Math.random().toString(36).slice(2, 8)}`;
+        localStorage.setItem(`book:${id}`, JSON.stringify(book));
         byId('title').value = '';
         byId('pages').value = '';
         show();

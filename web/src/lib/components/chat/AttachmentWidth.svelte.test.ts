@@ -45,13 +45,10 @@ describe('attachment chip width', () => {
     const source = sourceOf('Composer.svelte');
     const css = styleOf('Composer.svelte');
     expect(source).toMatch(
-      /<span class="attach-chip"[\s\S]*?<span class="attach-name">\{att\.name\}<\/span>\s*<button\s+class="attach-x[ "]/,
+      /<Chip\s+size="xs"\s+removable\s+class="attach-chip [\s\S]*?<span class="attach-label"[\s\S]*?<span class="attach-name"\s*>\{att\.name\}<\/span/,
     );
     expect(rule(css, '.attach-row')).toMatch(/min-width:\s*0/);
-    const chip = rule(css, '.attach-chip');
-    expect(chip).toMatch(/max-width:\s*100%/);
-    expect(chip).toMatch(/min-width:\s*0/);
+    expect(rule(css, '.attach-label')).toMatch(/min-width:\s*0/);
     expectEllipsis(rule(css, '.attach-name'));
-    expect(rule(css, '.attach-x')).toMatch(/flex:\s*0 0 auto/);
   });
 });

@@ -1,6 +1,8 @@
 /** The dev server's relics: every state the page has is there, in the shapes the server answers. */
 import { readFileSync } from 'node:fs';
-import { expect, it } from 'vitest';
+// @ts-expect-error it has no types of its own
+import { JSDOM } from 'jsdom';
+import { expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ViteDevServer } from 'vite';
@@ -13,9 +15,9 @@ function mockServer(prefix = '/istota/api', read: (raw: string) => unknown = JSO
   configure({
     middlewares: { use: (handler: typeof middleware) => (middleware = handler) },
   } as unknown as ViteDevServer);
-  return (method: string, path: string) =>
+  return (method: string, path: string, sent?: unknown) =>
     new Promise<{ status: number; body: any }>((resolve) => {
-      const req = Readable.from([]) as IncomingMessage;
+      const req = Readable.from(sent ? [Buffer.from(JSON.stringify(sent))] : []) as IncomingMessage;
       req.method = method;
       req.url = `${prefix}${path}`;
       const res = {
@@ -100,4 +102,41 @@ it('has a page of its own for every relic with a file, made with the starter or 
   }
   const missing = relics.find((listed) => listed.missing)!;
   expect((await open('GET', missing.address)).body).toContain('"state":"missing"');
+});
+
+it('keeps what two open pages add to one list, and counts each change once', async () => {
+  const { relics } = (await mockServer()('GET', '/relics')).body as { relics: Relic[] };
+  const { address } = relics.find((relic) => relic.name === 'shopping')!;
+  const server = mockServer('', (raw) => raw);
+  const put = async (sent: unknown) =>
+    JSON.parse((await server('PUT', `${address}data`, sent)).body as string);
+
+  /** One device: the page as the server has it now, and what it writes. */
+  const open = async () => {
+    const html = (await server('GET', `${address}document`)).body as string;
+    const { window } = new JSDOM(html, { runScripts: 'dangerously' });
+    const set: Record<string, string> = {};
+    window.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.type === 'set') set[data.key] = data.value;
+    });
+    const add = async (name: string) => {
+      const before = Object.keys(set).length;
+      window.document.querySelector<HTMLInputElement>('#what')!.value = name;
+      window.document.querySelector<HTMLButtonElement>('#add button')!.click();
+      await vi.waitFor(() => expect(Object.keys(set)).toHaveLength(before + 1));
+    };
+    return { set, add, text: () => window.document.querySelector('#items')!.textContent };
+  };
+
+  const [phone, laptop] = [await open(), await open()];
+  await phone.add('Milk');
+  await laptop.add('Eggs');
+  expect(await put({ set: phone.set })).toEqual({ before: 0, after: 1 });
+  expect(await put({ set: laptop.set })).toEqual({ before: 1, after: 2 });
+  expect(await put({ set: laptop.set })).toEqual({ before: 2, after: 2 });
+  const { text } = await open();
+  expect(text()).toContain('Milk');
+  expect(text()).toContain('Eggs');
+  const version = JSON.parse((await server('GET', `${address}version`)).body as string);
+  expect(version.data_version).toBe(2);
 });

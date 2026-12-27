@@ -1099,7 +1099,7 @@ describe('Composer drafts', () => {
     await fireEvent.change(input);
     await tick();
 
-    const remove = container.querySelector('.attach-x')!;
+    const remove = container.querySelector('.attach-chip .chip-remove')!;
     expect(remove.classList.contains('touch-target')).toBe(true);
     await fireEvent.click(remove);
     expect(container.querySelector('.attach-chip')).toBeNull();

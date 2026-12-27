@@ -116,6 +116,7 @@ async def test_a_share_has_no_data_version_or_manifest(client, config, relic):
         client.cookies.clear()
         wrote = await client.put(f"/r/{key}/data", json={"set": {"a": "1"}}, headers=routes.ORIGIN)
         assert wrote.status_code in (404, 405)
+    assert "data_version" not in (await _open(client, token)).text
     assert store.read_data(config.db_path, "alice", relic.id) == {}
 
 

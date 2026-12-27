@@ -17,6 +17,8 @@ export interface Saver {
   add(change: StorageChange): void;
   /** Send everything now. Resolves once it was tried, saved or not. */
   flush(): Promise<void>;
+  /** Whether anything is waiting to be sent, or for its answer. */
+  unsaved(): boolean;
 }
 
 const WAIT_MS = 500;
@@ -104,5 +106,6 @@ export function createSaver(
       if (sending) await sending;
       if (sending || !isEmpty()) await start();
     },
+    unsaved: () => sending !== null || !isEmpty(),
   };
 }

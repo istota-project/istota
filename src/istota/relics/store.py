@@ -80,7 +80,7 @@ _COPY_FILE = re.compile(r"([0-9a-f]{16})\.[0-9a-f]{64}\.shared\.html")
 # What `write_bytes_atomic` leaves behind when the process dies before its rename.
 _STAGING_FILE = re.compile(r"\.[0-9a-f]{16}(?:\.[0-9a-f]{64}\.shared)?\.html\..+")
 
-_COLUMNS = "id, user_id, slug, title, source_path, size, digest, created_at, updated_at"
+_COLUMNS = "id, user_id, slug, title, source_path, size, digest, data_version, created_at, updated_at"
 
 
 class RelicError(ValueError):
@@ -101,6 +101,9 @@ class Relic:
     source_path: str
     size: int
     digest: str
+    #: Raised by each change to the saved data. Compare it with "not equal" alone:
+    #: a restored database can have a lower one.
+    data_version: int
     created_at: str
     updated_at: str
     #: The row is there and the file is not, as after a database restore.
@@ -143,6 +146,14 @@ class DataChange:
     set: Mapping[str, str] = field(default_factory=dict)
     remove: tuple[str, ...] = ()
     clear: bool = False
+
+
+@dataclass(frozen=True)
+class Merged:
+    """`Relic.data_version` on both sides of one merge, equal when it changed nothing."""
+
+    before: int
+    after: int
 
 
 @dataclass(frozen=True)
@@ -321,18 +332,23 @@ def read_data(db_path: Path, user_id: str, relic_id: str) -> dict[str, str] | No
     return None if row is None else json.loads(row["data"])
 
 
-def merge_data(db_path: Path, user_id: str, relic_id: str, change: DataChange) -> bool:
-    """Apply one page's change, key by key. False when the relic is not the user's."""
+def merge_data(db_path: Path, user_id: str, relic_id: str, change: DataChange) -> Merged | None:
+    """Apply one page's change, key by key. None when the relic is not the user's."""
     with get_db(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT data FROM relics WHERE id = ? AND user_id = ?", (relic_id, user_id),
+            "SELECT data, data_version FROM relics WHERE id = ? AND user_id = ?", (relic_id, user_id),
         ).fetchone()
         if row is None:
-            return False
-        data = merged(json.loads(row["data"]), change)
-        conn.execute("UPDATE relics SET data = ? WHERE id = ?", (json.dumps(data), relic_id))
-        return True
+            return None
+        former, before = json.loads(row["data"]), row["data_version"]
+        data = merged(former, change)
+        if data == former:
+            return Merged(before, before)
+        conn.execute(
+            "UPDATE relics SET data = ?, data_version = ? WHERE id = ?", (json.dumps(data), before + 1, relic_id),
+        )
+        return Merged(before, before + 1)
 
 
 # --- devices -----------------------------------------------------------------

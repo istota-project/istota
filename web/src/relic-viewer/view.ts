@@ -7,6 +7,8 @@ export interface OpenView {
   sandbox: string;
   /** The version the frame was loaded with, compared with what `check` answers. */
   version: string;
+  /** The same for what is saved in it. Another number is another device's change. */
+  data_version: number;
   document: string;
   data: string;
   check: string;

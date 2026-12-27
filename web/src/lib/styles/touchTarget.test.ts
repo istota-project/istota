@@ -123,11 +123,11 @@ describe('reported touch controls', () => {
 
 describe('compact control touch targets', () => {
   it.each([
-    ['lib/components/chat/Composer.svelte', 'attach-x'],
-    ['routes/health/documents/+page.svelte', 'detach'],
-  ])('uses the shared target for %s %s', (file, control) => {
+    ['lib/components/chat/Composer.svelte', 'attach-chip'],
+    ['routes/health/documents/+page.svelte', 'link-chip'],
+  ])("draws %s %s as minot's removable Chip, which carries the target", (file, chip) => {
     const source = readFileSync(resolve(SRC, file), 'utf8');
-    expect(source).toContain(`class="${control} touch-target"`);
+    expect(source).toMatch(new RegExp(`<Chip\\s+size="xs"\\s+removable\\s+class="${chip} `));
   });
 
   it('asks IconButton for the shared target on the lab panel delete', () => {
