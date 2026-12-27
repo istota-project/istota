@@ -197,5 +197,3 @@
     </datalist>
   </FormModal>
 {/if}
-
-<style></style>
