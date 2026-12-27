@@ -34,6 +34,7 @@ Subsystems:
 - `sms.md` — provider-neutral SMS surface, Twilio and Telnyx adapters, delivery states, switching, and the user's private SMS room
 - `whatsapp.md` — WhatsApp surface behind a provider seam: the common half (adapter-native identity, the one-send ledger, parked status, opt-out, the private chat's room), Meta's Cloud API adapter (signed webhook, 24-hour window, templates, cost controls) and the Baileys adapter (paired session, Node sidecar, QR pairing)
 - `sharing.md` — open-protocol sharing: ICS feeds, Istota's own calendar (invitations or a feed), Open Cloud Mesh folder shares (receiving, accept and decline, remote notifications), where each secret lives, the Files page's shared folders and the known gaps
+- `relics.md` — relics, the one-file pages the agent makes: the two documents and their headers, what each browser was measured to let out, the probe and its controls, who may open one, devices, shares, saved data
 - `relay.md` — relay questions between users: destinations (room, WhatsApp, SMS), the recipient preference, clean-turn approval, per-surface answers and returns
 - `web-chat.md` — web chat surface: rooms, composer, drafts, send durability, message replies, room-event stream, read-only phone rooms
 - `web-ui.md` — web UI backend: route/endpoint map, admin Logs + Configuration panes, settings/module-services split
@@ -138,6 +139,7 @@ src/istota/
 ├── prompts/              # Loaders for the system half's standing instructions
 │   └── persona.py        # The operator persona at `{root}/PERSONA.md`: shipped digests, the conffile sync, the last good copy → prompts.md
 ├── sharing/              # Shared with Istota over open protocols: sources (the `shared_sources` store and its reach), ics (feeds and their poll), events (Istota's calendar and its feed token), itip (invitations and replies), ocm, ocm_routes and ocm_files (Open Cloud Mesh), feed_routes (the public calendar feed) → sharing.md
+├── relics/               # One-file pages the agent makes for a user: store (rows and files, the one writer), policy (the headers that confine a page), document and storage.js (the script put in front), check (the check at save, in a child), viewer, sharing, and the routes: routes (owner and devices), share_routes (the public `/r/`), owner_routes (the Relics page) → relics.md
 ├── relay/                # Relay questions between users: relays, destinations, requests (the `whatsapp_skill_requests` table) → relay.md
 ├── sandbox/              # A task's runtime and its boundaries → sandbox.md
 │   ├── task_env.py       # `build_task_runtime`: one task's env, the credential split, the proxies, the bind list → sandbox.md
@@ -378,6 +380,7 @@ Full posture, with the reasoning and the shape-by-shape caveats, in `.claude/rul
 - **Shared rooms withhold by reach, for guests, correspondents and unasked tasks**: a guest's turn, and a task nobody asked in a shared room, withhold every scope; a correspondent's turn withholds every scope but its allowlist, which never includes `files`. Then `{mount}/Users/{user_id}` is not bound, the task gets its own `emissary-task-<id>` / `room-task-<id>` temp dir and no Talk bind. A member's own turn binds what their private room does. On a shape with no bwrap this is prompt and env only, and `doctor` warns.
 - **No Docker API in the sandbox**: no socket is bound at any path and no `DOCKER_HOST` is exported. Project builds go to the user's devbox over the exec transport (`.claude/rules/devbox.md`).
 - **Native WebFetch tool**: daemon-netns, credential-free, SSRF-hardened, and **available to every user**. What bounds it is `[brain.native.web_fetch]`'s own egress policy, which binds every caller alike; `admin_only = true` restores the identity gate it shipped with.
+- **A relic's code is hostile and runs on the install's own origin**: its frame never gets `allow-same-origin`, its document is never answered with a redirect, and only a person's own click shares one. Outside Chromium it can send out what it holds, which is accepted and documented (`.claude/rules/relics.md`).
 - **Deferred DB**: sandboxed tasks write JSON to the temp dir; the scheduler processes it after success. Identity (`user_id`, `conversation_token`) always from the task, never the JSON. Subtasks rate-limited and admin-only.
 
 ## Code Style

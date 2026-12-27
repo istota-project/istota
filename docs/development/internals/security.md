@@ -29,6 +29,9 @@ Where the security behaviour that the published pages describe is written, and w
 | An image or GIF somebody sent is decoded in a child with no network, no data and no secrets, and nowhere else | `src/istota/sandbox/decode_worker.py` | `tests/test_image_formats.py`, `tests/linux/test_decode_worker_real.py`, `tests/image/test_decode_worker_image.py` |
 | A task writes the store of All users only for an admin | `src/istota/groups/system.py` | `tests/test_all_users_task_writes.py` |
 | A page of the web app runs only the bundle's scripts, and another site cannot frame it | `web/csp.js`, `src/istota/webui/response_headers.py` | `web/scripts/check-csp.mjs` in every build, `web/scripts/csp.test.ts`, `tests/test_response_headers.py` |
+| A relic's code has no origin, and nothing leaves it in the Chrome that was tested | `src/istota/relics/policy.py` | `tests/image/test_relic_sandbox.py`, with an unprotected page in the same run as its control, and `tests/image/test_relic_viewer.py` for the pages the app serves. Other browsers were run by hand with `tests/support/relic_probe` |
+| A relic opens for its owner and the devices they let in, and a visitor never gets the owner's entries | `src/istota/relics/routes.py`, `src/istota/relics/share_routes.py` | `tests/test_relics_routes.py`, `tests/test_relics_device_access.py`, `tests/test_relics_share_link.py` |
+| Nothing is shared but the version a person was shown, unless they chose later ones | `src/istota/relics/store.py` (`share`, `shared_document`) | `tests/test_relics_shares.py`, `tests/test_relics_share_routes.py` |
 | Release tags, rotation records, retired keys | `host/istota-stack`, `scripts/rotate-release-key.sh` | `tests/test_release_signing.py`, `tests/test_host_units.py` |
 
 The sensitive variables are not a list anyone maintains. They are every `env:` entry marked `sensitive: true` in a skill's manifest, collected when a task starts, so marking a new credential is the only step. `.claude/rules/executor.md` and `.claude/rules/sandbox.md` have the derivations. The list printed in the sandbox reference is a copy: update it when a manifest adds one.
@@ -56,6 +59,7 @@ Measure a new default the same way before you add it. There is no `allow_npm` sw
 | Database snapshots and config copies | `src/istota/maintenance/db_backup.py` | |
 | `rclone.conf` | `src/istota/lib/rclone_conf.py` | |
 | Tokens and links, web passwords | `src/istota/lib/tokens.py`, `src/istota/webui/auth.py` | |
+| The launch key of a relic's device, the document key of a shared relic | `src/istota/relics/store.py` (`launch_key`, `frame_key`) | `tests/test_relics_devices.py`, `tests/test_relics_shares.py` |
 | Browser to nginx | `docker/nginx/tls.conf` | `tests/image/test_nginx_ingress.py` asks the running nginx for `X25519MLKEM768` alone. Its control, `scripts/test-image-negative-control.sh tls-groups`, is the same test against `X25519` only |
 | Daemon outbound TLS | `src/istota/mail/connect.py`, the httpx clients | `tests/image/test_istota_image.py` requires OpenSSL 3.5 or later in the image. Python 3.12 has no way to set the groups, so the library default is what there is |
 | Push notification content | `src/istota/push/envelope.py` | `tests/test_push_envelope_v2.py`, against the HPKE working group's X-Wing vectors |

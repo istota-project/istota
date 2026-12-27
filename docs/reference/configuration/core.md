@@ -178,12 +178,29 @@ The language of Istota's own fixed messages: held-mail notices and their replies
 
 ## `[relics]`
 
-Relics are pages, documents, dashboards and small apps Istota makes for a user, each one HTML file served from the install's own address. Only the person who asked for one can open it, signed in or in a browser they [let in](../credentials.md#a-link-that-opens-a-relic).
+Relics are pages, documents, dashboards and small apps Istota makes for a user, each one HTML file served from the install's own address. Only the person who asked for one can open it, signed in or in a browser they [let in](../credentials.md#a-link-that-opens-a-relic), until they [share it](../credentials.md#a-link-that-shares-a-relic) by a public link. [How to make a page or a small app](../../how-to/chat/make-a-small-app.md) shows how they are used.
 
 | Setting | Default | Description |
 |---|---|---|
 | `enabled` | `true` | Off: no relic opens and none is made. Those already there are kept. The Relics page and its link in the bar go too |
 | `max_per_user` | `50` | Relics one user can have. Saving an existing one again is never refused for this |
+
+The rest is fixed:
+
+| | |
+|---|---|
+| File | One HTML file in UTF-8, at most 10 MB, with its styles, scripts, pictures and fonts inside it |
+| Refused when saved | A page that loads something from elsewhere, and one that openly uses WebRTC, WebTransport or a connection hint such as `preconnect`. A script that hides such a use is not found |
+| Saved entries | At most 1 MB and 500 keys for each relic, the same on every device of the owner. A visitor of a shared relic has as much in their own browser |
+| Not available | Other hosts, the microphone, the camera, downloads, use without a connection |
+| Can send out what it holds | Not in a current Chrome or Edge. In Safari, in Firefox and in every browser on an iPhone or iPad, code in the page could |
+| Browser | One that sends `Sec-Fetch-Dest`, over HTTPS or at `localhost`. Any other is shown a page that says it cannot open the relic |
+| Devices | 10 for each relic |
+| Public link | One for each relic, for 7 days, 30 days or until it is stopped |
+| Openings of a public link | About 300 an hour for the link, and 150 an hour from one address. Past that, "Too many people are opening this" |
+| Backup | The titles, saved entries, devices and links are in the database and its snapshots. The HTML files are not. After a restore onto a new machine, the Relics page shows each one as missing until it is saved again, and a link shared as "This version" opens nothing until it is shared again |
+
+Relics are made on the user's own turn or in their own scheduled job. A guest, somebody else's mail, a job with [Public access](../../how-to/automate/give-a-job-network-access.md#let-it-read-the-open-web) and an incognito room cannot make one, and neither can a text message, unless the user [added `relics`](../messaging/sms.md#what-a-text-can-reach) to what texts may reach.
 
 ## `[private_hosts]`
 

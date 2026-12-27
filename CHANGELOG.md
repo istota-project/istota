@@ -22,8 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A voice message in a language the model does not know is usually refused, and the bot says which language it heard and asks for the text. Some still get through, mostly very short ones, and come back as wrong text.
 - When a recording gives no text, the bot says why: the model is still downloading, memory was short, the recording was too long, or no speech was heard.
 
+- **Relics.** Istota can make you a page that opens at its own address on your phone, tablet or computer: a report, an itinerary, a dashboard, a tool or a game. Only you can open it until you share it by link, and the new Relics page lists them, adds a device with a QR code and stops a share. In Safari, in Firefox and on an iPhone or iPad, code in such a page could send out what that page holds, so keep secrets out of it.
+
 ### Changed
 
+- The address `/r/` belongs to shared relics, so a folder named `r` in `SITE_DIR` can no longer be opened. If you run a proxy in front of Istota, keep `/r/` and `/istota/relics/` out of its access log.
 - `istota` commands show only warnings and errors beside their own output, no longer log lines such as `alias overrides`. `-v` brings them back, the log file still gets them, and `istota run` and `istota serve` log as before.
 - Voice messages and recordings are transcribed by Cohere Transcribe 2 in place of Whisper. It makes far fewer mistakes in the 14 languages it knows: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. **Other languages, such as Ukrainian, Czech and Swedish, are no longer transcribed.** The documentation page "How to choose or turn off speech transcription" names two models that know more, a fast one for European languages and a slow one for about 100.
 - After the update, the first start downloads the new model in the background (1.4 GB from Hugging Face). Recordings are not transcribed until it is there. Transcribing takes up to 2 GB of memory, where it took under 1 GB; on a machine with 4 GB, set `[transcription] model = "cohere-nano"`.
