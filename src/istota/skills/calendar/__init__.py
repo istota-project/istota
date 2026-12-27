@@ -672,6 +672,8 @@ def delete_event(
     ``all_occurrences`` deletes the series; with neither,
     `RecurringEventRefused` is raised and nothing is written.
     """
+    from istota.sharing.ics import read_calendar
+
     calendar = client.calendar(url=calendar_url)
 
     try:
@@ -679,7 +681,7 @@ def delete_event(
     except caldav.error.NotFoundError:
         return False
 
-    ical = Calendar.from_ical(event.data)
+    ical = read_calendar(event.data)
     master, overrides = _series_parts(ical)
     _scope_refusal(uid, recurrence_id, all_occurrences, _is_series(master, overrides))
 
@@ -716,11 +718,13 @@ def get_event_by_uid(
 ) -> CalendarEvent | None:
     """Get a single event by UID: a series' master, not one of its overrides.
     Returns None if not found."""
+    from istota.sharing.ics import read_calendar
+
     calendar = client.calendar(url=calendar_url)
 
     try:
         event = calendar.event_by_uid(uid)
-        ical = Calendar.from_ical(event.data)
+        ical = read_calendar(event.data)
         master, overrides = _series_parts(ical)
         component = master if master is not None else (overrides[0] if overrides else None)
         if component is None:
@@ -876,6 +880,8 @@ def update_event(
     Returns False if event not found.
     Raises caldav.error.AuthorizationError if calendar is read-only.
     """
+    from istota.sharing.ics import read_calendar
+
     calendar = client.calendar(url=calendar_url)
 
     try:
@@ -883,7 +889,7 @@ def update_event(
     except caldav.error.NotFoundError:
         return False
 
-    ical = Calendar.from_ical(event.data)
+    ical = read_calendar(event.data)
     master, overrides = _series_parts(ical)
     series = _is_series(master, overrides)
     _scope_refusal(uid, recurrence_id, all_occurrences, series)

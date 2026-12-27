@@ -237,6 +237,10 @@ class TestValidateFeed:
     def test_provider_shapes_validate_with_their_name(self, raw, name):
         assert ics.validate_feed(raw).name == name
 
+    def test_a_name_is_read_without_its_escapes(self):
+        raw = _vcal("", name=r"Family\, kids\; C:\\dir\nTwo")
+        assert ics.validate_feed(raw).name == "Family, kids; C:\\dir Two"
+
     def test_a_long_name_is_bounded(self):
         info = ics.validate_feed(_vcal("", name="x" * 500))
         assert len(info.name) == 120
@@ -1104,10 +1108,26 @@ END:VEVENT
         assert [e.summary for e in events] == ["Plain", "Alarmed"]
 
     def test_an_event_whose_start_does_not_parse_hides_nothing(self):
-        """icalendar drops the DTSTART, and the expansion library then refused the whole body."""
+        """`read_calendar` drops the DTSTART, and the expansion library then refused the whole body."""
         raw = self._two_events("").replace(b"DTSTART:20261214T100000Z", b"DTSTART:junk")
         events, truncated = ics.expand(raw, *self.DAY)
         assert [e.summary for e in events] == ["Plain"] and not truncated
+
+    @pytest.mark.parametrize("line", [
+        "RRULE:junk", "RRULE:FREQ=WEEKLY;UNTIL=junk", "EXDATE:junk", "RDATE:junk",
+        "SEQUENCE:junk", "DTSTAMP:junk", "X-MICROSOFT-CDO-BUSYSTATUS;VALUE=DATE:junk",
+    ])
+    def test_a_property_that_does_not_parse_costs_only_itself(self, line):
+        """icalendar 7 keeps it as text, over which the expansion library refuses the whole body."""
+        raw = self._two_events(line)
+        events, truncated = ics.expand(raw, *self.DAY)
+        assert [e.summary for e in events] == ["Plain", "Alarmed"] and not truncated
+        assert ics.validate_feed(raw).name is None
+
+    def test_a_good_date_beside_a_bad_one_still_excludes(self):
+        raw = self._two_events("RRULE:FREQ=DAILY;COUNT=3\nEXDATE:junk\nEXDATE:20261215T100000Z")
+        events, _ = ics.expand(raw, self.DAY[0], datetime(2026, 12, 20, tzinfo=timezone.utc))
+        assert [e.start.day for e in events if e.summary == "Alarmed"] == [14, 16]
 
     def test_a_zone_is_still_read(self):
         events, _ = ics.expand(FASTMAIL, datetime(2026, 10, 26, tzinfo=timezone.utc),

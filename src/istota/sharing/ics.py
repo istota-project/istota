@@ -27,6 +27,7 @@ import heapq
 import itertools
 import logging
 import math
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone, tzinfo
@@ -177,10 +178,34 @@ _READ_COMPONENTS = {
 }
 
 
+def read_calendar(text):
+    """``Calendar.from_ical``, without the properties of a VEVENT that do not parse.
+
+    icalendar 7 keeps such a property as raw text (`vBroken`), which has no
+    ``dt``, and the expansion library refuses the whole body over one. It
+    still names each in the component's ``errors``. Every reader of a
+    calendar somebody else wrote comes through here.
+    """
+    from icalendar import Calendar, vBroken
+
+    calendar = Calendar.from_ical(text)
+    for component in calendar.walk():
+        for name, value in list(component.items()):
+            values = value if isinstance(value, list) else [value]
+            kept = [item for item in values if not isinstance(item, vBroken)]
+            if len(kept) == len(values):
+                continue
+            if kept:
+                component[name] = kept if len(kept) > 1 else kept[0]
+            else:
+                del component[name]
+    return calendar
+
+
 def _unread_components_removed(text: str) -> str:
     """``text`` without the components no reader here uses, alarms and to-dos among them.
 
-    icalendar drops an unreadable property of a VEVENT but raises for one in
+    icalendar passes over an unreadable property of a VEVENT but raises for one in
     any other component, so one bad ``TRIGGER`` made a whole body unreadable
     (#1275). Folded lines are unfolded first, so a folded ``BEGIN`` is seen.
     """
@@ -220,14 +245,13 @@ def parse_calendar(raw: bytes | str):
     events nothing. The filter runs only then: it adds about a quarter to
     the parse of a large feed.
     """
-    from icalendar import Calendar
     from icalendar.parser_tools import to_unicode
 
     text = to_unicode(bytes(raw) if isinstance(raw, bytearray) else raw)
     try:
-        return Calendar.from_ical(text)
+        return read_calendar(text)
     except Exception:  # noqa: BLE001 - icalendar's failures are not one type; the retry raises its own
-        return Calendar.from_ical(_unread_components_removed(text))
+        return read_calendar(_unread_components_removed(text))
 
 
 def _parse(raw: bytes):
@@ -244,7 +268,7 @@ ZONED_PROPERTIES = ("DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE")
 
 
 def recurrence_id_unreadable(vevent) -> bool:
-    """Whether icalendar dropped a ``RECURRENCE-ID`` it could not parse, which leaves the VEVENT looking like a master."""
+    """Whether `read_calendar` dropped a ``RECURRENCE-ID`` that did not parse, which leaves the VEVENT looking like a master."""
     return any(name == "RECURRENCE-ID" for name, _ in getattr(vevent, "errors", None) or ())
 
 
@@ -260,8 +284,8 @@ def drop_unplaceable(calendar) -> None:
 def _drop_timeless(calendar) -> None:
     """Remove every VEVENT with no ``DTSTART``, which lists nothing and makes the expansion library refuse the body.
 
-    icalendar drops a ``DTSTART`` it cannot parse, so one typo emptied a
-    whole feed. Not for `itip`: a ``REPLY`` may carry no ``DTSTART``.
+    `read_calendar` drops a ``DTSTART`` that does not parse, so one typo
+    emptied a whole feed. Not for `itip`: a ``REPLY`` may carry no ``DTSTART``.
     """
     for component in calendar.walk():
         component.subcomponents = [
@@ -287,8 +311,6 @@ def private_zones(calendar):
     for the same zone sent again. `itip` stores invitations under it, and
     `expand` applies it to every body it reads, feeds included.
     """
-    from icalendar import Calendar
-
     renamed: dict[str, str] = {}
     for vtimezone in calendar.walk("VTIMEZONE"):
         tzid = str(vtimezone.get("TZID", "") or "")
@@ -309,7 +331,10 @@ def private_zones(calendar):
                 params = getattr(item, "params", None)
                 if params and str(params.get("TZID", "")) in renamed:
                     params["TZID"] = renamed[str(params["TZID"])]
-    return Calendar.from_ical(calendar.to_ical())
+    return read_calendar(calendar.to_ical())
+
+
+_ESCAPED = re.compile(r"\\([\\;,nN])")
 
 
 def validate_feed(raw: bytes) -> FeedInfo:
@@ -320,9 +345,11 @@ def validate_feed(raw: bytes) -> FeedInfo:
         calendar = _parse(raw)
     except Exception:
         raise FeedError("not_a_calendar") from None
-    name = calendar.get("X-WR-CALNAME")
-    name = " ".join(str(name).split())[:NAME_MAX_CHARS] if name is not None else ""
-    return FeedInfo(name=name or None)
+    # icalendar leaves the escapes in a property it does not know.
+    name = _ESCAPED.sub(
+        lambda m: " " if m[1] in "nN" else m[1], str(calendar.get("X-WR-CALNAME", "")),
+    )
+    return FeedInfo(name=" ".join(name.split())[:NAME_MAX_CHARS] or None)
 
 
 # ------------------------------------------------------------------- fetching

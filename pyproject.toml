@@ -61,7 +61,7 @@ dev = [
 ]
 calendar = [
     "caldav>=1.3,<2",
-    "icalendar>=5.0.0",
+    "icalendar>=7.0",
     "recurring-ical-events>=3.0.0",
     # `sharing/ics.py` walks RRULEs with `dateutil.rrule` itself (#1274), so
     # it is declared here rather than left to icalendar's own dependency.
