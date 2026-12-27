@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The Health pages are laid out like the rest of the app. Medications, immunizations, conditions, visits and lab reports are one list each, which fits a phone, and say more: what a medication is for and since when, when a dose is due, how many values are outside the range. Each record has a page to read, and Edit opens a form over it.
+- The three imports in Health work the same way: choose a file, check what was read, save. A row that was read without doubt has no mark, so the ones to look at stand out.
+- The place to drop a file looks the same everywhere: in Health, the money imports, the OPML import, the KeePass import and the restore of a configuration, which had only a file button before.
+- Cards have a shaded title bar, and the icons in every sidebar have the accent colour that those in Files had.
 - The sidebar in Files shows all its entries at once, where some appeared before others. With many scripts and files kept in Nextcloud it also loads faster, since the page no longer reads every script to draw it.
 - Every list in Files is laid out the same way: an icon, the name, then badges such as Read-write, Shared or Not created yet beside the name. Relics whose shared version is older or missing say so in the badge. Show hidden is now beside Folders first, and checkboxes appear only where files can be deleted.
 - In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. A check there marks a post you have seen. The list still enlarges pictures.
@@ -64,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On a phone, the fields of a row being edited in Health are as tall as every other field.
 - The menu button at the end of a table row is level with the row, where it sat a little above it. In a briefing's settings on a phone it is beside the title, no longer alone on a line below.
 - An open briefing's title is the size of every other page title, and on a phone the line under it no longer breaks in the middle of a fact.
 - An approval opened from the bell shows the question. A long answer was cut off before it, so you saw only how the answer began. Open now takes you to the message in the chat that the approval is about.
