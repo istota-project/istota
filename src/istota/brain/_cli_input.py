@@ -9,10 +9,12 @@ one. A text-only run is a single request with nothing to steer and keeps
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import TextIO
 
@@ -48,6 +50,8 @@ class CliInput:
         self._stdin = stdin
         self._prompt = prompt
         self._feed = feed
+        # Notes written and not yet taken by `take_sent`.
+        self._sent: deque[str] = deque()
         # Held for every write, claim and close.
         self._lock = threading.Lock()
         self._over = threading.Event()
@@ -58,6 +62,10 @@ class CliInput:
         # `finish` or `stop` that comes early cannot get ahead of it.
         self._lock.acquire()
         self._thread.start()
+
+    def take_sent(self) -> list[str]:
+        """The notes written since the last call. Never waits for the writer."""
+        return [self._sent.popleft() for _ in range(len(self._sent))]
 
     def finish(self, claim: bool) -> None:
         """The CLI printed a result: send what is waiting, then close stdin.
@@ -106,7 +114,11 @@ class CliInput:
             logger.debug("reading the steer feed raised", exc_info=True)
             return
         for note in notes:
+            # Before the write, or the CLI could answer it before it is here.
+            self._sent.append(note)
             if not self._write(frame_steer(note)):
+                with contextlib.suppress(IndexError):
+                    self._sent.pop()
                 return
 
     def _write(self, text: str) -> bool:

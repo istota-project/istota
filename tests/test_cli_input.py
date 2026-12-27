@@ -191,6 +191,22 @@ class TestWithAFeed:
         cli_input.stop()
         assert stdin.texts() == ["go", frame_steer("late")]
 
+    def test_take_sent_gives_each_written_note_once(self, poll_fast):
+        stdin = _Stdin()
+        writer = CliInput(stdin, "the prompt", SteerFeed(_Claim("one", "two")))
+        writer.start()
+        stdin.wait_for_lines(3)
+        writer.stop()
+        assert writer.take_sent() == ["one", "two"]
+        assert writer.take_sent() == []
+
+    def test_take_sent_leaves_out_a_note_that_was_not_written(self, poll_fast):
+        stdin = _BrokenStdin(accepts=2)
+        writer = CliInput(stdin, "the prompt", SteerFeed(_Claim("one", "two")))
+        writer.start()
+        assert _ended(writer)
+        assert writer.take_sent() == ["one"]
+
     def test_a_feed_that_raises_is_polled_again(self, poll_fast):
         stdin = _Stdin()
         outcomes = [RuntimeError("boom"), ["after"]]

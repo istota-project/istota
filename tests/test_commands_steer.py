@@ -1,11 +1,15 @@
 """Stage 4 + 5 of the !steer spec: the `!steer` command + transcript/event surfacing."""
 
+import json
+
 import pytest
 
 from istota import db
 from istota.commands import (
     CommandContext,
+    _render_prior_progress,
     cmd_help,
+    cmd_more,
     cmd_steer,
     dispatch,
     parse_command,
@@ -249,7 +253,7 @@ class TestTranscriptAndEvents:
         config = make_config()
         with db.get_db(config.db_path) as conn:
             db.register_room(conn, "room1", "alice", origin="web", name="Room 1")
-            _running_task(conn, source_type="web")
+            task_id = _running_task(conn, source_type="web")
             ctx = _ctx(config, conn, args="check the db layer", surface="web")
             await cmd_steer(ctx)
             row = conn.execute(
@@ -258,6 +262,7 @@ class TestTranscriptAndEvents:
             ).fetchone()
             assert ctx.result_data == {
                 "kind": "steer_recorded",
+                "task_id": task_id,
                 "user_msg_id": row["id"],
                 "body": "check the db layer",
             }
@@ -437,3 +442,28 @@ class TestSteeringFromAWeakSurface:
         assert f"#{job}" in out
         with db.get_db(config.db_path) as conn:
             assert db.count_pending_steers(conn, job) == 1
+
+
+class TestTheTraceCommands:
+    TRACE = [{"type": "tool", "text": "ls"}, {"type": "steer", "text": "a joke too"}]
+
+    async def test_more_shows_the_note(self, make_config):
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            tid = _running_task(conn)
+            db.update_task_status(
+                conn, tid, "completed", result="done", execution_trace=json.dumps(self.TRACE),
+            )
+            out = await cmd_more(_ctx(config, conn, args=str(tid)))
+        assert out.index("ls") < out.index("Your note: a joke too")
+
+    def test_a_resumed_run_is_told_of_it(self, make_config):
+        """The digest of what was done; the notes themselves are not replayed."""
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            tid = _running_task(conn)
+            db.update_task_status(
+                conn, tid, "failed", error="x", execution_trace=json.dumps(self.TRACE),
+            )
+            digest = _render_prior_progress(db.get_task(conn, tid))
+        assert digest == "- ls\n- (the user added while you worked) a joke too"

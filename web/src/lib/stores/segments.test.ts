@@ -798,3 +798,57 @@ describe('a retry is a stream boundary (ISSUE-361)', () => {
     expect(m.segments.filter((s) => s.kind === 'thinking')).toHaveLength(2);
   });
 });
+
+describe('a steer note in the turn (ISSUE-1531)', () => {
+  const note = (text: string) => expect.objectContaining({ kind: 'steer', text });
+
+  it('sits between the calls, in one activity group with them', () => {
+    const m = freshAssistant();
+    feed(m, [
+      ['tool_start', { tool_name: 'Bash', description: 'ls' }],
+      ['steer', { text: 'a joke too' }],
+      ['tool_start', { tool_name: 'Bash', description: 'cat' }],
+      ['result', { text: 'Done.' }],
+    ]);
+    const groups = renderGroups(m);
+    expect(groups.map((g) => g.kind)).toEqual(['activity', 'prose']);
+    expect((groups[0] as { steps: Segment[] }).steps.map((s) => s.kind)).toEqual([
+      'tool',
+      'steer',
+      'tool',
+    ]);
+    expect(messageCopyText(m)).toBe('Done.');
+  });
+
+  it('settles the text before it and never becomes the answer', () => {
+    const m = freshAssistant();
+    feed(m, [
+      ['text_delta', { text: 'First answer.' }],
+      ['steer', { text: 'a joke too' }],
+      ['text_delta', { text: 'A horse.' }],
+      ['result', { text: 'First answer.\n\nA horse.' }],
+    ]);
+    // As `_trace_segments` rebuilds the joined answer of a late note.
+    expect(m.segments).toEqual([
+      note('a joke too'),
+      expect.objectContaining({ kind: 'text', text: 'First answer.\n\nA horse.' }),
+    ]);
+    expect(m.text).toBe('First answer.\n\nA horse.');
+  });
+
+  it('goes above an answer already taken from the stored row', () => {
+    const m = freshAssistant();
+    adoptStoredAnswer(m, 'Stored.');
+    feed(m, [['steer', { text: 'a joke too' }]]);
+    expect(m.segments).toEqual([
+      note('a joke too'),
+      expect.objectContaining({ kind: 'text', text: 'Stored.' }),
+    ]);
+  });
+
+  it('draws nothing for an empty one', () => {
+    const m = freshAssistant();
+    feed(m, [['steer', { text: ' ' }]]);
+    expect(m.segments).toEqual([]);
+  });
+});

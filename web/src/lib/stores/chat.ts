@@ -169,6 +169,7 @@ function historySegments(raw: { kind: string; text: string; outcome?: GateOutcom
     if (s.kind === 'thinking') {
       return { kind: 'thinking', id: `k${i}`, text: s.text, settled: true };
     }
+    if (s.kind === 'steer') return { kind: 'steer', id: `e${i}`, text: s.text };
     return { kind: 'text', id: `s${i}`, text: s.text, settled: true };
   });
   // Only the last *text* segment is the answer; thinking stays settled.
@@ -290,6 +291,7 @@ const STREAM_KINDS = [
   'tool_end',
   'tool_progress',
   'progress_text',
+  'steer',
   'thinking',
   'text_delta',
   'context_management',
@@ -6327,6 +6329,20 @@ function createSession(): ChatSession {
           m.text = steered.body;
         });
       }
+      // The note belongs above the answer it changes, where a reload sorts it.
+      // Steers only: any other command's answer is what the user is waiting to
+      // read, so it stays at the bottom.
+      messages.update((arr) => {
+        const own = arr.filter((m) => m.cid === userCid || m.cid === phCid);
+        const rest = arr.filter((m) => m.cid !== userCid && m.cid !== phCid);
+        const turn = rest.findIndex(
+          (m) => m.role === 'assistant' && m.taskId != null && m.taskId === steered.task_id,
+        );
+        // Another command's rows can be under the turn, where the tail walk
+        // of `insertStreamedRow` stops.
+        if (turn !== -1) return [...rest.slice(0, turn), ...own, ...rest.slice(turn)];
+        return own.reduce(insertStreamedRow, rest);
+      });
     }
   }
 

@@ -19,7 +19,7 @@ import pytest
 from istota import db, executor
 from istota.brain import _cli_input, claude_code
 from istota.brain._cli_input import CliInput
-from istota.brain._events import TaskNotificationEvent, TextDeltaEvent
+from istota.brain._events import SteerEvent, TaskNotificationEvent, TextDeltaEvent
 from istota.brain._steering import SteerFeed, frame_steer
 from istota.brain._types import ImageInput
 from istota.config import BrainConfig
@@ -126,6 +126,76 @@ class TestANoteDuringACall:
             (frame_steer("first"), "before_result"),
             (frame_steer("second"), "before_result"),
         ]]
+
+
+class TestTheActivityList:
+    """The note is recorded where the model got it, not where it was written."""
+
+    CALL = {"name": "Bash", "args": {"command": "echo hi"}}
+
+    def _noted(self, tmp_path, claim, plan, **req_kw):
+        events = []
+        h = _Steered(tmp_path, claim, on_progress=events.append, plan=plan, **req_kw)
+        return h, events
+
+    def test_a_note_sent_during_a_call_follows_the_call(self, tmp_path, poll_fast):
+        started = tmp_path / "call-started"
+        given = []
+
+        def claim():
+            if given or not started.exists():
+                return []
+            given.append("a joke too")
+            return list(given)
+
+        h, events = self._noted(tmp_path, claim, {}, timeout_seconds=45)
+        h.set_plan({"calls": [
+            {"name": "Bash", "args": {"command": (
+                f"touch {shlex.quote(str(started))}; "
+                f"until grep -q 'a joke too' {shlex.quote(str(h.input_path))}; "
+                "do sleep 0.05; done; echo first"
+            )}},
+            self.CALL,
+        ], "result": "the answer"})
+
+        result = h.run()
+
+        assert result.success, result.result_text
+        trace = json.loads(result.execution_trace)
+        assert [e["type"] for e in trace] == ["tool", "steer", "tool", "text"]
+        assert trace[1] == {"type": "steer", "text": "a joke too"}
+        assert [e for e in events if isinstance(e, SteerEvent)] == [SteerEvent("a joke too")]
+
+    def test_a_note_the_model_never_got_is_not_recorded(self, tmp_path, poll_never):
+        """The CLI took it at the result and ended without another turn."""
+        h, events = self._noted(tmp_path, _Claim("late"), {"result": "the answer"})
+
+        result = h.run()
+
+        assert [e["type"] for e in json.loads(result.execution_trace)] == ["text"]
+        assert not [e for e in events if isinstance(e, SteerEvent)]
+
+    def test_a_restarted_run_records_it_and_does_not_announce_it_again(
+        self, tmp_path, poll_never,
+    ):
+        h, events = self._noted(
+            tmp_path, _Claim("late"), _late({"result": "the follow-up"}),
+        )
+        first = h.run()
+        second = h.run()
+
+        for result in (first, second):
+            types = [e["type"] for e in json.loads(result.execution_trace)]
+            assert types == ["text", "notification", "steer", "text"]
+        assert [e for e in events if isinstance(e, SteerEvent)] == [SteerEvent("late")]
+
+    def test_a_reloaded_late_note_sits_above_the_joined_answer(self, tmp_path, poll_never):
+        h, _ = self._noted(tmp_path, _Claim("late"), _late({"result": "the follow-up"}))
+        result = h.run()
+        joined = "the answer\n\nthe follow-up"
+        assert _trace_segments(result.execution_trace, None, joined) == [
+            {"kind": "steer", "text": "late"}, {"kind": "text", "text": joined},
+        ]
 
 
 class TestAtTheResult:
@@ -260,7 +330,9 @@ class TestASecondTurn:
         assert result.success, result.result_text
         assert result.result_text == "the follow-up"
         trace = json.loads(result.execution_trace)
-        assert [entry["type"] for entry in trace] == ["text", "notification", "tool", "text"]
+        assert [entry["type"] for entry in trace] == [
+            "text", "notification", "steer", "tool", "text",
+        ]
         assert [e["text"] for e in trace if e["type"] == "text"] == ["the answer", "the follow-up"]
         assert h.received() == [[
             ("go", "before_result"), (frame_steer("late"), "after_result"),
@@ -327,7 +399,7 @@ class TestASecondTurn:
         result = h.run()
 
         assert result.result_text == "the follow-up"
-        assert [e["type"] for e in json.loads(result.execution_trace)] == ["text"]
+        assert [e["type"] for e in json.loads(result.execution_trace)] == ["steer", "text"]
         assert TaskNotificationEvent() not in events
 
     def test_the_usage_covers_both_turns(self, tmp_path, poll_never):
@@ -490,7 +562,7 @@ class TestASecondTurnThatFails:
 
         assert result.result_text == f"the answer\n\n{_NOT_DONE}"
         assert [e["type"] for e in json.loads(result.execution_trace)] == [
-            "tool", "text", "notification", "tool",
+            "tool", "text", "notification", "steer", "tool",
         ]
         assert len(json.loads(result.actions_taken)) == 2
 
@@ -762,7 +834,7 @@ class TestThroughTheExecutor:
         # What the web page shows for the stored turn: the joined answer once,
         # below the calls of both turns.
         segments = _trace_segments(trace, actions, answer)
-        assert [s["kind"] for s in segments] == ["tool", "tool", "text"]
+        assert [s["kind"] for s in segments] == ["tool", "steer", "tool", "text"]
         assert segments[-1]["text"] == answer
 
     def test_an_automated_task_gets_the_last_result_alone(self, steered_task, poll_never):
@@ -797,5 +869,5 @@ class TestThroughTheExecutor:
         assert notes == [(frame_steer("in euros please"), "after_result")]
         assert answer == f"Spending rose in March.\n\n{_NOT_DONE}"
         segments = _trace_segments(trace, actions, answer)
-        assert [s["kind"] for s in segments] == ["tool", "tool", "text"]
+        assert [s["kind"] for s in segments] == ["tool", "steer", "tool", "text"]
         assert segments[-1]["text"] == answer

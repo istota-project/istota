@@ -187,4 +187,32 @@ describe('ActivityTrace', () => {
     expect(third.querySelector('.gutter')?.textContent).toContain('Failed:');
     expect(third.querySelector('.full')?.textContent).toBe('Reading notes.md');
   });
+
+  const noteStep = (text: string, id: string): Segment => ({ kind: 'steer', id, text });
+
+  it('lists a steer note in its place and counts calls only', async () => {
+    const steps = [
+      toolStep('⚙️ one', 't1', { running: true }),
+      toolStep('⚙️ two', 't2', { running: true }),
+      noteStep('add a joke', 'e1'),
+    ];
+    const rows = await openRows(steps, true);
+    expect(rows.map((r) => r.querySelector('.full')?.textContent)).toEqual([
+      'one',
+      'two',
+      'Your note: add a joke',
+    ]);
+    expect(rows[2].querySelector('.gutter')?.textContent?.trim()).toBe('↪️');
+    expect(document.querySelector('.count')?.textContent).toBe('2');
+    expect(activeOf(rows)).toEqual(['⚙️ two']);
+  });
+
+  it('shows the note collapsed when the turn made no call', () => {
+    const { container } = render(ActivityTrace, {
+      steps: [noteStep('add a joke', 'e1')],
+      streaming: false,
+    });
+    expect(container.querySelector('.head')?.textContent).toContain('Your note: add a joke');
+    expect(container.querySelector('.count')).toBeNull();
+  });
 });

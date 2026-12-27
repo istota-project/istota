@@ -314,6 +314,13 @@ def main(argv: list[str]) -> int:
         })
 
     def run_call(call: dict) -> str:
+        text = call_tool(call)
+        _emit({"type": "user", "parent_tool_use_id": None, "message": {
+            "role": "user", "content": [{"type": "tool_result", "content": text}],
+        }})
+        return text
+
+    def call_tool(call: dict) -> str:
         args = subst(call.get("args", {}))
         mcp = by_name[call["server"]] if "server" in call else servers[0]
         number = next(ids)

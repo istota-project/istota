@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 from .agent.events import PRIVATE_RELAY_TOOL_DESCRIPTION
 from .brain._events import (
     ContextManagementEvent,
+    SteerEvent,
     StreamEvent,
     TaskNotificationEvent,
     TextDeltaEvent,
@@ -378,6 +379,13 @@ class TaskStreamAdapter:
                 self._delta_buf.append("\n\n")
                 self.flush_deltas()
                 self._delta_unlocked = False
+        elif isinstance(event, SteerEvent):
+            # Text before a note is settled as before a tool: the web client
+            # rebuilds a finished turn by the same rule.
+            if self.is_stream_surface:
+                self.flush_thinking()
+                self.settle_at_tool_boundary()
+            event_writer.emit("steer", {"text": event.text})
         elif isinstance(event, ContextManagementEvent):
             if self.is_stream_surface:
                 self.flush_thinking()  # turn/CM boundary

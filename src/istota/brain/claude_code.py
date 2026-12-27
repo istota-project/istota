@@ -31,6 +31,7 @@ from ._events import (
     RateLimitEvent,
     RequestUsageEvent,
     ResultEvent,
+    SteerEvent,
     TaskNotificationEvent,
     TextDeltaEvent,
     TextEvent,
@@ -47,6 +48,7 @@ from istota.llm.catalog import latest_shipped_id
 from istota.sandbox.process_group import kill_group_if_live
 from ._aliases import CANONICAL_ROLES, split_effort
 from ._cli_input import CliInput
+from ._steering import STEER_TRACE_TYPE, note_excerpt
 from ._resolve import (
     DEFAULT_ALIAS,
     DEFAULT_TIER_TARGETS,
@@ -140,6 +142,9 @@ _RETRY_AFTER_RE = re.compile(
 # Retry configuration for transient API errors
 # What a usage row records as the brain that ran. One of KNOWN_BRAIN_KINDS.
 BRAIN_KIND = "claude_code"
+
+# What the model writes: forwarded to `on_progress`, and proof that a request ran.
+_MODEL_OUTPUT = (ToolUseEvent, TextEvent, ThinkingEvent, TextDeltaEvent, ThinkingDeltaEvent)
 
 API_RETRY_MAX_ATTEMPTS = 3
 API_RETRY_DELAY_SECONDS = 5
@@ -2380,6 +2385,8 @@ class ClaudeCodeBrain:
         further_turn_open = False
         # The trace of turns that failed before one answered, up to here.
         failed_turns_end = 0
+        # `!steer` notes that the next model request carries.
+        notes_due: list[str] = []
         parse_line = make_stream_parser()
 
         def _report_progress(event) -> None:
@@ -2389,6 +2396,14 @@ class ClaudeCodeBrain:
                 req.on_progress(event)
             except Exception:
                 logger.debug("on_progress raised", exc_info=True)
+
+        def _record_notes() -> None:
+            for note in notes_due:
+                text = note_excerpt(note)
+                execution_trace.append({"type": STEER_TRACE_TYPE, "text": text})
+                if req.poll_steers is not None and req.poll_steers.reached_model():
+                    _report_progress(SteerEvent(text))
+            notes_due.clear()
 
         try:
             for line in process.stdout:
@@ -2409,6 +2424,10 @@ class ClaudeCodeBrain:
                         pass
                 event = parse_line(line)
                 if event is None:
+                    # A tool result: the next request takes what was written by
+                    # now. A note written later waits for the one after.
+                    if harness is not None and '"tool_result"' in line:
+                        notes_due += harness.cli_input.take_sent()
                     continue
 
                 # Accounting frames are consumed here and never reach
@@ -2461,6 +2480,7 @@ class ClaudeCodeBrain:
                         # a tool server that exits.
                         harness.handle.result_seen = False
                         further_turn_open = True
+                        notes_due += harness.cli_input.take_sent()
                         if final_result is not None and not _is_genuine_result(final_result):
                             failed_turns_end = len(execution_trace)
                         if _last_turn_wrote_text(execution_trace):
@@ -2470,6 +2490,11 @@ class ClaudeCodeBrain:
                         if answered is not None and answered.later_turn_from is None:
                             answered.later_turn_from = len(execution_trace)
                     continue
+
+                # Not before the model answers, or a CLI that ends here leaves a
+                # note recorded that nobody read.
+                if notes_due and isinstance(event, _MODEL_OUTPUT):
+                    _record_notes()
 
                 if isinstance(event, ResultEvent):
                     final_result = event
@@ -2522,16 +2547,7 @@ class ClaudeCodeBrain:
                 # reconstruction stay unchanged. The whole-block TextEvent above
                 # is the trace's record of the answer text.
 
-                if isinstance(
-                    event,
-                    (
-                        ToolUseEvent,
-                        TextEvent,
-                        ThinkingEvent,
-                        TextDeltaEvent,
-                        ThinkingDeltaEvent,
-                    ),
-                ):
+                if isinstance(event, _MODEL_OUTPUT):
                     _report_progress(event)
 
                 # Cancellation poll between events

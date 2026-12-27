@@ -6610,16 +6610,26 @@ def _load_task_events(
 ) -> list[dict]:
     """A task's events after ``since_seq`` as ``viewer`` may read them.
 
-    An admin who is not the owner gets the steps and the answer. The question a
+    An admin who is not the owner gets the steps and the answer, and no `!steer`
+    note, neither the preview nor the step. The question a
     turn parks on is the owner's alone, and its text streams before anybody
     knows it is one, so no text or reasoning streams to them. ``admin_view``
     (the admin dashboard's snapshot) keeps that text for a task that never asked.
     """
     from istota import confirmations, db
+    from istota.commands import STEER_PREVIEW_PREFIX
     with db.get_db(_config.db_path) as conn:
         events = db.get_task_events(conn, task_id, since_seq)
         task = db.get_task(conn, task_id)
         if task is None or task.user_id != viewer:
+            events = [
+                ev for ev in events
+                if ev["kind"] != "steer"
+                and not (
+                    ev["kind"] == "progress_text"
+                    and str((ev["payload"] or {}).get("text", "")).startswith(STEER_PREVIEW_PREFIX)
+                )
+            ]
             if not admin_view or task is None or task.confirmation_prompt is not None:
                 hidden = {"text_delta", "thinking"}
                 if _config.scheduler.progress_show_text:
@@ -12201,11 +12211,11 @@ def _trace_segments(
     *,
     status: str = "completed",
 ) -> list[dict]:
-    """Ordered, interleaved ``text`` / ``tool`` segments for a finished task, so
+    """Ordered, interleaved ``text`` / ``tool`` / ``steer`` segments for a finished task, so
     the web client reconstructs the same in-order layout as the live stream.
 
     Prefers the ordered ``execution_trace`` (``type`` of ``text`` / ``tool`` /
-    ``cm_boundary``; the boundary is skipped). The canonical answer is the
+    ``steer`` / ``cm_boundary``; the boundary is skipped). The canonical answer is the
     ``result``: when non-empty it overwrites the trailing text segment (or is
     appended when the trace ends on a tool). Falls back to the flat
     ``actions_taken`` tool descriptions plus a result text segment when the
@@ -12219,6 +12229,7 @@ def _trace_segments(
     (ISSUE-183).
     """
     from istota import confirmations
+    from istota.brain._steering import STEER_TRACE_TYPE
     result = result or ""
     segments: list[dict] = []
     parsed_trace = False
@@ -12246,6 +12257,8 @@ def _trace_segments(
                         segments.append({"kind": "text", "text": e.get("text") or ""})
                     elif etype == "tool":
                         segments.append({"kind": "tool", "text": e.get("text") or ""})
+                    elif etype == STEER_TRACE_TYPE:
+                        segments.append({"kind": "steer", "text": e.get("text") or ""})
                     elif etype == confirmations.GATE_TRACE_TYPE:
                         seg = {"kind": "gate", "text": e.get("text") or ""}
                         if e.get("outcome") == "approved":

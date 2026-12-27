@@ -94,7 +94,7 @@ The `TaskStreamAdapter.on_event` mapping:
 - **ResultEvent**: the final result, in `BrainResult.result_text`
 - **ContextManagementEvent** -> `context_management`, and a `cm_boundary` marker in the trace
 
-The full `TaskEvent` kind set: `task_started`, `tool_start`, `tool_end`, `tool_progress`, `progress_text`, `text_delta`, `thinking`, `context_management`, `brain_fallback`, `confirmation`, `confirmed`, `result`, `error`, `cancelled`, `done`. `brain_fallback` marks a run that continues on the fallback brain; `confirmed` is never emitted live, it is a `confirmation` relabelled in place once approved. The scheduler emits the terminal frames (`confirmation` / `result` / `cancelled` / `error` + `done`) and calls `writer.finish()`.
+The full `TaskEvent` kind set: `task_started`, `tool_start`, `tool_end`, `tool_progress`, `progress_text`, `text_delta`, `thinking`, `steer`, `context_management`, `brain_fallback`, `confirmation`, `confirmed`, `result`, `error`, `cancelled`, `done`. `brain_fallback` marks a run that continues on the fallback brain; `confirmed` is never emitted live, it is a `confirmation` relabelled in place once approved. The scheduler emits the terminal frames (`confirmation` / `result` / `cancelled` / `error` + `done`) and calls `writer.finish()`.
 
 Cancellation is polled between events via the `cancel_check` callback, which calls `db.is_task_cancelled()`. The brain kills its subprocess and returns `stop_reason="cancelled"` when the check returns True.
 

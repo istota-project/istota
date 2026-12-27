@@ -69,6 +69,19 @@ class TestTraceSegments:
             {"kind": "text", "text": "final answer"},
         ]
 
+    def test_a_steer_note_keeps_its_place(self):
+        import json
+        trace = json.dumps([
+            {"type": "tool", "text": "calendar list"},
+            {"type": "steer", "text": "a joke too"},
+            {"type": "text", "text": "draft answer"},
+        ])
+        assert self._fn()(trace, None, "final answer") == [
+            {"kind": "tool", "text": "calendar list"},
+            {"kind": "steer", "text": "a joke too"},
+            {"kind": "text", "text": "final answer"},
+        ]
+
     def test_trace_ending_in_tool_appends_result(self):
         import json
         trace = json.dumps([
