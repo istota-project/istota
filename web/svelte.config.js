@@ -2,6 +2,12 @@ import adapter from '@sveltejs/adapter-static';
 import { relative, sep } from 'node:path';
 import { directives } from './csp.js';
 
+// Kit evaluates this file more than once per build and names the global that the
+// page's inline script shares with the bundle after the version, so a timestamp
+// taken on each evaluation leaves the app unable to start. The environment
+// carries the first one to later evaluations and to Kit's child processes.
+process.env.ISTOTA_BUILD_SHA ||= Date.now().toString();
+
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
   compilerOptions: {
@@ -39,7 +45,7 @@ const config = {
       // against HEAD, so a deployment serving a stale bundle says so instead
       // of looking identical to a current one. The poll below only needs the
       // string to change, so an unstamped build keeps the timestamp default.
-      name: process.env.ISTOTA_BUILD_SHA || Date.now().toString(),
+      name: process.env.ISTOTA_BUILD_SHA,
       // Poll `_app/version.json` so a long-lived session learns a new build
       // shipped. SvelteKit only reloads on the *next navigation*, which a chat
       // tab left open for days never performs — the root layout turns `updated`
