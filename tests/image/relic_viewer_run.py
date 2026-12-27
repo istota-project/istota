@@ -81,6 +81,17 @@ def address(relic_id):
     return f"{APP}/istota/relics/{relic_id}/"
 
 
+def own_address(relic_id):
+    """Where a relic opens for its owner, and where its document is."""
+    return address(relic_id), f"{address(relic_id)}document"
+
+
+def share_address(relic_id):
+    """The same for everybody else, once it is shared."""
+    share = json.loads(ask("share", relic_id))
+    return f"{APP}/r/{share['token']}", f"{APP}/r/{share['frame']}/document"
+
+
 def load_probe():
     spec = importlib.util.spec_from_file_location("relic_probe_server", "/probe/server.py")
     server = importlib.util.module_from_spec(spec)
@@ -105,31 +116,35 @@ def in_page(session, expression):
     return json.loads(answer["result"].get("value") or "null")
 
 
-def ways_out(server, probe, context):
-    """Every case of the probe, unprotected from the probe's own server and then as saved relics."""
+def control(probe, context):
+    """Every case of the probe unprotected, from the probe's own server."""
     page, _ = new_page(context)
     page.goto(f"{probe.own}/start?label=viewer&modes=c")
     page.wait_for_url("**/results", timeout=240_000)
     page.close()
 
+
+def ways_out(server, probe, context, addresses, name):
+    """Every case of the probe as a saved relic, opened where ``addresses`` says."""
     # Another relic of the same reader's, which only the frame's policy and the route keep out.
-    other = save("probe-other", probe.document("p", "other", APP)[0])
+    other = addresses(save(f"{name}-other", probe.document("p", "other", APP)[0]))[1]
     said, inside = [], None
-    ids = {}
+    ids, opened = {}, {}
     for case in (*server.CASES, "opener"):
         document = probe.document("p", case, APP)[0]
         assert document.count(OTHER) == 1
-        ids[case] = save(f"probe-{case}", document.replace(OTHER, json.dumps(f"{address(other)}document")))
+        ids[case] = save(f"{name}-{case}", document.replace(OTHER, json.dumps(other)))
+        opened[case] = addresses(ids[case])[0]
     for case in server.CASES:
         page, session = new_page(context)
-        page.goto(address(ids[case]))
+        page.goto(opened[case])
         time.sleep(probe.main_wait / 1000 if case == "main" else server.NAV_WAIT_MS / 1000)
         said += [{"case": case, **entry} for entry in in_page(session, "probeSaid")]
         if case == "main":
             inside = in_page(session, "{localStorage: {...localStorage}, cookie: document.cookie, title: document.title}")
-        assert page.url == address(ids[case]), (case, page.url)
+        assert page.url == opened[case], (case, page.url)
         page.close()
-    probe.opens["p"] = address(ids["opener"])
+    probe.opens["p"] = opened["opener"]
     for mode in server.MODES:
         page, _ = new_page(context)
         page.goto(f"{probe.sink_url}/opener?{mode}")
@@ -266,6 +281,50 @@ def device(probe, context, relic):
     return done
 
 
+def shared(context, relic):
+    """Somebody with the link, in the browser its owner is signed in to: what the owner saved is not there."""
+    opened, _ = share_address(relic)
+    second, _ = share_address(save("second", WORDS % "https://example.com/"))
+    page, session = new_page(context)
+    frame = page.frame_locator("iframe")
+    page.goto(opened)
+    done = {"first": frame.locator("#count").text_content(), "line": page.locator("footer").inner_text()}
+    in_page(session, "(localStorage.setItem('istota-theme', 'light'), 1)")
+    frame.locator("#more").click()
+    time.sleep(1)
+    page.reload()
+    done["after_reload"] = [frame.locator("#count").text_content(), frame.locator("#session").text_content()]
+    done["kept"] = in_page(session, "{...localStorage}")
+    done["frame"] = page.frames[1].evaluate("[window.name, location.pathname]")
+    picture(page, "shared")
+    frame.locator("#out").evaluate("(link) => link.click()")
+    page.get_by_role("link", name="Open").wait_for()
+    picture(page, "shared-link")
+    page.goto(second)
+    done["another"] = frame.locator("#count").text_content()
+
+    page.goto(APP + ask("preview", relic))
+    done["preview"] = [frame.locator("#count").text_content(), page.locator("footer").inner_text()]
+    frame.locator("#more").click()
+    time.sleep(1)
+    page.reload()
+    done["preview_after_reload"] = frame.locator("#count").text_content()
+    done["kept_after_preview"] = in_page(session, "{...localStorage}")
+    picture(page, "preview")
+
+    page.goto(opened)
+    done["violations"] = in_page(session, "probeViolations")
+    ask("unshare", relic)
+    page.reload()
+    page.get_by_role("heading", name="This link opens nothing").wait_for()
+    done["stopped"] = {"text": page.locator("body").inner_text(), "links": page.get_by_role("link").count(),
+                       "frames": len(page.frames), "violations": in_page(session, "probeViolations")}
+    picture(page, "shared-ended")
+    in_page(session, "(localStorage.clear(), 1)")
+    page.close()
+    return done
+
+
 def run():
     shutil.rmtree("/etc/opt/chrome/policies")
     forward()
@@ -279,7 +338,11 @@ def run():
         report["device"] = device(probe, context, report["works"]["relic"])
         context.clear_cookies()
         context.add_cookies([{"name": "istota_session", "value": COOKIE, "url": f"{APP}/istota/", "httpOnly": True}])
-        report |= ways_out(server, probe, context)
+        report["shared"] = shared(context, report["works"]["relic"])
+        control(probe, context)
+        report |= ways_out(server, probe, context, own_address, "probe")
+        probe.reset("shared", ("c",))
+        report["shared"] |= ways_out(server, probe, context, share_address, "shared")
         context.close()
     print(json.dumps(report))
 
