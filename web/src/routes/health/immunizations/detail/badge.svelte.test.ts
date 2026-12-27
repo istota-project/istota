@@ -27,7 +27,8 @@ describe('immunization detail linked encounter', () => {
   // encounter type rendered as plain text.
   it('draws the encounter type with the Badge primitive', async () => {
     render(Page);
-    const type = await screen.findByText('visit');
+    await screen.findByRole('link', { name: 'Visit' });
+    const type = screen.getAllByText('Visit').find((el) => el.classList.contains('badge'))!;
     expect(type.classList.contains('badge-neutral')).toBe(true);
   });
 });

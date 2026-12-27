@@ -7,17 +7,6 @@ const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
 
-const notices = vi.hoisted(() => ({
-  notify: vi.fn(),
-  notifyError: vi.fn(),
-  notifySuccess: vi.fn(),
-  notifyWarning: vi.fn(),
-}));
-vi.mock('@minot/ui/stores/notices', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  ...notices,
-}));
-
 import Page from './+page.svelte';
 
 function med(overrides: Partial<Medication> & { id: number; name: string }): Medication {
@@ -76,7 +65,7 @@ function tableRows(label: string): string[] {
   return within(table)
     .getAllByRole('row')
     .slice(1)
-    .map((row) => row.querySelector('td.name .title-card')?.textContent ?? '');
+    .map((row) => row.querySelector('td.cell-primary a')?.textContent ?? '');
 }
 
 async function choose(item: string, name: string) {
@@ -107,12 +96,11 @@ describe('medications list', () => {
 
     const prescriptions = screen.getByRole('table', { name: 'Prescriptions' });
     expect(within(prescriptions).getByText('Atorvastatin')).toBeTruthy();
-    expect(within(prescriptions).getByText('Dr. Example')).toBeTruthy();
-    expect(within(prescriptions).getByText('Rx')).toBeTruthy();
+    expect(within(prescriptions).getByRole('cell', { name: 'Dr. Example' })).toBeTruthy();
     const other = screen.getByRole('table', { name: 'OTC and supplements' });
     expect(within(other).queryByRole('columnheader', { name: 'Prescriber' })).toBeNull();
-    expect(within(other).getByText('Supplement')).toBeTruthy();
-    expect(within(other).getByText('OTC')).toBeTruthy();
+    expect(within(other).getByRole('cell', { name: 'Supplement' })).toBeTruthy();
+    expect(within(other).getByRole('cell', { name: 'OTC' })).toBeTruthy();
   });
 
   it('shows one empty state when nothing is current', async () => {
@@ -170,7 +158,7 @@ describe('medications list', () => {
     expect(screen.queryByRole('menuitem', { name: 'Stop' })).toBeNull();
   });
 
-  it('reports a failed delete out of band and keeps the row', async () => {
+  it('shows a failed delete in its dialog and keeps the row', async () => {
     api.deleteMedication.mockRejectedValue(new Error('medication not found'));
     render(Page);
     await screen.findByRole('table', { name: 'Prescriptions' });
@@ -178,7 +166,7 @@ describe('medications list', () => {
     const dialog = await screen.findByRole('dialog');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 
-    await waitFor(() => expect(notices.notifyError).toHaveBeenCalledWith('medication not found'));
+    expect(await within(dialog).findByText('medication not found')).toBeTruthy();
     expect(api.deleteMedication).toHaveBeenCalledWith(1);
     expect(tableRows('Prescriptions')).toEqual(['Lipitor']);
     expect(api.listMedications).toHaveBeenCalledTimes(1);
@@ -188,17 +176,30 @@ describe('medications list', () => {
     api.createMedication.mockResolvedValue({ status: 'ok', id: 9 });
     api.listMedications.mockResolvedValue({ medications: [] });
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: '+ Add' }));
+    await screen.findByText('No current medications recorded.');
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Add medication' })[0]);
     await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'Fish oil' } });
     await fireEvent.input(screen.getByLabelText('Start date'), {
       target: { value: '2026-02-01' },
     });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(api.createMedication).toHaveBeenCalledTimes(1));
     expect(api.createMedication.mock.calls[0][0]).toMatchObject({
       name: 'Fish oil',
       category: 'prescription',
       start_date: '2026-02-01',
     });
+  });
+
+  it('edits a row in the same dialog, sending only what changed', async () => {
+    api.updateMedication.mockResolvedValue({ status: 'ok' });
+    render(Page);
+    await screen.findByRole('table', { name: 'Prescriptions' });
+    await choose('Edit', 'Lipitor');
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.input(within(dialog).getByLabelText('Dose'), { target: { value: '40' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.updateMedication).toHaveBeenCalledWith(1, { dose: '40' }));
+    await waitFor(() => expect(api.listMedications).toHaveBeenCalledTimes(2));
   });
 });

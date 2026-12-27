@@ -64,3 +64,11 @@ export function confidenceVariant(confidence: string): BadgeVariant {
   if (confidence === 'low') return 'danger';
   return 'neutral';
 }
+
+/** What to say about a read row the reader was not sure of; null for one it was. */
+export function confidenceLabel(confidence: string): string | null {
+  if (confidence === 'high') return null;
+  if (confidence === 'medium') return 'Check it';
+  if (confidence === 'low') return 'Unsure';
+  return 'Fill in by hand';
+}

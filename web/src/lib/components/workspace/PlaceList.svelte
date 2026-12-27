@@ -44,7 +44,7 @@
           onclick={(event) => onNavigate(event, place.id)}
         >
           {#snippet icon()}
-            <span class="place-icon"><Icon icon={group.icon} size="sm" /></span>
+            <Icon icon={group.icon} size="sm" />
           {/snippet}
           {place.label}
           {#snippet mark()}
@@ -55,10 +55,3 @@
     </CategoryGroup>
   {/if}
 {/each}
-
-<style>
-  .place-icon {
-    display: inline-flex;
-    color: var(--accent-amber);
-  }
-</style>

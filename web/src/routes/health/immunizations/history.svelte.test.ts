@@ -1,10 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import type { Immunization } from '$lib/api';
 import { formatDate } from '@minot/ui/dateFormat';
-import { base } from '$app/paths';
 import { readLayer } from '$lib/styles/cascade';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
@@ -40,11 +39,7 @@ let pageStyle: HTMLStyleElement;
 function useStylesAt(width: number) {
   const styleOf = (path: string) =>
     readFileSync(path, 'utf8').split('<style>')[1].split('</style>')[0];
-  const css = [
-    readLayer('table'),
-    styleOf('src/routes/health/immunizations/+page.svelte'),
-    styleOf('src/routes/health/+layout.svelte'),
-  ]
+  const css = [readLayer('table'), styleOf('src/routes/health/+layout.svelte')]
     .join('\n')
     .replace(/:global\(([^)]+)\)/g, '$1')
     .replace(
@@ -101,39 +96,35 @@ async function historyRow() {
 }
 
 describe('immunization history layout', () => {
-  it('keeps the vaccine and date in a stacked phone row without empty placeholders', async () => {
+  it('puts the vaccine and date in a stacked phone row without empty placeholders', async () => {
     useStylesAt(390);
     mountPage();
     const row = await historyRow();
-    expect(within(row).getByText(formatDate(dose.date_given))).toBeTruthy();
     expect(row.textContent).not.toContain('—');
-    expect(row.querySelector('td.date')?.textContent?.trim()).toBe(formatDate(dose.date_given));
+    const name = row.querySelector('td.cell-primary')!;
+    const caption = name.querySelector('.card-only')!;
+    expect(caption.textContent?.trim()).toBe(formatDate(dose.date_given));
+    expect(getComputedStyle(caption).display).not.toBe('none');
     expect(getComputedStyle(row).display).toBe('flex');
-    expect(getComputedStyle(row).flexWrap).toBe('wrap');
-    for (const cell of row.querySelectorAll('td')) {
-      expect(getComputedStyle(cell).paddingTop).toBe('0px');
-      expect(getComputedStyle(cell).paddingBottom).toBe('0px');
-      expect(getComputedStyle(cell).borderBottomWidth).toBe('0px');
-    }
-    const emptyCells = [...row.querySelectorAll('td')].filter(
-      (cell) => !cell.textContent?.trim() && !cell.querySelector('button'),
+    // The name and the kebab are all that is left of the columns.
+    const shown = [...row.querySelectorAll('td')].filter(
+      (cell) => getComputedStyle(cell).display !== 'none',
     );
-    expect(emptyCells).toHaveLength(4);
-    for (const cell of emptyCells) expect(getComputedStyle(cell).display).toBe('none');
+    expect(shown).toEqual([name, row.querySelector('td.col-actions')]);
     expect(within(row).getAllByRole('button', { name: 'Immunization actions' })).toHaveLength(1);
   });
 
-  it('preserves desktop table cells, including the actions cell', async () => {
+  it('keeps the columns on a desktop', async () => {
     useStylesAt(1024);
     mountPage();
     const row = await historyRow();
-    expect(row.querySelectorAll('td')).toHaveLength(7);
     for (const cell of row.querySelectorAll('td')) {
       expect(getComputedStyle(cell).display).toBe('table-cell');
     }
+    expect(getComputedStyle(row.querySelector('.card-only')!).display).toBe('none');
   });
 
-  it('keeps populated details and reloads the history through the vaccine filter', async () => {
+  it('gives the populated details on one line under the name', async () => {
     api.listImmunizations.mockResolvedValue({
       immunizations: [
         {
@@ -141,33 +132,59 @@ describe('immunization history layout', () => {
           product_name: 'Example vaccine',
           dose_label: 'Booster',
           facility: 'Example clinic',
-          notes: 'Imported from a vaccination record.',
         },
       ],
     });
-    useStylesAt(390);
     mountPage();
     const row = await historyRow();
-    const dateCell = row.querySelector('td.date')!;
-    expect(dateCell).toHaveTextContent(
+    expect(row.querySelector('.card-only')).toHaveTextContent(
       `${formatDate(dose.date_given)} · Example vaccine · Booster · Example clinic`,
     );
-    expect(getComputedStyle(row.querySelector('td.notes')!).display).toBe('none');
-    for (const selector of ['td.vaccine', 'td.date']) {
-      const style = getComputedStyle(row.querySelector(selector)!);
-      expect(style.whiteSpace).toBe('nowrap');
-      expect(style.textOverflow).toBe('ellipsis');
-      expect(style.overflow).toBe('hidden');
-    }
-    const filter = screen.getByPlaceholderText('Filter by vaccine name');
-    await fireEvent.input(filter, { target: { value: 'Pneumococcal' } });
-    await fireEvent.change(filter);
-    expect(api.listImmunizations).toHaveBeenLastCalledWith({ name: 'Pneumococcal', limit: 500 });
-    expect(await screen.findByRole('link', { name: dose.name })).toHaveAttribute(
-      'href',
-      `${base}/health/immunizations/vaccine?name=${encodeURIComponent(dose.name)}`,
+  });
+});
+
+describe('immunization history', () => {
+  it('filters the loaded doses as you type, with no request', async () => {
+    api.listImmunizations.mockResolvedValue({
+      immunizations: [dose, { ...dose, id: 18, name: 'Tetanus' }],
+    });
+    mountPage();
+    await historyRow();
+    const calls = api.listImmunizations.mock.calls.length;
+    const filter = screen.getByLabelText('Filter history');
+    await fireEvent.input(filter, { target: { value: 'tet' } });
+    expect(await screen.findByRole('link', { name: 'Tetanus' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: dose.name })).toBeNull();
+    await fireEvent.input(filter, { target: { value: 'nothing' } });
+    expect(await screen.findByText('No doses match this filter.')).toBeTruthy();
+    expect(api.listImmunizations).toHaveBeenCalledTimes(calls);
+  });
+
+  it('edits a dose in a dialog and reloads', async () => {
+    api.updateImmunization.mockResolvedValue({ status: 'ok' });
+    mountPage();
+    await historyRow();
+    await fireEvent.click(screen.getByRole('button', { name: 'Immunization actions' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.input(within(dialog).getByLabelText('Facility'), {
+      target: { value: 'Example clinic' },
+    });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(api.updateImmunization).toHaveBeenCalledWith(17, { facility: 'Example clinic' }),
     );
-    expect(getComputedStyle(filter).maxWidth).toBe('none');
-    expect(getComputedStyle(filter.closest('.history-head')!).flexDirection).toBe('column');
+    await waitFor(() => expect(api.listImmunizations).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows a failed delete in its dialog', async () => {
+    api.deleteImmunization.mockRejectedValue(new Error('not found'));
+    mountPage();
+    await historyRow();
+    await fireEvent.click(screen.getByRole('button', { name: 'Immunization actions' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    expect(await within(dialog).findByText('not found')).toBeTruthy();
   });
 });

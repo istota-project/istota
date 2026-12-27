@@ -30,12 +30,12 @@ If you have a Garmin device, [connect it](../connect/connect-garmin.md) for slee
 
 ## Add a lab report
 
-1. Under Labs, choose "Upload lab results", drop the PDF or picture there, and choose "Upload + extract".
+1. Under Labs, choose "Upload results", drop the PDF or picture there, and choose "Read file".
 2. Wait for the table. The report is beside it, or under it on a phone.
 3. **Compare each row with the report.** Look at the date, the value, the unit and the decimal point. A model read them and can be wrong. Remove what is wrong, or add a row.
 4. Choose "Confirm and save".
 
-Until you confirm, it is a draft. It is under "Pending review" on the Labs page, counts nowhere, and a notification reminds you. If nothing was read, add the rows by hand or choose "Retry extraction". Results without a number, such as "negative", are left out.
+Until you confirm, it is a draft. It is under "Pending review" on the Labs page, counts nowhere, and a notification reminds you. If nothing was read, add the rows by hand or choose "Read again". Results without a number, such as "negative", are left out.
 
 To bring in many results at once, use "Import CSV" on the Labs page. ["Export CSV"](../../reference/modules/health.md#the-lab-csv) shows the form that it takes. A row that differs from a stored report of the same date and lab becomes a draft, so that you can compare.
 
@@ -43,11 +43,11 @@ Click a marker to see it over time. If the last value is out of range, the page 
 
 ## Add visits and conditions
 
-Under History, choose "+ Add encounter" for a visit, or Import to have the paperwork read. You check the result before it is saved. Conditions holds your diagnoses. A condition can be linked to several visits. Do not add it again for the next visit, link it.
+Under History, choose "Add encounter" for a visit, or Import to have the paperwork read. You check the result before it is saved. Conditions holds your diagnoses. A condition can be linked to several visits. Do not add it again for the next visit, link it.
 
 ## Add vaccinations
 
-Under Immunizations, choose "+ Log dose", or Import, for a picture, a PDF or a pasted list. "Paste text" is read without a model. The Coverage part says what may be due. It knows only what you entered, and [a general schedule](../../reference/modules/health.md#vaccination-coverage) that may not be your country's.
+Under Immunizations, choose "Log dose", or Import, for a picture, a PDF or a pasted list. "Pasted text" is read without a model. The Coverage part says what may be due. It knows only what you entered, and [a general schedule](../../reference/modules/health.md#vaccination-coverage) that may not be your country's.
 
 ## Add medications
 
@@ -55,7 +55,7 @@ Under Medications, choose "+ Add". When you stop one, use Stop, which keeps it i
 
 ## Keep the paperwork
 
-A visit, condition, vaccination or medication has a place for documents: "Drop a file, or click to choose". One document can belong to several records.
+A visit, condition, vaccination or medication has a place for documents: "Choose files, or drop them here". One document can belong to several records.
 
 - "Detach" takes it off one record. **A document that belongs to no record is deleted after 24 hours.** Attach it again before that, from the Documents page.
 - "Delete" removes it from all of them at once. This cannot be undone.

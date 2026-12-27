@@ -11,7 +11,6 @@
       label: 'Fidelity CSV',
       description:
         'A Portfolio Positions export (Positions → Download). Each export becomes one snapshot.',
-      dropLabel: 'Drop a Fidelity Portfolio Positions CSV here, or pick a file.',
       hint: 'Re-importing the same file is safe — duplicates are skipped.',
     },
     {
@@ -19,7 +18,6 @@
       label: 'FINA CSV',
       description:
         "fina's portfolio_history.csv database — the one-time migration. Every snapshot in the file is imported at once.",
-      dropLabel: "Drop fina's portfolio_history.csv here, or pick a file.",
       hint: 'Re-running the migration is safe — snapshots already imported are skipped.',
     },
   ];
@@ -39,13 +37,8 @@
         fullWidth
       />
     </Field>
-    <p class="import-desc">{selected.description}</p>
-    <PortfolioUpload source={selected.value}>
-      {#snippet prompt()}
-        {selected.dropLabel}
-        <span class="hint">{selected.hint}</span>
-      {/snippet}
-    </PortfolioUpload>
+    <p class="import-desc">{selected.description} {selected.hint}</p>
+    <PortfolioUpload source={selected.value} />
   </Card>
 
   <p class="import-footnote caption">

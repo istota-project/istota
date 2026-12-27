@@ -1,5 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { Plus, X } from '@lucide/svelte';
   import { base } from '$app/paths';
   import {
     bulkInsertEncounters,
@@ -8,79 +9,60 @@
     type ParsedEncounter,
   } from '$lib/api';
   import {
-    Alert,
     Badge,
     Button,
     Card,
     Field,
-    FileDropZone,
     FormGrid,
-    Select,
-    type SelectOption,
+    IconButton,
     Input,
+    Select,
     TextArea,
-    PageHeader,
-    Spinner,
+    type DataTableColumn,
+    type SelectOption,
   } from '@minot/ui';
-  import { confidenceVariant } from '$lib/health/status';
+  import EditTable from '$lib/components/health/EditTable.svelte';
+  import ImportPage from '$lib/components/health/ImportPage.svelte';
+  import { encounterTypeOptions, humanize } from '$lib/health/encounters';
+  import { confidenceLabel, confidenceVariant } from '$lib/health/status';
 
-  const ENCOUNTER_TYPES = [
-    'visit',
-    'procedure',
-    'screening',
-    'hospitalization',
-    'er',
-    'telehealth',
-    'imaging',
-    'dental',
-    'other',
-  ];
+  /** Read rows, with ids of this page's own to key them by. */
+  type Condition = ParsedDiagnosis & { id: number };
+  type Row = Omit<ParsedEncounter, 'diagnoses'> & { id: number; diagnoses: Condition[] };
 
-  const DIAGNOSIS_STATUSES = ['active', 'chronic', 'resolved'] as const;
-
-  const encounterTypeOptions: SelectOption[] = ENCOUNTER_TYPES.map((t) => ({
-    value: t,
-    label: t,
-  }));
-  const statusOptions: SelectOption[] = DIAGNOSIS_STATUSES.map((s) => ({
-    value: s,
-    label: s,
-  }));
-  const severityOptions: SelectOption[] = [
-    { value: '', label: '—' },
-    { value: 'mild', label: 'mild' },
-    { value: 'moderate', label: 'moderate' },
-    { value: 'severe', label: 'severe' },
-  ];
+  const options = (values: string[]): SelectOption[] =>
+    values.map((value) => ({ value, label: humanize(value) }));
+  const statusOptions = options(['active', 'chronic', 'resolved']);
+  const severityOptions = [{ value: '', label: '—' }, ...options(['mild', 'moderate', 'severe'])];
 
   let file: File | null = $state(null);
   // The kept upload from /extract, threaded into /bulk so it is linked to
   // every encounter and diagnosis the import creates.
   let documentId: number | null = $state(null);
   let extracting = $state(false);
-  let extractMode: 'text' | 'vision' | null = $state(null);
   let importing = $state(false);
   let error = $state('');
   let warnings: string[] = $state([]);
-  let parsed: ParsedEncounter[] = $state([]);
+  let nextId = 1;
+  let parsed: Row[] = $state([]);
 
   async function doExtract() {
-    if (!file) {
-      error = 'Pick a file first.';
-      return;
-    }
+    if (!file) return;
     error = '';
     warnings = [];
     parsed = [];
-    extractMode = null;
     documentId = null;
     extracting = true;
     try {
       const out = await extractEncounters(file);
       documentId = out.document_id;
-      parsed = out.rows;
+      parsed = out.rows.map((row) => ({
+        ...row,
+        id: nextId++,
+        diagnoses: row.diagnoses.map((d) => ({ ...d, id: nextId++ })),
+      }));
+      if (parsed.length === 0) error = 'No encounter was found in this file.';
       warnings = out.warnings || [];
-      extractMode = out.mode;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Extraction failed';
     } finally {
@@ -92,12 +74,18 @@
     error = '';
     const missing = parsed.filter((r) => !r.encounter_date);
     if (missing.length > 0) {
-      error = `${missing.length} row(s) need a date before import. Edit or remove them first.`;
+      error = `${missing.length === 1 ? 'One encounter needs' : `${missing.length} encounters need`} a date. Fill it in or remove the encounter.`;
       return;
     }
     importing = true;
     try {
-      const out = await bulkInsertEncounters(parsed, documentId);
+      const out = await bulkInsertEncounters(
+        parsed.map(({ id: _id, diagnoses, ...row }) => ({
+          ...row,
+          diagnoses: diagnoses.map(({ id: _d, ...d }) => d),
+        })),
+        documentId,
+      );
       if (out.status === 'ok') {
         await goto(`${base}/health/history`);
       }
@@ -108,317 +96,182 @@
     }
   }
 
-  function removeRow(i: number) {
-    parsed = parsed.filter((_, idx) => idx !== i);
+  // The file stays picked, so going back is not starting over.
+  function startOver() {
+    parsed = [];
+    warnings = [];
+    error = '';
+    documentId = null;
   }
 
-  function addDiagnosis(row: ParsedEncounter) {
-    row.diagnoses = [...row.diagnoses, { name: '', icd10: null, status: 'active', severity: null }];
+  function addCondition(row: Row) {
+    row.diagnoses.push({ id: nextId++, name: '', icd10: null, status: 'active', severity: null });
   }
 
-  function removeDiagnosis(row: ParsedEncounter, j: number) {
-    row.diagnoses = row.diagnoses.filter((_, idx) => idx !== j);
+  function removeCondition(condition: Condition) {
+    for (const row of parsed) row.diagnoses = row.diagnoses.filter((d) => d.id !== condition.id);
   }
 
-  function setDiagnosisField<K extends keyof ParsedDiagnosis>(
-    row: ParsedEncounter,
-    j: number,
-    key: K,
-    value: ParsedDiagnosis[K],
-  ) {
-    row.diagnoses[j][key] = value;
-    row.diagnoses = row.diagnoses;
-  }
+  const TEXTS = [
+    ['provider', 'Provider'],
+    ['facility', 'Facility'],
+    ['specialty', 'Specialty'],
+    ['reason', 'Reason'],
+  ] as const;
+
+  const columns: DataTableColumn<Condition>[] = [
+    {
+      key: 'name',
+      label: 'Condition',
+      value: (d) => d.name,
+      primary: true,
+      grow: true,
+      cardLabel: true,
+    },
+    { key: 'icd10', label: 'ICD-10', value: (d) => d.icd10, width: '7rem', cardLabel: true },
+    {
+      key: 'status',
+      label: 'Status',
+      value: (d) => d.status,
+      width: '9rem',
+      cardLabel: true,
+      class: 'half',
+    },
+    {
+      key: 'severity',
+      label: 'Severity',
+      value: (d) => d.severity,
+      width: '9rem',
+      cardLabel: true,
+      class: 'half',
+    },
+    {
+      key: 'remove',
+      label: '',
+      value: () => null,
+      width: 'var(--table-actions-width)',
+      class: 'col-actions',
+    },
+  ];
 </script>
 
-<div class="import-page">
-  <PageHeader
-    title="Import encounter"
-    back={{ href: `${base}/health/history`, label: 'Medical history' }}
-  />
-
-  <Card as="div" class="import-card">
-    <FileDropZone bind:file onClear={() => (documentId = null)}>
-      <p>
-        Drop, paste, or pick a screenshot or PDF of your visit paperwork — after-visit summary,
-        discharge note, referral letter, etc.
-      </p>
-      <p class="caption">
-        The LLM extracts date, provider, facility, reason, and any diagnoses listed, then matches
-        each to the canonical encounter type. You'll review everything before it's saved.
-      </p>
-    </FileDropZone>
-
-    <div class="actions hstack">
-      <Button
-        variant="primary"
-        disabled={!file || extracting}
-        onclick={doExtract}
-        loading={extracting}
-        loadingLabel="Extracting…">Extract</Button
-      >
-    </div>
-  </Card>
-
-  {#if error}
-    <Alert appearance="inline" variant="danger" role="alert">{error}</Alert>
+{#snippet cell(d: Condition, col: DataTableColumn<Condition>)}
+  {@const name = d.name || 'new condition'}
+  {#if col.key === 'name'}
+    <Input aria-label="Condition name" bind:value={d.name} />
+  {:else if col.key === 'icd10'}
+    <Input
+      aria-label="ICD-10 code of {name}"
+      value={d.icd10 || ''}
+      oninput={(e) => (d.icd10 = e.currentTarget.value || null)}
+    />
+  {:else if col.key === 'status'}
+    <Select
+      value={d.status}
+      options={statusOptions}
+      onValueChange={(v) => (d.status = v as ParsedDiagnosis['status'])}
+      ariaLabel="Status of {name}"
+      fullWidth
+    />
+  {:else if col.key === 'severity'}
+    <Select
+      value={d.severity || ''}
+      options={severityOptions}
+      onValueChange={(v) => (d.severity = (v || null) as ParsedDiagnosis['severity'])}
+      ariaLabel="Severity of {name}"
+      fullWidth
+    />
+  {:else}
+    <IconButton
+      touchTarget
+      size="sm"
+      danger
+      label="Remove {name}"
+      onclick={() => removeCondition(d)}
+      icon={X}
+    />
   {/if}
+{/snippet}
 
-  {#if extracting}
-    <Card as="div" class="import-card">
-      <div class="extracting muted">
-        <Spinner />
-        Extracting encounter from the source — this can take a few seconds.
-      </div>
-    </Card>
-  {/if}
-
-  {#if warnings.length > 0}
-    <Alert appearance="inline" variant="warn">
-      <ul>
-        {#each warnings as w (w)}
-          <li>{w}</li>
-        {/each}
-      </ul>
-    </Alert>
-  {/if}
-
-  {#if parsed.length > 0}
-    <div class="review-head">
-      <h2 class="micro-label">Review {parsed.length} encounter{parsed.length === 1 ? '' : 's'}</h2>
-      {#if extractMode}
-        <span class="caption"
-          >Extracted via {extractMode === 'vision' ? 'vision' : 'text'} mode</span
-        >
-      {/if}
-    </div>
-
-    {#if documentId !== null && file}
-      <p class="attach-note caption">
-        <strong>{file.name}</strong> will be kept and attached to the records below.
-      </p>
-    {/if}
-
-    {#each parsed as row, i (i)}
-      <div class="enc-card" class:warn={!row.encounter_date}>
-        <div class="enc-head">
-          <Badge variant={confidenceVariant(row.confidence)}>{row.confidence}</Badge>
-          <Button size="sm" onclick={() => removeRow(i)}>Remove encounter</Button>
-        </div>
-
-        <FormGrid>
-          <Field label="Date">
-            <Input type="date" bind:value={row.encounter_date} />
-          </Field>
-          <Field label="Type">
-            <Select
-              value={row.encounter_type}
-              options={encounterTypeOptions}
-              onValueChange={(v) => (row.encounter_type = v)}
-              ariaLabel="Type"
-              fullWidth
-            />
-          </Field>
-          <Field label="Provider">
-            <Input
-              type="text"
-              value={row.provider || ''}
-              oninput={(e) => (row.provider = (e.currentTarget as HTMLInputElement).value || null)}
-            />
-          </Field>
-          <Field label="Facility">
-            <Input
-              type="text"
-              value={row.facility || ''}
-              oninput={(e) => (row.facility = (e.currentTarget as HTMLInputElement).value || null)}
-            />
-          </Field>
-          <Field label="Specialty">
-            <Input
-              type="text"
-              value={row.specialty || ''}
-              oninput={(e) => (row.specialty = (e.currentTarget as HTMLInputElement).value || null)}
-            />
-          </Field>
-        </FormGrid>
-
-        <Field label="Reason">
-          <Input
-            type="text"
-            value={row.reason || ''}
-            oninput={(e) => (row.reason = (e.currentTarget as HTMLInputElement).value || null)}
-          />
-        </Field>
-
-        <Field label="Notes">
-          <TextArea
-            rows={3}
-            value={row.notes || ''}
-            oninput={(e) => (row.notes = (e.currentTarget as HTMLTextAreaElement).value || null)}
-          />
-        </Field>
-
-        <div class="diag-head">
-          <h3 class="micro-label">Diagnoses ({row.diagnoses.length})</h3>
-          <Button size="sm" onclick={() => addDiagnosis(row)}>+ Add diagnosis</Button>
-        </div>
-
-        {#if row.diagnoses.length > 0}
-          <div class="table-scroll">
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>ICD-10</th>
-                  <th>Status</th>
-                  <th>Severity</th>
-                  <th class="col-actions"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each row.diagnoses as d, j (j)}
-                  <tr>
-                    <td>
-                      <Input
-                        type="text"
-                        dense
-                        aria-label="Diagnosis {j + 1} name"
-                        value={d.name}
-                        oninput={(e) =>
-                          setDiagnosisField(
-                            row,
-                            j,
-                            'name',
-                            (e.currentTarget as HTMLInputElement).value,
-                          )}
-                      />
-                    </td>
-                    <td>
-                      <Input
-                        type="text"
-                        dense
-                        aria-label="Diagnosis {j + 1} ICD-10 code"
-                        value={d.icd10 || ''}
-                        oninput={(e) =>
-                          setDiagnosisField(
-                            row,
-                            j,
-                            'icd10',
-                            (e.currentTarget as HTMLInputElement).value || null,
-                          )}
-                      />
-                    </td>
-                    <td>
-                      <Select
-                        value={d.status}
-                        options={statusOptions}
-                        onValueChange={(v) =>
-                          setDiagnosisField(row, j, 'status', v as ParsedDiagnosis['status'])}
-                        ariaLabel="Status"
-                        fullWidth
-                      />
-                    </td>
-                    <td>
-                      <Select
-                        value={d.severity || ''}
-                        options={severityOptions}
-                        onValueChange={(v) =>
-                          setDiagnosisField(
-                            row,
-                            j,
-                            'severity',
-                            (v || null) as ParsedDiagnosis['severity'],
-                          )}
-                        ariaLabel="Severity"
-                        fullWidth
-                      />
-                    </td>
-                    <td class="col-actions">
-                      <Button size="sm" onclick={() => removeDiagnosis(row, j)}>Remove</Button>
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
+<ImportPage
+  title="Import encounter"
+  back={{ href: `${base}/health/history`, label: 'Medical history' }}
+  about="An after-visit summary, a discharge note or a referral letter. The visit and its diagnoses are read from it, and you check them before anything is saved."
+  bind:file
+  reviewing={parsed.length > 0}
+  reading={extracting ? 'Reading the paperwork…' : undefined}
+  onread={doExtract}
+  onclear={startOver}
+  {error}
+  {warnings}
+>
+  {#each parsed as row, i (row.id)}
+    <Card
+      title={parsed.length > 1 ? `Encounter ${i + 1} of ${parsed.length}` : 'Encounter'}
+      description={documentId !== null && file
+        ? `${file.name} is kept and attached to it.`
+        : 'Check it before it is saved.'}
+    >
+      {#snippet status()}
+        {@const label = confidenceLabel(row.confidence)}
+        {#if label}<Badge size="sm" variant={confidenceVariant(row.confidence)}>{label}</Badge>{/if}
+      {/snippet}
+      {#snippet actions()}
+        {#if parsed.length > 1}
+          <Button onclick={() => (parsed = parsed.filter((r) => r.id !== row.id))}>Remove</Button>
         {/if}
-      </div>
-    {/each}
-
-    <div class="actions hstack">
-      <Button variant="primary" loading={importing} loadingLabel="Importing…" onclick={doImport}>
-        Import {parsed.length} encounter{parsed.length === 1 ? '' : 's'}
-      </Button>
-    </div>
-  {/if}
-</div>
-
-<style>
-  h2 {
-    margin: 0;
-  }
-  h3 {
-    margin: 0;
-  }
-
-  .import-page :global(.import-card) {
-    margin-bottom: var(--space-3);
-  }
-
-  /* Typography is the global .caption; only the <p> reset stays here. */
-  p.caption {
-    margin: 0;
-  }
-
-  .import-page :global(.import-card .actions) {
-    margin-top: var(--space-1);
-  }
-
-  .extracting {
-    /* `flex-direction` with no `display: flex` is inert, so the spinner sat
-       above its label on this page and beside it on labs/upload, which
-       had the declaration. */
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-sm);
-  }
-
-  .attach-note {
-    margin: 0 0 var(--space-3);
-  }
-  .review-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-2);
-    margin: var(--space-3) 0 var(--space-2);
-  }
-  .enc-card {
-    background: var(--surface-card);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-card);
-    padding: var(--space-3) var(--space-4);
-    margin-bottom: var(--space-3);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-  .enc-card.warn {
-    background: var(--row-warn-bg);
-  }
-  .enc-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-  .diag-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-top: var(--space-1);
-    border-top: 1px solid var(--border-subtle);
-    padding-top: var(--space-3);
-  }
-</style>
+      {/snippet}
+      <FormGrid>
+        <Field label="Date">
+          <Input type="date" bind:value={row.encounter_date} aria-invalid={!row.encounter_date} />
+        </Field>
+        <Field label="Type">
+          <Select
+            value={row.encounter_type}
+            options={encounterTypeOptions([row.encounter_type])}
+            onValueChange={(v) => (row.encounter_type = v)}
+            ariaLabel="Type"
+            fullWidth
+          />
+        </Field>
+        {#each TEXTS as [key, label] (key)}
+          <Field {label}>
+            <Input
+              value={row[key] || ''}
+              oninput={(e) => (row[key] = e.currentTarget.value || null)}
+            />
+          </Field>
+        {/each}
+      </FormGrid>
+      <Field label="Notes">
+        <TextArea
+          rows={3}
+          value={row.notes || ''}
+          oninput={(e) => (row.notes = e.currentTarget.value || null)}
+        />
+      </Field>
+    </Card>
+    <Card
+      title="Conditions ({row.diagnoses.length})"
+      description={parsed.length > 1
+        ? `Diagnosed at encounter ${i + 1}.`
+        : 'Diagnosed at this encounter.'}
+    >
+      <EditTable
+        rows={row.diagnoses}
+        {columns}
+        {cell}
+        label="Conditions"
+        empty="None were read."
+        rowKey={(d) => d.id}
+      />
+      <div><Button icon={Plus} onclick={() => addCondition(row)}>Add condition</Button></div>
+    </Card>
+  {/each}
+  {#snippet actions()}
+    <Button disabled={importing} onclick={startOver}>Back</Button>
+    <Button variant="primary" loading={importing} loadingLabel="Importing…" onclick={doImport}
+      >Import {parsed.length === 1 ? 'encounter' : `${parsed.length} encounters`}</Button
+    >
+  {/snippet}
+</ImportPage>

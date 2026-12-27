@@ -528,16 +528,11 @@
       <FileDropZone
         bind:file
         accept={ACCEPT}
-        disabled={staging || !!batch || !!conversion}
+        types="CSV, TSV, XLSX, OFX, QFX or PDF"
+        busy={staging ? 'Reading the file…' : undefined}
+        disabled={!!batch || !!conversion}
         onClear={conversion ? cancelConversionStep : reset}
-      >
-        {#if staging}
-          Reading the file…
-        {:else}
-          Drop a statement here, or pick a file.
-          <span class="hint">CSV, TSV, XLSX, OFX, QFX or PDF</span>
-        {/if}
-      </FileDropZone>
+      />
       {#if conversion && conversionOpen(conversion)}
         <div class="hstack wrap reading">
           <p class="caption note reading-line" role="status">

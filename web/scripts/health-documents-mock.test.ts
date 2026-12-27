@@ -46,7 +46,7 @@ async function api(path: string, method = 'GET', body?: unknown) {
 it('lists resolved attachments and preserves them in document details', async () => {
   const { data } = await api('/health/documents');
   const attached = data.documents.find((doc: { id: number }) => doc.id === 1);
-  expect(attached.links).toHaveLength(2);
+  expect(attached.links).toHaveLength(3);
   expect(attached.links[0]).toEqual(
     expect.objectContaining({ entity_type: 'encounter', entity_id: 1, label: expect.any(String) }),
   );

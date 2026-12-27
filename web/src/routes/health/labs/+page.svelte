@@ -13,12 +13,15 @@
     type CsvImportSummary,
     type HealthPanel,
   } from '$lib/api';
+  import { formatDate } from '@minot/ui/dateFormat';
+  import { formatRange, shortMarkerText } from '$lib/health/labs';
   import { notifyError } from '@minot/ui/stores/notices';
   import {
     Alert,
-    Badge,
     Button,
+    Card,
     EmptyState,
+    KebabMenu,
     Select,
     LoadState,
     PageHeader,
@@ -86,13 +89,6 @@
 
   const DRAWN = { year: 'numeric', month: '2-digit', day: '2-digit' } as const;
 
-  function formatRange(low: number | null, high: number | null): string {
-    if (low == null && high == null) return '';
-    if (low == null) return `≤ ${high}`;
-    if (high == null) return `≥ ${low}`;
-    return `${low}–${high}`;
-  }
-
   function cell(
     panelId: number,
     markerName: string,
@@ -129,24 +125,6 @@
     return encodeURIComponent(name);
   }
 
-  // Use the canonical name (with underscores → spaces) as the column
-  // header — that gives MCHC instead of "Mean Corpuscular Hemoglobin
-  // Concentration", which is what we'd write on paper. The full
-  // display_name is kept on the link's title attribute as a tooltip.
-  // A small abbreviation map handles the cases the canonical name
-  // can't shorten on its own.
-  const ABBREVIATIONS: Record<string, string> = {
-    'Vitamin D': 'Vit D',
-    'Vitamin B12': 'Vit B12',
-    'Cholesterol HDL Ratio': 'Chol/HDL',
-    'Iron Saturation': 'Iron Sat',
-  };
-
-  function shortHeader(canonical: string): string {
-    const spaced = canonical.replace(/_/g, ' ');
-    return ABBREVIATIONS[spaced] || spaced;
-  }
-
   onMount(load);
 </script>
 
@@ -164,9 +142,14 @@
         size="md"
         minChars={13}
       />
-      <Button onclick={triggerCsvPick} loading={csvImporting} loadingLabel="Importing…"
-        >Import CSV</Button
-      >
+      <Button variant="primary" href="{base}/health/labs/upload">Upload results</Button>
+      <KebabMenu
+        ariaLabel="More lab actions"
+        items={[
+          { label: 'Import CSV', onSelect: triggerCsvPick, disabled: csvImporting },
+          { label: 'Export CSV', href: healthCsvExportUrl(), download: 'labs.csv' },
+        ]}
+      />
       <input
         bind:this={csvInput}
         type="file"
@@ -174,13 +157,13 @@
         style="display: none"
         onchange={onCsvPicked}
       />
-      <Button href={healthCsvExportUrl()} download="labs.csv">Export CSV</Button>
-      <Button variant="primary" href="{base}/health/labs/upload">Upload lab results</Button>
     {/snippet}
   </PageHeader>
 {/if}
 
-{#if csvSummary}
+{#if csvImporting}
+  <Alert appearance="inline" variant="info" role="status">Importing the CSV…</Alert>
+{:else if csvSummary}
   <Alert appearance="inline" variant="info" role="status">
     {#if csvSummary.panels_created > 0}
       Added {csvSummary.panels_created} panel{csvSummary.panels_created === 1 ? '' : 's'}
@@ -189,15 +172,13 @@
       Nothing new to add.
     {/if}
     {#if csvSummary.panels_skipped_identical > 0}
-      {csvSummary.panels_skipped_identical} already on file —
-      {csvSummary.panels_skipped_identical === 1 ? 'it was' : 'they were'} skipped.
+      {csvSummary.panels_skipped_identical} already on file and skipped.
     {/if}
     {#if csvSummary.panels_needs_review > 0}
-      {csvSummary.panels_needs_review} differ from existing panel{csvSummary.panels_needs_review ===
-      1
-        ? ''
-        : 's'}
-      for the same date + lab — saved as drafts for review below.
+      {csvSummary.panels_needs_review}
+      {csvSummary.panels_needs_review === 1 ? 'differs' : 'differ'} from what is on file for the same
+      date and lab, and {csvSummary.panels_needs_review === 1 ? 'is a draft' : 'are drafts'} to review
+      below.
     {/if}
     {#if csvSummary.warnings.length > 0}
       <Disclosure
@@ -222,127 +203,99 @@
     {/if}
   {/snippet}
   {#if matrix}
-    {#if drafts.length > 0}
-      <section class="drafts">
-        <h2 class="micro-label">Pending review</h2>
-        <ul>
-          {#each drafts as p (p.id)}
-            <li>
-              <a href="{base}/health/labs/panel?id={p.id}">
-                <Badge variant="warn">Draft</Badge>
-                <Timestamp value={p.drawn_at} options={DRAWN} title={false} />
-                <span class="muted">{p.lab_name || '—'}</span>
-                <span class="muted">{p.panel_type || ''}</span>
-              </a>
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
+    <div class="vstack sections">
+      {#if drafts.length > 0}
+        <Card title="Drafts to review ({drafts.length})">
+          <ul class="divided-list">
+            {#each drafts as p (p.id)}
+              <li>
+                <a class="link-quiet title-card" href="{base}/health/labs/panel?id={p.id}"
+                  >{p.panel_type || 'Lab panel'}</a
+                >
+                <p class="caption">
+                  {[formatDate(p.drawn_at), p.lab_name].filter(Boolean).join(' · ')}
+                </p>
+              </li>
+            {/each}
+          </ul>
+        </Card>
+      {/if}
 
-    {#if matrix.panels.length === 0}
-      <EmptyState actionLabel="Upload a lab report" actionHref="{base}/health/labs/upload">
-        {specimen ? `No confirmed ${specimen} panels yet.` : 'No confirmed panels yet.'}
-        {#if drafts.length > 0}
-          Review the draft above to add it to your history.
-        {/if}
-      </EmptyState>
-    {:else}
-      <section class="spreadsheet">
-        <div class="scroll">
-          <!-- Markers run down the sticky left axis (one row each); draw
+      {#if matrix.panels.length === 0}
+        <EmptyState actionLabel="Upload a lab report" actionHref="{base}/health/labs/upload">
+          {specimen ? `No confirmed ${specimen} panels yet.` : 'No confirmed panels yet.'}
+          {#if drafts.length > 0}
+            Review the draft above to add it to your history.
+          {/if}
+        </EmptyState>
+      {:else}
+        <section class="spreadsheet">
+          <div class="scroll">
+            <!-- Markers run down the sticky left axis (one row each); draw
   			     dates run across as scrolling columns. The marker names stay
   			     pinned while you scroll sideways through dates (ISSUE-108). -->
-          <table>
-            <thead>
-              <tr class="dates">
-                <th class="sticky-left marker-col">Marker</th>
-                <th class="sticky-left ref-col">Range</th>
-                {#each matrix.panels as p (p.id)}
-                  <th class="date-cell">
-                    <a
-                      href="{base}/health/labs/panel?id={p.id}"
-                      class="date-link"
-                      title={[p.lab_name, p.specimen && specimenLabel(p.specimen)]
-                        .filter(Boolean)
-                        .join(' · ') || undefined}
-                    >
-                      <Timestamp class="date" value={p.drawn_at} options={DRAWN} title={false} />
-                    </a>
-                  </th>
-                {/each}
-              </tr>
-            </thead>
-            <tbody>
-              {#each matrix.categories as cat, ci (cat.name)}
-                <tr class="cat-row" class:section-start={ci > 0} data-category={cat.name}>
-                  <th class="sticky-left cat-cell" colspan="2">{categoryLabel(cat.name)}</th>
-                  <td class="cat-band" colspan={matrix.panels.length}></td>
-                </tr>
-                {#each cat.markers as mk (mk.name)}
-                  <tr data-category={cat.name}>
-                    <th class="sticky-left marker-col">
+            <table>
+              <thead>
+                <tr class="dates">
+                  <th class="sticky-left marker-col">Marker</th>
+                  <th class="sticky-left ref-col">Range</th>
+                  {#each matrix.panels as p (p.id)}
+                    <th class="date-cell">
                       <a
-                        href="{base}/health/labs/marker?name={encodeMarker(mk.name)}"
-                        class="marker-link"
-                        title={mk.display_name}
+                        href="{base}/health/labs/panel?id={p.id}"
+                        class="date-link"
+                        title={[p.lab_name, p.specimen && specimenLabel(p.specimen)]
+                          .filter(Boolean)
+                          .join(' · ') || undefined}
                       >
-                        <span class="marker-name">{shortHeader(mk.name)}</span>
-                        {#if mk.unit}<span class="marker-unit">{mk.unit}</span>{/if}
+                        <Timestamp class="date" value={p.drawn_at} options={DRAWN} title={false} />
                       </a>
                     </th>
-                    <th class="sticky-left ref-col ref"
-                      >{formatRange(mk.ref_range_low, mk.ref_range_high)}</th
-                    >
-                    {#each matrix.panels as p (p.id)}
-                      {@const c = cell(p.id, mk.name)}
-                      <td class="data-cell {flagClass(c?.flag ?? null)}">
-                        {#if c}{c.value}{/if}
-                      </td>
-                    {/each}
+                  {/each}
+                </tr>
+              </thead>
+              <tbody>
+                {#each matrix.categories as cat, ci (cat.name)}
+                  <tr class="cat-row" class:section-start={ci > 0} data-category={cat.name}>
+                    <th class="sticky-left cat-cell" colspan="2">{categoryLabel(cat.name)}</th>
+                    <td class="cat-band" colspan={matrix.panels.length}></td>
                   </tr>
+                  {#each cat.markers as mk (mk.name)}
+                    <tr data-category={cat.name}>
+                      <th class="sticky-left marker-col">
+                        <a
+                          href="{base}/health/labs/marker?name={encodeMarker(mk.name)}"
+                          class="marker-link"
+                          title={mk.display_name}
+                        >
+                          <span class="marker-name">{shortMarkerText(mk.name)}</span>
+                          {#if mk.unit}<span class="marker-unit">{mk.unit}</span>{/if}
+                        </a>
+                      </th>
+                      <th class="sticky-left ref-col ref"
+                        >{formatRange(mk.ref_range_low, mk.ref_range_high)}</th
+                      >
+                      {#each matrix.panels as p (p.id)}
+                        {@const c = cell(p.id, mk.name)}
+                        <td class="data-cell {flagClass(c?.flag ?? null)}">
+                          {#if c}{c.value}{/if}
+                        </td>
+                      {/each}
+                    </tr>
+                  {/each}
                 {/each}
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    {/if}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      {/if}
+    </div>
   {/if}
 </LoadState>
 
 <style>
-  .drafts {
-    background: var(--surface-card);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-card);
-    padding: var(--space-3) var(--space-4);
-    margin-bottom: var(--space-4);
-  }
-  .drafts h2 {
-    margin: 0 0 var(--space-2);
-  }
-  .drafts ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-  }
-  .drafts a {
-    display: grid;
-    grid-template-columns: auto 7rem 1fr 1fr;
-    gap: var(--space-2);
-    align-items: center;
-    padding: 0;
-    border-radius: var(--radius-sm);
-    color: var(--text-primary);
-    text-decoration: none;
-    font-size: var(--text-sm);
-  }
-  .drafts a:hover {
-    background: var(--hover-bg);
+  .sections {
+    --vstack-gap: var(--space-4);
   }
   .spreadsheet {
     background: var(--surface-card);
@@ -617,20 +570,6 @@
   }
 
   @media (max-width: 768px) {
-    .drafts {
-      padding: var(--space-3) var(--space-2);
-    }
-    .drafts a {
-      /* Stack the columns; the desktop 4-column grid wraps off-screen. */
-      grid-template-columns: auto auto 1fr;
-      grid-template-rows: auto auto;
-      gap: 0.2rem var(--space-2);
-      font-size: var(--text-xs);
-    }
-    .drafts a > :nth-child(4) {
-      grid-column: 1 / -1;
-      font-size: var(--text-2xs);
-    }
     .spreadsheet {
       border-radius: 0;
       border-left: none;

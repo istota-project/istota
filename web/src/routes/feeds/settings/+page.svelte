@@ -24,6 +24,7 @@
     Button,
     ConfirmDialog,
     EmptyState,
+    FileDropZone,
     IconButton,
     FormModal,
     KebabMenu,
@@ -77,7 +78,6 @@
 
   const importTarget = createConfirm<File>();
 
-  let fileInput: HTMLInputElement | undefined = $state();
   // Its labels are no part of the draft, and it reads them itself.
   let gmailSources: ReturnType<typeof GmailSources> | undefined = $state();
 
@@ -361,11 +361,7 @@
     }
   }
 
-  async function onImport(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
+  async function onImport([file]: File[]) {
     // The import reads the list again, which replaces what the page holds.
     if (draft.dirty) importTarget.ask(file);
     else await runImport(file);
@@ -685,21 +681,16 @@
         <code>localhost:8900/arena/…</code>) are rewritten to <code>tumblr:</code>
         / <code>arena:</code> on import.
       </p>
-      <div class="hstack wrap">
-        <Button onclick={() => fileInput?.click()} loading={importing} loadingLabel="Importing…">
-          Import OPML…
-        </Button>
-        <a class="opml-link link-muted" href={exportOpmlUrl()} download="feeds.opml">
-          Download OPML
-        </a>
-      </div>
-      <input
-        bind:this={fileInput}
-        type="file"
+      <FileDropZone
+        label="OPML file"
         accept=".opml,.xml,text/x-opml,application/xml,text/xml"
-        onchange={onImport}
-        hidden
+        types="OPML"
+        busy={importing ? 'Importing…' : undefined}
+        onFiles={onImport}
       />
+      {#snippet footer()}
+        <Button href={exportOpmlUrl()} download="feeds.opml">Download OPML</Button>
+      {/snippet}
     </Card>
 
     {#each moduleServices as svc (svc.service)}
@@ -886,10 +877,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .opml-link {
-    font-size: var(--text-sm);
   }
 
   /* Container-based: hide low-priority table columns as the content area

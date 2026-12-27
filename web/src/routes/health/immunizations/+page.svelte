@@ -1,40 +1,32 @@
 <script lang="ts">
-  import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { onMount } from 'svelte';
+  import { Plus } from '@lucide/svelte';
   import { base } from '$app/paths';
   import {
-    getImmunizationCoverage,
-    listImmunizations,
-    listImmunizationRefs,
-    createImmunization,
     deleteImmunization,
+    getImmunizationCoverage,
+    listImmunizationRefs,
+    listImmunizations,
     type CoverageEntry,
     type Immunization,
     type ImmunizationRef,
-    type ImmunizationStatus,
   } from '$lib/api';
   import {
-    Alert,
-    Badge,
     Button,
     Card,
     ConfirmDialog,
+    Disclosure,
     EmptyState,
-    Field,
-    FormGrid,
-    FormStack,
-    KebabMenu,
-    Select,
-    type SelectOption,
     Input,
-    TextArea,
     LoadState,
     PageHeader,
-    Timestamp,
-    Disclosure,
   } from '@minot/ui';
-  import { immunizationStatusLabel, immunizationStatusVariant } from '$lib/health/status';
-  import { localDateISO } from '@minot/ui/dateFormat';
+  import { createConfirm } from '@minot/ui/ui/confirm.svelte';
+  import { formatDate } from '@minot/ui/dateFormat';
+  import CoverageTable from '$lib/components/health/CoverageTable.svelte';
+  import DoseFormModal from '$lib/components/health/DoseFormModal.svelte';
+  import DoseTable from '$lib/components/health/DoseTable.svelte';
+  import { groupCoverage } from '$lib/health/immunizations';
 
   let loading = $state(true);
   let error = $state('');
@@ -44,36 +36,32 @@
   let refs: ImmunizationRef[] = $state([]);
   let nameFilter = $state('');
 
-  let formOpen = $state(false);
-  let formName = $state('Influenza');
-  let formDate = $state(localDateISO());
-  let formProduct = $state('');
-  let formFacility = $state('');
-  let formLot = $state('');
-  let formRoute = $state('');
-  let formSite = $state('');
-  let formNotes = $state('');
-  let saving = $state(false);
-  let formError = $state('');
+  const groups = $derived(groupCoverage(coverage, other));
 
-  const vaccineOptions: SelectOption[] = $derived(
-    refs.map((r) => ({ value: r.name, label: r.display_name })),
-  );
-  const routeOptions: SelectOption[] = [
-    { value: '', label: '' },
-    { value: 'IM', label: 'IM' },
-    { value: 'SC', label: 'SC' },
-    { value: 'oral', label: 'Oral' },
-    { value: 'nasal', label: 'Nasal' },
-  ];
+  // Every dose is loaded, so the filter answers as it is typed.
+  const shownHistory = $derived.by(() => {
+    const wanted = nameFilter.trim().toLowerCase();
+    if (!wanted) return history;
+    return history.filter((i) =>
+      [i.name, i.product_name, i.facility].some((v) => v?.toLowerCase().includes(wanted)),
+    );
+  });
+
+  let formOpen = $state(false);
+  // null while the form logs a new one.
+  let editing: Immunization | null = $state(null);
+
+  function openForm(dose: Immunization | null) {
+    editing = dose;
+    formOpen = true;
+  }
 
   async function load() {
-    loading = true;
     error = '';
     try {
       const [cov, hist, refResp] = await Promise.all([
         getImmunizationCoverage(),
-        listImmunizations({ name: nameFilter || undefined, limit: 500 }),
+        listImmunizations({ limit: 500 }),
         listImmunizationRefs(),
       ]);
       coverage = cov.coverage;
@@ -87,430 +75,97 @@
     }
   }
 
-  async function submit(e: Event) {
-    e.preventDefault();
-    formError = '';
-    saving = true;
-    try {
-      await createImmunization({
-        name: formName,
-        date_given: formDate,
-        product_name: formProduct || undefined,
-        facility: formFacility || undefined,
-        lot_number: formLot || undefined,
-        route: formRoute || undefined,
-        site: formSite || undefined,
-        notes: formNotes || undefined,
-      });
-      formProduct = '';
-      formFacility = '';
-      formLot = '';
-      formRoute = '';
-      formSite = '';
-      formNotes = '';
-      formOpen = false;
-      await load();
-    } catch (e) {
-      formError = e instanceof Error ? e.message : 'Failed to save';
-    } finally {
-      saving = false;
-    }
+  const deleting = createConfirm<Immunization>();
+
+  async function performDelete() {
+    if (!deleting.target) return;
+    await deleteImmunization(deleting.target.id);
+    await load();
   }
-
-  const deleteTargetId = createConfirm<number>();
-
-  async function performDeleteRow() {
-    if (deleteTargetId.target == null) return;
-    const id = deleteTargetId.target;
-    deleteTargetId.cancel();
-    try {
-      await deleteImmunization(id);
-      await load();
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Failed to delete';
-    }
-  }
-
-  const statusOrder: Record<ImmunizationStatus, number> = {
-    overdue: 0,
-    expired: 0,
-    due_soon: 1,
-    series_incomplete: 2,
-    up_to_date: 3,
-    never_recorded: 4,
-    risk_based: 5,
-    recorded: 6,
-  };
-
-  const visibleCoverage = $derived(
-    coverage
-      .filter((c) => c.category !== 'risk_based')
-      .slice()
-      .sort(
-        (a, b) =>
-          (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9) ||
-          a.display_name.localeCompare(b.display_name),
-      ),
-  );
-
-  const riskBased = $derived(coverage.filter((c) => c.category === 'risk_based'));
-  let riskOpen = $state(false);
 
   onMount(load);
 </script>
 
-{#if !loading && !error}
-  <!-- Held back while loading so the pane shows nothing but the centered
-       loading message, rather than centering it in the space left under
-       this header. -->
-  <PageHeader title="Immunizations">
-    {#snippet actions()}
-      <Button onclick={() => (formOpen = !formOpen)}>
-        {formOpen ? 'Cancel' : '+ Log dose'}
-      </Button>
-      <Button href="{base}/health/immunizations/import">Import</Button>
-    {/snippet}
-  </PageHeader>
-{/if}
+<LoadState {loading} {error} hasData={refs.length > 0 || history.length > 0} onRetry={load}>
+  {#snippet header()}
+    <PageHeader title="Immunizations">
+      {#snippet actions()}
+        <Button icon={Plus} onclick={() => openForm(null)}>Log dose</Button>
+        <Button href="{base}/health/immunizations/import">Import</Button>
+      {/snippet}
+    </PageHeader>
+  {/snippet}
 
-{#if formOpen}
-  <div class="entry-form">
-    <Card>
-      <FormStack as="form" onsubmit={submit}>
-        <FormGrid>
-          <Field label="Vaccine">
-            <Select
-              value={formName}
-              options={vaccineOptions}
-              onValueChange={(v) => (formName = v)}
-              ariaLabel="Vaccine"
-              fullWidth
-            />
-          </Field>
-          <Field label="Date">
-            <Input type="date" bind:value={formDate} required />
-          </Field>
-          <Field label="Product">
-            <Input type="text" bind:value={formProduct} placeholder="Fluzone Quadrivalent" />
-          </Field>
-          <Field label="Facility">
-            <Input type="text" bind:value={formFacility} placeholder="CVS Pharmacy" />
-          </Field>
-        </FormGrid>
-        <div class="advanced">
-          <Disclosure summary="More fields">
-            <FormGrid>
-              <Field label="Lot number">
-                <Input type="text" bind:value={formLot} />
-              </Field>
-              <Field label="Route">
-                <Select
-                  value={formRoute}
-                  options={routeOptions}
-                  onValueChange={(v) => (formRoute = v)}
-                  ariaLabel="Route"
-                  fullWidth
-                />
-              </Field>
-              <Field label="Site">
-                <Input type="text" bind:value={formSite} placeholder="left deltoid" />
-              </Field>
-            </FormGrid>
-            <Field label="Notes" class="notes">
-              <TextArea bind:value={formNotes} rows={2} />
-            </Field>
-          </Disclosure>
-        </div>
-        {#if formError}
-          <Alert appearance="inline" variant="danger" role="alert">{formError}</Alert>
+  <div class="vstack sections">
+    <Card title="Coverage">
+      {#if groups.onRecord.length === 0}
+        <EmptyState size="sm">Log a dose to see when the next one is due.</EmptyState>
+      {:else}
+        <CoverageTable rows={groups.onRecord} label="Coverage" />
+      {/if}
+    </Card>
+
+    {#if groups.missing.length > 0}
+      <Disclosure variant="card" summary="Never recorded ({groups.missing.length})">
+        <CoverageTable rows={groups.missing} label="Never recorded" />
+      </Disclosure>
+    {/if}
+
+    {#if groups.riskBased.length > 0}
+      <Disclosure variant="card" summary="Risk-based vaccines ({groups.riskBased.length})">
+        <CoverageTable rows={groups.riskBased} label="Risk-based vaccines" />
+      </Disclosure>
+    {/if}
+
+    <Card title="History{history.length ? ` (${history.length})` : ''}">
+      {#snippet actions()}
+        {#if history.length > 0}
+          <Input
+            type="search"
+            size="toolbar"
+            class="filter-input"
+            aria-label="Filter history"
+            placeholder="Filter history"
+            bind:value={nameFilter}
+          />
         {/if}
-        <div class="form-actions">
-          <Button variant="primary" type="submit" loading={saving}>Save</Button>
-        </div>
-      </FormStack>
+      {/snippet}
+      {#if history.length === 0}
+        <EmptyState size="sm">No immunizations recorded yet.</EmptyState>
+      {:else if shownHistory.length === 0}
+        <EmptyState size="sm">No doses match this filter.</EmptyState>
+      {:else}
+        <DoseTable
+          doses={shownHistory}
+          label="Immunization history"
+          showVaccine
+          onEdit={openForm}
+          onDelete={(dose) => deleting.ask(dose)}
+        />
+      {/if}
     </Card>
   </div>
-{/if}
-
-<LoadState {loading} {error}>
-  <section class="coverage">
-    <h2 class="micro-label">Coverage</h2>
-    <ul class="cards card-grid">
-      {#each visibleCoverage as c (c.name)}
-        <li>
-          <Card
-            class="coverage-tile"
-            href="{base}/health/immunizations/vaccine?name={encodeURIComponent(c.name)}"
-          >
-            <span class="name title-card">{c.display_name}</span>
-            <Badge variant={immunizationStatusVariant(c.status)}
-              >{immunizationStatusLabel(c.status)}</Badge
-            >
-            <div class="card-body">
-              <div class="caption">
-                {#if c.last_given}
-                  Last: <Timestamp value={c.last_given} empty="—" />{#if c.dose_count > 1}
-                    · {c.dose_count} doses{/if}
-                {:else}
-                  No record
-                {/if}
-              </div>
-              {#if c.next_due}
-                <div class="caption">
-                  Next due: <Timestamp value={c.next_due} empty="—" />
-                  {#if c.days_until_due !== null}
-                    {#if c.days_until_due < 0}
-                      ({-c.days_until_due}d overdue)
-                    {:else}
-                      (in {c.days_until_due}d)
-                    {/if}
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          </Card>
-        </li>
-      {/each}
-    </ul>
-
-    {#if riskBased.length > 0}
-      <div class="risk-based">
-        <Disclosure summary="Risk-based vaccines ({riskBased.length})" bind:open={riskOpen}>
-          <ul class="cards card-grid">
-            {#each riskBased as c (c.name)}
-              <li>
-                <Card
-                  class="coverage-tile"
-                  href="{base}/health/immunizations/vaccine?name={encodeURIComponent(c.name)}"
-                >
-                  <span class="name title-card">{c.display_name}</span>
-                  <Badge variant={immunizationStatusVariant(c.status)}
-                    >{immunizationStatusLabel(c.status)}</Badge
-                  >
-                  <div class="card-body">
-                    <div class="caption">
-                      {#if c.last_given}
-                        Last: <Timestamp value={c.last_given} empty="—" />
-                      {:else}
-                        Not recorded
-                      {/if}
-                    </div>
-                  </div>
-                </Card>
-              </li>
-            {/each}
-          </ul>
-        </Disclosure>
-      </div>
-    {/if}
-
-    {#if other.length > 0}
-      <h3 class="micro-label">Other recorded</h3>
-      <ul class="cards card-grid">
-        {#each other as c (c.name)}
-          <li>
-            <Card as="div" class="coverage-tile">
-              <span class="name title-card">{c.display_name}</span>
-              <Badge variant="neutral">
-                {c.dose_count} dose{c.dose_count > 1 ? 's' : ''}
-              </Badge>
-              <div class="card-body">
-                <div class="caption">Last: <Timestamp value={c.last_given} empty="—" /></div>
-              </div>
-            </Card>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </section>
-
-  <section class="history">
-    <div class="history-head">
-      <h2 class="micro-label">History</h2>
-      <Input
-        type="text"
-        size="toolbar"
-        class="filter-input"
-        aria-label="Filter by vaccine name"
-        placeholder="Filter by vaccine name"
-        bind:value={nameFilter}
-        onchange={load}
-      />
-    </div>
-    {#if history.length === 0}
-      <EmptyState size="sm">No immunizations recorded yet.</EmptyState>
-    {:else}
-      <div class="table-scroll table--cards">
-        <table class="table" aria-label="Immunization history">
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Vaccine</th>
-              <th class="card-hidden">Product</th>
-              <th class="card-hidden">Dose label</th>
-              <th class="card-hidden">Facility</th>
-              <th class="card-hidden">Notes</th>
-              <th class="col-actions"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each history as i (i.id)}
-              {@const details = [i.product_name, i.dose_label, i.facility]
-                .filter((value) => value?.trim())
-                .join(' · ')}
-              <tr>
-                <td class="date">
-                  <Timestamp value={i.date_given} />{#if details}<span class="card-only"
-                      >{` · ${details}`}</span
-                    >{/if}
-                </td>
-                <td class="vaccine cell-primary">
-                  <a
-                    class="link"
-                    href="{base}/health/immunizations/vaccine?name={encodeURIComponent(i.name)}"
-                  >
-                    {i.name}
-                  </a>
-                </td>
-                <td class="card-hidden">{i.product_name || ''}</td>
-                <td class="card-hidden">{i.dose_label || ''}</td>
-                <td class="card-hidden">{i.facility || ''}</td>
-                <td class="notes card-hidden cell-truncate">{i.notes || ''}</td>
-                <td class="col-actions">
-                  <KebabMenu
-                    ariaLabel="Immunization actions"
-                    items={[
-                      { label: 'Edit', href: `${base}/health/immunizations/detail?id=${i.id}` },
-                      {
-                        label: 'Delete',
-                        danger: true,
-                        onSelect: () => deleteTargetId.ask(i.id),
-                      },
-                    ]}
-                  />
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    {/if}
-  </section>
 </LoadState>
 
+<DoseFormModal bind:open={formOpen} dose={editing} {refs} onSaved={load} />
+
 <ConfirmDialog
-  bind:open={deleteTargetId.open}
+  bind:open={deleting.open}
   title="Delete immunization"
-  message="Are you sure you want to delete this immunization? This cannot be undone."
+  message={deleting.target
+    ? `Delete the ${deleting.target.name} dose of ${formatDate(deleting.target.date_given)}? This cannot be undone.`
+    : ''}
   confirmLabel="Delete"
-  onConfirm={performDeleteRow}
+  busyLabel="Deleting…"
+  onConfirm={performDelete}
 />
 
 <style>
-  .entry-form {
-    margin-bottom: var(--space-4);
-  }
-  /* The notes sit under the grid inside the disclosure, where no gap reaches. */
-  .advanced :global(.notes) {
-    margin-top: var(--space-1);
-  }
-  .coverage {
-    margin-bottom: 1.25rem;
-  }
-  .coverage h2,
-  .history h2 {
-    margin: 0 0 var(--space-2);
-  }
-  .coverage h3 {
-    margin: var(--space-3) 0 var(--space-2);
-  }
-  .cards {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    --card-min: 240px;
-    --card-gap: 0.5rem;
-    grid-auto-rows: 1fr;
-  }
-  .cards > li {
-    display: flex;
-  }
-  .coverage :global(.coverage-tile) {
-    align-items: flex-start;
-    gap: var(--space-2);
-    width: 100%;
-  }
-  .name {
-    line-height: var(--leading-snug);
-  }
-  .card-body {
-    margin-top: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
-  }
-  .risk-based {
-    margin-top: var(--space-3);
-  }
-
-  .history-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-3);
-    margin-bottom: var(--space-2);
+  .sections {
+    --vstack-gap: var(--space-4);
   }
   /* Placement only: the paint is Input's toolbar size. */
-  .history-head :global(.filter-input) {
-    max-width: 15rem;
-  }
-
-  td.notes {
-    max-width: 260px;
-    color: var(--text-muted);
-  }
-  a.link {
-    color: var(--text-primary);
-    text-decoration: none;
-    border-bottom: 1px dotted var(--border-default);
-  }
-  a.link:hover {
-    color: var(--accent-hover);
-    border-bottom-color: var(--text-muted);
-  }
-
-  @media (max-width: 768px) {
-    .history-head {
-      flex-direction: column;
-      align-items: stretch;
-      gap: var(--space-2);
-    }
-    .history-head :global(.filter-input) {
-      max-width: none;
-    }
-  }
-
-  /* The card layout is the table family's (.table--cards); what is left is
-     this record's: the name a step larger, the date line muted, and both
-     cut to one line, which only a card wants. */
-  @container (max-width: 40rem) {
-    td.vaccine {
-      font-size: var(--text-base);
-    }
-    td.date {
-      color: var(--text-muted);
-    }
-    /* One line of the name beside it, which is larger here. */
-    td.col-actions {
-      display: grid;
-      align-items: center;
-      height: calc(var(--text-base) * var(--leading-normal));
-    }
-    td.vaccine,
-    td.date {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+  .sections :global(.filter-input) {
+    width: 12rem;
   }
 </style>

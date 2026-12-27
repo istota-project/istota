@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
   import { Button, FileDropZone, Modal } from '@minot/ui';
   import { notifyError, notifyInfo, notifySuccess } from '@minot/ui/stores/notices';
   import { formatDate } from '@minot/ui/dateFormat';
@@ -8,13 +7,11 @@
   interface Props {
     /** Runs after any import that changed data (ok / replace / force). */
     onImported?: () => void;
-    /** The empty-state prose inside the drop zone; defaults to the Fidelity copy. */
-    prompt?: Snippet;
     /** Importer-registry source name; absent = server-side auto-detect. */
     source?: string;
   }
 
-  let { onImported, prompt, source }: Props = $props();
+  let { onImported, source }: Props = $props();
 
   let file: File | null = $state(null);
   let importing = $state(false);
@@ -91,16 +88,12 @@
   }
 </script>
 
-<FileDropZone bind:file accept=".csv,text/csv">
-  {#if importing}
-    Importing…
-  {:else if prompt}
-    {@render prompt()}
-  {:else}
-    Drop a Fidelity Portfolio Positions CSV here, or pick a file.
-    <span class="hint">Re-importing the same file is safe — duplicates are skipped.</span>
-  {/if}
-</FileDropZone>
+<FileDropZone
+  bind:file
+  accept=".csv,text/csv"
+  types="CSV"
+  busy={importing ? 'Importing…' : undefined}
+/>
 
 <Modal
   open={collision !== null}
