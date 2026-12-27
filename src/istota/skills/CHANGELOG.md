@@ -1,6 +1,7 @@
 # Skills Changelog
 
 ## 2026-12-27
+- `istota-skill feeds add --url gmail:LABEL --category SLUG` reads the newsletters under one of the user's Gmail labels, each as its own feed. Use it when a user wants to read newsletters as feeds. It is read within about five minutes, and what is under the label can then be read by any task that can read feeds, so say so. `feeds newsletters list`, `restore`, `merge` and `split` put right what went into the wrong feed
 - New `relics` skill: write one HTML file and `istota-skill relics save` gives it an address where the user opens it, on a phone too. Use it when a report, an itinerary, a dashboard, a tool or a game is better as a page than as a message, instead of handing over source code. Everything has to be inline; `save` lists what will not load. The same `--name` again replaces the page and keeps its address. On WhatsApp, SMS or Talk run `relics link` after saving a new one: the user gets a one-use link that opens it on that device without signing in. `relics share` sends the user a page where they decide whether other people may open it, and `relics unshare` stops that
 - `istota-skill relics starter > page.html` gives you a page to start from, with a stylesheet for light and dark, phone and print. The skill lists its classes and says how to build and lay out a relic
 

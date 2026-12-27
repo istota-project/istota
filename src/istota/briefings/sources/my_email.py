@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from istota.briefings.models import parse_my_email_account
 from istota.briefings.sources import GatheredSource, SourceContext
 from istota.mail import gmail_api
+from istota.mail.gmail_message import gmail_email
 from istota.mail.marks import is_auth_mail
 
 logger = logging.getLogger(__name__)
@@ -325,7 +326,6 @@ def _item(sender, subject, date, body, max_chars: int) -> dict:
 def _resolve_gmail(ctx: SourceContext, lookback_hours: float) -> GatheredSource:
     from istota.briefings.sources.email import _cutoff_dt
     from istota.credentials import google_tokens
-    from istota.skills.email import _gmail_email
 
     title = "Gmail"
     gw = getattr(ctx.app_config, "google_workspace", None)
@@ -351,7 +351,7 @@ def _resolve_gmail(ctx: SourceContext, lookback_hours: float) -> GatheredSource:
                 if not gmail_api.GMAIL_ID.fullmatch(message_id):
                     continue
                 message = gmail_api.get_message(token, message_id, format="full", client=client)
-                if is_auth_mail(ctx.conn, _gmail_email(message)):
+                if is_auth_mail(ctx.conn, gmail_email(message)):
                     continue
                 item = _gmail_item(message, cutoff, max_chars)
                 if item is not None:

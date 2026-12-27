@@ -245,7 +245,7 @@ The headers of a mail that belongs to nobody can name the address it was deliver
 
 ## Mail the bot does not read
 
-Istota's own [sign-in codes, invitations and reset links](../web-interface.md#signing-in) are for the user alone. The email skill, `email watch` and the briefing sources `email` and `my_email` leave them out, in the bot's mailbox, in connected IMAP accounts and in Gmail.
+Istota's own [sign-in codes, invitations and reset links](../web-interface.md#signing-in) are for the user alone. The email skill, `email watch` and the briefing sources `email` and `my_email` leave them out, in the bot's mailbox, in connected IMAP accounts and in Gmail. So do the [newsletters that the feed reader takes from Gmail](../modules/feeds.md#newsletters-from-gmail).
 
 | | |
 |---|---|
