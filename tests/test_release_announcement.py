@@ -259,3 +259,130 @@ class TestTheLengthLimits:
         r = _run(tmp_path, _changelog(ANNOUNCEMENT + "### Fixed\n\n" + bullets))
         assert r.returncode != 0
         assert "characters; keep it under 20000" in r.stderr
+
+    def test_commit_links_do_not_count(self, tmp_path):
+        links = ", ".join(f"[{n:09x}]({COMMIT_URL}{n:09x})" for n in range(3))
+        entry = "- " + "word " * 48 + f"end. ({links})\n"
+        assert len(entry) * 60 > 20000
+        r = _run(tmp_path, _changelog(ANNOUNCEMENT + "### Added\n\n" + entry * 60))
+        assert r.returncode == 0, r.stderr
+
+
+REPO_URL = "https://github.com/istota-project/istota"
+COMMIT_URL = f"{REPO_URL}/commit/"
+
+
+def _git(repo, *args):
+    r = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+         "-c", "core.hooksPath=/dev/null", *args],
+        cwd=repo, capture_output=True, text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def _commit(repo, name, text, subject):
+    (repo / name).parent.mkdir(exist_ok=True)
+    (repo / name).write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", subject)
+    return _git(repo, "rev-parse", "--short=9", "HEAD")
+
+
+@pytest.fixture
+def released(tmp_path):
+    """A repository with a release, and the short hash of the released commit."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    old = _commit(repo, "CHANGELOG.md", _changelog(""), "start")
+    _git(repo, "tag", "v0.40.1")
+    return repo, old
+
+
+class TestTheCommitLinks:
+    def _check(self, repo, body):
+        m = re.search(r"<<'COMMIT_LINKS_CHECK'\n(.*?)\nCOMMIT_LINKS_CHECK\n", RELEASE_SH.read_text(), re.S)
+        assert m, "the commit link check is no longer a heredoc in scripts/release.sh"
+        (repo / "CHANGELOG.md").write_text(_changelog(body))
+        return subprocess.run([sys.executable, "-c", m.group(1), REPO_URL], cwd=repo, capture_output=True, text=True)
+
+    def test_a_commit_of_this_release_passes(self, released):
+        repo, _ = released
+        new = _commit(repo, "src/a.py", "1", "a: do a thing")
+        r = self._check(repo, f"{ANNOUNCEMENT}### Added\n\n- A thing. ([{new}]({COMMIT_URL}{new}))\n")
+        assert r.returncode == 0, r.stderr
+
+    def test_a_section_without_links_passes(self, released):
+        r = self._check(released[0], ANNOUNCEMENT + CANONICAL_SECTIONS)
+        assert r.returncode == 0, r.stderr
+
+    def test_an_older_release_s_commit_is_refused(self, released):
+        repo, old = released
+        r = self._check(repo, f"### Added\n\n- A thing. ([{old}]({COMMIT_URL}{old}))\n")
+        assert r.returncode != 0
+        assert f"{old} was released before, in v0.40.1" in r.stderr
+
+    def test_an_unknown_commit_is_refused(self, released):
+        r = self._check(released[0], f"### Added\n\n- A thing. ([abcdef123]({COMMIT_URL}abcdef123))\n")
+        assert r.returncode != 0
+        assert "abcdef123 is not in this checkout's history" in r.stderr
+
+    def test_a_link_to_an_issue_is_refused(self, released):
+        r = self._check(released[0], "### Added\n\n- A thing. ([#12](https://tracker.example/issues/12))\n")
+        assert r.returncode != 0
+        assert "https://tracker.example/issues/12" in r.stderr
+
+    def test_a_link_in_the_announcement_is_refused(self, released):
+        repo, _ = released
+        new = _commit(repo, "src/a.py", "1", "a: do a thing")
+        r = self._check(repo, f"You can do a thing ([{new}]({COMMIT_URL}{new})).\n\n{CANONICAL_SECTIONS}")
+        assert r.returncode != 0
+        assert "a link in the announcement" in r.stderr
+
+    def test_it_runs_with_no_announcement_required(self):
+        text = RELEASE_SH.read_text()
+        assert text.index("COMMIT_LINKS_CHECK") < text.index('if [ "$REQUIRE_ANNOUNCEMENT" = 1 ]')
+
+
+class TestTheTrace:
+    """`scripts/trace-changelog.py` in a repository of its own."""
+
+    def _trace(self, repo, *args):
+        script = repo / "scripts" / "trace-changelog.py"
+        script.parent.mkdir(exist_ok=True)
+        script.write_text((REPO / "scripts" / "trace-changelog.py").read_text())
+        r = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+
+    def test_it_names_an_entry_s_commit_and_merge_and_what_has_no_entry(self, released):
+        repo, _ = released
+        _git(repo, "checkout", "-q", "-b", "job/a")
+        _commit(repo, "src/a.py", "1", "a: do a thing")
+        entry = _commit(repo, "CHANGELOG.md", _changelog("### Added\n\n- A thing.\n"), "docs: describe the thing")
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "Merge job/a: a thing", "job/a")
+        merge = _git(repo, "rev-parse", "--short=9", "HEAD")
+        silent = _commit(repo, "src/b.py", "1", "b: change something quietly")
+        _commit(repo, "tests/test_b.py", "1", "tests: cover b")
+
+        listed, missing = self._trace(repo).split("with no entry")
+        assert "### Added\n\n- A thing." in listed
+        assert f"{entry} docs: describe the thing\n        landed in {merge} Merge job/a: a thing" in listed
+        assert f"{silent} b: change something quietly" in missing
+        assert "a: do a thing" not in missing, "its merge has an entry"
+        assert "cover b" not in missing
+
+    def test_the_links_it_writes_pass_the_release_check(self, released):
+        repo, _ = released
+        new = _commit(repo, "src/a.py", "1", "a: do a thing")
+        body = f"{ANNOUNCEMENT}### Added\n\n- A thing. ({new})\n- Another (1234567 of them).\n"
+        (repo / "CHANGELOG.md").write_text(_changelog(body))
+        assert "1 entries" in self._trace(repo, "--link")
+        text = (repo / "CHANGELOG.md").read_text()
+        assert f"- A thing. ([{new}]({COMMIT_URL}{new}))\n- Another (1234567 of them).\n" in text
+        body = text.split("## [Unreleased]\n\n")[1].split("## [0.40.1]")[0]
+        r = TestTheCommitLinks()._check(repo, body)
+        assert r.returncode == 0, r.stderr

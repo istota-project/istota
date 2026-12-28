@@ -2,6 +2,7 @@
 paths:
   - "scripts/release.sh"
   - "scripts/push-release.sh"
+  - "scripts/trace-changelog.py"
   - "CHANGELOG.md"
   - ".github/workflows/release.yml"
   - ".github/workflows/advisories.yml"
@@ -73,9 +74,19 @@ Voice is the changelog's own: second person, plain, specific, what it does rathe
 
 The prose is two paragraphs whatever the release: 755 commits earned about 230 words in 0.44.0, and 36 commits earn three sentences and no upgrade list at all. **The worked example is the 0.44.0 section in `CHANGELOG.md`**, announcement and changeset both; aim at its length and its level of detail.
 
+## Links to commits
+
+Every entry of the changeset ends in links to the commits it is about: `... text. ([1a2b3c4d5](https://github.com/istota-project/istota/commit/1a2b3c4d5))`. A feature branch adds its entry without one, since a commit cannot name itself. They go in when the section is condensed:
+
+1. **Run `python3 scripts/trace-changelog.py` before condensing** and keep its output. It lists each entry with the commits that wrote it and the merge that brought them, then what landed with no entry. Read that second list for anything a user would notice. Once the section is condensed and committed, every line is blamed on that commit; `--rev` with the commit before it still gives the list.
+2. **End each condensed entry in one to three hashes**, `(1a2b3c4d5, 6e7f8a9b0)`. Take the merge where there is one, since its page shows the whole change, and the commit itself where a merge carried unrelated work or there was none. For an entry that groups small things, take the ones that matter most.
+3. **Run `python3 scripts/trace-changelog.py --link`**, which writes the links.
+
+`scripts/release.sh` refuses a link that is not to a commit of this repository on GitHub, a commit that is not in the checkout's history or was in an earlier release, and any link in the announcement, which the Mac app shows as plain text. No link to an issue: name the change, not the ticket. The links count toward none of the length limits. A commit rewritten after the links were made breaks them, so the check runs at the cut.
+
 ## Consolidating the changeset
 
-Bullets are written per merge, so by release time the section holds many entries about one feature, each long and correct on its own: 0.44.0 arrived at 116 KB with ten separate `istota apply` bullets. Before writing the announcement, rewrite the section as release notes for someone skimming what's new:
+Bullets are written per merge, so by release time the section holds many entries about one feature, each long and correct on its own: 0.44.0 arrived at 116 KB with ten separate `istota apply` bullets. Before writing the announcement, trace the entries ("Links to commits"), then rewrite the section as release notes for someone skimming what's new:
 
 - **One bullet per feature.** Merge every entry about the same thing into one, across merges and across `Added`, `Changed` and `Fixed` (put it where most of it belongs). Ten `istota apply` bullets become one line ending in `See docs/reference/settings-plan.md`.
 - **A sentence or two each, at most 50 words.** Bold lead-in for features in `Added` and `Changed`, plain for the rest. What a user can now do or what changed for them; no flags lists, env vars, columns, thresholds, issue numbers or implementation history. The detail lives in `docs/` and in the commits, so name the docs page instead.
@@ -83,7 +94,7 @@ Bullets are written per merge, so by release time the section holds many entries
 - **`**Upgrade note:**` lines come out of the bullets.** The ones that matter go to the "Before you upgrade" list; the rest are dropped, since the docs page carries them.
 - **Do it before `release.sh`.** The tag annotation is signed with the section in it, so a section shortened after the cut means re-signing the tag or leaving the long version in the annotation.
 
-`scripts/release.sh` refuses a cut over the limits 0.44.0 sets with headroom: announcement prose over 300 words, more than ten upgrade entries, any entry over 50 words, or a section over 20,000 characters. The refusal lists the long entries by their first words. These are checks of the edit, not a target to pad up to.
+`scripts/release.sh` refuses a cut over the limits 0.44.0 sets with headroom: announcement prose over 300 words, more than ten upgrade entries, any entry over 50 words, or a section over 20,000 characters, commit links left out. The refusal lists the long entries by their first words. These are checks of the edit, not a target to pad up to.
 
 ## Three gotchas that have already cost a release
 
