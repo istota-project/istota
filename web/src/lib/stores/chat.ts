@@ -57,6 +57,7 @@ import {
   type RoomPatch,
   type ChatHistory,
   type ChatView,
+  type ApprovalOutcome,
   type ExternalTurnDisplay,
   type SendResult,
   type SendFailure,
@@ -103,7 +104,11 @@ import {
 } from '$lib/offline/transcripts';
 import { normalizeExternalTurnDisplay } from '$lib/stores/externalTurns';
 import { isHiddenRoom, sortRoomsByActivity, touchRoomActivity } from '$lib/stores/roomOrder';
-import { applyNotificationCounts, invalidateNotificationCounts } from '$lib/stores/notifications';
+import {
+  applyNotificationCounts,
+  invalidateNotificationCounts,
+  onActionTaken,
+} from '$lib/stores/notifications';
 import { latest } from '@minot/ui/ui/latest';
 import {
   isKnownCommand,
@@ -120,12 +125,12 @@ import {
   isRetryableTurn,
   isAwaitingAnswer,
   isClientOnly,
-  answerGate,
   confirmationCardFields,
+  gateRecord,
+  settleQuestion,
   locationShareCard,
   type ChatMessage,
   type LocationShareCardData,
-  type GateOutcome,
   type Segment,
   type ToolEntry,
   type SearchResultsData,
@@ -154,10 +159,10 @@ export type {
  * payload. Tool entries render as neutral "done" chips (history carries no
  * per-tool success / progress / timing); the last text segment is the answer
  * (unsettled, prominent), all earlier text segments are settled narration. */
-function historySegments(raw: { kind: string; text: string; outcome?: GateOutcome }[]): Segment[] {
+function historySegments(raw: NonNullable<ChatHistory['messages'][number]['segments']>): Segment[] {
   const segs: Segment[] = raw.map((s, i) => {
     if (s.kind === 'gate') {
-      return { kind: 'gate', id: `g${i}`, text: s.text, outcome: s.outcome };
+      return { kind: 'gate', id: `g${i}`, text: s.text, ...gateRecord(s) };
     }
     if (s.kind === 'tool') {
       return {
@@ -614,6 +619,7 @@ function createSession(): ChatSession {
   let roomsTimer: ReturnType<typeof setInterval> | null = null;
   const ROOMS_REFRESH_MS = 30000;
   let onVisibility: (() => void) | null = null;
+  let unlistenActions: (() => void) | null = null;
 
   // ---- Live room-event stream (live-web-chat-room-stream spec) ----
   //
@@ -1565,6 +1571,11 @@ function createSession(): ChatSession {
 
   function applyEvent(cid: number, kind: string, payload: Record<string, any>) {
     updateMsg(cid, (m) => {
+      if (m.replayFromStart) {
+        m.replayFromStart = undefined;
+        m.segments = [];
+        m.text = '';
+      }
       if (kind === 'task_started') {
         // Generic "working on it" verb stamped by the executor (shared with
         // Talk). We already seeded a client-side verb when the placeholder
@@ -2508,6 +2519,9 @@ function createSession(): ChatSession {
             if (msgId != null) m.msgId = msgId;
             m.starred = starred;
             if (body != null && assistant) {
+              // An answer means the question was approved, somewhere this page
+              // did not see and at a time it does not know.
+              if (m.confirmation) settleQuestion(m, 'approved', '');
               adoptStoredAnswer(m, body);
               if (mail) m.mail = mail;
               if (shares) m.locationShares = shares;
@@ -3340,6 +3354,20 @@ function createSession(): ChatSession {
     }
   }
 
+  /** The bell offers the same question the transcript shows. */
+  function installActionListener() {
+    stopActionListener();
+    unlistenActions = onActionTaken((endpoint) => {
+      const taken = /^\/chat\/tasks\/(\d+)\/(confirm|cancel)(?:\/|$)/.exec(endpoint);
+      if (taken) questionClosed(Number(taken[1]), taken[2] === 'confirm' ? 'approved' : 'declined');
+    });
+  }
+
+  function stopActionListener() {
+    unlistenActions?.();
+    unlistenActions = null;
+  }
+
   function removeVisibilityListener() {
     if (onVisibility && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibility);
@@ -3400,8 +3428,8 @@ function createSession(): ChatSession {
         segments = historySegments(m.segments);
       } else if (!inFlight(m.status)) {
         segments = historySegments([
-          ...(m.tools ?? []).map((d) => ({ kind: 'tool', text: d })),
-          ...(m.text ? [{ kind: 'text', text: m.text }] : []),
+          ...(m.tools ?? []).map((d) => ({ kind: 'tool' as const, text: d })),
+          ...(m.text ? [{ kind: 'text' as const, text: m.text }] : []),
         ]);
       }
     }
@@ -3413,6 +3441,7 @@ function createSession(): ChatSession {
       status: m.status,
       confirmation: !!m.confirmation,
       ...(m.confirmation ? confirmationCardFields(m) : {}),
+      approval: m.approval ? gateRecord(m.approval) : undefined,
       segments,
       streaming: m.role === 'assistant' && inFlight(m.status),
       createdAt: m.created_at,
@@ -4503,6 +4532,7 @@ function createSession(): ChatSession {
       void refreshDrafts();
       void refreshNetworkRequests();
       if (typeof document !== 'undefined') {
+        installActionListener();
         removeVisibilityListener(); // never stack two
         onVisibility = () => {
           if (document.visibilityState !== 'visible') {
@@ -6151,6 +6181,7 @@ function createSession(): ChatSession {
     // pending mark clearing is the ack's visible form; there is no receipt to
     // leave behind.
     settleSend(userCid, roomId);
+    for (const taskId of res.superseded_tasks ?? []) questionClosed(taskId, 'superseded');
     const movedPaths = res.attachment_paths;
     if (Array.isArray(movedPaths) && movedPaths.length === paths.length) {
       // The upload's inbox copy moved into the room's shared folder, so the
@@ -6229,7 +6260,8 @@ function createSession(): ChatSession {
       // composer and hiding its Stop. The append above already guards; this
       // line did not, one line away from it.
       if (get(activeRoomId) === roomId) {
-        status.set('idle');
+        // An approval by text has just reopened its own turn's stream.
+        status.set(activeStream ? 'streaming' : 'idle');
         // This turn produced no task, so no stream will settle and
         // `onStreamSettled` will never run for it. Without this the entry that
         // just drained is the last one that ever does: the endpoint answers
@@ -6305,6 +6337,9 @@ function createSession(): ChatSession {
         updateMsg(phCid, (m) => {
           m.msgId = answered.system_msg_id!;
         });
+      }
+      if (typeof answered.task_id === 'number' && answered.outcome) {
+        questionClosed(answered.task_id, answered.outcome);
       }
       // The bell holds the same question, and `confirmations.apply_answer`
       // has just closed its row. Nothing is refreshed from here: the count
@@ -6525,78 +6560,61 @@ function createSession(): ChatSession {
       notifyWarning(err instanceof Error ? err.message : 'Could not confirm.');
       return;
     }
-    // A card under a private park's row belongs to a task in another room. It
-    // has no stream here and never held this room's queue, so answering it
-    // only takes the card down (#624).
-    if (message?.role === 'system') {
-      updateMsg(cid, (m) => {
-        m.confirmation = false;
-      });
-      return;
-    }
-    updateMsg(cid, (m) => {
-      m.confirmation = false;
-      m.status = 'pending';
-      m.streaming = true;
-      m.error = false;
-      if (m.gateSeq) {
-        // Everything above the question stays, and the question itself is
-        // marked answered; the re-run streams in below it (ISSUE-592). The
-        // server relabels that event `confirmed` at the same seq, so resuming
-        // after it skips nothing of the re-run's.
-        answerGate(m, 'approved');
-        m.resumeAfterSeq = m.gateSeq;
-      } else {
-        // A turn rendered from history has no seq to resume from. The replay
-        // from seq 0 rebuilds the whole of it, the answered question included,
-        // so it starts from nothing rather than drawing the turn twice.
-        m.segments = [];
-        m.text = '';
-      }
-    });
-    // The confirmed task resumes ahead of anything queued behind it. The
-    // stream paused (so no stream is active); enqueueStream starts it now.
-    enqueueStream(taskId, cid);
+    questionClosed(taskId, 'approved');
   }
 
-  async function reject(cid: number, taskId: number) {
+  async function reject(_cid: number, taskId: number) {
     try {
       await cancelChatTask(taskId);
-    } catch {
-      /* ignore */
-    }
-    if (get(messages).find((m) => m.cid === cid)?.role === 'system') {
-      // As in `confirm`: the task is another room's, so this room's queue
-      // stays as it was.
-      updateMsg(cid, (m) => {
-        m.confirmation = false;
-      });
+    } catch (err) {
+      // The card says what was decided, so it must not say it of a request the
+      // server never took.
+      notifyWarning(err instanceof Error ? err.message : 'Could not decline.');
       return;
     }
-    updateMsg(cid, (m) => {
-      m.confirmation = false;
-      m.status = 'cancelled';
-      m.streaming = false;
-      // Mark the question declined. A turn from before the gate segment
-      // existed carries the question as its trailing text, so strike that, or
-      // leave a bare notice when there was nothing to strike.
-      if (!answerGate(m, 'declined')) {
-        const last = m.segments[m.segments.length - 1];
-        if (last && last.kind === 'text' && last.text) last.text = `~~${last.text}~~`;
-        else
-          m.segments.push({ kind: 'text', id: 'declined', text: '_(declined)_', settled: false });
-        m.text =
-          m.segments[m.segments.length - 1].kind === 'text'
-            ? (m.segments[m.segments.length - 1] as Extract<Segment, { kind: 'text' }>).text
-            : '';
+    questionClosed(taskId, 'declined');
+  }
+
+  /**
+   * A task's open question has closed, by its card, by text, from the bell or
+   * because a newer message replaced it. The card stays and says how, and the
+   * turn goes on from there. A no-op where the question is not on screen.
+   */
+  function questionClosed(taskId: number, outcome: ApprovalOutcome) {
+    const open = get(messages).filter((m) => m.taskId === taskId && m.confirmation);
+    for (const { cid, role } of open) {
+      updateMsg(cid, (m) => settleQuestion(m, outcome));
+      // A card under a private park's row belongs to a task in another room. It
+      // has no stream here and never held this room's queue (#624).
+      if (role === 'system') continue;
+      if (outcome !== 'approved') {
+        updateMsg(cid, (m) => {
+          m.status = 'cancelled';
+          m.streaming = false;
+        });
+        // The parked question was holding the stream queue; release it so the
+        // next queued *task* (if any) starts. `cancelled` because that is what
+        // this is: a message typed behind a turn the user has just declined
+        // does not go out on its own. A superseded question released it already,
+        // through the message that replaced it.
+        if (outcome === 'declined' && !activeStream) onStreamSettled(false, 'cancelled');
+        continue;
       }
-    });
-    // The parked confirmation was holding the stream queue; release it so the
-    // next queued *task* (if any) starts. `cancelled` rather than `done`
-    // because that is what this is: the send queue stays held, so a message
-    // typed behind a turn the user has just declined does not go out on its
-    // own.
-    onStreamSettled(false, 'cancelled');
+      updateMsg(cid, (m) => {
+        m.status = 'pending';
+        m.streaming = true;
+        m.error = false;
+        // Everything above the question stays and the re-run streams in below
+        // it (ISSUE-592). The server relabels the question's event `confirmed`
+        // at the same seq, so resuming after it skips nothing of the re-run's.
+        // A turn drawn from history has no seq, and is replayed from the start.
+        if (m.gateSeq) m.resumeAfterSeq = m.gateSeq;
+        else m.replayFromStart = true;
+      });
+      // The confirmed task resumes ahead of anything queued behind it. The
+      // stream paused (so no stream is active); enqueueStream starts it now.
+      enqueueStream(taskId, cid);
+    }
   }
 
   // Stop the active SSE / poll loop without cancelling the task. The route
@@ -6627,6 +6645,7 @@ function createSession(): ChatSession {
     // Drop the cached command/alias catalogue so a fresh session refetches it.
     resetCommandCatalogue();
     removeVisibilityListener();
+    stopActionListener();
   }
 
   return {

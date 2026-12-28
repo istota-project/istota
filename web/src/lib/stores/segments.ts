@@ -13,7 +13,7 @@
  * types and calls `applyEvent` inside its `updateMsg` mutation.
  */
 
-import type { EmailNoteParts, MailDiscuss, ReceivedMail } from '../api';
+import type { ApprovalOutcome, EmailNoteParts, MailDiscuss, ReceivedMail } from '../api';
 import type { ShareObservation } from '../location/shareMap';
 
 export interface ToolEntry {
@@ -49,12 +49,18 @@ export type Segment =
   // The question a task parked on (ISSUE-592). Its own kind so it is never the
   // answer and never dropped as short narration once the confirmed re-run
   // streams below it. `outcome` is unset while the question is open.
-  | { kind: 'gate'; id: string; text: string; outcome?: GateOutcome }
+  | ({ kind: 'gate'; id: string; text: string } & GateRecord)
   // A `!steer` note, at the point of the run where the model got it. Drawn as a
   // line of the activity list, never as text of the turn.
   | { kind: 'steer'; id: string; text: string };
 
-export type GateOutcome = 'approved' | 'declined';
+/** What a question's card keeps beside its text. */
+export interface GateRecord {
+  // The one action the park declared (#1345). Model-written.
+  action?: string;
+  outcome?: ApprovalOutcome;
+  answeredAt?: string;
+}
 
 // One structured !search result. Mirrors the backend `_build_search_data`
 // per-result shape; a conversation card carries the `task_id` the client jumps
@@ -89,6 +95,9 @@ export interface ConfirmationAnsweredData {
   kind: 'confirmation_answered';
   user_msg_id: number | null;
   system_msg_id: number | null;
+  // The task it answered and how; absent while the question still waits.
+  task_id?: number;
+  outcome?: ApprovalOutcome;
 }
 
 // `!steer`'s payload (ISSUE-300), durable for the same reason and needing the
@@ -222,6 +231,13 @@ export interface ChatMessage {
   // The one action the park declared (`sensitive_actions ask`, #1345), shown
   // on the card. Model-written: rendered as text only.
   approvalAction?: string | null;
+  // How the question closed, for a message that holds no gate segment to say
+  // it on: a private park's row, whose text is the question.
+  approval?: GateRecord;
+  // Set by approve on a turn drawn from history, which has no seq to resume
+  // from: its first replayed event empties the turn, and until then the turn
+  // stays as it was.
+  replayFromStart?: boolean;
   // The `seq` of the question this message parked on, when it arrived over
   // this message's own stream. Approving resumes the stream past it, keeping
   // the turn as rendered rather than rebuilding it from seq 0 (ISSUE-592).
@@ -378,19 +394,28 @@ export const isStranded = (m: ChatMessage) => m.sendState === 'failed' && m.msgI
 /** A message typed into a busy room: written, committed to, never POSTed. */
 export const isQueued = (m: ChatMessage) => m.sendState === 'queued';
 
-/**
- * A finished assistant turn whose task failed or was cancelled, which the
- * Retry control can re-run (ISSUE-631). Not gated on attempts or the failure
- * reason: a task that exhausted its automatic retries is the commonest case,
- * and the server holds the refusal rules. `error` marks a live failure;
- * `status` is what a turn rebuilt from history carries.
- */
-export const isRetryableTurn = (m: ChatMessage) =>
+/** A finished assistant turn whose task failed or was cancelled. `error` marks
+ * a live failure; `status` is what a turn rebuilt from history carries. */
+const isStoppedTurn = (m: ChatMessage) =>
   m.role === 'assistant' &&
   typeof m.taskId === 'number' &&
   !m.streaming &&
   !m.confirmation &&
   (m.error === true || m.status === 'failed' || m.status === 'cancelled');
+
+/** Whether the turn ended because the user declined what it asked. */
+const wasDeclined = (m: ChatMessage) => {
+  const gate = m.segments.findLast((s) => s.kind === 'gate');
+  return gate?.kind === 'gate' && gate.outcome === 'declined';
+};
+
+/**
+ * A stopped turn the Retry control can re-run (ISSUE-631). Not gated on
+ * attempts or the failure reason: a task that exhausted its automatic retries
+ * is the commonest case, and the server holds the refusal rules. A declined
+ * turn did not fail, so nothing offers to go on with it.
+ */
+export const isRetryableTurn = (m: ChatMessage) => isStoppedTurn(m) && !wasDeclined(m);
 
 /**
  * Whether the server can delete this row: a stored one by its id, or one
@@ -402,7 +427,7 @@ export const isDeletable = (m: ChatMessage) =>
   m.deletable !== false &&
   (typeof m.msgId === 'number' ||
     (m.unstored === true && typeof m.taskId === 'number') ||
-    isRetryableTurn(m));
+    isStoppedTurn(m));
 
 /** Whether a failed turn got far enough to have steps a Continue can pick up
  * from. The server falls back to a plain retry when it has none either. */
@@ -573,25 +598,41 @@ export function adoptStoredAnswer(m: ChatMessage, text: string): void {
  * trailing open text block is that question as it streamed, so it becomes the
  * gate (the canonical prompt replacing the streamed one, as `result` replaces
  * the streamed answer); otherwise the gate is appended. */
-function placeGate(m: ChatMessage, prompt: string, outcome?: GateOutcome): void {
+function placeGate(m: ChatMessage, prompt: string, record: GateRecord): void {
   const end = runEnd(m);
   const last = m.segments[end - 1];
-  const gate: Segment = { kind: 'gate', id: nextTextId(), text: prompt, outcome };
+  const gate: Segment = { kind: 'gate', id: nextTextId(), text: prompt, ...record };
   if (last && last.kind === 'text' && !last.settled) m.segments[end - 1] = gate;
   else m.segments.splice(end, 0, gate);
 }
 
-/** Record how the open question was answered, on the last gate in the turn.
- * Returns whether there was one to mark. */
-export function answerGate(m: ChatMessage, outcome: GateOutcome): boolean {
+/** Close the message's open question: its card stays, without the buttons, and
+ * says how and when. The record goes on the last gate of a turn, and on the
+ * message itself where there is none. */
+export function settleQuestion(
+  m: ChatMessage,
+  outcome: ApprovalOutcome,
+  answeredAt: string | undefined = new Date().toISOString(),
+): void {
+  m.confirmation = false;
   for (let i = m.segments.length - 1; i >= 0; i--) {
     const s = m.segments[i];
     if (s.kind === 'gate') {
       s.outcome = outcome;
-      return true;
+      s.answeredAt = answeredAt;
+      return;
     }
   }
-  return false;
+  m.approval = { action: m.approvalAction ?? undefined, outcome, answeredAt };
+}
+
+/** A question's record off the wire. */
+export function gateRecord(raw: {
+  action?: string;
+  outcome?: ApprovalOutcome;
+  answered_at?: string;
+}): GateRecord {
+  return { action: raw.action, outcome: raw.outcome, answeredAt: raw.answered_at };
 }
 
 /** Mark every still-running tool finished. The Claude Code brain never emits
@@ -639,7 +680,7 @@ export type RenderGroup =
   | { kind: 'prose'; id: string; text: string }
   | { kind: 'activity'; id: string; steps: Segment[] }
   | { kind: 'notice'; id: string; text: string }
-  | { kind: 'gate'; id: string; text: string; outcome?: GateOutcome };
+  | ({ kind: 'gate'; id: string; text: string } & GateRecord);
 
 /** Reduce an assistant turn's ordered segments into the body's render groups —
  * substantial prose blocks and activity chips, interleaved in the model's true
@@ -690,7 +731,7 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
       // The question the turn stopped on, however short, so the confirmed
       // re-run below it never reads as a fresh answer (ISSUE-592).
       flushTools();
-      groups.push({ kind: 'gate', id: s.id, text: s.text, outcome: s.outcome });
+      groups.push({ ...s });
       return;
     }
     if (s.kind === 'steer') return;
@@ -898,10 +939,10 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
 
     case 'confirmation': {
       const prompt = String(payload.prompt ?? '');
-      placeGate(m, prompt);
       m.text = prompt;
       m.confirmation = true;
       Object.assign(m, confirmationCardFields(payload));
+      placeGate(m, prompt, { action: m.approvalAction ?? undefined });
       m.status = 'pending_confirmation';
       m.progress = undefined;
       m.streaming = false;
@@ -913,7 +954,11 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       // The same question, answered: `confirmations.approve` relabels the
       // `confirmation` row in place, so a replay of a confirmed task renders
       // the approved prompt above the re-run instead of re-arming the card.
-      placeGate(m, String(payload.prompt ?? ''), 'approved');
+      placeGate(m, String(payload.prompt ?? ''), {
+        action: confirmationCardFields(payload).approvalAction ?? undefined,
+        outcome: 'approved',
+        answeredAt: typeof payload.answered_at === 'string' ? payload.answered_at : undefined,
+      });
       m.confirmation = false;
       finalizeTools(m);
       break;

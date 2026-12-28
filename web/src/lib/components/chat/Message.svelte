@@ -25,6 +25,7 @@
     isRetryableTurn,
     messageCopyText,
     renderGroups,
+    type RenderGroup,
   } from '$lib/stores/segments';
   import { online } from '$lib/stores/connectivity';
   import { Icon, Badge, Button, Chip, IconButton, StatusDot } from '@minot/ui';
@@ -38,6 +39,8 @@
   import LocationShareCard from './LocationShareCard.svelte';
   import { receivedCard, sentCard } from './mailCard';
   import SearchResults from './SearchResults.svelte';
+
+  type GateGroup = Extract<RenderGroup, { kind: 'gate' }>;
 
   /** One line's worth of a collapsed external turn, in characters. */
   const EXTERNAL_PREVIEW_CHARS = 160;
@@ -395,11 +398,13 @@
   );
   // The note's outcome line says what a card under it would say, so it shows
   // only where no card does.
+  const questionOpen = $derived(!!message.confirmation && !!message.taskId);
   const noteOutcomeShown = $derived(
     !!emailNote?.outcome &&
       !outgoingCard &&
       !(draftActions && drafts.length) &&
-      !(message.confirmation && message.taskId),
+      !questionOpen &&
+      !message.approval,
   );
   const remarkHtml = $derived(emailNote?.remark ? renderMarkdown(emailNote.remark, mentions) : '');
 
@@ -422,6 +427,8 @@
     }
     return -1;
   });
+  // The one question that can still be answered: a turn asks them in order.
+  const lastGateId = $derived(groups.findLast((g) => g.kind === 'gate')?.id);
   // What the current run has produced: everything after the last question. A
   // confirmed re-run starts with nothing of its own, so the work-phase cue
   // shows until it does.
@@ -785,6 +792,26 @@
   {/if}
 {/snippet}
 
+{#snippet question(gate?: GateGroup)}
+  {@const record = gate ?? message.approval}
+  {@const open = questionOpen && (!gate || gate.id === lastGateId)}
+  <ConfirmationCard
+    onConfirm={() => onConfirm(message.cid, message.taskId!)}
+    onReject={() => onReject(message.cid, message.taskId!)}
+    {open}
+    answeredByText={open ? message.answeredByText : null}
+    approvalAction={record?.action ?? (open ? message.approvalAction : null)}
+    outcome={open ? null : record?.outcome}
+    answeredAt={record?.answeredAt}
+    children={gate ? questionText : undefined}
+  />
+  {#snippet questionText()}
+    <div class="body markdown">
+      {@html renderMarkdown(gate!.text, mentions)}
+    </div>
+  {/snippet}
+{/snippet}
+
 {#snippet unreadDot()}
   <StatusDot tone="info" label="Unread" title="Unread" class="unread-dot" />
 {/snippet}
@@ -904,15 +931,8 @@
 
       <!-- A question parked privately about another room (#624): the card sits
            under the preview it approves. -->
-      {#if message.confirmation && message.taskId}
-        <ConfirmationCard
-          onConfirm={() => onConfirm(message.cid, message.taskId!)}
-          onReject={() => onReject(message.cid, message.taskId!)}
-          {botName}
-          {botAvatar}
-          answeredByText={message.answeredByText ?? null}
-          approvalAction={message.approvalAction ?? null}
-        />
+      {#if questionOpen || message.approval}
+        {@render question()}
       {/if}
 
       <!-- The same row a turn gets, in the same place: under the body, inside
@@ -1185,18 +1205,9 @@
             </div>
           {:else if g.kind === 'gate'}
             <!-- The question the turn parked on (ISSUE-592). It stays where it
-					     was asked, with how it was answered under it, so the work
-					     streamed after an approval reads as a continuation. -->
-            <div class="gate">
-              <div class="body markdown">
-                {@html renderMarkdown(g.text, mentions)}
-              </div>
-              {#if g.outcome}
-                <div class="gate-outcome caption">
-                  {g.outcome === 'approved' ? 'Approved' : 'Declined'}
-                </div>
-              {/if}
-            </div>
+					     was asked, with the answer in it, so the work streamed after
+					     an approval reads as a continuation. -->
+            {@render question(g)}
           {:else}
             <div class="body markdown">
               {@html renderMarkdown(g.text, mentions)}
@@ -1262,15 +1273,8 @@
         {/if}
       {/if}
 
-      {#if message.confirmation && message.taskId}
-        <ConfirmationCard
-          onConfirm={() => onConfirm(message.cid, message.taskId!)}
-          onReject={() => onReject(message.cid, message.taskId!)}
-          {botName}
-          {botAvatar}
-          answeredByText={message.answeredByText ?? null}
-          approvalAction={message.approvalAction ?? null}
-        />
+      {#if !lastGateId && (questionOpen || message.approval)}
+        {@render question()}
       {/if}
 
       {#if draftActions}
@@ -1651,9 +1655,6 @@
 	   re-declare them); only the transcript-specific parts are here — the body
 	   width it shares with prose, the leading rule, and a smaller type size so
 	   the aside doesn't compete with the answer for prominence. */
-  .gate-outcome {
-    margin-top: var(--space-1);
-  }
   .run-notice {
     max-width: var(--chat-body-max);
     margin: var(--space-2) 0;
@@ -1721,9 +1722,15 @@
        slot, not the card. */
     max-width: var(--chat-body-max);
   }
-  /* The same cap, for the same reason, on the confirmation card. */
+  /* The same cap, for the same reason, on the confirmation card, and the same
+     gap on both sides: it sits where the question was asked, with the work done
+     before it above and the work done after it below. */
   .content > :global(.confirm-card) {
     max-width: var(--chat-body-max);
+  }
+  .content > :global(* + .confirm-card),
+  .content > :global(.confirm-card + *) {
+    margin-top: var(--space-3);
   }
   /* A job's declared network requests: another block in the slot, spaced and
      capped as a held draft is. */

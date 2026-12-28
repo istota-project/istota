@@ -275,6 +275,15 @@ function dropItem(id: number) {
   notificationItems.update((items) => items.filter((item) => item.id !== id));
 }
 
+const actionListeners = new Set<(endpoint: string) => void>();
+
+/** Hear of each action taken here that the server accepted, by its endpoint: a
+ * page may be showing the same question. Returns the unsubscribe. */
+export function onActionTaken(listener: (endpoint: string) => void): () => void {
+  actionListeners.add(listener);
+  return () => actionListeners.delete(listener);
+}
+
 /** Take an action a resolver offered on a row.
  *
  * The endpoint is the producer's own route — `/chat/tasks/12/confirm` — and is
@@ -304,6 +313,7 @@ export async function runAction(id: number, action: NotificationAction): Promise
     void refreshItems();
     return false;
   }
+  for (const listener of actionListeners) listener(action.endpoint);
   dropItem(id);
   invalidateNotificationCounts();
   void refreshItems();

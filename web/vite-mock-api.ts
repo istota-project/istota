@@ -551,12 +551,23 @@ interface MockChatRoom {
   listed?: boolean;
   read_only?: boolean;
 }
+const MOCK_PRIVATE_PARK_ID = 230;
+interface MockGate {
+  question: string;
+  action?: string;
+  /** Answered already: how, and how long after the turn started. */
+  outcome?: 'approved' | 'declined' | 'expired' | 'superseded' | 'closed';
+  answeredAfterMs?: number;
+  answer: string;
+}
 interface MockChatTask {
   id: number;
   roomToken: string;
   prompt: string;
   createdAt: number;
   variant?: 'simple' | 'multiround' | 'actions' | 'table' | 'images' | 'cron';
+  /** A turn that stops to ask for approval, and how that went. */
+  gate?: MockGate;
   /** Milliseconds to stall after `task_started`, before any output.
    *
    * The send queue is only reachable while a turn is running, and an ordinary
@@ -868,6 +879,17 @@ const mockChatRooms: MockChatRoom[] = [
     updated_at: new Date().toISOString(),
     color: 'rose',
   },
+  // Parked questions, open and answered every way. Say "approval" in any room to
+  // have a live turn ask for one.
+  {
+    id: 60,
+    token: 'web-carol-approvals',
+    name: 'approvals',
+    archived: false,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    color: 'amber',
+  },
   // Group-owned rooms: membership follows the group (ISSUE-815). Carol owns
   // Team, so Planning's settings are hers; she is only a member of Reading circle,
   // so its settings are locked and its people panel points at Groups.
@@ -1112,6 +1134,80 @@ let mockChatTaskSeq = 1000;
     origin: 'email',
     subject: 'Re: Scheduling',
     author: 'contact@example.com',
+  });
+  const gates: [number, string, MockGate][] = [
+    [
+      220,
+      'cancel my gym membership',
+      {
+        question:
+          'The membership runs to the end of the month and there is no fee for leaving. I would send the club this:\n\n> Please end membership 4417 on the last day of this month and confirm by email.\n\nShall I send it?',
+        action: 'Email the club to end the membership this month',
+        outcome: 'approved',
+        answeredAfterMs: 95_000,
+        answer:
+          'Sent. The club usually confirms within two working days, and I will tell you when it does.',
+      },
+    ],
+    [
+      221,
+      'clear out the old exports folder',
+      {
+        question: 'This deletes 214 files, 1.8 GB, and there is no copy anywhere else. Go ahead?',
+        action: 'Delete 214 files in exports/2023',
+        outcome: 'declined',
+        answeredAfterMs: 40_000,
+        answer: '',
+      },
+    ],
+    [
+      222,
+      'book the 7:40 train on Friday',
+      {
+        question: 'The 7:40 has two seats left at 38 euros. Shall I book one?',
+        outcome: 'expired',
+        answeredAfterMs: 7_200_000,
+        answer: '',
+      },
+    ],
+    [
+      223,
+      'post the workshop notes to the team room',
+      {
+        question: 'The notes name two people who were not there. Shall I post them as they are?',
+        action: 'Post the workshop notes in Team',
+        outcome: 'superseded',
+        answeredAfterMs: 60_000,
+        answer: '',
+      },
+    ],
+    [
+      224,
+      'renew the domain',
+      {
+        question: 'It renews for two years at 24 euros a year. Shall I pay for it?',
+        action:
+          'Renew example.com for two years, 48 euros in total, from the card named Household, and turn automatic renewal off afterwards',
+        answer: 'Renewed for two years. Automatic renewal is off.',
+      },
+    ],
+  ];
+  gates.forEach(([id, prompt, gate], i) =>
+    mockChatTasks.set(id, {
+      id,
+      roomToken: 'web-carol-approvals',
+      prompt,
+      createdAt: Date.now() - (gates.length - i) * 3 * 3_600_000,
+      gate,
+    }),
+  );
+  // The other room's task behind a question asked here; it draws no turn of its own.
+  mockChatTasks.set(MOCK_PRIVATE_PARK_ID, {
+    id: MOCK_PRIVATE_PARK_ID,
+    roomToken: 'elsewhere',
+    prompt: '',
+    createdAt: base,
+    gate: { question: '', answer: '' },
   });
   // The inline-image cases, in `screenshots`. Four turns rather than one, so
   // each renders in its own message and the text under it is what moves when
@@ -1486,7 +1582,130 @@ function mockManyActionsTaskEvents(_task: MockChatTask) {
   return events;
 }
 
+function mockGateTaskEvents(task: MockChatTask, gate: MockGate) {
+  const events: { seq: number; kind: string; payload: Record<string, unknown>; at: number }[] = [];
+  let at = 0;
+  const push = (kind: string, payload: Record<string, unknown>, dt: number) => {
+    at += dt;
+    events.push({ seq: events.length + 1, kind, payload, at });
+  };
+  const run = (id: string, description: string) => {
+    push('tool_start', { tool_name: 'Tool', description, tool_call_id: id }, 300);
+    push('tool_end', { tool_name: 'Tool', tool_call_id: id, success: true, duration_ms: 600 }, 600);
+  };
+  const stream = (text: string) => {
+    for (const chunk of text.match(/.{1,14}/gs) ?? [text]) push('text_delta', { text: chunk }, 40);
+  };
+  push('task_started', { text: 'On it...' }, 0);
+  run('c1', '🔎 look up the details');
+  run('c2', '📄 read the terms');
+  stream(gate.question);
+  const card = {
+    prompt: gate.question,
+    ...(gate.action ? { approval_action: gate.action } : {}),
+  };
+  const approved = gate.outcome === 'approved';
+  push(
+    approved ? 'confirmed' : 'confirmation',
+    approved ? { ...card, answered_at: mockAnsweredAt(task, gate) } : card,
+    200,
+  );
+  if (approved) {
+    at = Math.max(at, gate.answeredAfterMs ?? 0);
+    push('task_started', { text: 'Working...' }, 300);
+    run('c3', '⚙️ do what was approved');
+    stream(gate.answer);
+    push('result', { text: gate.answer, truncated: false }, 200);
+    push('done', { stop_reason: 'completed', duration_seconds: 9 }, 100);
+  } else if (gate.outcome) {
+    push('cancelled', { reason: 'Cancelled' }, 0);
+  } else {
+    push('done', { stop_reason: 'awaiting_confirmation' }, 0);
+  }
+  return events;
+}
+
+function mockAnsweredAt(task: MockChatTask, gate: MockGate) {
+  return new Date(task.createdAt + (gate.answeredAfterMs ?? 0)).toISOString();
+}
+
+/** The answer half of a turn whose question is open, or was never approved. */
+function mockGateRow(t: MockChatTask, gate: MockGate) {
+  const parked = !gate.outcome;
+  return {
+    role: 'assistant',
+    text: gate.question,
+    task_id: t.id,
+    status: parked ? 'pending_confirmation' : 'cancelled',
+    created_at: new Date(t.createdAt).toISOString(),
+    segments: [
+      { kind: 'tool', text: '🔎 look up the details' },
+      { kind: 'tool', text: '📄 read the terms' },
+      {
+        kind: 'gate',
+        text: gate.question,
+        ...(gate.action ? { action: gate.action } : {}),
+        ...(parked ? {} : { outcome: gate.outcome, answered_at: mockAnsweredAt(t, gate) }),
+      },
+    ],
+    ...(parked ? { confirmation: true, approval_action: gate.action } : {}),
+  };
+}
+
+/** The room's open question, which a bare yes or no answers and any other
+ * message replaces. */
+function mockParkedTask(roomToken: string) {
+  return [...mockChatTasks.values()].findLast(
+    (t) =>
+      t.roomToken === roomToken &&
+      t.gate &&
+      !t.gate.outcome &&
+      Date.now() - t.createdAt >= mockTaskEvents(t).at(-1)!.at,
+  );
+}
+
+function mockCloseGate(task: MockChatTask, outcome: NonNullable<MockGate['outcome']>) {
+  task.gate!.outcome = outcome;
+  task.gate!.answeredAfterMs = Date.now() - task.createdAt;
+}
+
+/** Questions about other rooms, asked in this one: a row each, with its card. */
+function mockPrivateParks() {
+  const row = (id: number, minutes: number, text: string, rest: object) => ({
+    role: 'system',
+    text,
+    notif_id: id,
+    msg_id: id,
+    created_at: new Date(Date.now() - minutes * 60_000).toISOString(),
+    about_room: { token: 'web-team-planning', name: 'Planning' },
+    ...rest,
+  });
+  const text = 'Post this in Planning as Istota?\n\n> The offsite moves to the second week of May.';
+  return [
+    row(910001, 50, text, {
+      approval: {
+        outcome: 'approved',
+        answered_at: new Date(Date.now() - 48 * 60_000).toISOString(),
+      },
+    }),
+    row(
+      910002,
+      30,
+      text,
+      mockChatTasks.get(MOCK_PRIVATE_PARK_ID)?.gate?.outcome
+        ? {
+            approval: {
+              outcome: mockChatTasks.get(MOCK_PRIVATE_PARK_ID)!.gate!.outcome,
+              answered_at: new Date().toISOString(),
+            },
+          }
+        : { confirmation: true, task_id: MOCK_PRIVATE_PARK_ID },
+    ),
+  ];
+}
+
 function mockTaskEventsRaw(task: MockChatTask) {
+  if (task.gate) return mockGateTaskEvents(task, task.gate);
   if (task.variant === 'cron') return mockCronTaskEvents(task);
   if (task.variant === 'multiround') return mockMultiRoundTaskEvents(task);
   if (task.variant === 'actions') return mockManyActionsTaskEvents(task);
@@ -1618,7 +1837,7 @@ const MOCK_TASK_DONE_MS = 8000;
  * its own stream was still holding — the room would show a finished answer
  * with Stop still up beside it. */
 function mockTaskDoneMs(t: MockChatTask): number {
-  if (t.variant === 'actions') return mockTaskEvents(t).at(-1)!.at;
+  if (t.variant === 'actions' || t.gate) return mockTaskEvents(t).at(-1)!.at;
   return MOCK_TASK_DONE_MS + (t.holdMs ?? 0);
 }
 
@@ -1872,14 +2091,18 @@ function mockReplyTo(msgId: number): Record<string, unknown> {
 function mockFinishedTurn(t: MockChatTask): { user: any; assistant: any } {
   const evs = mockTaskEvents(t);
   const ev = evs.find((e) => e.kind === 'result');
-  const result = (ev?.payload as any).text as string;
+  const result = ((ev?.payload as any)?.text ?? '') as string;
   // Ordered segments rebuilt from the event timeline (mirrors the backend
   // `_trace_segments`): consecutive text_deltas collapse into one text
   // segment, tool_starts become tool segments, and the canonical result
   // reconciles the trailing answer.
-  const segments: { kind: string; text: string }[] = [];
+  const segments: { kind: string; text: string; [key: string]: unknown }[] = [];
   for (const e of evs) {
-    if (e.kind === 'text_delta') {
+    if (e.kind === 'confirmed') {
+      const { prompt, approval_action: action, answered_at } = e.payload as any;
+      if (segments.at(-1)?.kind === 'text') segments.pop();
+      segments.push({ kind: 'gate', text: prompt, action, answered_at, outcome: 'approved' });
+    } else if (e.kind === 'text_delta') {
       const last = segments[segments.length - 1];
       if (last && last.kind === 'text') last.text += (e.payload as any).text;
       else segments.push({ kind: 'text', text: (e.payload as any).text });
@@ -1924,7 +2147,8 @@ function mockFinishedTurn(t: MockChatTask): { user: any; assistant: any } {
       task_id: t.id,
       status: 'completed',
       created_at: new Date(t.createdAt).toISOString(),
-      segments,
+      ...(t.gate && t.gate.outcome !== 'approved' ? mockGateRow(t, t.gate) : {}),
+      ...(t.gate && t.gate.outcome !== 'approved' ? {} : { segments }),
       duration_seconds: (done?.payload as any)?.duration_seconds ?? null,
       model: (done?.payload as any)?.model ?? null,
       msg_id: mockAsstMsgId(t),
@@ -1947,6 +2171,7 @@ function mockAggregateRows(): any[] {
   const rows: { msg: any; createdAt: number }[] = [];
   for (const t of mockChatTasks.values()) {
     if (now - t.createdAt < mockTaskDoneMs(t)) continue; // durable turns only
+    if (t.gate && t.gate.outcome !== 'approved') continue; // no answer to store
     const room = mockRoomFor(t.roomToken);
     if (!room || room.archived) continue;
     const turn = mockFinishedTurn(t);
@@ -2766,6 +2991,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
         active = { id: t.id, status: 'running' };
       }
     }
+    if (room.token === 'web-carol-approvals' && !before) messages.push(...mockPrivateParks());
     // active_tasks resume only on the first load; an older page carries none.
     return {
       messages,
@@ -2806,6 +3032,23 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       if (inline !== null) return { task_id: null, inline_result: inline };
       // !model <alias> <prompt> falls through to a real task (override carried).
     }
+    const parked = mockParkedTask(room.token);
+    if (parked && /^(yes|no)$/i.test(text)) {
+      const outcome = /^yes$/i.test(text) ? 'approved' : 'declined';
+      mockCloseGate(parked, outcome);
+      return {
+        task_id: null,
+        inline_result: outcome === 'approved' ? 'Confirmed.' : 'Cancelled.',
+        command_data: {
+          kind: 'confirmation_answered',
+          user_msg_id: null,
+          system_msg_id: null,
+          task_id: parked.id,
+          outcome,
+        },
+      };
+    }
+    if (parked) mockCloseGate(parked, 'superseded');
     // A cited parent must live in the room being posted into; an unknown id
     // and a foreign one answer alike, so neither becomes an oracle for the
     // other. Mirrors the server's refusal rather than dropping the citation.
@@ -2844,6 +3087,13 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       prompt: text,
       createdAt: Date.now(),
       variant,
+      gate: /\bapproval\b/i.test(text)
+        ? {
+            question: 'This sends the invitation to 12 people. Shall I go ahead?',
+            action: 'Send the invitation to 12 people',
+            answer: 'Sent to all 12. I will collect the replies here.',
+          }
+        : undefined,
       holdMs,
       attachments: attachmentNames,
       attachmentPaths: attachmentPaths.some(Boolean) ? attachmentPaths : undefined,
@@ -2852,6 +3102,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     return {
       task_id: id,
       status: 'pending',
+      ...(parked ? { superseded_tasks: [parked.id] } : {}),
       stream_url: `/istota/api/chat/tasks/${id}/stream`,
       snapshot_url: `/istota/api/chat/tasks/${id}/events`,
     };
@@ -2875,7 +3126,12 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     return { events };
   }
 
-  if (path.match(/^\/istota\/api\/chat\/tasks\/\d+\/(confirm|cancel)$/) && method === 'POST') {
+  const answerMatch = path.match(/^\/istota\/api\/chat\/tasks\/(\d+)\/(confirm|cancel)$/);
+  if (answerMatch && method === 'POST') {
+    const asked = mockChatTasks.get(Number(answerMatch[1]));
+    if (asked?.gate && !asked.gate.outcome) {
+      mockCloseGate(asked, answerMatch[2] === 'confirm' ? 'approved' : 'declined');
+    }
     return { status: 'ok' };
   }
 

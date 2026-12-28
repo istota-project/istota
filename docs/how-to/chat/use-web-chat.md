@@ -38,9 +38,9 @@ They wait in this browser only, and go out while the room is open. If you leave 
 
 ## Answer what the bot asks
 
-Some actions wait for your approval. The question is in the chat, with Confirm and Cancel, and under the bell.
+Some actions wait for your approval. The question is in the chat, with Approve and Decline, and under the bell. Once it is answered, its card stays in the conversation and says what was decided and when.
 
-**Read what is asked before you confirm.** "Approval asked for" is in the bot's own words. A held mail shows the recipients and the whole text; check both, since Send cannot be taken back. You can press Edit to change the text, but not the recipients.
+**Read what is asked before you approve.** "Approval asked for" is in the bot's own words. A held mail shows the recipients and the whole text; check both, since Send cannot be taken back. You can press Edit to change the text, but not the recipients.
 
 If a held mail says that it may already have gone out, look in your Sent folder. The card offers no Send then, because pressing it could send the mail twice. When you have looked, press Dismiss there or under the bell. It closes the card and sends nothing.
 

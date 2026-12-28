@@ -120,7 +120,7 @@ describe('chat store — a private park card', () => {
     s.teardown();
   });
 
-  it('declining takes the card down and leaves the queue alone', async () => {
+  it('declining records the decision and leaves the queue alone', async () => {
     const s = await freshSession();
     await s.init();
     await vi.waitFor(() => expect(card(s)?.confirmation).toBe(true));
@@ -128,7 +128,31 @@ describe('chat store — a private park card', () => {
     await s.reject(card(s)!.cid, 31);
     expect(api.cancelChatTask).toHaveBeenCalledWith(31);
     expect(card(s)!.confirmation).toBe(false);
+    expect(card(s)!.approval).toMatchObject({ outcome: 'declined' });
     expect(card(s)!.status).toBeUndefined();
+    s.teardown();
+  });
+
+  it('a row answered before this page opened carries the decision', async () => {
+    const { confirmation: _open, task_id: _task, ...row } = PARKED_ROW;
+    api.getRoomMessages.mockResolvedValue({
+      messages: [
+        {
+          ...row,
+          approval: { action: 'Post it', outcome: 'approved', answered_at: '2026-10-04T10:05:00Z' },
+        },
+      ],
+      active_task: null,
+      active_tasks: [],
+    });
+    const s = await freshSession();
+    await s.init();
+    const settled = () => get(s.messages).find((m) => m.role === 'system');
+    await vi.waitFor(() => expect(settled()?.approval?.outcome).toBe('approved'));
+    expect(settled()).toMatchObject({
+      confirmation: false,
+      approval: { action: 'Post it', answeredAt: '2026-10-04T10:05:00Z' },
+    });
     s.teardown();
   });
 

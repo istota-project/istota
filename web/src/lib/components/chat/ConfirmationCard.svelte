@@ -1,28 +1,47 @@
 <script lang="ts">
-  import { Button } from '@minot/ui';
-  import UserAvatar from '$lib/components/UserAvatar.svelte';
+  /**
+   * One question a turn parked on, from asked to answered.
+   *
+   * The card is the transcript's record of the question, so answering it changes
+   * what its last line says and nothing else: the buttons give way to the choice
+   * and its time, at the same height, and the card stays where it was asked.
+   */
+  import type { Component, Snippet } from 'svelte';
+  import { Ban, Check, Clock, CornerDownRight, ShieldQuestionMark, X } from '@lucide/svelte';
+  import type { ApprovalOutcome } from '$lib/api';
+  import { Button, Icon, Timestamp } from '@minot/ui';
 
   const TEXT_SURFACE_LABELS: Record<string, string> = { sms: 'SMS', whatsapp: 'WhatsApp' };
+
+  const OUTCOMES: Record<ApprovalOutcome, { icon: Component; label: string; note?: string }> = {
+    approved: { icon: Check, label: 'Approved' },
+    declined: { icon: X, label: 'Declined' },
+    expired: { icon: Clock, label: 'Expired', note: 'Nobody answered in time.' },
+    superseded: {
+      icon: CornerDownRight,
+      label: 'Not answered',
+      note: 'A newer message took its place.',
+    },
+    closed: { icon: Ban, label: 'Not approved' },
+  };
 
   let {
     onConfirm,
     onReject,
+    open = true,
     busy = false,
-    botName = 'Istota',
-    botAvatar = null,
     answeredByText = null,
     approvalAction = null,
+    outcome = null,
+    answeredAt = null,
+    children,
   }: {
-    onConfirm: () => void;
-    onReject: () => void;
+    onConfirm?: () => void;
+    onReject?: () => void;
+    // Whether this reader can answer it here. A question that is neither open
+    // nor answered is somebody else's, still waiting.
+    open?: boolean;
     busy?: boolean;
-    // Who is asking. The card is raised inside a turn whose header names the
-    // bot, but a confirmation lands on a continuation row as often as not and
-    // that row has no header — so the identity is the card's own.
-    botName?: string;
-    // The bot icon's content hash off `/me`. `null` is "no icon set", which
-    // draws the Istota logo.
-    botAvatar?: string | null;
     // The surface whose text answers this question ('sms' | 'whatsapp'), per
     // task from the server: a sentence in place of the buttons. Null when the
     // buttons answer it, whatever room the card is in.
@@ -30,75 +49,129 @@
     // The one action the park declared (#1345). Model-written, so it is a
     // text node and is introduced as what was asked for, not as a summary.
     approvalAction?: string | null;
+    outcome?: ApprovalOutcome | null;
+    answeredAt?: string | null;
+    // The question itself, where nothing above the card already shows it.
+    children?: Snippet;
   } = $props();
 
+  const settled = $derived(outcome ? OUTCOMES[outcome] : null);
   const replyLabel = $derived(
     answeredByText ? (TEXT_SURFACE_LABELS[answeredByText] ?? answeredByText) : null,
   );
 </script>
 
-<div class="confirm-card">
-  <span class="hstack">
-    <!-- The wrapper the size is set on, never the card: `--avatar-size`
-		     inherits, so putting it on `.confirm-card` would resize anything
-		     nested under it later. -->
-    <span class="confirm-actor">
-      <UserAvatar kind="bot" version={botAvatar} label={botName} />
-    </span>
-    <span class="confirm-label">
-      {#if approvalAction}
-        Approval asked for: <span class="confirm-action">{approvalAction}</span>
-      {:else}
-        This action needs your confirmation.
-      {/if}
-    </span>
-  </span>
-  {#if replyLabel}
-    <span class="confirm-elsewhere muted">Reply by {replyLabel} to answer.</span>
-  {:else}
-    <div class="confirm-actions">
-      <Button variant="primary" size="sm" disabled={busy} onclick={onConfirm}>Confirm</Button>
-      <Button variant="secondary" size="sm" disabled={busy} onclick={onReject}>Cancel</Button>
-    </div>
+<article
+  class="confirm-card {outcome ?? 'waiting'}"
+  class:bare={!children && !approvalAction}
+  aria-label="Approval request"
+>
+  <span class="micro-label"><Icon icon={ShieldQuestionMark} size="xs" /> Approval request</span>
+  {@render children?.()}
+  {#if approvalAction}
+    <p class="confirm-label">
+      Approval asked for: <span class="confirm-action">{approvalAction}</span>
+    </p>
   {/if}
-</div>
+  <div class="confirm-foot" role="status">
+    {#if settled}
+      <span class="confirm-outcome">
+        <Icon icon={settled.icon} size="sm" />
+        {settled.label}
+      </span>
+      <Timestamp class="caption num" value={answeredAt} format="time" />
+      {#if settled.note}
+        <span class="caption">{settled.note}</span>
+      {/if}
+    {:else if !open}
+      <span class="caption">Waiting for an answer.</span>
+    {:else if replyLabel}
+      <span class="caption">Reply by {replyLabel} to answer.</span>
+    {:else}
+      <Button variant="primary" size="sm" disabled={busy} onclick={onConfirm}>Approve</Button>
+      <Button variant="secondary" size="sm" disabled={busy} onclick={onReject}>Decline</Button>
+    {/if}
+  </div>
+</article>
 
 <style>
   .confirm-card {
-    margin-top: var(--space-2);
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: var(--space-2);
     background: var(--surface-base);
     border: 1px solid var(--border-default);
+    /* The "waiting on you" edge `DraftCard` carries; an answer recolours it. */
+    border-left: 3px solid var(--status-warn-fg);
     border-radius: var(--radius-card);
-    padding: var(--space-2) var(--space-3);
+    /* Uniform, as the other filled blocks of a turn's content column are. */
+    padding: var(--space-2);
+    font-size: var(--text-sm);
   }
-  /* Actor and sentence travel together, so the card's own `space-between`
-	   pushes the buttons to the far edge and not the face away from the words. */
-  .confirm-actor {
-    /* Proportionate to the one line of --text-sm beside it, and set here
-		   because Avatar deliberately owns no size of its own. */
-    --avatar-size: 1.25rem;
-    display: flex;
-    flex: 0 0 auto;
+  .confirm-card.approved {
+    border-left-color: var(--status-success-fg);
+  }
+  .confirm-card.declined {
+    border-left-color: var(--status-danger-fg);
+  }
+  .confirm-card.expired,
+  .confirm-card.superseded,
+  .confirm-card.closed {
+    border-left-color: var(--text-muted);
+  }
+  .confirm-card :global(.micro-label) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
   }
   .confirm-label {
-    font-size: var(--text-sm);
+    margin: 0;
     color: var(--text-secondary);
-    min-width: 0;
   }
   .confirm-action {
     color: var(--text-primary);
     overflow-wrap: anywhere;
   }
-  .confirm-elsewhere {
-    font-size: var(--text-sm);
-  }
-  .confirm-actions {
+  .confirm-foot {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: var(--space-2);
+    /* The buttons' height, so an answer moves nothing below the card. */
+    min-height: var(--control-height-sm);
+    box-sizing: content-box;
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--border-subtle);
+  }
+  /* The two answers are opposites side by side, so a thumb gets the field
+     height and a wider gap. */
+  @media (pointer: coarse), (max-width: 768px) {
+    .confirm-foot {
+      --control-height-sm: var(--control-height-lg);
+      column-gap: var(--space-3);
+    }
+  }
+  /* With the question above the card there is nothing to divide: one line. */
+  .bare {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .bare .confirm-foot {
+    padding-top: 0;
+    border-top: 0;
+  }
+  .confirm-outcome {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    font-weight: var(--weight-semibold);
+    color: var(--text-secondary);
+  }
+  .approved .confirm-outcome {
+    color: var(--status-success-fg);
+  }
+  .declined .confirm-outcome {
+    color: var(--status-danger-fg);
   }
 </style>
