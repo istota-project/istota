@@ -13,8 +13,9 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
-import { get } from 'svelte/store';
+import { get, type Readable } from 'svelte/store';
 import type { ChatRoom, ChatAttachment } from '$lib/api';
+import { placeSteerNotes, type ChatMessage } from './segments';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
@@ -383,6 +384,84 @@ describe('chat store — !command during a turn', () => {
       '!status',
       'One task running.',
     ]);
+  });
+
+  /** What the transcript draws. */
+  const drawn = (s: { messages: Readable<ChatMessage[]> }) =>
+    placeSteerNotes(get(s.messages)).rows.map((m) =>
+      m.role === 'assistant'
+        ? `task ${m.taskId}: ${m.segments.map((x) => (x.kind === 'tool' ? 'tool' : `${x.kind} ${x.text}`)).join(', ')}`
+        : m.text,
+    );
+
+  it('keeps recorded steers below their turn until each is read (ISSUE-1541)', async () => {
+    const s = await streaming();
+    for (const [id, body] of [
+      [918, 'add a joke'],
+      [919, 'about a horse'],
+    ] as const) {
+      api.sendChatMessage.mockResolvedValue({
+        ok: true,
+        status: 200,
+        task_id: null,
+        inline_result: `Steering task #42 (${id})`,
+        command_data: { kind: 'steer_recorded', task_id: 42, user_msg_id: id, body },
+      });
+      await s.send(`!steer ${body}`);
+    }
+    expect(drawn(s)).toEqual([
+      'hello',
+      'task 42: ',
+      'add a joke',
+      'Steering task #42 (918)',
+      'about a horse',
+      'Steering task #42 (919)',
+    ]);
+    get(s.messages)
+      .find((m) => m.taskId === 42 && m.role === 'assistant')!
+      .segments.push({ kind: 'steer', id: 'e1', text: 'add a joke' });
+    expect(drawn(s)).toEqual([
+      'hello',
+      'task 42: steer add a joke',
+      'about a horse',
+      'Steering task #42 (919)',
+    ]);
+  });
+
+  it('draws a steer once when its echo beats the answer to the send', async () => {
+    vi.useFakeTimers();
+    api.getRoomEvents.mockResolvedValue({ events: [], cursor: 0, gap: false });
+    const s = await streaming();
+    let answer!: (v: unknown) => void;
+    api.sendChatMessage.mockReturnValue(new Promise((r) => (answer = r)));
+    const sent = s.send('!steer add a joke');
+    api.getRoomEvents.mockResolvedValue({
+      events: [
+        {
+          room_token: 't1',
+          role: 'user',
+          text: 'add a joke',
+          msg_id: 918,
+          steered_task_id: 42,
+          created_at: '2026-08-30T10:00:00Z',
+        },
+      ],
+      cursor: 918,
+      gap: false,
+    });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(get(s.messages).some((m) => m.msgId === 918)).toBe(true);
+
+    answer({
+      ok: true,
+      status: 200,
+      task_id: null,
+      inline_result: 'Steering task #42',
+      command_data: { kind: 'steer_recorded', task_id: 42, user_msg_id: 918, body: 'add a joke' },
+    });
+    await sent;
+    expect(drawn(s)).toEqual(['hello', 'task 42: ', 'add a joke', 'Steering task #42']);
+    s.teardown();
   });
 
   it('leaves the answer to any other command at the bottom', async () => {

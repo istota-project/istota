@@ -68,7 +68,7 @@ Each brain owns its model namespace. Nothing reads a brain module's tables: call
 
 `poll_steers` is a `SteerFeed` (`brain/_steering.py`). Claiming a note marks its row consumed, but a run can start again from the original prompt, in a retry inside the brain or on the fallback brain. The feed remembers what it handed out, and `rewind()` hands all of it out again to the new run. ClaudeCodeBrain rewinds each time it starts a CLI, and the executor before it runs the fallback brain.
 
-Each brain records a note where the model got it: a `steer` entry in the execution trace, and one `steer` task event. A restarted run writes the entry into its own trace again and does not send the event again (`SteerFeed.reached_model`). The web client draws both as a line of the activity list. They are no part of the answer.
+Each brain records a note where the model got it: a `steer` entry in the execution trace, and one `steer` task event. A restarted run writes the entry into its own trace again and does not send the event again (`SteerFeed.reached_model`). The web client draws both as a block of their own in the turn, outside the activity list. They are no part of the answer.
 
 ## Model identity
 

@@ -14,7 +14,7 @@ This guide shows you how to change what the bot is doing: send it a note while i
 
 The bot reads the note at its next step and keeps the work it has done. A command that is running finishes first. Up to ten notes can wait for one task.
 
-In web chat, open the list of steps above the answer to see where the bot read your note. If the note is not there when the task has ended, it was probably not read.
+In web chat, your note stands below the answer until the bot reads it. Then it moves into the answer, to the point where it was read. If it is still below the answer when the task has ended, it was probably not read.
 
 If the bot is already writing its answer, it reads the note right after. On the Claude Code brain you then get both answers in one message, except from a scheduled job, which sends only the last. If that second answer fails, you get the first one with a line that says the note was not acted on. A note sent in the last moment of a task may not be read at all, and nothing tells you. Send it again as a normal message.
 

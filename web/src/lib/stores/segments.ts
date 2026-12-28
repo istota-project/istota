@@ -50,8 +50,8 @@ export type Segment =
   // answer and never dropped as short narration once the confirmed re-run
   // streams below it. `outcome` is unset while the question is open.
   | ({ kind: 'gate'; id: string; text: string } & GateRecord)
-  // A `!steer` note, at the point of the run where the model got it. Drawn as a
-  // line of the activity list, never as text of the turn.
+  // A `!steer` note, at the point of the run where the model got it. A block of
+  // its own, never the turn's answer.
   | { kind: 'steer'; id: string; text: string };
 
 /** What a question's card keeps beside its text. */
@@ -306,6 +306,11 @@ export interface ChatMessage {
   // User rows only: `'sms'` or `'whatsapp'` for a turn texted in rather than
   // typed here. Marked with the surface's icon and nothing else.
   via?: string;
+  // User rows only: a `!steer` note, and the task it was sent to. Where it is
+  // drawn is `placeSteerNotes`' decision.
+  steeredTaskId?: number;
+  // System rows only: the `msgId` of the note this command answer is about.
+  steerNoteId?: number;
   // False on a row the viewer may not delete: another member's in a shared
   // room. The server's own rule; absent means the delete would be accepted.
   deletable?: boolean;
@@ -680,6 +685,7 @@ export type RenderGroup =
   | { kind: 'prose'; id: string; text: string }
   | { kind: 'activity'; id: string; steps: Segment[] }
   | { kind: 'notice'; id: string; text: string }
+  | { kind: 'steer'; id: string; text: string }
   | ({ kind: 'gate'; id: string; text: string } & GateRecord);
 
 /** Reduce an assistant turn's ordered segments into the body's render groups —
@@ -690,8 +696,8 @@ export type RenderGroup =
  * length ≥ `threshold`) OR it is the final text segment (the canonical answer
  * always renders). Shorter intermediate text — lead-in narration — is dropped.
  * `thinking` never reaches the body (it folds into the activity cue). Runs of
- * consecutive `tool` and `steer` segments (including any short narration
- * skipped between them) coalesce into one `activity` group, so the chip count matches the
+ * consecutive `tool` segments (including any short narration skipped between
+ * them) coalesce into one `activity` group, so the chip count matches the
  * model's actual work phases.
  *
  * Pure — same input → same output — so it drives both the live stream and a
@@ -713,17 +719,18 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
     }
   };
   m.segments.forEach((s, i) => {
-    if (s.kind === 'tool' || (s.kind === 'steer' && s.text.trim())) {
+    if (s.kind === 'tool') {
       toolRun.push(s);
       return;
     }
-    if (s.kind === 'notice') {
-      // Always rendered, however short, and never coalesced into a chip: it is
-      // the one thing in the turn the reader has to see without expanding
-      // anything. Flushing first keeps it in true segment order.
+    if (s.kind === 'notice' || s.kind === 'steer') {
+      // Always rendered, however short, and never coalesced into a chip: the
+      // reader has to see it without expanding anything. A steer note is what
+      // they said themselves (ISSUE-1541). Flushing first keeps it in true
+      // segment order.
       if (s.text.trim()) {
         flushTools();
-        groups.push({ kind: 'notice', id: s.id, text: s.text });
+        groups.push({ kind: s.kind, id: s.id, text: s.text });
       }
       return;
     }
@@ -734,7 +741,6 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
       groups.push({ ...s });
       return;
     }
-    if (s.kind === 'steer') return;
     if (s.kind === 'thinking') return; // reasoning never renders in the body
     // A whitespace-only block never renders (mirrors isRenderable's
     // empty-settled suppression) — including an empty trailing answer, which
@@ -751,6 +757,82 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
   });
   flushTools();
   return groups;
+}
+
+/** The transcript's rows with each `!steer` note at the turn it was sent to. */
+export interface PlacedNotes {
+  rows: ChatMessage[];
+  /** By the turn's `cid`, then by `steer` segment id: the note's own row, which
+   * holds the full text and who wrote it. */
+  read: Map<number, Record<string, ChatMessage>>;
+  /** `cid`s of the rows drawn below their turn rather than at their own time. */
+  moved: Set<number>;
+}
+
+/** Whether a turn's `steer` text is this note. The turn holds an excerpt of a
+ * long one (`brain/_steering.note_excerpt`). */
+function isExcerptOf(excerpt: string, note: string): boolean {
+  const full = note.trim();
+  if (excerpt === full) return true;
+  return excerpt.endsWith('…') && full.startsWith(excerpt.slice(0, -1));
+}
+
+/** Decide where each `!steer` note is drawn (ISSUE-1541).
+ *
+ * The store sorts a note by when it was sent, which is above the whole turn it
+ * went to, and above the question of a turn that was approved. So a note the
+ * model got is drawn once, by the turn's own `steer` block, and one it has not
+ * got is drawn right below the turn. A turn that is not on screen moves
+ * nothing. The command's answer follows its note and goes with it. */
+export function placeSteerNotes(messages: ChatMessage[]): PlacedNotes {
+  const read: PlacedNotes['read'] = new Map();
+  const moved: PlacedNotes['moved'] = new Set();
+  if (!messages.some((m) => m.steeredTaskId != null)) return { rows: messages, read, moved };
+
+  const turns = new Map<number, ChatMessage>();
+  for (const m of messages) {
+    if (m.role === 'assistant' && m.taskId != null) turns.set(m.taskId, m);
+  }
+  const waiting = new Map<number, ChatMessage[]>();
+  const noteTurn = new Map<number, ChatMessage>();
+  const readNotes = new Set<number>();
+  const lifted = new Set<ChatMessage>();
+  for (const m of messages) {
+    const turn = m.steeredTaskId != null ? turns.get(m.steeredTaskId) : undefined;
+    if (!turn) continue;
+    lifted.add(m);
+    if (m.msgId != null) noteTurn.set(m.msgId, turn);
+    const taken = read.get(turn.cid) ?? {};
+    const block = turn.segments.find(
+      (s) => s.kind === 'steer' && !(s.id in taken) && isExcerptOf(s.text, m.text),
+    );
+    if (block) {
+      read.set(turn.cid, { ...taken, [block.id]: m });
+      if (m.msgId != null) readNotes.add(m.msgId);
+    } else {
+      waiting.set(turn.cid, [...(waiting.get(turn.cid) ?? []), m]);
+    }
+  }
+  for (const m of messages) {
+    if (m.steerNoteId == null) continue;
+    const turn = noteTurn.get(m.steerNoteId);
+    if (!turn) continue;
+    lifted.add(m);
+    if (readNotes.has(m.steerNoteId)) continue;
+    const below = waiting.get(turn.cid)!;
+    below.splice(below.findIndex((n) => n.msgId === m.steerNoteId) + 1, 0, m);
+  }
+
+  const rows: ChatMessage[] = [];
+  for (const m of messages) {
+    if (lifted.has(m)) continue;
+    rows.push(m);
+    for (const below of waiting.get(m.cid) ?? []) {
+      rows.push(below);
+      moved.add(below.cid);
+    }
+  }
+  return { rows, read, moved };
 }
 
 /** The whole of a message as markdown source, for a turn-level copy.

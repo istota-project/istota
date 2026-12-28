@@ -8781,6 +8781,8 @@ _CROSS_ROOM_COLUMNS = (
     # spine too (`web_app._SPINE_COLUMNS`), or a turn would read as external in
     # one view and ordinary in the other.
     "  m.origin_surface AS origin_surface, "
+    # The turn a `!steer` note was sent to. In the per-room spine too.
+    "  m.steered_task_id AS steered_task_id, "
     # The shared room a private reply is about (ISSUE-608), for the web chip.
     "  m.about_room_token AS about_room_token, "
     # The mail an assistant row sent into an email thread room (ISSUE-612).

@@ -57,9 +57,15 @@
     type Activation,
     type PointerSample,
   } from '$lib/components/chat/tapActivation';
+  import { startsNewDay } from '$lib/components/chat/dayDivider';
   import { getChatSession } from '$lib/stores/chat';
   import type { RoomPatch } from '$lib/api';
-  import { REPLY_EXCERPT_CHARS, isClientOnly, type MessageReply } from '$lib/stores/segments';
+  import {
+    REPLY_EXCERPT_CHARS,
+    isClientOnly,
+    placeSteerNotes,
+    type MessageReply,
+  } from '$lib/stores/segments';
   import { notifyError, notifyWarning, dismissNotice } from '@minot/ui/stores/notices';
   import { online, settledOnline } from '$lib/stores/connectivity';
   import { dropDraft } from '$lib/stores/drafts';
@@ -699,8 +705,8 @@
   const GROUP_WINDOW_MS = 5 * 60 * 1000;
   function isContinuation(i: number): boolean {
     if (i <= 0) return false;
-    const prev = $messages[i - 1];
-    const cur = $messages[i];
+    const prev = transcriptRows[i - 1];
+    const cur = transcriptRows[i];
     if (!prev || prev.role !== cur.role || cur.role === 'system') return false;
     // Each task's answer reads as its own message: a scheduled result can land
     // beside a live turn, and the task line that tells them apart is hover-only.
@@ -718,7 +724,7 @@
     if (prev.roomToken !== cur.roomToken) return false;
     // A message that opens a new day starts a fresh group (full header) under
     // the day divider, even from the same author within the window.
-    if (startsNewDay(i)) return false;
+    if (startsNewDay(transcriptRows, i, placed.moved)) return false;
     if (prev.createdAt && cur.createdAt) {
       const gap = new Date(cur.createdAt).getTime() - new Date(prev.createdAt).getTime();
       if (Number.isFinite(gap) && gap > GROUP_WINDOW_MS) return false;
@@ -731,30 +737,6 @@
   // days resolves "is this today or last month" without stamping a full date on
   // every bubble. Day boundaries use the viewer's local timezone, not UTC, so
   // "Today" matches the user's clock.
-  function localDayKey(iso: string): string | null {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return null;
-    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-  }
-  // True when message i is the first (rendered) message of its calendar day —
-  // i.e. its day differs from the previous message's (or it's the very first).
-  function startsNewDay(i: number): boolean {
-    const m = $messages[i];
-    const cur = m?.createdAt;
-    if (!cur) return false;
-    // A client-only row is a pending action, not a day in the history, and it
-    // is deliberately pinned below every server row (ISSUE-351). Its stamp is
-    // when it was typed — a restored queued entry keeps that for up to a week
-    // — so dating it draws "Yesterday" underneath today's conversation and the
-    // transcript reads as running backwards.
-    if (m && isClientOnly(m)) return false;
-    const curKey = localDayKey(cur);
-    if (!curKey) return false;
-    if (i === 0) return true;
-    const prev = $messages[i - 1]?.createdAt;
-    const prevKey = prev ? localDayKey(prev) : null;
-    return curKey !== prevKey;
-  }
   function dayLabel(iso: string): string {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '';
@@ -1035,7 +1017,13 @@
   // What the transcript's `{#each}` walks. Not `$messages` itself: over a store
   // Svelte redraws every row on each emission, while over a derived a row whose
   // object is unchanged is left alone.
-  const transcriptRows = $derived($messages);
+  // The Starred pane keeps a starred note's own row, which is what was starred.
+  const placed = $derived(
+    $view === 'starred'
+      ? { rows: $messages, read: undefined, moved: undefined }
+      : placeSteerNotes($messages),
+  );
+  const transcriptRows = $derived(placed.rows);
 
   // Auto-scroll to the newest message when the list changes — but only if we
   // were at the bottom before the change (a streamed delta, a new send, a
@@ -1115,7 +1103,10 @@
     const t = $scrollTarget;
     if (!t) return;
     tick().then(() => {
-      const el = listEl?.querySelector(`[data-cid="${t.cid}"]`) as HTMLElement | null;
+      // A steer note the model got has no row, only a block in its turn.
+      const el = listEl?.querySelector(
+        `[data-cid="${t.cid}"], [data-note-cid="${t.cid}"]`,
+      ) as HTMLElement | null;
       if (!el) return;
       // The row just paged in / room just switched — don't let the
       // stick-to-bottom effect fight the jump. The jump target is centered
@@ -1884,7 +1875,7 @@
               <div class="older-status begin">Beginning of conversation</div>
             {/if}
             {#each transcriptRows as message, i (message.cid)}
-              {#if message.createdAt && startsNewDay(i)}
+              {#if message.createdAt && startsNewDay(transcriptRows, i, placed.moved)}
                 <div class="day-divider" role="separator">
                   <span class="day-label">{dayLabel(message.createdAt)}</span>
                 </div>
@@ -1892,6 +1883,7 @@
               <Message
                 {message}
                 continuation={isContinuation(i)}
+                steerNotes={placed.read?.get(message.cid)}
                 {userName}
                 userId={userId ?? undefined}
                 {userAvatar}

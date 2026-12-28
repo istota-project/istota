@@ -58,7 +58,7 @@ A group's room has neither Hide nor Delete, and its settings are changed by [the
 | Held — not sent | It goes out only when you press Send |
 | Couldn't send. | The server refused it or did not answer. Retry sends it again |
 | Working…, with tool names | A task is answering |
-| "✓ N tool calls" | What the task did. Open it for the list. A note you sent with `!steer` is in it, where the bot read it |
+| "✓ N tool calls" | What the task did. Open it for the list |
 | Retried as #N | The failed or stopped turn was run again as that task |
 | Original message deleted | The message that this one replies to is gone |
 | A small dot | You have not read it yet |
