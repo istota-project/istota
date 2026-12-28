@@ -71,6 +71,7 @@ You can add a note to a task that is already running with `!steer` on the Claude
 - An approval opened from the bell shows its question and leads to the message in the chat.
 - On the Claude Code brain, errors such as "Prompt is too long" are reported as failures and no longer as the bot's answer.
 - A note sent with `!steer` is shown above the answer it changed and in the list of steps, and the bot no longer takes it for a new request.
+- A note sent with `!steer` no longer costs the running task its next step, piece of text or approval question in the live view and the stored activity.
 - Feeds: long articles are marked as read, `f` stars the open post, script code is no longer shown as text, and a post full of special characters no longer holds up the feed check.
 - Only users who have a devbox are offered it, so `npm`, `node` and `uv` work for everyone else.
 - The bot's browser gets through Cloudflare's challenge sooner, and watching it in the console no longer stops it from opening pages.

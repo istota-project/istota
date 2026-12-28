@@ -6798,6 +6798,11 @@ async def chat_task_events(
     """Snapshot of a task's events (web chat reconnect / late connect)."""
     await _authorize_task_access(task_id, user)
     events = await asyncio.to_thread(_load_task_events, task_id, since_seq, user["username"])
+    # The stream ends at `done`, so the snapshot does too: a stopped task's last
+    # attempt can still store its "retrying" notice after it (#1539).
+    end = next((i for i, e in enumerate(events) if e["kind"] == "done"), None)
+    if end is not None:
+        events = events[:end + 1]
     # Polling-fallback backstop: a terminal task whose `done` the client can't
     # reach (a crash that skipped finish()) gets a synthesized terminal frame so
     # the poll loop settles instead of spinning forever. Retries no longer reach

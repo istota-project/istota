@@ -2255,6 +2255,19 @@ class TestChatTaskActions:
         with db.get_db(mod._config.db_path) as c:
             assert db.get_task(c, tid).status == "cancelled"
 
+    async def test_the_snapshot_ends_at_done_as_the_stream_does(self, chat_client):
+        """#1539: the stopped attempt's late retry notice is stored after `done`."""
+        cookies = await _login(chat_client, "alice")
+        tid = await self._seed_task("alice", status="cancelled")
+        import istota.webui.app as mod
+        with db.get_db(mod._config.db_path) as c:
+            for kind in ("task_started", "cancelled", "done", "progress_text"):
+                db.append_task_event(c, tid, kind)
+        resp = await chat_client.get(
+            f"/istota/api/chat/tasks/{tid}/events", cookies=cookies)
+        assert [e["kind"] for e in resp.json()["events"]] == [
+            "task_started", "cancelled", "done"]
+
     async def test_cancel_during_the_retry_wait_ends_the_task(self, chat_client):
         """ISSUE-1485: the flag alone left the notice up and the retry scheduled."""
         import istota.webui.app as mod

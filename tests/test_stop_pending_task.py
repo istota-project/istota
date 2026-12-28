@@ -143,22 +143,24 @@ class TestTheRaceWithAWorker:
         self, config, monkeypatch,
     ):
         """The worker commits the requeue, then writes "retrying" from its own
-        counter. Losing `cancelled` to that seq would settle the turn as done."""
+        writer, during the stop or after it. Losing `cancelled` would settle the
+        turn as done."""
         task_id = _waiting_for_retry(config)
         worker = EventWriter(task_id, str(config.db_path))
-        resume = EventWriter._resume_seq
+        append = db.append_task_event
 
-        def _late_notice(self):
-            seq = resume(self)
-            worker.emit("progress_text", {"text": "retrying"})
+        def _append_then_late_notice(conn, tid, kind, *args, **kwargs):
+            seq = append(conn, tid, kind, *args, **kwargs)
+            if kind == "cancelled":
+                worker.emit("progress_text", {"text": "retrying"})
             return seq
 
-        monkeypatch.setattr(EventWriter, "_resume_seq", _late_notice)
+        monkeypatch.setattr(db, "append_task_event", _append_then_late_notice)
         with db.get_db(config.db_path) as conn:
             commands.stop_task(conn, config, task_id)
         worker.emit("progress_text", {"text": "retrying"})
-        assert [k for k in _event_kinds(config, task_id) if k != "progress_text"] == [
-            "cancelled", "done"]
+        assert _event_kinds(config, task_id) == [
+            "cancelled", "progress_text", "done", "progress_text"]
 
     def test_a_claimed_task_is_flagged_and_not_ended(self, config):
         task_id = _queued(config)

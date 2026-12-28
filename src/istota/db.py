@@ -4309,38 +4309,31 @@ def relabel_task_events_kind(
 
 def append_task_event(
     conn: sqlite3.Connection, task_id: int, kind: str, payload: dict | None = None,
-) -> int | None:
-    """Append a single event to a task's log from *outside* the running worker.
+    *, min_seq: int = 1, created_at: str | None = None,
+) -> int:
+    """Append one event to a task's log, commit, and return the ``seq`` it got.
 
-    The worker owns an in-memory ``EventWriter`` that increments ``seq`` per
-    emit; a foreign writer (the ``!steer`` command, running in the poller / web
-    process) can't share that counter, so it computes the next ``seq`` atomically
-    as ``MAX(seq)+1`` in one statement and inserts. A rare collision with the
-    live worker's concurrent insert (both picking the same ``seq``) raises
-    ``IntegrityError`` on ``UNIQUE(task_id, seq)``; we retry a few times, then
-    give up (best-effort, exactly like ``EventWriter._write_to_db``). Returns the
-    assigned ``seq`` on success, ``None`` if it couldn't be persisted.
+    The one insert into ``task_events``. The running worker's ``EventWriter``
+    and a writer outside it (``!steer``, a stop) share the log, so ``seq`` is
+    assigned here, inside the insert and so under the write lock: two writers
+    cannot be given the same number (#1539).
+
+    ``min_seq`` is the lowest ``seq`` to assign. ``EventWriter`` passes one above
+    its own last event, because the newest rows can have been pruned
+    (``text_delta``, ``thinking``) and a number at or below a client's resume
+    cursor is never sent to it.
     """
-    import json as _json
-
-    payload_json = _json.dumps(payload or {}, default=str)
-    for _ in range(5):
-        try:
-            row = conn.execute(
-                "INSERT INTO task_events (task_id, seq, kind, payload) "
-                "VALUES (?, "
-                "  (SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events WHERE task_id = ?), "
-                "  ?, ?) "
-                "RETURNING seq",
-                (task_id, task_id, kind, payload_json),
-            ).fetchone()
-            conn.commit()
-            return int(row[0]) if row else None
-        except sqlite3.IntegrityError:
-            # Seq collided with the live worker's concurrent emit — recompute.
-            continue
-    logger.debug("append_task_event gave up after seq collisions (task=%s)", task_id)
-    return None
+    row = conn.execute(
+        "INSERT INTO task_events (task_id, seq, kind, payload, created_at) "
+        "SELECT ?, MAX(COALESCE(MAX(seq), 0) + 1, ?), ?, ?, "
+        "  COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) "
+        "FROM task_events WHERE task_id = ? "
+        "RETURNING seq",
+        (task_id, min_seq, kind, json.dumps(payload or {}, default=str),
+         created_at, task_id),
+    ).fetchone()
+    conn.commit()
+    return int(row[0])
 
 
 # ---------------------------------------------------------------------------
