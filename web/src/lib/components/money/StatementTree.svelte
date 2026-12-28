@@ -10,6 +10,7 @@
     displayBalance,
     displayConverted,
     formatDecimal,
+    isEmptyRow,
     type AccountNode,
   } from '$lib/money/utils/accounts';
 
@@ -30,9 +31,7 @@
 
   let collapsed = $state(new Set<string>());
 
-  const tree = $derived(
-    buildTree(showEmpty ? rows : rows.filter((r) => (r['sum(position)'] || '').trim() !== '')),
-  );
+  const tree = $derived(buildTree(showEmpty ? rows : rows.filter((r) => !isEmptyRow(r))));
   const query = $derived(filter.trim().toLowerCase());
 
   function isOpen(node: AccountNode): boolean {

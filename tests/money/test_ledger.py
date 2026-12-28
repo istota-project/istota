@@ -735,3 +735,175 @@ class TestStatementsInTheLedgersCurrency:
         income = report(ledger, "income-statement", 2026)
         assert Decimal(income["results"][0]["converted"]) == Decimal("-4000")
         assert "translation" not in income
+
+
+_EUR_HEAD = """option "operating_currency" "USD"
+
+2026-01-01 open Assets:Bank
+2026-01-01 open Assets:Wise
+2026-01-01 open Income:Consulting
+2026-01-01 open Expenses:Food
+2026-01-01 open Expenses:Travel
+2026-01-01 open Expenses:Fees
+
+2026-01-01 price EUR 1.10 USD
+2026-03-01 price EUR 1.20 USD
+"""
+
+_EUR_MONTHS = """
+2026-02-02 * "Lunch"
+  Expenses:Food      40.98 USD
+  Assets:Bank
+2026-02-03 * "Paid"
+  Income:Consulting  -1350.00 EUR
+  Assets:Wise
+2026-02-04 * "Train"
+  Expenses:Travel    97.00 EUR
+  Assets:Wise
+2026-02-05 * "Taxi"
+  Expenses:Travel    12.00 USD
+  Assets:Bank
+2026-02-06 * "Fee"
+  Expenses:Fees      5.00 CHF
+  Assets:Wise
+2026-02-07 * "Fee"
+  Expenses:Fees      3.00 USD
+  Assets:Bank
+2026-03-02 * "Train"
+  Expenses:Travel    100.00 EUR
+  Assets:Wise
+"""
+
+
+class TestAmountsInSeveralCurrencies:
+    """bean-query lines currencies up in columns; an empty slot is not an amount (ISSUE-1540)."""
+
+    @pytest.mark.parametrize("read", [
+        run_bean_query,
+        lambda ledger, bql: _read_query(ledger, bql),
+    ], ids=["bean-query", "reader"])
+    def test_a_sum_names_only_what_it_holds(self, tmp_path, read):
+        ledger = _write(tmp_path, _EUR_HEAD + _EUR_MONTHS)
+        rows = read(ledger, "SELECT account, sum(position) WHERE month = 2 GROUP BY account")
+        assert {r["account"]: r["sum(position)"] for r in rows} == {
+            "Assets:Bank": "-55.98 USD",
+            "Assets:Wise": "-5.00 CHF, 1253.00 EUR",
+            "Expenses:Food": "40.98 USD",
+            "Expenses:Fees": "5.00 CHF, 3.00 USD",
+            "Expenses:Travel": "97.00 EUR, 12.00 USD",
+            "Income:Consulting": "-1350.00 EUR",
+        }
+
+    def test_lots_keep_their_cost_and_a_settled_account_is_empty(self, tmp_path):
+        ledger = _write(tmp_path, _EUR_HEAD + (
+            "2026-01-01 open Assets:Broker\n"
+            '2026-02-01 * "Buy"\n  Assets:Broker  3 VTI {100.00 USD}\n  Assets:Bank\n'
+            '2026-02-02 * "Buy"\n  Assets:Broker  4 VTI {90.00 USD}\n  Assets:Bank\n'
+            "2026-01-01 open Assets:Coins\n"
+            '2026-02-02 * "Buy"\n  Assets:Coins  2 AAA {10.00 USDT}\n  Assets:Wise  -20.00 USDT\n'
+            '2026-02-02 * "Buy"\n  Assets:Coins  1 AAA {10.00 USD}\n  Assets:Bank\n'
+            '2026-02-02 * "Settle"\n  Assets:Wise  20.00 USDT\n  Income:Consulting\n'
+            '2026-02-03 * "In"\n  Assets:Wise  9.00 EUR\n  Income:Consulting\n'
+            '2026-02-04 * "Out"\n  Assets:Wise  -9.00 EUR\n  Expenses:Food\n'
+        ))
+        rows = run_bean_query(ledger, "SELECT account, sum(position) GROUP BY account")
+        sums = {r["account"]: r["sum(position)"] for r in rows}
+        assert sums["Assets:Broker"] == "4 VTI {90.00 USD}, 3 VTI {100.00 USD}"
+        assert sums["Assets:Coins"] == "2 AAA {10.00 USDT}, 1 AAA {10.00 USD}"
+        assert sums["Assets:Wise"] == ""
+
+    def test_text_that_looks_like_an_empty_slot_is_kept(self, tmp_path):
+        ledger = _write(tmp_path, _EUR_HEAD + (
+            '\n2026-02-02 * "A,   , B" "x,  "\n  Expenses:Food  1.00 USD\n  Assets:Bank\n'
+        ))
+        row = run_bean_query(ledger, "SELECT payee, narration, sum(position) GROUP BY payee, narration")[0]
+        assert (row["payee"], row["narration"]) == ("A,   , B", "x,  ")
+
+
+def _read_query(ledger, bql):
+    with read_ledger(ledger) as reader:
+        return reader.query(bql)
+
+
+class TestCashFlowInTheLedgersCurrency:
+    """Each month and account in the operating currency (ISSUE-1540)."""
+
+    def _flow(self, ledger, year=2026):
+        answer = report(ledger, "cash-flow", year)
+        assert answer["status"] == "ok", answer
+        return answer, {(r["month"], r["account"]): r for r in answer["results"]}
+
+    @pytest.mark.parametrize("year", [2026, None])
+    def test_each_row_converts_at_its_postings_own_dates(self, tmp_path, year):
+        answer, rows = self._flow(_write(tmp_path, _EUR_HEAD + _EUR_MONTHS), year)
+        assert answer["operating_currency"] == "USD"
+        converted = {
+            key: Decimal(row["converted"]) for key, row in rows.items() if key[1] != "Expenses:Fees"
+        }
+        assert converted == {
+            ("2", "Expenses:Food"): Decimal("40.98"),
+            ("2", "Income:Consulting"): Decimal("-1485"),
+            ("2", "Expenses:Travel"): Decimal("118.70"),
+            ("3", "Expenses:Travel"): Decimal("120"),
+        }
+        assert all(row["unconverted"] == [] for key, row in rows.items() if key[1] != "Expenses:Fees")
+
+    def test_an_amount_with_no_rate_is_named_beside_what_converted(self, tmp_path):
+        _answer, rows = self._flow(_write(tmp_path, _EUR_HEAD + _EUR_MONTHS))
+        fees = rows["2", "Expenses:Fees"]
+        assert Decimal(fees["converted"]) == Decimal("3")
+        assert fees["unconverted"] == ["5.00 CHF"]
+
+    def test_only_the_asked_year_counts(self, tmp_path):
+        ledger = _write(tmp_path, _EUR_HEAD + _EUR_MONTHS + (
+            '2027-02-04 * "Train"\n  Expenses:Travel  10.00 EUR\n  Assets:Wise\n'
+        ))
+        _answer, rows = self._flow(ledger, 2027)
+        assert [(key, Decimal(r["converted"])) for key, r in rows.items()] == [
+            (("2", "Expenses:Travel"), Decimal("12")),
+        ]
+
+    def test_one_currency_runs_no_conversion_query(self, tmp_path):
+        ledger = _write(tmp_path, _BALANCE_SHEET_LEDGER)
+        with patch.object(LedgerReader, "query", autospec=True, side_effect=LedgerReader.query) as spy:
+            answer = report(ledger, "cash-flow", 2025)
+        assert spy.call_count == 1
+        assert answer["operating_currency"] == "USD"
+        assert all("converted" not in row for row in answer["results"])
+
+
+@pytest.mark.parametrize("read, accounts", [
+    (lambda ledger: account_statement(ledger, 2026, today=date(2026, 7, 1)), "accounts"),
+    (lambda ledger: report(ledger, "balance-sheet", 2026), "results"),
+], ids=["statement", "report"])
+def test_shares_alone_have_no_currency_translation(tmp_path, read, accounts):
+    # The purchase balances within beancount's tolerance, not exactly, and the
+    # points have no cost: neither is an effect of exchange rates.
+    ledger = _write(tmp_path, (
+        'option "operating_currency" "USD"\n\n'
+        "2026-01-01 open Assets:Bank\n2026-01-01 open Assets:Broker\n2026-01-01 open Assets:Points\n"
+        "2026-01-01 open Equity:Opening\n\n"
+        '2026-02-02 * "Buy"\n  Assets:Broker  1.234 VTI {101.37 USD}\n  Assets:Bank  -125.09 USD\n'
+        '2026-02-03 * "Gift"\n  Assets:Points  10 PTS\n  Equity:Opening\n'
+    ))
+    answer = read(ledger)
+    assert "translation" not in answer and "translation_unavailable" not in answer
+    assert answer["rate_date"]
+    points = next(r for r in answer[accounts] if r["account"] == "Assets:Points")
+    assert points["unconverted"] == ["10 PTS"]
+
+
+def test_a_ledger_holding_shares_carries_figures_at_cost(tmp_path):
+    # A share count cannot be added to dollars, so a ticker needs the figures
+    # as a second currency does (ISSUE-1540).
+    ledger = _write(tmp_path, (
+        'option "operating_currency" "USD"\n\n'
+        "2026-01-01 open Assets:Bank\n2026-01-01 open Assets:Broker\n2026-01-01 open Income:Pay\n\n"
+        '2026-02-01 * "Pay"\n  Assets:Bank  1000.00 USD\n  Income:Pay\n'
+        '2026-02-02 * "Buy"\n  Assets:Broker  3 VTI {100.00 USD}\n  Assets:Bank\n'
+        "2026-03-01 price VTI 150.00 USD\n"
+    ))
+    answer = account_statement(ledger, 2026, today=date(2026, 7, 1))
+    assert _converted(answer) == {
+        "Assets:Bank": Decimal("700"), "Assets:Broker": Decimal("300"), "Income:Pay": Decimal("-1000"),
+    }

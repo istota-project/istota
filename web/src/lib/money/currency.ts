@@ -11,6 +11,11 @@ export function currencySuffix(currency: string | null | undefined): string | un
 
 const SYMBOLS: Record<string, string> = { USD: '$', EUR: '€', GBP: '£' };
 
+/** The symbol of a currency that has one of its own here, else nothing. */
+export function currencySymbol(currency: string): string {
+  return SYMBOLS[currency] ?? '';
+}
+
 /**
  * An invoice amount as the invoice prints it: `$1,200.00`, `€1,200.00`, or
  * `CHF 1,200.00`. The client copy of `invoicing.format_money`: a symbol only

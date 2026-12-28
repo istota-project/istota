@@ -287,6 +287,23 @@ def _facts(entries, errors, options) -> dict:
     }
 
 
+def _format_inventory(renderer, value) -> str:
+    """The positions an inventory holds, as ``97.00 EUR, 12.00 USD``.
+
+    beanquery gives every currency of the result a column of its own, padded
+    to line up in a table, so a row without one kept that column's comma.
+    """
+    positions = sorted(value.get_positions(), key=renderer.positionsortkey)
+    texts = (renderer.renderers[pos.units.currency].format(pos) for pos in positions)
+    return ", ".join(" ".join(text.split()).replace("{ ", "{").replace(" }", "}") for text in texts)
+
+
+def _install_inventory_format() -> None:
+    from beanquery.query_render import InventoryRenderer
+
+    InventoryRenderer.format = _format_inventory
+
+
 def serve(path: str) -> int:
     """Load ``path`` once, then answer each JSON query line on stdin with a JSON line."""
     from beanquery.shell import BQLShell
@@ -299,6 +316,7 @@ def serve(path: str) -> int:
         answers.flush()
 
     install()
+    _install_inventory_format()
     _begin(path)
     try:
         shell = BQLShell("beancount:" + path, io.StringIO(), False, False, "csv", errors=False)
@@ -353,6 +371,8 @@ def main(argv: list[str]) -> int:
             print(reason or "no query given", file=sys.stderr)
             return 2
         from beanquery.shell import main as command
+
+        _install_inventory_format()
     install()
     _begin(args[0])
     try:

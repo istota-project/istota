@@ -61,14 +61,16 @@ async function apiFetch<T>(
   }
 }
 
-export interface AccountRow {
+export interface PositionRow {
   account: string;
   'sum(position)': string;
-  /** The account in the ledger's operating currency, a decimal string; null when nothing in it converted. Present only when the ledger holds another currency. */
+  /** The row in the ledger's operating currency, a decimal string; null when nothing in it converted. Present only when the ledger holds anything else. */
   converted?: string | null;
   /** Native amounts left out of `converted` for want of a rate or a cost. */
   unconverted?: string[];
 }
+
+export type AccountRow = PositionRow;
 
 export interface AccountsResponse {
   status: string;
@@ -76,7 +78,7 @@ export interface AccountsResponse {
   operating_currency?: string | null;
   /** The date balance-sheet accounts convert at; present when the conversion ran. */
   rate_date?: string;
-  /** The unrealized currency translation, in ledger sign (a gain is negative). */
+  /** The unrealized currency translation, in ledger sign (a gain is negative); null when it lacks a rate, absent with no second currency. */
   translation?: string | null;
   translation_unavailable?: string[];
 }
@@ -181,11 +183,9 @@ export async function getReport(
   return apiFetch<ReportResponse>(`/report/${type}${qs ? '?' + qs : ''}`);
 }
 
-export interface CashFlowRow {
+export interface CashFlowRow extends PositionRow {
   year: string;
   month: string;
-  account: string;
-  'sum(position)': string;
 }
 
 export interface CashFlowResponse {
@@ -194,6 +194,7 @@ export interface CashFlowResponse {
   year: number;
   row_count: number;
   results: CashFlowRow[];
+  operating_currency?: string | null;
 }
 
 export async function getCashFlow(opts?: {
