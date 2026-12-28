@@ -368,7 +368,7 @@ stdlib-only leaf, imports nothing from istota.
 
 ## lib/approval_question.py
 
-Whether an answer asks its user to approve something, and which paragraph does. `asks_for_confirmation` and `approval_question_candidate` are the scheduler's park decision (`.claude/rules/scheduler.md`, "Success"); `asking_paragraph` names the paragraph they decided on, for the bell, which cannot show a long answer whole (#1526). Moved out of `scheduler.py` because the bell renders in the web process, which must not import the scheduler, and a second rule for "where is the question" missed bold, `Please confirm …:` and a draft with questions of its own.
+Whether an answer asks its user to approve something, and which paragraph does. `asks_for_confirmation` and `approval_question_candidate` are the scheduler's park decision (`.claude/rules/scheduler.md`, "Success"); `asking_paragraph` names the paragraph they decided on, for the bell, which cannot show a long answer whole (#1526). `asking_part` is the answer from that paragraph to its end, for the web approval card, which leaves the rest in the conversation; it also takes any question near the end, for a declared ask in words the rule does not know. Moved out of `scheduler.py` because the bell renders in the web process, which must not import the scheduler, and a second rule for "where is the question" missed bold, `Please confirm …:` and a draft with questions of its own.
 
 stdlib-only leaf, imports nothing from istota.
 

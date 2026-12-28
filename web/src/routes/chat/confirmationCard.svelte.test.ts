@@ -190,6 +190,43 @@ describe('a declared approval action (#1345)', () => {
 });
 
 describe('where the per-task value comes from', () => {
+  it('holds the request alone, under the answer it closes', async () => {
+    await show(
+      'email',
+      parked(9, {
+        approvalAction: 'Publish two edits',
+        segments: [
+          {
+            kind: 'gate',
+            id: 'g1',
+            text: 'Two edits are ready.\n\nShould I publish them?',
+            question: 'Should I publish them?',
+            action: 'Publish two edits',
+          },
+        ],
+      }),
+    );
+    const answer = card()!.previousElementSibling!;
+    expect(answer.matches('.body.markdown')).toBe(true);
+    expect(answer.textContent?.trim()).toBe('Two edits are ready.');
+    expect(card()!.querySelector('.body')?.textContent?.trim()).toBe('Should I publish them?');
+    expect(card()!.textContent).toContain('Approval asked for: Publish two edits');
+  });
+
+  it('holds only the action where the answer asks nothing in words', async () => {
+    await show(
+      'email',
+      parked(9, {
+        segments: [
+          { kind: 'gate', id: 'g1', text: 'Ready.', question: '', action: 'Publish two edits' },
+        ],
+      }),
+    );
+    expect(card()!.querySelector('.body')).toBeNull();
+    expect(card()!.previousElementSibling?.textContent?.trim()).toBe('Ready.');
+    expect(buttons()).toEqual(['Approve', 'Decline']);
+  });
+
   it('reads the declared action off the frame', () => {
     const live = parked(15, { confirmation: false, segments: [], text: '' });
     applyEvent(live, 'confirmation', {

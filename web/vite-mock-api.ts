@@ -1191,7 +1191,8 @@ let mockChatTaskSeq = 1000;
       224,
       'renew the domain',
       {
-        question: 'It renews for two years at 24 euros a year. Shall I pay for it?',
+        question:
+          "The domain runs out on the 14th. I compared the renewal with moving it.\n\n**What changes**\n\n1. **Price:** 24 euros a year, up from 19. The first year of a move costs 12.\n2. **Mail:** a move breaks the mail records for up to a day, and a renewal touches nothing.\n\n**Checks**\n\n- **Card:** the one named Household is valid until next May.\n- **Automatic renewal:** it is on, and it would charge the old card.\n\nThe contact address on the account is still the old one.\n\nShould I renew it for two years and turn automatic renewal off? I'd keep it where it is unless you want to move it.",
         action:
           'Renew example.com for two years, 48 euros in total, from the card named Household, and turn automatic renewal off afterwards',
         answer: 'Renewed for two years. Automatic renewal is off.',
@@ -1647,6 +1648,7 @@ function mockGateTaskEvents(task: MockChatTask, gate: MockGate) {
   stream(gate.question);
   const card = {
     prompt: gate.question,
+    ...mockCardQuestion(gate.question),
     ...(gate.action ? { approval_action: gate.action } : {}),
   };
   const approved = gate.outcome === 'approved';
@@ -1671,6 +1673,13 @@ function mockGateTaskEvents(task: MockChatTask, gate: MockGate) {
   return events;
 }
 
+/** The part of the answer its card holds. The server finds the paragraph that
+ * asks (`confirmations.card_question`); here it is the last one. */
+function mockCardQuestion(text: string) {
+  const cut = text.lastIndexOf('\n\n');
+  return cut < 0 ? {} : { question: text.slice(cut + 2) };
+}
+
 function mockAnsweredAt(task: MockChatTask, gate: MockGate) {
   return new Date(task.createdAt + (gate.answeredAfterMs ?? 0)).toISOString();
 }
@@ -1690,6 +1699,7 @@ function mockGateRow(t: MockChatTask, gate: MockGate) {
       {
         kind: 'gate',
         text: gate.question,
+        ...mockCardQuestion(gate.question),
         ...(gate.action ? { action: gate.action } : {}),
         ...(parked ? {} : { outcome: gate.outcome, answered_at: mockAnsweredAt(t, gate) }),
       },
@@ -2192,9 +2202,16 @@ function mockFinishedTurn(t: MockChatTask): { user: any; assistant: any } {
   const segments: { kind: string; text: string; [key: string]: unknown }[] = [];
   for (const e of evs) {
     if (e.kind === 'confirmed') {
-      const { prompt, approval_action: action, answered_at } = e.payload as any;
+      const { prompt, question, approval_action: action, answered_at } = e.payload as any;
       if (segments.at(-1)?.kind === 'text') segments.pop();
-      segments.push({ kind: 'gate', text: prompt, action, answered_at, outcome: 'approved' });
+      segments.push({
+        kind: 'gate',
+        text: prompt,
+        question,
+        action,
+        answered_at,
+        outcome: 'approved',
+      });
     } else if (e.kind === 'text_delta') {
       const last = segments[segments.length - 1];
       if (last && last.kind === 'text') last.text += (e.payload as any).text;
@@ -3189,7 +3206,8 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       variant,
       gate: /\bapproval\b/i.test(text)
         ? {
-            question: 'This sends the invitation to 12 people. Shall I go ahead?',
+            question:
+              'I took the 12 addresses from the guest list and left out the two who said no.\n\nThis sends the invitation to 12 people. Shall I go ahead?',
             action: 'Send the invitation to 12 people',
             answer: 'Sent to all 12. I will collect the replies here.',
           }

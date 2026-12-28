@@ -116,6 +116,7 @@ def trace_for_others(raw: str | None) -> str | None:
 def trace_with_gate(
     prior_trace: str | None, trace: str | None, *, prompt: str | None = None,
     action: str | None = None, private: bool = False, asked: str | None = None,
+    preview: bool = False,
 ) -> str | None:
     """An attempt's trace with the work of the parks before it kept in front.
 
@@ -141,6 +142,9 @@ def trace_with_gate(
     without the text between them; the question stays in
     ``tasks.confirmation_prompt`` and wherever it was asked. ``asked`` is the
     key of that row (`private_replies.question_key`), which pairs the two.
+
+    ``preview`` marks a prompt that is a hold's preview and not the model's
+    answer, for :func:`card_question`.
     """
     prior = _trace_entries(prior_trace) or []
     cut = 0
@@ -170,6 +174,8 @@ def trace_with_gate(
             gate["action"] = action
         if asked:
             gate["asked"] = asked
+        if preview:
+            gate["preview"] = True
         body.append(gate)
     return json.dumps(prefix + body)
 
@@ -208,6 +214,24 @@ def gates_of(execution_trace: str | None) -> list[dict]:
     """The questions a stored trace holds, oldest first."""
     return [e for e in _trace_entries(execution_trace) or []
             if isinstance(e, dict) and e.get("type") == GATE_TRACE_TYPE]
+
+
+def card_question(text: str, *, action: str | None, preview: bool) -> str | None:
+    """The end of ``text`` that belongs in the approval card, or None for all
+    of it. A park stores the whole answer, and only its request is a question.
+
+    ``""`` where the answer asks nothing in words and ``action`` says what was
+    asked for. A ``preview`` is never cut: it holds a message somebody wrote,
+    whose own words must not decide what the card shows of it.
+    """
+    from istota.lib.approval_question import asking_part
+
+    if preview or text == PRIVATE_GATE_TEXT:
+        return None
+    asking = asking_part(text)
+    if asking is None:
+        return "" if action else None
+    return None if asking.strip() == text.strip() else asking
 
 
 def gate_record(gate: dict) -> dict:

@@ -811,7 +811,7 @@
     approvalAction={record?.action ?? (open ? message.approvalAction : null)}
     outcome={open ? null : record?.outcome}
     answeredAt={record?.answeredAt}
-    children={gate ? questionText : undefined}
+    children={gate?.text.trim() ? questionText : undefined}
   />
   {#snippet questionText()}
     <div class="body markdown">
@@ -1221,8 +1221,9 @@
             </div>
           {:else if g.kind === 'gate'}
             <!-- The question the turn parked on (ISSUE-592). It stays where it
-					     was asked, with the answer in it, so the work streamed after
-					     an approval reads as a continuation. -->
+					     was asked, with the decision in it, so the work streamed after
+					     an approval reads as a continuation. The rest of the answer
+					     is a prose group above it (`renderGroups`). -->
             {@render question(g)}
           {:else}
             <div class="body markdown">

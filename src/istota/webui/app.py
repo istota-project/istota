@@ -6713,6 +6713,14 @@ def _load_task_events(
             for ev in events:
                 if ev["kind"] == "confirmation":
                     ev["payload"] = {**(ev["payload"] or {}), **cards.get(task_id, {})}
+        for ev in events:
+            if ev["kind"] in ("confirmation", "confirmed"):
+                payload = ev["payload"] or {}
+                question = confirmations.card_question(
+                    str(payload.get("prompt") or ""), action=payload.get("approval_action"),
+                    preview=payload.get("preview") is True)
+                if question is not None:
+                    ev["payload"] = {**payload, "question": question}
         return events
 
 
@@ -12282,6 +12290,17 @@ def _settle_gates(segments: list[dict], status: str) -> None:
             seg["outcome"] = outcome
 
 
+def _gate_segment(gate: dict, text: str) -> dict:
+    """A trace's gate entry as the segment its card is drawn from. ``question``
+    is the end of ``text`` the card holds, left out where that is all of it."""
+    from istota import confirmations
+    record = confirmations.gate_record(gate)
+    question = confirmations.card_question(
+        text, action=record.get("action"), preview=gate.get("preview") is True)
+    return {"kind": "gate", "text": text, **record,
+            **({} if question is None else {"question": question})}
+
+
 def _trace_segments(
     execution_trace: str | None,
     actions_taken: str | None,
@@ -12338,8 +12357,7 @@ def _trace_segments(
                     elif etype == STEER_TRACE_TYPE:
                         segments.append({"kind": "steer", "text": e.get("text") or ""})
                     elif etype == confirmations.GATE_TRACE_TYPE:
-                        segments.append({"kind": "gate", "text": e.get("text") or "",
-                                         **confirmations.gate_record(e)})
+                        segments.append(_gate_segment(e, e.get("text") or ""))
                     # cm_boundary (and anything else) is skipped.
                 _settle_gates(segments, status)
         except (ValueError, TypeError):
@@ -12459,7 +12477,8 @@ def _assistant_message_dict(
             # The card below it approves, so the open question reads whole here
             # even where the stored entry only says that one was asked.
             if out["segments"] and out["segments"][-1]["kind"] == "gate":
-                out["segments"][-1]["text"] = text
+                out["segments"][-1] = _gate_segment(
+                    confirmations.gates_of(trace)[-1], text)
         return out
     out = {
         "role": "assistant", "text": text,
