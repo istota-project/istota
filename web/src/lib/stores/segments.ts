@@ -316,6 +316,8 @@ export interface ChatMessage {
   deletable?: boolean;
   /** Drawn by the server from its finished task, so deleted by `taskId`. */
   unstored?: boolean;
+  /** Its task is gone, so Retry has nothing to run again. */
+  taskGone?: boolean;
   // The shared room a private reply in the viewer's own room is about
   // (ISSUE-608). `name` is null when the viewer has left that room.
   aboutRoom?: { token: string; name: string | null };
@@ -420,7 +422,8 @@ const wasDeclined = (m: ChatMessage) => {
  * is the commonest case, and the server holds the refusal rules. A declined
  * turn did not fail, so nothing offers to go on with it.
  */
-export const isRetryableTurn = (m: ChatMessage) => isStoppedTurn(m) && !wasDeclined(m);
+export const isRetryableTurn = (m: ChatMessage) =>
+  isStoppedTurn(m) && !m.taskGone && !wasDeclined(m);
 
 /**
  * Whether the server can delete this row: a stored one by its id, or one

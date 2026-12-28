@@ -4895,6 +4895,8 @@ export interface ChatHistoryMessage {
   deletable?: boolean;
   /** A finished turn's row drawn from its task: no `msg_id`, deleted by `task_id`. */
   unstored?: boolean;
+  /** The row's task was deleted by retention, so there is nothing to retry. */
+  task_gone?: boolean;
   // A private reply about a shared room (ISSUE-608), in the viewer's own
   // private room. `name` is null when the viewer is no longer in that room,
   // and the chip then names nothing and opens nothing.
@@ -6127,6 +6129,15 @@ export function editOutboundDraft(draftId: number, body: string): Promise<DraftA
   });
 }
 
+/** What the confirm and cancel routes say of the question they were sent about.
+ *  `outcome` is how it closed, which for a card that outlived its question is
+ *  not the button just pressed. Absent where nothing closed. */
+export interface ChatTaskAnswer {
+  status: string;
+  outcome?: ApprovalOutcome;
+  answered_at?: string;
+}
+
 /** `room` is the room the card rendered in. A relay question, room post or
  *  guest proposal is approved only from the private room showing its
  *  preview, and the server answers 409 without it (#624). */
@@ -6134,16 +6145,15 @@ export function confirmChatTask(
   taskId: number,
   room?: string,
   digest?: string,
-): Promise<{ status: string }> {
+): Promise<ChatTaskAnswer> {
   // With a digest the route is the bell's (#633): it approves exactly the
   // preview the digest names and takes no room.
   if (digest) {
-    return apiFetch<{ status: string }>(
-      `/chat/tasks/${taskId}/confirm/${encodeURIComponent(digest)}`,
-      { method: 'POST' },
-    );
+    return apiFetch<ChatTaskAnswer>(`/chat/tasks/${taskId}/confirm/${encodeURIComponent(digest)}`, {
+      method: 'POST',
+    });
   }
-  return apiFetch<{ status: string }>(`/chat/tasks/${taskId}/confirm`, {
+  return apiFetch<ChatTaskAnswer>(`/chat/tasks/${taskId}/confirm`, {
     method: 'POST',
     ...(room
       ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ room }) }
@@ -6151,8 +6161,8 @@ export function confirmChatTask(
   });
 }
 
-export function cancelChatTask(taskId: number): Promise<{ status: string }> {
-  return apiFetch<{ status: string }>(`/chat/tasks/${taskId}/cancel`, { method: 'POST' });
+export function cancelChatTask(taskId: number): Promise<ChatTaskAnswer> {
+  return apiFetch<ChatTaskAnswer>(`/chat/tasks/${taskId}/cancel`, { method: 'POST' });
 }
 
 export interface RetryTaskResult {

@@ -94,6 +94,12 @@ describe('a failed turn', () => {
     expect(buttons(container)).toEqual(['Retry']);
   });
 
+  it('offers nothing once the task is gone', () => {
+    const kept = failedTurn({ error: undefined, status: 'cancelled', taskGone: true });
+    const { container } = mount(kept, { onRetryTask: noop });
+    expect(buttons(container)).toEqual([]);
+  });
+
   it('offers Continue only when the turn took steps', async () => {
     const seen: string[] = [];
     const withSteps = failedTurn({

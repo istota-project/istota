@@ -1715,6 +1715,52 @@ function mockCloseGate(task: MockChatTask, outcome: NonNullable<MockGate['outcom
   task.gate!.answeredAfterMs = Date.now() - task.createdAt;
 }
 
+/** What the real confirm and cancel routes say of the question answered. */
+function mockAnswered(asked: MockChatTask | undefined, taskId: number) {
+  const gate = asked?.gate;
+  if (!asked || !gate?.outcome) return {};
+  return {
+    task_id: taskId,
+    outcome: gate.outcome,
+    answered_at: new Date(asked.createdAt + (gate.answeredAfterMs ?? 0)).toISOString(),
+  };
+}
+
+/** A declined turn whose task retention has deleted: the question kept on the
+ * user's message, with nothing left to run again. */
+function mockKeptRefusal() {
+  const at = new Date(Date.now() - 9 * 86_400_000).toISOString();
+  const answered = new Date(Date.now() - 9 * 86_400_000 + 95_000).toISOString();
+  const text = 'I can cancel the old hosting plan now. Shall I go ahead?';
+  return [
+    {
+      role: 'user',
+      text: 'cancel the old hosting plan',
+      task_id: 40001,
+      created_at: at,
+      msg_id: 900001,
+    },
+    {
+      role: 'assistant',
+      text: '',
+      task_id: 40001,
+      status: 'cancelled',
+      created_at: at,
+      unstored: true,
+      task_gone: true,
+      segments: [
+        {
+          kind: 'gate',
+          text,
+          action: 'Cancel the hosting plan',
+          outcome: 'declined',
+          answered_at: answered,
+        },
+      ],
+    },
+  ];
+}
+
 /** Questions about other rooms, asked in this one: a row each, with its card. */
 function mockPrivateParks() {
   const row = (id: number, minutes: number, text: string, rest: object) => ({
@@ -3040,7 +3086,10 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
         active = { id: t.id, status: 'running' };
       }
     }
-    if (room.token === 'web-carol-approvals' && !before) messages.push(...mockPrivateParks());
+    if (room.token === 'web-carol-approvals' && !before) {
+      messages.unshift(...mockKeptRefusal());
+      messages.push(...mockPrivateParks());
+    }
     // active_tasks resume only on the first load; an older page carries none.
     return {
       messages,
@@ -3183,7 +3232,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     if (asked?.gate && !asked.gate.outcome) {
       mockCloseGate(asked, answerMatch[2] === 'confirm' ? 'approved' : 'declined');
     }
-    return { status: 'ok' };
+    return { status: 'ok', ...mockAnswered(asked, Number(answerMatch[1])) };
   }
 
   if (path === '/istota/api/chat/attachments' && method === 'POST') {

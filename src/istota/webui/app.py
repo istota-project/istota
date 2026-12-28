@@ -6689,13 +6689,15 @@ def _load_task_events(
             return events
         # An answered question carries what its stored gate entry kept. The
         # frames and the entries are both one per park, so they pair from the end.
-        asked = [ev for ev in db.get_task_events(conn, task_id, 0)
-                 if ev["kind"] in ("confirmation", "confirmed")]
-        records = {
-            frame["seq"]: confirmations.gate_record(gate)
-            for frame, gate in zip(
-                reversed(asked), reversed(confirmations.gates_of(task.execution_trace)))
-        } if any(ev["kind"] == "confirmed" for ev in events) else {}
+        records = {}
+        if any(ev["kind"] == "confirmed" for ev in events):
+            asked = db.get_task_events(
+                conn, task_id, 0, kinds=("confirmation", "confirmed"))
+            records = {
+                frame["seq"]: confirmations.gate_record(gate)
+                for frame, gate in zip(
+                    reversed(asked), reversed(confirmations.gates_of(task.execution_trace)))
+            }
         for ev in events:
             if ev["kind"] == "confirmed":
                 record = records.get(ev["seq"], {})
@@ -7018,7 +7020,7 @@ def _room_events_batch(
             [r["task_id"] for r in rows[:want]],
         ) if len(rows) <= want else {}
         hidden_traces = _traces_hidden(
-            conn, username, _answer_turns(rows[:want]),
+            conn, username, _answer_turns(rows[:want], username),
         ) if len(rows) <= want else set()
     truncated = len(rows) > want
     events: list[dict] = []
@@ -12378,11 +12380,44 @@ def _task_duration_seconds(started_at: str | None, completed_at: str | None) -> 
     return round(delta, 1) if delta >= 0 else None
 
 
-def _answer_turns(rows) -> list[tuple[str, int]]:
-    """The `_traces_hidden` pairs of the answers among cross-room rows. A row
-    whose task is gone has no trace to hide."""
-    return [(r["room_token"], r["task_id"]) for r in rows
-            if r["role"] == "assistant" and r["status"] is not None]
+def _kept_approval(row) -> dict | None:
+    """The questions a turn asked, for a row whose task retention deleted
+    (`rooms.approval_records`). While the task is there they are read off it."""
+    from istota.rooms import approval_records
+
+    if _row_get(row, "status") is not None:
+        return None
+    return approval_records.parse(_row_get(row, "approval"))
+
+
+def _answer_turns(rows, viewer: str, room_token: str | None = None) -> list[tuple[str, int]]:
+    """The `_traces_hidden` pairs of the answers among store rows, all of
+    ``room_token`` where it is given. A row whose task is gone has only its
+    kept questions to hide, and ``viewer``'s own are never hidden: the record
+    names them where the deleted task no longer can."""
+    out = []
+    for r in rows:
+        if r["role"] != "assistant" or r["task_id"] is None:
+            continue
+        kept = _kept_approval(r)
+        if r["status"] is not None or (kept is not None and kept["user_id"] != viewer):
+            out.append((room_token or r["room_token"], r["task_id"]))
+    return out
+
+
+def _unanswered_turn(row, viewer: str) -> dict | None:
+    """The answer half of a turn whose question closed with no answer, once its
+    task is gone: the card on the user's own message, for them alone, in the
+    shape the gap-fill draws while the task is there. ``task_gone`` tells the
+    client there is nothing left to run again."""
+    kept = _kept_approval(row)
+    if kept is None or kept["user_id"] != viewer:
+        return None
+    turn = _assistant_message_dict(
+        {"task_id": row["task_id"], "created_at": row["created_at"], "approval": row["approval"]},
+        str(kept.get("text") or ""), str(kept.get("status") or "cancelled"), viewer=viewer,
+    )
+    return {**turn, "unstored": True, "task_gone": True}
 
 
 def _assistant_message_dict(
@@ -12393,7 +12428,8 @@ def _assistant_message_dict(
     enrichment columns (status / actions_taken / execution_trace / started_at /
     completed_at / model_used) — a `messages`⋈`tasks` row or a `tasks` row. When
     the task has been retention-deleted those columns are NULL and the turn
-    degrades to a plain `text` bubble. `_row_get` tolerates either source.
+    degrades to a `text` bubble under any questions it asked
+    (`_kept_approval`). `_row_get` tolerates either source.
 
     ``trace_hidden`` (`_traces_hidden`) gives that same plain bubble while the
     task is still there. ``viewer`` reads the questions the turn asked only when
@@ -12403,7 +12439,11 @@ def _assistant_message_dict(
         status = "completed"
     created_at = _turn_created_at(row)
     trace = None if trace_hidden else _row_get(row, "execution_trace")
-    if trace and (viewer is None or _row_get(row, "task_user_id") != viewer):
+    owner = _row_get(row, "task_user_id")
+    kept = None if trace_hidden else _kept_approval(row)
+    if kept is not None:
+        trace, owner = json.dumps(kept["trace"]), kept["user_id"]
+    if trace and (viewer is None or owner != viewer):
         trace = confirmations.trace_for_others(trace)
     actions = None if trace_hidden else _row_get(row, "actions_taken")
     if confirmation:
@@ -12758,6 +12798,7 @@ _SPINE_COLUMNS = (
     "  m.steered_task_id AS steered_task_id, "
     "  m.about_room_token AS about_room_token, m.outgoing_mail AS outgoing_mail, "
     "  m.received_mail AS received_mail, m.location_shares AS location_shares, "
+    "  m.approval AS approval, "
     # Truncated here rather than in the dict builder, matching the cross-room
     # fragment: no read path needs more of the parent than the excerpt cap.
     # The literal must track `_REPLY_EXCERPT_CHARS` below.
@@ -13464,9 +13505,7 @@ def _chat_room_messages(
         ).get(token)
         # The aux rows are the viewer's own tasks, so only the spine asks.
         hidden_traces = _traces_hidden(
-            conn, username,
-            [(token, r["task_id"]) for r in msg_rows
-             if r["role"] == "assistant" and r["status"] is not None],
+            conn, username, _answer_turns(msg_rows, username, token),
         )
 
         # 4. Paging metadata: the page's oldest spine (or aux-only) row gives the
@@ -13544,6 +13583,8 @@ def _chat_room_messages(
         if about is not None:
             d["about_room"] = about
         messages.append(d)
+        if r["role"] == "user" and (unanswered := _unanswered_turn(r, username)) is not None:
+            messages.append(unanswered)
         if tid is not None:
             seen.add((r["role"], tid))
 
@@ -15688,8 +15729,12 @@ def _chat_delete_unstored(username: str, task_id: int, role: str) -> str | dict:
     transcript never draws, and a stored half, which is deleted by its message
     id. A failed answer's Talk message is its failure notice; a cancelled one
     has none.
+
+    Once retention took the task, the answer half is the question kept on the
+    user's message (`rooms.approval_records`), and is cleared there.
     """
     from istota import db
+    from istota.rooms import approval_records
     with db.get_db(_config.db_path) as conn:
         row = conn.execute(
             "SELECT status, source_type, conversation_token, talk_message_id, "
@@ -15697,7 +15742,16 @@ def _chat_delete_unstored(username: str, task_id: int, role: str) -> str | dict:
             "FROM tasks WHERE id = ? AND user_id = ?", (task_id, username),
         ).fetchone()
         if row is None:
-            return "not_found"
+            token = (approval_records.unanswered_room(conn, task_id, username)
+                     if role == "assistant" and db.get_task(conn, task_id) is None else None)
+            if token is None or not db.is_room_member(conn, token, username):
+                return "not_found"
+            approval_records.forget_unanswered(conn, task_id, token)
+            _forget_deleted_half(
+                conn, role=role, task_id=task_id, talk_ref=None, talk_message_id=None)
+            logger.info("unstored delete user=%s task_id=%s role=%s room=%s",
+                        username, task_id, role, token)
+            return {"room_token": token, "talk_ref": None, "talk_message_id": None}
         # An email task's token is its thread's; its room is where its mail was stored.
         token = (
             db.room_for_task_turn(conn, task_id) if row["source_type"] == "email"
@@ -15878,12 +15932,12 @@ def _parked_rows(conn, username: str, rows) -> dict[int, int]:
     """``{msg_id: task_id}`` for the system rows that ask a question still
     waiting on ``username``: a privately parked task's preview, under which
     the web renders the confirmation card (#624)."""
-    from istota.rooms.private_replies import parked_task_for_reference, questions_after
+    from istota.rooms.private_replies import holds_open_question, parked_task_for_reference
 
     out: dict[int, int] = {}
     for msg_id, reference in rows:
         task_id = parked_task_for_reference(conn, reference, username)
-        if task_id is not None and questions_after(conn, reference, msg_id) == 0:
+        if task_id is not None and holds_open_question(conn, task_id, reference, msg_id):
             out[msg_id] = task_id
     return out
 
@@ -16103,7 +16157,7 @@ def _chat_aggregate_messages(
         )
         mail_views = _mail_views(conn, username, [r["room_token"] for r in rows[:limit]],
                                  [r["task_id"] for r in rows[:limit]])
-        hidden_traces = _traces_hidden(conn, username, _answer_turns(rows[:limit]))
+        hidden_traces = _traces_hidden(conn, username, _answer_turns(rows[:limit], username))
     has_more = len(rows) > limit
     rows = rows[:limit]
     # Rows arrive newest-first; the page's last row is its oldest → the cursor
@@ -16628,7 +16682,10 @@ _CONFIRM_NOT_IN_THREAD = (
 def _chat_confirm_task(
     task_id: int, actor_user_id: str | None = None, room: str | None = None,
     preview_digest: str | None = None,
-) -> None:
+) -> dict:
+    """Approve ``task_id``'s parked question. Returns how that question closed
+    (`confirmations.answered_data`), which for one answered or expired already
+    is not this approval."""
     from istota import confirmations, db
     from istota.relay.requests import RequestError
     from istota.rooms.private_replies import canonical_token, preview_rooms
@@ -16641,7 +16698,7 @@ def _chat_confirm_task(
             # not — the `task_logs` row, a `trust_sender` write and the
             # transcript-mirror restore all run unconditionally — so a stray
             # confirm (a duplicate click, a running re-run) has to stop here.
-            return
+            return confirmations.answered_data(conn, task_id)
         # Only the task's owner answers it, admin or not: `!confirm` has no
         # admin exemption and `confirmations.resolve` refuses another user's
         # answer, so the route's admin pass must not be a way round both.
@@ -16692,6 +16749,7 @@ def _chat_confirm_task(
             conn.commit()
             from fastapi import HTTPException
             raise HTTPException(status_code=409, detail=confirmations.CANCELLED_APPROVAL_ACK)
+        return confirmations.answered_data(conn, task_id)
 
 
 # Ceiling on an edited draft body. Not a policy about email length — it exists
@@ -17215,8 +17273,20 @@ async def chat_confirm_task(
             payload = None
         if isinstance(payload, dict) and isinstance(payload.get("room"), str):
             room = payload["room"]
-    await asyncio.to_thread(_chat_confirm_task, task_id, user["username"], room)
-    return {"status": "ok"}
+    return await _confirm_answer(task_id, user["username"], room)
+
+
+async def _confirm_answer(task_id: int, *args):
+    """`_chat_confirm_task` as the two confirm routes answer. A refusal that
+    closed the question (its room was switched off) says so too."""
+    try:
+        answered = await asyncio.to_thread(_chat_confirm_task, task_id, *args)
+    except HTTPException as refused:
+        if refused.status_code != 409:
+            raise
+        closed = await asyncio.to_thread(_chat_answered_data, task_id)
+        return JSONResponse({"detail": refused.detail, **closed}, status_code=409)
+    return {"status": "ok", **answered}
 
 
 @api_router.post("/chat/tasks/{task_id}/confirm/{digest}")
@@ -17237,10 +17307,7 @@ async def chat_confirm_task_from_bell(
         return _read_only_refusal(phone)
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise HTTPException(status_code=409, detail=_CONFIRM_PREVIEW_CHANGED)
-    await asyncio.to_thread(
-        _chat_confirm_task, task_id, user["username"], None, digest,
-    )
-    return {"status": "ok"}
+    return await _confirm_answer(task_id, user["username"], None, digest)
 
 
 def _deep_link_target(username: str, room_token: str, task_id: str | None) -> str:
@@ -17465,7 +17532,13 @@ async def chat_cancel_task(
     status, phone = await asyncio.to_thread(_chat_cancel_task, task_id, user["username"])
     if phone is not None:
         return _read_only_refusal(phone)
-    return {"status": status}
+    return {"status": status, **await asyncio.to_thread(_chat_answered_data, task_id)}
+
+
+def _chat_answered_data(task_id: int) -> dict:
+    from istota import confirmations, db
+    with db.get_db(_config.db_path) as conn:
+        return confirmations.answered_data(conn, task_id)
 
 
 # --- the notification inbox ----------------------------------------------

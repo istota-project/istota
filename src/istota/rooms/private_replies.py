@@ -688,6 +688,25 @@ def parked_task_for_reference(conn, delivery_reference: str | None, user_id: str
     return row["id"] if row else None
 
 
+def question_key(prompt: str) -> str:
+    """The tail of a private question's reference, and the ``asked`` of its
+    gate entry. A task that repeats a question word for word gets the same key,
+    and so the same row."""
+    return text_hash(prompt)[:16]
+
+
+def holds_open_question(conn, task_id: int, delivery_reference: str, msg_id: int) -> bool:
+    """Whether a parked task's question is the one on this row: the row named
+    by its key, or the last row where none is."""
+    prompt = conn.execute(
+        "SELECT confirmation_prompt FROM tasks WHERE id = ?", (task_id,)).fetchone()[0]
+    named = [f"{prefix}{task_id}:{question_key(prompt or '')}" for prefix in PARK_PREFIXES]
+    if conn.execute(
+        "SELECT 1 FROM messages WHERE delivery_reference IN (?, ?)", named).fetchone():
+        return delivery_reference in named
+    return questions_after(conn, delivery_reference, msg_id) == 0
+
+
 def questions_after(conn, delivery_reference: str | None, msg_id: int) -> int:
     """How many later questions the task behind a private park's row asked.
 
@@ -710,13 +729,19 @@ def settled_park_for_reference(
     has closed, or None for one that waits, any other row, and another user's
     task."""
     from istota import confirmations
+    from istota.rooms import approval_records
 
     ident = _reference_task_id(delivery_reference, PARK_PREFIXES)
-    task = db.get_task(conn, ident) if ident is not None else None
-    if task is None or task.user_id != user_id:
+    if ident is None:
+        return None
+    task = db.get_task(conn, ident)
+    if task is None:
+        return approval_records.for_message(conn, msg_id, user_id)
+    if task.user_id != user_id:
         return None
     return confirmations.settled_record(
-        task, back=questions_after(conn, delivery_reference, msg_id))
+        task, back=questions_after(conn, delivery_reference, msg_id),
+        asked=(delivery_reference or "").rpartition(":")[2])
 
 
 #: An email note's reference, ``private-pass_on:<task id>:pass-on``.

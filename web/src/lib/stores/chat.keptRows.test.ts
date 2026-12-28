@@ -315,6 +315,7 @@ describe('a reload over rows the client has changed', () => {
       answered_by_text: null,
     } as Row;
     const s = await shown([parked]);
+    api.cancelChatTask.mockResolvedValue({ status: 'cancelled', outcome: 'declined' });
     await s.reject(get(s.messages)[0].cid, 7);
     expect(get(s.messages)[0].confirmation).toBe(false);
     const after = await reload(s, [parked]);

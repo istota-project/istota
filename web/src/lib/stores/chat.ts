@@ -58,6 +58,7 @@ import {
   type ChatHistory,
   type ChatView,
   type ApprovalOutcome,
+  type ChatTaskAnswer,
   type ExternalTurnDisplay,
   type SendResult,
   type SendFailure,
@@ -277,6 +278,8 @@ function randomAckVerb(): string {
 // this, the send is slow enough that saying so is useful, and slow is also the
 // state that precedes a failure.
 const SEND_PENDING_GRACE_MS = 400;
+
+const STILL_WAITING = 'That answer was not taken. The question is still open.';
 
 // The 4xx that mean "later", not "no". Everything else in the range is a
 // verdict on the request itself, so a retry of the same payload is futile.
@@ -1574,7 +1577,10 @@ function createSession(): ChatSession {
       if (m.replayFromStart) {
         m.replayFromStart = undefined;
         m.segments = [];
-        m.text = '';
+        // The stored answer can land before the first replayed event, and
+        // nothing in the replay may write it again (#659).
+        if (m.storedAnswer) adoptStoredAnswer(m, m.text);
+        else m.text = '';
       }
       if (kind === 'task_started') {
         // Generic "working on it" verb stamped by the executor (shared with
@@ -3357,9 +3363,9 @@ function createSession(): ChatSession {
   /** The bell offers the same question the transcript shows. */
   function installActionListener() {
     stopActionListener();
-    unlistenActions = onActionTaken((endpoint) => {
-      const taken = /^\/chat\/tasks\/(\d+)\/(confirm|cancel)(?:\/|$)/.exec(endpoint);
-      if (taken) questionClosed(Number(taken[1]), taken[2] === 'confirm' ? 'approved' : 'declined');
+    unlistenActions = onActionTaken((endpoint, answer) => {
+      const taken = /^\/chat\/tasks\/(\d+)\/(?:confirm|cancel)(?:\/|$)/.exec(endpoint);
+      if (taken) questionAnswered(Number(taken[1]), answer);
     });
   }
 
@@ -3469,6 +3475,7 @@ function createSession(): ChatSession {
       steeredTaskId: typeof m.steered_task_id === 'number' ? m.steered_task_id : undefined,
       deletable: m.deletable === false ? false : undefined,
       unstored: m.unstored === true ? true : undefined,
+      taskGone: m.task_gone === true ? true : undefined,
       aboutRoom: m.about_room?.token
         ? { token: m.about_room.token, name: m.about_room.name ?? null }
         : undefined,
@@ -6564,25 +6571,39 @@ function createSession(): ChatSession {
 
   async function confirm(cid: number, taskId: number) {
     const message = get(messages).find((m) => m.cid === cid);
+    let answer;
     try {
-      await confirmChatTask(taskId, cardRoom(message), message?.confirmDigest);
+      answer = await confirmChatTask(taskId, cardRoom(message), message?.confirmDigest);
     } catch (err) {
       notifyWarning(err instanceof Error ? err.message : 'Could not confirm.');
+      // A refusal can have closed the question: the room was switched off.
+      questionAnswered(taskId, (err as { body?: unknown }).body);
       return;
     }
-    questionClosed(taskId, 'approved');
+    if (!questionAnswered(taskId, answer)) notifyWarning(STILL_WAITING);
   }
 
   async function reject(_cid: number, taskId: number) {
+    let answer;
     try {
-      await cancelChatTask(taskId);
+      answer = await cancelChatTask(taskId);
     } catch (err) {
       // The card says what was decided, so it must not say it of a request the
       // server never took.
       notifyWarning(err instanceof Error ? err.message : 'Could not decline.');
       return;
     }
-    questionClosed(taskId, 'declined');
+    if (!questionAnswered(taskId, answer)) notifyWarning(STILL_WAITING);
+  }
+
+  /** Settle a question by what the server says became of it, which for a card
+   * that outlived it (answered elsewhere, expired) is not the button pressed.
+   * False where the server names no outcome. */
+  function questionAnswered(taskId: number, answer: unknown): boolean {
+    const { outcome, answered_at } = (answer ?? {}) as Partial<ChatTaskAnswer>;
+    if (!outcome) return false;
+    questionClosed(taskId, outcome, answered_at);
+    return true;
   }
 
   /**
@@ -6590,10 +6611,10 @@ function createSession(): ChatSession {
    * because a newer message replaced it. The card stays and says how, and the
    * turn goes on from there. A no-op where the question is not on screen.
    */
-  function questionClosed(taskId: number, outcome: ApprovalOutcome) {
+  function questionClosed(taskId: number, outcome: ApprovalOutcome, answeredAt?: string) {
     const open = get(messages).filter((m) => m.taskId === taskId && m.confirmation);
     for (const { cid, role } of open) {
-      updateMsg(cid, (m) => settleQuestion(m, outcome));
+      updateMsg(cid, (m) => settleQuestion(m, outcome, answeredAt));
       // A card under a private park's row belongs to a task in another room. It
       // has no stream here and never held this room's queue (#624).
       if (role === 'system') continue;
@@ -6607,7 +6628,7 @@ function createSession(): ChatSession {
         // this is: a message typed behind a turn the user has just declined
         // does not go out on its own. A superseded question released it already,
         // through the message that replaced it.
-        if (outcome === 'declined' && !activeStream) onStreamSettled(false, 'cancelled');
+        if (outcome !== 'superseded' && !activeStream) onStreamSettled(false, 'cancelled');
         continue;
       }
       updateMsg(cid, (m) => {

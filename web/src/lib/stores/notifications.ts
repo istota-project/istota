@@ -275,11 +275,13 @@ function dropItem(id: number) {
   notificationItems.update((items) => items.filter((item) => item.id !== id));
 }
 
-const actionListeners = new Set<(endpoint: string) => void>();
+type ActionListener = (endpoint: string, answer: unknown) => void;
+const actionListeners = new Set<ActionListener>();
 
-/** Hear of each action taken here that the server accepted, by its endpoint: a
- * page may be showing the same question. Returns the unsubscribe. */
-export function onActionTaken(listener: (endpoint: string) => void): () => void {
+/** Hear of each action taken here that the server accepted, by its endpoint and
+ * the server's answer: a page may be showing the same question. Returns the
+ * unsubscribe. */
+export function onActionTaken(listener: ActionListener): () => void {
   actionListeners.add(listener);
   return () => actionListeners.delete(listener);
 }
@@ -298,11 +300,12 @@ export function onActionTaken(listener: (endpoint: string) => void): () => void 
  */
 export async function runAction(id: number, action: NotificationAction): Promise<boolean> {
   if (action.method !== 'POST' || !action.endpoint) return false;
+  let answer: unknown;
   try {
     if (action.body) {
-      await runNotificationAction(action.endpoint, action.body);
+      answer = await runNotificationAction(action.endpoint, action.body);
     } else {
-      await runNotificationAction(action.endpoint);
+      answer = await runNotificationAction(action.endpoint);
     }
   } catch {
     notifyError('That action could not be completed. Try again.', {
@@ -313,7 +316,7 @@ export async function runAction(id: number, action: NotificationAction): Promise
     void refreshItems();
     return false;
   }
-  for (const listener of actionListeners) listener(action.endpoint);
+  for (const listener of actionListeners) listener(action.endpoint, answer);
   dropItem(id);
   invalidateNotificationCounts();
   void refreshItems();

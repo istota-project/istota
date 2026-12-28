@@ -64,8 +64,8 @@ describe('chat store — a private park card', () => {
     });
     api.markRoomRead.mockResolvedValue({ ok: true, last_read_message_id: 0 });
     api.getTaskEvents.mockResolvedValue({ events: [], next_seq: 0 });
-    api.confirmChatTask.mockResolvedValue({ status: 'ok' });
-    api.cancelChatTask.mockResolvedValue({ status: 'cancelling' });
+    api.confirmChatTask.mockResolvedValue({ status: 'ok', outcome: 'approved' });
+    api.cancelChatTask.mockResolvedValue({ status: 'cancelled', outcome: 'declined' });
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
   });
 
