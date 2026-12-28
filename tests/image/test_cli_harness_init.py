@@ -541,4 +541,4 @@ class TestANoteReachesTheRunningCli:
             for entry in report["trace"]
         ]
         first, second = report["answers"]
-        assert said == [first, "notification", second], report["trace"]
+        assert said == [first, "notification", "steer", second], report["trace"]
