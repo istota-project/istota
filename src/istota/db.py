@@ -1494,6 +1494,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # ISSUE-1531.
     _add_columns(conn, "messages", {"steered_task_id": "INTEGER"})
     _migrate_messages_steered_task(conn)
+    # Approval records. A task still inside retention is recorded when it goes;
+    # what an earlier clean-up deleted is not recoverable.
+    _add_columns(conn, "messages", {"approval": "TEXT"})
     # Email on rooms, stage 2. Nothing to backfill: no earlier task was asked
     # whether its host was on the message.
     _add_columns(conn, "tasks", {"host_absent": "INTEGER NOT NULL DEFAULT 0"})
@@ -4197,8 +4200,11 @@ def get_task_events(
     task_id: int,
     since_seq: int = 0,
     limit: int | None = None,
+    *,
+    kinds: tuple[str, ...] = (),
 ) -> list[dict]:
-    """Return a task's events with ``seq > since_seq``, oldest first.
+    """Return a task's events with ``seq > since_seq``, oldest first, only
+    those of ``kinds`` where any are named.
 
     ``payload`` is decoded from JSON into a dict. Used by the web SSE generator
     and the admin task-detail view — a range scan on the ``(task_id, seq)``
@@ -4206,9 +4212,11 @@ def get_task_events(
     """
     sql = (
         "SELECT id, task_id, seq, kind, payload, created_at FROM task_events "
-        "WHERE task_id = ? AND seq > ? ORDER BY seq"
+        "WHERE task_id = ? AND seq > ? "
+        + (f"AND kind IN ({', '.join('?' for _ in kinds)}) " if kinds else "")
+        + "ORDER BY seq"
     )
-    params: list = [task_id, since_seq]
+    params: list = [task_id, since_seq, *kinds]
     if limit is not None:
         sql += " LIMIT ?"
         params.append(limit)
@@ -8791,6 +8799,8 @@ _CROSS_ROOM_COLUMNS = (
     "  m.received_mail AS received_mail, "
     # The answer's location share cards, in both views like the mail card.
     "  m.location_shares AS location_shares, "
+    # The turn's questions, once its task is gone (`rooms.approval_records`).
+    "  m.approval AS approval, "
     # A private park's question names its task here; the room stream marks
     # such a row as a confirmation while that task waits (#624).
     "  m.delivery_reference AS delivery_reference, "
@@ -13821,7 +13831,18 @@ def cleanup_old_tasks(conn: sqlite3.Connection, retention_days: int) -> int:
     """
     Delete old completed/failed/cancelled tasks and their logs.
     Returns number of tasks deleted.
+
+    What one asked its user to approve, and the answer, moves to the transcript
+    first (`rooms.approval_records`).
     """
+    from istota.rooms import approval_records
+
+    approval_records.keep(conn, [row[0] for row in conn.execute(
+        "SELECT id FROM tasks WHERE confirmation_prompt IS NOT NULL "
+        "AND status IN ('completed', 'failed', 'cancelled') "
+        "AND completed_at < datetime('now', '-' || ? || ' days')", (retention_days,),
+    ).fetchall()])
+
     # First, delete logs for tasks that will be deleted
     conn.execute(
         """

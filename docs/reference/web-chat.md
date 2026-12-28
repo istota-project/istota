@@ -192,7 +192,7 @@ An approval request stays where it was asked, with one of these:
 | Not answered | You sent another message in its place |
 | Not approved | The task was cancelled some other way |
 
-The record is kept with the finished task, so it goes when that is deleted, after [7 days](configuration/scheduler.md) unless set otherwise.
+The question, how it ended and when are kept for as long as the message they belong to. For an approved request that is the answer, and otherwise your own message, so deleting your message deletes them too. The steps shown above the question go with the finished task, after [7 days](configuration/scheduler.md) unless set otherwise, and so does Retry. In a room with other people only you read the question. The others see that you were asked, where the bot then answered.
 
 ## Mail and messages from outside
 

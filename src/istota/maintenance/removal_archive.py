@@ -863,6 +863,7 @@ def archive_tasks(
     the commit.
     """
     from istota.groups.rooms import stop_user_tasks
+    from istota.rooms import approval_records
 
     pids = stop_user_tasks(conn, user_id)
     final = "user_id = ? AND status IN ('completed', 'failed', 'cancelled')"
@@ -872,6 +873,7 @@ def archive_tasks(
     for table in ("task_events", "credential_task_grants"):
         conn.execute(f"DELETE FROM {table} WHERE task_id IN {ids}", (user_id,))
     moved = archive_rows(conn, archive, "tasks", final, (user_id,))
+    approval_records.disown(conn, user_id)
     busy = [row[0] for row in conn.execute(
         "SELECT id FROM tasks WHERE user_id = ? AND status IN ('locked', 'running') ORDER BY id",
         (user_id,),

@@ -58,7 +58,7 @@ describe('chat store — approving a confirmation', () => {
       events: log.filter((e) => e.seq > since),
       next_seq: 0,
     }));
-    api.confirmChatTask.mockResolvedValue({ ok: true });
+    api.confirmChatTask.mockResolvedValue({ status: 'ok', outcome: 'approved' });
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
   });
 
@@ -131,7 +131,7 @@ describe('chat store — approving a confirmation', () => {
 
   it('declining keeps the question and records the choice', async () => {
     const s = await parkedLive();
-    api.cancelChatTask.mockResolvedValue({ status: 'cancelled' });
+    api.cancelChatTask.mockResolvedValue({ status: 'cancelled', outcome: 'declined' });
     await s.reject(turnOf(s).cid, 42);
 
     expect(turnOf(s)).toMatchObject({ confirmation: false, status: 'cancelled' });
@@ -154,6 +154,73 @@ describe('chat store — approving a confirmation', () => {
     expect((gateOf(s) as { outcome?: string }).outcome).toBeUndefined();
     s.teardown();
   });
+
+  it('a card that outlived its question says how it really closed', async () => {
+    const s = await parkedLive();
+    api.cancelChatTask.mockResolvedValue({
+      status: 'cancelled',
+      outcome: 'expired',
+      answered_at: '2026-10-04T10:00:00Z',
+    });
+    await s.reject(turnOf(s).cid, 42);
+    expect(gateOf(s)).toMatchObject({ outcome: 'expired', answeredAt: '2026-10-04T10:00:00Z' });
+    s.teardown();
+  });
+
+  it('an answer the server names no outcome for claims nothing', async () => {
+    const s = await parkedLive();
+    api.cancelChatTask.mockResolvedValue({ status: 'completed' });
+    await s.reject(turnOf(s).cid, 42);
+    expect((gateOf(s) as { outcome?: string }).outcome).toBeUndefined();
+    s.teardown();
+  });
+
+  it('an approval refused because the question closed settles the card', async () => {
+    const s = await parkedLive();
+    api.confirmChatTask.mockRejectedValue(
+      Object.assign(new Error('The room was switched off.'), {
+        status: 409,
+        body: { detail: 'The room was switched off.', outcome: 'closed' },
+      }),
+    );
+    await s.confirm(turnOf(s).cid, 42);
+    expect(turnOf(s)).toMatchObject({ confirmation: false, status: 'cancelled' });
+    expect(gateOf(s)).toMatchObject({ outcome: 'closed' });
+    s.teardown();
+  });
+
+  it.each(['closed', 'expired'] as const)(
+    'a question that is %s lets the task behind it stream',
+    async (outcome) => {
+      log = [
+        { seq: 1, kind: 'confirmation', payload: { prompt: 'May I delete it?' } },
+        { seq: 2, kind: 'done', payload: {} },
+      ];
+      const slot = (task_id: number) => ({ role: 'assistant', text: '', task_id });
+      api.getRoomMessages.mockResolvedValue({
+        messages: [
+          { ...slot(42), status: 'running' },
+          { ...slot(43), status: 'pending' },
+        ],
+        active_task: { id: 42, status: 'running' },
+        active_tasks: [
+          { id: 42, status: 'running' },
+          { id: 43, status: 'pending' },
+        ],
+      });
+      const s = await freshSession();
+      await s.init();
+      await vi.waitFor(() => expect(turnOf(s)?.confirmation).toBe(true));
+      expect(api.getTaskEvents.mock.calls.some((c: unknown[]) => c[0] === 43)).toBe(false);
+
+      api.cancelChatTask.mockResolvedValue({ status: 'cancelled', outcome });
+      await s.reject(turnOf(s).cid, 42);
+      await vi.waitFor(() =>
+        expect(api.getTaskEvents.mock.calls.some((c: unknown[]) => c[0] === 43)).toBe(true),
+      );
+      s.teardown();
+    },
+  );
 
   it.each(['approved', 'declined'] as const)('a typed answer settles it: %s', async (outcome) => {
     const s = await parkedLive();
@@ -187,7 +254,7 @@ describe('chat store — approving a confirmation', () => {
   it('an answer from the bell settles the question on screen', async () => {
     const s = await parkedLive();
     const { runAction } = await import('./notifications');
-    api.runNotificationAction.mockResolvedValue({});
+    api.runNotificationAction.mockResolvedValue({ status: 'cancelled', outcome: 'declined' });
     api.listNotifications.mockResolvedValue({ notifications: [], total_open: 0 });
     api.getNotificationCounts.mockResolvedValue({ open: 0, actionable: 0 });
     await runAction(5, {

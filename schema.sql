@@ -1855,7 +1855,13 @@ CREATE TABLE IF NOT EXISTS messages (
     -- The task a `!steer` note was sent to. `task_id` stays NULL on that row,
     -- since `idx_messages_ext` keeps the task's user slot for its question.
     -- NULL on every other row, and on an older note that matches more than one.
-    steered_task_id INTEGER
+    steered_task_id INTEGER,
+    -- What the turn's task asked its user to approve and how each question
+    -- closed, as JSON (`rooms.approval_records`). Written as retention deletes
+    -- the task, which is the record's home until then. On the answer, on the
+    -- user's message where a question closed with no answer, or on the private
+    -- row that previewed it. NULL on every other row.
+    approval TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     body, title,

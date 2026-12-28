@@ -139,6 +139,40 @@ describe('chat store — a followed turn is the stored row', () => {
     s.teardown();
   });
 
+  it('keeps a stored answer that landed before the replay of an approved turn', async () => {
+    api.getRoomMessages.mockResolvedValue({
+      messages: [
+        row(0, {
+          msg_id: undefined,
+          text: 'May I book it?',
+          task_id: 77,
+          status: 'pending_confirmation',
+          confirmation: true,
+          segments: [{ kind: 'gate', text: 'May I book it?' }],
+        } as Partial<Row>),
+      ],
+      active_task: null,
+      active_tasks: [],
+    });
+    const s = await freshSession();
+    await s.init();
+    api.confirmChatTask.mockResolvedValue({ status: 'ok', outcome: 'approved' });
+    await s.confirm(turnsFor(s)[0].cid, 77);
+    queueRoomEvents([row(11, { text: 'Booked.', task_id: 77, status: 'completed' })], 11);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(turnsFor(s)[0].text).toBe('Booked.');
+    taskEvents([
+      { kind: 'tool_start', payload: { tool_name: 'Bash', description: 'Booking' } },
+      { kind: 'confirmed', payload: { prompt: 'May I book it?' } },
+      { kind: 'done', payload: { stop_reason: 'completed', msg_id: 11 } },
+    ]);
+    await vi.advanceTimersByTimeAsync(4000);
+    const [turn] = turnsFor(s);
+    expect(turn.text).toBe('Booked.');
+    expect(turn.segments.map((x) => x.kind)).toEqual(['tool', 'gate', 'text']);
+    s.teardown();
+  });
+
   it('drops the placeholder at done, then shows the row when it lands', async () => {
     const s = await following();
     taskEvents([

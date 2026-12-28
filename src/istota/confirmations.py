@@ -115,7 +115,7 @@ def trace_for_others(raw: str | None) -> str | None:
 
 def trace_with_gate(
     prior_trace: str | None, trace: str | None, *, prompt: str | None = None,
-    action: str | None = None, private: bool = False,
+    action: str | None = None, private: bool = False, asked: str | None = None,
 ) -> str | None:
     """An attempt's trace with the work of the parks before it kept in front.
 
@@ -139,7 +139,8 @@ def trace_with_gate(
     (`private_replies.park_about`). The room reads this trace, so the entry
     holds :data:`PRIVATE_GATE_TEXT` instead and the attempt keeps its steps
     without the text between them; the question stays in
-    ``tasks.confirmation_prompt`` and wherever it was asked.
+    ``tasks.confirmation_prompt`` and wherever it was asked. ``asked`` is the
+    key of that row (`private_replies.question_key`), which pairs the two.
     """
     prior = _trace_entries(prior_trace) or []
     cut = 0
@@ -167,6 +168,8 @@ def trace_with_gate(
         gate = {"type": GATE_TRACE_TYPE, "text": PRIVATE_GATE_TEXT if private else prompt}
         if action:
             gate["action"] = action
+        if asked:
+            gate["asked"] = asked
         body.append(gate)
     return json.dumps(prefix + body)
 
@@ -251,12 +254,39 @@ def unstamped_outcome(status: str | None) -> str | None:
     return "closed" if status == "cancelled" else "approved"
 
 
-def settled_record(task: db.Task, *, back: int = 0) -> dict | None:
-    """:func:`gate_record` of ``task``'s question ``back`` from its last, with
-    an outcome, or None while that question waits. Only the last one can."""
+def settled_gates(execution_trace: str | None, status: str | None) -> list[dict]:
+    """The gate entries of a finished task's trace, each with an outcome: its
+    own, or for an entry from before they were stored the one its place says.
+    Only an approval runs on, so a gate with work after it was approved."""
+    out: list[dict] = []
+    worked = False
+    for entry in reversed(_trace_entries(execution_trace) or []):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == GATE_TRACE_TYPE:
+            outcome = entry.get("outcome")
+            if outcome not in OUTCOMES:
+                outcome = "approved" if worked else unstamped_outcome(status)
+            out.append({**entry, "outcome": outcome})
+        worked = worked or entry.get("type") != "cm_boundary"
+    return out[::-1]
+
+
+def settled_record(
+    task: db.Task, *, back: int = 0, asked: str | None = None,
+) -> dict | None:
+    """:func:`gate_record` of one of ``task``'s questions, with an outcome, or
+    None while that question waits. Only the last one can.
+
+    ``asked`` names the question by its key, the latest where it was put more
+    than once; ``back`` counts from the last, for an entry stored with no key.
+    """
+    gates = gates_of(task.execution_trace)
+    if asked:
+        back = next((i for i, gate in enumerate(reversed(gates))
+                     if gate.get("asked") == asked), back)
     if back == 0 and task.status == "pending_confirmation":
         return None
-    gates = gates_of(task.execution_trace)
     record = gate_record(gates[-1 - back]) if back < len(gates) else {}
     if "outcome" not in record:
         record["outcome"] = "approved" if back else unstamped_outcome(task.status)
@@ -720,7 +750,10 @@ def approve(
             # A guest's proposed answer (multiplayer D4 item 2): approving it
             # releases the post, and there is nothing left to run. A re-run
             # would only compose another answer to propose.
-            db.update_task_status(conn, task.id, "completed", result=proposal["text"])
+            # The parked trace holds the question, which the stamp is written on.
+            db.update_task_status(
+                conn, task.id, "completed", result=proposal["text"],
+                actions_taken=current.actions_taken, execution_trace=current.execution_trace)
         else:
             db.confirm_task(conn, task.id)
         stamp_outcome(conn, task.id, "approved")
@@ -1029,12 +1062,18 @@ def apply_answer(
 
 
 def answered_data(conn, task_id: int) -> dict:
-    """What an answer's `confirmation_answered` payload says of the task it
-    answered, so a client with that question on screen settles its card.
-    Empty while the question still waits (a refused answer)."""
+    """How ``task_id``'s last question closed, for a client that has it on
+    screen and settles its card by this rather than by the button pressed: the
+    question may have been answered elsewhere, or expired, since it was drawn.
+    Empty while it still waits (a refused answer), and for a task that never
+    asked."""
     task = db.get_task(conn, task_id)
-    record = settled_record(task) if task is not None else None
-    return {"task_id": task_id, "outcome": record["outcome"]} if record else {}
+    if task is None or task.confirmation_prompt is None:
+        return {}
+    record = settled_record(task)
+    if record is None:
+        return {}
+    return {"task_id": task_id, **{k: record[k] for k in ("outcome", "answered_at") if k in record}}
 
 
 def record_exchange(

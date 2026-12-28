@@ -5117,6 +5117,8 @@ def _process_one_task(
                                 else result),
                         action=park_action,
                         private=_about is not None,
+                        asked=(private_replies.question_key(result)
+                               if _about is not None else None),
                     ),
                 )
                 if authorization_question:
@@ -5183,7 +5185,7 @@ def _process_one_task(
                     private_park = private_replies.deliver_private(
                         conn, config, user_id=task.user_id, about_token=_about,
                         kind="proposal" if guest_route is not None else "confirmation",
-                        reference=f"{task.id}:{text_hash(result)[:16]}",
+                        reference=f"{task.id}:{private_replies.question_key(result)}",
                         body=private_park_body, task_id=task_id, email_note=_note_parts,
                     )
                     # Room or bell alike: the shared room never saw the

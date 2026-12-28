@@ -18,6 +18,7 @@ from istota.commands import CommandContext, cmd_export, cmd_more, cmd_steer
 from istota.events import EventWriter
 from istota.relay import requests
 from istota.rooms import policy as room_policy
+from istota.rooms import private_replies
 from istota.scheduler import process_one_task
 
 from .test_private_park_card import _held_post
@@ -226,7 +227,8 @@ class TestTheStoredTrace:
         task = _park(config, rooms.shared, "prose")
         assert json.loads(task.execution_trace) == [
             {"type": "tool", "text": "Listed files"},
-            {"type": "gate", "text": confirmations.PRIVATE_GATE_TEXT},
+            {"type": "gate", "text": confirmations.PRIVATE_GATE_TEXT,
+             "asked": private_replies.question_key(task.confirmation_prompt)},
         ]
 
     def test_a_question_asked_in_a_private_room_is_stored_whole(self, config, rooms):
