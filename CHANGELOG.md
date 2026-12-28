@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Approval cards answered elsewhere.** A question answered under the bell or by typing yes or no no longer keeps its buttons in the chat. A Decline that did not reach the server says so and leaves the question open, and answering a card that had already expired or been answered shows how it really ended.
+- **`!steer` notes in the conversation.** A note you send to a running task stays visible in web chat: below the answer until the bot reads it, then in the answer at that point. It used to jump above the question or approval card, out of sight, or show only in the closed list of steps.
 
 ## [0.60.0] - 2026-12-28
 

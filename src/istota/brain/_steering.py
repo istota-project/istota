@@ -34,7 +34,11 @@ def frame_steer(text: str) -> str:
 
 
 def note_excerpt(text: str) -> str:
-    """A note as the activity list shows it, live and from the trace alike."""
+    """A note as the turn holds it, live and from the trace alike.
+
+    The web client finds the note's own row by this text (`isExcerptOf` in
+    `web/src/lib/stores/segments.ts`), so change the two together.
+    """
     text = text.strip()
     if len(text) <= NOTE_EXCERPT_CHARS:
         return text

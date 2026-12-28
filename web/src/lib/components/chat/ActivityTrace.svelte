@@ -4,9 +4,8 @@
   import { ChevronRight, ChevronDown, X } from '@lucide/svelte';
   import type { Segment, ToolEntry } from '$lib/stores/segments';
 
-  // The model's tool calls for one assistant turn, in order, with the user's
-  // `!steer` notes where the model got them. Rendered as ONE chip — collapsed
-  // shows the active action; expanded lists every call and note. The
+  // The model's tool calls for one assistant turn, in order. Rendered as ONE
+  // chip — collapsed shows the active action; expanded lists every call. The
   // model's reasoning and narration are NOT shown (the actions are descriptive
   // enough); the final answer streams prominent outside this component.
   let { steps, streaming = false }: { steps: Segment[]; streaming?: boolean } = $props();
@@ -15,13 +14,7 @@
   let root = $state<HTMLElement>();
 
   type ToolStep = Extract<Segment, { kind: 'tool' }>;
-  type NoteStep = Extract<Segment, { kind: 'steer' }>;
-  const rows = $derived(
-    steps.filter((s): s is ToolStep | NoteStep => s.kind === 'tool' || s.kind === 'steer'),
-  );
-  const tools = $derived(rows.filter((s): s is ToolStep => s.kind === 'tool'));
-  // The chip's line when it holds notes and no call.
-  const lastNote = $derived(rows.findLast((s): s is NoteStep => s.kind === 'steer'));
+  const tools = $derived(steps.filter((s): s is ToolStep => s.kind === 'tool'));
   const toolCount = $derived(tools.length);
   // The active action: the running tool, else the most recent one.
   const activeTool = $derived(
@@ -51,8 +44,6 @@
   // so a wrapped description hangs clear of it.
   const LEADING_EMOJI =
     /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s+/u;
-  const NOTE_GLYPH = '↪️';
-  const noteText = (note: NoteStep) => `Your note: ${note.text}`;
   function rowParts(tool: ToolEntry): { glyph: string; text: string } {
     const label = tool.description || tool.name;
     const glyph = label.match(LEADING_EMOJI);
@@ -99,8 +90,6 @@
           {/if}
           <span class="desc">{activeTool.description || activeTool.name}</span>
         </span>
-      {:else if lastNote}
-        <span class="action"><span class="desc">{NOTE_GLYPH} {noteText(lastNote)}</span></span>
       {:else}
         <span class="msg">Working…</span>
       {/if}
@@ -109,13 +98,12 @@
   </button>
 
   {#if expanded}
-    <!-- Expanded: every tool call and note in order, each in full. -->
+    <!-- Expanded: every tool call in order, each in full. -->
     <ol class="chain">
-      {#each rows as step (step.id)}
+      {#each tools as step (step.id)}
         {@const active = activeIds.has(step.id)}
-        {@const failed = step.kind === 'tool' && step.tool.success === false}
-        {@const parts =
-          step.kind === 'tool' ? rowParts(step.tool) : { glyph: NOTE_GLYPH, text: noteText(step) }}
+        {@const failed = step.tool.success === false}
+        {@const parts = rowParts(step.tool)}
         <li class="row" class:active class:failed aria-current={active ? 'step' : undefined}>
           {#if active}<span class="sweep" aria-hidden="true" {@attach inPhase}></span>{/if}
           <span class="gutter">

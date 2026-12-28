@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import { get } from 'svelte/store';
 import type { ChatHistory, ChatRoom } from '$lib/api';
+import { placeSteerNotes } from './segments';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
@@ -227,7 +228,7 @@ describe('the server page over the saved copy', () => {
     s.teardown();
   });
 
-  it('draws a stored steer note as a step', async () => {
+  it('carries a stored steer note and the row it came from', async () => {
     const steered = answer(1, {
       segments: [
         { kind: 'tool', text: 'looked' },
@@ -235,8 +236,18 @@ describe('the server page over the saved copy', () => {
         { kind: 'text', text: 'reply 1' },
       ],
     });
-    const { s, after } = await overSaved([user(1), steered], [user(1), steered]);
-    expect(after[1].segments).toEqual([
+    const noteRow: Row = {
+      role: 'user',
+      text: 'a joke too',
+      msg_id: 900,
+      steered_task_id: 1,
+      created_at: stamp(1),
+    };
+    const page = [user(1), noteRow, steered];
+    const { s, after } = await overSaved(page, page);
+    expect(after[1].steeredTaskId).toBe(1);
+    expect(placeSteerNotes(after).rows).toEqual([after[0], after[2]]);
+    expect(after[2].segments).toEqual([
       expect.objectContaining({ kind: 'tool' }),
       { kind: 'steer', id: 'e1', text: 'a joke too' },
       expect.objectContaining({ kind: 'text', text: 'reply 1' }),

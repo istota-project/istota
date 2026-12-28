@@ -648,6 +648,64 @@ describe('search results + anchors', () => {
   });
 });
 
+describe('a steer note in the turn (ISSUE-1541)', () => {
+  const steered = (): ChatMessage => ({
+    ...assistant(),
+    streaming: false,
+    segments: [
+      {
+        kind: 'tool',
+        id: 't1',
+        tool: { id: 't1', name: 'Bash', description: 'look', running: false },
+      },
+      { kind: 'steer', id: 'e1', text: 'copy Da…' },
+      { kind: 'text', id: 's1', text: 'Done.', settled: false },
+    ],
+  });
+  const row = (over: Partial<ChatMessage> = {}) =>
+    ({
+      cid: 77,
+      role: 'user',
+      text: 'copy Dana',
+      segments: [],
+      streaming: false,
+      ...over,
+    }) as ChatMessage;
+
+  it('is on screen with the activity list closed, whole and with a jump anchor', () => {
+    const { container } = render(Message, {
+      message: steered(),
+      steerNotes: { e1: row() },
+      onConfirm: noop,
+      onReject: noop,
+    });
+    const note = container.querySelector('.steer-note')!;
+    expect(note.querySelector('.steer-note-label')?.textContent).toBe('Your note');
+    expect(note.querySelector('.user-text')?.textContent).toBe('copy Dana');
+    expect(note.getAttribute('data-note-cid')).toBe('77');
+    expect(container.querySelector('.activity .head')?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('names a co-member who wrote it', () => {
+    const { container } = render(Message, {
+      message: steered(),
+      steerNotes: { e1: row({ author: 'Dave' }) },
+      onConfirm: noop,
+      onReject: noop,
+    });
+    expect(container.querySelector('.steer-note-label')?.textContent).toBe('Note from Dave');
+  });
+
+  it('shows the excerpt when the row is gone', () => {
+    const { container } = render(Message, {
+      message: steered(),
+      onConfirm: noop,
+      onReject: noop,
+    });
+    expect(container.querySelector('.steer-note')?.textContent).toContain('copy Da…');
+  });
+});
+
 describe('brain fallback notice reaches the DOM (ISSUE-278)', () => {
   const NOTICE = '`claude_code` is unavailable. Continuing on `native`.';
 

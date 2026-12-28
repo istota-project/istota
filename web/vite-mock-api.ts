@@ -576,6 +576,10 @@ interface MockChatTask {
    * turn open here instead, with Stop up and the composer live, which is the
    * state the queue exists for. */
   holdMs?: number;
+  /** `!steer` notes and when they were sent, in ms from `createdAt`. The model
+   * gets each one at `readAt`, else `MOCK_STEER_READ_MS` later, or not at all
+   * when the answer is out by then. */
+  steers?: { text: string; at: number; readAt?: number }[];
   /** Attachment chip labels, persisted the way the backend persists them, so
    * a chip in dev survives leaving the room and coming back. */
   attachments?: string[];
@@ -1096,6 +1100,8 @@ let mockChatTaskSeq = 1000;
     prompt: 'fix the near-expiry 401s in auth',
     createdAt: base + 12_000,
     variant: 'multiround',
+    // Read once the first calls are done, before the analysis.
+    steers: [{ text: 'also write down how long the grace window is', at: 1000, readAt: 2250 }],
   });
   // One turn from outside the room, so the external treatment and the three
   // `external_turn_display` modes are reachable under VITE_MOCK_API=1. The
@@ -1290,8 +1296,6 @@ function mockMultiRoundTaskEvents(task: MockChatTask) {
       intermediate: string;
       tools2: [string, string][];
       final: string;
-      // A `!steer` note the model got after `tools1`.
-      note?: string;
     }
   > = {
     200: {
@@ -1310,7 +1314,6 @@ function mockMultiRoundTaskEvents(task: MockChatTask) {
         ['c1', '🔎 grep verify_session'],
         ['c2', '📄 read auth/middleware.py'],
       ],
-      note: 'also write down how long the grace window is',
       intermediate:
         'Before changing anything, the core constraint: the session-token check lives in two places — the middleware and the login handler — and they have drifted. The middleware accepts an expired token inside a short grace window while the handler rejects it outright, which is the source of the intermittent 401s near expiry. I will consolidate both onto a single `verify_session` helper so the grace logic exists in exactly one place, then document the window, which currently is not written down anywhere.',
       tools2: [
@@ -1338,7 +1341,6 @@ function mockMultiRoundTaskEvents(task: MockChatTask) {
     push('tool_start', { tool_name: 'Tool', description: desc, tool_call_id: id }, 300);
     push('tool_end', { tool_name: 'Tool', tool_call_id: id, success: true, duration_ms: 700 }, 700);
   }
-  if (s.note) push('steer', { text: s.note }, 100);
   stream(s.intermediate); // intermediate analysis — prominent prose, then a tool follows
   for (const [id, desc] of s.tools2) {
     push('tool_start', { tool_name: 'Edit', description: desc, tool_call_id: id }, 300);
@@ -1371,11 +1373,54 @@ function mockTaskEvents(task: MockChatTask) {
   // The real `done` names the stored row a web turn landed in, and the client
   // drops a completed turn whose `done` names none and whose row has not
   // arrived (#659), so every mock answer carries its row's id.
-  const events = mockTaskEventsRaw(task).map((e) =>
+  let events = mockTaskEventsRaw(task).map((e) =>
     e.kind === 'done' ? { ...e, payload: { ...e.payload, msg_id: mockAsstMsgId(task) } } : e,
   );
-  if (!task.holdMs) return events;
-  return events.map((e) => (e.kind === 'task_started' ? e : { ...e, at: e.at + task.holdMs! }));
+  // An approval holds after the answer instead (`mockGateTaskEvents`).
+  if (task.holdMs && !task.gate) {
+    events = events.map((e) => (e.kind === 'task_started' ? e : { ...e, at: e.at + task.holdMs! }));
+  }
+  for (const note of task.steers ?? []) {
+    const at = note.readAt ?? note.at + MOCK_STEER_READ_MS;
+    const next = events.findIndex((e) => e.at > at);
+    if (next === -1 || !events.slice(next).some((e) => e.kind === 'result')) continue;
+    events.splice(next, 0, { seq: 0, kind: 'steer', payload: { text: note.text }, at });
+  }
+  return events.map((e, i) => ({ ...e, seq: i + 1 }));
+}
+
+const MOCK_STEER_READ_MS = 4000;
+
+/** The transcript rows of a task's notes. */
+function mockSteerRows(t: MockChatTask) {
+  return (t.steers ?? []).map((note, i) => ({
+    role: 'user',
+    text: note.text,
+    steered_task_id: t.id,
+    created_at: new Date(t.createdAt + note.at).toISOString(),
+    msg_id: t.id * 10 + 3 + i,
+    starred: mockStars.has(t.id * 10 + 3 + i),
+  }));
+}
+
+/** `!steer` on the room's running turn, as `cmd_steer` answers it. */
+function mockSteer(roomToken: string, note: string) {
+  const now = Date.now();
+  const task = [...mockChatTasks.values()].findLast(
+    (t) => t.roomToken === roomToken && now - t.createdAt < mockTaskDoneMs(t),
+  );
+  if (!task) return { task_id: null, inline_result: 'No running task in this room to steer.' };
+  task.steers = [...(task.steers ?? []), { text: note, at: now - task.createdAt }];
+  return {
+    task_id: null,
+    inline_result: `Steering task #${task.id} — your note will reach the model at its next step.`,
+    command_data: {
+      kind: 'steer_recorded',
+      task_id: task.id,
+      user_msg_id: mockSteerRows(task).at(-1)!.msg_id,
+      body: note,
+    },
+  };
 }
 
 // A turn whose answer is a wide table (ISSUE-413). Deliberately the shape that
@@ -1614,6 +1659,7 @@ function mockGateTaskEvents(task: MockChatTask, gate: MockGate) {
     at = Math.max(at, gate.answeredAfterMs ?? 0);
     push('task_started', { text: 'Working...' }, 300);
     run('c3', '⚙️ do what was approved');
+    at += task.holdMs ?? 0;
     stream(gate.answer);
     push('result', { text: gate.answer, truncated: false }, 200);
     push('done', { stop_reason: 'completed', duration_seconds: 9 }, 100);
@@ -1906,6 +1952,7 @@ const MOCK_HELP = [
   '- `!search` -- Search conversation history: `!search <query>`',
   '- `!skills` -- List available skills and their triggers',
   '- `!status` -- Show your running/pending tasks and system status',
+  '- `!steer` -- Send a note into the running task: `!steer <note>`',
   '- `!stop` -- Cancel the task running in this room: `!stop`, or `!stop <task-id>` for a specific one',
   '',
   '**Per-task model override:**',
@@ -2459,6 +2506,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
         { name: 'search', help: 'Search conversation history: `!search <query>`' },
         { name: 'skills', help: 'List available skills and their triggers' },
         { name: 'status', help: 'Show your running/pending tasks and system status' },
+        { name: 'steer', help: 'Send a note into the running task: `!steer <note>`' },
         {
           name: 'stop',
           help: 'Cancel the task running in this room: `!stop`, or `!stop <task-id>` for a specific one',
@@ -3021,7 +3069,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
         // Finished turn: the shared builder carries msg_id/starred (and the
         // segments shape) so history matches the backend payload.
         const turn = mockFinishedTurn(t);
-        for (const m of [turn.user, turn.assistant]) {
+        for (const m of [turn.user, ...mockSteerRows(t), turn.assistant]) {
           if (!mockDeletedMsgIds.has(m.msg_id)) messages.push(m);
         }
       } else {
@@ -3034,6 +3082,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
           ...(t.attachments?.length ? { attachments: t.attachments } : {}),
           ...(t.attachmentPaths?.length ? { attachment_paths: t.attachmentPaths } : {}),
         });
+        messages.push(...mockSteerRows(t));
         active = { id: t.id, status: 'running' };
       }
     }
@@ -3076,6 +3125,8 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       if (!attachments.length) return { error: 'text or attachment required' };
       text = 'Voice message (see attached audio).';
     }
+    const steer = text.match(/^!steer\s+(.+)$/s);
+    if (steer) return mockSteer(room.token, steer[1]);
     if (text.startsWith('!')) {
       const inline = mockCommandResult(text);
       if (inline !== null) return { task_id: null, inline_result: inline };

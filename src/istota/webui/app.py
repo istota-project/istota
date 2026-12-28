@@ -12795,6 +12795,7 @@ _SPINE_COLUMNS = (
     # pieces precisely so the room tail and the history query cannot disagree
     # about what a reader sees.
     "  m.origin_surface AS origin_surface, "
+    "  m.steered_task_id AS steered_task_id, "
     "  m.about_room_token AS about_room_token, m.outgoing_mail AS outgoing_mail, "
     "  m.received_mail AS received_mail, m.location_shares AS location_shares, "
     "  m.approval AS approval, "
@@ -13163,6 +13164,10 @@ def _user_row_display(
 
     body = row["body"]
     out: dict = {"text": body}
+    steered_task_id = _row_get(row, "steered_task_id")
+    if steered_task_id is not None:
+        # A `!steer` note: the client draws it at that turn, not at its own time.
+        out["steered_task_id"] = steered_task_id
 
     parsed = parse_email_prompt(body)
     if mail is not None:
