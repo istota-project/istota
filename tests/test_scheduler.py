@@ -12,7 +12,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch, MagicMock, AsyncMock
+from unittest.mock import ANY, patch, MagicMock, AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -3887,7 +3887,7 @@ class TestProcessOneTask:
         assert json.loads(done.execution_trace) == [
             {"type": "text", "text": "Looked at the folder."},
             {"type": "tool", "text": "Listed files"},
-            {"type": "gate", "text": prompt, "outcome": "approved"},
+            {"type": "gate", "text": prompt, "outcome": "approved", "answered_at": ANY},
             {"type": "tool", "text": "Deleted file"},
             {"type": "text", "text": "Done."},
         ]
@@ -3928,7 +3928,7 @@ class TestProcessOneTask:
         assert parked.status == "pending_confirmation"
         assert json.loads(parked.execution_trace) == [
             {"type": "tool", "text": "a"},
-            {"type": "gate", "text": q1, "outcome": "approved"},
+            {"type": "gate", "text": q1, "outcome": "approved", "answered_at": ANY},
             {"type": "tool", "text": "b"}, {"type": "gate", "text": q2},
         ]
 
