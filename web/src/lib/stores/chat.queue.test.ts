@@ -1320,7 +1320,7 @@ describe('chat store — the send queue', () => {
     it('leaves a queued row older than the rows above it, which is what the day divider reads', async () => {
       // Pinning the block at the bottom puts an *older* stamp there: a queued
       // row is stamped when it was typed and a restored one keeps that for up
-      // to a week. `startsNewDay` in `routes/chat/+page.svelte` is pure
+      // to a week. `startsNewDay` in `components/chat/dayDivider.ts` is pure
       // adjacency, so it would date the row and draw "Yesterday" underneath
       // today's conversation. The page skips a client-only row for that reason;
       // this pins the store-side fact the page is reacting to, so nobody

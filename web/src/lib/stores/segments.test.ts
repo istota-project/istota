@@ -5,6 +5,7 @@ import {
   answerText,
   isRenderable,
   messageCopyText,
+  placeSteerNotes,
   renderGroups,
   SUBSTANTIAL_TEXT_CHARS,
   type ChatMessage,
@@ -803,7 +804,7 @@ describe('a retry is a stream boundary (ISSUE-361)', () => {
 describe('a steer note in the turn (ISSUE-1531)', () => {
   const note = (text: string) => expect.objectContaining({ kind: 'steer', text });
 
-  it('sits between the calls, in one activity group with them', () => {
+  it('is a block of its own between the calls, outside the activity list (ISSUE-1541)', () => {
     const m = freshAssistant();
     feed(m, [
       ['tool_start', { tool_name: 'Bash', description: 'ls' }],
@@ -812,12 +813,8 @@ describe('a steer note in the turn (ISSUE-1531)', () => {
       ['result', { text: 'Done.' }],
     ]);
     const groups = renderGroups(m);
-    expect(groups.map((g) => g.kind)).toEqual(['activity', 'prose']);
-    expect((groups[0] as { steps: Segment[] }).steps.map((s) => s.kind)).toEqual([
-      'tool',
-      'steer',
-      'tool',
-    ]);
+    expect(groups.map((g) => g.kind)).toEqual(['activity', 'steer', 'activity', 'prose']);
+    expect(groups[1]).toMatchObject({ text: 'a joke too' });
     expect(messageCopyText(m)).toBe('Done.');
   });
 
@@ -851,5 +848,72 @@ describe('a steer note in the turn (ISSUE-1531)', () => {
     const m = freshAssistant();
     feed(m, [['steer', { text: ' ' }]]);
     expect(m.segments).toEqual([]);
+  });
+});
+
+describe('placeSteerNotes (ISSUE-1541)', () => {
+  let cid = 100;
+  const row = (over: Partial<ChatMessage>): ChatMessage => ({
+    cid: cid++,
+    role: 'user',
+    text: '',
+    segments: [],
+    streaming: false,
+    ...over,
+  });
+  const steer = (text: string, id: string): Segment => ({ kind: 'steer', id, text });
+  const turn = (taskId: number, segments: Segment[] = []) =>
+    row({ role: 'assistant', taskId, segments });
+  const note = (msgId: number, text: string, steeredTaskId = 42) =>
+    row({ msgId, text, steeredTaskId });
+
+  it('puts an unread note right below its turn, wherever the list has it', () => {
+    const q = row({ taskId: 42, text: 'do it' });
+    const n = note(1, 'copy Dana');
+    const t = turn(42);
+    const later = row({ taskId: 43, text: 'next' });
+    expect(placeSteerNotes([q, n, t, later]).rows).toEqual([q, t, n, later]);
+    expect(placeSteerNotes([q, t, later, n]).rows).toEqual([q, t, n, later]);
+  });
+
+  it('gives a read note to the block in its turn and drops its row and notice', () => {
+    const n = note(1, 'copy Dana');
+    const notice = row({ role: 'system', text: 'Steering task #42', steerNoteId: 1 });
+    const t = turn(42, [steer('copy Dana', 'e1')]);
+    const placed = placeSteerNotes([n, notice, t]);
+    expect(placed.rows).toEqual([t]);
+    expect(placed.read.get(t.cid)).toEqual({ e1: n });
+  });
+
+  it('keeps the notice under a note that waits', () => {
+    const t = turn(42);
+    const n = note(1, 'copy Dana');
+    const notice = row({ role: 'system', text: 'Steering task #42', steerNoteId: 1 });
+    expect(placeSteerNotes([t, n, notice]).rows).toEqual([t, n, notice]);
+  });
+
+  it('matches each of two equal notes to one block', () => {
+    const [a, b] = [note(1, 'again'), note(2, 'again')];
+    const t = turn(42, [steer('again', 'e1')]);
+    const placed = placeSteerNotes([a, b, t]);
+    expect(placed.rows).toEqual([t, b]);
+    expect(placed.read.get(t.cid)).toEqual({ e1: a });
+  });
+
+  it('matches a long note by the excerpt the turn holds', () => {
+    const long = '\u{1F40E}'.repeat(600);
+    const n = note(1, long);
+    const t = turn(42, [steer('\u{1F40E}'.repeat(499) + '…', 'e1')]);
+    expect(placeSteerNotes([n, t]).rows).toEqual([t]);
+  });
+
+  it('leaves a note alone when its turn is not on screen', () => {
+    const rows = [note(1, 'copy Dana', 7), turn(42, [steer('copy Dana', 'e1')])];
+    expect(placeSteerNotes(rows).rows).toEqual(rows);
+  });
+
+  it('returns the list itself when there is no note', () => {
+    const rows = [row({ taskId: 42 }), turn(42)];
+    expect(placeSteerNotes(rows).rows).toBe(rows);
   });
 });

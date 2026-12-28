@@ -3466,6 +3466,7 @@ function createSession(): ChatSession {
       origin: typeof m.origin === 'string' && m.origin ? m.origin : undefined,
       subject: typeof m.subject === 'string' && m.subject ? m.subject : undefined,
       via: typeof m.via === 'string' && m.via ? m.via : undefined,
+      steeredTaskId: typeof m.steered_task_id === 'number' ? m.steered_task_id : undefined,
       deletable: m.deletable === false ? false : undefined,
       unstored: m.unstored === true ? true : undefined,
       aboutRoom: m.about_room?.token
@@ -6359,12 +6360,21 @@ function createSession(): ChatSession {
       // is the note alone.
       const steered = cd as SteerRecordedData;
       if (typeof steered.user_msg_id === 'number') {
-        updateMsg(userCid, (m) => {
-          m.msgId = steered.user_msg_id!;
-          m.text = steered.body;
+        const noteId = steered.user_msg_id;
+        // The echo can land before this answer.
+        if (!yieldToServerCopy(userCid, (m) => m.msgId === noteId)) {
+          updateMsg(userCid, (m) => {
+            m.msgId = noteId;
+            m.text = steered.body;
+            m.steeredTaskId = steered.task_id;
+          });
+        }
+        updateMsg(phCid, (m) => {
+          m.steerNoteId = noteId;
         });
       }
-      // The note belongs above the answer it changes, where a reload sorts it.
+      // Above the answer it changes, where a reload sorts it, so rows arriving
+      // later find the same order. `placeSteerNotes` decides where it is drawn.
       // Steers only: any other command's answer is what the user is waiting to
       // read, so it stays at the bottom.
       messages.update((arr) => {

@@ -316,3 +316,28 @@ class TestMigration:
             ).fetchone()
         db.init_db(db_path)
         assert self._linked(db_path)[note] is None
+
+
+class TestTheWebTranscriptNamesTheTurn:
+    """The client draws the note at its turn, so both row producers say which
+    turn that is (ISSUE-1541)."""
+
+    async def test_history_and_the_room_stream_agree(self, config, conn, monkeypatch):
+        pytest.importorskip("fastapi")
+        from istota.webui import app as web_app
+
+        monkeypatch.setattr(web_app, "_config", config)
+        db.add_room_member(conn, ROOM, "alice")
+        task_id = await _steered_turn(config, conn)
+        conn.commit()
+
+        page = web_app._chat_room_messages("alice", ROOM, 50)["messages"]
+        streamed = [
+            web_app._cross_room_message_dict(r, "alice", hidden_traces=set())
+            for r in db.list_room_events_since(conn, "alice", since_id=0, limit=50)
+        ]
+        for rows in (page, streamed):
+            asked, note = [r for r in rows if r["role"] == "user"]
+            assert "steered_task_id" not in asked
+            assert note["steered_task_id"] == task_id
+            assert "task_id" not in note or note["task_id"] is None

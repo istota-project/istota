@@ -48,6 +48,7 @@
   let {
     message,
     continuation = false,
+    steerNotes,
     userName = 'You',
     userId,
     userAvatar = null,
@@ -88,6 +89,8 @@
     // True when this message continues a run from the same author, so the
     // avatar + author/time header is collapsed (Discord/Slack grouping).
     continuation?: boolean;
+    // The rows of the `!steer` notes this turn read, by `steer` segment id.
+    steerNotes?: Record<string, ChatMessage>;
     userName?: string;
     // The viewer's own istota user id, which is what the avatar endpoint keys
     // on — not `userName`, which is a display handle. Absent while the server
@@ -437,6 +440,11 @@
     while (i >= 0 && groups[i].kind !== 'gate') i--;
     return groups.slice(i + 1);
   });
+
+  function steerNoteLabel(note?: ChatMessage): string {
+    if (!note) return 'Note';
+    return note.author ? `Note from ${note.author}` : 'Your note';
+  }
 
   // Subtle per-message metadata, right-aligned in the turn action row.
   const meta = $derived.by(() => {
@@ -1203,6 +1211,14 @@
             <div class="markdown banner warn run-notice" role="status">
               {@html renderMarkdown(g.text, mentions)}
             </div>
+          {:else if g.kind === 'steer'}
+            <!-- What the reader said to the running task, where the model got
+                 it. The row holds the whole note; the turn only an excerpt. -->
+            {@const note = steerNotes?.[g.id]}
+            <div class="steer-note" data-note-cid={note?.cid}>
+              <span class="steer-note-label">{steerNoteLabel(note)}</span>
+              <span class="user-text">{note?.text ?? g.text}</span>
+            </div>
           {:else if g.kind === 'gate'}
             <!-- The question the turn parked on (ISSUE-592). It stays where it
 					     was asked, with the answer in it, so the work streamed after
@@ -1225,7 +1241,7 @@
           </div>
         {/if}
 
-        {#if message.streaming && currentRunGroups.every((g) => g.kind === 'notice')}
+        {#if message.streaming && currentRunGroups.every((g) => g.kind === 'notice' || g.kind === 'steer')}
           <!-- Work-phase cue: the ack verb + pulsing dot, shown while the
 					     model reasons / before the first tool or answer text.
 					     A `notice` group does NOT count as content here (ISSUE-278):
@@ -1668,6 +1684,26 @@
     font-size: inherit;
     background: none;
     padding: 0;
+  }
+
+  .steer-note {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    max-width: var(--chat-body-max);
+    margin: var(--space-3) 0;
+    padding: var(--space-2);
+    background: var(--surface-reading-card);
+    border-left: 2px solid var(--border-hover);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    font-size: var(--text-base);
+    line-height: var(--leading-normal);
+    overflow-wrap: anywhere;
+  }
+  .steer-note-label {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
   }
 
   /* On the inner span, not the wrapper: the wrapper also holds the copy

@@ -4887,6 +4887,8 @@ export interface ChatHistoryMessage {
   // The phone surface a user turn was texted in from. The turn is the
   // writer's own, so this is a provenance mark and not the external treatment.
   via?: string;
+  // A `!steer` note: the task it was sent to. The client draws it at that turn.
+  steered_task_id?: number;
   // False on a row in a shared room that is not the viewer's to delete — the
   // delete endpoint's own owner rule, asked ahead of time. Absent means the
   // endpoint would accept it.
