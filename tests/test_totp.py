@@ -44,9 +44,10 @@ def test_seeded_pyotp_oracle():
         algorithm = rng.choice(("SHA1", "SHA256", "SHA512"))
         timestamp = rng.randint(0, 2_000_000_000) + rng.random()
         params = TotpParams(secret, digits, period, algorithm, "")
-        oracle = pyotp.TOTP(base64.b32encode(secret).decode(), digits=digits,
-                            interval=period, digest=getattr(hashlib, algorithm.lower()))
-        assert code_at(params, timestamp) == oracle.at(timestamp)
+        # HOTP over the time step: pyotp's own TOTP refuses a period over 120 seconds.
+        oracle = pyotp.HOTP(base64.b32encode(secret).decode(), digits=digits,
+                            digest=getattr(hashlib, algorithm.lower()))
+        assert code_at(params, timestamp) == oracle.at(int(timestamp) // period)
 
 
 def test_steam_vector_and_oracle():

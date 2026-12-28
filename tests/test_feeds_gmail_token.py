@@ -150,6 +150,10 @@ def _later(**delta):
     return (datetime.now(timezone.utc) + timedelta(**delta)).isoformat()
 
 
+def _in_four_minutes():
+    return _later(minutes=4)
+
+
 # ---------------------------------------------------------------------------
 # Who gets one
 # ---------------------------------------------------------------------------
@@ -214,7 +218,7 @@ def test_only_the_users_own_module_job_gets_one(ready, monkeypatch, job):
 @pytest.mark.parametrize("source", [
     pytest.param(None, id="no source"),
     pytest.param({"next_poll_at": _later(hours=1)}, id="not due"),
-    pytest.param({"claimed_until": _later(minutes=4)}, id="being polled"),
+    pytest.param({"claimed_until": _in_four_minutes}, id="being polled"),
     pytest.param({"user": "bob"}, id="another user's source"),
 ])
 def test_nothing_is_minted_without_a_source_due(install, monkeypatch, source):
@@ -225,7 +229,8 @@ def test_nothing_is_minted_without_a_source_due(install, monkeypatch, source):
             source_type="rss", category_id=None, poll_interval_minutes=30)
         conn.commit()
     if source is not None:
-        install.add_source(**source)
+        # A claim ends sooner than a full run can take to get here from collection.
+        install.add_source(**{k: v() if callable(v) else v for k, v in source.items()})
     assert install.run(monkeypatch) == (None, None)
     assert install.google.asked == []
 
