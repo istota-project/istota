@@ -15,7 +15,7 @@ Almost all of the tests assert against Python objects on the developer's own mac
 | When a change touches the sandbox, a proxy, a migration, the image or the machine it runs on | Also the [tier that covers it](test-tiers.md#when-to-run-each-tier) |
 | When somebody asks for the full suite | `scripts/qtest uv run pytest` |
 
-A change does not close on the full suite, which takes about eight minutes. The Verification section of `AGENTS.md` is the rule, and it wins over this page.
+A change does not close on the full suite, which takes about twelve minutes on a 12-core machine. The Verification section of `AGENTS.md` is the rule, and it wins over this page.
 
 ## What to install
 
@@ -42,7 +42,7 @@ uv run mypy
 
 Chain them in one shell command, and use `-x` while you iterate. Leave `-x` out of the run you report. Do not read the result through a pipe unless `pipefail` is on: a pipeline returns the status of its last command, so `pytest | tail` succeeds when the tests fail.
 
-`addopts` in `pyproject.toml` sets `-n auto`, so the tests run in parallel under pytest-xdist and must not depend on their order. The output of `-v` is only readable with `-n0`.
+`addopts` in `pyproject.toml` sets `-n auto`, so the tests run in parallel under pytest-xdist and must not depend on their order. `--maxschedchunk 50` beside it is the most tests a worker is handed at once. Without it one worker can get most of a slow file, and the run waits for it. The output of `-v` is only readable with `-n0`.
 
 For coverage, add the plugin for one command. It is in no extra:
 
