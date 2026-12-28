@@ -738,8 +738,8 @@ def stop_task(
     conn.commit()
 
     # What the worker does for a cancelled attempt, as no worker will.
-    # `append_task_event`, since the attempt that just failed may still be writing
-    # its retry notice from a `seq` counter of its own.
+    # The attempt that just failed may still store its retry notice after these;
+    # the chat reads a log only up to `done`.
     if config.scheduler.event_log_enabled:
         db.append_task_event(conn, task_id, "cancelled")
         db.append_task_event(

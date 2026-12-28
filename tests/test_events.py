@@ -304,6 +304,49 @@ class TestDeleteTaskEvents:
         assert [r["seq"] for r in rows] == [1, 2, 3]
 
 
+class TestASecondWriterOnTheSameLog:
+    """`!steer` and a stop append to a running task's log through
+    `db.append_task_event`, from outside its `EventWriter` (#1539)."""
+
+    @pytest.mark.parametrize("notes", [1, 2])
+    def test_a_note_between_two_events_loses_neither(self, db_path, notes):
+        rec = _Recorder()
+        w = EventWriter(1, str(db_path))
+        w.subscribe(rec)
+        w.emit("task_started")
+        w.emit("tool_start", {"description": "x"})
+        with db.get_db(db_path) as conn:
+            for _ in range(notes):
+                db.append_task_event(conn, 1, "progress_text", {"text": "note"})
+        w.emit("result", {"text": "ok"})
+        w.emit("done", {"stop_reason": "completed"})
+
+        with db.get_db(db_path) as conn:
+            rows = db.get_task_events(conn, 1)
+        assert [r["kind"] for r in rows] == [
+            "task_started", "tool_start", *["progress_text"] * notes, "result", "done"]
+        stored = [(r["seq"], r["kind"]) for r in rows if r["kind"] != "progress_text"]
+        assert [(e.seq, e.kind) for e in rec.events] == stored
+
+    def test_seq_stays_above_pruned_rows(self, db_path):
+        """A client's resume cursor may stand on a row that is gone since."""
+        w = EventWriter(1, str(db_path))
+        w.emit("task_started")
+        for _ in range(3):
+            last = w.emit("text_delta", {"text": "a"})
+        with db.get_db(db_path) as conn:
+            db.delete_task_events_by_kind(conn, 1, "text_delta")
+        assert w.emit("result", {"text": "ok"}).seq == last.seq + 1
+
+    def test_the_writers_timestamp_is_the_stored_one(self, db_path):
+        event = EventWriter(1, str(db_path)).emit("task_started")
+        with db.get_db(db_path) as conn:
+            db.append_task_event(conn, 1, "cancelled")
+            rows = db.get_task_events(conn, 1)
+        assert rows[0]["created_at"] == event.created_at
+        assert rows[1]["created_at"].endswith("Z")
+
+
 class TestMaxTaskEventSeq:
     def test_zero_when_no_events(self, db_path):
         with db.get_db(db_path) as conn:

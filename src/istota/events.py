@@ -27,7 +27,7 @@ import json
 import logging
 import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Literal, Protocol
 
@@ -166,7 +166,7 @@ class TaskEvent:
     """
 
     task_id: int
-    seq: int                  # monotonic per task_id, assigned by the writer
+    seq: int                  # monotonic per task_id, assigned by the insert
     kind: EventKind
     payload: dict[str, Any]   # kind-specific structured data
     created_at: str           # ISO 8601 UTC
@@ -205,7 +205,7 @@ class EventWriter:
         # Resume seq from any rows already logged for this task so it stays
         # monotonic across retries (the log is no longer wiped between attempts).
         # A fresh task has none → 0. Best-effort: a read failure falls back to 0,
-        # at worst risking a seq collision on the rare retry-with-unreadable-DB.
+        # at worst a seq a client is already past, if the newest rows were pruned.
         self._seq = self._resume_seq() if enabled else 0
         self._start_time = time.monotonic()
         self._subscribers: list[EventSubscriber] = []
@@ -230,7 +230,7 @@ class EventWriter:
         return self._subscribers
 
     def emit(self, kind: EventKind, payload: dict | None = None) -> TaskEvent:
-        self._seq += 1
+        self._seq += 1  # a floor: the insert may assign a higher one
         self._emitted_kinds.add(kind)
         payload = dict(payload) if payload else {}
 
@@ -241,7 +241,6 @@ class EventWriter:
             for key in ("text", "summary", "prompt", "message", "description"):
                 if key in payload and isinstance(payload[key], str):
                     payload[key] = payload[key][:2000] + "… [truncated]"
-            payload_json = json.dumps(payload, default=str)
 
         event = TaskEvent(
             task_id=self._task_id,
@@ -254,7 +253,8 @@ class EventWriter:
         # Persist (best-effort — never let a DB hiccup break execution).
         if self._enabled:
             try:
-                self._write_to_db(event, payload_json)
+                self._seq = self._write_to_db(event)
+                event = replace(event, seq=self._seq)
             except Exception:
                 logger.warning(
                     "Failed to persist event %s seq=%d", kind, self._seq, exc_info=True
@@ -348,11 +348,11 @@ class EventWriter:
     def elapsed_seconds(self) -> float:
         return time.monotonic() - self._start_time
 
-    def _write_to_db(self, event: TaskEvent, payload_json: str) -> None:
+    def _write_to_db(self, event: TaskEvent) -> int:
+        """Store ``event`` and return the ``seq`` it was stored under."""
         from . import db
         with db.get_db(self._db_path) as conn:
-            conn.execute(
-                "INSERT INTO task_events (task_id, seq, kind, payload, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (event.task_id, event.seq, event.kind, payload_json, event.created_at),
+            return db.append_task_event(
+                conn, event.task_id, event.kind, event.payload,
+                min_seq=event.seq, created_at=event.created_at,
             )
