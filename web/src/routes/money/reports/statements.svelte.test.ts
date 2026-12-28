@@ -94,7 +94,7 @@ describe('figures in the ledger currency', () => {
     });
     render(BalanceSheetPage);
     expect(await screen.findByText('Unavailable')).toBeTruthy();
-    expect(screen.getByText(/needs a rate for CHF/)).toBeTruthy();
+    expect(screen.getByText(/needs a rate or a cost for CHF/)).toBeTruthy();
   });
 
   it('totals the income statement in the operating currency', async () => {
@@ -103,6 +103,70 @@ describe('figures in the ledger currency', () => {
     expect((await screen.findAllByText('In PLN')).length).toBeGreaterThan(0);
     expect(screen.getAllByText('4,000.00 PLN').length).toBeGreaterThan(0);
   });
+});
+
+describe('a ledger with no operating currency', () => {
+  const mixed = {
+    status: 'ok',
+    operating_currency: null,
+    accounts: [
+      row('Assets:Checking', '500.00 USD'),
+      row('Assets:Wise', '50.00 EUR'),
+      row('Income:Salary', '-500.00 USD'),
+      row('Expenses:Rent', '80.00 USD'),
+      row('Expenses:Travel', '-30.00 USD'),
+      row('Expenses:Train', '20.00 EUR'),
+    ],
+  };
+
+  it('counts one currency in the balance sheet and names the rest', async () => {
+    vi.mocked(getAccounts).mockResolvedValue(mixed);
+    render(BalanceSheetPage);
+    expect(await screen.findByText('Assets:Wise: 50.00 EUR')).toBeTruthy();
+    expect(screen.getByText(/the totals count USD only/)).toBeTruthy();
+    expect(screen.queryByText('In USD')).toBeNull();
+  });
+
+  it('counts a refund against the expenses of the income statement', async () => {
+    vi.mocked(getAccounts).mockResolvedValue(mixed);
+    render(IncomeStatementPage);
+    expect(await screen.findByText('Expenses:Train: 20.00 EUR')).toBeTruthy();
+    expect(screen.getByText('50.00 USD')).toBeTruthy();
+    expect(screen.getByText('450.00 USD')).toBeTruthy();
+  });
+});
+
+it('lists an account whose reversal at another rate still moves the total', async () => {
+  vi.mocked(getAccounts).mockResolvedValue({
+    status: 'ok',
+    operating_currency: 'USD',
+    rate_date: '2026-07-01',
+    accounts: [
+      { ...row('Expenses:Travel', ''), converted: '-10.00', unconverted: [] },
+      { ...row('Expenses:Food', '40.00 USD'), converted: '40.00', unconverted: [] },
+      { ...row('Expenses:Gifts', ''), converted: null, unconverted: [] },
+    ],
+  });
+  render(IncomeStatementPage);
+  expect(await screen.findByText('30.00 USD')).toBeTruthy();
+  expect(screen.getByText('Travel')).toBeTruthy();
+  expect(screen.getByText('-10.00')).toBeTruthy();
+  expect(screen.queryByText('Gifts')).toBeNull();
+});
+
+it('shows no currency translation for a ledger holding shares alone', async () => {
+  vi.mocked(getAccounts).mockResolvedValue({
+    status: 'ok',
+    operating_currency: 'USD',
+    rate_date: '2026-07-01',
+    accounts: [
+      { ...row('Assets:Broker', '3 VTI {100.00 USD}'), converted: '300.00', unconverted: [] },
+      { ...row('Assets:Checking', '700.00 USD'), converted: '700.00', unconverted: [] },
+    ],
+  });
+  render(BalanceSheetPage);
+  expect((await screen.findAllByText('1,000.00 USD')).length).toBeGreaterThan(0);
+  expect(screen.queryByText('Currency translation (unrealized)')).toBeNull();
 });
 
 describe('income statement accounts', () => {

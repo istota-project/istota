@@ -17,7 +17,9 @@
   import { signedColor, signedDirection } from '@minot/ui/ui/signed';
   import { selectedLedger } from '$lib/money/stores/ledger';
   import { selectedYear, transactionsUrl } from '$lib/money/stores/transactions';
-  import { parseAmount, formatAmount } from '$lib/money/utils/accounts';
+  import StatementFootnote from '$lib/components/money/StatementFootnote.svelte';
+  import { currencySymbol } from '$lib/money/currency';
+  import { formatAmount, unconvertedLines, withFigures } from '$lib/money/utils/accounts';
   import { onDestroy, untrack } from 'svelte';
   import { latest } from '@minot/ui/ui/latest';
   import { theme } from '$lib/stores/theme';
@@ -42,6 +44,9 @@
   let loading = $state(true);
   let error = $state('');
   let rows: CashFlowRow[] = $state([]);
+  let currency = $state('');
+  /** The ledger holds another currency, and the answer carries figures in its own. */
+  let converted = $state(false);
   let chartCanvas: HTMLCanvasElement | undefined = $state();
   let chart: Chart | undefined;
   let selectedMonthIndex = $state(-1); // -1 = latest month
@@ -55,7 +60,8 @@
     income: number;
     expenses: number;
     net: number;
-    currency: string;
+    /** `Account: amount` for each amount left out of the figures. */
+    unconverted: string[];
     incomeByAccount: Map<string, number>;
     expenseByAccount: Map<string, number>;
   }
@@ -67,14 +73,6 @@
       const y = parseInt(row.year);
       const m = parseInt(row.month);
       const key = `${y}-${String(m).padStart(2, '0')}`;
-      const pos = row['sum(position)'] || '';
-      const amount = parseAmount(pos);
-      if (isNaN(amount)) continue;
-
-      let currency = '';
-      const cm = pos.match(/[A-Z]{2,}/);
-      if (cm) currency = cm[0];
-
       if (!map.has(key)) {
         const monthNames = [
           'Jan',
@@ -97,25 +95,24 @@
           income: 0,
           expenses: 0,
           net: 0,
-          currency,
+          unconverted: [],
           incomeByAccount: new Map(),
           expenseByAccount: new Map(),
         });
       }
 
       const md = map.get(key)!;
-      if (!md.currency && currency) md.currency = currency;
+      md.unconverted.push(...unconvertedLines([row]));
+      if (row.converted == null) continue;
 
+      // Signed: a refund larger than the month's spending lowers the expenses.
+      const amount = Number(row.converted);
       if (row.account.startsWith('Income:')) {
-        const absAmt = Math.abs(amount);
-        md.income += absAmt;
-        const existing = md.incomeByAccount.get(row.account) || 0;
-        md.incomeByAccount.set(row.account, existing + absAmt);
+        md.income -= amount;
+        md.incomeByAccount.set(row.account, -amount);
       } else if (row.account.startsWith('Expenses:')) {
-        const absAmt = Math.abs(amount);
-        md.expenses += absAmt;
-        const existing = md.expenseByAccount.get(row.account) || 0;
-        md.expenseByAccount.set(row.account, existing + absAmt);
+        md.expenses += amount;
+        md.expenseByAccount.set(row.account, amount);
       }
     }
 
@@ -134,6 +131,10 @@
             : months.length - 1
         ]
       : null,
+  );
+
+  let otherIncompleteMonths = $derived(
+    months.filter((m) => m !== activeMonth && m.unconverted.length > 0).map((m) => m.label),
   );
 
   let savingsRate = $derived(
@@ -155,9 +156,10 @@
     return parts.slice(1).join(':');
   }
 
-  function pctOfTotal(amount: number, total: number): string {
-    if (total === 0) return '0%';
-    return `${((amount / total) * 100).toFixed(1)}%`;
+  /** The share of the total in brackets; none where a refund leaves it without a meaning. */
+  function shareOfTotal(amount: number, total: number): string {
+    if (amount < 0 || total <= 0) return '';
+    return ` (${((amount / total) * 100).toFixed(1)}%)`;
   }
 
   const loads = latest();
@@ -170,7 +172,10 @@
     try {
       const resp = await getCashFlow({ ledger, year });
       if (!current()) return;
-      rows = resp.results;
+      const figures = withFigures(resp.results, resp.operating_currency);
+      rows = figures.rows;
+      currency = figures.currency;
+      converted = figures.fromServer;
       selectedMonthIndex = -1;
     } catch (e) {
       if (!current()) return;
@@ -262,7 +267,6 @@
             callbacks: {
               label: (ctx) => {
                 const val = ctx.parsed.y ?? 0;
-                const currency = months[0]?.currency || '';
                 return `${ctx.dataset.label}: ${formatAmount(val, currency)}`;
               },
             },
@@ -287,8 +291,9 @@
               font: { size: 11 },
               callback: (value) => {
                 const num = Number(value);
-                if (Math.abs(num) >= 1000) return `$${(num / 1000).toFixed(0)}K`;
-                return `$${num}`;
+                const size = Math.abs(num);
+                const text = size >= 1000 ? `${(size / 1000).toFixed(0)}K` : `${size}`;
+                return `${num < 0 ? '-' : ''}${currencySymbol(currency)}${text}`;
               },
             },
             border: { display: false },
@@ -337,10 +342,10 @@
 
       <div class="summary-cards">
         <StatTile label="Income" surface align="center" valueColor={signedColor('positive')}>
-          {formatAmount(activeMonth.income, activeMonth.currency)}
+          {formatAmount(activeMonth.income, currency)}
         </StatTile>
         <StatTile label="Expenses" surface align="center" valueColor={signedColor('negative')}>
-          {formatAmount(activeMonth.expenses, activeMonth.currency)}
+          {formatAmount(activeMonth.expenses, currency)}
         </StatTile>
         <!-- `>= 0` rather than `> 0`: a net of exactly zero reads as the
              break-even it is, which is the income side of the line here. -->
@@ -352,7 +357,7 @@
             signedDirection(activeMonth.net) === 'negative' ? 'negative' : 'positive',
           )}
         >
-          {formatAmount(activeMonth.net, activeMonth.currency)}
+          {formatAmount(activeMonth.net, currency)}
         </StatTile>
         <StatTile
           label="Margin"
@@ -381,10 +386,7 @@
                   data-direction="positive"
                   style:color={signedColor('positive')}
                 >
-                  {formatAmount(amount, activeMonth.currency)} ({pctOfTotal(
-                    amount,
-                    activeMonth.income,
-                  )})
+                  {formatAmount(amount, currency)}{shareOfTotal(amount, activeMonth.income)}
                 </span>
               </div>
             {/each}
@@ -407,16 +409,22 @@
                   data-direction="negative"
                   style:color={signedColor('negative')}
                 >
-                  {formatAmount(amount, activeMonth.currency)} ({pctOfTotal(
-                    amount,
-                    activeMonth.expenses,
-                  )})
+                  {formatAmount(amount, currency)}{shareOfTotal(amount, activeMonth.expenses)}
                 </span>
               </div>
             {/each}
           </div>
         </Disclosure>
       </div>
+
+      {#if converted || activeMonth.unconverted.length > 0}
+        <StatementFootnote {currency} unconverted={activeMonth.unconverted} {converted} />
+      {/if}
+      {#if otherIncompleteMonths.length > 0}
+        <p class="other-months caption">
+          Amounts are also left out in {otherIncompleteMonths.join(', ')}.
+        </p>
+      {/if}
     {/if}
   </div>
 </LoadState>
@@ -465,6 +473,11 @@
      heights. Only the columns are styled here. */
   .breakdown-amount {
     margin-left: auto;
+  }
+
+  .other-months {
+    margin: 0;
+    padding: 0 var(--space-3);
   }
 
   @media (max-width: 640px) {

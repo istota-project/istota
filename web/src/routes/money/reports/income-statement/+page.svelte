@@ -11,7 +11,7 @@
   import { selectedLedger } from '$lib/money/stores/ledger';
   import { selectedYear, transactionsUrl } from '$lib/money/stores/transactions';
   import { accountFilter, showEmptyAccounts } from '$lib/money/stores/accounts';
-  import { parseAmount, sumConverted, unconvertedLines } from '$lib/money/utils/accounts';
+  import { sumConverted, unconvertedLines, withFigures } from '$lib/money/utils/accounts';
 
   function navigateToAccount(fullName: string) {
     goto(transactionsUrl(fullName, $selectedYear));
@@ -23,36 +23,16 @@
   let expenseRows: AccountRow[] = $state([]);
   let incomeOpen = $state(true);
   let expenseOpen = $state(true);
-  /** Set when the ledger holds another currency and the answer carries figures in its own. */
-  let conversion: { currency: string; rateDate: string } | null = $state(null);
+  let currency = $state('');
+  /** The ledger holds another currency, and the answer carries figures in its own. */
+  let converted = $state(false);
 
   let totals = $derived.by(() => {
-    if (conversion) {
-      const income = -sumConverted(incomeRows);
-      const expenses = sumConverted(expenseRows);
-      return { income, expenses, net: income - expenses, currency: conversion.currency };
-    }
-    let income = 0;
-    let expenses = 0;
-    let currency = '';
-    for (const row of incomeRows) {
-      const amt = parseAmount(row['sum(position)'] || '');
-      if (!isNaN(amt)) income += Math.abs(amt);
-      if (!currency) {
-        const m = (row['sum(position)'] || '').match(/[A-Z]{2,}/);
-        if (m) currency = m[0];
-      }
-    }
-    for (const row of expenseRows) {
-      const amt = parseAmount(row['sum(position)'] || '');
-      if (!isNaN(amt)) expenses += Math.abs(amt);
-      if (!currency) {
-        const m = (row['sum(position)'] || '').match(/[A-Z]{2,}/);
-        if (m) currency = m[0];
-      }
-    }
-    return { income, expenses, net: income - expenses, currency };
+    const income = 0 - sumConverted(incomeRows);
+    const expenses = sumConverted(expenseRows);
+    return { income, expenses, net: income - expenses };
   });
+  let unconverted = $derived(unconvertedLines([...incomeRows, ...expenseRows]));
 
   const loads = latest();
   onDestroy(() => loads.dispose());
@@ -69,12 +49,14 @@
         year: $selectedYear || undefined,
       });
       if (!current()) return;
-      incomeRows = resp.accounts.filter((r) => r.account.startsWith('Income:'));
-      expenseRows = resp.accounts.filter((r) => r.account.startsWith('Expenses:'));
-      conversion =
-        resp.rate_date && resp.operating_currency
-          ? { currency: resp.operating_currency, rateDate: resp.rate_date }
-          : null;
+      const figures = withFigures(
+        resp.accounts.filter((r) => /^(Income|Expenses):/.test(r.account)),
+        resp.operating_currency,
+      );
+      incomeRows = figures.rows.filter((r) => r.account.startsWith('Income:'));
+      expenseRows = figures.rows.filter((r) => r.account.startsWith('Expenses:'));
+      currency = figures.currency;
+      converted = figures.fromServer;
     } catch (e) {
       if (!current()) return;
       if (e instanceof Error) error = e.message;
@@ -100,7 +82,7 @@
           ><SignedValue
             value={totals.income}
             signed={false}
-            suffix=" {totals.currency}"
+            suffix=" {currency}"
             direction="positive"
           /></span
         >{/snippet}
@@ -109,7 +91,7 @@
         filter={$accountFilter}
         showEmpty={$showEmptyAccounts}
         onSelect={navigateToAccount}
-        currency={conversion?.currency}
+        currency={converted ? currency : undefined}
       />
     </Disclosure>
 
@@ -118,7 +100,7 @@
           ><SignedValue
             value={totals.expenses}
             signed={false}
-            suffix=" {totals.currency}"
+            suffix=" {currency}"
             direction="negative"
           /></span
         >{/snippet}
@@ -127,7 +109,7 @@
         filter={$accountFilter}
         showEmpty={$showEmptyAccounts}
         onSelect={navigateToAccount}
-        currency={conversion?.currency}
+        currency={converted ? currency : undefined}
       />
     </Disclosure>
 
@@ -138,18 +120,14 @@
         <SignedValue
           value={totals.net}
           signed={false}
-          suffix=" {totals.currency}"
+          suffix=" {currency}"
           direction={signedDirection(totals.net) === 'negative' ? 'negative' : 'positive'}
         />
       </span>
     </div>
 
-    {#if conversion}
-      <StatementFootnote
-        currency={conversion.currency}
-        rateDate={conversion.rateDate}
-        unconverted={unconvertedLines([...incomeRows, ...expenseRows])}
-      />
+    {#if converted || unconverted.length > 0}
+      <StatementFootnote {currency} {unconverted} {converted} />
     {/if}
   </div>
 </LoadState>

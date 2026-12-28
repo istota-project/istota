@@ -1,5 +1,5 @@
 import type { SignedDirection } from '@minot/ui';
-import type { AccountRow } from '$lib/money/api';
+import type { AccountRow, PositionRow } from '$lib/money/api';
 
 export interface AccountNode {
   name: string;
@@ -63,11 +63,9 @@ export function shouldInvert(account: string): boolean {
   return /^(Income|Liabilities|Equity):/.test(account);
 }
 
+/** Each amount of a position with its sign turned round; a lot's cost in braces keeps its own. */
 export function invertAmount(s: string): string {
-  return s.replace(/-?([\d,]+\.?\d*)/, (m) => {
-    if (m.startsWith('-')) return m.slice(1);
-    return '-' + m;
-  });
+  return s.replace(/(^\s*|,\s+)(-?)(?=\d)/g, (_, before, sign) => before + (sign ? '' : '-'));
 }
 
 export function displayBalance(pos: string, account: string): string {
@@ -76,43 +74,81 @@ export function displayBalance(pos: string, account: string): string {
 }
 
 /**
- * Extract the numeric value from a beancount position string like "1234.56 USD".
- * For multi-commodity positions (containing commas between amounts), returns NaN.
+ * Nothing posted, and nothing in a total. Amounts booked and reversed at two
+ * rates sum to nothing natively and still leave a converted figure.
  */
-export function parseAmount(s: string): number {
-  if (!s || s.trim() === '') return 0;
-  const trimmed = s.trim();
-  // Multi-commodity: "100 USD, 10 AAPL" — can't reduce to single number
-  if (/\d\s+[A-Z].*,/.test(trimmed)) return NaN;
-  const match = trimmed.match(/^-?([\d,]+\.?\d*)/);
-  if (!match) return 0;
-  const num = parseFloat(match[0].replace(/,/g, ''));
-  return num;
+export function isEmptyRow(row: PositionRow): boolean {
+  return (
+    (row['sum(position)'] || '').trim() === '' &&
+    !Number(row.converted ?? 0) &&
+    (row.unconverted ?? []).length === 0
+  );
+}
+
+/** The number and currency of a position holding one plain amount; null for anything else. */
+export function singleAmount(position: string): { value: number; currency: string } | null {
+  const match = position.trim().match(/^(-?[\d,]*\.?\d+)\s+(\S+)$/);
+  if (!match) return null;
+  return { value: parseFloat(match[1].replace(/,/g, '')), currency: match[2] };
+}
+
+export interface Figures<T extends PositionRow> {
+  /** Every row with `converted` and `unconverted` set. */
+  rows: T[];
+  currency: string;
+  /** The server converted them, each amount at a rate or at cost. */
+  fromServer: boolean;
 }
 
 /**
- * Sum balances for a list of account rows, applying sign inversion where appropriate.
- * Returns the total and the currency string (e.g., "USD").
+ * The rows with a figure each in one currency, so a total never adds two.
+ *
+ * The server sends the figures when the ledger holds anything besides its
+ * operating currency. Without them the amounts are that currency's already,
+ * except in a ledger that sets none: there the currency held most often is
+ * counted, and any other amount is listed as unconverted.
  */
-export function sumBalances(rows: AccountRow[]): { total: number; currency: string } {
-  let total = 0;
-  let currency = '';
-  for (const row of rows) {
-    const pos = row['sum(position)'] || '';
-    const amount = parseAmount(pos);
-    if (isNaN(amount)) continue;
-    const inv = shouldInvert(row.account) ? -amount : amount;
-    total += inv;
-    if (!currency) {
-      const m = pos.match(/[A-Z]{2,}/);
-      if (m) currency = m[0];
-    }
+export function withFigures<T extends PositionRow>(
+  rows: T[],
+  operating: string | null | undefined,
+): Figures<T> {
+  if (rows.some((row) => row.converted !== undefined)) {
+    return { rows, currency: operating ?? '', fromServer: true };
   }
-  return { total, currency };
+  const held = rows.map((row) =>
+    (row['sum(position)'] || '').split(/,\s+/).filter((p) => p.trim()),
+  );
+  const codes = held.flat().flatMap((part) => singleAmount(part)?.currency ?? []);
+  const currency = operating || mostCommon(codes);
+  return {
+    currency,
+    fromServer: false,
+    rows: rows.map((row, i) => {
+      let converted: string | null = null;
+      const unconverted: string[] = [];
+      for (const part of held[i]) {
+        const amount = singleAmount(part);
+        // A position holds each plain currency once.
+        if (amount && amount.currency === currency) converted = String(amount.value);
+        else unconverted.push(part.trim());
+      }
+      return { ...row, converted, unconverted };
+    }),
+  };
+}
+
+function mostCommon(codes: string[]): string {
+  const counts = new Map<string, number>();
+  for (const code of codes) counts.set(code, (counts.get(code) ?? 0) + 1);
+  let best = '';
+  for (const [code, count] of counts) {
+    if (count > (counts.get(best) ?? 0)) best = code;
+  }
+  return best;
 }
 
 /** The raw sum, in ledger sign, of the rows' figures in the operating currency. */
-export function sumConverted(rows: AccountRow[]): number {
+export function sumConverted(rows: PositionRow[]): number {
   let total = 0;
   for (const row of rows) {
     if (row.converted != null) total += Number(row.converted);
@@ -127,7 +163,7 @@ export function displayConverted(converted: string, account: string): number {
 }
 
 /** Each account's native amounts the conversion left out, as `Account: amount` lines. */
-export function unconvertedLines(rows: AccountRow[]): string[] {
+export function unconvertedLines(rows: PositionRow[]): string[] {
   const lines: string[] = [];
   for (const row of rows) {
     for (const amount of row.unconverted ?? []) lines.push(`${row.account}: ${amount}`);

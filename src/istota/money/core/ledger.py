@@ -237,15 +237,15 @@ OPEN_DATE = "2000-01-01"
 OPENED_BY_KEY = "opened-by"
 
 
-def _foreign_to(reader: LedgerReader) -> tuple[str | None, bool]:
-    """The operating currency, and whether the ledger holds another ISO currency."""
-    from .importers.base import is_iso_currency
+def _needs_figures(reader: LedgerReader) -> tuple[str | None, bool]:
+    """The operating currency, and whether the ledger holds anything else.
 
+    A ticker counts, unlike in `foreign_currencies`: it needs no exchange
+    rate, but a number of shares cannot be added to an amount of money.
+    """
     facts = reader.facts()
     operating = facts.operating_currency
-    return operating, bool(operating) and any(
-        code != operating and is_iso_currency(code) for code in facts.held
-    )
+    return operating, bool(operating) and any(code != operating for code in facts.held)
 
 
 def ensure_accounts_open(ledger_path: Path, accounts, *, marker: str | None = None) -> list[str]:
@@ -333,8 +333,8 @@ def account_statement(ledger_path: Path, year: int | None, *, today: date) -> di
     With ``year`` the rows are `account_rows_for_year`'s and the balance date
     is the day its balances run to; without, every account's all-time sum and
     today. The answer always carries ``operating_currency``; a ledger holding
-    an ISO currency other than it also gets `converted_figures` on each row
-    and the answer.
+    anything other than it also gets `converted_figures` on each row and the
+    answer.
     """
     with read_ledger(ledger_path) as reader:
         return _account_statement(reader, year, today=today)
@@ -349,26 +349,61 @@ def _account_statement(reader: LedgerReader, year: int | None, *, today: date) -
         rows = all_time_rows(reader)
         year_end = bound = None
         rate_date = today
-    operating, foreign = _foreign_to(reader)
+    operating, needed = _needs_figures(reader)
     answer: dict = {"status": "ok", "accounts": rows, "operating_currency": operating}
-    if not foreign:
+    if not needed:
         return answer
     figures = converted_figures(
         reader, operating, rate_date=rate_date, bound=bound,
         year=year, year_end=year_end,
     )
-    _attach_figures(rows, figures)
-    answer.update(
-        rate_date=rate_date.isoformat(),
-        translation=figures["translation"],
-        translation_unavailable=figures["translation_unavailable"],
-    )
+    _attach_figures(rows, figures["accounts"])
+    answer["rate_date"] = rate_date.isoformat()
+    answer.update(_translation(reader, operating, figures))
     return answer
 
 
-def _attach_figures(rows: list[dict], figures: dict) -> None:
+def _translation(reader: LedgerReader, operating: str, figures: dict) -> dict:
+    """The answer's currency translation; nothing for a ledger with no second currency.
+
+    With shares alone the residual is what beancount's tolerance let each
+    purchase be off by, and no rate would make a commodity without a cost count.
+    """
+    from .importers.base import is_iso_currency
+
+    if not any(code != operating and is_iso_currency(code) for code in reader.facts().held):
+        return {}
+    return {
+        "translation": figures["translation"],
+        "translation_unavailable": figures["translation_unavailable"],
+    }
+
+
+def _attach_figures(rows: list[dict], figures: dict[str, dict]) -> None:
     for row in rows:
-        found = figures["accounts"].get(row["account"], {})
+        found = figures.get(row["account"], {})
+        row["converted"] = found.get("converted")
+        row["unconverted"] = found.get("unconverted", [])
+
+
+def _attach_cash_flow_figures(
+    reader: LedgerReader, rows: list[dict], currency: str, year: int | None,
+) -> None:
+    """`converted_figures`' reading of income and expenses, per month."""
+    from .tax import _converted_columns
+
+    year_filter = f" AND year = {int(year)}" if year else ""
+    months: dict[tuple[str, str], _Figures] = {}
+    for row in reader.query(
+        f"SELECT year, month, account, {_converted_columns(currency, 'date')}"
+        f" WHERE {_INCOME_EXPENSES}{year_filter}"
+        " GROUP BY year, month, account, posted, converted",
+    ):
+        month = months.setdefault((row["year"], row["month"]), _Figures())
+        month.add_flow(row, currency)
+    figures = {key: month.as_dict() for key, month in months.items()}
+    for row in rows:
+        found = figures[row["year"], row["month"]].get(row["account"], {})
         row["converted"] = found.get("converted")
         row["unconverted"] = found.get("unconverted", [])
 
@@ -393,6 +428,16 @@ class _Figures:
         if native is not None and native[0] != 0:
             held = self.unconverted.setdefault(account, {})
             held[native[1]] = held.get(native[1], Decimal(0)) + native[0]
+
+    def add_flow(self, row: dict, currency: str) -> tuple[Decimal, set[str]]:
+        """Add one income or expense group of `tax._converted_columns`; its value and what it lacks."""
+        from .tax import _fold_converted_row
+
+        lacking: set[str] = set()
+        value = _fold_converted_row(row, currency, lacking)
+        native = (Decimal(row["posted_total"].strip()), row["posted"].strip()) if lacking else None
+        self.add(row["account"].strip(), None if lacking else value, native)
+        return value, lacking
 
     def as_dict(self) -> dict[str, dict]:
         out: dict[str, dict] = {}
@@ -435,6 +480,8 @@ def converted_figures(
     from .tax import _converted_columns, _fold_converted_row
 
     figures = _Figures()
+    # Other years' flows count towards the translation alone.
+    earlier = _Figures()
     missing: set[str] = set()
     total = Decimal(0)
 
@@ -454,17 +501,12 @@ def converted_figures(
         f" GROUP BY {', '.join(flow_groups)}, posted, converted",
     )
     for row in flow_rows:
-        account = row["account"].strip()
         in_year = year is None or int(row["year"]) == int(year)
         through = bound is None or row["through"].strip().upper() == "TRUE"
-        lacking: set[str] = set()
-        value = _fold_converted_row(row, currency, lacking)
+        value, lacking = (figures if in_year else earlier).add_flow(row, currency)
         if through:
             total += value
             missing |= lacking
-        if in_year:
-            native = (Decimal(row["posted_total"].strip()), row["posted"].strip()) if lacking else None
-            figures.add(account, None if lacking else value, native)
 
     if balance_sheet:
         day = rate_date.isoformat()
@@ -694,10 +736,10 @@ def report(
 ) -> dict:
     """Generate a financial report.
 
-    The income statement and balance sheet also carry each account in the
-    ledger's operating currency when it holds another ISO currency (see
-    `converted_figures`); the balance sheet converts at the year's last day,
-    or ``today`` with no year, and adds the currency translation.
+    Each row also carries its figure in the ledger's operating currency when
+    the ledger holds anything else (see `converted_figures`); the balance
+    sheet converts at the year's last day, or ``today`` with no year, and adds
+    the currency translation when the ledger holds a second currency.
     """
     if report_type == "income-statement":
         year_filter = f"\n            AND year = {year}" if year else ""
@@ -743,8 +785,7 @@ def report(
                 "row_count": len(rows),
                 "results": rows,
             }
-            if report_type != "cash-flow":
-                result.update(_report_figures(reader, report_type, year, rows, today))
+            result.update(_report_figures(reader, report_type, year, rows, today))
             return result
     except ValueError as e:
         return {"status": "error", "error": str(e)}
@@ -753,8 +794,11 @@ def report(
 def _report_figures(
     reader: LedgerReader, report_type: str, year: int | None, rows: list[dict], today: date | None,
 ) -> dict:
-    operating, foreign = _foreign_to(reader)
-    if not foreign:
+    operating, needed = _needs_figures(reader)
+    if not needed:
+        return {"operating_currency": operating}
+    if report_type == "cash-flow":
+        _attach_cash_flow_figures(reader, rows, operating, year)
         return {"operating_currency": operating}
     balance_sheet = report_type == "balance-sheet"
     year_end = date(year + 1, 1, 1) if year else None
@@ -764,14 +808,11 @@ def _report_figures(
         bound=year_end if balance_sheet else None, year=year, year_end=year_end,
         balance_sheet=balance_sheet,
     )
-    _attach_figures(rows, figures)
+    _attach_figures(rows, figures["accounts"])
     out = {"operating_currency": operating}
     if balance_sheet:
-        out.update(
-            rate_date=rate_date.isoformat(),
-            translation=figures["translation"],
-            translation_unavailable=figures["translation_unavailable"],
-        )
+        out["rate_date"] = rate_date.isoformat()
+        out.update(_translation(reader, operating, figures))
     return out
 
 

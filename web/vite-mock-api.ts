@@ -14926,15 +14926,14 @@ const handlers: MockHandler[] = [
   // API, so the whole section was uninspectable in dev.
   //
   // Beancount's sign convention is reproduced rather than prettified: income
-  // accrues negative (a credit) and expenses positive. The pages take
-  // Math.abs() of each side, so mocking income as positive would still render
-  // — and would then disagree with production the moment anything downstream
-  // cares about the sign.
+  // accrues negative (a credit) and expenses positive, and the pages read the
+  // sign: income mocked as positive would be a loss.
   ({ url }) => {
     const match = url.match(/^\/istota\/api\/money\/report\/([a-z-]+)(?:\?|$)/);
     if (!match) return undefined;
     const reportType = match[1];
-    const year = Number(new URLSearchParams(url.split('?')[1] ?? '').get('year')) || 2026;
+    const params = new URLSearchParams(url.split('?')[1] ?? '');
+    const year = Number(params.get('year')) || 2026;
 
     if (reportType === 'income-statement') {
       const results = [
@@ -14991,7 +14990,37 @@ const handlers: MockHandler[] = [
           results.push({ year, month, account, 'sum(position)': `${amount} USD` });
         }
       }
-      return { status: 'ok', report_type: reportType, year, row_count: results.length, results };
+      const answer = { status: 'ok', report_type: reportType, year, operating_currency: 'USD' };
+      if (params.get('ledger') !== 'business') {
+        return { ...answer, row_count: results.length, results };
+      }
+      // Holds CHF too: consulting in both, a refund, and two months with a fee
+      // that has no rate.
+      const mixed = results.map((r) => {
+        const usd = r['sum(position)'].split(' ')[0];
+        if (r.account === 'Income:Consulting') {
+          const converted = (Number(usd) - 2000 * 1.12).toFixed(2);
+          return {
+            ...r,
+            'sum(position)': `-2000.00 CHF, ${usd} USD`,
+            converted,
+            unconverted: [],
+          };
+        }
+        if (r.account === 'Expenses:Travel' && r.month === 12) {
+          return { ...r, 'sum(position)': '-150.00 USD', converted: '-150.00', unconverted: [] };
+        }
+        if (r.account === 'Expenses:Software' && (r.month === 3 || r.month === 12)) {
+          return {
+            ...r,
+            'sum(position)': `25.00 GIFTPTS, ${usd} USD`,
+            converted: usd,
+            unconverted: ['25.00 GIFTPTS'],
+          };
+        }
+        return { ...r, converted: usd, unconverted: [] };
+      });
+      return { ...answer, row_count: mixed.length, results: mixed };
     }
 
     // Mirrors the real handler's rejection of an unknown report type.

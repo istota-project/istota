@@ -45,8 +45,13 @@ describe('ledger amounts', () => {
     // A refund is still an expense: the account decides, not the sign.
     expect(amount('1000.00 USD').dataset.direction).toBe('positive');
     expect(amount('1000.00 USD').style.color).toBe('var(--signed-pos)');
-    expect(amount('-25.00 USD').dataset.direction).toBe('negative');
-    expect(amount('-25.00 USD').style.color).toBe('var(--signed-neg)');
+    const rent = screen.getByRole('button', { name: 'Rent' }).parentElement!;
+    const refund = rent.querySelector('.num') as HTMLElement;
+    expect(refund.textContent).toBe('-25.00 USD');
+    expect(refund.dataset.direction).toBe('negative');
+    expect(refund.style.color).toBe('var(--signed-neg)');
+    // The section's total is the refund too, not 25 spent.
+    expect(screen.getAllByText('-25.00 USD')).toHaveLength(2);
     cleanup();
 
     render(BalanceSheetPage);

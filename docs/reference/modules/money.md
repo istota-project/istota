@@ -80,7 +80,7 @@ The rates are written into `fx-prices.beancount`, and each ledger that needs the
 | Income in the tax estimate | Of each entry's own day |
 | A Polish invoice | [The last working day before](money-invoicing.md#the-exchange-rate) |
 
-**An amount without a rate is left out of the converted column.** The note under the report lists it. The tax estimate gives an error instead and names the currency.
+The reports in Money > Reports add up in the ledger's operating currency. **An amount without a rate is left out of the converted column and of the totals.** The note under the report lists it. In a ledger that sets no operating currency, only the currency that most accounts hold is counted, and the note lists the rest. The tax estimate gives an error instead and names the currency.
 
 "Currency translation (unrealized)" on the balance sheet is what foreign balances have gained or lost since they were booked. It is worked out for the page and never booked. Gains and losses from an exchange are not booked either.
 

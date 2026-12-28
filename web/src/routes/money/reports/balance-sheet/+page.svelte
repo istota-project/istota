@@ -12,11 +12,11 @@
   import { selectedYear, transactionsUrl } from '$lib/money/stores/transactions';
   import { accountFilter, showEmptyAccounts } from '$lib/money/stores/accounts';
   import {
-    parseAmount,
     formatAmount,
     formatDecimal,
     sumConverted,
     unconvertedLines,
+    withFigures,
   } from '$lib/money/utils/accounts';
 
   function navigateToAccount(fullName: string) {
@@ -31,66 +31,28 @@
   let assetsOpen = $state(true);
   let liabilitiesOpen = $state(true);
   let equityOpen = $state(true);
-  /** Set when the ledger holds another currency and the answer carries figures in its own. */
+  let currency = $state('');
+  /** Set when the ledger holds anything besides its currency and the answer carries figures in it. */
   let conversion: {
-    currency: string;
     rateDate: string;
-    /** Ledger sign: a gain is negative, like any equity credit. */
-    translation: number | null;
+    /** Ledger sign: a gain is negative, like any equity credit. Absent with no second currency. */
+    translation?: number | null;
     unavailable: string[];
   } | null = $state(null);
 
+  // Liabilities and equity are negative in the ledger and shown positive.
   let totals = $derived.by(() => {
-    if (conversion) {
-      const assets = sumConverted(assetRows);
-      const liabilities = sumConverted(liabilityRows);
-      const equity = sumConverted(equityRows) + (conversion.translation ?? 0);
-      return {
-        assets,
-        liabilities: -liabilities,
-        equity: -equity,
-        netWorth: assets + liabilities,
-        currency: conversion.currency,
-      };
-    }
-    let assetsRaw = 0;
-    let liabilitiesRaw = 0;
-    let equityRaw = 0;
-    let currency = '';
-
-    function extractCurrency(pos: string) {
-      if (!currency) {
-        const m = pos.match(/[A-Z]{2,}/);
-        if (m) currency = m[0];
-      }
-    }
-
-    for (const row of assetRows) {
-      const amt = parseAmount(row['sum(position)'] || '');
-      if (!isNaN(amt)) assetsRaw += amt;
-      extractCurrency(row['sum(position)'] || '');
-    }
-    for (const row of liabilityRows) {
-      const amt = parseAmount(row['sum(position)'] || '');
-      if (!isNaN(amt)) liabilitiesRaw += amt;
-      extractCurrency(row['sum(position)'] || '');
-    }
-    for (const row of equityRows) {
-      const amt = parseAmount(row['sum(position)'] || '');
-      if (!isNaN(amt)) equityRaw += amt;
-      extractCurrency(row['sum(position)'] || '');
-    }
-    // Assets are positive in beancount. Liabilities/equity are negative (credit accounts).
-    // Display liabilities/equity as positive numbers (negate the raw sum).
-    // Net worth = assets + liabilities (raw), since liabilities raw is negative.
+    const assets = sumConverted(assetRows);
+    const liabilities = sumConverted(liabilityRows);
+    const equity = sumConverted(equityRows) + (conversion?.translation ?? 0);
     return {
-      assets: assetsRaw,
-      liabilities: -liabilitiesRaw,
-      equity: -equityRaw,
-      netWorth: assetsRaw + liabilitiesRaw,
-      currency,
+      assets,
+      liabilities: -liabilities,
+      equity: -equity,
+      netWorth: assets + liabilities,
     };
   });
+  let unconverted = $derived(unconvertedLines([...assetRows, ...liabilityRows, ...equityRows]));
 
   const loads = latest();
   onDestroy(() => loads.dispose());
@@ -107,15 +69,19 @@
         year: $selectedYear || undefined,
       });
       if (!current()) return;
-      assetRows = resp.accounts.filter((r) => r.account.startsWith('Assets:'));
-      liabilityRows = resp.accounts.filter((r) => r.account.startsWith('Liabilities:'));
-      equityRows = resp.accounts.filter((r) => r.account.startsWith('Equity:'));
+      const figures = withFigures(
+        resp.accounts.filter((r) => /^(Assets|Liabilities|Equity):/.test(r.account)),
+        resp.operating_currency,
+      );
+      assetRows = figures.rows.filter((r) => r.account.startsWith('Assets:'));
+      liabilityRows = figures.rows.filter((r) => r.account.startsWith('Liabilities:'));
+      equityRows = figures.rows.filter((r) => r.account.startsWith('Equity:'));
+      currency = figures.currency;
       conversion =
-        resp.rate_date && resp.operating_currency
+        figures.fromServer && resp.rate_date
           ? {
-              currency: resp.operating_currency,
               rateDate: resp.rate_date,
-              translation: resp.translation != null ? Number(resp.translation) : null,
+              translation: resp.translation == null ? resp.translation : Number(resp.translation),
               unavailable: resp.translation_unavailable ?? [],
             }
           : null;
@@ -146,58 +112,58 @@
         <SignedValue
           value={totals.netWorth}
           signed={false}
-          suffix=" {totals.currency}"
+          suffix=" {currency}"
           direction={signedDirection(totals.netWorth) === 'negative' ? 'negative' : 'positive'}
         />
       </span>
     </div>
 
     <Disclosure variant="section" summary="Assets" bind:open={assetsOpen}>
-      {#snippet trailing()}<span class="section-total"
-          >{formatAmount(totals.assets, totals.currency)}</span
+      {#snippet trailing()}<span class="section-total">{formatAmount(totals.assets, currency)}</span
         >{/snippet}
       <StatementTree
         rows={assetRows}
         filter={$accountFilter}
         showEmpty={$showEmptyAccounts}
         onSelect={navigateToAccount}
-        currency={conversion?.currency}
+        currency={conversion ? currency : undefined}
       />
     </Disclosure>
 
     <Disclosure variant="section" summary="Liabilities" bind:open={liabilitiesOpen}>
       {#snippet trailing()}<span class="section-total"
-          >{formatAmount(totals.liabilities, totals.currency)}</span
+          >{formatAmount(totals.liabilities, currency)}</span
         >{/snippet}
       <StatementTree
         rows={liabilityRows}
         filter={$accountFilter}
         showEmpty={$showEmptyAccounts}
         onSelect={navigateToAccount}
-        currency={conversion?.currency}
+        currency={conversion ? currency : undefined}
       />
     </Disclosure>
 
     <Disclosure variant="section" summary="Equity" bind:open={equityOpen}>
-      {#snippet trailing()}<span class="section-total"
-          >{formatAmount(totals.equity, totals.currency)}</span
+      {#snippet trailing()}<span class="section-total">{formatAmount(totals.equity, currency)}</span
         >{/snippet}
       <StatementTree
         rows={equityRows}
         filter={$accountFilter}
         showEmpty={$showEmptyAccounts}
         onSelect={navigateToAccount}
-        currency={conversion?.currency}
+        currency={conversion ? currency : undefined}
       >
         {#snippet after()}
-          {#if conversion}
+          {#if conversion && conversion.translation !== undefined}
             <div class="record-row record-row--tree translation-row">
               <span class="translation-name">Currency translation (unrealized)</span>
               <span class="translation-value num">
                 {#if conversion.translation != null}
                   {formatDecimal(-conversion.translation)}
                 {:else}
-                  <span title="No rate for {conversion.unavailable.join(', ')}">Unavailable</span>
+                  <span title="No rate or cost for {conversion.unavailable.join(', ')}"
+                    >Unavailable</span
+                  >
                 {/if}
               </span>
             </div>
@@ -206,16 +172,17 @@
       </StatementTree>
     </Disclosure>
 
-    {#if conversion}
+    {#if conversion || unconverted.length > 0}
       <StatementFootnote
-        currency={conversion.currency}
-        rateDate={conversion.rateDate}
-        unconverted={unconvertedLines([...assetRows, ...liabilityRows, ...equityRows])}
+        {currency}
+        rateDate={conversion?.rateDate}
+        {unconverted}
+        converted={conversion != null}
         balances
       />
-      {#if conversion.translation == null && conversion.unavailable.length > 0}
+      {#if conversion && conversion.translation == null && conversion.unavailable.length > 0}
         <p class="translation-note caption">
-          The currency translation needs a rate for {conversion.unavailable.join(', ')}.
+          The currency translation needs a rate or a cost for {conversion.unavailable.join(', ')}.
         </p>
       {/if}
     {/if}
