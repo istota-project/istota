@@ -474,6 +474,37 @@ def shared(context, relic):
     return done
 
 
+def tell(context):
+    """What each open page shows, for the log of a run that failed."""
+    for page in context.pages:
+        # Without the query, which can hold a launch key.
+        print("page", page.url.split("?")[0], "frames", len(page.frames), file=sys.stderr)
+        for part in (page.locator(".viewer-notices"), page.frame_locator("iframe").locator("body")):
+            try:
+                print("  ", repr(part.inner_text(timeout=2000)[:400]), file=sys.stderr)
+            except Exception as error:
+                print("  ", repr(str(error).splitlines()[0]), file=sys.stderr)
+
+
+def every_step(server, probe, context):
+    sign_in(context, OWNER)
+    report = {"works": works(probe, context)}
+    report["device"] = device(probe, context, report["works"]["relic"])
+    sign_in(context, OWNER)
+    report["two_devices"] = two_devices(context)
+    report["together"] = together(context)
+    report["shared"] = shared(context, report["works"]["relic"])
+    control(probe, context)
+    report |= ways_out(server, probe, context, own_address, "probe")
+    sign_in(context, READER)
+    probe.reset("together", ("c",))
+    report["together"] |= ways_out(server, probe, context, reader_address, "together")
+    sign_in(context, OWNER)
+    probe.reset("shared", ("c",))
+    report["shared"] |= ways_out(server, probe, context, share_address, "shared")
+    return report
+
+
 def run():
     shutil.rmtree("/etc/opt/chrome/policies")
     forward()
@@ -482,21 +513,11 @@ def run():
         context = playwright.chromium.launch_persistent_context(
             "/tmp/relic-viewer-profile", executable_path="/usr/bin/google-chrome", headless=True, args=["--no-sandbox"],
             ignore_default_args=["--disable-background-networking"])
-        sign_in(context, OWNER)
-        report = {"works": works(probe, context)}
-        report["device"] = device(probe, context, report["works"]["relic"])
-        sign_in(context, OWNER)
-        report["two_devices"] = two_devices(context)
-        report["together"] = together(context)
-        report["shared"] = shared(context, report["works"]["relic"])
-        control(probe, context)
-        report |= ways_out(server, probe, context, own_address, "probe")
-        sign_in(context, READER)
-        probe.reset("together", ("c",))
-        report["together"] |= ways_out(server, probe, context, reader_address, "together")
-        sign_in(context, OWNER)
-        probe.reset("shared", ("c",))
-        report["shared"] |= ways_out(server, probe, context, share_address, "shared")
+        try:
+            report = every_step(server, probe, context)
+        except Exception:
+            tell(context)
+            raise
         context.close()
     print(json.dumps(report))
 
