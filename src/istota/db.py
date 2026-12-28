@@ -13461,6 +13461,10 @@ _PENDING_SINCE_SQL = (
 _REQUESTED_AT_SQL = "COALESCE(confirmed_at, created_at)"
 
 
+# The error an expired question leaves on its task.
+CONFIRMATION_EXPIRED_ERROR = "Confirmation request timed out"
+
+
 def expire_stale_confirmations(conn: sqlite3.Connection, timeout_minutes: int) -> list[dict]:
     """
     Cancel tasks that have been pending_confirmation longer than timeout.
@@ -13470,19 +13474,21 @@ def expire_stale_confirmations(conn: sqlite3.Connection, timeout_minutes: int) -
         """
         UPDATE tasks
         SET status = 'cancelled',
-            error = 'Confirmation request timed out',
+            error = ?,
             completed_at = datetime('now'),
             updated_at = datetime('now')
         WHERE status = 'pending_confirmation'
         AND updated_at < datetime('now', '-' || ? || ' minutes')
         RETURNING id, user_id, conversation_token, prompt, source_type
         """,
-        (timeout_minutes,),
+        (CONFIRMATION_EXPIRED_ERROR, timeout_minutes),
     )
     rows = cursor.fetchall()
+    from istota.confirmations import stamp_outcome
     from istota.relay.relays import close_task_questions
     for row in rows:
         close_task_questions(conn, row["id"], reason="confirmation_expired")
+        stamp_outcome(conn, row["id"], "expired")
     return [
         {
             "id": row["id"],

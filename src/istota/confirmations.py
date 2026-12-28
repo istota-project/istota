@@ -28,6 +28,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from . import db
 
@@ -45,6 +46,11 @@ GATE_TRACE_TYPE = "gate"
 # What a gate entry says to anyone but the task's owner, and what it stores when
 # the question was asked in private.
 PRIVATE_GATE_TEXT = "Approval asked for in private."
+
+# How a question closed, on its gate entry and on the wire. Only the first two
+# are somebody's decision. ``superseded`` is a newer message in the room;
+# ``closed`` is never stored, only read off a cancelled task that says no more.
+OUTCOMES = ("approved", "declined", "expired", "superseded", "closed")
 
 # A declared action's cap, the `sensitive_actions ask` verb's own. The reader
 # applies it again because a model can write the marker file directly.
@@ -147,6 +153,7 @@ def trace_with_gate(
         # Only an approval re-runs a parked task, so this run is the answer to
         # the last question; say so on the entry rather than leave a reader to
         # infer it from what follows, which a run stopped early never records.
+        # It keeps the time `stamp_outcome` wrote.
         prefix[-1] = {**prefix[-1], "outcome": "approved"}
     body = _trace_entries(trace)
     if body is None:
@@ -192,6 +199,68 @@ def declared_action(task: db.Task) -> str | None:
         if isinstance(entry, dict) and entry.get("type") == GATE_TRACE_TYPE:
             gate = entry
     return normalize_action(gate.get("action") if gate is not None else None)
+
+
+def gates_of(execution_trace: str | None) -> list[dict]:
+    """The questions a stored trace holds, oldest first."""
+    return [e for e in _trace_entries(execution_trace) or []
+            if isinstance(e, dict) and e.get("type") == GATE_TRACE_TYPE]
+
+
+def gate_record(gate: dict) -> dict:
+    """What a gate entry says beside its question, as the web card reads it:
+    ``action``, ``outcome`` and ``answered_at``, each only where it is known.
+    An entry from before the time was kept, or still open, has less."""
+    out: dict = {}
+    action = normalize_action(gate.get("action"))
+    if action is not None:
+        out["action"] = action
+    if gate.get("outcome") in OUTCOMES:
+        out["outcome"] = gate["outcome"]
+        if isinstance(gate.get("answered_at"), str):
+            out["answered_at"] = gate["answered_at"]
+    return out
+
+
+def stamp_outcome(conn, task_id: int, outcome: str) -> None:
+    """Record how ``task_id``'s open question closed, on its gate entry.
+
+    Written when it closes: afterwards a refusal, an expiry and a question the
+    user moved past are all a cancelled task, and the transcript must not say
+    that somebody refused what nobody answered. Nothing to do for a park with
+    no trace (a mail held at the door), or one already stamped.
+    """
+    row = conn.execute("SELECT execution_trace FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    entries = _trace_entries(row[0] if row else None) or []
+    gate = next((e for e in reversed(entries)
+                 if isinstance(e, dict) and e.get("type") == GATE_TRACE_TYPE), None)
+    if gate is None or "outcome" in gate:
+        return
+    gate["outcome"] = outcome
+    gate["answered_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.execute("UPDATE tasks SET execution_trace = ? WHERE id = ?",
+                 (json.dumps(entries), task_id))
+
+
+def unstamped_outcome(status: str | None) -> str | None:
+    """The outcome of a last question whose entry carries none, from the task's
+    status: None while it waits. ``closed`` claims only that it was not
+    approved, since a cancelled task does not say who cancelled it."""
+    if status == "pending_confirmation":
+        return None
+    return "closed" if status == "cancelled" else "approved"
+
+
+def settled_record(task: db.Task, *, back: int = 0) -> dict | None:
+    """:func:`gate_record` of ``task``'s question ``back`` from its last, with
+    an outcome, or None while that question waits. Only the last one can."""
+    if back == 0 and task.status == "pending_confirmation":
+        return None
+    gates = gates_of(task.execution_trace)
+    record = gate_record(gates[-1 - back]) if back < len(gates) else {}
+    if "outcome" not in record:
+        record["outcome"] = "approved" if back else unstamped_outcome(task.status)
+    return record
 
 
 def approval_line(action: str, *, markdown: bool = False) -> str:
@@ -484,8 +553,10 @@ def _close_notification(conn, task: db.Task, by: str) -> None:
 
 def cancel_for_conversation(
     conn, conversation_token: str, user_id: str, *, by: str = "system",
+    cancelled_ids: list[int] | None = None,
 ) -> int:
     """Discard this room's held questions because the user moved on.
+    ``cancelled_ids`` receives the tasks, for a caller that has them on screen.
 
     The fifth close path, and the one that is easiest to miss: a new message in
     a room cancels the questions already open there, and it does so with a bare
@@ -511,7 +582,10 @@ def cancel_for_conversation(
     ).fetchall()
     cancelled = db.cancel_pending_confirmations(conn, conversation_token, user_id)
     for row in held:
+        stamp_outcome(conn, row[0], "superseded")
         confirmation_source.resolve_for_task(conn, user_id, row[0], by=by)
+    if cancelled_ids is not None:
+        cancelled_ids += [row[0] for row in held]
     return cancelled
 
 
@@ -649,6 +723,7 @@ def approve(
             db.update_task_status(conn, task.id, "completed", result=proposal["text"])
         else:
             db.confirm_task(conn, task.id)
+        stamp_outcome(conn, task.id, "approved")
     db.log_task(conn, task.id, "info", "User confirmed task")
 
     # Keep the parked attempt's work and its question; drop only its `done`
@@ -706,6 +781,7 @@ def decline(conn, task: db.Task, *, by: str = "system") -> None:
     from istota.relay.relays import close_task_questions
     close_task_questions(conn, task.id, reason="declined")
     db.cancel_task(conn, task.id)
+    stamp_outcome(conn, task.id, "declined")
     db.log_task(conn, task.id, "info", "User cancelled task")
     _close_notification(conn, task, by)
 
@@ -950,6 +1026,15 @@ def apply_answer(
                 "processed automatically."
             )
     return "Confirmed."
+
+
+def answered_data(conn, task_id: int) -> dict:
+    """What an answer's `confirmation_answered` payload says of the task it
+    answered, so a client with that question on screen settles its card.
+    Empty while the question still waits (a refused answer)."""
+    task = db.get_task(conn, task_id)
+    record = settled_record(task) if task is not None else None
+    return {"task_id": task_id, "outcome": record["outcome"]} if record else {}
 
 
 def record_exchange(

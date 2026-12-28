@@ -688,6 +688,37 @@ def parked_task_for_reference(conn, delivery_reference: str | None, user_id: str
     return row["id"] if row else None
 
 
+def questions_after(conn, delivery_reference: str | None, msg_id: int) -> int:
+    """How many later questions the task behind a private park's row asked.
+
+    A task that parks again writes a second row, so 0 is the row whose question
+    is the task's last and the only one that can still be open.
+    """
+    ident = _reference_task_id(delivery_reference, PARK_PREFIXES)
+    # A range rather than LIKE, so the unique index on the reference answers it.
+    return sum(conn.execute(
+        "SELECT COUNT(*) FROM messages WHERE delivery_reference >= ? "
+        "AND delivery_reference < ? AND id > ?",
+        (f"{prefix}{ident}:", f"{prefix}{ident};", msg_id),
+    ).fetchone()[0] for prefix in PARK_PREFIXES)
+
+
+def settled_park_for_reference(
+    conn, delivery_reference: str | None, msg_id: int, user_id: str,
+) -> dict | None:
+    """``confirmations.settled_record`` for a private park's row whose question
+    has closed, or None for one that waits, any other row, and another user's
+    task."""
+    from istota import confirmations
+
+    ident = _reference_task_id(delivery_reference, PARK_PREFIXES)
+    task = db.get_task(conn, ident) if ident is not None else None
+    if task is None or task.user_id != user_id:
+        return None
+    return confirmations.settled_record(
+        task, back=questions_after(conn, delivery_reference, msg_id))
+
+
 #: An email note's reference, ``private-pass_on:<task id>:pass-on``.
 NOTE_PREFIX = "private-pass_on:"
 _NOTE_SUFFIX = ":pass-on"

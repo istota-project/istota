@@ -851,7 +851,9 @@ class TestWebAnswer:
         assert second.status_code == 200
         assert second.json()["inline_result"] == "Confirmed."
         # Same ids, so the client folds it into the rows it already drew.
-        assert second.json()["command_data"] == first.json()["command_data"]
+        ids = ("kind", "user_msg_id", "system_msg_id")
+        replayed, original = second.json()["command_data"], first.json()["command_data"]
+        assert [replayed[k] for k in ids] == [original[k] for k in ids]
 
         with db.get_db(mod._config.db_path) as conn:
             assert db.get_task(conn, answered).status == "pending"

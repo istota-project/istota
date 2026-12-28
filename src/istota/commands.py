@@ -1059,6 +1059,7 @@ async def cmd_confirm(ctx: CommandContext):
         confirmations.decline(conn, task, by=ctx.surface)
         return _record_confirm_exchange(
             ctx, f"Declined #{task.id} — {label}. Nothing was run.",
+            task.id,
         )
 
     try:
@@ -1069,22 +1070,25 @@ async def cmd_confirm(ctx: CommandContext):
     except confirmations.RoomSwitchedOff:
         return _record_confirm_exchange(
             ctx, f"Cancelled #{task.id} — {label}. {confirmations.SWITCHED_OFF_ACK}",
+            task.id,
         )
     except confirmations.WeakSurfaceRefused:
         return confirmations.WEAK_APPROVAL_REFUSAL
     if db.get_task(conn, task.id).status == "cancelled":
-        return _record_confirm_exchange(ctx, confirmations.CANCELLED_APPROVAL_ACK)
+        return _record_confirm_exchange(ctx, confirmations.CANCELLED_APPROVAL_ACK, task.id)
     if trusted:
         return _record_confirm_exchange(
             ctx,
             f"Confirmed #{task.id} — {label}. Future mail from this sender is "
             "processed without asking.",
+            task.id,
         )
     # Deliberately keyed on what happened, not on what was asked: `trust` on a
     # task with no recorded sender trusts nobody, and claiming otherwise would
     # leave the user believing a control is in place that isn't.
     return _record_confirm_exchange(
         ctx, f"Confirmed #{task.id} — {label}. Running it now.",
+        task.id,
     )
 
 
@@ -1109,7 +1113,9 @@ _TRANSCRIPT_SURFACES = db.TRANSCRIPT_SURFACES
 _PHONE_SURFACES = ("sms", "whatsapp")
 
 
-def _record_confirm_exchange(ctx: CommandContext, reply: str) -> "CommandResult":
+def _record_confirm_exchange(
+    ctx: CommandContext, reply: str, task_id: int,
+) -> "CommandResult":
     """Commit the answer and leave it in the room transcript.
 
     A confirmation is an authorization decision, so the exchange is durable
@@ -1168,6 +1174,7 @@ def _record_confirm_exchange(ctx: CommandContext, reply: str) -> "CommandResult"
             "kind": "confirmation_answered",
             "user_msg_id": user_msg_id,
             "system_msg_id": system_msg_id,
+            **confirmations.answered_data(ctx.conn, task_id),
         },
     )
 
