@@ -27,6 +27,7 @@ import pytest
 from istota import db, user_profiles
 from istota.setup_wizard import TUNNEL_SECRETS, VPN_SECRETS
 from tests.support import parity
+from tests.support.host_stubs import write_stub
 
 REPO = Path(__file__).resolve().parent.parent
 ENTRYPOINT = REPO / "docker" / "istota" / "entrypoint.sh"
@@ -107,9 +108,7 @@ class Volume:
             ("istota", STUB.format(log=self.log, rooms_rc=rooms_rc)),
             ("istota-scheduler", SCHEDULER_STUB.format(log=self.log)),
         ):
-            path = self.bin / name
-            path.write_text(body)
-            path.chmod(0o755)
+            write_stub(self.bin / name, body)
         # `istota init` is stubbed, so the schema the inline block reads comes
         # from here, made the way `init` makes it.
         db.init_db(self.db)
@@ -809,7 +808,7 @@ def test_legacy_defaults_reach_init_before_preflight_loads_database_overlays(tmp
     volume = Volume(tmp_path, config)
     with db.get_db(volume.db) as conn:
         conn.execute("DROP TABLE group_briefing_migrations")
-    (volume.bin / "istota").write_text(f"#!{sys.executable}\nfrom istota.cli import main\nmain()\n")
+    write_stub(volume.bin / "istota", f"#!{sys.executable}\nfrom istota.cli import main\nmain()\n")
     result = volume.run()
     assert result.returncode == 0, result.stdout + result.stderr
     assert "scheduler --daemon" in "\n".join(volume.calls())

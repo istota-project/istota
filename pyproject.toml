@@ -392,7 +392,8 @@ markers = [
     "profile: which testbed profile the `stack` fixture should hand this test (default \"base\"; `fresh=True` for a private stack)",
     "script: the turns the scripted model endpoint should replay for this test",
 ]
-addopts = "-m 'not integration and not live and not linux and not image and not smoke and not full and not testbed and not vm and not ml' -n auto"
+# Unlimited, xdist hands one worker most of a slow file and the run waits for it.
+addopts = "-m 'not integration and not live and not linux and not image and not smoke and not full and not testbed and not vm and not ml' -n auto --maxschedchunk 50"
 asyncio_mode = "auto"
 # The value it has by default; pytest-asyncio 1.5 warns in every run without it.
 asyncio_default_fixture_loop_scope = "function"

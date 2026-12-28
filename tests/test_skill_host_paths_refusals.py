@@ -447,6 +447,12 @@ def resolving_stamps() -> dict[tuple[str, str, str], str]:
     return out
 
 
+#: One walk for the parametrizations and the lookups: it builds every skill's
+#: parser, and a call per key at collection cost each xdist worker a minute.
+#: `TestTheCollection` walks again, so testmon sees it depend on the parsers.
+STAMPS = resolving_stamps()
+
+
 def _resolve_dotted(dotted: str):
     """A module, or an attribute of one, from a dotted name."""
     try:
@@ -564,7 +570,7 @@ class TestTheCollection:
 class TestEveryStampedArgument:
     @pytest.mark.parametrize("key", _params(KEYS))
     def test_an_in_root_path_reaches_the_handler_resolved(self, key, mount, drive):
-        mode = resolving_stamps()[key]
+        mode = STAMPS[key]
         if mode == WRITE:
             given = mount.own("out", "landed.bin")
         else:
@@ -586,7 +592,7 @@ class TestEveryStampedArgument:
     def test_a_path_outside_the_roots_is_refused_before_the_handler(
         self, key, mount, tmp_path, drive,
     ):
-        mode = resolving_stamps()[key]
+        mode = STAMPS[key]
         outside = tmp_path / "outside"
         if mode == WRITE:
             given = outside / "landed.bin"
@@ -610,7 +616,7 @@ class TestEveryStampedArgument:
     @pytest.mark.parametrize("key", _params(KEYS))
     def test_another_users_workspace_is_refused(self, key, mount, drive):
         given = mount.link / "Users" / "bob" / "theirs.bin"
-        if resolving_stamps()[key] != WRITE:
+        if STAMPS[key] != WRITE:
             given.write_bytes(b"payload")
 
         run, recorder = drive(key, given)
@@ -682,7 +688,7 @@ class TestEveryStampedArgument:
 
 
 def _keys_for(mode: str) -> list[tuple[str, str, str]]:
-    return sorted(k for k in KEYS if resolving_stamps().get(k) == mode)
+    return sorted(k for k in KEYS if STAMPS.get(k) == mode)
 
 
 class TestTheModeDecidesTheRoots:
@@ -918,7 +924,7 @@ class TestTheVerbsTheDaemonReplays:
         from istota.skills._hostpath import _roots_for
 
         config = SimpleNamespace(workspace_path=str(mount.link))
-        roots = _roots_for(resolving_stamps()[key], writable=False)
+        roots = _roots_for(STAMPS[key], writable=False)
         candidates = {
             "own workspace": mount.own("labs.csv"),
             "deferred dir": mount.deferred / "labs.csv",

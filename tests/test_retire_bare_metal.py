@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.host_stubs import install_flock
+from tests.support.host_stubs import install_flock, write_stub
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "host" / "istota-stack"
@@ -121,8 +121,7 @@ def host(tmp_path):
     bindir.mkdir()
     for name, body in (("systemctl", SYSTEMCTL), ("docker", DOCKER), ("ufw", UFW), ("getent", GETENT),
                        ("userdel", RECORD), ("groupdel", RECORD), ("nginx", RECORD)):
-        (bindir / name).write_text(body)
-        (bindir / name).chmod(0o755)
+        write_stub(bindir / name, body)
     install_flock(bindir)
     docker = tmp_path / "docker"
     docker.mkdir()

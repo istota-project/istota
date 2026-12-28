@@ -332,16 +332,23 @@ class _Upstream:
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.bind(("127.0.0.1", 0))
         self.srv.listen(4)
-        self.srv.settimeout(5)
+        # Closing a socket does not wake an `accept` on macOS, so it is asked often.
+        self.srv.settimeout(0.02)
+        self.closing = threading.Event()
         self.port = self.srv.getsockname()[1]
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
     def _serve(self):
-        try:
-            conn, _ = self.srv.accept()
-        except OSError:
-            return
+        while True:
+            try:
+                conn, _ = self.srv.accept()
+                break
+            except TimeoutError:
+                if self.closing.is_set():
+                    return
+            except OSError:
+                return
         with conn:
             conn.settimeout(2)
             data = b""
@@ -357,8 +364,9 @@ class _Upstream:
             self.received.append(data)
 
     def close(self):
-        self.srv.close()
+        self.closing.set()
         self.thread.join(timeout=5)
+        self.srv.close()
 
 
 def _resolve_to_loopback(monkeypatch, name):
