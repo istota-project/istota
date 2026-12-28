@@ -130,6 +130,20 @@ class TestWrappedInTheTaskSandbox:
         assert Path(seen["argv"][0]).name != "bwrap"
 
 
+    @pytest.mark.parametrize("wrapped", [True, False])
+    def test_only_a_wrapped_command_waits_for_the_bridge(self, db_path, tmp_path, wrapped):
+        """bwrap's wrapper starts the bridge. Unwrapped, the wait ran out every time."""
+        config = _config(db_path, tmp_path)
+        seen, fake = _capture_spawn()
+        with (
+            patch("istota.executor._bwrap_available", return_value=wrapped),
+            patch("istota.sandbox.confined_command.on_daemon_path", _on_daemon_path),
+            patch("istota.sandbox.confined_command.run_capture", side_effect=fake),
+        ):
+            _execute_command_task(_task("true"), config)
+        assert any("/dev/tcp/" in part for part in seen["argv"]) is wrapped
+
+
 class TestTheBinaryIsTheDaemons:
     def test_a_bwrap_planted_on_the_task_s_path_is_not_what_runs(self, db_path, tmp_path):
         """The env's PATH starts under the temp dir a model can write."""

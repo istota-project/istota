@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `!cron enable` and `!cron disable` in Talk could hold Istota up for 30 seconds before it answered. They no longer wait.
+- Notes for a shared room are made when the channel sleep cycle is set to run at midnight. A room that had never had any was passed over every night.
 - A connection to Google or Nextcloud that you start in a browser where you are not signed in goes on after you sign in. It ended on the start page, and you had to find Connect again. This is how the Mac and iPhone apps open it. A mistyped code or a cancelled sign-in no longer loses the page you were going to either.
 - After a change is applied in Admin > Configuration, the page says that Istota has restarted soon after it is back. It could go on waiting for minutes when the restart cut off one of its requests.
 - In Admin > Configuration, a section you have clicked into stays as it is when you click somewhere else. In the Mac app its title and fields could disappear and leave an empty card.

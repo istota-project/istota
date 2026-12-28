@@ -53,6 +53,7 @@ from istota.llm import providers
 from istota.llm.providers import resolve_process_auth
 from istota.session.tools import WebFetchPolicy
 from tests.support.drift import source_of
+from tests.support.host_stubs import write_stub
 
 OAUTH = "OAUTH-SENTINEL"
 DEPLOY_KEY = "DEPLOY-KEY-SENTINEL"
@@ -630,8 +631,7 @@ class _Harnessed:
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir(exist_ok=True)
         shim = bin_dir / "claude"
-        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_CLI}" "$@"\n')
-        shim.chmod(0o755)
+        write_stub(shim, f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_CLI}" "$@"\n')
         self.pids: list[int] = []
         self.cancel = threading.Event()
         path = os.environ.get("PATH", "/usr/bin:/bin")

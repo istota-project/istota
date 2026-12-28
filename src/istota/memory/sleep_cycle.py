@@ -3189,9 +3189,10 @@ def check_channel_sleep_cycles(
             next_run = cron.get_next(datetime)
             should_run = now >= next_run
         else:
-            # Never run — check if we're past first scheduled time today
+            # Never run — check if we're past first scheduled time today. `get_next`
+            # leaves its start out, so it starts before midnight to count 00:00.
             today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            cron = croniter(csc.cron, today_start)
+            cron = croniter(csc.cron, today_start - timedelta(seconds=1))
             next_run = cron.get_next(datetime)
             should_run = now >= next_run
 

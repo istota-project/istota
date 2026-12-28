@@ -485,6 +485,20 @@ class TestCheckChannelSleepCycles:
 
         assert "room789" in result
 
+    def test_a_midnight_cron_starts_on_a_room_that_never_ran(self, mount_config, db_path):
+        """Midnight itself counts: counted from after it, the first run never came."""
+        with db.get_db(db_path) as conn:
+            t = db.create_task(
+                conn, prompt="Test", user_id="alice", conversation_token="room790",
+            )
+            db.update_task_status(conn, t, "running")
+            db.update_task_status(conn, t, "completed", result="Done")
+            mount_config.channel_sleep_cycle.cron = "0 0 * * *"
+            with patch("istota.memory.sleep_cycle.process_channel_sleep_cycle", return_value=True):
+                result = check_channel_sleep_cycles(conn, mount_config)
+
+        assert result == ["room790"]
+
 
 class TestChannelSleepCycleDating:
     """The window date, not the run date (ISSUE-470)."""

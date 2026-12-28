@@ -117,6 +117,10 @@ def _pump(source, sink):
     try:
         while data := source.recv(65536):
             sink.sendall(data)
+    except OSError:
+        pass
+    # After a reset too, or the other end waits out its own timeout.
+    try:
         sink.shutdown(socket.SHUT_WR)
     except OSError:
         pass

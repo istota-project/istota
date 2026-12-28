@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.host_stubs import write_stub
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TERM = "Quackenbush"
 SSN = "123-45-6789"  # private-data-ok
@@ -55,8 +57,7 @@ def set_gitleaks(root: Path, stub: str | None) -> None:
     target = root.parent / "bin" / "gitleaks"
     target.unlink(missing_ok=True)
     if stub is not None:
-        target.write_text(stub)
-        target.chmod(0o755)
+        write_stub(target, stub)
 
 
 def run_git(cwd: Path, *args: str, **env_overrides: str) -> subprocess.CompletedProcess:
@@ -92,10 +93,7 @@ def edited_commit(root: Path, text: str, *args: str) -> subprocess.CompletedProc
     editor = root.parent / "editor.sh"
     addition = root.parent / "addition"
     addition.write_text(text)
-    editor.write_text(
-        f'#!/bin/sh\ncat "{addition}" "$1" > "$1.new" && mv "$1.new" "$1"\n'
-    )
-    editor.chmod(0o755)
+    write_stub(editor, f'#!/bin/sh\ncat "{addition}" "$1" > "$1.new" && mv "$1.new" "$1"\n')
     return run_git(root, "commit", "--allow-empty", *args, GIT_EDITOR=str(editor))
 
 

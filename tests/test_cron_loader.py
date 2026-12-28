@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from istota import db
+from istota import cron_loader, db
 from istota.config import Config, UserConfig
 from istota.brain import set_alias_overrides
 from istota.cron_loader import (
@@ -1121,6 +1121,50 @@ class TestColumnOwnership:
 # ---------------------------------------------------------------------------
 # TestMigrateDbJobsToFile
 # ---------------------------------------------------------------------------
+
+
+class TestTheProvenanceStampInsideAWriteTransaction:
+    """`!cron disable` on Talk runs inside the poll's own write transaction. A second
+    connection waited out its busy timeout there, on the daemon's loop, and lost the stamp."""
+
+    def _stamped(self, db_path):
+        with db.get_db(db_path) as conn:
+            return db.config_written_since(conn, "alice", "CRON.md", "2000-01-01 00:00:00.000")
+
+    def _job(self, conn):
+        conn.execute(
+            "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, enabled) "
+            "VALUES ('alice', 'daily', '0 9 * * *', 'Do stuff', 1)"
+        )
+        assert conn.in_transaction
+
+    def test_a_restore_from_the_table_is_stamped(self, db_path, make_config_with_mount):
+        config = make_config_with_mount(db_path=db_path)
+        with db.get_db(db_path) as conn:
+            self._job(conn)
+            assert migrate_db_jobs_to_file(conn, config, "alice") is True
+        assert self._stamped(db_path)
+
+    def test_a_disabled_job_is_stamped(self, db_path, make_config_with_mount):
+        config = make_config_with_mount(db_path=db_path)
+        with db.get_db(db_path) as conn:
+            self._job(conn)
+            migrate_db_jobs_to_file(conn, config, "alice")
+            conn.execute("DELETE FROM shared_kv")
+            job = db.get_scheduled_job_by_name(conn, "alice", "daily")
+            assert cron_loader.set_job_enabled(config, conn, job, False, by="talk") == "file"
+        assert self._stamped(db_path)
+
+    def test_a_connection_with_no_transaction_is_not_left_holding_one(
+        self, db_path, make_config_with_mount,
+    ):
+        config = make_config_with_mount(db_path=db_path)
+        with db.get_db(db_path) as conn:
+            self._job(conn)
+            conn.commit()
+            assert migrate_db_jobs_to_file(conn, config, "alice") is True
+            assert not conn.in_transaction
+        assert self._stamped(db_path)
 
 
 class TestMigrateDbJobsToFile:

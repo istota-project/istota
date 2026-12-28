@@ -17,6 +17,8 @@ from istota.sandbox.host_paths import owner_path_parts
 from istota.sandbox.user_scope import is_scopable_user_id
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from .config import Config
 
 logger = logging.getLogger("istota.storage")
@@ -576,10 +578,11 @@ def read_user_config_text(
 
 def write_user_config_file(
     config: "Config", user_id: str, filename: str, text: str | bytes, *,
-    keep_mode: bool = False,
+    keep_mode: bool = False, conn: "sqlite3.Connection | None" = None,
 ) -> bool:
     """``write_regular_file`` for ``{bot_dir}/config/{filename}``, creating the
-    directory, through its descriptor. False on a refusal or a failed write."""
+    directory, through its descriptor. False on a refusal or a failed write.
+    ``conn`` is `note_cron_md_write`'s."""
     fd, _absent = _walk_user_config_dir(config, user_id, create=True)
     if fd is None:
         logger.warning("user_config_write_refused user=%s file=%s", user_id, filename)
@@ -589,18 +592,27 @@ def write_user_config_file(
     finally:
         os.close(fd)
     if written and filename == "CRON.md":
-        note_cron_md_write(config, user_id)
+        note_cron_md_write(config, user_id, conn)
     return written
 
 
-def note_cron_md_write(config: "Config", user_id: str) -> None:
+def note_cron_md_write(
+    config: "Config", user_id: str, conn: "sqlite3.Connection | None" = None,
+) -> None:
     """Stamp a CRON.md write made by Istota itself, for the chat card's provenance
-    (#1336, `db.note_config_write`). Never raises: a stamp that fails costs a card."""
+    (#1336, `db.note_config_write`). Never raises: a stamp that fails costs a card.
+
+    ``conn`` is the caller's connection, used only while it holds a transaction: a
+    second one would wait out its busy timeout on the caller's own lock. Otherwise the
+    stamp commits on a connection of its own, so the caller is not left holding a lock.
+    """
     from . import db  # noqa: PLC0415 - import cycle
 
     try:
-        with db.get_db(Path(config.db_path)) as conn:
-            db.note_config_write(conn, user_id, "CRON.md")
+        held = conn if conn is not None and conn.in_transaction else None
+        with db.get_db_if_present(config.db_path, held) as stamping:
+            if stamping is not None:
+                db.note_config_write(stamping, user_id, "CRON.md")
     except Exception as exc:  # noqa: BLE001 — provenance never decides a write
         logger.warning("config_write_stamp_failed user=%s: %s", user_id, type(exc).__name__)
 

@@ -1686,11 +1686,13 @@ def _write_cron_md(
     *,
     externalize_prompts: bool = True,
     block: str | None = None,
+    conn=None,
 ) -> bool:
     """Write CRON.md, externalizing inline multiline prompts first.
 
     ``block``, with a ``doc``, is spliced in as it stands instead of a rendering
-    of ``jobs``.
+    of ``jobs``. A caller that may be inside a write transaction passes its ``conn``
+    (`storage.note_cron_md_write`).
 
     **With a ``doc``, only the toml block is replaced.** Every other byte of
     the file the caller read is written back unchanged: the header, a
@@ -1757,7 +1759,9 @@ def _write_cron_md(
         return False
     # Made and written through one descriptor walked from the user's root, so
     # a `config` swapped for a link to another user's is refused (ISSUE-981).
-    return write_user_config_file(config, user_id, "CRON.md", _cron_md_content(jobs, doc, block))
+    return write_user_config_file(
+        config, user_id, "CRON.md", _cron_md_content(jobs, doc, block), conn=conn,
+    )
 
 
 def _cron_md_content(
@@ -2796,7 +2800,7 @@ def _migrate_db_jobs_locked(conn, config, user_id: str, config_dir, overwrite: b
             mail_posture=j.mail_posture if j.mail_posture in MAIL_POSTURE_VALUES else "",
         ))
 
-    if not _write_cron_md(config, user_id, file_jobs):
+    if not _write_cron_md(config, user_id, file_jobs, conn=conn):
         return False
     logger.info(
         "Migrated %d DB scheduled job(s) to CRON.md for user %s",
@@ -2833,7 +2837,9 @@ def _with_cron_md_lock(config, user_id: str, fn) -> bool:
         return False
 
 
-def update_job_enabled_in_cron_md(config, user_id: str, job_name: str, enabled: bool) -> bool:
+def update_job_enabled_in_cron_md(
+    config, user_id: str, job_name: str, enabled: bool, *, conn=None,
+) -> bool:
     """
     Update a job's enabled state in the user's CRON.md file.
 
@@ -2849,11 +2855,11 @@ def update_job_enabled_in_cron_md(config, user_id: str, job_name: str, enabled: 
         return False
     return _with_cron_md_lock(
         config, user_id,
-        lambda: _update_job_enabled_locked(config, user_id, job_name, enabled),
+        lambda: _update_job_enabled_locked(config, user_id, job_name, enabled, conn),
     )
 
 
-def _update_job_enabled_locked(config, user_id: str, job_name: str, enabled: bool) -> bool:
+def _update_job_enabled_locked(config, user_id: str, job_name: str, enabled: bool, conn) -> bool:
     doc = load_cron_document(config, user_id)
     if doc is None or document_hides_jobs(doc):
         return False
@@ -2869,7 +2875,7 @@ def _update_job_enabled_locked(config, user_id: str, job_name: str, enabled: boo
     if not found:
         return False
 
-    if not _write_cron_md(config, user_id, jobs, doc):
+    if not _write_cron_md(config, user_id, jobs, doc, conn=conn):
         return False
     logger.info(
         "%s job '%s' in CRON.md for user %s",
@@ -3120,7 +3126,7 @@ def set_job_enabled(config, conn, job, enabled: bool, *, by: str) -> str:
 
     if job.name.startswith(_MODULE_JOB_PREFIX):
         outcome = "module"
-    elif update_job_enabled_in_cron_md(config, job.user_id, job.name, enabled):
+    elif update_job_enabled_in_cron_md(config, job.user_id, job.name, enabled, conn=conn):
         outcome = "file"
     else:
         outcome = "db_only"

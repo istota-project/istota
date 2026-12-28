@@ -144,7 +144,10 @@ def run_proxy(proxy_module, upstream):
         loop.close()
 
 
-def _ask(port, request: bytes) -> bytes:
+def _ask(port, request: bytes, until: bytes = b"") -> bytes:
+    """The whole answer. An opened tunnel nothing was sent into stays silent, so the
+    reading stops at its 200, or at ``until`` for a site that speaks first."""
+    bare_connect = request.startswith(b"CONNECT ") and request.index(b"\r\n\r\n") == len(request) - 4
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
         sock.sendall(request)
         out = b""
@@ -154,6 +157,8 @@ def _ask(port, request: bytes) -> bytes:
                 if not chunk:
                     break
                 out += chunk
+                if bare_connect and out.startswith(b"HTTP/1.1 200") and out.endswith(until or b"\r\n\r\n"):
+                    break
         except TimeoutError:
             pass
         return out
@@ -672,7 +677,7 @@ class TestTheVpn:
     def test_what_the_site_sent_with_the_reply_is_kept(self, run_proxy, vpn):
         _stub, route = vpn(reply=ACCEPTED + b"220 the site speaks first\r\n")
         port, _ = run_proxy({"listed.example": [PUBLIC]}, vpn=route)
-        reply = _ask(port, _connect_request("listed.example:443"))
+        reply = _ask(port, _connect_request("listed.example:443"), until=b"first\r\n")
         assert reply == b"HTTP/1.1 200 Connection Established\r\n\r\n220 the site speaks first\r\n"
 
     def test_a_running_proxy_follows_the_hosts_state(
