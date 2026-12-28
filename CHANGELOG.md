@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Approval requests stay in the conversation.** Once you answer one in web chat, its card keeps the question and says whether it was approved or declined, and when. One that expired, or that a newer message replaced, says so. The card stays as long as the message does, also after the finished task is cleaned up. The buttons are now called Approve and Decline, and are larger on a phone.
+- **Approval requests stay in the conversation.** Once you answer one in web chat, its card keeps the question and says whether it was approved or declined, and when. The card holds only what you are asked to approve, and the rest of the answer is above it as usual. One that expired, or that a newer message replaced, says so. The card stays as long as the message does, also after the finished task is cleaned up. The buttons are now called Approve and Decline, and are larger on a phone.
 
 ### Fixed
 

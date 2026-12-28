@@ -192,6 +192,12 @@ class TestTheStoredTrace:
         task = _park(config, rooms.shared, kind)
         gate = json.loads(task.execution_trace)[-1]
         assert gate["type"] == "gate" and gate["text"] == confirmations.PRIVATE_GATE_TEXT
+        # A hold's preview quotes a message, so its card shows all of it.
+        previewed = kind in scheduler._AUTHORIZATION_KINDS
+        assert gate.get("preview", False) is previewed
+        with db.get_db(config.db_path) as conn:
+            (frame,) = db.get_task_events(conn, task.id, 0, kinds=("confirmation",))
+        assert frame["payload"].get("preview", False) is previewed
         action = gate.pop("action", None)
         assert (action, confirmations.declared_action(task)) == (
             (ACTION, ACTION) if kind == "declared" else (None, None))

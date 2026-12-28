@@ -182,6 +182,8 @@ If some part cannot be removed, the room is gone from the app all the same and t
 
 Held mail from a job, or from a turn further back than what is loaded, is listed above the conversation. An answer given on any surface closes the card everywhere.
 
+The card holds the request alone: the paragraph that asks, with any text put up under it. The rest of the answer is above the card, as in any other turn.
+
 An approval request stays where it was asked, with one of these:
 
 | It says | When |

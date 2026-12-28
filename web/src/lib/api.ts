@@ -4835,8 +4835,9 @@ export interface ChatHistoryMessage {
   segments?: {
     kind: 'text' | 'tool' | 'thinking' | 'gate' | 'steer';
     text: string;
-    // On a `gate`, beside the question: the action it declared, how it closed
-    // and when.
+    // On a `gate`: the end of `text` that asks, where that is not all of it,
+    // the action it declared, how it closed and when.
+    question?: string;
     action?: string;
     outcome?: ApprovalOutcome;
     answered_at?: string;

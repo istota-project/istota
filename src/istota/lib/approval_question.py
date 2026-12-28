@@ -31,6 +31,45 @@ _FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _INLINE_CODE_RE = re.compile(r"(`+)[^`]*?\1")
 
 
+def _placed_paragraphs(text: str) -> list[tuple[int, str]]:
+    """:func:`prose_paragraphs`, each with the offset in ``text`` it starts at."""
+    placed: list[tuple[int, str]] = []
+    block: list[str] = []
+    start = 0
+    fence: str | None = None
+
+    def close() -> None:
+        paragraph = "\n".join(block)
+        if paragraph.strip():
+            indent = len(paragraph) - len(paragraph.lstrip())
+            placed.append((start + indent, paragraph.strip()))
+        block.clear()
+
+    offset = 0
+    for raw in (text or "").splitlines(keepends=True):
+        line = raw.splitlines()[0]
+        opener = _FENCE_OPEN_RE.match(line)
+        kept = False
+        if fence is not None:
+            if (opener and opener.group(1)[0] == fence[0]
+                    and len(opener.group(1)) >= len(fence)
+                    and not line.strip().strip(fence[0])):
+                fence = None
+        elif opener:
+            fence = opener.group(1)
+        else:
+            kept = bool(line.strip(" \t")) and not line.lstrip().startswith(">")
+        if kept:
+            if not block:
+                start = offset
+            block.append(line)
+        else:
+            close()
+        offset += len(raw)
+    close()
+    return placed
+
+
 def prose_paragraphs(text: str) -> list[str]:
     """The paragraphs of ``text`` that are the model's own prose, in order.
 
@@ -38,28 +77,7 @@ def prose_paragraphs(text: str) -> list[str]:
     paragraph break, so neither a quoted message nor a code sample is one of
     them. An unclosed fence runs to the end.
     """
-    kept: list[str] = []
-    fence: str | None = None
-    for line in (text or "").splitlines():
-        opener = _FENCE_OPEN_RE.match(line)
-        if fence is not None:
-            if (opener and opener.group(1)[0] == fence[0]
-                    and len(opener.group(1)) >= len(fence)
-                    and not line.strip().strip(fence[0])):
-                fence = None
-            kept.append("")
-            continue
-        if opener:
-            fence = opener.group(1)
-            kept.append("")
-            continue
-        if line.lstrip().startswith(">"):
-            kept.append("")
-            continue
-        kept.append(line)
-    return [
-        p.strip() for p in re.split(r"\n[ \t]*\n", "\n".join(kept)) if p.strip()
-    ]
+    return [paragraph for _, paragraph in _placed_paragraphs(text)]
 
 
 def final_paragraph(text: str) -> str:
@@ -178,21 +196,34 @@ def asks_for_confirmation(result: str, *, approval_questions: bool = True) -> bo
     its own questions and headings. ``approval_questions=False`` is the phrase
     rule alone, for work nobody typed.
     """
-    return _asking_paragraph(prose_paragraphs(result), approval_questions) is not None
+    return _asking_index(prose_paragraphs(result), approval_questions) is not None
 
 
-def _asking_paragraph(paragraphs: list[str], approval_questions: bool = True) -> str | None:
-    """The paragraph `asks_for_confirmation` decides on, or None."""
+def _asking_index(paragraphs: list[str], approval_questions: bool = True) -> int | None:
+    """Which paragraph `asks_for_confirmation` decides on, or None."""
     if not paragraphs:
         return None
-    if CONFIRMATION_PATTERN.search(_INLINE_CODE_RE.sub(" ", paragraphs[-1])):
-        return paragraphs[-1]
-    question = _closing_question(paragraphs[-1])
+    last = len(paragraphs) - 1
+    if CONFIRMATION_PATTERN.search(_INLINE_CODE_RE.sub(" ", paragraphs[last])):
+        return last
+    question = _closing_question(paragraphs[last])
     if approval_questions and question is not None and _is_approval_question(question):
-        return paragraphs[-1]
-    for paragraph in paragraphs[:-1]:
+        return last
+    for i, paragraph in enumerate(paragraphs[:last]):
         if _introduces_what_follows(paragraph, approval_questions):
-            return paragraph
+            return i
+    return None
+
+
+def _placed_asking(result: str) -> tuple[int, str] | None:
+    placed = _placed_paragraphs(result)
+    paragraphs = [paragraph for _, paragraph in placed]
+    asking = _asking_index(paragraphs)
+    if asking is not None:
+        return placed[asking]
+    for start, paragraph in placed[-2:]:
+        if any(_CANDIDATE_ACTION_RE.search(q) for q in _question_sentences(paragraph)):
+            return start, paragraph
     return None
 
 
@@ -202,14 +233,22 @@ def asking_paragraph(result: str) -> str | None:
     the question the classifier was given. None for an answer that parked on a
     declared ask and asks nothing in words.
     """
-    paragraphs = prose_paragraphs(result)
-    asking = _asking_paragraph(paragraphs)
-    if asking is not None:
-        return asking
-    for paragraph in paragraphs[-2:]:
-        if any(_CANDIDATE_ACTION_RE.search(q) for q in _question_sentences(paragraph)):
-            return paragraph
-    return None
+    found = _placed_asking(result)
+    return found[1] if found else None
+
+
+def asking_part(result: str) -> str | None:
+    """The end of a parked answer from its `asking_paragraph` on: the request
+    and whatever is put up under it. What comes before is the answer proper.
+    A declared ask can name its action nowhere in the words ("Okay to go
+    ahead with these?"), so any question near the end will do. None for an
+    answer that ends on no question.
+    """
+    found = _placed_asking(result)
+    if found is None:
+        found = next((p for p in reversed(_placed_paragraphs(result)[-2:])
+                      if _question_sentences(p[1])), None)
+    return result[found[0]:] if found else None
 
 
 def approval_question_candidate(result: str) -> str | None:

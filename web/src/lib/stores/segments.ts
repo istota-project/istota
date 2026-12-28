@@ -49,6 +49,7 @@ export type Segment =
   // The question a task parked on (ISSUE-592). Its own kind so it is never the
   // answer and never dropped as short narration once the confirmed re-run
   // streams below it. `outcome` is unset while the question is open.
+  // `text` is the whole answer; the card holds the part that asks.
   | ({ kind: 'gate'; id: string; text: string } & GateRecord)
   // A `!steer` note, at the point of the run where the model got it. A block of
   // its own, never the turn's answer.
@@ -56,6 +57,9 @@ export type Segment =
 
 /** What a question's card keeps beside its text. */
 export interface GateRecord {
+  // The end of the text that asks, which is all the card shows of it; empty
+  // where only `action` says what was asked for. Absent: the whole text.
+  question?: string;
   // The one action the park declared (#1345). Model-written.
   action?: string;
   outcome?: ApprovalOutcome;
@@ -636,11 +640,17 @@ export function settleQuestion(
 
 /** A question's record off the wire. */
 export function gateRecord(raw: {
+  question?: string;
   action?: string;
   outcome?: ApprovalOutcome;
   answered_at?: string;
 }): GateRecord {
-  return { action: raw.action, outcome: raw.outcome, answeredAt: raw.answered_at };
+  return {
+    question: raw.question,
+    action: raw.action,
+    outcome: raw.outcome,
+    answeredAt: raw.answered_at,
+  };
 }
 
 /** Mark every still-running tool finished. The Claude Code brain never emits
@@ -741,7 +751,9 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
       // The question the turn stopped on, however short, so the confirmed
       // re-run below it never reads as a fresh answer (ISSUE-592).
       flushTools();
-      groups.push({ ...s });
+      const { lead, asked } = splitQuestion(s.text, s.question);
+      if (lead.trim()) groups.push({ kind: 'prose', id: `${s.id}-lead`, text: lead });
+      groups.push({ ...s, text: asked });
       return;
     }
     if (s.kind === 'thinking') return; // reasoning never renders in the body
@@ -760,6 +772,13 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
   });
   flushTools();
   return groups;
+}
+
+/** An answer that ends by asking: what reads as the answer, and the request the
+ * card holds (`confirmations.card_question`, always the end of the text). */
+function splitQuestion(text: string, question?: string): { lead: string; asked: string } {
+  if (question === undefined || !text.endsWith(question)) return { lead: '', asked: text };
+  return { lead: text.slice(0, text.length - question.length), asked: question };
 }
 
 /** The transcript's rows with each `!steer` note at the turn it was sent to. */
@@ -880,6 +899,10 @@ export function confirmationCardFields(raw: {
     confirmDigest: typeof digest === 'string' && digest ? digest : undefined,
     approvalAction: typeof action === 'string' && action ? action : null,
   };
+}
+
+function questionField(payload: Record<string, unknown>): string | undefined {
+  return typeof payload.question === 'string' ? payload.question : undefined;
 }
 
 // ---- Reducer ----------------------------------------------------------------
@@ -1027,7 +1050,10 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       m.text = prompt;
       m.confirmation = true;
       Object.assign(m, confirmationCardFields(payload));
-      placeGate(m, prompt, { action: m.approvalAction ?? undefined });
+      placeGate(m, prompt, {
+        question: questionField(payload),
+        action: m.approvalAction ?? undefined,
+      });
       m.status = 'pending_confirmation';
       m.progress = undefined;
       m.streaming = false;
@@ -1040,6 +1066,7 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       // `confirmation` row in place, so a replay of a confirmed task renders
       // the approved prompt above the re-run instead of re-arming the card.
       placeGate(m, String(payload.prompt ?? ''), {
+        question: questionField(payload),
         action: confirmationCardFields(payload).approvalAction ?? undefined,
         outcome: 'approved',
         answeredAt: typeof payload.answered_at === 'string' ? payload.answered_at : undefined,

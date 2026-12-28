@@ -298,6 +298,41 @@ describe('applyEvent reducer', () => {
     expect(messageCopyText(m)).toBe('Ok?\n\nDone.');
   });
 
+  it('only the part that asks is the card; the rest is an ordinary answer', () => {
+    const prompt = 'Two edits.\n\n- One.\n\nShould I publish them?';
+    const question = 'Should I publish them?';
+    for (const kind of ['confirmation', 'confirmed']) {
+      const m = freshAssistant();
+      feed(m, [
+        ['text_delta', { text: prompt }],
+        [kind, { prompt, question }],
+      ]);
+      const groups = renderGroups(m);
+      expect(groups.map((g) => g.kind)).toEqual(['prose', 'gate']);
+      expect((groups[0] as any).text).toBe('Two edits.\n\n- One.\n\n');
+      expect((groups[1] as any).text).toBe(question);
+      expect(messageCopyText(m)).toBe(prompt);
+    }
+  });
+
+  it('an answer that asks nothing in words leaves the card its action', () => {
+    const m = freshAssistant();
+    feed(m, [
+      ['confirmation', { prompt: 'Ready.', question: '', approval_action: 'Send the invoice' }],
+    ]);
+    expect(renderGroups(m)).toMatchObject([
+      { kind: 'prose', text: 'Ready.' },
+      { kind: 'gate', text: '', action: 'Send the invoice' },
+    ]);
+    expect(messageCopyText(m)).toBe('Ready.');
+  });
+
+  it('a question that is not the end of the text cuts nothing', () => {
+    const m = freshAssistant();
+    feed(m, [['confirmation', { prompt: 'Ready. Send it?', question: 'Post it?' }]]);
+    expect(renderGroups(m)).toMatchObject([{ kind: 'gate', text: 'Ready. Send it?' }]);
+  });
+
   it('done finalizes running tools without a tool_end', () => {
     const m = freshAssistant();
     feed(m, [

@@ -5119,6 +5119,7 @@ def _process_one_task(
                         private=_about is not None,
                         asked=(private_replies.question_key(result)
                                if _about is not None else None),
+                        preview=bool(authorization_question or guest_route is not None),
                     ),
                 )
                 if authorization_question:
@@ -5977,6 +5978,8 @@ def _process_one_task(
                     "prompt": ("Location sharing awaiting private approval."
                                if authorization_question and authorization_question["kind"] == "location_share"
                                else result),
+                    **({"preview": True}
+                       if authorization_question or guest_route is not None else {}),
                 })
             elif success:
                 # Full answer — see ISSUE-178 — and only where every stored
