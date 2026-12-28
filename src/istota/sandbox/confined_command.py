@@ -85,6 +85,7 @@ def run_confined_command(
         _resolve_task_groups,
         _task_reach,
         build_bwrap_cmd,
+        effective_sandboxing,
         public_posture_refusal,
         record_egress_posture,
         ensure_task_temp_dir,
@@ -159,7 +160,9 @@ def run_confined_command(
         if runtime.proxy_ctx is not None:
             runtime.proxy_ctx.base_env.pop("ISTOTA_DEFERRED_DIR", None)
 
-    bridged = config.security.sandbox_enabled and runtime.net_proxy_sock is not None
+    # Only bwrap's wrapper starts a bridge: where the command runs unwrapped, the
+    # wait would always run out.
+    bridged = effective_sandboxing(config) and runtime.net_proxy_sock is not None
     argv = shell_argv(_WAIT_FOR_BRIDGE + command if bridged else command)
 
     cgroup_path = None
