@@ -21,14 +21,19 @@
 /**
  * A bare decimal figure, two places, grouped for the reader's locale.
  *
- * No currency symbol and no sign handling: the callers put the `$` in the
- * template, and `formatAmount` below is the one that owns the sign.
+ * No currency symbol: the callers put the `$` in the template. A figure that
+ * rounds to nothing has no sign, so neither `-0.001` nor `-0` reads `-0.00`.
  */
 export function formatDecimal(value: number): string {
-  return value.toLocaleString(undefined, {
+  const shown = roundsToZero(value) ? 0 : value;
+  return shown.toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+}
+
+function roundsToZero(value: number): boolean {
+  return Number(value.toFixed(2)) === 0;
 }
 
 /** A statutory dollar figure as the tax forms print it: `$150,000`. */
@@ -60,7 +65,7 @@ export function formatCount(n: number, noun: string): string {
 
 /** A signed amount with its currency: `-1,234.56 USD`. */
 export function formatAmount(value: number, currency: string): string {
-  const sign = value < 0 ? '-' : '';
+  const sign = value < 0 && !roundsToZero(value) ? '-' : '';
   return `${sign}${formatDecimal(Math.abs(value))} ${currency}`;
 }
 

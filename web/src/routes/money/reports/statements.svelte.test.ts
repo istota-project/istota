@@ -86,6 +86,13 @@ describe('figures in the ledger currency', () => {
     expect(screen.getByText(/balances at the rates of 2026-07-01/)).toBeTruthy();
   });
 
+  it.each(['0.0013', '0'])('shows a translation of %s without a sign', async (translation) => {
+    vi.mocked(getAccounts).mockResolvedValue({ ...held, translation });
+    render(BalanceSheetPage);
+    const label = await screen.findByText('Currency translation (unrealized)');
+    expect(label.nextElementSibling?.textContent?.trim()).toBe('0.00');
+  });
+
   it('says when the translation has no rate', async () => {
     vi.mocked(getAccounts).mockResolvedValue({
       ...held,

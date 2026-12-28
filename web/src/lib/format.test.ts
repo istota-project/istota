@@ -57,6 +57,18 @@ describe('formatDecimal and formatAmount', () => {
   });
 });
 
+describe('a figure that rounds to zero', () => {
+  it.each([-0.001, -0, 0, 0.001])('has no sign: %d', (value) => {
+    expect(formatDecimal(value)).toBe('0.00');
+    expect(formatAmount(value, 'USD')).toBe('0.00 USD');
+  });
+
+  it('keeps the sign of a figure that rounds to a cent', () => {
+    expect(formatDecimal(-0.006)).toBe('-0.01');
+    expect(formatAmount(-0.006, 'USD')).toBe('-0.01 USD');
+  });
+});
+
 describe('formatWholeDollar and formatShare', () => {
   it('prints a statutory threshold without cents', () => {
     expect(formatWholeDollar(75_000)).toMatch(/^\$75[,.\s\u00a0\u202f]?000$/);
