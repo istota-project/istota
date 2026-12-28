@@ -21,6 +21,10 @@
 # does not accept: the release runs `scripts/check-advisories.py` and refuses on
 # one, and also when PyPI or npm gave no answer. --skip-advisory-check bypasses it.
 #
+# An entry may end in links to its commits on GitHub, which
+# `scripts/trace-changelog.py --link` writes. A link to anything else, or to a
+# commit that is not new in this release, is refused.
+#
 # --check runs every refusal above and a trial signature, and writes nothing.
 # --no-push cuts and verifies the release in this checkout only;
 # scripts/push-release.sh publishes it.
@@ -120,6 +124,37 @@ if ! grep -q '^## \[Unreleased\]$' CHANGELOG.md; then
   exit 1
 fi
 
+python3 - "$REPO_URL" <<'COMMIT_LINKS_CHECK'
+import re, subprocess, sys, pathlib
+
+commit_url = sys.argv[1] + "/commit/"
+text = pathlib.Path("CHANGELOG.md").read_text()
+m = re.search(r"^## \[Unreleased\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+section = m.group(1) if m else ""
+announcement = re.split(r"^### ", section, maxsplit=1, flags=re.M)[0]
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True)
+
+# The Mac app shows the announcement as plain text.
+problems = [f"a link in the announcement: {link}" for link in re.findall(r"\[[^\]\n]*\]\([^)\s]+\)", announcement)]
+links = re.findall(r"\[([^\]\n]*)\]\(([^)\s]+)\)", section[len(announcement):])
+last = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*").stdout.strip() if links else ""
+for label, url in links:
+    commit = url.removeprefix(commit_url)
+    if commit == url or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        problems.append(f"not a link to a commit under {commit_url}: {url}")
+    elif label != commit:
+        problems.append(f"the link to {commit} says {label}")
+    elif git("merge-base", "--is-ancestor", commit, "HEAD").returncode != 0:
+        problems.append(f"{commit} is not in this checkout's history")
+    elif last and git("merge-base", "--is-ancestor", commit, last).returncode == 0:
+        problems.append(f"{commit} was released before, in {last} or earlier")
+if problems:
+    sys.exit("links in the [Unreleased] section that cannot be published:\n" + "\n".join("  " + p for p in problems)
+             + "\nHow: .claude/rules/releases.md, \"Links to commits\".")
+COMMIT_LINKS_CHECK
+
 # The announcement is the prose between the [Unreleased] heading and the first
 # ### subsection. A cut without one publishes hundreds of bullets and no summary.
 if [ "$REQUIRE_ANNOUNCEMENT" = 1 ]; then
@@ -158,6 +193,8 @@ if len(paragraphs) > 2:
 # The section is read by people skimming what's new; detail lives in docs/.
 # Limits are 0.44.0's condensed section with headroom.
 PROSE_WORDS, UPGRADE_ITEMS, ENTRY_WORDS, SECTION_CHARS = 300, 10, 50, 20000
+# The commit links that end an entry are not read, so they do not count.
+COMMIT_LINKS = re.compile(r" \(\[[0-9a-f]{7,40}\]\([^)\s]+\)(?:, \[[0-9a-f]{7,40}\]\([^)\s]+\))*\)$", re.M)
 
 def entries(text):
     """Top-level `- ` bullets, each with its indented continuation lines."""
@@ -177,13 +214,14 @@ upgrade = preamble[len(prose):]
 items = entries(upgrade)
 if len(items) > UPGRADE_ITEMS:
     problems.append(f"'Before you upgrade' has {len(items)} entries; keep the {UPGRADE_ITEMS} actions that matter most")
-changeset = section[len(re.split(r"^### ", section, maxsplit=1, flags=re.M)[0]):]
+unlinked = COMMIT_LINKS.sub("", section)
+changeset = unlinked[len(re.split(r"^### ", unlinked, maxsplit=1, flags=re.M)[0]):]
 for item in items + entries(changeset):
     words = len(item.split())
     if words > ENTRY_WORDS:
         problems.append(f"{words} words: {' '.join(item.split()[:10])} ...")
-if len(section) > SECTION_CHARS:
-    problems.append(f"the section is {len(section)} characters; keep it under {SECTION_CHARS}")
+if len(unlinked) > SECTION_CHARS:
+    problems.append(f"the section is {len(unlinked)} characters; keep it under {SECTION_CHARS}")
 if problems:
     sys.exit(
         "the [Unreleased] section is too long to read as release notes:\n"

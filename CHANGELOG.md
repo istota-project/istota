@@ -26,71 +26,71 @@ You can add a note to a task that is already running with `!steer` on the Claude
 
 ### Added
 
-- **Relics.** Pages and small apps that Istota makes for you, private until you share them. They are listed in Files, found by search, and added to a device with a QR code. Keep secrets out of them. See docs/how-to/chat/make-a-small-app.md.
-- **Gmail labels as feeds.** One feed for each sender or mailing list, or one for the whole label. Istota reads that label only and changes nothing in Gmail, but any task that can read your feeds can read it. See docs/how-to/records/follow-feeds.md.
-- **`!steer` on the Claude Code brain.** A note that arrives while the answer is being written is answered too. A personal briefing there still cannot be steered. See docs/how-to/chat/steer-stop-or-retry-a-task.md.
-- **Several VPN exits.** With Mullvad, name a country, a city or a list of servers, and say which site uses which. `owned_only` keeps to servers Mullvad owns, and doctor tests each exit. See docs/how-to/operate/send-web-reads-through-a-vpn.md.
-- **One page through a chosen exit.** For a site that differs by country or refuses the server, ask for an exit by name or let the bot choose. The page opens signed out.
-- **Text in pictures in your language.** Choose up to 3 under Document languages in Settings. It was always read as English before. See docs/how-to/chat/change-your-language.md.
-- **A choice of speech model.** Setup asks for it, and an empty value turns transcription off. When a recording gives no text, the bot says why. See docs/how-to/operate/choose-a-speech-model.md.
-- **`istota local-models`** lists, downloads and removes the speech and memory-search models that run on the machine.
-- **`istota-stack compact`** shows how much of the database file is empty and gives it back to the disk. It needs about twice the database's size free.
-- **Wildcards for hosts.** `[private_hosts]` takes `"*.lab.example.com"`, and the VPN's site lists take `"*.pl"`. See docs/reference/configuration/core.md.
+- **Relics.** Pages and small apps that Istota makes for you, private until you share them. They are listed in Files, found by search, and added to a device with a QR code. Keep secrets out of them. See docs/how-to/chat/make-a-small-app.md. ([ebe2c6167](https://github.com/istota-project/istota/commit/ebe2c6167), [ce793a2a8](https://github.com/istota-project/istota/commit/ce793a2a8), [1258d5df8](https://github.com/istota-project/istota/commit/1258d5df8))
+- **Gmail labels as feeds.** One feed for each sender or mailing list, or one for the whole label. Istota reads that label only and changes nothing in Gmail, but any task that can read your feeds can read it. See docs/how-to/records/follow-feeds.md. ([700ab5393](https://github.com/istota-project/istota/commit/700ab5393), [3400e3981](https://github.com/istota-project/istota/commit/3400e3981), [ed09482aa](https://github.com/istota-project/istota/commit/ed09482aa))
+- **`!steer` on the Claude Code brain.** A note that arrives while the answer is being written is answered too. A personal briefing there still cannot be steered. See docs/how-to/chat/steer-stop-or-retry-a-task.md. ([2bb43e5e2](https://github.com/istota-project/istota/commit/2bb43e5e2))
+- **Several VPN exits.** With Mullvad, name a country, a city or a list of servers, and say which site uses which. `owned_only` keeps to servers Mullvad owns, and doctor tests each exit. See docs/how-to/operate/send-web-reads-through-a-vpn.md. ([5b41d8deb](https://github.com/istota-project/istota/commit/5b41d8deb), [3a66eac57](https://github.com/istota-project/istota/commit/3a66eac57))
+- **One page through a chosen exit.** For a site that differs by country or refuses the server, ask for an exit by name or let the bot choose. The page opens signed out. ([5b41d8deb](https://github.com/istota-project/istota/commit/5b41d8deb))
+- **Text in pictures in your language.** Choose up to 3 under Document languages in Settings. It was always read as English before. See docs/how-to/chat/change-your-language.md. ([42352ddad](https://github.com/istota-project/istota/commit/42352ddad))
+- **A choice of speech model.** Setup asks for it, and an empty value turns transcription off. When a recording gives no text, the bot says why. See docs/how-to/operate/choose-a-speech-model.md. ([c3ebdf132](https://github.com/istota-project/istota/commit/c3ebdf132))
+- **`istota local-models`** lists, downloads and removes the speech and memory-search models that run on the machine. ([c1abee610](https://github.com/istota-project/istota/commit/c1abee610))
+- **`istota-stack compact`** shows how much of the database file is empty and gives it back to the disk. It needs about twice the database's size free. ([c1102e596](https://github.com/istota-project/istota/commit/c1102e596))
+- **Wildcards for hosts.** `[private_hosts]` takes `"*.lab.example.com"`, and the VPN's site lists take `"*.pl"`. See docs/reference/configuration/core.md. ([fb273fde4](https://github.com/istota-project/istota/commit/fb273fde4))
 
 ### Changed
 
-- **Voice messages are transcribed by Cohere Transcribe 2** in place of Whisper, in 14 languages. It takes up to 2 GB of memory while it works. See docs/reference/transcription.md.
-- **Health.** Medications, immunizations, conditions, visits and lab reports are one list each, with a page for every record. The three imports work the same way and mark only the rows to look at.
-- **Money settings are tables that you edit in dialogs.** Your own tax rates can be reverted to the shipped figures, and payroll rates are percentages.
-- **Monarch Money connects with your email, password and MFA code** on one card, which says when Monarch wants you to sign in again. The fields for browser cookies are gone.
-- **Briefing settings show each briefing as it is set.** Schedules are said in words, a button turns a briefing on or off, and Directive is now called Instructions. A group can mute all its briefings in one row.
-- **Files and Groups.** Every list has the same rows, with badges beside the name, and the Files sidebar loads faster.
-- **Feeds.** In the grid a click on a picture opens the post, and each card has star and expand buttons. An open post is one narrow column, and cards show more of the text.
-- **One look across the web app.** Cards and dialogs have shaded title bars, connections show their state in the same way, sidebar sections stay as you left them, and every place to drop a file looks the same.
-- **The list of actions in a chat answer** shows each action in full, marks the one that is running, and can be closed from anywhere in the list.
-- **Memory search** answers faster without PyTorch, and a room message is stored once instead of twice. The model is downloaded again (90 MB), and search goes by keyword until it is there.
-- **A smaller installation.** PyTorch, the Twilio and Telnyx libraries, `aiohttp` and a time zone library are gone, and Node.js where a devbox does the builds. The data for reading text in every language adds 340 MB.
-- **Admins can confirm an action with their password again,** and a mailed code is the alternative. Exporting stored credentials still takes the code.
-- **The bot's browser** reports Central European time, and opens an `http` address as `http`.
-- **Command line.** `istota` commands show only warnings and errors beside their output, `-v` brings the log lines back, and skill commands start faster.
-- **Smaller changes.** The bot has the Istota logo until an admin sets a picture, a development task's scratch directory is removed after it ends, and KeePass files encrypted with Twofish have to be saved again with AES or ChaCha20.
+- **Voice messages are transcribed by Cohere Transcribe 2** in place of Whisper, in 14 languages. It takes up to 2 GB of memory while it works. See docs/reference/transcription.md. ([c1abee610](https://github.com/istota-project/istota/commit/c1abee610), [c3ebdf132](https://github.com/istota-project/istota/commit/c3ebdf132))
+- **Health.** Medications, immunizations, conditions, visits and lab reports are one list each, with a page for every record. The three imports work the same way and mark only the rows to look at. ([599bc60a8](https://github.com/istota-project/istota/commit/599bc60a8))
+- **Money settings are tables that you edit in dialogs.** Your own tax rates can be reverted to the shipped figures, and payroll rates are percentages. ([e06e81b64](https://github.com/istota-project/istota/commit/e06e81b64))
+- **Monarch Money connects with your email, password and MFA code** on one card, which says when Monarch wants you to sign in again. The fields for browser cookies are gone. ([d7aae78ca](https://github.com/istota-project/istota/commit/d7aae78ca))
+- **Briefing settings show each briefing as it is set.** Schedules are said in words, a button turns a briefing on or off, and Directive is now called Instructions. A group can mute all its briefings in one row. ([2397ceb58](https://github.com/istota-project/istota/commit/2397ceb58))
+- **Files and Groups.** Every list has the same rows, with badges beside the name, and the Files sidebar loads faster. ([977421443](https://github.com/istota-project/istota/commit/977421443), [2e29773cb](https://github.com/istota-project/istota/commit/2e29773cb), [d53783d50](https://github.com/istota-project/istota/commit/d53783d50))
+- **Feeds.** In the grid a click on a picture opens the post, and each card has star and expand buttons. An open post is one narrow column, and cards show more of the text. ([4cf93bbcc](https://github.com/istota-project/istota/commit/4cf93bbcc), [bd3dad23f](https://github.com/istota-project/istota/commit/bd3dad23f), [7fd276c6e](https://github.com/istota-project/istota/commit/7fd276c6e))
+- **One look across the web app.** Cards and dialogs have shaded title bars, connections show their state in the same way, sidebar sections stay as you left them, and every place to drop a file looks the same. ([599bc60a8](https://github.com/istota-project/istota/commit/599bc60a8), [d7aae78ca](https://github.com/istota-project/istota/commit/d7aae78ca), [806fc3e4a](https://github.com/istota-project/istota/commit/806fc3e4a))
+- **The list of actions in a chat answer** shows each action in full, marks the one that is running, and can be closed from anywhere in the list. ([8911dbd2a](https://github.com/istota-project/istota/commit/8911dbd2a))
+- **Memory search** answers faster without PyTorch, and a room message is stored once instead of twice. The model is downloaded again (90 MB), and search goes by keyword until it is there. ([65590aa19](https://github.com/istota-project/istota/commit/65590aa19), [c1102e596](https://github.com/istota-project/istota/commit/c1102e596))
+- **A smaller installation.** PyTorch, the Twilio and Telnyx libraries, `aiohttp` and a time zone library are gone, and Node.js where a devbox does the builds. The data for reading text in every language adds 340 MB. ([65590aa19](https://github.com/istota-project/istota/commit/65590aa19), [77402c95b](https://github.com/istota-project/istota/commit/77402c95b), [58b95f8c8](https://github.com/istota-project/istota/commit/58b95f8c8))
+- **Admins can confirm an action with their password again,** and a mailed code is the alternative. Exporting stored credentials still takes the code. ([ce8068041](https://github.com/istota-project/istota/commit/ce8068041))
+- **The bot's browser** reports Central European time, and opens an `http` address as `http`. ([a0aef6086](https://github.com/istota-project/istota/commit/a0aef6086), [755ed0cff](https://github.com/istota-project/istota/commit/755ed0cff))
+- **Command line.** `istota` commands show only warnings and errors beside their output, `-v` brings the log lines back, and skill commands start faster. ([cdfc6198b](https://github.com/istota-project/istota/commit/cdfc6198b), [44484ff20](https://github.com/istota-project/istota/commit/44484ff20))
+- **Smaller changes.** The bot has the Istota logo until an admin sets a picture, a development task's scratch directory is removed after it ends, and KeePass files encrypted with Twofish have to be saved again with AES or ChaCha20. ([db4317002](https://github.com/istota-project/istota/commit/db4317002), [506f0a3ae](https://github.com/istota-project/istota/commit/506f0a3ae), [9be9198d1](https://github.com/istota-project/istota/commit/9be9198d1))
 
 ### Removed
 
-- `WHISPER_MAX_MODEL`, `istota-skill whisper download` and the `--model` option of `whisper transcribe`. `[transcription] model` sets the model for the whole install.
+- `WHISPER_MAX_MODEL`, `istota-skill whisper download` and the `--model` option of `whisper transcribe`. `[transcription] model` sets the model for the whole install. ([c3ebdf132](https://github.com/istota-project/istota/commit/c3ebdf132))
 
 ### Fixed
 
-- Connecting Google or Nextcloud goes on after you sign in, where it ended on the start page. The Mac and iPhone apps open it this way.
-- Admin: the page no longer says "Stale" when there was nothing to do, notices sooner that Istota has restarted, and keeps a configuration section on screen when you click elsewhere.
-- One lost connection no longer ends a wait in the web app, such as a doctor run, a mail test or an import, and chat leaves offline mode by itself.
-- On a Mac whose Keychain holds an earlier VM's master key, `istota-stack create` finishes, and `restore` takes the key that each backup was written with.
-- `istota` commands no longer wait a minute and fail while another process writes to the database.
-- `!cron enable` and `!cron disable` in Talk answer at once, where they could take 30 seconds, and a channel sleep cycle set to midnight now makes notes for a room that had none.
-- Briefings say which sources could not be read and why, and a source with nothing new is no longer reported as missing.
-- An approval opened from the bell shows its question and leads to the message in the chat.
-- On the Claude Code brain, errors such as "Prompt is too long" are reported as failures and no longer as the bot's answer.
-- A note sent with `!steer` is shown above the answer it changed and in the list of steps, and the bot no longer takes it for a new request.
-- A note sent with `!steer` no longer costs the running task its next step, piece of text or approval question in the live view and the stored activity.
-- Feeds: long articles are marked as read, `f` stars the open post, script code is no longer shown as text, and a post full of special characters no longer holds up the feed check.
-- Only users who have a devbox are offered it, so `npm`, `node` and `uv` work for everyone else.
-- The bot's browser gets through Cloudflare's challenge sooner, and watching it in the console no longer stops it from opening pages.
-- Talk: the default rooms are made when Nextcloud is slow at the first start, a posted file is found by its id, membership changes are noticed within seconds, and hiding a room does not end your membership.
-- The VPN can use its provider's newest servers, where it could leave from another country before, and `vpn status` names a server that the provider does not have.
-- Email: an answer on a thread goes to the people on the mail it answers, and mail you send to the bot alone goes to your private room.
-- An email address taken from a Nextcloud account is saved in the user's settings, unless another user has it.
-- Settings accept the same TOML everywhere, and an error names the line to correct.
-- On a phone, form fields, menu buttons and the icons of feed cards line up, and tags look the same on every page. Deleting one day of a repeating all-day event shows in other calendar apps.
+- Connecting Google or Nextcloud goes on after you sign in, where it ended on the start page. The Mac and iPhone apps open it this way. ([c14ca9937](https://github.com/istota-project/istota/commit/c14ca9937))
+- Admin: the page no longer says "Stale" when there was nothing to do, notices sooner that Istota has restarted, and keeps a configuration section on screen when you click elsewhere. ([718fd5135](https://github.com/istota-project/istota/commit/718fd5135), [694315991](https://github.com/istota-project/istota/commit/694315991), [206d7d6f2](https://github.com/istota-project/istota/commit/206d7d6f2))
+- One lost connection no longer ends a wait in the web app, such as a doctor run, a mail test or an import, and chat leaves offline mode by itself. ([cffabe001](https://github.com/istota-project/istota/commit/cffabe001), [4355052ba](https://github.com/istota-project/istota/commit/4355052ba))
+- On a Mac whose Keychain holds an earlier VM's master key, `istota-stack create` finishes, and `restore` takes the key that each backup was written with. ([410897728](https://github.com/istota-project/istota/commit/410897728))
+- `istota` commands no longer wait a minute and fail while another process writes to the database. ([7b5f733e0](https://github.com/istota-project/istota/commit/7b5f733e0))
+- `!cron enable` and `!cron disable` in Talk answer at once, where they could take 30 seconds, and a channel sleep cycle set to midnight now makes notes for a room that had none. ([b3d8b557e](https://github.com/istota-project/istota/commit/b3d8b557e), [04c9c4921](https://github.com/istota-project/istota/commit/04c9c4921))
+- Briefings say which sources could not be read and why, and a source with nothing new is no longer reported as missing. ([689005c27](https://github.com/istota-project/istota/commit/689005c27))
+- An approval opened from the bell shows its question and leads to the message in the chat. ([a698c20a9](https://github.com/istota-project/istota/commit/a698c20a9))
+- On the Claude Code brain, errors such as "Prompt is too long" are reported as failures and no longer as the bot's answer. ([1effc278a](https://github.com/istota-project/istota/commit/1effc278a))
+- A note sent with `!steer` is shown above the answer it changed and in the list of steps, and the bot no longer takes it for a new request. ([4b170f5cc](https://github.com/istota-project/istota/commit/4b170f5cc))
+- A note sent with `!steer` no longer costs the running task its next step, piece of text or approval question in the live view and the stored activity. ([f9838fcd6](https://github.com/istota-project/istota/commit/f9838fcd6))
+- Feeds: long articles are marked as read, `f` stars the open post, script code is no longer shown as text, and a post full of special characters no longer holds up the feed check. ([4cf93bbcc](https://github.com/istota-project/istota/commit/4cf93bbcc), [d143c0970](https://github.com/istota-project/istota/commit/d143c0970), [3a52e62db](https://github.com/istota-project/istota/commit/3a52e62db))
+- Only users who have a devbox are offered it, so `npm`, `node` and `uv` work for everyone else. ([1037ea273](https://github.com/istota-project/istota/commit/1037ea273))
+- The bot's browser gets through Cloudflare's challenge sooner, and watching it in the console no longer stops it from opening pages. ([74f7a8942](https://github.com/istota-project/istota/commit/74f7a8942), [95ace723a](https://github.com/istota-project/istota/commit/95ace723a))
+- Talk: the default rooms are made when Nextcloud is slow at the first start, a posted file is found by its id, membership changes are noticed within seconds, and hiding a room does not end your membership. ([bff12e62e](https://github.com/istota-project/istota/commit/bff12e62e), [d47c67bbd](https://github.com/istota-project/istota/commit/d47c67bbd), [71ddd7674](https://github.com/istota-project/istota/commit/71ddd7674))
+- The VPN can use its provider's newest servers, where it could leave from another country before, and `vpn status` names a server that the provider does not have. ([1cac31245](https://github.com/istota-project/istota/commit/1cac31245))
+- Email: an answer on a thread goes to the people on the mail it answers, and mail you send to the bot alone goes to your private room. ([c47b17dd5](https://github.com/istota-project/istota/commit/c47b17dd5), [9a63bbe34](https://github.com/istota-project/istota/commit/9a63bbe34))
+- An email address taken from a Nextcloud account is saved in the user's settings, unless another user has it. ([03242c085](https://github.com/istota-project/istota/commit/03242c085))
+- Settings accept the same TOML everywhere, and an error names the line to correct. ([bd5328e9c](https://github.com/istota-project/istota/commit/bd5328e9c), [1efd5ccd6](https://github.com/istota-project/istota/commit/1efd5ccd6))
+- On a phone, form fields, menu buttons and the icons of feed cards line up, and tags look the same on every page. Deleting one day of a repeating all-day event shows in other calendar apps. ([719d04ac4](https://github.com/istota-project/istota/commit/719d04ac4), [c6e236921](https://github.com/istota-project/istota/commit/c6e236921), [0f46a1c20](https://github.com/istota-project/istota/commit/0f46a1c20))
 
 ### Security
 
-- Pictures and GIFs that people send, or that the bot finds on the web, are opened in a separate process with no network and no access to your files or credentials.
-- A credential's access also decides which tasks can read it, adding one asks for its site, and access you revoke before the first task stays revoked.
-- What the bot asks you in private about a shared room stays private after you approve it, and a scheduled job's answer counts in a shared room only if it was given there.
-- Alerts, the log and briefings no longer go to a room you have left.
-- An account made under a removed user's ID finds nothing of that user, and mail stays with the user it came in for.
-- `!stop` names a task of another room only by its id, `share create --type talk` posts only where the task may, and recent searches are kept for each user of a browser.
-- The libraries in the server, the web app and the browser are updated, which closes the published advisories that could reach an install.
+- Pictures and GIFs that people send, or that the bot finds on the web, are opened in a separate process with no network and no access to your files or credentials. ([89b8eabd1](https://github.com/istota-project/istota/commit/89b8eabd1))
+- A credential's access also decides which tasks can read it, adding one asks for its site, and access you revoke before the first task stays revoked. ([fede83154](https://github.com/istota-project/istota/commit/fede83154), [8988ecb9d](https://github.com/istota-project/istota/commit/8988ecb9d))
+- What the bot asks you in private about a shared room stays private after you approve it, and a scheduled job's answer counts in a shared room only if it was given there. ([07e946b54](https://github.com/istota-project/istota/commit/07e946b54), [3b277a26e](https://github.com/istota-project/istota/commit/3b277a26e))
+- Alerts, the log and briefings no longer go to a room you have left. ([2cc495fe6](https://github.com/istota-project/istota/commit/2cc495fe6))
+- An account made under a removed user's ID finds nothing of that user, and mail stays with the user it came in for. ([1cfd4790e](https://github.com/istota-project/istota/commit/1cfd4790e), [9db5db140](https://github.com/istota-project/istota/commit/9db5db140))
+- `!stop` names a task of another room only by its id, `share create --type talk` posts only where the task may, and recent searches are kept for each user of a browser. ([4c6811765](https://github.com/istota-project/istota/commit/4c6811765))
+- The libraries in the server, the web app and the browser are updated, which closes the published advisories that could reach an install. ([e11a1f892](https://github.com/istota-project/istota/commit/e11a1f892))
 
 ## [0.59.0] - 2026-12-25
 
