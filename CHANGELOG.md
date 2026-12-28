@@ -7,133 +7,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Istota can make you a page that opens at its own address on your phone, tablet or computer: an itinerary, a dashboard, a tool, a game. These pages are called relics. What you enter in one is on all your devices. You can share it with anyone who has a link, or with people and groups on your server, who can then use the same entries if you allow it, for a shopping list for example. Newsletters in Gmail can be read in Feeds: pick a Gmail label, and the mail under it becomes posts, with a feed for each sender. Voice messages are transcribed by a new model that makes far fewer mistakes in the 14 languages it knows, and text in pictures and scans is read in your own language.
+
+You can add a note to a task that is already running with `!steer` on the Claude Code brain too. With Mullvad, the VPN for web reads can leave from a different country for each site, and the bot can open a single page through one of them. The Health, Money, briefing and Files pages are laid out anew and fit a phone, and the installation is several hundred megabytes smaller. The rest of the 329 commits since 0.59.0, which had 441, are mostly fixes for rooms, email, credentials and the bot's browser.
+
+**Before you upgrade.**
+
+- **Voice messages in other languages.** Languages outside the 14, such as Ukrainian, Czech and Swedish, are no longer transcribed by default. Choose another model if somebody speaks one. See docs/how-to/operate/choose-a-speech-model.md.
+- **Model downloads.** The first start downloads 1.4 GB from Hugging Face, and recordings wait for it. With 4 GB of memory, set `[transcription] model = "cohere-nano"`. `sudo istota local-models prune --yes` deletes the old Whisper files.
+- **Tasks that need much memory.** One that takes more than about 2.5 GB is now killed, and a task's `/tmp` holds 512 MB. `[scheduler] task_swap_max_mb` and `task_tmp_max_mb` change the limits.
+- **Secrets that tasks may read.** One that shows "No access yet" can no longer be read until you choose its rooms under Settings > Credentials. Heartbeat shell checks and tasks from `TASKS.md` can no longer read stored credentials.
+- **JavaScript builds.** Istota's image has no Node.js where there is a devbox, and only the users in `[devbox] users` get the devbox. Add who needs it, or set `INSTALL_NODE=1` in `host.env`.
+- **Your own reverse proxy.** Keep `/r/` and `/istota/relics/` out of its access log, since those addresses open relics. A folder named `r` in `SITE_DIR` can no longer be opened.
+- **Disk space.** The database file does not shrink by itself. A day after the update, run `istota-stack compact`, then again with `--apply`, which stops Istota for a few minutes. See docs/how-to/operate/upgrade-from-an-old-release.md.
+- **Users you removed earlier.** Run `istota user remove` for each once more before you use the ID again, so that a new account finds nothing of the old one.
+- **Scheduled jobs in shared rooms.** Answers that went elsewhere no longer reach the room's conversation. Text already in a room's dated notes stays, so look through those if you had such a job.
+- **Going back to 0.59.0.** It ignores named VPN exits, so put their sites in `[vpn] hosts` first, without a leading `*.`. Until you update again, the bot recalls many room messages only for their author, and removing that user deletes them for the room.
+
 ### Added
 
-- `[private_hosts]` takes wildcards. `"*.lab.example.com" = ["feeds"]` grants every name below that domain, at any depth. `heartbeat` and `egress` still take exact names only, and a wildcard for `browser` needs the IPv4 address of each server beside it.
-- `[vpn]` `hosts` and `direct_hosts` accept `"*.pl"` as another way to write `"pl"`, which covers every site under `.pl`.
-- With Mullvad, the VPN for web reads can leave from several places. `[vpn] exits` gives a place or a list of servers a name, and `host_exits` says which site uses which. Named exits need `provider = "mullvad"`; the other providers keep their one exit.
-- An exit of the VPN can be a place, such as `malmo = { country = "Sweden", city = "Malmö" }`. Istota chooses its servers from Mullvad's list and fetches that list once a day, so you change nothing when servers come and go. A place where Mullvad has no server fails its reads, and `istota-stack vpn status`, `istota doctor` and the VPN card say why.
-- `[vpn] owned_only = true` keeps the VPN and all its exits on servers that Mullvad owns and does not rent. It needs `provider = "mullvad"`.
-- **Rollback note:** 0.59.0 and older ignore `exits`, `host_exits` and `owned_only`. After a rollback a site in `host_exits` is read from the server's own address unless `hosts` or `all_sites` covers it, and the VPN can use a rented server again. Before you roll back, put those sites in `hosts`, without a leading `*.`, and the servers you want in `relays`.
-- The bot can open one page through a named VPN exit, for a site that differs by country or refuses the server. Ask for the exit by its name, or let the bot choose. The page opens signed out and closes after the read, and challenge pages are solved there too.
-- `istota doctor` reads through each named VPN exit and names one that does not work. `istota-stack vpn status` lists the exits with their servers and sites, and the VPN card shows where each website is read from.
-- `istota-stack compact` shows how much of the database file is empty space, and with `--apply` stops Istota for up to a few minutes and gives that space back to the disk. It needs about twice the database's size free. Without the stack, `istota memory compact` does the same with Istota stopped.
-- `istota local-models` lists the speech and memory-search models that run on the machine, with their size, the memory they need and whether they are in use. It also downloads and removes them, and `prune` finds files that nothing uses.
-- `[transcription] model` chooses the model that turns voice messages into text: `cohere-2b` (the default), `cohere-nano` for machines with little memory, a GGUF file on Hugging Face, or an empty value to turn transcription off. `istota setup` asks for it, in the terminal, in the browser and with `--speech-model`. `istota doctor` says whether the model is there.
-- A voice message in a language the model does not know is usually refused, and the bot says which language it heard and asks for the text. Some still get through, mostly very short ones, and come back as wrong text.
-- When a recording gives no text, the bot says why: the model is still downloading, memory was short, the recording was too long, or no speech was heard.
-- The text in pictures and scans is read in your language, where it was always read as English before. Under Document languages in Settings you can choose up to 3 languages, and the bot can read one picture again in another. The image holds the data for every language Debian packages, which adds about 340 MB to it.
-
-- **Relics.** Istota can make you a page that opens at its own address on your phone, tablet or computer: a report, an itinerary, a dashboard, a tool or a game. Only you can open it until you share it: with people who have an account on the server, with your groups, or with anyone who has a link. People and groups find it in Files and in search, and you can let them use the same entries, for a shopping list for example. Relics in the Files sidebar lists yours and adds a device with a QR code. What you enter in one is on all your devices, and an open page says when it was changed on another. Search finds a relic by its title. In Safari, in Firefox and on an iPhone or iPad, code in such a page could send out what that page holds, so keep secrets out of it.
-- **Gmail labels as feeds.** Pick a Gmail label in the feed settings, and the mail under it becomes posts in Feeds: a feed for each sender or mailing list, which suits newsletters, or one for the whole label, which suits bug reports. Substack and Semafor mail is cut down to the post itself, and mail sent through Mailchimp, Buttondown or beehiiv loses its header and footer. Istota reads that label only and changes nothing in Gmail. What is under the label can be read by any task that can read your feeds, so keep other mail out of it.
-- `!steer` works on the Claude Code brain too, where only the native one took a note before. If the note arrives while the answer is being written, the bot answers it as well and you get both in one message. A personal briefing on that brain still cannot be steered.
+- **Relics.** Pages and small apps that Istota makes for you, private until you share them. They are listed in Files, found by search, and added to a device with a QR code. Keep secrets out of them. See docs/how-to/chat/make-a-small-app.md.
+- **Gmail labels as feeds.** One feed for each sender or mailing list, or one for the whole label. Istota reads that label only and changes nothing in Gmail, but any task that can read your feeds can read it. See docs/how-to/records/follow-feeds.md.
+- **`!steer` on the Claude Code brain.** A note that arrives while the answer is being written is answered too. A personal briefing there still cannot be steered. See docs/how-to/chat/steer-stop-or-retry-a-task.md.
+- **Several VPN exits.** With Mullvad, name a country, a city or a list of servers, and say which site uses which. `owned_only` keeps to servers Mullvad owns, and doctor tests each exit. See docs/how-to/operate/send-web-reads-through-a-vpn.md.
+- **One page through a chosen exit.** For a site that differs by country or refuses the server, ask for an exit by name or let the bot choose. The page opens signed out.
+- **Text in pictures in your language.** Choose up to 3 under Document languages in Settings. It was always read as English before. See docs/how-to/chat/change-your-language.md.
+- **A choice of speech model.** Setup asks for it, and an empty value turns transcription off. When a recording gives no text, the bot says why. See docs/how-to/operate/choose-a-speech-model.md.
+- **`istota local-models`** lists, downloads and removes the speech and memory-search models that run on the machine.
+- **`istota-stack compact`** shows how much of the database file is empty and gives it back to the disk. It needs about twice the database's size free.
+- **Wildcards for hosts.** `[private_hosts]` takes `"*.lab.example.com"`, and the VPN's site lists take `"*.pl"`. See docs/reference/configuration/core.md.
 
 ### Changed
 
-- The Health pages are laid out like the rest of the app. Medications, immunizations, conditions, visits and lab reports are one list each, which fits a phone, and say more: what a medication is for and since when, when a dose is due, how many values are outside the range. Each record has a page to read, and Edit opens a form over it.
-- The three imports in Health work the same way: choose a file, check what was read, save. A row that was read without doubt has no mark, so the ones to look at stand out.
-- The place to drop a file looks the same everywhere: in Health, the money imports, the OPML import, the KeePass import and the restore of a configuration, which had only a file button before.
-- Connecting Monarch Money is one card with your email, password and MFA code. The fields for pasting cookies from a browser are gone; if Monarch blocks the sign-in, the person who runs the server can store a session with `istota secret ensure`. The card says "Reconnect needed" when Monarch stopped accepting the sign-in at the last sync.
-- The Money settings pages show what is set as tables, and an edit opens in a dialog: portfolio accounts and symbols, entities, services and clients, tags, and tax rates. They fit a phone without scrolling sideways. Tax rates of your own have a Revert button that brings the shipped figures back, and payroll rates are shown and typed as percentages.
-- Briefing settings show each briefing as it is set, and Edit opens a dialog. Its schedule is said in words, and a button beside it turns the briefing on or off at once. Blocks are a table with what each one reads. In a block, Directive is now called Instructions, and Render mode is Format, with Summarized and As is.
-- The settings of a group briefing are saved in each dialog and no longer with Save at the top of the page. Under Delivery, a group has one row to mute all its briefings, later ones too.
-- In a briefing, each block has a shaded title bar.
-- Every dialog has the same shaded title bar as a card, and lists in cards run to the card's edges.
-- Every connection in Settings shows its state in the card's title bar with the same mark that Admin uses, and Garmin Connect has one too.
-- Cards have a shaded title bar, and the icons in every sidebar have the accent colour that those in Files had.
-- The sidebar in Files shows all its entries at once, where some appeared before others. With many scripts and files kept in Nextcloud it also loads faster, since the page no longer reads every script to draw it.
-- Every list in Files is laid out the same way: an icon, the name, then badges such as Read-write, Shared or Not created yet beside the name. Relics whose shared version is older or missing say so in the badge. Show hidden is now beside Folders first, and checkboxes appear only where files can be deleted.
-- The lists in Groups are laid out like those in Files: a member's role, a room's kind and a briefing's draft state are beside the name. A room's unread count stays at the right edge. The members in Admin › Groups are drawn the same way.
-- In the feed grid, a click on a picture opens the post, where it enlarged the picture before. Star and a new expand button are at the bottom right of each card, and the date opens the original page. A check there marks a post you have seen. The list still enlarges pictures, and there only the expand button opens a post, since the list shows it whole.
-- Feed cards give the title its own row under the picture, and text that does not fit fades out. Large headings in a post no longer outgrow its title.
-- A picture card whose article opens with its title shows the article's text. Pictures left out because a newer post has them are marked with a small icon at the bottom of the card, which leaves the feed's name its room.
-- Sidebar sections stay open or closed as you left them: feed categories, accounts in Money, saved places and email threads in chat. Each browser remembers its own. Files did this already.
-- An open feed post is one narrow column. A tall picture is made to fit the screen instead of filling the width, and the arrow keys keep the address and the place in the feed up to date.
-- The address `/r/` belongs to shared relics, so a folder named `r` in `SITE_DIR` can no longer be opened. If you run a proxy in front of Istota, keep `/r/` and `/istota/relics/` out of its access log.
-- `istota` commands show only warnings and errors beside their own output, no longer log lines such as `alias overrides`. `-v` brings them back, the log file still gets them, and `istota run` and `istota serve` log as before.
-- Voice messages and recordings are transcribed by Cohere Transcribe 2 in place of Whisper. It makes far fewer mistakes in the 14 languages it knows: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. **Other languages, such as Ukrainian, Czech and Swedish, are no longer transcribed.** The documentation page "How to choose or turn off speech transcription" names two models that know more, a fast one for European languages and a slow one for about 100.
-- After the update, the first start downloads the new model in the background (1.4 GB from Hugging Face). Recordings are not transcribed until it is there. Transcribing takes up to 2 GB of memory, where it took under 1 GB; on a machine with 4 GB, set `[transcription] model = "cohere-nano"`.
-- The bot has the Istota logo as its picture in the web UI until an admin sets another one. It was the first letter of its name before.
-- The browser opens an address that starts with `http://` as `http`. Chrome no longer tries `https` first, in the bot's own browser too, so a link to an `http` address stays on `http` unless the site redirects or has told Chrome to use `https`.
-- A message in a room is stored once for memory search, where it was stored once for you and once for the room. The copies that are there become one within a day of the update, and everyone finds what they found before.
-- **Upgrade note:** the database file does not shrink by itself after that. A day after the update, run `istota-stack compact` to see how much space it can give back, then `istota-stack compact --apply`, which stops Istota for up to a few minutes. See "How to upgrade from an old release".
-- **Rollback note:** 0.59.0 and older find such a message only for its author, so after a rollback the others in the room no longer recall it, and removing its author deletes it for the room too. In a room that others joined later, the bot can also recall words of an old message that the transcript hides. Updating again ends both and brings back what is still there.
-- Memory search answers faster and the installation is about 900 MB smaller, because its embedding model now runs without PyTorch. Your memories need no reindex. The first search after the update downloads the model again in its new format (90 MB from Hugging Face), and an install that cannot reach Hugging Face searches by keyword only until it has the file.
-- Admins can confirm a configuration change, a backup, a browser console or a changed login address with their password again, and a mailed code stays the alternative. 0.59.0 took only the code where mail is set up. Exporting stored credentials still takes the code.
-- The bot's browser now reports Central European time (`Europe/Berlin`) to the sites it opens. It reported New York time before.
-- Pictures and GIFs that people send, upload or that the bot finds on the web are now opened in a separate process with no network and no access to your files or credentials. A profile picture or bot icon upload is processed by the daemon, so it needs the daemon running.
-- Istota's own image no longer has Node.js and npm in it, and is about 200 MB smaller. Builds of JavaScript projects run in the devbox, which has both. Without a devbox, Node.js is still put in where the developer skill is on; set `INSTALL_NODE=1` in `host.env` and update to have it in any case, or `0` to keep it out.
-- Text messages are sent and checked without the Twilio and Telnyx libraries, which makes the installation about 40 MB smaller. Settings, webhooks and delivery states are the same.
-- Finding the time zone you travelled to uses a smaller library, `tzfpy`, which makes the installation about 60 MB smaller. In Xinjiang the zone is now `Asia/Shanghai`, the official time there, where it was `Asia/Urumqi`.
-- The Monarch connection no longer uses the `aiohttp` library, which takes eight packages out of the installation. Your sign-in and saved cookies stay as they are. A Monarch cookie that was not copied whole is now named, and a sync that got no answer in time says so.
-- Skill commands start faster. Each one used to load the calendar and email code before its own, whichever skill it was.
-- A task's `/tmp`, which is memory, holds at most 512 MB. A write past that fails with "No space left on device" and the task goes on. `[scheduler] task_tmp_max_mb` changes the size, and `0` removes it.
-- A task can use at most 512 MB of swap on top of its 2 GB of memory. **A task that needs more than about 2.5 GB is now killed**, where it used to go on slowly and take memory from the rest of the machine. `[scheduler] task_swap_max_mb` changes the limit, `0` removes it, and the log names the settings when a task is killed.
-- A development task's scratch directory (`scratch-<task id>` beside the repositories) is removed within half an hour after the task is finished.
-- KeePass files are read and written by Istota's own code in place of `pykeepass`, whose licence (GPL-3.0) clashes with the ledger library's. An import no longer reads a file encrypted with Twofish, and asks for it to be saved again with AES or ChaCha20.
-- The libraries Istota is built on are updated, in the server, the web UI and the browser. That closes the security advisories published for the old versions which could reach an install. Stored credentials, sessions and calendars carry over as they are.
-- The list of actions in a chat answer shows each action in full, on a phone too, and marks the one that is running. The header stays in view while you scroll a long list, so you can close it from anywhere. The moving highlight stays smooth with hundreds of actions.
+- **Voice messages are transcribed by Cohere Transcribe 2** in place of Whisper, in 14 languages. It takes up to 2 GB of memory while it works. See docs/reference/transcription.md.
+- **Health.** Medications, immunizations, conditions, visits and lab reports are one list each, with a page for every record. The three imports work the same way and mark only the rows to look at.
+- **Money settings are tables that you edit in dialogs.** Your own tax rates can be reverted to the shipped figures, and payroll rates are percentages.
+- **Monarch Money connects with your email, password and MFA code** on one card, which says when Monarch wants you to sign in again. The fields for browser cookies are gone.
+- **Briefing settings show each briefing as it is set.** Schedules are said in words, a button turns a briefing on or off, and Directive is now called Instructions. A group can mute all its briefings in one row.
+- **Files and Groups.** Every list has the same rows, with badges beside the name, and the Files sidebar loads faster.
+- **Feeds.** In the grid a click on a picture opens the post, and each card has star and expand buttons. An open post is one narrow column, and cards show more of the text.
+- **One look across the web app.** Cards and dialogs have shaded title bars, connections show their state in the same way, sidebar sections stay as you left them, and every place to drop a file looks the same.
+- **The list of actions in a chat answer** shows each action in full, marks the one that is running, and can be closed from anywhere in the list.
+- **Memory search** answers faster without PyTorch, and a room message is stored once instead of twice. The model is downloaded again (90 MB), and search goes by keyword until it is there.
+- **A smaller installation.** PyTorch, the Twilio and Telnyx libraries, `aiohttp` and a time zone library are gone, and Node.js where a devbox does the builds. The data for reading text in every language adds 340 MB.
+- **Admins can confirm an action with their password again,** and a mailed code is the alternative. Exporting stored credentials still takes the code.
+- **The bot's browser** reports Central European time, and opens an `http` address as `http`.
+- **Command line.** `istota` commands show only warnings and errors beside their output, `-v` brings the log lines back, and skill commands start faster.
+- **Smaller changes.** The bot has the Istota logo until an admin sets a picture, a development task's scratch directory is removed after it ends, and KeePass files encrypted with Twofish have to be saved again with AES or ChaCha20.
 
 ### Removed
 
-- `WHISPER_MAX_MODEL` does nothing any more, and `istota-skill whisper transcribe --model` is refused. Set `[transcription] model`, which holds for the whole install.
-- `istota-skill whisper download` is gone. Istota downloads the configured model by itself, and `istota local-models download` does it by hand. `sudo istota local-models prune --yes` deletes the Whisper files that an earlier release downloaded.
+- `WHISPER_MAX_MODEL`, `istota-skill whisper download` and the `--model` option of `whisper transcribe`. `[transcription] model` sets the model for the whole install.
 
 ### Fixed
 
-- `!cron enable` and `!cron disable` in Talk could hold Istota up for 30 seconds before it answered. They no longer wait.
-- Notes for a shared room are made when the channel sleep cycle is set to run at midnight. A room that had never had any was passed over every night.
-- A connection to Google or Nextcloud that you start in a browser where you are not signed in goes on after you sign in. It ended on the start page, and you had to find Connect again. This is how the Mac and iPhone apps open it. A mistyped code or a cancelled sign-in no longer loses the page you were going to either.
-- After a change is applied in Admin > Configuration, the page says that Istota has restarted soon after it is back. It could go on waiting for minutes when the restart cut off one of its requests.
-- In Admin > Configuration, a section you have clicked into stays as it is when you click somewhere else. In the Mac app its title and fields could disappear and leave an empty card.
-- One lost connection no longer ends a wait in the web UI. A doctor run, a mail account test, a shared block's Run now, the preview of a group briefing and the reading of a health document said they had failed while the work went on, and a connection that went dead could leave them, the QR sign-in, a relic's device link, a statement import or the last page of setup waiting for good. They all try again now.
-- The Admin page no longer says "Stale" on an install that has had nothing to do for five minutes. It shows whether the scheduler itself is running, where it went by the time of the last task, so a message sent while the scheduler is down no longer makes it "Healthy" either.
-- On a Mac whose Keychain still holds an earlier VM's master key, `istota-stack create` no longer stops at its last step. The new key gets an item of its own beside the old one, `restore` takes the key that each backup was written with, and `destroy --purge` deletes only the key of the VM it removes. `import-standalone` works there too.
-- `istota` commands no longer wait for a minute and then fail while another process holds the database's write lock. Loading the settings asked for that lock each time, even with nothing to write. A command that does need it says in one line that the database is locked.
-- The warning sign on a briefing block says which sources could not be read and why. A source that was read and had nothing new, such as no newsletters in the last 12 hours, no longer gives the warning or a group edition's "Incomplete sources" line.
-- On a phone, the fields of a row being edited in Health are as tall as every other field.
-- The menu button at the end of a table row is level with the row, where it sat a little above it. In a briefing's settings on a phone it is beside the title, no longer alone on a line below.
-- An open briefing's title is the size of every other page title, and on a phone the line under it no longer breaks in the middle of a fact.
-- An approval opened from the bell shows the question. A long answer was cut off before it, so you saw only how the answer began. Open now takes you to the message in the chat that the approval is about.
-- On a phone the icons at the bottom of a feed card are evenly spaced, and the tap areas of the star and the expand button are the same size and centred on their icons. A star you take off no longer stays amber after the tap.
-- `f` stars the feed post that is open. It starred the one under the pointer in the page behind it.
-- On the Claude Code brain, "Prompt is too long", "Invalid API key" and a few more refusals reached you as the bot's answer, and after a `!steer` note they replaced the answer you already had. The task fails now, is not tried again, and the message says what the problem is. When a picture made the request too large, the bot answers without it and says so.
-- A long article in the feed list is marked as read. One more than two screens tall never was.
-- A feed post or newsletter with a very large number of `&` signs, no-break spaces or signs such as `©` and `«` no longer holds up the feed check, the Feeds page or a briefing for minutes.
-- Only the users in `[devbox] users` are offered the devbox, and only their builds run in it. Where some users had one, everyone else's tasks were offered it too, and their `npm`, `node`, `uv` and similar commands failed. Those now run in the task's sandbox. An empty list is nobody.
-- The bot's browser gets through a Cloudflare challenge page a few seconds sooner. It recognises the page by its title, presses the checkbox before doing anything else there, and waits less for a challenge that might clear by itself. If the press leads to a page on another host, the read fails with `navigation_mismatch` and no longer returns that page.
-- The Talk rooms `general`, `logs` and `alerts` are made even when Nextcloud is slow or down at the first start. They used to wait for the next restart, and alerts sent until then were lost. The daemon now tries again until the rooms are there, and a request that timed out is reported as one.
-- When a table edited in Admin > Configuration lacks its first line, such as `[exits]`, the message names the line to add.
-- In web chat a note sent with `!steer` is above the answer it changes. It was under it until you reloaded the page, as if you had written it later.
-- The bot no longer takes a note you sent with `!steer` for a new request. Its next answer in that room could do what the note asked a second time. It now sees the note as part of the turn that it changed, and sees when a note was never read.
-- In web chat the list of steps now shows a note you sent with `!steer`, at the point where the bot read it. An admin who opens your running task no longer sees your notes in it.
-- A file posted in Talk is found by its Nextcloud id. A posted file from the bot's own workspace, such as an export it shared with you, is now the one the bot reads; it was looked up by name in the folder of all Talk files, and could be missing or a different file with that name. The bot can also read files posted in Talk where its workspace is one folder of its Nextcloud files.
-- When you write to the bot alone from an email thread you host, your mail and its answer now go to your private email room and are not part of the thread. `!<bot> off` and `on` sent that way still switch the thread.
-- The VPN for web reads can use a provider's newest servers. A server in `relays` that was newer than the VPN software was dropped without a word, so the VPN could leave from another country in the same list. The provider's current list is now fetched before the VPN starts, and `istota-stack vpn status` names a server the provider does not have.
-- Adding a credential asks for its site. The form called the site optional, but without one no access could be given and no task could use the credential. It stays optional for a secret that tasks may read. A credential already stored without a site has "Add a site" in its menu, which leads on to who may use it.
-- A credential's access now also decides which tasks can read it. A secret marked "Tasks may read the secret" was readable in every room, whatever its access said. One that shows "No access yet" can no longer be read until you choose its rooms.
-- A secret that tasks may read can have access without a site, and assignments and jobs without a room can ask for one. Those you already have keep all rooms and scheduled tasks until you narrow them, unless their KeePass entry says `istota:nogrant`. Heartbeat shell checks and tasks from `TASKS.md` can no longer read a stored credential, since they run in no room.
-- Revoking a credential's access before your first task no longer has that task give the access back.
-- The progress list shows a private step as "🔒 Private request". It was called a relay request, without an icon, even when it was a wallet, location or room message step.
-- Watching the bot's browser in the console no longer stops it from opening pages. A mouse button or key held when the console closed stayed held, and a menu or print dialog left open stayed in the way, so every page ended on `about:blank`. Held input is now released when a console closes, and the bot clears whatever is left before it acts.
-- Mail in the bot's mailbox keeps the user it came in for, whatever changes in their account, addresses and rooms afterwards. Mail of a removed account, and mail to a plus address that names no user, is shown to nobody.
-- A question the bot asks you in private about a shared room now stays private after you approve it. The answer in the room shows other members only that approval was asked for, for earlier answers too.
-- An answer on an email thread goes to the people on the mail it answers. A mail that arrives before the answer is sent adds nobody. Somebody dropped from the thread since is still left out.
-- Istota notices within seconds when somebody is added to or removed from a Talk conversation, without anybody writing there. In a conversation that receives your alerts, log or briefings, a guest who joins through a link is noticed within about five minutes.
-- In a shared room the bot uses a scheduled job or a briefing only as far as the room was given its answer. A job whose answer goes elsewhere, or a quiet one with nothing to report, no longer counts as part of the room's conversation, search or nightly notes. Search entries made earlier are removed; text already in a room's dated notes cannot be told apart and stays, so look through those if you had such a job.
-- Recent searches are kept for each user of a browser. The list kept until now, which named no user, is deleted.
-- `!stop` with an id, sent in a shared room, answers with only the id when the task belongs to another room. The task is stopped as before.
-- `share create --type talk` follows the same rule as `talk share-file`: a task can post a file only into the conversation it was asked in, or one that nobody but the user and the bot reads.
-- A member who hides a room that is open in Talk stays a member of it. The room stays off their list, and the others still see them among its members. Rooms hidden before the update get their members back, except where the record says somebody has left.
-- An account made under the ID of a removed user no longer finds that user's purchases, relayed questions, sign-up mail or temporary files. `istota user remove` archives the first three and deletes the files. The other person in a relayed question keeps it, and replies to mail the bot sent for the removed user start no task. For users you removed earlier, run the command once more, before the ID is used again.
-- Alerts, the log, notifications and briefings no longer go to a room you have left, even when a setting still names it. A briefing for such a room does not run, and its page says why. They start again when you are back in the room, and for a default room once you have written there.
-- Chat leaves offline mode by itself once the server can be reached again. After a dropped connection the "Offline" notice could keep coming back until you reloaded the app. The notice now waits until a gap has lasted three seconds, so a weak connection no longer makes it flicker.
-- An email address that Istota takes from a user's Nextcloud account is now saved in their settings, and only if it is no other user's. This happens once, when a user from `config.toml` is first added to the database without an address, so one you remove stays removed. If two users' accounts have the same address, neither gets it and the log names both.
-- Every part of Istota now accepts the same TOML 1.1 files as the daemon. Admin > Configuration, `istota apply`, setup and the checks of `HEARTBEAT.md` refused a file with, for example, a comma before a closing brace. `istota-stack` still reads TOML 1.0, and now names the line it cannot read, where it took the VPN and the private hosts for switched off.
-- Development tasks are told to keep repository copies, package caches and trial installs on disk. A sandbox's `/tmp` is held in memory, and one task that built its test setup there took 2.8 GB and set off the host memory notice.
-- Posts in Feeds no longer show the code of a script or stylesheet as text. Feed posts and newsletters are now cleaned with `nh3`, which is maintained and faster, in place of `bleach`, which is not maintained any more.
-- Deleting one day of a repeating all-day event is saved in the form other calendar apps expect. Some of them could still show the day.
-- Tags look the same on every page. The ones under a search field, such as Document languages in Settings, were squeezed so that the outline touched the text, and transaction tags in Money were too small to read easily.
+- Connecting Google or Nextcloud goes on after you sign in, where it ended on the start page. The Mac and iPhone apps open it this way.
+- Admin: the page no longer says "Stale" when there was nothing to do, notices sooner that Istota has restarted, and keeps a configuration section on screen when you click elsewhere.
+- One lost connection no longer ends a wait in the web app, such as a doctor run, a mail test or an import, and chat leaves offline mode by itself.
+- On a Mac whose Keychain holds an earlier VM's master key, `istota-stack create` finishes, and `restore` takes the key that each backup was written with.
+- `istota` commands no longer wait a minute and fail while another process writes to the database.
+- `!cron enable` and `!cron disable` in Talk answer at once, where they could take 30 seconds, and a channel sleep cycle set to midnight now makes notes for a room that had none.
+- Briefings say which sources could not be read and why, and a source with nothing new is no longer reported as missing.
+- An approval opened from the bell shows its question and leads to the message in the chat.
+- On the Claude Code brain, errors such as "Prompt is too long" are reported as failures and no longer as the bot's answer.
+- A note sent with `!steer` is shown above the answer it changed and in the list of steps, and the bot no longer takes it for a new request.
+- Feeds: long articles are marked as read, `f` stars the open post, script code is no longer shown as text, and a post full of special characters no longer holds up the feed check.
+- Only users who have a devbox are offered it, so `npm`, `node` and `uv` work for everyone else.
+- The bot's browser gets through Cloudflare's challenge sooner, and watching it in the console no longer stops it from opening pages.
+- Talk: the default rooms are made when Nextcloud is slow at the first start, a posted file is found by its id, membership changes are noticed within seconds, and hiding a room does not end your membership.
+- The VPN can use its provider's newest servers, where it could leave from another country before, and `vpn status` names a server that the provider does not have.
+- Email: an answer on a thread goes to the people on the mail it answers, and mail you send to the bot alone goes to your private room.
+- An email address taken from a Nextcloud account is saved in the user's settings, unless another user has it.
+- Settings accept the same TOML everywhere, and an error names the line to correct.
+- On a phone, form fields, menu buttons and the icons of feed cards line up, and tags look the same on every page. Deleting one day of a repeating all-day event shows in other calendar apps.
+
+### Security
+
+- Pictures and GIFs that people send, or that the bot finds on the web, are opened in a separate process with no network and no access to your files or credentials.
+- A credential's access also decides which tasks can read it, adding one asks for its site, and access you revoke before the first task stays revoked.
+- What the bot asks you in private about a shared room stays private after you approve it, and a scheduled job's answer counts in a shared room only if it was given there.
+- Alerts, the log and briefings no longer go to a room you have left.
+- An account made under a removed user's ID finds nothing of that user, and mail stays with the user it came in for.
+- `!stop` names a task of another room only by its id, `share create --type talk` posts only where the task may, and recent searches are kept for each user of a browser.
+- The libraries in the server, the web app and the browser are updated, which closes the published advisories that could reach an install.
 
 ## [0.59.0] - 2026-12-25
 
