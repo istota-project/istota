@@ -4794,6 +4794,13 @@ export interface ReplyCitation {
   deleted: boolean;
 }
 
+/**
+ * How a parked question closed. Only the first two are somebody's decision:
+ * `expired` ran out of time, `superseded` was replaced by a newer message, and
+ * `closed` is a cancelled task that does not say who cancelled it.
+ */
+export type ApprovalOutcome = 'approved' | 'declined' | 'expired' | 'superseded' | 'closed';
+
 export interface ChatHistoryMessage {
   role: 'user' | 'assistant' | 'system';
   text: string;
@@ -4826,10 +4833,16 @@ export interface ChatHistoryMessage {
   // (ISSUE-592); `outcome` is absent while it is still open. A `steer` is a
   // `!steer` note where the model got it.
   segments?: {
-    kind: 'text' | 'tool' | 'gate' | 'steer';
+    kind: 'text' | 'tool' | 'thinking' | 'gate' | 'steer';
     text: string;
-    outcome?: 'approved' | 'declined';
+    // On a `gate`, beside the question: the action it declared, how it closed
+    // and when.
+    action?: string;
+    outcome?: ApprovalOutcome;
+    answered_at?: string;
   }[];
+  // On a private park's row whose question has closed: how.
+  approval?: { outcome: ApprovalOutcome; action?: string; answered_at?: string };
   duration_seconds?: number | null;
   // The model that produced this answer (canonical ID), null when unknown.
   model?: string | null;
@@ -5063,6 +5076,8 @@ export interface SendResult {
   // Set when the send moved its uploads into a shared room's folder: the chip
   // paths to link, positional against the attachments sent.
   attachment_paths?: (string | null)[];
+  // The tasks whose open question this message replaced.
+  superseded_tasks?: number[];
 }
 
 export interface TaskEventDTO {

@@ -202,7 +202,9 @@ class TestTraceSegments:
             {"kind": "text", "text": "Done."},
         ]
 
-    def test_the_last_gate_is_open_while_parked_and_declined_when_cancelled(self):
+    def test_the_last_gate_is_open_while_parked_and_closed_when_cancelled(self):
+        """An entry with no recorded outcome: a cancelled task does not say who
+        cancelled it, so nobody is said to have declined."""
         import json
         trace = json.dumps([
             {"type": "tool", "text": "listed"},
@@ -210,8 +212,8 @@ class TestTraceSegments:
         ])
         parked = self._fn()(trace, None, "", status="pending_confirmation")
         assert parked[-1] == {"kind": "gate", "text": "May I?"}
-        declined = self._fn()(trace, None, "", status="cancelled")
-        assert declined[-1] == {"kind": "gate", "text": "May I?", "outcome": "declined"}
+        closed = self._fn()(trace, None, "", status="cancelled")
+        assert closed[-1] == {"kind": "gate", "text": "May I?", "outcome": "closed"}
 
     def test_an_approved_run_stopped_early_stays_approved(self):
         """The re-run's stamp outranks the cancelled status around it."""

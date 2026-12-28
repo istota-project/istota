@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Approval requests stay in the conversation.** Once you answer one in web chat, its card keeps the question and says whether it was approved or declined, and when. One that expired, or that a newer message replaced, says so. The buttons are now called Approve and Decline, and are larger on a phone.
+
+### Fixed
+
+- **Approval cards answered elsewhere.** A question answered under the bell or by typing yes or no no longer keeps its buttons in the chat. A Decline that did not reach the server says so and leaves the question open.
+
 ## [0.60.0] - 2026-12-28
 
 Istota can make you a page that opens at its own address on your phone, tablet or computer: an itinerary, a dashboard, a tool, a game. These pages are called relics. What you enter in one is on all your devices. You can share it with anyone who has a link, or with people and groups on your server, who can then use the same entries if you allow it, for a shopping list for example. Newsletters in Gmail can be read in Feeds: pick a Gmail label, and the mail under it becomes posts, with a feed for each sender. Voice messages are transcribed by a new model that makes far fewer mistakes in the 14 languages it knows, and text in pictures and scans is read in your own language.

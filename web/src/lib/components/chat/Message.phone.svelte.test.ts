@@ -114,8 +114,7 @@ describe('a question answered by text', () => {
     const labels = [...container.querySelectorAll('.confirm-card button')].map((b) =>
       b.textContent?.trim(),
     );
-    expect(labels).not.toContain('Confirm');
-    expect(labels).not.toContain('Cancel');
+    expect(labels).toEqual([]);
   });
 
   it('keeps the buttons when the server names no surface', () => {
@@ -123,6 +122,6 @@ describe('a question answered by text', () => {
     const labels = [...container.querySelectorAll('.confirm-card button')].map((b) =>
       b.textContent?.trim(),
     );
-    expect(labels).toEqual(['Confirm', 'Cancel']);
+    expect(labels).toEqual(['Approve', 'Decline']);
   });
 });

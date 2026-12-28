@@ -6687,6 +6687,23 @@ def _load_task_events(
                 if ev["kind"] in ("confirmation", "confirmed"):
                     ev["payload"] = {"prompt": confirmations.PRIVATE_GATE_TEXT}
             return events
+        # An answered question carries what its stored gate entry kept. The
+        # frames and the entries are both one per park, so they pair from the end.
+        asked = [ev for ev in db.get_task_events(conn, task_id, 0)
+                 if ev["kind"] in ("confirmation", "confirmed")]
+        records = {
+            frame["seq"]: confirmations.gate_record(gate)
+            for frame, gate in zip(
+                reversed(asked), reversed(confirmations.gates_of(task.execution_trace)))
+        } if any(ev["kind"] == "confirmed" for ev in events) else {}
+        for ev in events:
+            if ev["kind"] == "confirmed":
+                record = records.get(ev["seq"], {})
+                ev["payload"] = {
+                    **(ev["payload"] or {}),
+                    **({"approval_action": record["action"]} if "action" in record else {}),
+                    **({"answered_at": record["answered_at"]} if "answered_at" in record else {}),
+                }
         # The stored frame says nothing about who answers; that is decided
         # when it is served, since the room or the hold can change after.
         if any(ev["kind"] == "confirmation" for ev in events):
@@ -6981,6 +6998,10 @@ def _room_events_batch(
             conn, username,
             [(r["msg_id"], r["delivery_reference"]) for r in rows[:want] if r["role"] == "system"],
         ) if len(rows) <= want else {}
+        settled_parks = _settled_park_rows(
+            conn, username,
+            [(r["msg_id"], r["delivery_reference"]) for r in rows[:want] if r["role"] == "system"],
+        ) if len(rows) <= want else {}
         confirm_cards = _confirmation_cards(conn, parked.values())
         noted = _noted_rows(
             conn, username,
@@ -7011,6 +7032,8 @@ def _room_events_batch(
         )
         if d.get("confirmation"):
             d.update(confirm_cards.get(d["task_id"], {}))
+        if r["msg_id"] in settled_parks:
+            d["approval"] = settled_parks[r["msg_id"]]
         if r["msg_id"] in undeletable:
             d["deletable"] = False
         total += len(json.dumps(d))
@@ -10695,9 +10718,11 @@ def _chat_answer_confirmation(
                 "user_msg_id": user_msg_id,
                 "system_msg_id": system_msg_id,
             }
+        settled = confirmations.answered_data(conn, res.task.id)
         conn.commit()
 
     return {
+        "settled": settled,
         "ack": ack,
         "user_msg_id": user_msg_id,
         "system_msg_id": system_msg_id,
@@ -12238,22 +12263,21 @@ def _trace_tool_descriptions(execution_trace: str | None, actions_taken: str | N
 
 
 def _settle_gates(segments: list[dict], status: str) -> None:
-    """Stamp each gate segment with how it was answered (ISSUE-592).
+    """Give each gate segment with no recorded outcome one (ISSUE-592).
 
-    The re-run stamps the gate it answers (``confirmations.trace_with_gate``),
-    and that stamp wins. Otherwise a gate with anything after it was approved,
-    since only an approval runs on. The last one, when nothing follows it, is
-    the question the task stopped on: still open while the task is parked and
-    declined when it was cancelled. An expired question is cancelled too and
-    reads as declined; the trace cannot tell the two apart."""
+    An entry stamped when it closed (``confirmations.stamp_outcome``) has its
+    own. For the rest, a gate with anything after it was approved, since only
+    an approval runs on, and the last one goes by the task's status
+    (``confirmations.unstamped_outcome``)."""
+    from istota import confirmations
+
     last = len(segments) - 1
     for i, seg in enumerate(segments):
         if seg["kind"] != "gate" or "outcome" in seg:
             continue
-        if i < last or status not in ("pending_confirmation", "cancelled"):
-            seg["outcome"] = "approved"
-        elif status == "cancelled":
-            seg["outcome"] = "declined"
+        outcome = "approved" if i < last else confirmations.unstamped_outcome(status)
+        if outcome is not None:
+            seg["outcome"] = outcome
 
 
 def _trace_segments(
@@ -12280,7 +12304,7 @@ def _trace_segments(
     intermediate text block the model produced before the interruption
     (ISSUE-183).
     """
-    from istota import confirmations
+    from istota import confirmations, db
     from istota.brain._steering import STEER_TRACE_TYPE
     result = result or ""
     segments: list[dict] = []
@@ -12312,10 +12336,8 @@ def _trace_segments(
                     elif etype == STEER_TRACE_TYPE:
                         segments.append({"kind": "steer", "text": e.get("text") or ""})
                     elif etype == confirmations.GATE_TRACE_TYPE:
-                        seg = {"kind": "gate", "text": e.get("text") or ""}
-                        if e.get("outcome") == "approved":
-                            seg["outcome"] = "approved"
-                        segments.append(seg)
+                        segments.append({"kind": "gate", "text": e.get("text") or "",
+                                         **confirmations.gate_record(e)})
                     # cm_boundary (and anything else) is skipped.
                 _settle_gates(segments, status)
         except (ValueError, TypeError):
@@ -12325,7 +12347,10 @@ def _trace_segments(
         for desc in _trace_tool_descriptions(None, actions_taken):
             segments.append({"kind": "tool", "text": desc})
     if result:
-        if status in ("failed", "cancelled"):
+        if (result == db.CONFIRMATION_EXPIRED_ERROR and segments
+                and segments[-1].get("outcome") == "expired"):
+            pass  # The question's own card says so.
+        elif status in ("failed", "cancelled"):
             # Interrupted task: the terminal error / cancel notice is a new
             # message, not the canonical answer replacing a draft. Append it
             # so the trace's trailing intermediate text survives.
@@ -13415,6 +13440,9 @@ def _chat_room_messages(
         parked_notes = _parked_rows(
             conn, username, [(n.id, n.delivery_reference) for n in notes],
         )
+        settled_notes = _settled_park_rows(
+            conn, username, [(n.id, n.delivery_reference) for n in notes],
+        )
         confirm_cards = _confirmation_cards(
             conn,
             [r["id"] for r in task_rows if r["status"] == "pending_confirmation"]
@@ -13595,6 +13623,8 @@ def _chat_room_messages(
             note["confirmation"] = True
             note["task_id"] = parked
             note.update(confirm_cards.get(parked, {}))
+        if n.id in settled_notes:
+            note["approval"] = settled_notes[n.id]
         _apply_noted(note, noted_notes.get(n.id))
         note.update(note_parts.get(n.id, {}))
         messages.append(note)
@@ -13794,6 +13824,7 @@ def _chat_create_web_task(
     report_replay: bool = False,
     provider: str | None = None,
     attachments_out: list[str] | None = None,
+    superseded_out: list[int] | None = None,
 ) -> tuple[str, int | None]:
     """Rate-limited web-task creation. Returns ``("ok", task_id)``,
     ``("recorded", message_id)`` when the speech gate stored the turn without
@@ -13932,7 +13963,7 @@ def _chat_create_web_task(
         # that way — the new task must not be a candidate for its own cancel.
         if not replaying:
             cancelled = confirmations.cancel_for_conversation(
-                conn, token, username, by="web",
+                conn, token, username, by="web", cancelled_ids=superseded_out,
             )
             if cancelled:
                 logger.info(
@@ -15842,13 +15873,27 @@ def _parked_rows(conn, username: str, rows) -> dict[int, int]:
     """``{msg_id: task_id}`` for the system rows that ask a question still
     waiting on ``username``: a privately parked task's preview, under which
     the web renders the confirmation card (#624)."""
-    from istota.rooms.private_replies import parked_task_for_reference
+    from istota.rooms.private_replies import parked_task_for_reference, questions_after
 
     out: dict[int, int] = {}
     for msg_id, reference in rows:
         task_id = parked_task_for_reference(conn, reference, username)
-        if task_id is not None:
+        if task_id is not None and questions_after(conn, reference, msg_id) == 0:
             out[msg_id] = task_id
+    return out
+
+
+def _settled_park_rows(conn, username: str, rows) -> dict[int, dict]:
+    """``{msg_id: approval}`` for the system rows whose question to ``username``
+    has closed, so the card under the preview stays and says how. No task id
+    goes with it: a row that carries one draws the task's drafts too."""
+    from istota.rooms.private_replies import settled_park_for_reference
+
+    out: dict[int, dict] = {}
+    for msg_id, reference in rows:
+        settled = settled_park_for_reference(conn, reference, msg_id, username)
+        if settled is not None:
+            out[msg_id] = settled
     return out
 
 
@@ -16476,11 +16521,13 @@ async def chat_send_message(
                         "kind": "confirmation_answered",
                         "user_msg_id": answered["user_msg_id"],
                         "system_msg_id": answered["system_msg_id"],
+                        **answered.get("settled", {}),
                     },
                 }
             # Nothing was parked — "yes" is just a message. Fall through.
 
     sent_attachments: list[str] = []
+    superseded: list[int] = []
     outcome, value = await asyncio.to_thread(
         _chat_create_web_task, username, room.token, text, attachments,
         model_override, effort_override, not model_prefix_used,
@@ -16491,8 +16538,11 @@ async def chat_send_message(
         about_room,
         provider=provider_override,
         attachments_out=sent_attachments,
+        superseded_out=superseded,
     )
-    moved_fields = _moved_attachment_fields(username, attachments, sent_attachments)
+    extra_fields = _moved_attachment_fields(username, attachments, sent_attachments)
+    if superseded:
+        extra_fields["superseded_tasks"] = superseded
     if outcome == "about_room_refused":
         return JSONResponse({"error": ABOUT_ROOM_REFUSED}, status_code=400)
     if outcome == "rate_limited":
@@ -16520,13 +16570,13 @@ async def chat_send_message(
         await _mirror_web_turn_as_user(
             username, room.token, text, None, reply_to_msg_id, message_id=value,
         )
-        return {"task_id": None, "message_id": value, "status": "recorded", **moved_fields}
+        return {"task_id": None, "message_id": value, "status": "recorded", **extra_fields}
     if outcome == "declinable":
         task_id, message_id = value
         await _mirror_web_turn_as_user(
             username, room.token, text, task_id, reply_to_msg_id,
         )
-        return {"task_id": None, "message_id": message_id, "status": "recorded", **moved_fields}
+        return {"task_id": None, "message_id": message_id, "status": "recorded", **extra_fields}
     task_id = value
     # Post-as-user mirror into a bound Talk room, at send time (bounded ~5s,
     # best-effort). When it succeeds the scheduler suppresses its completion-
@@ -16539,7 +16589,7 @@ async def chat_send_message(
         "status": "pending",
         "stream_url": f"/istota/api/chat/tasks/{task_id}/stream",
         "snapshot_url": f"/istota/api/chat/tasks/{task_id}/events",
-        **moved_fields,
+        **extra_fields,
     }
 
 

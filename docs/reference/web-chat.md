@@ -172,7 +172,8 @@ If some part cannot be removed, the room is gone from the app all the same and t
 
 | Card | Buttons | |
 |---|---|---|
-| This action needs your confirmation | Confirm, Cancel | "Approval asked for" is the bot's own summary. After Confirm the task runs again and is told that this was approved |
+| Approval request | Approve, Decline | "Approval asked for" is the bot's own summary. After Approve the task runs again and is told that this was approved |
+| Approval request that has closed | None | The question, how it ended and when, below |
 | A question from your phone | None | "Reply by SMS to answer." or "Reply by WhatsApp to answer." |
 | Held mail | Send, Edit, Discard | Shows recipients, subject and the whole text, and under "This task also" what else the task did. Recipients cannot be changed. Discard does not undo the rest |
 | Held mail that is being sent | None | |
@@ -180,6 +181,18 @@ If some part cannot be removed, the room is gone from the app all the same and t
 | Network access | | [Hosts a job asks for](../how-to/automate/give-a-job-network-access.md) |
 
 Held mail from a job, or from a turn further back than what is loaded, is listed above the conversation. An answer given on any surface closes the card everywhere.
+
+An approval request stays where it was asked, with one of these:
+
+| It says | When |
+|---|---|
+| Approved | You approved it, here, under the bell or by typing yes |
+| Declined | You declined it. The turn offers no Retry |
+| Expired | Nobody answered in time |
+| Not answered | You sent another message in its place |
+| Not approved | The task was cancelled some other way |
+
+The record is kept with the finished task, so it goes when that is deleted, after [7 days](configuration/scheduler.md) unless set otherwise.
 
 ## Mail and messages from outside
 

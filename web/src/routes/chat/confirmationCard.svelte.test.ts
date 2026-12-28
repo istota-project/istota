@@ -124,9 +124,9 @@ afterEach(() => {
 });
 
 describe('the card in the private email room', () => {
-  it('offers Confirm and Cancel: the email room answers nothing by text', async () => {
+  it('offers Approve and Decline: the email room answers nothing by text', async () => {
     await show('email', parked(5, { answeredByText: null }));
-    expect(buttons()).toEqual(['Confirm', 'Cancel']);
+    expect(buttons()).toEqual(['Approve', 'Decline']);
     expect(card()!.textContent).not.toContain('Reply by');
     // The room is still a read-only transcript.
     expect(notice()!.textContent).toContain('read-only');
@@ -134,7 +134,7 @@ describe('the card in the private email room', () => {
 
   it('confirms a relay hold through the card', async () => {
     await show('email', parked(6, { answeredByText: null, confirmDigest: DIGEST }));
-    expect(buttons()).toEqual(['Confirm', 'Cancel']);
+    expect(buttons()).toEqual(['Approve', 'Decline']);
     await fireEvent.click(card()!.querySelector('button')!);
     expect(session.confirm).toHaveBeenCalledWith(6, 6);
   });
@@ -150,7 +150,7 @@ describe('the card in the SMS chat', () => {
   it('offers the buttons for a question SMS may not approve', async () => {
     await show('sms', parked(8, { answeredByText: null, confirmDigest: DIGEST }));
     expect(card()!.textContent).not.toContain('Reply by');
-    expect(buttons()).toEqual(['Confirm', 'Cancel']);
+    expect(buttons()).toEqual(['Approve', 'Decline']);
     expect(notice()!.textContent).toContain('read-only');
   });
 });
@@ -173,8 +173,7 @@ describe('a declared approval action (#1345)', () => {
     expect(action?.textContent).toBe('Delete <b>five</b> files');
     expect(action?.querySelector('b')).toBeNull();
     expect(card()!.textContent).toContain('Approval asked for:');
-    expect(card()!.textContent).not.toContain('This action needs your confirmation.');
-    expect(buttons()).toEqual(['Confirm', 'Cancel']);
+    expect(buttons()).toEqual(['Approve', 'Decline']);
   });
 
   it('keeps the sentence beside the phone reply line', async () => {
@@ -183,10 +182,10 @@ describe('a declared approval action (#1345)', () => {
     expect(card()!.textContent).toContain('Reply by SMS to answer.');
   });
 
-  it('reads as before without one', async () => {
+  it('shows the question alone without one', async () => {
     await show('email', parked(14, { answeredByText: null }));
     expect(card()!.querySelector('.confirm-action')).toBeNull();
-    expect(card()!.textContent).toContain('This action needs your confirmation.');
+    expect(card()!.textContent).not.toContain('Approval asked for:');
   });
 });
 

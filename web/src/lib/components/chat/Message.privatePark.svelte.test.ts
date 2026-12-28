@@ -62,13 +62,27 @@ describe('the card under a parked row', () => {
       onReject,
     });
     expect(container.querySelector('.cmd-row .content .confirm-card')).not.toBeNull();
-    await fireEvent.click(getByText('Confirm'));
+    await fireEvent.click(getByText('Approve'));
     expect(onConfirm).toHaveBeenCalledWith(7, 31);
-    await fireEvent.click(getByText('Cancel'));
+    await fireEvent.click(getByText('Decline'));
     expect(onReject).toHaveBeenCalledWith(7, 31);
   });
 
-  it('is absent once the row is no longer a confirmation', () => {
+  it('stays under the row with the decision once it is answered', () => {
+    const { container } = render(Message, {
+      message: privateRow({
+        approval: { action: 'Post in Planning', outcome: 'approved', answeredAt: '' },
+      }),
+      onConfirm: noop,
+      onReject: noop,
+    });
+    const card = container.querySelector('.cmd-row .content .confirm-card.approved')!;
+    expect(card.textContent).toContain('Post in Planning');
+    expect(card.textContent).toContain('Approved');
+    expect(card.querySelector('button')).toBeNull();
+  });
+
+  it('is absent on a row that asked nothing', () => {
     const { container } = render(Message, {
       message: privateRow({ taskId: 31 }),
       onConfirm: noop,

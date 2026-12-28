@@ -5,6 +5,7 @@
  * than in the hover row, and is not gated on why it failed: a task that used up
  * its automatic retries is the commonest case.
  */
+import type { ApprovalOutcome } from '$lib/api';
 import { describe, it, expect, afterEach } from 'vitest';
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import { applyEvent, type ChatMessage } from '$lib/stores/segments';
@@ -151,6 +152,33 @@ describe('no Retry', () => {
   it('where the surface passes no handler', () => {
     const { container } = mount(failedTurn());
     expect(container.querySelector('.task-retry')).toBeNull();
+  });
+});
+
+describe('a turn whose question was closed', () => {
+  const asked = (outcome: ApprovalOutcome) =>
+    failedTurn({
+      status: 'cancelled',
+      segments: [
+        {
+          kind: 'tool',
+          id: 's1',
+          tool: { id: 'c1', name: 'Bash', description: 'read it', running: false },
+        },
+        { kind: 'gate', id: 'g1', text: 'Send it?', outcome },
+      ],
+    });
+
+  it('offers nothing to go on with once it was declined, but can be deleted', () => {
+    const { container } = mount(asked('declined'), { onRetryTask: noop, onDelete: noop });
+    expect(container.querySelector('.task-retry')).toBeNull();
+    expect(container.querySelector('[aria-label="Delete message"]')).not.toBeNull();
+    expect(container.querySelector('.confirm-card.declined')).not.toBeNull();
+  });
+
+  it.each<ApprovalOutcome>(['expired', 'superseded'])('can be run again when %s', (outcome) => {
+    const { container } = mount(asked(outcome), { onRetryTask: noop });
+    expect(buttons(container)).toEqual(['Retry', 'Continue']);
   });
 });
 

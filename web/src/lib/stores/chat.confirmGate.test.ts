@@ -104,4 +104,145 @@ describe('chat store — approving a confirmation', () => {
     expect(sinces).toContain(4);
     s.teardown();
   });
+
+  type Session = Awaited<ReturnType<typeof freshSession>>;
+  const turnOf = (s: Session) =>
+    get(s.messages).find((m) => m.role === 'assistant' && m.taskId === 42)!;
+  const gateOf = (s: Session) => turnOf(s).segments.find((x) => x.kind === 'gate')!;
+
+  async function parkedLive() {
+    const s = await freshSession();
+    await s.init();
+    log = [
+      { seq: 1, kind: 'task_started', payload: {} },
+      { seq: 2, kind: 'tool_start', payload: { tool_call_id: 'a', description: 'list' } },
+      {
+        seq: 3,
+        kind: 'confirmation',
+        payload: { prompt: 'May I delete it?', approval_action: 'Delete it' },
+      },
+      { seq: 4, kind: 'done', payload: {} },
+    ];
+    api.sendChatMessage.mockResolvedValue({ ok: true, task_id: 42 });
+    await s.send('clean up');
+    await vi.waitFor(() => expect(turnOf(s).confirmation).toBe(true));
+    return s;
+  }
+
+  it('declining keeps the question and records the choice', async () => {
+    const s = await parkedLive();
+    api.cancelChatTask.mockResolvedValue({ status: 'cancelled' });
+    await s.reject(turnOf(s).cid, 42);
+
+    expect(turnOf(s)).toMatchObject({ confirmation: false, status: 'cancelled' });
+    expect(turnOf(s).segments.map((x) => x.kind)).toEqual(['tool', 'gate']);
+    expect(gateOf(s)).toMatchObject({
+      text: 'May I delete it?',
+      action: 'Delete it',
+      outcome: 'declined',
+      answeredAt: expect.any(String),
+    });
+    s.teardown();
+  });
+
+  it('a decline the server never took leaves the question open', async () => {
+    const s = await parkedLive();
+    api.cancelChatTask.mockRejectedValue(new Error('offline'));
+    await s.reject(turnOf(s).cid, 42);
+
+    expect(turnOf(s).confirmation).toBe(true);
+    expect((gateOf(s) as { outcome?: string }).outcome).toBeUndefined();
+    s.teardown();
+  });
+
+  it.each(['approved', 'declined'] as const)('a typed answer settles it: %s', async (outcome) => {
+    const s = await parkedLive();
+    api.sendChatMessage.mockResolvedValue({
+      ok: true,
+      task_id: null,
+      inline_result: 'ok',
+      command_data: {
+        kind: 'confirmation_answered',
+        user_msg_id: 71,
+        system_msg_id: 72,
+        task_id: 42,
+        outcome,
+      },
+    });
+    await s.send(outcome === 'approved' ? 'yes' : 'no');
+    await vi.waitFor(() => expect(gateOf(s)).toMatchObject({ outcome }));
+    expect(turnOf(s).confirmation).toBe(false);
+    s.teardown();
+  });
+
+  it('a newer message leaves the question it replaced marked as unanswered', async () => {
+    const s = await parkedLive();
+    api.sendChatMessage.mockResolvedValue({ ok: true, task_id: 43, superseded_tasks: [42] });
+    await s.send('something else');
+    await vi.waitFor(() => expect(gateOf(s)).toMatchObject({ outcome: 'superseded' }));
+    expect(turnOf(s).confirmation).toBe(false);
+    s.teardown();
+  });
+
+  it('an answer from the bell settles the question on screen', async () => {
+    const s = await parkedLive();
+    const { runAction } = await import('./notifications');
+    api.runNotificationAction.mockResolvedValue({});
+    api.listNotifications.mockResolvedValue({ notifications: [], total_open: 0 });
+    api.getNotificationCounts.mockResolvedValue({ open: 0, actionable: 0 });
+    await runAction(5, {
+      id: 'discard',
+      label: 'Discard',
+      kind: 'danger',
+      method: 'POST',
+      endpoint: '/chat/tasks/42/cancel',
+      href: null,
+    });
+    expect(gateOf(s)).toMatchObject({ outcome: 'declined' });
+    s.teardown();
+  });
+
+  it('a turn drawn from history stays on screen until its replay starts', async () => {
+    api.getRoomMessages.mockResolvedValue({
+      messages: [
+        {
+          role: 'assistant',
+          text: 'May I delete it?',
+          task_id: 42,
+          status: 'pending_confirmation',
+          confirmation: true,
+          created_at: '2026-10-04T10:00:00Z',
+          segments: [
+            { kind: 'tool', text: 'list' },
+            { kind: 'gate', text: 'May I delete it?', action: 'Delete it' },
+          ],
+        },
+      ],
+      active_task: null,
+      active_tasks: [],
+    });
+    const s = await freshSession();
+    await s.init();
+    await vi.waitFor(() => expect(turnOf(s)?.confirmation).toBe(true));
+
+    log = [];
+    await s.confirm(turnOf(s).cid, 42);
+    expect(turnOf(s).segments.map((x) => x.kind)).toEqual(['tool', 'gate']);
+    expect(gateOf(s)).toMatchObject({ outcome: 'approved' });
+
+    log = [
+      { seq: 1, kind: 'tool_start', payload: { tool_call_id: 'a', description: 'list' } },
+      {
+        seq: 2,
+        kind: 'confirmed',
+        payload: { prompt: 'May I delete it?', approval_action: 'Delete it' },
+      },
+      { seq: 3, kind: 'result', payload: { text: 'Deleted.' } },
+      { seq: 4, kind: 'done', payload: {} },
+    ];
+    await vi.waitFor(() => expect(turnOf(s).streaming).toBe(false));
+    expect(turnOf(s).segments.map((x) => x.kind)).toEqual(['tool', 'gate', 'text']);
+    expect(gateOf(s)).toMatchObject({ action: 'Delete it', outcome: 'approved' });
+    s.teardown();
+  });
 });

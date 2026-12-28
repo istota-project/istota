@@ -235,8 +235,9 @@ describe('applyEvent reducer', () => {
     expect(m.status).toBe('pending_confirmation');
     expect(m.text).toBe('Send this email?');
     expect(m.segments).toEqual([
-      expect.objectContaining({ kind: 'gate', text: 'Send this email?', outcome: undefined }),
+      expect.objectContaining({ kind: 'gate', text: 'Send this email?' }),
     ]);
+    expect((m.segments[0] as any).outcome).toBeUndefined();
     expect(m.streaming).toBe(false);
   });
 

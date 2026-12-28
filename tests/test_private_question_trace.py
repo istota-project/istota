@@ -213,8 +213,11 @@ class TestTheStoredTrace:
         _answer(config, task.id)
         for reader in ("alice", "bob"):
             seen = _everything(mod, reader, rooms.shared)
+            # The declared action is the owner's record of what they approved.
+            action = {"action": ACTION} if (reader, kind) == ("alice", "declared") else {}
             assert _gates(seen["history"]) == [
-                {"kind": "gate", "text": confirmations.PRIVATE_GATE_TEXT, "outcome": "approved"}]
+                {"kind": "gate", "text": confirmations.PRIVATE_GATE_TEXT,
+                 "outcome": "approved", **action}]
         for payload in seen.values():
             text = json.dumps(payload)
             assert ANSWER in text and MARKER not in text
@@ -323,7 +326,7 @@ class TestTheTaskEvents:
         assert {"text_delta", kind} <= {e["kind"] for e in own}
         (event,) = [e for e in own if e["kind"] == kind]
         assert event["payload"]["prompt"] == QUESTION
-        assert event["payload"].get("approval_action") == (None if answered else ACTION)
+        assert event["payload"].get("approval_action") == ACTION
         others = mod._load_task_events(task.id, 0, "bob")
         assert MARKER not in json.dumps(others)
         (event,) = [e for e in others if e["kind"] == kind]

@@ -39,7 +39,7 @@ Send this:
 
 > Start it.
 
-Istota shows the exact charter once more, with the line "This action needs your confirmation." below it. Read the charter and choose **Confirm**.
+Istota shows the exact charter once more, in a card headed "Approval request". Read the charter and choose **Approve**.
 
 From here on the assignment works and spends without asking you, up to its budget. The charter tells it what it may do. The host holds three limits whatever the bot does: the budget, the websites it can reach, and that mail to other people waits for you. That it writes only in its own folder is an instruction and not a lock: it can read and change your other files.
 

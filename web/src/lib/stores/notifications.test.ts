@@ -366,6 +366,19 @@ describe('actions', () => {
     expect(api.runNotificationAction).toHaveBeenCalledWith('/chat/tasks/9/confirm');
   });
 
+  it('tells a listener of an action that landed, and only of one', async () => {
+    const heard: string[] = [];
+    const stop = store.onActionTaken((endpoint) => heard.push(endpoint));
+    api.runNotificationAction.mockRejectedValueOnce(new Error('boom'));
+    await store.runAction(9, row(9).actions[0] as never);
+    expect(heard).toEqual([]);
+    await store.runAction(9, row(9).actions[0] as never);
+    expect(heard).toEqual(['/chat/tasks/9/confirm']);
+    stop();
+    await store.runAction(9, row(9).actions[0] as never);
+    expect(heard).toHaveLength(1);
+  });
+
   it('leaves the counters to the refresh rather than bouncing them', async () => {
     // Decrementing here first makes the badge read N → N-1 → N → N-1 whenever
     // the server still considers the row open — which happens for real:
