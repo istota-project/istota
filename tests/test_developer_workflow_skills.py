@@ -8,12 +8,14 @@ whatever the shipped files happen to say.
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from istota.sandbox import forge_cli
 from istota.skills._loader import (
     _BUNDLED_SKILLS_DIR,
     build_disclosure_index,
@@ -21,6 +23,7 @@ from istota.skills._loader import (
     load_skill_index,
 )
 from istota.storage import WORKFLOW_EXAMPLE
+from tests.support.fences import fenced_block as _fenced_block, fenced_blocks as _fenced_blocks
 
 
 @pytest.fixture(scope="module")
@@ -62,7 +65,7 @@ class TestDocumentSplit:
         )
 
     def test_developer_and_code_review_need_the_permission_and_not_an_admin(self, bundled_index):
-        for name in ("developer", "code_review"):
+        for name in ("developer", "code_review", "gitea"):
             assert bundled_index[name].requires_permission == "develop"
             assert bundled_index[name].admin_only is False
 
@@ -135,31 +138,6 @@ class TestCliFlagMatchesReality:
             "a `from: setup_env` spec resolves to None by design; a config_path "
             "on it reads as a value that is never used"
         )
-
-
-def _fenced_blocks(body: str):
-    """Each ``` block, as its own string. The one fence parser in this file.
-
-    Toggling on `line.startswith` misses an indented fence, which is the normal
-    way to put a recipe inside a list item; `developer` has two, in the Error
-    Handling bullets. Miss those and every following line is classified
-    inversely, so a guard that only inspects runnable lines silently starts
-    inspecting prose instead.
-
-    The toggle assumes fences nest nowhere and come in pairs — true of this
-    document, and it would break on a heredoc that printed three backticks.
-    Kept in one place so that assumption has one home rather than three.
-    """
-    current, in_fence = [], False
-    for line in body.splitlines():
-        if line.lstrip().startswith("```"):
-            if in_fence:
-                yield "\n".join(current)
-                current = []
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            current.append(line)
 
 
 def _fenced_lines(body: str):
@@ -244,6 +222,21 @@ class TestReviewerReachesTheTaskEnvironment:
         build the flag at all."""
         env = self._env(bundled_index, tmp_path, gitlab_reviewer="")
         assert "GITLAB_REVIEWER" not in env
+
+    def test_a_gitea_account_arrives_and_its_address_only_when_set(self, bundled_index, tmp_path):
+        """The other two addresses have defaults. An empty one here would tell a
+        user with no such server that there is one."""
+        def gitea(**fields):
+            env = self._env(bundled_index, tmp_path, **fields)
+            return {name: value for name, value in env.items() if name.startswith("GITEA_")}
+
+        assert gitea() == {}
+        assert gitea(gitea_url="https://git.example.com") == {"GITEA_URL": "https://git.example.com"}
+        assert gitea(gitea_url="https://git.example.com", gitea_token="t",
+                     gitea_default_owner="acme", gitea_reviewer="bob") == {
+            "GITEA_URL": "https://git.example.com", "GITEA_TOKEN": "t",
+            "GITEA_DEFAULT_OWNER": "acme", "GITEA_REVIEWER": "bob",
+        }
 
     def test_the_retired_id_reaches_nothing(self, bundled_index, tmp_path):
         env = self._env(
@@ -1148,21 +1141,6 @@ class TestLoadBudget:
         )
 
 
-def _fenced_block(body: str, marker: str) -> str:
-    """The whole ``` block containing `marker`.
-
-    `_extract` takes a start line and a stop line, which needs a stop token
-    appearing nowhere earlier in the block. The GitLab recipe has none worth
-    relying on — `fi` is a substring of `confirm`, `exit 1` occurs twice — so
-    the fence is the safer unit to lift.
-    """
-    hits = [b for b in _fenced_blocks(body) if marker in b]
-    assert len(hits) == 1, (
-        f"expected exactly one fenced block containing {marker!r}, got {len(hits)}"
-    )
-    return hits[0]
-
-
 def _stanza_through(block: str, marker: str, closer: str) -> str:
     """From the line containing `marker` through the first line that is exactly
     `closer`. The guards in this document end in one of two ways: a `fi` closing
@@ -1450,6 +1428,70 @@ class TestIssueCommands:
         for row in ("| File an issue |", "| Read an issue |",
                     "| Comment on an issue |", "| Close an issue |"):
             assert row in body
+
+
+def _tea_calls(shell: str) -> list[list[str]]:
+    """The arguments of every `tea` a piece of shell runs, `$(...)` included."""
+    calls = []
+    for line in shell.replace("\\\n", " ").splitlines():
+        for found in re.finditer(r"(?:^|[;|&(])\s*tea\s", line):
+            lexer = shlex.shlex(line[found.end():], posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            call = []
+            for token in lexer:
+                if set(token) <= set("();<>|&"):
+                    break
+                call.append(token)
+            calls.append(call)
+    return calls
+
+
+class TestTheGiteaBody:
+    """What `gitea` tells the model to run has to pass the wrapper it runs through."""
+
+    @staticmethod
+    def _body() -> str:
+        return (_BUNDLED_SKILLS_DIR / "gitea" / "skill.md").read_text()
+
+    @staticmethod
+    def _verdict(call: list[str]) -> str | None:
+        forge = forge_cli.forge_from_argv0("/x/tea")
+        assert not forge_cli.is_meta_invocation(call, forge), call
+        return forge_cli.denied_reason(forge, call, forge_cli.baseline_policy(forge))
+
+    def test_every_command_in_a_recipe_is_allowed(self):
+        calls = [call for block in _fenced_blocks(self._body()) for call in _tea_calls(block)]
+        # Every line that names the program is one the parser above found.
+        named = [ln for ln in _fenced_lines(self._body()) if re.search(r"(?<!\w)tea ", ln.split("#")[0])]
+        assert len(calls) == len(named) > 15
+        assert {tuple(call[:2]) for call in calls} >= {
+            ("pulls", "create"), ("pulls", "edit"), ("pulls", "merge"), ("actions", "runs"),
+            ("comments", "add"), ("issues", "close"),
+        }
+        assert {call[0]: self._verdict(call) for call in calls if self._verdict(call)} == {}
+
+    def test_the_check_sees_a_refused_command(self):
+        block = 'X=$(tea api -X DELETE "/repos/{owner}/{repo}" | cat)\ntrue && tea repos \\\n  delete a/b'
+        calls = _tea_calls(block)
+        assert calls == [["api", "-X", "DELETE", "/repos/{owner}/{repo}"], ["repos", "delete", "a/b"]]
+        assert all(self._verdict(call) for call in calls)
+
+    def test_a_command_named_in_the_text_is_refused_only_where_it_says_so(self):
+        spans = re.findall(r"`tea ([^`]+)`", re.sub(r"```.*?```", "", self._body(), flags=re.DOTALL))
+        assert spans
+        assert {s for s in spans if self._verdict(shlex.split(s))} == {"logins"}
+
+    def test_the_recipe_checks_origin_and_the_statuses_are_the_wrappers(self):
+        assert re.search(r"istota-dev verify-remote \S+ \|\| exit\s", _fenced_block(self._body(), "tea pulls create"))
+        named = {int(n) for n in re.findall(r"\*\*Exit (\d)\*\*", self._body())}
+        assert named == {forge_cli.EXIT_DENIED, forge_cli.EXIT_CREDENTIAL, forge_cli.EXIT_MISCONFIGURED}
+
+    def test_developer_points_at_it(self):
+        body = (_BUNDLED_SKILLS_DIR / "developer" / "skill.md").read_text()
+        cli = _section(body, "## The Forge CLIs")
+        assert "`$GITEA_URL`" in cli and "istota-skill skills show gitea" in cli
+        for status in ("Exit 3", "Exit 4 or 5", "Exit 2"):
+            assert f"**{status} from `gh` / `glab` / `tea`" in body
 
 
 def _section(body: str, heading: str) -> str:

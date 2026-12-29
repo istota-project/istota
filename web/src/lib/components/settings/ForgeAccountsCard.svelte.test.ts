@@ -148,7 +148,11 @@ describe('who uses the accounts', () => {
 
   it('is both where both are named', async () => {
     mount(answer({ used_in: { tasks: true, devbox: true } }));
-    expect(await screen.findByText(/Your tasks and your devbox use them/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /Your tasks and your devbox use them to clone, push and open merge or pull requests\./,
+      ),
+    ).toBeInTheDocument();
   });
 
   it('decides whether the form warns about the token', async () => {

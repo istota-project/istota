@@ -66,7 +66,7 @@ A change, and a backup with credentials, need the account password of the admin 
 | `public_hostname` and `tunnel` in `[site]` | [`istota-stack public-address`](cli/istota-stack.md#the-public-address), or Public Address in the Mac app's Settings |
 | `enabled` and `port` in `[web]`; `network_subnet` in `[devbox]` | On the machine |
 | `enabled` and `api_url` in `[browser]`; `enabled` and `url` in `[talk.signaling]`; `enabled` and `provider` in `[whatsapp]` | On the machine, since they choose which containers run |
-| `skills_dir`; `gh_bin_path` and `glab_bin_path` in `[developer]`; `sidecar_command` in `[whatsapp.baileys]` | In `config.toml` on the machine, since the daemon runs what they name |
+| `skills_dir`; `gh_bin_path`, `glab_bin_path` and `tea_bin_path` in `[developer]`; `sidecar_command` in `[whatsapp.baileys]` | In `config.toml` on the machine, since the daemon runs what they name |
 | The key that signs web sessions | `istota-stack put-files`. A new one signs everyone out |
 | `[users.<id>]` | As text only, where it seeds a user who is not in the database. Per-user settings are on the Users page |
 | A setting that an environment variable overrides | Where the variable is set |

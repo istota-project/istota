@@ -60,6 +60,7 @@ import subprocess
 
 import pytest
 
+from istota.sandbox import forge_cli
 from tests.support import parity
 
 from .conftest import REPO, assert_ok, run_in, sh
@@ -265,7 +266,9 @@ class TestGroupATheDoctorUmbrella:
         # "did not skip". Verified against the negative control: on an image
         # with /usr/local/lib/istota_forge removed, this reports `fail` on both.
         results, _ = _setup_and_doctor(istota_image, shape)
-        forge = [r for r in results if r["name"].startswith("developer.forge_binaries")]
+        # `tea` waits for a connected Gitea/Forgejo account, which no shape has.
+        forge = [r for r in results if r["name"].startswith("developer.forge_binaries")
+                 and r["name"] != "developer.forge_binaries.tea"]
 
         assert forge, "no developer.forge_binaries check ran at all"
         not_ok = [r for r in forge if r["status"] != STATUS_OK]
@@ -293,7 +296,7 @@ class TestGroupBTheForgeBinaries:
     the wrong place, so a check derived from the code would look there too.
     """
 
-    @pytest.mark.parametrize("binary", ["gh", "glab"])
+    @pytest.mark.parametrize("binary", ["gh", "glab", "tea"])
     def test_the_binary_exists_and_is_executable(self, istota_image, binary):
         path = f"{FORGE_LIB}/{binary}"
         result = sh(istota_image, f"test -x {path} && echo PRESENT")
@@ -301,7 +304,7 @@ class TestGroupBTheForgeBinaries:
         assert_ok(result, f"{path} is not an executable file")
         assert "PRESENT" in result.stdout
 
-    @pytest.mark.parametrize("binary", ["gh", "glab"])
+    @pytest.mark.parametrize("binary", ["gh", "glab", "tea"])
     def test_the_binary_actually_runs(self, istota_image, binary):
         # `dpkg-deb | tar` has no pipefail under dash, so a truncated extract
         # leaves a file that exists, is executable, and is not a program.
@@ -311,7 +314,8 @@ class TestGroupBTheForgeBinaries:
         )
 
     @pytest.mark.parametrize(
-        "binary,arg", [("gh", "GH_VERSION"), ("glab", "GLAB_VERSION")]
+        "binary,arg",
+        [("gh", "GH_VERSION"), ("glab", "GLAB_VERSION"), ("tea", "TEA_VERSION")],
     )
     def test_the_version_matches_the_pin(self, istota_image, binary, arg):
         # Marginal on its own — the Dockerfile already runs both --version calls
@@ -325,7 +329,7 @@ class TestGroupBTheForgeBinaries:
 
         assert pinned in out, f"expected {pinned} in {out!r}"
 
-    @pytest.mark.parametrize("binary", ["gh", "glab"])
+    @pytest.mark.parametrize("binary", ["gh", "glab", "tea"])
     def test_nothing_resolves_the_binary_by_name(self, istota_image, binary):
         # Honest note: this passes trivially on an image that installs neither
         # binary, so it guards against a *future* regression — someone
@@ -348,7 +352,7 @@ class TestGroupBTheForgeBinaries:
             "the policy wrapper is supposed to be the only one a task can reach"
         )
 
-    @pytest.mark.parametrize("binary", ["gh", "glab"])
+    @pytest.mark.parametrize("binary", ["gh", "glab", "tea"])
     def test_the_binary_is_not_installed_as_a_package(self, istota_image, binary):
         # Same character and same limitation as the previous test: `dpkg -i`
         # would drop a real binary at /usr/bin, resolvable by name.
@@ -369,6 +373,46 @@ class TestGroupBTheForgeBinaries:
             f"one on PATH and the policy wrapper stops being what a task reaches"
             f"\n{result.stdout}\n{result.stderr}"
         )
+
+    def test_every_alias_of_a_refused_tea_command_is_refused_too(self, istota_image):
+        """A version bump that adds an alias to a refused group or verb would
+        open it, since the policy matches the words as typed."""
+        rules = {tuple(r) for r in forge_cli.build_policy("gitea")["path_rules"]}
+        parents = sorted({rule[:i] for rule in rules for i in range(len(rule))})
+        script = "\n".join(
+            f"echo '@@ {' '.join(parent)}'; {FORGE_LIB}/tea {' '.join(parent)} --help || exit 1"
+            for parent in parents
+        )
+        out = assert_ok(sh(istota_image, script), "tea --help")
+        names = {}
+        for part in out.split("@@ ")[1:]:
+            path, _, text = part.partition("\n")
+            names[tuple(path.split())] = _tea_commands(text)
+        assert set(names) == set(parents)
+
+        unlisted, open_aliases = set(), set()
+        for rule in rules:
+            for i, word in enumerate(rule):
+                same = next((n for n in names[rule[:i]] if word in n), None)
+                if same is None:
+                    unlisted.add(rule)
+                    continue
+                for alias in same:
+                    spelled = (*rule[:i], alias, *rule[i + 1:])
+                    if not any(spelled[:n] in rules for n in range(1, len(spelled) + 1)):
+                        open_aliases.add(" ".join(spelled))
+
+        # `man` is the one hidden command. Anything else here is a help text
+        # this cannot read, or a rule for a command tea does not have.
+        assert unlisted == {("man",)}
+        assert not open_aliases, f"not refused: {sorted(open_aliases)}"
+
+
+def _tea_commands(help_text: str) -> list[list[str]]:
+    """Each command under COMMANDS as its name and aliases."""
+    block = help_text.split("COMMANDS:\n", 1)[1].split("OPTIONS:\n", 1)[0]
+    rows = re.findall(r"^ +(\S+(?:, \S+)*)  +\S", block, re.MULTILINE)
+    return [row.split(", ") for row in rows]
 
 
 class TestGroupBTheRuntime:

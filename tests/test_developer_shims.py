@@ -41,8 +41,10 @@ from istota.config import (
     SecurityConfig,
 )
 from istota.credentials.forge_accounts import CommitIdentity
+from istota.sandbox.forge_cli import EXIT_CREDENTIAL, EXIT_MISCONFIGURED
 from istota.skills.developer import istota_dev, setup_env
 from tests.support.developer import scope_for
+from tests.support.host_stubs import write_stub
 
 SHIM_DIR_NAME = "exec-shims"
 
@@ -553,13 +555,17 @@ class TestTheRepositoryHelper:
     def test_the_config_names_the_emitted_repos_dir(self, tmp_path):
         env, dev_bin = self._hook(
             tmp_path, gitlab_url="https://gitlab.example.com/", github_url="",
+            gitea_url="https://git.example.com/forge/",
         )
 
         cfg = json.loads((dev_bin / "istota-dev.json").read_text())
         assert cfg["repos_dir"] == env["DEVELOPER_REPOS_DIR"]
         assert cfg["version"] == istota_dev.CONFIG_VERSION
         assert cfg["bot_dir"] == "istota"
-        assert cfg["forges"] == {"gitlab": {"url": "https://gitlab.example.com/"}}
+        assert cfg["forges"] == {
+            "gitlab": {"url": "https://gitlab.example.com"},
+            "gitea": {"url": "https://git.example.com/forge"},
+        }
 
     def test_a_forge_url_with_userinfo_is_redacted_and_still_refused(self, tmp_path):
         """The value must not land in a file the sandbox reads, and the helper
@@ -616,12 +622,12 @@ class TestTheRepositoryHelper:
         _, dev_bin = self._hook(
             tmp_path, gitlab_token="t" * 20, gitlab_url="https://gitlab.example.com",
         )
-        assert (dev_bin / "glab").is_file()
+        names = ("gh", "glab", "tea", "github-api", "gitlab-api", "forge-policy.json")
+        assert all((dev_bin / name).is_file() for name in names)
 
         env, dev_bin = self._hook(tmp_path, gitlab_token="")
 
-        for name in ("gh", "glab", "github-api", "gitlab-api", "forge-policy.json"):
-            assert not (dev_bin / name).exists(), name
+        assert not [name for name in names if (dev_bin / name).exists()]
         assert (dev_bin / "istota-dev").is_file()
         assert env["ISTOTA_PATH_PREPEND"].split(os.pathsep) == [str(dev_bin)]
 
@@ -632,6 +638,7 @@ class TestTheGitCredentialHelpers:
     def _answer(self, tmp_path, **developer):
         config = _make_config(tmp_path, devbox=False)
         config.security.credential_broker.enabled = True
+        config.developer.gitea_url = "https://git.example.com"
         for name, value in developer.items():
             setattr(config.developer, name, value)
         env, _ = _run_hook(config, tmp_path)
@@ -640,7 +647,7 @@ class TestTheGitCredentialHelpers:
         assert (proc.returncode, proc.stderr) == (0, "")
         return proc.stdout.splitlines()
 
-    @pytest.mark.parametrize("forge", ["gitlab", "github"])
+    @pytest.mark.parametrize("forge", ["gitlab", "github", "gitea"])
     @pytest.mark.parametrize("name", [
         "a;touch pwned", "$(touch pwned)", "`touch pwned`", "it's \\n %s", "two  spaces", "-n",
     ])
@@ -649,10 +656,70 @@ class TestTheGitCredentialHelpers:
         assert lines == [f"username={name}", "password={{cred:forge." + forge + "}}"]
         assert not (tmp_path / "pwned").exists()
 
-    @pytest.mark.parametrize("forge, name", [("gitlab", "oauth2"), ("github", "x-access-token")])
+    @pytest.mark.parametrize("forge, name", [
+        ("gitlab", "oauth2"), ("github", "x-access-token"), ("gitea", "x-access-token"),
+    ])
     def test_no_username_is_the_forges_own_for_a_token(self, tmp_path, forge, name):
         assert self._answer(tmp_path, **{f"{forge}_token": "t", f"{forge}_username": ""})[0] == (
             f"username={name}")
+
+    def test_a_forge_with_no_address_gets_no_helper(self, tmp_path):
+        """`credential..helper` would be a key for every host."""
+        config = _make_config(tmp_path, devbox=False)
+        config.developer.gitea_token = "t"
+        env, user_temp = _run_hook(config, tmp_path)
+        assert "GIT_CONFIG_COUNT" not in env
+        assert not (user_temp / ".developer/git-credential-helper-gitea").exists()
+
+
+class TestTheInstalledTea:
+    """The hook's own files, run: the wrapper it installed, the policy it wrote and
+    the config directory it seeded, in front of a stand-in for the real `tea`."""
+
+    def _run(self, tmp_path, *args, broker, **developer):
+        real = tmp_path / "real-tea"
+        write_stub(real, """#!/bin/sh
+echo "$*|$GITEA_INSTANCE_URL|$GITEA_TOKEN|$XDG_CONFIG_HOME"
+""")
+        config = _make_config(tmp_path, devbox=False)
+        config.security.credential_broker.enabled = broker
+        config.developer.tea_bin_path = str(real)
+        for name, value in developer.items():
+            setattr(config.developer, name, value)
+        env, user_temp = _run_hook(config, tmp_path)
+        proc = subprocess.run(
+            ["tea", *args], capture_output=True, text=True,
+            env={"PATH": env["ISTOTA_PATH_PREPEND"] + os.pathsep + os.environ["PATH"],
+                 "HOME": str(tmp_path), "ISTOTA_SKILL_PROXY_SOCK": str(tmp_path / "no-socket")},
+        )
+        return proc, user_temp / ".developer"
+
+    def test_it_runs_with_the_account_and_the_seeded_config(self, tmp_path):
+        proc, dev_bin = self._run(
+            tmp_path, "pulls", "list", broker=True,
+            gitea_url="https://git.example.com/forge/", gitea_token="t",
+        )
+        cfg = dev_bin / "gitea-config"
+        assert (proc.returncode, proc.stdout, proc.stderr) == (
+            0, f"pulls list|https://git.example.com/forge|{{{{cred:forge.gitea}}}}|{cfg}\n", "")
+        seeded = cfg / "tea" / "config.yml"
+        assert stat.S_IMODE(seeded.stat().st_mode) == 0o600
+        assert seeded.read_text() == ""
+
+    @pytest.mark.parametrize("broker", [True, False])
+    @pytest.mark.parametrize("url, code, says", [
+        ("", EXIT_MISCONFIGURED, "developer.gitea_url"),
+        ("https://git.example.com", EXIT_CREDENTIAL, "no Gitea/Forgejo account is connected"),
+    ])
+    def test_a_user_of_another_forge_is_told_where_to_connect(
+        self, tmp_path, broker, url, code, says,
+    ):
+        proc, _ = self._run(tmp_path, "pulls", "list", broker=broker,
+                            gitlab_token="t", gitea_url=url)
+        assert (proc.returncode, proc.stdout) == (code, "")
+        assert says in proc.stderr
+        assert "Settings > Connections, Git accounts" in proc.stderr
+        assert proc.stderr.count("\n") == 1
 
 
 class TestTheCommitIdentity:
@@ -663,6 +730,7 @@ class TestTheCommitIdentity:
     def _env(self, tmp_path, *forges, identity=ALICE):
         config = _make_config(tmp_path, devbox=False)
         for forge in forges:
+            setattr(config.developer, f"{forge}_url", f"https://{forge}.com/")
             setattr(config.developer, f"{forge}_token", "t")
         user_temp = tmp_path / "temp" / "alice"
         user_temp.mkdir(parents=True, exist_ok=True)
@@ -689,7 +757,7 @@ class TestTheCommitIdentity:
         return git({}, "log", "-1", "--format=%an <%ae>|%cn <%ce>").split("|")
 
     @pytest.mark.parametrize("identity", [None, ALICE])
-    @pytest.mark.parametrize("forges", [(), ("gitlab",), ("github",), ("gitlab", "github")])
+    @pytest.mark.parametrize("forges", [(), ("github",), ("gitea",), ("gitlab", "github", "gitea")])
     def test_git_reads_every_pair(self, tmp_path, git, forges, identity):
         env = self._env(tmp_path, *forges, identity=identity)
         keys = [f"credential.https://{forge}.com.helper" for forge in forges]

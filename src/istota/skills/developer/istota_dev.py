@@ -60,7 +60,10 @@ EXIT_MISSING = 5
 
 CONFIG_NAME = "istota-dev.json"
 CONFIG_VERSION = 1
-FORGES = ("gitlab", "github")
+# The names in `istota.sandbox.forge_cli.FORGES`; a test holds them equal.
+FORGES = ("gitlab", "github", "gitea")
+# Accepted from the caller. Output and the config file say the real name.
+FORGE_ALIASES = {"forgejo": "gitea"}
 
 NETWORK_TIMEOUT = 300
 LOCAL_TIMEOUT = 60
@@ -76,6 +79,8 @@ TOKEN_PREFIXES = (
     "ATATT",
     "xoxb-", "xoxp-",
 )
+# A Gitea or Forgejo token has no prefix. The scrub's rule as well.
+_HEX_TOKEN_RE = re.compile(r"[0-9a-f]{40}")
 
 # Inherited git variables that outrank `-C`, so a stray one in the model's
 # shell would point every call below at a repository nobody named.
@@ -136,12 +141,13 @@ def redact(text: str) -> str:
 def _userinfo_is_credential(userinfo: str) -> bool:
     if ":" in userinfo:
         return userinfo.split(":", 1)[1] != ""
-    return userinfo.startswith(TOKEN_PREFIXES)
+    return (userinfo.startswith(TOKEN_PREFIXES)
+            or _HEX_TOKEN_RE.fullmatch(userinfo) is not None)
 
 
 def has_credentialed_url(text: str) -> bool:
     """Whether ``text`` holds a ``scheme://`` URL carrying a secret: a non-empty
-    password, or a username that is a known forge token."""
+    password, or a username shaped like a forge token."""
     for match in _USERINFO_RE.finditer(text):
         if _userinfo_is_credential(match.group(2)):
             return True
@@ -352,6 +358,10 @@ def _validate_repo_path(path: str) -> str:
     return path
 
 
+def forge_name(value: str) -> str:
+    return FORGE_ALIASES.get(value, value)
+
+
 def parse_repo(arg: str, forge: str | None, cfg: HelperConfig,
                need_forge: bool = True) -> Repo:
     """``<forge>:<namespace>/<project>`` or ``<namespace>/<project>`` with
@@ -360,7 +370,7 @@ def parse_repo(arg: str, forge: str | None, cfg: HelperConfig,
     path = arg
     head, sep, tail = arg.partition(":")
     if sep:
-        named, path = head, tail
+        named, path = forge_name(head), tail
     if named is not None and forge is not None and named != forge:
         raise usage(f"{arg!r} names forge {named!r} but --forge is {forge!r}")
     chosen = named or forge
@@ -377,6 +387,8 @@ def parse_repo(arg: str, forge: str | None, cfg: HelperConfig,
         elif chosen not in cfg.forges:
             raise usage(f"forge {chosen!r} is not configured on this deployment",
                         configured=sorted(cfg.forges))
+    if chosen == "gitea" and path.count("/") != 1:
+        raise usage(f"a gitea repository is <owner>/<repo>, got {path!r}")
 
     namespace, _, project = path.rpartition("/")
     bare_dir = cfg.repos_dir / namespace / f"{project}.git"
@@ -662,19 +674,19 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("clone", help="bare-clone a repository, or bring one up to date")
     p.add_argument("repo")
-    p.add_argument("--forge", choices=FORGES)
+    p.add_argument("--forge", type=forge_name, choices=FORGES)
 
     p = sub.add_parser("worktree", help="cut this task's worktree")
     p.add_argument("repo")
     p.add_argument("slug")
-    p.add_argument("--forge", choices=FORGES)
+    p.add_argument("--forge", type=forge_name, choices=FORGES)
     p.add_argument("--base")
 
     p = sub.add_parser("show", help="print current source from a bare clone")
     p.add_argument("repo")
     p.add_argument("path")
     p.add_argument("--ref", default="origin/HEAD")
-    p.add_argument("--forge", choices=FORGES)
+    p.add_argument("--forge", type=forge_name, choices=FORGES)
 
     p = sub.add_parser("verify-remote", help="check this worktree's origin")
     p.add_argument("expected")

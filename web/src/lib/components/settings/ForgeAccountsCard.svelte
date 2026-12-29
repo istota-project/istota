@@ -57,7 +57,7 @@
       : inTasks
         ? 'Your tasks and your devbox use'
         : 'Your devbox uses';
-    return `Your own accounts on Git servers. ${users} them to clone, push and open merge requests.`;
+    return `Your own accounts on Git servers. ${users} them to clone, push and open merge or pull requests.`;
   });
 
   const loads = latest();
@@ -288,11 +288,16 @@
 >
   <FormStack>
     <Field label="Name" error={identityErrors.name}
-      ><Input bind:value={identityName} autocomplete="name" /></Field
+      ><Input
+        bind:value={identityName}
+        invalid={!!identityErrors.name}
+        autocomplete="name"
+      /></Field
     >
     <Field label="Email" error={identityErrors.email}
       ><Input
         bind:value={identityEmail}
+        invalid={!!identityErrors.email}
         type="email"
         autocomplete="email"
         placeholder="you@example.com"

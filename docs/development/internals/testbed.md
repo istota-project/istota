@@ -37,6 +37,7 @@ A test names one with `@pytest.mark.profile("forge")`. Without the marker it get
 | `group-memory` | lean | model, with web and nginx |
 | `forge` | lean | model, gitlab, with the network sandbox off, and with it the credential broker |
 | `forge-broker` | lean | model, gitlab, with both on, as setup leaves them |
+| `forgejo` | lean | model, forgejo, with both on |
 | `no-forge` | lean | model, gitlab, on an image without the forge programs |
 | `network` | lean | model, gitlab-http (the forge over plain HTTP), tls, with the network sandbox on |
 | `notify` | lean | model, ntfy |
@@ -58,9 +59,9 @@ Five members are required: `name`, `container_url` (the address from inside a co
 
 | Member | Used by | For |
 | --- | --- | --- |
-| `compose_env()` | `mail`, `signaling`, `gitlab` | Host paths, image tags and container secrets for the compose files. None reaches Istota's config |
-| `container_state_paths` | `gitlab` | Directories in the container that its tests dirty. They are deleted as root, so the list is checked: no `..`, no relative path, nothing at or under the database and config directories |
-| `bind_stack(stack)` | `nextcloud`, `mail` | Gives the service the stack it belongs to |
+| `compose_env()` | `mail`, `signaling`, `gitlab`, `forgejo` | Host paths, image tags and container secrets for the compose files. None reaches Istota's config |
+| `container_state_paths` | `gitlab`, `forgejo` | Directories in the container that its tests dirty. They are deleted as root, so the list is checked: no `..`, no relative path, nothing at or under the database and config directories |
+| `bind_stack(stack)` | `nextcloud`, `mail`, `signaling`, `forgejo` | Gives the service the stack it belongs to |
 | `describe()` | most | What it adds to `Stack.diagnostics` |
 
 The config of a stack is the base, then each service's fragment, then the profile's own. Two services that set the same key are refused.
@@ -68,6 +69,8 @@ The config of a stack is the base, then each service's fragment, then the profil
 `services.build()` has a branch for each service, because they are made in different ways. A test fails for a registered service without one.
 
 Recording calls is not in the protocol. It belongs to `HttpStub`, because a mail server speaks IMAP and Nextcloud is asked through its own API, so one list of calls would mean something else for each.
+
+`services/gitlab.py` is a stub and `services/forgejo.py` runs a real Forgejo. The stub covers the way from a task to a forge. The server covers what `tea` and a Forgejo make of each other, which a stub would answer as we read the API. Its accounts and tokens are made once per stack with the server's own command line, and `reset()` replaces the project.
 
 `services/model_endpoint.py` serves scripted turns as an OpenAI-compatible provider and as Anthropic's Messages API. A stream without its last event looks like a task that failed for some other reason, so `tests/test_model_endpoint.py` checks the wire format in the default suite.
 

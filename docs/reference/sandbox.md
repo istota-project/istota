@@ -36,7 +36,7 @@ A command blocked in a read on a FUSE mount survives its kill until the read ret
 | `/tmp` | Its own, empty at the start of each attempt. It is memory, not disk, and holds at most `[scheduler] task_tmp_max_mb` (512 MB). A write past that fails with "No space left on device" | Always |
 | Istota's Python environment and source | Read-only | Always |
 | The task's temporary directory | Read-write | Always |
-| `.developer` and `.istota` in it, which hold the credential helpers and the `gh` and `glab` policy | Read-only | When they exist |
+| `.developer` and `.istota` in it, which hold the credential helpers and the `gh`, `glab` and `tea` policy | Read-only | When they exist |
 | The task's control directory: the prompt files and copies of its attachments | Read-only | Always |
 | Its own two proxy sockets | Read-only | When that proxy is on |
 | The user's workspace, `Users/<id>/` | Read-write | Unless files are withheld |
@@ -90,7 +90,7 @@ Every variable that a skill's manifest marks `sensitive` is taken out:
 
 - `CALDAV_PASSWORD`, `CARDDAV_PASSWORD`, `NC_PASS`, `ISTOTA_NEXTCLOUD_APP_PASSWORD`, `SMTP_PASSWORD`, `IMAP_PASSWORD`
 - `KARAKEEP_API_KEY`, `TUMBLR_API_KEY`, `NTFY_TOKEN`, `NTFY_PASSWORD`
-- `GITLAB_TOKEN`, `GITHUB_TOKEN`, `GOOGLE_WORKSPACE_CLI_TOKEN`, `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES`, `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN`, `RELICS_SHARE_TOKENS`
+- `GITLAB_TOKEN`, `GITHUB_TOKEN`, `GITEA_TOKEN`, `GOOGLE_WORKSPACE_CLI_TOKEN`, `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES`, `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN`, `RELICS_SHARE_TOKENS`
 - the sensitive variables of an installed [skill plugin](plugin-packages.md#environment-variables)
 
 A skill may use a credential when that credential exists for this user, whether or not the skill was picked for the prompt. A fallback value that only the daemon's environment holds does not authorize a skill for every user.
@@ -167,7 +167,7 @@ With `[security.network] enabled = true`, the default, the sandbox has no networ
 |---|---|
 | `pypi.org`, `files.pythonhosted.org` | `allow_pypi = true`, the default |
 | Each entry of `extra_hosts`, at the port it names | In every task |
-| The hosts of the user's Git accounts. For a forge without one, the host of `[developer] gitlab_url` or `github_url` | The developer skill is on and authorized |
+| The hosts of the user's Git accounts. For a forge without one, the host of `[developer] gitlab_url`, `github_url` or `gitea_url` | The developer skill is on and authorized |
 | `api.github.com`, `results-receiver.actions.githubusercontent.com` | The same, with GitHub at github.com. The second serves job logs |
 | `registry.npmjs.org`, `index.crates.io`, `static.crates.io` | The developer skill is on and authorized |
 | The host of `[nextcloud] url` | The nextcloud skill is authorized |
@@ -218,7 +218,7 @@ A limited task is refused these commands with `egress_limited`, and no approval 
 
 ### What the proxy checks
 
-- **The address.** The proxy resolves an allowed name once and connects to the address it checked. A built-in host is refused if any of its addresses is private, loopback, link-local or otherwise not public. A host you wrote yourself may be on your own network: an `extra_hosts` entry, or the host of `gitlab_url`, `github_url` or `[nextcloud] url`.
+- **The address.** The proxy resolves an allowed name once and connects to the address it checked. A built-in host is refused if any of its addresses is private, loopback, link-local or otherwise not public. A host you wrote yourself may be on your own network: an `extra_hosts` entry, or the host of `gitlab_url`, `github_url`, `gitea_url` or `[nextcloud] url`.
 - **The server name.** A tunnel must open with TLS for the host it was opened to. Plain bytes, another name or no name end it. A tunnel to an IP address may send no name. A client that uses Encrypted Client Hello is refused.
 - **Plain HTTP** passes only through the credential broker.
 

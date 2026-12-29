@@ -183,7 +183,7 @@ class TestOneListenerPerUser:
         )
         sock = sock_dir / "alice" / "sock"
         try:
-            for provider in ("github", "gitlab"):
+            for provider in ("github", "gitlab", "gitea"):
                 reply = await _ask(sock, {"action": "forge_token", "provider": provider})
                 assert reply["ok"] is False
                 assert reply["error"] == "forge_not_granted"
@@ -223,6 +223,7 @@ class TestOneListenerPerUser:
 
 GITHUB = {"action": "forge_token", "provider": "github"}
 GITLAB = {"action": "forge_token", "provider": "gitlab"}
+GITEA = {"action": "forge_token", "provider": "gitea"}
 
 
 def _credential(host):
@@ -251,17 +252,21 @@ class TestTheUsersOwnAccount:
     async def test_no_account_is_no_token_and_never_the_operators(self, alice):
         config, ask = alice
         db.init_db(config.db_path)
-        for request in (GITHUB, GITLAB, _credential("github.com"), _credential("git.operator.example")):
+        # `git.shared.example` is the operator's address for the forge with no account.
+        config.developer.gitea_url = "https://git.shared.example"
+        hosts = ("github.com", "git.operator.example", "git.shared.example")
+        for request in (GITHUB, GITLAB, GITEA, *map(_credential, hosts)):
             reply = await ask(request)
             assert (reply["ok"], reply["error"]) == (False, "no_token")
             assert "operator" not in reply["message"]
-        assert "Settings > Connections" in (await ask(GITLAB))["message"]
+            assert "Settings > Connections" in reply["message"]
         assert (await ask({"action": "ping"}))["providers"] == []
 
-    async def test_the_token_comes_with_the_accounts_own_address(self, alice):
+    @pytest.mark.parametrize("request_for", [GITLAB, GITEA], ids=["gitlab", "gitea"])
+    async def test_the_token_comes_with_the_accounts_own_address(self, alice, request_for):
         config, ask = alice
-        _connect(config, "alice", "gitlab", "alice-token", "https://git.alice.example:8443")
-        reply = await ask(GITLAB)
+        _connect(config, "alice", request_for["provider"], "alice-token", "https://git.alice.example:8443")
+        reply = await ask(request_for)
         assert (reply["token"], reply["url"]) == ("alice-token", "https://git.alice.example:8443")
         assert "password=alice-token\n" in (await ask(_credential("git.alice.example:8443")))["stdout"]
         refused = await ask(_credential("git.operator.example"))

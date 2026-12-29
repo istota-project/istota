@@ -717,6 +717,27 @@ class TestAUsersOwnForge:
         assert any("name=forge.gitlab" in line for line in lines)
         assert not any(VALUE.decode() in line or OPERATOR_TOKEN in line for line in lines)
 
+    def test_a_gitea_account_is_sent_for_its_own_name_alone(self, broker, forge):
+        """`tea` sends its token under a scheme of its own, git sends Basic."""
+        forge.delete()
+        with db.get_db(forge.config.db_path) as conn:
+            forge_accounts.save_account(conn, forge.config, ALICE, "gitea", {
+                "url": "https://" + broker[5], "token": VALUE.decode()}, actor="alice")
+        forge.start()
+
+        def sent(value):
+            response, _ = exchange(tls, broker[5], value=value)
+            refused = dict(response.headers).get(b"x-istota-refused")
+            return refused or dict(forge.received[-1][0].headers)[b"authorization"]
+
+        with connect(broker, sni=FORGE_HOST) as tls:
+            assert sent(b"token {{cred:forge.gitea}}") == b"token " + VALUE
+            pair = base64.b64encode(b"alice:{{cred:forge.gitea}}")
+            assert sent(b"Basic " + pair) == b"Basic " + base64.b64encode(b"alice:" + VALUE)
+        for name in (b"forge.unknown", b"forge.gitlab"):
+            with connect(broker, sni=FORGE_HOST) as tls:
+                assert sent(b"token {{cred:" + name + b"}}").startswith(b"credential_")
+
     def test_a_replaced_token_is_used_at_once(self, broker, forge):
         forge.start()
         with connect(broker, sni=FORGE_HOST) as tls:

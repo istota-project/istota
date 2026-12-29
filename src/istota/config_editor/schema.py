@@ -94,6 +94,7 @@ def _read_only() -> dict[tuple[str, ...], str]:
     for path in [
         ("whatsapp", "baileys", "sidecar_command"),
         ("developer", "gh_bin_path"), ("developer", "glab_bin_path"),
+        ("developer", "tea_bin_path"),
         ("skills_dir",),
     ]:
         found[path] = runs_code

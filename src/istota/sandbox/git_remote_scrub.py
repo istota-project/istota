@@ -43,12 +43,14 @@ the file, because the file is not the whole story:
 
 **What counts as a credential.** A userinfo password, in any URL, in a key or
 a value; a userinfo *username* matching a known forge-token prefix
-(``https://ghp_…@github.com/…`` is a documented, working auth form); and any
+(``https://ghp_…@github.com/…`` is a documented, working auth form) or made of
+exactly 40 lowercase hex characters, which is a Gitea or Forgejo token; and any
 ``http.*.extraheader``, which is how a job token is injected without touching
-a URL at all. A bare high-entropy username with no recognised prefix is
+a URL at all. Any other high-entropy username with no recognised prefix is
 knowingly **not** detected — telling one from a legitimate
 ``https://myname@host/repo`` needs a guess, and guessing wrong rewrites a
-working remote. The rule is otherwise structural, so it has no false positives:
+working remote. The rule is otherwise structural, so in ordinary use it has no
+false positives:
 ``git@github.com:o/r`` and ``https://oauth2@host/x`` carry no secret and are
 left alone. This mirrors what the bare-metal role settled on in ISSUE-258 (the
 ``urlsplit('password')`` assert in its tasks, deleted in 6796ae4a).
@@ -130,8 +132,8 @@ _SAFE_USERNAMES = frozenset({
 })
 
 # Forge token prefixes. Matching a known prefix is decidable; guessing at a
-# high-entropy username is not, so only these are treated as a secret when they
-# appear as the userinfo username. Matched case-sensitively, because no forge
+# high-entropy username is not, so only these, and the exact shape of a Gitea
+# token, are treated as a secret when they appear as the userinfo username. Matched case-sensitively, because no forge
 # issues these in mixed case and a case-insensitive test turns an ordinary
 # username like `GHP_deploybot` into a false positive that strips a working
 # remote. Deliberately not exhaustive — a token shape not listed here is a
@@ -169,8 +171,8 @@ class ScrubFinding(NamedTuple):
 def url_credential(url: str) -> str | None:
     """The secret embedded in ``url``'s userinfo, or ``None``.
 
-    A non-empty password counts. So does a username matching a known forge
-    token prefix, which is a real auth form (``https://ghp_…@github.com/o/r``)
+    A non-empty password counts. So does a username shaped like a forge
+    token, which is a real auth form (``https://ghp_…@github.com/o/r``)
     that carries no password at all.
 
     An empty password (``https://user:@host/x``) does not, matching the
@@ -197,7 +199,9 @@ def url_credential(url: str) -> str | None:
 def _looks_like_token(username: str) -> bool:
     if username.lower() in _SAFE_USERNAMES:
         return False
-    return username.startswith(_TOKEN_PREFIXES)
+    # A Gitea or Forgejo token has no prefix, and nobody's name looks like this.
+    return (username.startswith(_TOKEN_PREFIXES)
+            or re.fullmatch(r"[0-9a-f]{40}", username) is not None)
 
 
 def strip_url_credential(url: str) -> str:

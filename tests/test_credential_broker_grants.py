@@ -402,9 +402,3 @@ class TestTheCheckOfAUsersOwnForge:
         with db.get_db(database) as conn:
             assert check_own(conn, config=with_forge_accounts(forge_config, {})) == "credential_changed"
             assert check_own(conn, config=None) == "credential_not_granted"
-
-
-def test_the_brokers_forge_names_are_the_forges_one_can_connect():
-    from istota.credentials.broker.bindings import FORGE_CREDENTIALS
-    from istota.credentials.forge_accounts import CONNECTABLE
-    assert FORGE_CREDENTIALS == {"forge." + forge: forge for forge in CONNECTABLE}

@@ -109,6 +109,8 @@ Both start the shipped `docker/docker-compose.yml` with the additions in `testbe
 
 `smoke` is the tier that enters the shipped sandbox. Its tests read from inside a live task that the database directory is an empty read-only file system, that another user's repositories are not there, and that the task can read its own prompt directory and neither change it nor see a neighbour's. A run where the sandbox was skipped fails all three.
 
+`tests/smoke/test_forgejo_e2e.py` runs the commands of the `gitea` skill against a real Forgejo and reads the result from the server. It takes the commands from the skill's text, so a wrong one there fails here. It starts no Actions runner, so the log of a finished job is not covered, and it does not run Gitea itself.
+
 `full` needs the network because the Nextcloud fixture installs two apps from the app store at first start. Its provisioning script ignores failed commands, so `tests/full/test_provisioning.py` checks each result by name.
 
 ## `testbed`
@@ -169,6 +171,7 @@ A control that passes with a green tier has found a test that cannot fail.
 | `browser-console` | The socket of the admin's browser console |
 | `browser-uid` | What the browser's own user is kept from |
 | `plugins` | The rule that no interpreter has the plugins directory on its path |
+| `forgejo` | The forge programs, for the tests on a real Forgejo. Every one that uses `tea` must fail, and the one that uses git alone must pass |
 | `tls-groups` | The key exchange groups in the nginx config, and the OpenSSL version |
 
 The script's header says more about each.

@@ -50,6 +50,7 @@ from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from .claude_runtime_env import without_claude_runtime_env
 from .developer_scope import DeveloperScope, developer_scope
+from .forge_cli import FORGES
 from .host_paths import ATTACHMENTS_DIR_VAR
 
 if TYPE_CHECKING:
@@ -795,8 +796,8 @@ def build_task_runtime(
     # Broker consumers never receive a raw forge token, even when the skill
     # proxy is disabled. A missing network proxy must not restore raw values.
     if config.security.credential_broker.enabled:
-        env.pop("GITLAB_TOKEN", None)
-        env.pop("GITHUB_TOKEN", None)
+        for forge in FORGES:
+            env.pop(f"{forge.name.upper()}_TOKEN", None)
 
     if config.db_path and Path(config.db_path).is_file():
         from istota import db

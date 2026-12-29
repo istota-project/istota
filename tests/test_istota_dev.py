@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from istota.sandbox import git_remote_scrub
+from istota.sandbox import forge_cli, git_remote_scrub
 from istota.skills.developer import istota_dev
 
 HELPER = Path(istota_dev.__file__)
@@ -34,6 +34,8 @@ GIT_ISOLATION = {
 # Placeholder-shaped so the pre-commit scans read them as documentation.
 SECRET = "glpat-xxxxxxxxxxxxxxxxxxxx"
 HEADER_SECRET = "eHh4eHh4eHh4"
+# The shape of a Gitea or Forgejo token: 40 lowercase hex characters.
+HEX_SECRET = "0a" * 20
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -349,6 +351,31 @@ class TestClone:
         assert env.run("clone", "acme/widget")[0] == istota_dev.EXIT_USAGE
         assert env.run("clone", "acme/widget", "--forge", "gitlab")[0] == 0
 
+    @pytest.mark.parametrize("args", [
+        ("gitea:acme/widget",), ("forgejo:acme/widget",),
+        ("acme/widget", "--forge", "forgejo"),
+        ("forgejo:acme/widget", "--forge", "gitea"),
+    ])
+    def test_forgejo_is_another_name_for_gitea(self, env, args):
+        env.write_config({"gitlab": {"url": "https://gitlab.example.com"},
+                          "gitea": {"url": env.forge.as_uri()}})
+        env.upstream()
+        code, out = env.run("clone", *args)
+        assert code == 0, out
+        assert out["bare_dir"] == str(env.bare())
+
+    @pytest.mark.parametrize("args", [
+        ("clone", "gitea:a/b/c"), ("clone", "forgejo:a/b/c"), ("clone", "a/b/c"),
+        ("worktree", "gitea:a/b/c", "fix"), ("show", "a/b/c", "f", "--forge", "gitea"),
+    ])
+    def test_a_nested_path_on_gitea_is_a_usage_error(self, env, args):
+        """These servers have no groups in groups, so the third part is a mistake."""
+        env.write_config({"gitea": {"url": env.forge.as_uri()}})
+        code, out = env.run(*args)
+        assert code == istota_dev.EXIT_USAGE
+        assert "<owner>/<repo>" in out["error"]
+        assert not any(env.repos.iterdir())
+
     def test_a_nested_group_lands_at_its_own_path(self, env):
         env.upstream("group/sub/project")
         out = env.clone("group/sub/project")
@@ -380,6 +407,11 @@ CREDENTIAL_CASES = [
     ("remote.leaky.url", f"https://{SECRET}@gitlab.example.com/ns/p.git", True),
     (f"url.https://oauth2:{SECRET}@example.com/.insteadOf", "https://example.com/", True),
     ("http.https://gitlab.example.com/.extraheader", f"AUTHORIZATION: basic {HEADER_SECRET}", True),
+    ("remote.leaky.url", f"https://{HEX_SECRET}@git.example.com/ns/p.git", True),
+    (f"url.https://{HEX_SECRET}@example.com/.insteadOf", "https://example.com/", True),
+    ("remote.short.url", f"https://{HEX_SECRET[1:]}@git.example.com/ns/p.git", False),
+    ("remote.long.url", f"https://{HEX_SECRET}0@git.example.com/ns/p.git", False),
+    ("remote.upper.url", f"https://{HEX_SECRET.upper()}@git.example.com/ns/p.git", False),
     ("remote.ssh.url", "git@github.com:ns/p.git", False),
     ("remote.user.url", "https://oauth2@gitlab.example.com/ns/p.git", False),
     ("remote.port.url", "https://gitlab.example.com:8443/ns/p.git", False),
@@ -411,7 +443,7 @@ class TestTheCredentialCheck:
         assert code == istota_dev.EXIT_CREDENTIAL
         payload = json.loads(out)
         assert payload["keys"] == [_expected_key(key)]
-        for secret in (SECRET, HEADER_SECRET):
+        for secret in (SECRET, HEADER_SECRET, HEX_SECRET):
             assert secret not in out + err, "the check printed the secret"
 
     @pytest.mark.parametrize("key,value,flagged", CREDENTIAL_CASES, ids=_IDS)
@@ -449,6 +481,9 @@ class TestTheCredentialCheck:
 
     def test_the_token_prefixes_match_the_scrub(self):
         assert istota_dev.TOKEN_PREFIXES == git_remote_scrub._TOKEN_PREFIXES
+
+    def test_the_forge_names_match_the_wrappers_table(self):
+        assert istota_dev.FORGES == tuple(forge.name for forge in forge_cli.FORGES)
 
     def test_git_errors_are_redacted(self):
         text = f"fatal: unable to access 'https://oauth2:{SECRET}@gitlab.example.com/x.git/'"

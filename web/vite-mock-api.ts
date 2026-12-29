@@ -9658,12 +9658,15 @@ if (MOCK_ALIASES)
 
 /**
  * `VITE_MOCK_FORGE` picks what the Git accounts card on Settings, Connections
- * has: unset, GitLab connected and GitHub not; `problems`, a GitLab token that
- * can no longer be read, a GitHub account no task may use and a commit
+ * has: unset, GitLab connected and the others not; `problems`, a GitLab token
+ * that can no longer be read, a GitHub account no task may use and a commit
  * identity; `broker-off`, tasks that can read the token; `devbox`, a user whose
  * devbox alone uses an account; `both`, tasks and a devbox; `refused`, writes
  * refused; `failed`, a listing that fails; `off`, no card. In the form, a
  * server whose name ends in `.lan` is refused as private.
+ *
+ * `VITE_MOCK_FORGE_FIRST=gitea` gives the connected and the unreadable state to
+ * Gitea/Forgejo instead of GitLab; `github` with `problems` leaves it without access.
  */
 const MOCK_FORGE = process.env.VITE_MOCK_FORGE ?? '';
 const mockForgeRow = (forge: string, label: string, address: string) => ({
@@ -9681,6 +9684,7 @@ const mockForgeAccounts = {
   forges: [
     mockForgeRow('gitlab', 'GitLab', 'https://gitlab.com'),
     mockForgeRow('github', 'GitHub', 'https://github.com'),
+    mockForgeRow('gitea', 'Gitea/Forgejo', ''),
   ],
   identity: null as { name: string; email: string } | null,
   used_in: { tasks: MOCK_FORGE !== 'devbox', devbox: ['devbox', 'both'].includes(MOCK_FORGE) },
@@ -9692,17 +9696,23 @@ const mockForgeAccounts = {
 };
 const mockForgeGrant = () =>
   mockForgeAccounts.used_in.tasks && mockForgeAccounts.broker_enabled ? true : null;
+const mockForgeFirst = Math.max(
+  0,
+  mockForgeAccounts.forges.findIndex((f) => f.forge === process.env.VITE_MOCK_FORGE_FIRST),
+);
+const mockForgeAt = (n: number) =>
+  mockForgeAccounts.forges[(mockForgeFirst + n) % mockForgeAccounts.forges.length];
 if (MOCK_FORGE === 'problems') {
-  mockForgeAccounts.forges[0].state = 'unreadable';
-  Object.assign(mockForgeAccounts.forges[1], {
+  mockForgeAt(0).state = 'unreadable';
+  Object.assign(mockForgeAt(1), {
     state: 'connected',
-    url: 'https://github.com',
+    url: mockForgeAt(1).default_url || 'https://code.example.com',
     username: 'alice',
     has_grant: false,
   });
   mockForgeAccounts.identity = { name: 'Alice Novak', email: 'alice@example.com' };
 } else {
-  Object.assign(mockForgeAccounts.forges[0], {
+  Object.assign(mockForgeAt(0), {
     state: 'connected',
     url: 'https://git.example.com',
     username: 'alice-bot',

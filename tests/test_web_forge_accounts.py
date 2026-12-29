@@ -198,7 +198,7 @@ async def test_one_user_neither_reads_nor_changes_anothers_account(http, forges)
     await login(http, "bob")
 
     page = await http.get(BASE, params={"user": "alice", "user_id": "alice"})
-    assert [row["state"] for row in page.json()["forges"]] == ["none", "none"]
+    assert [row["state"] for row in page.json()["forges"]] == ["none"] * 3
     assert page.json()["identity"] is None
     assert "alice-git" not in page.text and "alice@example.com" not in page.text
 
@@ -225,6 +225,9 @@ async def test_the_page_before_and_after_connecting(http, forges):
              "default_owner": "", "reviewer": "", "has_grant": None, "default_url": "https://forge.internal"},
             {"forge": "github", "label": "GitHub", "state": "none", "url": "", "username": "",
              "default_owner": "", "reviewer": "", "has_grant": None, "default_url": "https://github.com"},
+            # No public server to start with, so the form's address is empty.
+            {"forge": "gitea", "label": "Gitea/Forgejo", "state": "none", "url": "", "username": "",
+             "default_owner": "", "reviewer": "", "has_grant": None, "default_url": ""},
         ],
         "identity": None, "used_in": {"tasks": True, "devbox": False},
         "broker_enabled": True, "refusal": "",
@@ -279,15 +282,17 @@ async def test_two_forges_cannot_share_a_server(http):
     assert (response.status_code, response.json()["reason"]) == (400, "host_taken")
 
 
-@pytest.mark.parametrize("url,offered", [
-    ("https://forge.internal/", "https://forge.internal"),
-    (f"https://robot:{OPERATOR_TOKEN}@forge.internal", "https://gitlab.com"),
-    ("http://forge.internal", "https://gitlab.com"),
-    ("", "https://gitlab.com"),
+@pytest.mark.parametrize("forge,url,offered", [
+    ("gitlab", "https://forge.internal/", "https://forge.internal"),
+    ("gitlab", f"https://robot:{OPERATOR_TOKEN}@forge.internal", "https://gitlab.com"),
+    ("gitlab", "http://forge.internal", "https://gitlab.com"),
+    ("gitlab", "", "https://gitlab.com"),
+    ("gitea", "https://forge.internal/", "https://forge.internal"),
+    ("gitea", "http://forge.internal", ""),
 ])
-async def test_the_address_a_form_starts_with(http, forges, url, offered):
-    forges.developer.gitlab_url = url
-    assert (await entry(http))["default_url"] == offered
+async def test_the_address_a_form_starts_with(http, forges, forge, url, offered):
+    setattr(forges.developer, f"{forge}_url", url)
+    assert (await entry(http, forge))["default_url"] == offered
 
 
 async def test_an_unreadable_account_asks_to_be_connected_again(http, forges, monkeypatch):
@@ -301,7 +306,7 @@ async def test_an_unreadable_account_asks_to_be_connected_again(http, forges, mo
     assert (await entry(http))["state"] == "none"
 
 
-@pytest.mark.parametrize("forge", ["gitea", "commit_identity", "GitLab", "nothing"])
+@pytest.mark.parametrize("forge", ["sourcehut", "commit_identity", "GitLab", "nothing"])
 async def test_a_forge_nobody_can_connect_is_not_found(http, forges, forge):
     for method in ("PUT", "DELETE"):
         response = await http.request(method, f"{BASE}/{forge}", json=account(), headers=ORIGIN)

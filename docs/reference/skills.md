@@ -12,7 +12,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 
 - **Who**: "Admins" are skills that others are not offered. "With `develop`" are for users an admin [lets write code](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user), and for admins.
 - **Loaded at once**: "Always" is with every task. A name in code is a [type of task](files/cron-md.md), or an ending of an attached file. For all others, the bot loads the skill when it needs it.
-- **Needs**: without it, the skill is not offered to anyone. For `contacts`, this is decided for each user.
+- **Needs**: without it, the skill is not offered to anyone. For `contacts` and `gitea`, this is decided for each user.
 
 | Skill | For | Who | Loaded at once | Needs |
 |---|---|---|---|---|
@@ -32,6 +32,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 | `email` | Reading and sending [mail](messaging/email.md), from the bot's mailbox and your own accounts | Everyone | `email`, `signup` | |
 | `feeds` | Your [feeds](modules/feeds.md) | Everyone | | |
 | `files` | Files in your workspace | Everyone | Always | |
+| `gitea` | Pull requests, issues and CI on [Gitea and Forgejo](#repositories) | With `develop` | | A Gitea or Forgejo account, or `gitea_url` |
 | `google_workspace` | Drive, Gmail, Docs, Sheets, Calendar and Chat, with [your Google account](google-workspace.md) | Everyone | | |
 | `health` | Your [health records](modules/health.md) | Everyone | | |
 | `heartbeat` | Setting up [health checks](files/heartbeat-md.md) in `HEARTBEAT.md` | Everyone | | |
@@ -169,13 +170,13 @@ What a skill can do is in its instructions. Ask the bot: "What can you do with t
 
 ## Repositories
 
-`developer` is for Git repositories on GitLab and GitHub. It needs [`[developer]`](configuration/integrations.md#developer) with `repos_dir`, and the permission `develop`, which admins have and [give to others](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user). Each user has repositories of their own on the server, and no other user's tasks see them. A task works with the [Git account](../how-to/connect/connect-a-git-account.md) of the user it runs for, and without one it reads public repositories only.
+`developer` is for Git repositories on GitLab, GitHub, Gitea and Forgejo. It needs [`[developer]`](configuration/integrations.md#developer) with `repos_dir`, and the permission `develop`, which admins have and [give to others](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user). Each user has repositories of their own on the server, and no other user's tasks see them. A task works with the [Git account](../how-to/connect/connect-a-git-account.md) of the user it runs for, and without one it reads public repositories only.
 
 | | |
 |---|---|
 | Clones | `istota-dev` makes the bot's clones and worktrees, prints files from the remote, and checks a repository before a push. It adds no rights. A repository with a credential in its Git configuration is refused, with exit status 3 and the name of the setting |
-| `gh` and `glab` | The real programs, behind a check that refuses some commands and passes the token along. Refused is what deletes or changes a project as a whole. It is there against accidents. [Two settings](configuration/integrations.md#developer) change the list |
-| Token | GitLab: `api`. GitHub: `repo`. With less, the commands of the forge fail |
+| `gh`, `glab` and `tea` | The real programs, behind a check that refuses some commands and passes the token along. Refused is what deletes or changes a project as a whole. It is there against accidents. [Two settings](configuration/integrations.md#developer) change the list |
+| Token | GitLab: `api`. GitHub: `repo`. Gitea and Forgejo: `repository` and `issue`, each with "Read and write". With less, the commands of the forge fail |
 | Reviewer | The one you name in the request, else the one of your Git account |
 | Review | When you ask for one, or your [workflow](../how-to/extend/set-your-developer-workflow.md) does. A second model reads the change and what surrounds it. It says what it is sure of and what not. Without a review, a merge request still opens, and says that there was none |
 

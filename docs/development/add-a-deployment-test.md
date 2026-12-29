@@ -10,7 +10,7 @@ Ask what the feature needs in order to run as it does in production. Where two s
 
 | Subject | Tier | Why |
 | --- | --- | --- |
-| The forge programs | `smoke` | A forge is HTTP and git over HTTP, and a stub speaks both |
+| The forge programs | `smoke` | A forge is HTTP and git over HTTP, and a stub speaks both. What `tea` does on a Forgejo is tested on a real one |
 | ntfy | `smoke` | One request with headers. A stub records them better than a server would |
 | Feeds | `smoke` | Documents over HTTP, and the conditional requests a stub can answer on purpose |
 | What a sandboxed task can see | `smoke` | The cheapest stack with the shipped sandbox |

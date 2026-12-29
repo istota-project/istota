@@ -96,17 +96,17 @@ A `skip` is not a pass. Some of the forge checks skip when no user has connected
 
 ## Developer
 
-These skip when `[developer]` is off. The first three also skip while no user has connected a Git account and `[developer]` holds no token that is still to be copied to the users.
+These skip when `[developer]` is off. The first three also skip while no user has connected a Git account and `[developer]` holds no token that is still to be copied to the users. What they say about `tea`, the Gitea and Forgejo client, skips while no user has connected an account there.
 
 | Check | What it answers |
 |---|---|
-| `developer.forge_binaries` | The `gh` and `glab` binaries the wrapper runs exist and are executable. *image* |
-| `developer.forge_config_drift` | The configured forge binary path is the one that resolves |
-| `developer.forge_wrapper_shadowing` | Nothing resolves `gh` or `glab` by name to an unexpected binary. *image* |
+| `developer.forge_binaries` | The `gh`, `glab` and `tea` binaries the wrapper runs exist and are executable. *image* |
+| `developer.forge_config_drift` | The configured forge binary path is the one that resolves. A config that does not name `tea_bin_path` passes when `tea` is found |
+| `developer.forge_wrapper_shadowing` | Nothing resolves `gh`, `glab` or `tea` by name to an unexpected binary. *image* |
 | `developer.forge_policy` | Every `forge_cli_permit` entry matches a rule |
 | `developer.forge_accounts` | Every saved Git account can be read, and each server on a private address has a `developer` grant in `[private_hosts]`. It also warns about a token in `[developer]` that was copied to the users and can be removed, or that cannot be copied because its address is not https or there is no master key. It names users, forges and hosts, and no token |
 | `developer.gitlab_reviewer` | The reviewer in each user's GitLab account is a username `glab` can resolve |
-| `developer.forge_transport` | `[developer] gitlab_url` and `github_url` are https, which an account needs, and hold no credential |
+| `developer.forge_transport` | `[developer] gitlab_url`, `github_url` and, if set, `gitea_url` are https, which an account needs, and hold no credential |
 | `developer.repos_layout` | Clones are in the per-user layout the daemon reads |
 | `developer.container` | The development container's backend, transport, identity and the rest of what fails silently, as separate results |
 

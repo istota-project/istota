@@ -41,10 +41,9 @@ DEFAULT_FORGE_LIB = "/usr/local/lib/istota_forge"
 DEFAULT_ETC = "/etc/istota-forge"
 
 
-def section(forge, name: str, forge_lib: str, etc: str) -> dict:
-    binary = "gh" if name == forge.FORGE_GITHUB else "glab"
+def section(cli, name: str, binary: str, forge_lib: str, etc: str) -> dict:
     # Baseline only — see the module docstring on extra_denied / permit.
-    built = forge.build_policy(name)
+    built = cli.build_policy(name)
     built["real_bin"] = f"{forge_lib}/{binary}"
     built["config_dir"] = f"{etc}/{binary}"
     # Pinned at an empty, root-owned directory: gh dispatches an unknown first
@@ -66,12 +65,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     sys.path.insert(0, args.forge_lib)
-    import istota_forge_cli as forge
+    import istota_forge_cli as cli
 
     out = f"{args.etc}/policy.json"
     policy = {
-        forge.FORGE_GITHUB: section(forge, forge.FORGE_GITHUB, args.forge_lib, args.etc),
-        forge.FORGE_GITLAB: section(forge, forge.FORGE_GITLAB, args.forge_lib, args.etc),
+        forge.name: section(cli, forge.name, forge.binary, args.forge_lib, args.etc)
+        for forge in cli.FORGES
     }
     with open(out, "w", encoding="utf-8") as fh:
         json.dump(policy, fh, indent=2, sort_keys=True)
@@ -84,9 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     # `real_bin` is the tell: baseline_policy never sets it, so its presence
     # proves the file was read rather than fallen back from. Checking
     # path_rules alone would pass on a fallback, since the baseline has those.
-    for name in (forge.FORGE_GITHUB, forge.FORGE_GITLAB):
-        binary = "gh" if name == forge.FORGE_GITHUB else "glab"
-        loaded = forge.load_policy(out, name)
+    for name, binary, _label in cli.FORGES:
+        loaded = cli.load_policy(out, name)
         if loaded.get("real_bin") != f"{args.forge_lib}/{binary}":
             print(
                 f"seed-forge-policy: {name} fell back to the baseline — "

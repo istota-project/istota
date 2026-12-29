@@ -22,6 +22,11 @@ describe('tokenPageUrl', () => {
       'https://github.com/',
       'https://github.com/settings/tokens/new?description=Istota&scopes=repo',
     ],
+    [
+      'gitea',
+      'https://example.com:3000/git/',
+      'https://example.com:3000/git/user/settings/applications',
+    ],
   ])('opens the page of the %s server at %s', (forge, address, page) => {
     expect(tokenPageUrl(forge, address)).toBe(page);
   });

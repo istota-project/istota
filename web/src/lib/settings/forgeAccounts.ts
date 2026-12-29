@@ -31,8 +31,14 @@ interface ForgeTerms {
   /** What the forge calls the account a repository belongs to. */
   owner: string;
   request: string;
-  /** The scope a token needs, and the page that makes one, below the server's address. */
-  token?: { scope: string; path: string; params: Record<string, string> };
+  /** What a token needs, and the page that makes one, below the server's address. */
+  token?: {
+    scopes: string[];
+    /** What to choose for each scope, on a page where that is a choice. */
+    level?: string;
+    path: string;
+    params?: Record<string, string>;
+  };
 }
 
 const TERMS: Record<string, ForgeTerms> = {
@@ -40,7 +46,7 @@ const TERMS: Record<string, ForgeTerms> = {
     owner: 'Default namespace',
     request: 'merge request',
     token: {
-      scope: 'api',
+      scopes: ['api'],
       path: '/-/user_settings/personal_access_tokens',
       params: { name: 'Istota', scopes: 'api' },
     },
@@ -49,9 +55,19 @@ const TERMS: Record<string, ForgeTerms> = {
     owner: 'Default owner',
     request: 'pull request',
     token: {
-      scope: 'repo',
+      scopes: ['repo'],
       path: '/settings/tokens/new',
       params: { description: 'Istota', scopes: 'repo' },
+    },
+  },
+  gitea: {
+    owner: 'Default owner',
+    request: 'pull request',
+    // The page takes no values from its address.
+    token: {
+      scopes: ['repository', 'issue'],
+      level: 'Read and write',
+      path: '/user/settings/applications',
     },
   },
 };

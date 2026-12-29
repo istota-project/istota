@@ -1714,6 +1714,8 @@ class TestDeveloperConfig:
         assert dev.github_username == ""
         assert dev.github_default_owner == ""
         assert dev.github_reviewer == ""
+        # There is no public default for the third forge.
+        assert dev.gitea_url == ""
         # The two REST endpoint allowlists are gone with the devbox proxy's
         # API actions — the real gh/glab run behind forge_cli.py instead.
         assert not hasattr(dev, "github_api_allowlist")
@@ -1723,6 +1725,7 @@ class TestDeveloperConfig:
         assert dev.forge_cli_permit == []
         assert dev.gh_bin_path == "/usr/local/bin/gh"
         assert dev.glab_bin_path == "/usr/local/bin/glab"
+        assert dev.tea_bin_path == "/usr/local/bin/tea"
         # `api_timeout_seconds` went with the devbox proxy's httpx client:
         # nothing makes a REST call of its own any more.
         assert not hasattr(dev, "api_timeout_seconds")
@@ -1804,6 +1807,23 @@ github_reviewer = "reviewer-user"
         assert cfg.developer.github_username == "botuser"
         assert cfg.developer.github_default_owner == "myorg"
         assert cfg.developer.github_reviewer == "reviewer-user"
+
+    def test_a_file_gives_gitea_an_address_and_no_account(self, tmp_path, monkeypatch, caplog):
+        """The account is a user's own, so the operator has nowhere to put one."""
+        monkeypatch.setenv("ISTOTA_DEVELOPER_GITEA_TOKEN", "from-the-environment")
+        account = ("gitea_token", "gitea_username", "gitea_default_owner", "gitea_reviewer")
+        config_file = tmp_path / "config.toml"
+        config_file.write_text("\n".join([
+            "[developer]", 'gitea_url = "https://git.example.com"', 'tea_bin_path = "/opt/tea"',
+            *(f'{key} = "from-the-file"' for key in account),
+        ]))
+        with caplog.at_level("WARNING", logger="istota.config"):
+            dev = load_config(config_file).developer
+        assert (dev.gitea_url, dev.tea_bin_path) == ("https://git.example.com", "/opt/tea")
+        assert [getattr(dev, key) for key in account] == ["", "", "", ""]
+        for key in account:
+            assert f"developer.{key}" in caplog.text
+        assert "from-the-file" not in caplog.text
 
     def test_load_gitlab_reviewer_from_toml(self, tmp_path):
         """ISSUE-289. `gitlab_reviewer` is the username `glab mr create
@@ -4042,7 +4062,7 @@ class TestTheDeveloperContainerBlock:
     @pytest.mark.parametrize(
         "interpreter",
         ["python", "python3", "python3.12", "sh", "bash", "env",
-         "git", "gh", "glab", "istota-skill"],
+         "git", "gh", "glab", "tea", "istota-skill"],
     )
     def test_the_sandboxs_own_machinery_cannot_be_shimmed(self, interpreter, caplog):
         """Each of these is machinery the sandbox itself runs, so shimming one

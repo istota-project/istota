@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING
 from istota.lib import local_models, toml_write
 from istota.lib.rclone_conf import webdav_remote_for
 from istota.lib.timezones import is_valid_timezone
+from istota.sandbox.forge_cli import FORGES
 
 if TYPE_CHECKING:
     from istota.config import EmailConfig
@@ -1261,8 +1262,7 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
         developer = {
             "enabled": True,
             "repos_dir": CONTAINER_REPOS_DIR,
-            "gh_bin_path": f"{CONTAINER_FORGE_DIR}/gh",
-            "glab_bin_path": f"{CONTAINER_FORGE_DIR}/glab",
+            **{f"{forge.binary}_bin_path": f"{CONTAINER_FORGE_DIR}/{forge.binary}" for forge in FORGES},
             "devbox_proxy_socket_dir": CONTAINER_DEVBOX_CRED_DIR,
             "container": {"exec_socket_dir": CONTAINER_DEVBOX_EXEC_DIR},
         }

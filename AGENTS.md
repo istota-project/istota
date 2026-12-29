@@ -176,7 +176,7 @@ src/istota/
 │   ├── shell_exec.py     # How a command string becomes a shell argv, with `pipefail` on → sandbox.md
 │   ├── process_group.py  # `kill_process_group(pid, sig)`: signal a subprocess and its descendants; `signal_task_worker` only in the scheduler's process → sandbox.md
 │   ├── peer_process.py   # Who connected to a Unix socket, and whether they descend from a task's root → sandbox.md
-│   ├── forge_cli.py      # The `gh` / `glab` wrapper: deny policy + server-side token injection → sandbox.md
+│   ├── forge_cli.py      # The `gh` / `glab` / `tea` wrapper: deny policy + server-side token injection → sandbox.md
 │   ├── guarded_http.py   # HTTP to a host somebody else chose: a request pinned to a checked address, and a guarded send with per-hop redirect checks → sandbox.md
 │   ├── service_http.py   # A user's own ntfy or Karakeep server through that guard: the address rule, the refusal text naming the grant, path quoting → sandbox.md
 │   ├── net_guard.py      # Whether an address is public: the SSRF rule shared by WebFetch and the wordpress skill → leaf-modules.md

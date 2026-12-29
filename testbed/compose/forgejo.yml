@@ -1,0 +1,48 @@
+# A real Forgejo beside the stack, for the `forgejo` profile.
+#
+# A harness addition, as `mail/mail.yml` is. `forge.yml` goes with it and makes
+# the daemon and its tasks trust the certificate, which is the same file.
+# `ForgejoService.compose_env()` names both paths.
+
+services:
+  forgejo:
+    # 17-rootless (17.0.5). The digest is the multi-arch index.
+    image: codeberg.org/forgejo/forgejo@sha256:721c0b67b67233cb5055ecd9203867aeb96a55d6a40b9011636649ee709ca9c9
+    hostname: forgejo
+    environment:
+      FORGEJO__server__PROTOCOL: https
+      FORGEJO__server__DOMAIN: forgejo
+      FORGEJO__server__ROOT_URL: https://forgejo:3000/
+      FORGEJO__server__CERT_FILE: /etc/forgejo-tls/server.crt
+      FORGEJO__server__KEY_FILE: /etc/forgejo-tls/server.key
+      FORGEJO__server__OFFLINE_MODE: "true"
+      FORGEJO__server__DISABLE_SSH: "true"
+      FORGEJO__server__START_SSH_SERVER: "false"
+      FORGEJO__database__DB_TYPE: sqlite3
+      FORGEJO__security__INSTALL_LOCK: "true"
+      FORGEJO__service__DISABLE_REGISTRATION: "true"
+      FORGEJO__cron_0X2E_update_0X5F_checker__ENABLED: "false"
+
+    # `exec` matters: the server learns of a push from a hook script in here, and
+    # git skips one it cannot run. A branch would land and no pull request or
+    # workflow run could follow.
+    tmpfs:
+      - /var/lib/gitea:uid=1000,gid=1000,mode=0755,exec
+
+    volumes:
+      - ${ISTOTA_TESTBED_FORGE_CERT:?the harness must export ISTOTA_TESTBED_FORGE_CERT}:/etc/forgejo-tls/server.crt:ro
+      - ${ISTOTA_TESTBED_FORGEJO_KEY:?the harness must export ISTOTA_TESTBED_FORGEJO_KEY}:/etc/forgejo-tls/server.key:ro
+
+    ports:
+      - "127.0.0.1::3000"
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--cacert", "/etc/forgejo-tls/server.crt", "https://localhost:3000/api/healthz"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  daemon:
+    depends_on:
+      forgejo:
+        condition: service_healthy

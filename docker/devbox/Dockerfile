@@ -182,7 +182,7 @@ WORKDIR /home/dev
 # the volume. Empty on a fresh box, which is correct — see Layer 4.
 ENV PATH="/home/dev/.cargo/bin:/home/dev/.local/bin:${PATH}"
 
-# Layer 5: forge CLIs. The real `gh` and `glab` live under
+# Layer 5: forge CLIs. The real `gh`, `glab` and `tea` live under
 # /usr/local/lib/istota_forge/ and are reached only through the wrapper — the
 # same src/istota/sandbox/forge_cli.py the sandbox uses, vendored here because Docker
 # cannot COPY from outside its build context (scripts/sync-devbox-lib.sh keeps
@@ -198,7 +198,7 @@ ENV PATH="/home/dev/.cargo/bin:/home/dev/.local/bin:${PATH}"
 #
 # Extracted from the .deb rather than installed with it: dpkg would put a
 # second, real `gh` at /usr/bin/gh, and the whole point is that the only `gh`
-# on PATH is the wrapper.
+# on PATH is the wrapper. `tea` is released as one static binary, no archive.
 #
 # The `dpkg-deb | tar` pipeline has no pipefail under Docker's default /bin/sh
 # (dash), so a dpkg-deb that fails partway leaves tar exiting 0 over a
@@ -209,7 +209,7 @@ ENV PATH="/home/dev/.cargo/bin:/home/dev/.local/bin:${PATH}"
 # Per-architecture assets and checksums, matching docker/istota/Dockerfile
 # exactly — same `dpkg --print-architecture` source, same case statement, same
 # refusal on an architecture with no pin (ISSUE-280). The two files pinning the
-# same six values is what `tests/test_docker_forge_clis.py` holds.
+# same values is what `tests/test_docker_forge_clis.py` holds.
 USER root
 ARG GH_VERSION=2.98.0
 ARG GH_DEB_SHA256_AMD64=f65a3fa2fa0eb2e97c445ee3f5e087a40aae03b64847f45a8f13805e504535d6
@@ -217,12 +217,17 @@ ARG GH_DEB_SHA256_ARM64=bbc4ac7964c2a091fd555cd1758d10a7cfcfdc472e405f0b0fb958f0
 ARG GLAB_VERSION=1.114.0
 ARG GLAB_DEB_SHA256_AMD64=6df680f88a2a45700d1dd6a08a44a74838473ef3dcc5cb1ad243f4d1fd704ad0
 ARG GLAB_DEB_SHA256_ARM64=c2bcb44cc10d849cccb879e687f3b9e102a3415c3d02f0cecfd9ce1442519350
+ARG TEA_VERSION=0.16.0
+ARG TEA_SHA256_AMD64=9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636
+ARG TEA_SHA256_ARM64=0e14a036322eeb1fc55e266acafeb8490e523ed99f9232034ae74861e2339879
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "${arch}" in \
-        amd64) gh_sha="${GH_DEB_SHA256_AMD64}"; glab_sha="${GLAB_DEB_SHA256_AMD64}" ;; \
-        arm64) gh_sha="${GH_DEB_SHA256_ARM64}"; glab_sha="${GLAB_DEB_SHA256_ARM64}" ;; \
-        *) echo "no pinned gh/glab checksum for ${arch}" >&2; exit 1 ;; \
+        amd64) gh_sha="${GH_DEB_SHA256_AMD64}"; glab_sha="${GLAB_DEB_SHA256_AMD64}"; \
+               tea_sha="${TEA_SHA256_AMD64}" ;; \
+        arm64) gh_sha="${GH_DEB_SHA256_ARM64}"; glab_sha="${GLAB_DEB_SHA256_ARM64}"; \
+               tea_sha="${TEA_SHA256_ARM64}" ;; \
+        *) echo "no pinned gh/glab/tea checksum for ${arch}" >&2; exit 1 ;; \
     esac; \
     mkdir -p /usr/local/lib/istota_forge; \
     curl -fsSL -o /tmp/gh.deb \
@@ -235,14 +240,19 @@ RUN set -eux; \
     echo "${glab_sha}  /tmp/glab.deb" | sha256sum -c -; \
     dpkg-deb --fsys-tarfile /tmp/glab.deb \
         | tar -xO ./usr/bin/glab > /usr/local/lib/istota_forge/glab; \
-    rm -f /tmp/gh.deb /tmp/glab.deb; \
+    curl -fsSL -o /tmp/tea \
+        "https://gitea.com/gitea/tea/releases/download/v${TEA_VERSION}/tea-${TEA_VERSION}-linux-${arch}"; \
+    echo "${tea_sha}  /tmp/tea" | sha256sum -c -; \
+    install -m 0755 /tmp/tea /usr/local/lib/istota_forge/tea; \
+    rm -f /tmp/gh.deb /tmp/glab.deb /tmp/tea; \
     chmod 0755 /usr/local/lib/istota_forge/gh /usr/local/lib/istota_forge/glab; \
     /usr/local/lib/istota_forge/gh --version; \
-    /usr/local/lib/istota_forge/glab --version
+    /usr/local/lib/istota_forge/glab --version; \
+    /usr/local/lib/istota_forge/tea --version
 
 # Layer 6: the wrapper, the credential helper, and the seeded CLI config.
 #
-# The wrapper is installed under four names. `gh` and `glab` are the live ones;
+# The wrapper is installed under five names. `gh`, `glab` and `tea` are live;
 # `github-api` and `gitlab-api` are the retired REST wrappers, kept so a cached
 # habit or an old CRON.md job gets the one-line explanation instead of "command
 # not found". forge_from_argv0 dispatches on argv[0], so these are copies
@@ -252,7 +262,7 @@ COPY lib/istota_forge_cli.py /usr/local/lib/istota_forge/istota_forge_cli.py
 COPY scripts/git-credential-istota /usr/local/bin/git-credential-istota
 COPY etc/gitconfig /etc/gitconfig
 RUN set -eux; \
-    for name in gh glab github-api gitlab-api; do \
+    for name in gh glab tea github-api gitlab-api; do \
         cp /usr/local/lib/istota_forge/istota_forge_cli.py "/usr/local/bin/$name"; \
         chmod 0755 "/usr/local/bin/$name"; \
     done; \
@@ -275,7 +285,7 @@ RUN set -eux; \
 # here is a boundary — the boundary in the devbox is the token's own scope, as
 # it already is for git. What the modes buy is the accident guard.
 #
-# Only the two `config.yml` files are chowned to `dev`, not the directories.
+# Only the `config.yml` files are chowned to `dev`, not the directories.
 # glab refuses to start unless config.yml is exactly 0600 *and* readable by
 # the running user, which root ownership cannot satisfy; the directories have
 # no such constraint, so they stay root-owned. Chowning the directories too
@@ -285,14 +295,20 @@ RUN set -eux; \
 #
 # Both behaviours are measured against the pinned versions, not assumed: glab
 # 1.114 runs fine with an empty 0600 config.yml and writes nothing back to it.
+#
+# tea reads `tea/config.yml` below the directory it is given, and with no file
+# there it reads `~/.tea/tea.yml` instead, which is in the writable volume.
 COPY scripts/seed-forge-policy /usr/local/lib/istota_forge/seed-forge-policy
 RUN set -eux; \
-    mkdir -p /etc/istota-forge/gh /etc/istota-forge/glab /etc/istota-forge/data; \
-    : > /etc/istota-forge/gh/config.yml; \
-    : > /etc/istota-forge/glab/config.yml; \
-    chown dev:dev /etc/istota-forge/gh/config.yml /etc/istota-forge/glab/config.yml; \
-    chmod 0755 /etc/istota-forge/gh /etc/istota-forge/glab; \
-    chmod 0600 /etc/istota-forge/gh/config.yml /etc/istota-forge/glab/config.yml; \
+    mkdir -p /etc/istota-forge/data; \
+    for dir in gh glab tea/tea; do \
+        mkdir -p "/etc/istota-forge/$dir"; \
+        : > "/etc/istota-forge/$dir/config.yml"; \
+        chown dev:dev "/etc/istota-forge/$dir/config.yml"; \
+        chmod 0600 "/etc/istota-forge/$dir/config.yml"; \
+        chmod 0755 "/etc/istota-forge/$dir"; \
+    done; \
+    chmod 0755 /etc/istota-forge/tea; \
     chmod 0555 /etc/istota-forge/data; \
     python3 /usr/local/lib/istota_forge/seed-forge-policy; \
     chmod 0644 /etc/istota-forge/policy.json

@@ -55,8 +55,8 @@ Your text decides how the bot works. It does not decide what it can reach:
 |---|---|
 | Tiers, tests, commits, reviews, reports, a merge or a merge request | Yes |
 | What the sandbox shows, which hosts can be reached, how long one command may run, where builds and tests run | No. These are set by the operator, and hold whatever the bot is told |
-| Whether the bot may push or merge at all | No. The rights of its token and the branch protection of GitHub or GitLab decide |
-| `gh` and `glab` commands that are refused, such as deleting a repository | No. The operator [can change the list](../../reference/configuration/integrations.md#developer). It is there against accidents |
+| Whether the bot may push or merge at all | No. The rights of its token and the branch protection of the server decide |
+| `gh`, `glab` and `tea` commands that are refused, such as deleting a repository | No. The operator [can change the list](../../reference/configuration/integrations.md#developer). It is there against accidents |
 | The rules for credentials and for deleting, the check of the project before a merge request, never editing a running install | No. The bot is told to report a conflict instead of following you. Here it is an instruction that holds, and not a wall |
 | The repository's own commit hooks | Not meant to be. The bot's clones have hooks in `.githooks` turned on. A rule that has to hold belongs in the forge's checks |
 

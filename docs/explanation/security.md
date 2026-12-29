@@ -33,7 +33,7 @@ A task sees its own user's folder, the folder of the room it runs in, the folder
 
 **The configuration is outside too.** The persona, the guidelines and the skills reach the model as text the daemon read, so a task has no need for the files.
 
-**Some of a task's own folder is read-only.** It holds the small programs that fetch credentials, and the rules for what `gh` and `glab` may do. If a task could replace those, it could catch a token on its next use or drop the rules. The same goes for the instructions the daemon writes for the task.
+**Some of a task's own folder is read-only.** It holds the small programs that fetch credentials, and the rules for what `gh`, `glab` and `tea` may do. If a task could replace those, it could catch a token on its next use or drop the rules. The same goes for the instructions the daemon writes for the task.
 
 **The `claude` program runs outside the sandbox**, because its own sign-in must not be inside. The tools that act on the machine run inside, and the program's own versions of them are turned off. Nothing in the sandbox holds that sign-in: not the environment, not a file, not a process the tools can look at.
 

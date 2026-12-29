@@ -52,6 +52,7 @@
 #   scripts/test-image-negative-control.sh browser-uid
 #   scripts/test-image-negative-control.sh plugins
 #   scripts/test-image-negative-control.sh tls-groups
+#   scripts/test-image-negative-control.sh forgejo
 #
 # The second form runs only the third half, the daemon container's run
 # contract (the one-deployment-shape spec's parity rows 1, 2, 3, 4, 5, 6, 8,
@@ -88,7 +89,9 @@
 # plugins' image witnesses against an image with the old plugins `.pth` put
 # back. The
 # fourteenth, `tls-groups`, runs the nginx key exchange witnesses against a
-# tls.conf whose groups are classical X25519 alone.
+# tls.conf whose groups are classical X25519 alone. The fifteenth, `forgejo`,
+# runs the smoke tier's real-Forgejo scenarios on the lean image without the
+# forge programs.
 #
 # No arrays anywhere: macOS ships bash 3.2, where `"${empty[@]}"` under `set -u`
 # is fatal, and this script's whole audience is a developer machine.
@@ -159,6 +162,11 @@ fi
 only_tls_groups=""
 if [ "$platform" = "tls-groups" ]; then
     only_tls_groups=1
+    platform=""
+fi
+only_forgejo=""
+if [ "$platform" = "forgejo" ]; then
+    only_forgejo=1
     platform=""
 fi
 only_browser_console=""
@@ -254,14 +262,18 @@ require_smoke_failures() {
     echo "[control] OK: run-contract/${control_name} turned every named witness red."
 }
 
-run_contract_half() {
-    # The lean image the smoke tier builds, by the same rule it uses.
-    lean_tag="$(uv run python -c '
+# The lean image the smoke tier builds, by the same rule it uses.
+lean_image() {
+    uv run python -c '
 import sys
 sys.path.insert(0, ".")
 from tests.conftest import lean_image_tag
 print(lean_image_tag())
-')"
+'
+}
+
+run_contract_half() {
+    lean_tag="$(lean_image)"
     echo
     echo "[control] run-contract: lean image ${lean_tag}"
     # Built by the smoke tier's own run rather than a second copy of its build,
@@ -528,6 +540,59 @@ cli_harness_half() {
 }
 
 # --------------------------------------------------------------------------
+# The real Forgejo. Every scenario that runs `tea` must go red on an image
+# without it, with the wrapper's own words. The one that uses git alone must
+# stay green, or the stack, the account or the server was what failed.
+
+FORGEJO_TESTS="tests/smoke/test_forgejo_e2e.py"
+
+forgejo_half() {
+    echo
+    echo "[control] forgejo: the lean image without /usr/local/lib/istota_forge"
+    forgejo_base="$(lean_image)"
+    if ! docker image inspect "$forgejo_base" >/dev/null 2>&1; then
+        echo "[control] not built yet — run \`ISTOTA_KEEP_TEST_IMAGES=1 uv run pytest -m smoke -n0 ${FORGEJO_TESTS}\` first." >&2
+        exit 2
+    fi
+    forgejo_tag="istota-test/no-forge:${forgejo_base##*:}"
+    docker build -q -f docker/test/Dockerfile.no-forge \
+        --build-arg "BASE=$forgejo_base" -t "$forgejo_tag" docker/test >/dev/null
+    forgejo_dir="$(mktemp -d)"
+    printf 'services:\n  daemon:\n    build: !reset null\n    image: %s\n' "$forgejo_tag" > "$forgejo_dir/no-forge.yml"
+    forgejo_out="$(mktemp)"
+    set +e
+    ISTOTA_TESTBED_CONTROL_OVERLAYS="$forgejo_dir/no-forge.yml" \
+        uv run pytest -m smoke -n0 -q --no-header -p no:randomly -rfEp "$FORGEJO_TESTS" 2>&1 | tee "$forgejo_out"
+    set -e
+    rm -rf "$forgejo_dir"
+
+    forgejo_missing=""
+    for test in TestAPullRequest::test_the_recipe_opens_one_with_a_reviewer \
+                TestAPullRequest::test_the_recipe_reads_and_merges_one \
+                TestARefusedVerb::test_the_repository_outlives_a_delete_the_token_allows \
+                TestCI::test_a_failed_status_and_a_run_are_read_back \
+                TestIssues::test_the_recipe_lists_opens_comments_and_closes \
+                TestTheAccount::test_doctor_finds_tea_once_an_account_is_connected; do
+        if ! grep -Fq "FAILED ${FORGEJO_TESTS}::${test}" "$forgejo_out"; then
+            forgejo_missing="${forgejo_missing} ${test}"
+        fi
+    done
+    forgejo_green=TestTheAccount::test_the_token_is_used_and_is_nowhere_in_the_task
+    if ! grep -Fq "PASSED ${FORGEJO_TESTS}::${forgejo_green}" "$forgejo_out"; then
+        forgejo_missing="${forgejo_missing} (not green: ${forgejo_green})"
+    fi
+    if ! grep -Fq "tea: cannot run" "$forgejo_out"; then
+        forgejo_missing="${forgejo_missing} (output never said: tea: cannot run)"
+    fi
+    rm -f "$forgejo_out"
+    if [ -n "$forgejo_missing" ]; then
+        echo "[control] FAILED: forgejo, without the forge programs:${forgejo_missing}"
+        exit 1
+    fi
+    echo "[control] OK: forgejo turned every scenario that uses tea red, and no other."
+}
+
+# --------------------------------------------------------------------------
 # The CLI credential witness (cli-brain-tools-only-path spec, Stage 6). A smoke
 # test: a live task in the shipped image, on the tool harness, probing for the
 # CLI's credential from the model's Bash. The control has the fake `claude`
@@ -647,12 +712,7 @@ cli_witness_half() {
 
     echo
     echo "[control] cli-witness: an image with the tool server's credential strip removed"
-    strip_base="$(uv run python -c '
-import sys
-sys.path.insert(0, ".")
-from tests.conftest import lean_image_tag
-print(lean_image_tag())
-')"
+    strip_base="$(lean_image)"
     if ! docker image inspect "$strip_base" >/dev/null 2>&1; then
         echo "[control] not built yet — run \`uv run pytest -m smoke -n0 tests/smoke/test_cli_credential_unreachable.py\` first." >&2
         exit 2
@@ -1120,6 +1180,10 @@ if [ -n "$only_run_contract" ]; then
     run_contract_half
     exit 0
 fi
+if [ -n "$only_forgejo" ]; then
+    forgejo_half
+    exit 0
+fi
 if [ -n "$only_browser_console" ]; then
     browser_console_half
     exit 0
@@ -1362,10 +1426,13 @@ run_devbox_control \
     "the forge binaries are gone, so the version assertions cannot pass" \
     "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_binary_is_present_and_runs[gh]" \
     "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_binary_is_present_and_runs[glab]" \
+    "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_binary_is_present_and_runs[tea]" \
     "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_installed_version_matches_this_images_pin[gh-GH_VERSION]" \
     "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_installed_version_matches_this_images_pin[glab-GLAB_VERSION]" \
+    "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_installed_version_matches_this_images_pin[tea-TEA_VERSION]" \
     "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_two_images_ship_the_same_version[gh-GH_VERSION]" \
-    "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_two_images_ship_the_same_version[glab-GLAB_VERSION]"
+    "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_two_images_ship_the_same_version[glab-GLAB_VERSION]" \
+    "${DEVBOX_TESTS}::TestTheForgeBinariesMatchTheMainImage::test_the_two_images_ship_the_same_version[tea-TEA_VERSION]"
 
 run_devbox_control \
     "devbox-stale-wrapper" \
@@ -1376,9 +1443,10 @@ run_devbox_control \
 run_devbox_control \
     "devbox-real-binary-on-path" \
     "Dockerfile.devbox-real-binary-on-path" \
-    "gh and glab on PATH are the real CLIs, so what resolves is not the wrapper" \
+    "gh, glab and tea on PATH are the real CLIs, so what resolves is not the wrapper" \
     "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_what_resolves_is_the_python_wrapper_not_a_real_binary[gh]" \
-    "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_what_resolves_is_the_python_wrapper_not_a_real_binary[glab]"
+    "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_what_resolves_is_the_python_wrapper_not_a_real_binary[glab]" \
+    "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_what_resolves_is_the_python_wrapper_not_a_real_binary[tea]"
 
 # The fourth exists because the first three left four of the thirteen
 # assertions untouched — two with no control at all, and two that only ever
@@ -1389,8 +1457,10 @@ run_devbox_control \
     "the forge dir is on PATH, so the name resolves ahead of the wrapper" \
     "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_the_name_resolves_to_the_wrapper[gh]" \
     "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_the_name_resolves_to_the_wrapper[glab]" \
+    "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_the_name_resolves_to_the_wrapper[tea]" \
     "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_the_real_binary_is_off_path[gh]" \
-    "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_the_real_binary_is_off_path[glab]"
+    "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_the_real_binary_is_off_path[glab]" \
+    "${DEVBOX_TESTS}::TestTheWrapperIsWhatResolvesByName::test_the_real_binary_is_off_path[tea]"
 
 
 # --------------------------------------------------------------------------
@@ -1502,6 +1572,7 @@ echo "[control] The six without one all fail closed; the header says which."
 # amd64 run of this script leaves it to the native one. So does row 12's.
 if [ -z "$platform" ] && [ -z "$only_devbox" ]; then
     run_contract_half
+    forgejo_half
     secrets_half
     cli_harness_half
     cli_witness_half
