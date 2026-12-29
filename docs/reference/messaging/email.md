@@ -61,7 +61,7 @@ Attachments of other mail are saved in the user's `inbox/`.
 
 ### The trusted list
 
-A user's own list in Preferences takes addresses and patterns, such as `*@example.com`. `!trust` adds one exact address. The list goes by the From address. It counts in two directions: mail from these people runs without a question, and mail to them goes out without approval, unless all outgoing mail is approved.
+A user's own list in Settings > Email takes addresses and patterns, such as `*@example.com`. `!trust` adds one exact address. The list goes by the From address. It counts in two directions: mail from these people runs without a question, and mail to them goes out without approval, unless all outgoing mail is approved.
 
 A pattern that matches everything (`*`) ends both checks for that user. Istota logs it, and `istota doctor` counts the users who have one.
 
@@ -98,7 +98,7 @@ Apart from flags, the bot can report suspicious content in a mail to the user. T
 
 Who the mail goes to decides, not what it says. One recipient in To, Cc or Bcc who does not clear holds the whole mail.
 
-| Setting | In Preferences | Goes out at once when every recipient is |
+| Setting | In Settings > Email | Goes out at once when every recipient is |
 |---|---|---|
 | `all` | Approve all outgoing mail | One of the user's own addresses |
 | `untrusted` | Approve mail to untrusted recipients | An own address, or on the trusted list |
@@ -207,7 +207,7 @@ Mail between a user and the bot alone is one room of the user's. Their first mai
 
 | | An IMAP account | Gmail |
 |---|---|---|
-| Connected with | Server and password, in Settings > Connections or [`istota mail-account`](../cli/istota.md) | [Google](../google-workspace.md), with Gmail |
+| Connected with | Server and password, in Settings > Email or [`istota mail-account`](../cli/istota.md) | [Google](../google-workspace.md), with Gmail |
 | Name | Chosen by the user | `gmail` |
 | Read only or read and send | "Allow sending" | The Gmail access level. Sending needs `gmail.modify` in the operator's [`scopes`](../configuration/integrations.md#google_workspace) |
 | Delete | No | To the trash, after the user confirms |

@@ -42,7 +42,7 @@ The Files page shows folders. To link one file so it opens directly, use the cha
 - Chat: `{web_url}/chat`
 - Files: `{web_url}/files`
 - Groups: `{web_url}/groups`
-- Settings: `{web_url}/settings` (profile and account), `{web_url}/settings/preferences`, `{web_url}/settings/notifications`, `{web_url}/settings/delivery`, `{web_url}/settings/connections` (connected services and accounts), `{web_url}/settings/credentials`, `{web_url}/settings/devices`, `{web_url}/settings/jobs` (scheduled jobs), `{web_url}/settings/assignments`, `{web_url}/settings/network` (network access), `{web_url}/settings/wallet`, `{web_url}/settings/plugins`
+- Settings: `{web_url}/settings` (profile and account), `{web_url}/settings/preferences`, `{web_url}/settings/email` (mail settings and connected mail accounts), `{web_url}/settings/notifications`, `{web_url}/settings/delivery`, `{web_url}/settings/connections` (connected services), `{web_url}/settings/credentials`, `{web_url}/settings/devices`, `{web_url}/settings/jobs` (scheduled jobs), `{web_url}/settings/assignments`, `{web_url}/settings/network` (network access), `{web_url}/settings/wallet`, `{web_url}/settings/plugins`
 
 The pages below belong to modules a user can switch off, and this list holds only the ones switched on for {user_id}. A module missing here is off for them, so do not link its pages. In a shared room another member may have different modules on.
 

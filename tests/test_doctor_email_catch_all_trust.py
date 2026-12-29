@@ -46,7 +46,7 @@ def test_with_the_floor_off_the_remedy_points_at_settings():
 
     remedy = _check(config).remedy
 
-    assert "Sending mail" in remedy
+    assert "Settings, Email, Sending mail" in remedy
     assert "outbound_approval_floor" not in remedy
     assert "unknown senders answered" in remedy
 

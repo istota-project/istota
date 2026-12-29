@@ -464,7 +464,7 @@ istota mail-account test   USER SLUG         # sign in to IMAP, and to SMTP when
 istota mail-account remove USER SLUG         # with its passwords and waiting drafts
 ```
 
-The accounts that a user connects under Settings > Connections. `SLUG` is the account's short name. An option you leave out keeps its value, and a renamed account keeps its passwords. A password is read from stdin only. `test` exits 1 when a sign-in fails. The user must be configured.
+The accounts that a user connects under Settings > Email. `SLUG` is the account's short name. An option you leave out keeps its value, and a renamed account keeps its passwords. A password is read from stdin only. `test` exits 1 when a sign-in fails. The user must be configured.
 
 ## WhatsApp
 

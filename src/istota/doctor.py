@@ -12052,7 +12052,7 @@ def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
     if floor == "off":
         unheld = (
             "A user who wants mail to go out without approval can choose that in "
-            "Settings, Preferences, Sending mail."
+            "Settings, Email, Sending mail."
         )
     else:
         # Settings offers only levels at or above the floor, so unheld mail is
@@ -12062,7 +12062,7 @@ def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
             "unheld mail in Settings. To allow it, set `[email] "
             'outbound_approval_floor = "off"` (and `outbound_approval_default` '
             "to keep everyone else held), then the user can choose it in "
-            "Settings, Preferences, Sending mail."
+            "Settings, Email, Sending mail."
         )
     return CheckResult(
         name, WARN,
@@ -12071,7 +12071,7 @@ def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
         remedy=(
             "A catch-all trusted sender skips the inbound gate and the outbound "
             f"approval for every address. {unheld} A user who wants unknown "
-            "senders answered can choose that in Settings, Preferences, instead "
+            "senders answered can choose that in Settings, Email, instead "
             "of a catch-all trusted sender. Narrow the pattern otherwise."
         ),
         scope=DEPLOYMENT,

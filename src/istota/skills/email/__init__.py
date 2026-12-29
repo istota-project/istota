@@ -1989,7 +1989,7 @@ def _bot_box() -> EmailConfig:
 # --- Connected mail accounts ----------------------------------------------
 #
 # `--account <slug>` reads a mailbox the user connected under Settings >
-# Connections. The row is read here, scoped by `ISTOTA_USER_ID`; the password
+# Email. The row is read here, scoped by `ISTOTA_USER_ID`; the password
 # comes over the invocation's private credential channel, which refuses
 # anything but this user's own account, for this skill, on a turn this user
 # wrote. There is no implicit default: a bare verb is the bot box or an error.
@@ -2158,7 +2158,7 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
         raise AccountError(
             "account_disabled",
             f"The {slug} account is turned off. The user can turn it back on "
-            "under Settings > Connections.", slug,
+            "under Settings > Email.", slug,
         )
     permission = _effective_permission(row, app_config)
     if (purpose == "send" or changes) and permission != "read_send":
@@ -2169,7 +2169,7 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
         raise AccountError(
             "password_missing",
             f"The {slug} account has no password set. The user can set it "
-            "under Settings > Connections.", slug,
+            "under Settings > Email.", slug,
         )
     login = _fetch_login(row.id, slug, purpose)
     config = account_email_config(
@@ -2480,7 +2480,7 @@ _CONNECT_MESSAGES = {
     ),
     "auth_failed": (
         "The {slug} account's server refused the sign-in. The user can check "
-        "the username and password under Settings > Connections."
+        "the username and password under Settings > Email."
     ),
     "timeout": "The {slug} account's server did not answer in time.",
 }

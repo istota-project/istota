@@ -66,7 +66,7 @@ If your operator has [set up the sender check](../connect/set-up-the-bot-mailbox
 
 **For everything that goes out:**
 
-1. Open Settings > Preferences, and find the card Sending mail.
+1. Open Settings > Email, and find the card Sending mail.
 2. Choose under Approval:
 
    | Choice | What still waits |

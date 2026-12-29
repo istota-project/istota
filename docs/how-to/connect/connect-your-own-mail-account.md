@@ -25,9 +25,9 @@ To take it away again, disconnect Google on the same card, or lower the Gmail ac
 
 You need the names of your provider's IMAP and SMTP servers, and your password. Many providers want an app password, which you make in your account there. Microsoft 365 and Outlook.com cannot be connected, because they take no password for this.
 
-1. Open Settings > Connections. Under Mail accounts, choose Add account.
+1. Open Settings > Email. Under Mail accounts, choose Add account.
 
-   If there is no such card, your operator has turned it off.
+   If there is no such button, your operator has turned it off.
 
 2. Enter a label and a short name, such as `work`. The short name is what you and the bot call the mailbox. `bot` and `gmail` are taken.
 3. Under "Incoming mail (IMAP)", enter the server, the user name and the password. Leave security, port and folder as they are, unless your provider says otherwise.

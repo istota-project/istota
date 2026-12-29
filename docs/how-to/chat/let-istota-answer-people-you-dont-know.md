@@ -20,7 +20,7 @@ Ask your operator whether [the sender check](../connect/set-up-the-bot-mailbox.m
 
 ## Turn it on
 
-1. Open Settings > Preferences, and find the card Mail from other people.
+1. Open Settings > Email, and find the card Mail from other people.
 2. Under "Mail from people you don't know", choose "Answer without asking".
 3. Under "Your profile on correspondents' turns", decide whether the bot has your profile, `USER.md`, and your additions to skills when it answers mail that other people wrote. **What is in there, a sender can ask for.** "Use the default" leaves it out as long as you answer strangers. The setting applies to people you know as well.
 4. Save.

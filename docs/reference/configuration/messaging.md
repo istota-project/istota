@@ -113,7 +113,7 @@ A value of `catchall_domain` or of this table that cannot be used is replaced wi
 
 ## `[mail_accounts]`
 
-Mail accounts that users connect themselves in Settings > Connections, or an operator with `istota mail-account`. A server on a private address needs a `mail_accounts` grant in [`[private_hosts]`](core.md#private_hosts).
+Mail accounts that users connect themselves in Settings > Email, or an operator with `istota mail-account`. A server on a private address needs a `mail_accounts` grant in [`[private_hosts]`](core.md#private_hosts).
 
 | Setting | Default | Description |
 |---|---|---|
