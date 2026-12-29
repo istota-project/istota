@@ -97,7 +97,7 @@ describe('briefings settings first load', () => {
       return el as HTMLElement;
     });
     expect(failure.textContent).toContain('Schedules unavailable');
-    expect(container.querySelector('.banner')).toBeNull();
+    expect(container.querySelector('.banner, .load-failure')).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Schedule and delivery' })).toBeNull();
     expect(get(headerSave)).toBeNull();
 
@@ -194,7 +194,7 @@ describe('briefings settings first load', () => {
     expect(screen.queryByRole('checkbox', { name: /Send as HTML/ })).toBeNull();
     expect(get(headerSave)).toBeNull();
 
-    const alert = message.closest('.banner') as HTMLElement;
+    const alert = message.closest('.load-failure') as HTMLElement;
     await fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
     const toggle = await screen.findByRole('checkbox', { name: /Send as HTML/ });
     expect((toggle as HTMLInputElement).checked).toBe(false);
