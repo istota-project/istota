@@ -58,7 +58,7 @@ HELD_STATUS = "pending_confirmation"
 # How much of the gate's own message survives into the notification body. The
 # title already carries the one-line label; this is the rest of what was asked.
 _BODY_CHARS = 400
-# How much of a parked answer the bell shows, counted from its end.
+# How much of a parked answer, or of its request, the bell shows.
 _QUESTION_CHARS = 1500
 # How much of a question asked above that end is put in front of it.
 _LEAD_CHARS = 300
@@ -132,13 +132,62 @@ def body_for(confirmation_prompt: str | None) -> str:
     return flatten(confirmation_prompt or "")[:_BODY_CHARS]
 
 
-def question_for(answer: str | None) -> str:
+def question_for(
+    answer: str | None, *, action: str | None = None, shown_in_room: bool = False,
+) -> str:
     """What the bell shows of the answer a task parked on (#1526).
 
-    The park stores the whole answer and its question usually closes it, so a
-    long one is cut at its start. An answer can also ask first and put a draft
-    under the question; the paragraph that asks then leads. Lines and `* _ ~`
-    are kept, as in any body: the text can name a path or a command.
+    The request alone, as the approval card has it, with "…" for the answer
+    above it, or only that where the declared ``action`` alone says what was
+    asked for (#1545). The end of the answer instead where the request is not
+    enough to approve on: it may be about the text above it, or no room shows
+    that text (``shown_in_room``).
+    """
+    from istota.lib import approval_question
+
+    answer = answer or ""
+    span = approval_question.asking_span(answer, action)
+    if (shown_in_room and (span or action)
+            and not approval_question.relies_on_text_above(answer, action)):
+        start, end = span or (len(answer), len(answer))
+        text = _request_text(answer[start:end])
+        if text is not None:
+            return f"…\n{text}".rstrip() if answer[:start].strip() else text
+    listed = (None if approval_question.may_mean_the_list(answer, action)
+              else approval_question.source_list_start(answer, action))
+    return _end_of_answer(answer[:listed])
+
+
+def _request_text(request: str) -> str | None:
+    """The request, cut at its end, or None where that would cut the question."""
+    from istota.lib.approval_question import prose_paragraphs
+
+    from .task_alert import flatten_body
+
+    text = flatten_body(request)
+    if len(text) <= _QUESTION_CHARS:
+        return text
+    # The paragraph that asks comes first, and its question can close it.
+    asking = flatten_body(prose_paragraphs(request)[0])
+    if len(asking) > _QUESTION_CHARS:
+        return None
+    return f"{text[:max(len(asking), _cut_after(text))]}\n…"
+
+
+def _cut_after(text: str) -> int:
+    """Where to end a text cut at its end: a line break near the cap, else a space."""
+    for separator in ("\n", " "):
+        found = text.rfind(separator, _QUESTION_CHARS * 3 // 4, _QUESTION_CHARS)
+        if found != -1:
+            return found
+    return _QUESTION_CHARS
+
+
+def _end_of_answer(answer: str) -> str:
+    """An answer's end, since its question usually closes it. One that asks
+    first and puts a draft under the question has the paragraph that asks in
+    front. Lines and `* _ ~` are kept, as in any body: the text can name a path
+    or a command.
     """
     from istota.lib.approval_question import asking_paragraph
 
@@ -156,15 +205,30 @@ def question_for(answer: str | None) -> str:
             cut = found + 1
             break
     tail = text[cut:]
-    asking = flatten_body(asking_paragraph(answer or ""))[-_LEAD_CHARS:].lstrip()
+    asking = flatten_body(asking_paragraph(answer))[-_LEAD_CHARS:].lstrip()
     if asking and asking not in tail:
         return f"{asking}\n…\n{tail}"
     return f"…\n{tail}"
 
 
-def _question_body(row: "NotificationRow", task) -> str:
-    render = body_for if row.params.get(_HELD_MAIL_PARAM) else question_for
-    return _with_declared_action(render(task.confirmation_prompt), task)
+def _question_body(conn: "sqlite3.Connection", row: "NotificationRow", task) -> str:
+    from istota.confirmations import declared_action, gates_of
+
+    from .task_alert import flatten_body
+
+    if row.params.get(_HELD_MAIL_PARAM):
+        text = body_for(task.confirmation_prompt)
+    elif task.whatsapp_confirmation_request_id or any(
+        gate.get("preview") is True for gate in gates_of(task.execution_trace)[-1:]
+    ):
+        # Somebody's exact words, which are what the user approves.
+        text = flatten_body(task.confirmation_prompt)
+    else:
+        text = question_for(
+            task.confirmation_prompt, action=declared_action(task),
+            shown_in_room=_open_room_shows_question(conn, row, task),
+        )
+    return _with_declared_action(text, task)
 
 
 def _with_declared_action(question: str, task) -> str:
@@ -279,10 +343,10 @@ def deep_link(room_token: str, task_id: int) -> str | None:
     return href if SAFE_PATH_RE.match(href) else None
 
 
-def _open_action(
+def _open_room(
     conn: "sqlite3.Connection", row: "NotificationRow", task,
-) -> "tuple[NotificationAction, ...]":
-    """Open, to the turn ``task`` asked from, or nothing (#1526).
+) -> str | None:
+    """The room Open leads to for ``task``, or None (#1526).
 
     The private room holding its question where there is one, else the room its
     own turn is stored in, else the room whose view draws the parked task. Only
@@ -290,7 +354,6 @@ def _open_action(
     its turn being withheld, so it gets none.
     """
     from istota import db
-    from istota.notifications.sources import NotificationAction
     from istota.rooms.private_replies import note_room_for_task
 
     user_id = row.user_id
@@ -302,17 +365,43 @@ def _open_action(
         rooms.append(task.conversation_token)
     for room in rooms:
         if (
-            room is None
-            or not db.is_room_member(conn, room, user_id)
-            or db.visible_room(conn, user_id, room) is None
+            room is not None
+            and db.is_room_member(conn, room, user_id)
+            and db.visible_room(conn, user_id, room) is not None
+            and deep_link(room, task.id) is not None
         ):
-            continue
-        href = deep_link(room, task.id)
-        if href is not None:
-            return (NotificationAction(
-                id="open", label="Open", kind="default", method="LINK", href=href,
-            ),)
-    return ()
+            return room
+    return None
+
+
+def _open_room_shows_question(
+    conn: "sqlite3.Connection", row: "NotificationRow", task,
+) -> bool:
+    """Whether Open leads to the question. An email thread's room has the turn
+    and not what the bot asked on it (#665), so there the bell is the only
+    place to read it."""
+    from istota import db
+    from istota.rooms.private_replies import parked_here
+
+    room = _open_room(conn, row, task)
+    return room is not None and (
+        db.task_shown_in_room(conn, task.id, row.user_id, room)
+        or any(parked.id == task.id for parked in parked_here(conn, room, row.user_id))
+    )
+
+
+def _open_action(
+    conn: "sqlite3.Connection", row: "NotificationRow", task,
+) -> "tuple[NotificationAction, ...]":
+    """Open, to the turn ``task`` asked from (:func:`_open_room`), or nothing."""
+    from istota.notifications.sources import NotificationAction
+
+    room = _open_room(conn, row, task)
+    if room is None:
+        return ()
+    return (NotificationAction(
+        id="open", label="Open", kind="default", method="LINK", href=deep_link(room, task.id),
+    ),)
 
 
 def bell_confirm_endpoint(task_id: int, digest: str) -> str:
@@ -323,10 +412,10 @@ def bell_confirm_endpoint(task_id: int, digest: str) -> str:
 def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
     """A relay question, room post or guest proposal waiting on its owner (#624).
 
-    Where a private room shows the preview, no Confirm: the bell offers the
+    Where a private room shows the preview, no Approve: the bell offers the
     link to that room, and the confirm route refuses an approval made anywhere
     else. Where none does (#633), the bell is the only place the preview can be
-    read, so it shows the whole of it and offers a Confirm in the detail view
+    read, so it shows the whole of it and offers an Approve in the detail view
     only, whose path carries the digest of the preview shown; the route refuses
     it once the preview has changed or a private room has appeared. The preview
     is fenced, as `relay_question` fences a question: this view reaches only
@@ -364,18 +453,18 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
                 id="open", label="Open", kind="primary", method="LINK", href=href,
             ))
     else:
-        body = f"For {label}. Confirm approves exactly the preview below."
+        body = f"For {label}. You approve exactly the preview below."
         if lines:
             body += "\n\n" + frame_untrusted(preview, "APPROVAL PREVIEW")
         digest = confirmations.preview_confirm_digest(conn, task)
         if digest is not None:
             actions.append(NotificationAction(
-                id="confirm", label="Confirm", kind="primary", method="POST",
+                id="confirm", label="Approve", kind="primary", method="POST",
                 endpoint=bell_confirm_endpoint(task.id, digest),
                 detail_only=True,
             ))
     actions.append(NotificationAction(
-        id="discard", label="Discard", kind="danger", method="POST",
+        id="discard", label="Decline", kind="danger", method="POST",
         endpoint=f"/chat/tasks/{task.id}/cancel",
     ))
     if not rooms:
@@ -428,7 +517,7 @@ class ConfirmationResolver:
             label = _TEXT_SURFACE_LABELS.get(by_text, by_text)
             # The question too: when its text did not arrive, the bell is
             # where the owed push sends the user to read it (#638).
-            question = _question_body(row, task)
+            question = _question_body(conn, row, task)
             reply = f"Reply by {label} to answer this question."
             return NotificationView(
                 title=_title(conn, row, task),
@@ -446,16 +535,16 @@ class ConfirmationResolver:
             title=_title(conn, row, task),
             body=(
                 flagged_body(row.body) if row.params.get(_FLAGGED_HOLD_PARAM)
-                else _question_body(row, task)
+                else _question_body(conn, row, task)
             ),
             severity=row.severity,
             actions=(
                 NotificationAction(
-                    id="confirm", label="Confirm", kind="primary", method="POST",
+                    id="confirm", label="Approve", kind="primary", method="POST",
                     endpoint=f"/chat/tasks/{task_id}/confirm",
                 ),
                 NotificationAction(
-                    id="discard", label="Discard", kind="danger", method="POST",
+                    id="discard", label="Decline", kind="danger", method="POST",
                     endpoint=f"/chat/tasks/{task_id}/cancel",
                 ),
                 *_open_action(conn, row, task),

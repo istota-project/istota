@@ -10340,7 +10340,7 @@ def run_cleanup_checks(config: Config) -> None:
             # The question is gone, so the inbox item is answered — by the
             # clock, which is what `resolved_by='system'` records. On this
             # connection, inside the transaction the expiry itself ran in.
-            # Closing it is what stops the panel offering a Confirm button for a
+            # Closing it is what stops the panel offering an Approve button for a
             # task that has already been cancelled.
             confirmation_source.resolve_for_task(
                 conn, task_info["user_id"], task_info["id"], by="system",
@@ -10356,8 +10356,8 @@ def run_cleanup_checks(config: Config) -> None:
             # dropped. A separate row rather than a reuse of the confirmation
             # one: they are different items with different lifecycles — the
             # confirmation closed, this one closes when the user reads it — and
-            # reopening a resolved row under the old key would put a Confirm
-            # button back on a cancelled task the moment a resolver lagged.
+            # reopening a resolved row under the old key would put an
+            # Approve button back on a cancelled task the moment a resolver lagged.
             expired_row = task_alert_source.write(
                 conn, task_info["user_id"],
                 dedup_key=task_alert_source.expired_key(task_info["id"]),

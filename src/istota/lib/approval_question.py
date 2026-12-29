@@ -308,18 +308,112 @@ def asking_paragraph(result: str) -> str | None:
     return found[1] if found else None
 
 
-def asking_part(result: str) -> str | None:
-    """The end of a parked answer from its `asking_paragraph` on: the request
-    and whatever is put up under it. What comes before is the answer proper.
-    A declared ask can name its action nowhere in the words ("Okay to go
-    ahead with these?"), so any question near the end will do. None for an
-    answer that ends on no question.
-    """
+def _placed_request(result: str) -> tuple[int, str] | None:
+    """The paragraph `asking_part` starts at, with its offset."""
     found = _placed_asking(result)
+    if found is not None:
+        return found
+    return next((p for p in reversed(_placed_closing(result)[-2:])
+                 if _question_sentences(p[1])), None)
+
+
+_CITED_LABEL_RE = re.compile(r"[\s#*_]*sources?\b", re.IGNORECASE)
+_ASKS_ABOUT_A_LIST_RE = re.compile(
+    r"\b(?:sources?|references?|links?|urls?|feeds?|pages?|sites?|below|following)\b",
+    re.IGNORECASE,
+)
+
+
+def source_list_start(result: str, action: str | None = None) -> int | None:
+    """Where the source list directly under the request starts, or None.
+
+    Stricter than `_drop_source_list`: what this names leaves the text a user
+    approves. So the list has a "Sources" label, nothing stands between it and
+    the request or after it (either could be a draft, with a list of its own),
+    and neither the request nor its declared ``action`` is about a list.
+    """
+    found = _placed_request(result)
+    placed = _placed_paragraphs(result)
+    dropped = placed[len(_drop_source_list(placed)):]
+    if found is None or not dropped or not _CITED_LABEL_RE.match(dropped[0][1]):
+        return None
+    start, paragraph = found
+    if (paragraph.rstrip(_TRAILING_CLOSERS).endswith(":")
+            or _ASKS_ABOUT_A_LIST_RE.search(f"{paragraph} {action or ''}")):
+        return None
+    listed = " ".join([paragraph, *(p for _, p in dropped)])
+    return dropped[0][0] if result[start:].split() == listed.split() else None
+
+
+def asking_span(result: str, action: str | None = None) -> tuple[int, int] | None:
+    """Where `asking_part` starts and ends in ``result``."""
+    found = _placed_request(result)
     if found is None:
-        found = next((p for p in reversed(_placed_closing(result)[-2:])
-                      if _question_sentences(p[1])), None)
-    return result[found[0]:] if found else None
+        return None
+    end = source_list_start(result, action)
+    if end is None:
+        return found[0], len(result)
+    return found[0], len(result[:end].rstrip())
+
+
+def asking_part(result: str, action: str | None = None) -> str | None:
+    """The end of a parked answer from its `asking_paragraph` on: the request
+    and whatever is put up under it, less a `source_list_start` list. What
+    comes before is the answer proper. A declared ask can name its action
+    nowhere in the words ("Okay to go ahead with these?"), so any question near
+    the end will do. None for an answer that ends on no question.
+    """
+    span = asking_span(result, action)
+    return result[span[0]:span[1]] if span else None
+
+
+# What a yes covers here is a text, a list or a command itself, and naming it
+# ("Send the mail to Bob") does not say what is in it.
+_TEXT_IS_APPROVED_RE = re.compile(
+    r"\b(?:send|post|publish|submit|shar|forward|repl(?:y|i)|e-?mail|messag|text|draft|"
+    r"writ|tell|answer|respond|notif(?:y|i)|invit|comment|upload|edit|"
+    r"command|script)(?:e|s|es|ed|ing)?\b|\b(?:changes|wording)\b",
+    re.IGNORECASE,
+)
+_POINTS_BACK_RE = re.compile(
+    r"\b(?:this|these|that|those|it|its|them|they|ones?|both|all|above)\b", re.IGNORECASE)
+_SEVERAL_RE = re.compile(r"\b(?:these|those|them|ones|both|all|each)\b", re.IGNORECASE)
+_NAMES_ACTION_RE = re.compile(
+    _OFFER_RE.pattern + r"\s+(?:go ahead and\s+)?(?!proceed\b|go ahead\b)\w", re.IGNORECASE)
+
+
+def relies_on_text_above(result: str, action: str | None = None) -> bool:
+    """Whether `asking_part` may leave out what a yes would be for.
+
+    "Shall I send this?" under a draft is approved for the draft, so a view that
+    shows only the request would hide it. False only for a request that names
+    its action in words this module knows and points at nothing, and for a
+    declared ``action`` like that where the answer asks nothing in words.
+    Everything else is True, which costs a longer text.
+    """
+    found = _placed_request(result)
+    start, paragraph = found or (len(result), "")
+    if not result[:start].strip():
+        return False
+    if any(_candidate_question(earlier) for earlier in prose_paragraphs(result[:start])):
+        return True
+    said = f"{paragraph} {action or ''}"
+    if (paragraph.rstrip(_TRAILING_CLOSERS).endswith(":") and result[start:].strip() != paragraph
+            and not re.search(r"\babove\b", said, re.IGNORECASE)):
+        return False
+    if _TEXT_IS_APPROVED_RE.search(said) or _POINTS_BACK_RE.search(said):
+        return True
+    if found is None:
+        return action is None
+    questions = _question_sentences(paragraph)
+    return not questions or not all(_NAMES_ACTION_RE.search(q) for q in questions)
+
+
+def may_mean_the_list(result: str, action: str | None = None) -> bool:
+    """Whether the request points at several things ("Shall I save these?"), so
+    that a source list under it can be what it is about."""
+    found = _placed_request(result)
+    return found is not None and _SEVERAL_RE.search(f"{found[1]} {action or ''}") is not None
 
 
 def approval_question_candidate(result: str, *, offers: bool = True) -> str | None:

@@ -143,7 +143,9 @@ class TestASourceListIsNotTheEnd:
         assert (approval_question_candidate(cited) is None) == (
             approval_question_candidate(plain) is None)
         assert asking_paragraph(cited) == question
-        assert asking_part(cited) == f"{question}\n\n{sources}"
+        # Only a list under the word itself is known to say where it came from.
+        shown = question if "Sources" in sources else f"{question}\n\n{sources}"
+        assert asking_part(cited) == shown
 
     @pytest.mark.parametrize("last", [
         "Shall I send [the note](https://example.com/n)?",

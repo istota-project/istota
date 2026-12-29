@@ -118,7 +118,7 @@ def own_mail_question(config, task_id: int, *, subject: str, minutes: int) -> st
     return (
         "A mail that says it is from you is waiting for your answer, because it could not be "
         f"checked that you sent it.\n\n{own_mail_answer_line(config, task_id)}\n"
-        "If you did not send it, discard it. "
+        "If you did not send it, decline it. "
         f"Without an answer it is cancelled after {minutes} minutes.\n\n"
         f"Task: #{task_id}\nSubject: {shown or '(no subject)'}"
     )
@@ -133,8 +133,8 @@ def own_mail_answer_line(config, task_id: int | None = None) -> str:
         how = f"Answer it with !confirm in {answer_places(config)}."
     else:
         how = (
-            f"To answer, sign in at {address} and open the bell at the top: Confirm runs it, "
-            "Discard cancels it."
+            f"To answer, sign in at {address} and open the bell at the top: Approve runs it, "
+            "Decline cancels it."
         )
     if not email_answers_available(config):
         return f"{how} An answer by email is not accepted here."

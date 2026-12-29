@@ -57,9 +57,11 @@ export type Segment =
 
 /** What a question's card keeps beside its text. */
 export interface GateRecord {
-  // The end of the text that asks, which is all the card shows of it; empty
+  // The part of the text that asks, which is all the card shows of it; empty
   // where only `action` says what was asked for. Absent: the whole text.
   question?: string;
+  // The source list under `question`, which then ends the text with it.
+  sources?: string;
   // The one action the park declared (#1345). Model-written.
   action?: string;
   outcome?: ApprovalOutcome;
@@ -227,9 +229,9 @@ export interface ChatMessage {
   confirmation?: boolean;
   // Who answers the parked question, per task, from the server
   // (`confirmationCardFields`): a surface whose text answers it, in which case
-  // the card has no buttons, or null for Confirm and Cancel here.
+  // the card has no buttons, or null for Approve and Decline here.
   answeredByText?: string | null;
-  // A relay hold no private room previews: Confirm posts this digest to the
+  // A relay hold no private room previews: Approve posts this digest to the
   // bell's route rather than the room to the plain one.
   confirmDigest?: string;
   // The one action the park declared (`sensitive_actions ask`, #1345), shown
@@ -641,12 +643,14 @@ export function settleQuestion(
 /** A question's record off the wire. */
 export function gateRecord(raw: {
   question?: string;
+  sources?: string;
   action?: string;
   outcome?: ApprovalOutcome;
   answered_at?: string;
 }): GateRecord {
   return {
     question: raw.question,
+    sources: raw.sources,
     action: raw.action,
     outcome: raw.outcome,
     answeredAt: raw.answered_at,
@@ -751,7 +755,7 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
       // The question the turn stopped on, however short, so the confirmed
       // re-run below it never reads as a fresh answer (ISSUE-592).
       flushTools();
-      const { lead, asked } = splitQuestion(s.text, s.question);
+      const { lead, asked } = splitQuestion(s.text, s.question, s.sources);
       if (lead.trim()) groups.push({ kind: 'prose', id: `${s.id}-lead`, text: lead });
       groups.push({ ...s, text: asked });
       return;
@@ -775,10 +779,23 @@ export function renderGroups(m: ChatMessage, threshold = SUBSTANTIAL_TEXT_CHARS)
 }
 
 /** An answer that ends by asking: what reads as the answer, and the request the
- * card holds (`confirmations.card_question`, always the end of the text). */
-function splitQuestion(text: string, question?: string): { lead: string; asked: string } {
-  if (question === undefined || !text.endsWith(question)) return { lead: '', asked: text };
-  return { lead: text.slice(0, text.length - question.length), asked: question };
+ * card holds (`confirmations.card_parts`). The text ends in the request and the
+ * source list under it, which goes with the answer. Anything else is no cut
+ * this can make, and the card takes the whole text. */
+function splitQuestion(
+  text: string,
+  question?: string,
+  sources = '',
+): { lead: string; asked: string } {
+  if (question === undefined || !text.endsWith(question + sources)) {
+    return { lead: '', asked: text };
+  }
+  const lead = text.slice(0, text.length - question.length - sources.length);
+  if (!sources) return { lead, asked: question };
+  return {
+    lead: [lead.trimEnd(), sources.trim()].filter(Boolean).join('\n\n'),
+    asked: question,
+  };
 }
 
 /** The transcript's rows with each `!steer` note at the turn it was sent to. */
@@ -901,8 +918,12 @@ export function confirmationCardFields(raw: {
   };
 }
 
-function questionField(payload: Record<string, unknown>): string | undefined {
-  return typeof payload.question === 'string' ? payload.question : undefined;
+/** The parts of a question's text its card holds and leaves out, off a frame. */
+function cardParts(payload: Record<string, unknown>): Pick<GateRecord, 'question' | 'sources'> {
+  return {
+    question: typeof payload.question === 'string' ? payload.question : undefined,
+    sources: typeof payload.sources === 'string' ? payload.sources : undefined,
+  };
 }
 
 // ---- Reducer ----------------------------------------------------------------
@@ -1051,7 +1072,7 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       m.confirmation = true;
       Object.assign(m, confirmationCardFields(payload));
       placeGate(m, prompt, {
-        question: questionField(payload),
+        ...cardParts(payload),
         action: m.approvalAction ?? undefined,
       });
       m.status = 'pending_confirmation';
@@ -1066,7 +1087,7 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       // `confirmation` row in place, so a replay of a confirmed task renders
       // the approved prompt above the re-run instead of re-arming the card.
       placeGate(m, String(payload.prompt ?? ''), {
-        question: questionField(payload),
+        ...cardParts(payload),
         action: confirmationCardFields(payload).approvalAction ?? undefined,
         outcome: 'approved',
         answeredAt: typeof payload.answered_at === 'string' ? payload.answered_at : undefined,

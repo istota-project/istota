@@ -15,10 +15,10 @@ Both wait in the bell at the top of the web app.
 
 The question names the sender and the subject. You have two hours, or what your operator set. After that the mail is dropped without an answer, though it stays in the mailbox for a while.
 
-**Look at the address, not at the name.** If you do not know the sender, discard it.
+**Look at the address, not at the name.** If you do not know the sender, decline it.
 
 1. Open the bell and find the question.
-2. Choose Confirm or Discard.
+2. Choose Approve or Decline.
 
 You can also answer in a chat with the number from the question:
 
@@ -30,9 +30,9 @@ You can also answer in a chat with the number from the question:
 
 Whether the bot's answer goes out at once is decided separately, by [your setting for outgoing mail](#have-less-mail-held). Under "except on threads I'm part of", your yes also lets the bot write to this person on that thread. The question says so.
 
-**If the question says that earlier mail from this address was flagged**, the bot has seen signs of manipulation in it before. Discard it unless you were waiting for it. Approving lets the bot answer the sender. If the suspicion was wrong, clear it with `!unflag anna@example.com`.
+**If the question says that earlier mail from this address was flagged**, the bot has seen signs of manipulation in it before. Decline it unless you were waiting for it. Approving lets the bot answer the sender. If the suspicion was wrong, clear it with `!unflag anna@example.com`.
 
-**If the question is about mail from your own address**, it could not be shown that you sent it. Confirm it only if you did, just now. The mail then runs as if you had written it in your chat.
+**If the question is about mail from your own address**, it could not be shown that you sent it. Approve it only if you did, just now. The mail then runs as if you had written it in your chat.
 
 ## A mail that wants to go out
 

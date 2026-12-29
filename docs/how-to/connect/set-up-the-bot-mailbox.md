@@ -94,7 +94,7 @@ From now on, mail in your name that did not pass is held, and you are asked. Two
 
 **Keep your own addresses out of the trusted senders**, and patterns that cover them, such as `*@example.com` when you write from there. Mail from a trusted address is not held, whether it passed or not.
 
-With `gate`, every mail you send to the bot waits for your approval. The question goes where your alerts go. If that reaches you nowhere, or only by mail, it comes to the first address in your account and says where to sign in. Answer it there under the bell, with Confirm or Discard. A mail cannot answer it while `authserv_id` is empty. A held mail that nobody answers is dropped after two hours, though it stays in the mailbox.
+With `gate`, every mail you send to the bot waits for your approval. The question goes where your alerts go. If that reaches you nowhere, or only by mail, it comes to the first address in your account and says where to sign in. Answer it there under the bell, with Approve or Decline. A mail cannot answer it while `authserv_id` is empty. A held mail that nobody answers is dropped after two hours, though it stays in the mailbox.
 
 The third value, `off`, is also what applies when the setting is missing, as on an install that was set up before `gate` was added by itself. Istota then believes the From line. **That is safe only if your mail server refuses forged mail.** Before you use it, check all of these, and again whenever the mail setup changes:
 
@@ -123,7 +123,7 @@ An address belongs to one user only. **Whoever can send from an address in the l
    The rows that start with `email.` should be OK. A warning says what to change. `email.sender_match` warns as long as `confirm_sender_match` is `off`.
 
 2. Write to the bot from one of your own addresses. It answers by mail. The mailbox is read once a minute.
-3. Write to your plus address, `istota+<your user id>@example.com`, from an address that is not in any account. You are asked in your alerts and in the bell. Choose Discard to end the test.
+3. Write to your plus address, `istota+<your user id>@example.com`, from an address that is not in any account. You are asked in your alerts and in the bell. Choose Decline to end the test.
 
 If nothing happens, look at the log:
 

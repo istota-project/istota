@@ -59,7 +59,7 @@ By SMS the bot cannot buy. In a room with other people, the question for approva
 A purchase that waits shows the shop's address, the amount with its currency, the card's label and last four digits, and what is bought.
 
 1. **Compare the shop's address and the amount.** The description is the bot's own words. The address and the amount are what you approve.
-2. Press Confirm to approve, or Cancel to decline. In a chat without buttons, answer `!confirm` or `!confirm no`. In the bell, Open takes you to the question, and Discard declines it. If you have no private chat with the bot, the bell shows the whole question with Confirm.
+2. Press Approve or Decline. In a chat without buttons, answer `!confirm` or `!confirm no`. In the bell, Open takes you to the question, and Decline turns it down. If you have no private chat with the bot, the bell shows the whole question with Approve.
 
 Your yes counts for this purchase only: this shop, this amount and this card, for the task that asked. It is good for 30 minutes and 3 attempts to fill in the card, unless your operator set other numbers, and the question names both. Each attempt can lead to a charge. If you do not answer, it lapses.
 

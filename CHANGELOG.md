@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Approvals under the bell.** The bell shows the request and what the bot will do, not the end of the whole answer. It shows more where the request is about the text above it, such as a draft. Its buttons are now called Approve and Decline too, and a list of sources stays with the answer instead of in the request.
 - **Group notes in Talk and WhatsApp rooms.** Adding a member of the group to a conversation no longer turns the group's notes and files off until that person writes something. While Talk reports a changed member list that cannot be read, they are left out.
 - **Approval cards answered elsewhere.** A question answered under the bell or by typing yes or no no longer keeps its buttons in the chat. A Decline that did not reach the server says so and leaves the question open, and answering a card that had already expired or been answered shows how it really ended.
 - **Answers that asked for approval.** The bot remembers what it wrote when it asked you to approve something, and how you answered. It used to see only what came after the yes, and nothing when you declined or moved on. `!export` and memory search include these answers too.
