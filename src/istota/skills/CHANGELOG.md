@@ -1,6 +1,7 @@
 # Skills Changelog
 
 ## 2026-12-29
+- `istota-dev clone`, `worktree` and `show` exit 1 when the clone at that path came from another server than the one you name, and `verify-remote` takes the server too: `istota-dev verify-remote gitea:owner/repo`. Always give the prefix. If the user says the repository moved, run `istota-dev clone gitea:owner/repo --moved`
 - New `gitea` skill, for a user with a Gitea or Forgejo account or a server the operator named: pull requests, issues and CI with `tea`. Load it with `istota-skill skills show gitea` when a repository's `origin` is on `$GITEA_URL`, before you use `tea`. Clone with `istota-dev clone gitea:owner/repo`; `forgejo:` means the same
 - `gh`, `glab` and `tea` exit 5 with `no ... account is connected` when the user has no account for that server. Tell them to connect one under Settings > Connections, Git accounts; nothing you run can replace it
 - `gh` and `glab` refuse the short names of a refused command as well, in any order of arguments. Exit 3 still means stop and ask the user

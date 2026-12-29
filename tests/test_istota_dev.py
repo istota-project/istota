@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -843,6 +844,31 @@ class TestVerifyRemote:
         assert code == istota_dev.EXIT_MISMATCH
         assert out["push_remote"] == "gitlab.example.com/someone/widget"
 
+    # ISSUE-1548: the same path can be on two servers.
+    def test_a_named_server_is_compared(self, env, checkout):
+        checkout("https://gitlab.example.com/acme/widget.git")
+        assert env.run("verify-remote", "gitlab:acme/widget")[0] == 0
+        code, out = env.run("verify-remote", "github:acme/widget")
+        assert code == istota_dev.EXIT_MISMATCH
+        assert out["forge"] == "gitlab"
+        assert out["expected"] == "github:acme/widget"
+
+    def test_a_push_url_on_another_server_is_a_mismatch(self, env, checkout):
+        checkout("https://gitlab.example.com/acme/widget.git")
+        _git(Path.cwd(), "config", "remote.origin.pushurl", "https://github.com/acme/widget.git")
+        code, out = env.run("verify-remote", "gitlab:acme/widget")
+        assert code == istota_dev.EXIT_MISMATCH
+        assert out["push_remote"] == "github.com/acme/widget"
+
+    def test_two_servers_on_one_host_are_told_apart_by_port(self, env, checkout):
+        env.write_config({"gitlab": {"url": "https://git.example.com"},
+                          "gitea": {"url": "https://git.example.com:3000"}})
+        checkout("https://git.example.com:3000/acme/widget.git")
+        assert env.run("verify-remote", "forgejo:acme/widget")[1]["forge"] == "gitea"
+        assert env.run("verify-remote", "gitlab:acme/widget")[0] == istota_dev.EXIT_MISMATCH
+        checkout("git@git.example.com:acme/widget.git")
+        assert env.run("verify-remote", "gitea:acme/widget")[0] == 0
+
     def test_outside_a_worktree_is_a_git_failure(self, env):
         elsewhere = env.tmp / "nowhere"
         elsewhere.mkdir()
@@ -932,3 +958,82 @@ class TestItRunsWithoutThePackage:
                               capture_output=True, text=True)
         assert proc.returncode == istota_dev.EXIT_USAGE
         assert "no config file" in json.loads(proc.stdout)["error"]
+
+
+class TestTheSamePathOnTwoServers:
+    """ISSUE-1548: the clone's directory does not name its server."""
+
+    @pytest.fixture
+    def moved(self, env):
+        """`acme/widget` cloned from GitLab, and there on a second server too."""
+        env.upstream(files={"src/app.py": "gitlab\n"})
+        env.clone("gitlab:acme/widget")
+        old, env.forge = env.forge, env.tmp / "second"
+        env.upstream(files={"src/app.py": "forgejo\n"})
+        env.write_config({"gitlab": {"url": old.as_uri()}, "gitea": {"url": env.forge.as_uri()}})
+        return env
+
+    @pytest.mark.parametrize("argv", [
+        ("clone", "gitea:acme/widget"),
+        ("worktree", "gitea:acme/widget", "fix"),
+        ("worktree", "acme/widget", "fix", "--forge", "forgejo"),
+        ("show", "gitea:acme/widget", "src/app.py"),
+    ])
+    def test_a_clone_from_the_other_server_stops_the_verb(self, moved, argv):
+        before = (moved.bare() / "config").read_text()
+        code, out = moved.run(*argv)
+        assert code == istota_dev.EXIT_MISMATCH, out
+        assert (out["expected"], out["forge"]) == ("gitea:acme/widget", "gitlab")
+        assert (moved.bare() / "config").read_text() == before
+        assert not list(moved.repos.glob("acme/widget--*"))
+
+    def test_the_server_it_came_from_and_no_server_at_all_still_work(self, moved):
+        moved.clone("gitlab:acme/widget")
+        assert moved.run("worktree", "acme/widget", "fix")[0] == 0
+        assert moved.run("show", "acme/widget", "src/app.py", raw=True)[1] == "gitlab\n"
+
+    def test_a_move_takes_the_new_servers_state_and_keeps_earlier_work(self, moved):
+        moved.run("worktree", "gitlab:acme/widget", "earlier")
+        _git(moved.bare(), "config", "remote.origin.pushurl", "https://gitlab.example.com/acme/widget.git")
+        # `main` is on both, and is the default on the old one alone.
+        _git(moved.forge / "acme/widget.git", "checkout", "-q", "-b", "trunk")
+        command = moved.run("clone", "gitea:acme/widget")[1]["to_move_it"]
+        assert command == "istota-dev clone gitea:acme/widget --moved"
+
+        code, out = moved.run(*command.split()[1:])
+        assert (code, out.get("default_branch")) == (0, "trunk"), out
+        assert moved.run("show", "gitea:acme/widget", "src/app.py", raw=True)[1] == "forgejo\n"
+        assert _git(moved.bare(), "remote", "get-url", "--push", "origin").strip().startswith(
+            moved.forge.as_uri())
+        assert "refs/heads/istota/412-earlier" in _refs(moved.bare())
+
+    def test_a_move_to_a_server_without_it_changes_nothing(self, moved):
+        shutil.rmtree(moved.forge / "acme")
+        before = (moved.bare() / "config").read_text()
+        assert moved.run("clone", "gitea:acme/widget", "--moved")[0] == istota_dev.EXIT_GIT
+        assert (moved.bare() / "config").read_text() == before
+
+    def test_a_server_below_a_path_of_the_other(self, moved):
+        """The outer address is a prefix of the inner one's."""
+        outer = moved.tmp.as_uri()
+        moved.write_config({"gitlab": {"url": outer}, "gitea": {"url": f"{outer}/forge"}})
+        assert moved.run("worktree", "gitlab:acme/widget", "fix")[1]["forge"] == "gitea"
+        assert moved.run("worktree", "gitea:acme/widget", "fix")[0] == 0
+
+    def test_an_insteadof_of_the_users_own_is_followed(self, moved):
+        moved.write_config({"gitlab": {"url": "https://gitlab.example.com"}})
+        _git(moved.bare(), "remote", "set-url", "origin", "https://gitlab.example.com/acme/widget.git")
+        _git(moved.bare(), "config", f"url.{(moved.tmp / 'forge').as_uri()}/.insteadOf",
+             "https://gitlab.example.com/")
+        assert moved.run("clone", "gitlab:acme/widget")[0] == 0
+
+    def test_a_server_with_no_address_offers_no_move(self, moved):
+        code, out = moved.run("worktree", "github:acme/widget", "fix")
+        assert code == istota_dev.EXIT_MISMATCH
+        assert "to_move_it" not in out
+
+    def test_a_new_address_for_the_same_server_kind_stops(self, moved):
+        moved.write_config({"gitlab": {"url": moved.forge.as_uri()}})
+        code, out = moved.run("clone", "acme/widget")
+        assert code == istota_dev.EXIT_MISMATCH
+        assert out["forge"] is None
