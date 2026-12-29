@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from istota.sandbox import forge_bin
 from istota.sandbox.forge_cli import (
     ACTION_FORGE_TOKEN,
     EXIT_CREDENTIAL,
@@ -28,6 +29,7 @@ from istota.sandbox.forge_cli import (
     EXIT_NO_PROXY,
     EXIT_USAGE,
     FORGE_GITHUB,
+    FORGES,
     build_policy,
 )
 
@@ -47,6 +49,12 @@ echo "GH_DEBUG:${GH_DEBUG-<unset>}"
 echo "PATH:${PATH-<unset>}"
 echo "SOCK:${ISTOTA_SKILL_PROXY_SOCK-<unset>}"
 echo "POLICY:${ISTOTA_FORGE_POLICY-<unset>}"
+echo "GITEA_TOKEN:${GITEA_TOKEN-<unset>}"
+echo "GITEA_INSTANCE_URL:${GITEA_INSTANCE_URL-<unset>}"
+echo "GITEA_INSTANCE_INSECURE:${GITEA_INSTANCE_INSECURE-<unset>}"
+echo "GITLAB_TOKEN:${GITLAB_TOKEN-<unset>}"
+echo "GITLAB_HOST:${GITLAB_HOST-<unset>}"
+echo "XDG_CONFIG_HOME:${XDG_CONFIG_HOME-<unset>}"
 exit 0
 """
 
@@ -151,14 +159,17 @@ def _write_policy(bin_dir, real_bin, cfg, *, forge="github", **overrides):
     model chooses. Tests that want a different setting change the file, the
     same way the deployment does.
     """
-    from istota.sandbox.forge_cli import FORGE_GITHUB, FORGE_GITLAB, build_policy
-
+    urls = {
+        "github": "https://github.com",
+        "gitlab": "https://gitlab.com",
+        "gitea": "https://forge.example.com",
+    }
     policy = {}
-    for name in (FORGE_GITHUB, FORGE_GITLAB):
+    for name in urls:
         section = build_policy(name)
         section["real_bin"] = str(real_bin)
         section["config_dir"] = str(cfg)
-        section["url"] = "https://github.com" if name == FORGE_GITHUB else "https://gitlab.com"
+        section["url"] = urls[name]
         if name == forge:
             section.update(overrides)
         policy[name] = section
@@ -202,6 +213,24 @@ def _deploy_glab(tmp_path, **overrides):
     cfg = tmp_path / "glab-config"
     cfg.mkdir(exist_ok=True)
     _write_policy(wrapper.parent, real, cfg, forge="gitlab", **overrides)
+    return wrapper, real, cfg
+
+
+def _deploy_tea(tmp_path, **overrides):
+    """The same, installed as `tea`, with the empty config file tea needs."""
+    wrapper = tmp_path / "bin" / "tea"
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(_MODULE, wrapper)
+    wrapper.chmod(0o700)
+
+    real = tmp_path / "real-tea"
+    real.write_text(_FAKE_BIN)
+    real.chmod(0o700)
+
+    cfg = tmp_path / "tea-config"
+    (cfg / "tea").mkdir(parents=True, exist_ok=True)
+    (cfg / "tea" / "config.yml").touch(mode=0o600)
+    _write_policy(wrapper.parent, real, cfg, forge="gitea", **overrides)
     return wrapper, real, cfg
 
 
@@ -860,3 +889,115 @@ class TestAgainstRealBinary:
             proxy.close()
         assert r.returncode == EXIT_DENIED
         assert proxy.requests == []
+
+
+class TestTea:
+    def _ask(self, wrapper, sock_path, args, reply=None, **env):
+        proxy = FakeCredentialProxy(sock_path, reply or {"value": SENTINEL})
+        try:
+            result = _run(wrapper, args, {"ISTOTA_SKILL_PROXY_SOCK": sock_path, **env})
+        finally:
+            proxy.close()
+        return result, proxy.requests
+
+    def test_the_real_binary_gets_the_forge_and_nothing_of_the_others(
+        self, tmp_path, sock_path,
+    ):
+        wrapper, _, cfg = _deploy_tea(tmp_path)
+        result, requests = self._ask(
+            wrapper, sock_path, ["pulls", "list"],
+            GITEA_INSTANCE_URL="https://planted.example.com",
+            GITEA_INSTANCE_INSECURE="true", GH_TOKEN="planted", GITLAB_TOKEN="planted",
+        )
+        assert result.returncode == 0, result.stderr
+        assert requests == [{"type": "credential", "name": "GITEA_TOKEN"}]
+        got = _fields(result.stdout)
+        assert got["ARGV"] == "pulls list"
+        assert got["GITEA_TOKEN"] == SENTINEL
+        assert got["GITEA_INSTANCE_URL"] == "https://forge.example.com"
+        assert got["XDG_CONFIG_HOME"] == str(cfg)
+        for name in (
+            "GITEA_INSTANCE_INSECURE", "GH_TOKEN", "GH_ENTERPRISE_TOKEN",
+            "GH_HOST", "GITLAB_TOKEN", "GITLAB_HOST",
+        ):
+            assert got[name] == "<unset>", name
+
+    def test_the_broker_placeholder_is_teas_own(self, tmp_path):
+        wrapper, _, _ = _deploy_tea(tmp_path, credential_broker=True)
+        result = _run(wrapper, ["pulls", "list"], {})
+        assert result.returncode == 0, result.stderr
+        assert _fields(result.stdout)["GITEA_TOKEN"] == "{{cred:forge.gitea}}"
+
+    @pytest.mark.parametrize("args,reason", [
+        (["api", "-method", "DELETE", "/repos/o/r"], "api --method DELETE"),
+        (["--", "api", "-X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["repos", "-O", "bot", "--starred", "delete", "x"], "repos delete"),
+        (["whoami", "--debug"], "--debug"),
+    ])
+    def test_a_refused_command_asks_for_no_token(
+        self, tmp_path, sock_path, args, reason,
+    ):
+        wrapper, _, _ = _deploy_tea(tmp_path)
+        result, requests = self._ask(wrapper, sock_path, args)
+        assert result.returncode == EXIT_DENIED
+        assert result.stderr.startswith(f"tea: '{reason}' is not permitted")
+        assert result.stdout == ""
+        assert requests == []
+
+    def test_help_and_version_need_no_token(self, tmp_path):
+        wrapper, _, _ = _deploy_tea(tmp_path, url="")
+        for args in (["--help"], ["help"], ["h"], ["--version"], ["-v"]):
+            result = _run(wrapper, args, {})
+            assert result.returncode == 0, result.stderr
+            assert _fields(result.stdout)["GITEA_TOKEN"] == "<unset>"
+
+    def test_no_url_names_the_setting_and_runs_nothing(self, tmp_path, sock_path):
+        wrapper, _, _ = _deploy_tea(tmp_path, url="")
+        result, _ = self._ask(wrapper, sock_path, ["pulls", "list"])
+        assert result.returncode == EXIT_MISCONFIGURED
+        assert "developer.gitea_url" in result.stderr
+        assert SENTINEL not in result.stderr
+        assert result.stdout == ""
+
+    def test_no_empty_config_file_runs_nothing(self, tmp_path, sock_path):
+        """Without it tea reads `$HOME/.tea/tea.yml`, which a task can write."""
+        wrapper, _, cfg = _deploy_tea(tmp_path)
+        (cfg / "tea" / "config.yml").unlink()
+        result, requests = self._ask(wrapper, sock_path, ["pulls", "list"])
+        assert result.returncode == EXIT_MISCONFIGURED
+        assert "tea/config.yml" in result.stderr
+        assert result.stdout == ""
+        assert requests == []
+
+    def test_a_missing_binary_exits_six(self, tmp_path, sock_path):
+        wrapper, real, _ = _deploy_tea(tmp_path)
+        real.unlink()
+        result, _ = self._ask(wrapper, sock_path, ["pulls", "list"])
+        assert result.returncode == EXIT_EXEC
+        assert SENTINEL not in result.stderr
+
+    def test_an_unknown_name_is_told_all_three(self, tmp_path):
+        wrapper, _, _ = _deploy_tea(tmp_path)
+        other = wrapper.parent / "hub"
+        shutil.copy(wrapper, other)
+        other.chmod(0o700)
+        result = _run(other, ["pulls", "list"], {})
+        assert result.returncode == EXIT_USAGE
+        assert "gh, glab or tea" in result.stderr
+
+
+class TestForgeBin:
+    def test_tea_is_looked_up_like_the_other_two(self, tmp_path, monkeypatch):
+        assert forge_bin.FALLBACK_BIN["tea"] == "/usr/local/bin/tea"
+        assert forge_bin.IMAGE_BIN["tea"] == "/usr/local/lib/istota_forge/tea"
+        shipped = tmp_path / "tea"
+        monkeypatch.setitem(forge_bin.FALLBACK_BIN, "tea", str(tmp_path / "absent"))
+        monkeypatch.setitem(forge_bin.IMAGE_BIN, "tea", str(shipped))
+        assert forge_bin.resolve_real_bin("/opt/tea", "tea") == "/opt/tea"
+        shipped.touch()
+        assert forge_bin.resolve_real_bin("", "tea") == str(shipped)
+
+    def test_every_forge_has_both_locations(self):
+        binaries = {forge.binary for forge in FORGES}
+        assert set(forge_bin.FALLBACK_BIN) == binaries
+        assert set(forge_bin.IMAGE_BIN) == binaries

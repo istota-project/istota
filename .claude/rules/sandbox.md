@@ -227,6 +227,18 @@ Strips credentials from git configs under `developer.repos_dir` (ISSUE-270). Cal
 
 `gh` / `glab` wrapper for sandbox and devbox (`docker/devbox/lib/istota_forge_cli.py` is a byte copy via `scripts/sync-devbox-lib.sh`). Forge from argv[0], code-owned deny policy, then a placeholder when the sandbox policy enables the broker, else a token from the available credential socket, then exec. Git helpers share the broker setting. Broker mode never falls back to raw values; runtime logs that placeholders cannot authenticate. The model env drops forge tokens in broker mode even with the skill proxy off. Devbox policies never enable broker mode. Policy, `real_bin`, URL and config dirs come from the file beside the executing copy, never `os.environ`. No URL resolved means refuse, not a public host.
 
+`FORGES` is the one table of forge name, binary and label; token variables, config keys and argv[0] names follow from it. It also holds `gitea` (`tea` 0.16.0, for Gitea and Forgejo). That row has a policy and an environment and nothing else: no config key, image or policy file provides it yet.
+
+**How argv is read, with no flag table to consult.** `rule_matches` reads the word after a flag both as its value and as a plain word, for each flag on its own, and keeps the set of positions reached in the rule. A rule is anchored at the first word, so `issue create --label config` is not `config`. Over-collecting is the safe direction, and `api --paginate /x --jq graphql` is the accepted false refusal. What the CLIs' own parsers do, measured against the real binaries:
+
+- `gh` and `glab` (cobra): a `--` straight after a flag may be that flag's value, so it is read both ways; any other `--` ends the flags. A lone `-` is skipped. One dash and several letters is a cluster.
+- `tea` (urfave/cli v3): arguments are trimmed before the dash is looked for, every `--` is dropped, and `-method` is the long flag.
+- A GET waives the body-flag rule only where no other flag can take it as a value (`_states_read_method`). `normalize_args` collects every possible reading, which is right for refusing and wrong for a waiver.
+
+- The command's own word is removed before the flags are parsed, so in `-iX api DELETE` the method is DELETE. The `api` flag rules therefore run over argv as given and with that word taken out (`_command_readings`), and refuse if any reading writes.
+
+A path rule needs an entry for every alias (`_alias_rules`). For `gh` and `glab` they come from the `Aliases:` fields in the sources of the pinned versions, since `glab --help` prints none; check them again when a pin moves. `flag_rules` refuses a flag by presence. Before changing any of this, probe the real binary against a closed loopback port with a dummy token and a temporary home.
+
 ## sandbox/guarded_http.py
 
 The HTTP half beside `net_guard`'s address rule, for daemon-side fetches to a host a user or a remote server chose. `pinned_request` builds a request against a checked address with the `Host` header and TLS SNI on the name, so DNS cannot answer differently between check and connect; the caller's headers never replace `Host`, nor `Authorization` when `auth` is given. `new_client` is the client both skill clients used to build by hand: `trust_env=False`, no automatic redirects, the trust store still reading `SSL_CERT_FILE`. The `wordpress` and `servarr` clients build their requests with `pinned_request` and keep their own send loops, because both refuse redirects and carry retry and `outcome_unknown` rules of their own; their unchanged tests are the check on the extraction.
