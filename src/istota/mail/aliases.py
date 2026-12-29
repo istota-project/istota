@@ -13,7 +13,9 @@ sender trusted.
 A purpose decides what becomes of the mail: ``notify`` files it and tells the
 user, ``discard`` only counts it, and ``signup`` is for the credential path
 alone, because its mail can start a task. ``mint_alias`` therefore makes the
-first two.
+first two, and neither ``revoke_alias`` nor ``restore_alias`` touches a signup
+alias: its credential does, or Istota would go on using an address that takes
+no mail.
 
 Functions work on the caller's connection and commit nothing. Those a user
 reaches take that user's id and answer for no other, whatever the row's id.
@@ -40,6 +42,10 @@ ALIAS_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 
 PURPOSES = ("notify", "signup", "discard")
 
+#: Set for a skill process by the skill proxy when it has counted the call against
+#: ``[security] alias_mints_per_task``. Without it the skill makes no alias.
+MINT_COUNTED_VAR = "ISTOTA_ALIAS_MINT_COUNTED"
+
 _MINT_ATTEMPTS = 8
 _SERVICE = re.compile(r"[a-z0-9_-]{1,64}")
 _LABEL_MAX_CHARS = 200
@@ -50,7 +56,7 @@ _REPLY_HEADER_MAX_CHARS = 16384
 
 
 class AliasRefused(ValueError):
-    """Why an alias was not made. ``reason`` is a code for a caller to branch on."""
+    """Why an alias was not made or changed. ``reason`` is a code for a caller to branch on."""
 
     def __init__(self, reason: str, message: str):
         super().__init__(message)
@@ -102,14 +108,23 @@ def generate_local_part(length: int) -> str:
     return "".join(secrets.choice(ALIAS_ALPHABET) for _ in range(length))
 
 
+def require_catchall(config: Config) -> None:
+    """Refuse while no mail could reach an alias. Every surface asks this first."""
+    if not config.email.catchall_domain or not config.email.bot_domain:
+        raise AliasRefused("catchall_off", "catch-all mode is off")
+
+
+def _over_limit(user_id: str, limit: int) -> AliasRefused:
+    return AliasRefused("limit", f"{user_id} already has {limit} aliases, the most allowed")
+
+
 def mint_alias(
     conn: sqlite3.Connection, config: Config, user_id: str, service: str,
     *, purpose: str = "notify", label: str | None = None,
 ) -> Alias:
     """Make a live alias of ``user_id``'s for ``service``. Raises :class:`AliasRefused`."""
+    require_catchall(config)
     domain = config.email.bot_domain
-    if not config.email.catchall_domain or not domain:
-        raise AliasRefused("catchall_off", "catch-all mode is off")
     if not is_scopable_user_id(user_id):
         raise AliasRefused("bad_user", f"{user_id!r} cannot own an alias")
     if not _SERVICE.fullmatch(service or ""):
@@ -139,7 +154,7 @@ def mint_alias(
         except sqlite3.IntegrityError:
             continue
         if cursor.rowcount != 1:
-            raise AliasRefused("limit", f"{user_id} already has {limit} aliases, the most allowed")
+            raise _over_limit(user_id, limit)
         return Alias(*conn.execute(
             f"SELECT {_ALIAS_COLUMNS} FROM email_aliases WHERE id = ?", (cursor.lastrowid,),
         ).fetchone())
@@ -154,6 +169,18 @@ def get_alias_by_address(conn: sqlite3.Connection, address: str) -> Alias | None
     return Alias(*row) if row else None
 
 
+def get_own_alias(conn: sqlite3.Connection, user_id: str, address: str) -> Alias | None:
+    """``user_id``'s alias at ``address``; another user's is None, as no alias is."""
+    alias = get_alias_by_address(conn, address)
+    return alias if alias is not None and alias.user_id == user_id else None
+
+
+def alias_owners(conn: sqlite3.Connection) -> list[str]:
+    """Every user id with an alias, for the operator's listing alone."""
+    return [row[0] for row in conn.execute(
+        "SELECT DISTINCT user_id FROM email_aliases ORDER BY user_id")]
+
+
 def list_aliases(conn: sqlite3.Connection, user_id: str) -> list[Alias]:
     """``user_id``'s aliases, revoked ones too, newest first."""
     return [Alias(*row) for row in conn.execute(
@@ -165,12 +192,46 @@ def revoke_alias(conn: sqlite3.Connection, user_id: str, alias_id: int) -> bool:
     """End ``user_id``'s alias; False when it is not theirs or is revoked already.
 
     The row stays, so that its address stays taken and its mail private.
+    Raises :class:`AliasRefused` on a signup alias.
     """
+    _refuse_signup(conn, user_id, alias_id)
     cursor = conn.execute(
         "UPDATE email_aliases SET status = 'revoked', revoked_at = datetime('now') "
         "WHERE id = ? AND user_id = ? AND status != 'revoked'", (alias_id, user_id),
     )
     return cursor.rowcount == 1
+
+
+def restore_alias(
+    conn: sqlite3.Connection, config: Config, user_id: str, alias_id: int,
+) -> bool:
+    """Take mail at ``user_id``'s revoked alias again; False when it is not theirs
+    or is not revoked. Raises :class:`AliasRefused` on a signup alias, over the
+    user's limit, and with catch-all mode off."""
+    require_catchall(config)
+    _refuse_signup(conn, user_id, alias_id)
+    limit = config.email.alias.max_aliases_per_user
+    revoked = "FROM email_aliases WHERE id = ? AND user_id = ? AND status = 'revoked'"
+    cursor = conn.execute(
+        "UPDATE email_aliases SET status = 'live', revoked_at = NULL "
+        f"WHERE id IN (SELECT id {revoked}) AND (? = 0 OR "
+        "(SELECT COUNT(*) FROM email_aliases WHERE user_id = ? AND status != 'revoked') < ?)",
+        (alias_id, user_id, limit, user_id, limit),
+    )
+    if cursor.rowcount == 1:
+        return True
+    if conn.execute(f"SELECT 1 {revoked}", (alias_id, user_id)).fetchone():
+        raise _over_limit(user_id, limit)
+    return False
+
+
+def _refuse_signup(conn: sqlite3.Connection, user_id: str, alias_id: int) -> None:
+    if conn.execute(
+        "SELECT 1 FROM email_aliases WHERE id = ? AND user_id = ? AND purpose = 'signup'",
+        (alias_id, user_id),
+    ).fetchone():
+        raise AliasRefused(
+            "signup_alias", "this alias belongs to a credential, and is turned off by removing that")
 
 
 def count_received(conn: sqlite3.Connection, alias_id: int) -> None:
@@ -243,6 +304,19 @@ def list_messages(
         f"SELECT {_MESSAGE_COLUMNS} FROM alias_messages WHERE alias_id = ? AND user_id = ? "
         "ORDER BY id DESC LIMIT ?", (alias_id, user_id, max(0, limit)),
     )]
+
+
+def sender_domains(conn: sqlite3.Connection, user_id: str) -> dict[int, list[str]]:
+    """The domains that wrote to each of ``user_id``'s aliases, by alias id, the
+    latest to write first. As untrusted as the mail they come from."""
+    found: dict[int, list[str]] = {}
+    for alias_id, domain in conn.execute(
+        "SELECT alias_id, sender_domain FROM alias_messages "
+        "WHERE user_id = ? AND sender_domain != '' "
+        "GROUP BY alias_id, sender_domain ORDER BY MAX(id) DESC", (user_id,),
+    ):
+        found.setdefault(alias_id, []).append(domain)
+    return found
 
 
 def prune_bodies(conn: sqlite3.Connection, retention_days: int) -> int:

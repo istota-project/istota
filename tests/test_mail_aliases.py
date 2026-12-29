@@ -170,6 +170,62 @@ class TestReadingAndRevoking:
         kept = aliases.get_alias_by_address(conn, alias.alias)
         assert kept.status == "revoked" and kept.revoked_at
 
+    def test_restoring_is_the_owners_and_brings_the_same_alias_back(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        assert aliases.restore_alias(conn, config, "alice", alias.id) is False
+        aliases.revoke_alias(conn, "alice", alias.id)
+        assert aliases.restore_alias(conn, config, "bob", alias.id) is False
+        assert aliases.restore_alias(conn, config, "alice", alias.id) is True
+        assert aliases.get_alias_by_address(conn, alias.alias) == alias
+
+    def test_restoring_counts_against_the_limit(self, conn, config):
+        config.email.alias.max_aliases_per_user = 1
+        first = aliases.mint_alias(conn, config, "alice", "acme")
+        aliases.revoke_alias(conn, "alice", first.id)
+        second = aliases.mint_alias(conn, config, "alice", "other")
+        with pytest.raises(aliases.AliasRefused) as refused:
+            aliases.restore_alias(conn, config, "alice", first.id)
+        assert refused.value.reason == "limit"
+        aliases.revoke_alias(conn, "alice", second.id)
+        assert aliases.restore_alias(conn, config, "alice", first.id) is True
+
+    def test_restoring_with_the_mode_off_is_refused(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        aliases.revoke_alias(conn, "alice", alias.id)
+        config.email.catchall_domain = False
+        with pytest.raises(aliases.AliasRefused) as refused:
+            aliases.restore_alias(conn, config, "alice", alias.id)
+        assert refused.value.reason == "catchall_off"
+
+    @pytest.mark.parametrize("status", ["reserved", "live", "revoked"])
+    def test_a_signup_alias_is_turned_neither_off_nor_on_by_hand(self, conn, config, status):
+        """Its credential does both: Istota would go on using an address that takes no mail."""
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        conn.execute("UPDATE email_aliases SET purpose = 'signup', status = ?", (status,))
+        for change in (lambda: aliases.revoke_alias(conn, "alice", alias.id),
+                       lambda: aliases.restore_alias(conn, config, "alice", alias.id)):
+            with pytest.raises(aliases.AliasRefused) as refused:
+                change()
+            assert refused.value.reason == "signup_alias"
+        assert aliases.revoke_alias(conn, "bob", alias.id) is False
+        assert aliases.get_alias_by_address(conn, alias.alias).status == status
+
+    def test_one_alias_is_found_by_its_address_for_its_owner_alone(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        assert aliases.get_own_alias(conn, "alice", f" {alias.alias.upper()} ") == alias
+        assert aliases.get_own_alias(conn, "bob", alias.alias) is None
+
+    def test_the_domains_that_wrote_are_the_owners_newest_first(self, conn, config):
+        first = aliases.mint_alias(conn, config, "alice", "acme")
+        second = aliases.mint_alias(conn, config, "alice", "other")
+        for alias, sender in ((first, "a@One.example"), (first, "a@two.example"),
+                              (second, "a@three.example"), (first, "b@one.example"),
+                              (first, "no address")):
+            _file(conn, config, alias, sender=sender)
+        assert aliases.sender_domains(conn, "alice") == {
+            first.id: ["one.example", "two.example"], second.id: ["three.example"]}
+        assert aliases.sender_domains(conn, "bob") == {}
+
 
 class TestFiling:
     def test_a_message_is_filed_and_counted(self, conn, config):
