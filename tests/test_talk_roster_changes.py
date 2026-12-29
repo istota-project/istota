@@ -16,6 +16,7 @@ from istota.config import (
     BriefingConfig, Config, NextcloudConfig, TalkConfig, UserConfig,
 )
 from istota.notifications import delivery
+from istota.rooms.scopes import task_group_ids
 from istota.transport.routing import Destination, refuse_shared_rooms, talk_delivery_rooms
 from istota.transport.talk import inbound
 
@@ -153,8 +154,47 @@ async def test_a_turn_after_a_join_in_the_same_batch_is_a_shared_one(config):
     assert is_shared(config, room)
     with db.get_db(config.db_path) as conn:
         task = db.get_task(conn, created[-1])
-    # Bob has not written here yet, so he is a guest of the room.
-    assert task.audience == "mixed"
+    # Bob is a user, so he is no guest here though he has not written yet.
+    assert task.audience == "principals"
+
+
+async def test_a_visitor_who_joins_in_the_same_batch_makes_it_mixed(config):
+    register(config, [ALICE, BOT])
+    client = client_with([ALICE, GUEST, BOT])
+    message = turn(11, "@bot what is on this week?")
+    message["messageParameters"] = {"mention-user1": {"type": "user", "id": "bot"}}
+    created = await process(config, client, system(10, "user_added"), message)
+    with db.get_db(config.db_path) as conn:
+        assert db.get_task(conn, created[-1]).audience == "mixed"
+
+
+async def _ask_after_a_join(config, roster):
+    """Alice's room is linked to a group she and Bob are in; the groups her
+    turn gets once `roster` answers the announced join."""
+    room = register(config, [ALICE, BOT])
+    with db.get_db(config.db_path) as conn:
+        db.create_group(conn, "fam", kind="family", display_name="Fam",
+                        created_by="operator")
+        for user in ("alice", "bob"):
+            db.add_group_member(conn, "fam", user, added_by="operator")
+        db.set_room_group(conn, room, "fam")
+    client = client_with(roster)
+    if isinstance(roster, Exception):
+        client.get_participants.side_effect = roster
+    message = turn(11, "@bot what is on this week?")
+    message["messageParameters"] = {"mention-user1": {"type": "user", "id": "bot"}}
+    created = await process(config, client, system(10, "user_added"), message)
+    with db.get_db(config.db_path) as conn:
+        return task_group_ids(conn, db.get_task(conn, created[-1]))
+
+
+@pytest.mark.parametrize(("roster", "groups"), [
+    ([ALICE, BOB, BOT], ["fam"]),
+    ([ALICE, BOB, GUEST, BOT], []),
+    (httpx.ReadTimeout("slow"), []),
+])
+async def test_what_a_join_does_to_a_linked_rooms_group(config, roster, groups):
+    assert await _ask_after_a_join(config, roster) == groups
 
 
 @pytest.mark.parametrize("driver", ["fetch", "payload", "catch_up"])
