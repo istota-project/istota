@@ -592,36 +592,28 @@ def setup_env(ctx) -> dict[str, str]:
         return f'"${var_name}"'
 
     git_config_index = 0
-
-    if dev.gitlab_token:
-        gitlab_host = dev.gitlab_url.rstrip("/")
-
-        git_cred = dev_bin / "git-credential-helper"
-        git_cred.write_text(
+    for name, url, token, username, token_var in (
+        ("git-credential-helper", dev.gitlab_url, dev.gitlab_token,
+         dev.gitlab_username or "oauth2", "GITLAB_TOKEN"),
+        ("git-credential-helper-github", dev.github_url, dev.github_token,
+         dev.github_username or "x-access-token", "GITHUB_TOKEN"),
+    ):
+        helper = dev_bin / name
+        if not token:
+            # A disconnected account leaves no program that still answers for it.
+            helper.unlink(missing_ok=True)
+            continue
+        # The username is typed by a user and this is a shell script: quoted, and
+        # through printf, since dash's echo expands a backslash.
+        helper.write_text(
             "#!/bin/sh\n"
             '[ "$1" = "get" ] || exit 0\n'
-            f"echo username={dev.gitlab_username}\n"
-            f"echo password={_token_expr('GITLAB_TOKEN')}\n"
+            f"printf 'username=%s\\n' {shlex.quote(str(username))}\n"
+            f"echo password={_token_expr(token_var)}\n"
         )
-        git_cred.chmod(0o700)
-        env[f"GIT_CONFIG_KEY_{git_config_index}"] = f"credential.{gitlab_host}.helper"
-        env[f"GIT_CONFIG_VALUE_{git_config_index}"] = str(git_cred)
-        git_config_index += 1
-
-    if dev.github_token:
-        github_host = dev.github_url.rstrip("/")
-        gh_username = dev.github_username or "x-access-token"
-
-        gh_cred = dev_bin / "git-credential-helper-github"
-        gh_cred.write_text(
-            "#!/bin/sh\n"
-            '[ "$1" = "get" ] || exit 0\n'
-            f"echo username={gh_username}\n"
-            f"echo password={_token_expr('GITHUB_TOKEN')}\n"
-        )
-        gh_cred.chmod(0o700)
-        env[f"GIT_CONFIG_KEY_{git_config_index}"] = f"credential.{github_host}.helper"
-        env[f"GIT_CONFIG_VALUE_{git_config_index}"] = str(gh_cred)
+        helper.chmod(0o700)
+        env[f"GIT_CONFIG_KEY_{git_config_index}"] = f"credential.{url.rstrip('/')}.helper"
+        env[f"GIT_CONFIG_VALUE_{git_config_index}"] = str(helper)
         git_config_index += 1
 
     if git_config_index > 0:

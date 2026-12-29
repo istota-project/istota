@@ -622,3 +622,32 @@ class TestTheRepositoryHelper:
             assert not (dev_bin / name).exists(), name
         assert (dev_bin / "istota-dev").is_file()
         assert env["ISTOTA_PATH_PREPEND"].split(os.pathsep) == [str(dev_bin)]
+
+
+class TestTheGitCredentialHelpers:
+    """The username is typed by a user, and the helper is a shell script."""
+
+    def _answer(self, tmp_path, **developer):
+        config = _make_config(tmp_path, devbox=False)
+        config.security.credential_broker.enabled = True
+        for name, value in developer.items():
+            setattr(config.developer, name, value)
+        env, _ = _run_hook(config, tmp_path)
+        proc = subprocess.run([env["GIT_CONFIG_VALUE_0"], "get"], capture_output=True, text=True,
+                              cwd=tmp_path, env={"PATH": os.environ["PATH"]})
+        assert (proc.returncode, proc.stderr) == (0, "")
+        return proc.stdout.splitlines()
+
+    @pytest.mark.parametrize("forge", ["gitlab", "github"])
+    @pytest.mark.parametrize("name", [
+        "a;touch pwned", "$(touch pwned)", "`touch pwned`", "it's \\n %s", "two  spaces", "-n",
+    ])
+    def test_a_username_is_data(self, tmp_path, forge, name):
+        lines = self._answer(tmp_path, **{f"{forge}_token": "t", f"{forge}_username": name})
+        assert lines == [f"username={name}", "password={{cred:forge." + forge + "}}"]
+        assert not (tmp_path / "pwned").exists()
+
+    @pytest.mark.parametrize("forge, name", [("gitlab", "oauth2"), ("github", "x-access-token")])
+    def test_no_username_is_the_forges_own_for_a_token(self, tmp_path, forge, name):
+        assert self._answer(tmp_path, **{f"{forge}_token": "t", f"{forge}_username": ""})[0] == (
+            f"username={name}")
