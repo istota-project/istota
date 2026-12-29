@@ -229,6 +229,14 @@ class TestBridgeScript:
         import py_compile
         py_compile.compile(str(path), doraise=True)
 
+    def test_a_task_starting_its_bridge_never_reads_half_a_script(self, tmp_path):
+        """One file for all of a user's tasks: the reader keeps the one it opened."""
+        path = tmp_path / "net-bridge"
+        write_bridge_script(path)
+        with path.open() as running:
+            write_bridge_script(path)
+            assert os.fstat(running.fileno()).st_ino != path.stat().st_ino
+
     def test_bridge_port_is_defined(self):
         assert BRIDGE_PORT == 18080
 
