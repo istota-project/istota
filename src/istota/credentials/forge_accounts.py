@@ -48,7 +48,8 @@ IDENTITY = "commit_identity"
 #: `shared_kv` namespace of the import's markers, one per forge. The `_` keeps tasks out of it.
 IMPORT_NAMESPACE = "_forge_accounts"
 
-_LABELS = {forge.name: forge.label for forge in FORGES}
+#: What a person calls each kind of row.
+LABELS = {forge.name: forge.label for forge in FORGES} | {IDENTITY: "commit identity"}
 #: The `[developer]` fields whose name does not follow from the forge's.
 _OWNER_FIELD = {FORGE_GITLAB: "gitlab_default_namespace", FORGE_GITHUB: "github_default_owner"}
 
@@ -147,6 +148,41 @@ def user_developer(conn: sqlite3.Connection, config: Config, user_id: str) -> De
     """
     accounts = _read_accounts(conn, Owner("user", user_id), logging.DEBUG)
     return with_forge_accounts(config, accounts).developer
+
+
+def count_accounts(conn: sqlite3.Connection) -> int:
+    """How many accounts are saved, whoever owns them. Opens none, so it needs no master key."""
+    marks = ", ".join("?" * len(CONNECTABLE))
+    return conn.execute(
+        f"SELECT COUNT(*) FROM forge_accounts WHERE name IN ({marks})", CONNECTABLE).fetchone()[0]
+
+
+@dataclass(frozen=True)
+class Survey:
+    """Every owner's readable accounts, and the owner and name of each row that is not."""
+
+    accounts: list[tuple[Owner, ForgeAccount]]
+    unreadable: list[tuple[Owner, str]]
+
+
+def survey(conn: sqlite3.Connection) -> Survey:
+    """All rows opened, for doctor. Needs the master key, or every row is unreadable."""
+    found = Survey([], [])
+    for kind, owner_id, name, sealed in conn.execute(
+        "SELECT owner_kind, owner_id, name, sealed FROM forge_accounts ORDER BY owner_kind, owner_id, name",
+    ).fetchall():
+        owner = Owner(kind, owner_id)
+        if name == IDENTITY:
+            value = _unsealed(owner, name, sealed, logging.DEBUG) or {}
+            if not (value.get("name") and value.get("email")):
+                found.unreadable.append((owner, name))
+        elif name in CONNECTABLE:
+            account = _account(owner, name, sealed, logging.DEBUG)
+            if account.readable:
+                found.accounts.append((owner, account))
+            else:
+                found.unreadable.append((owner, name))
+    return found
 
 
 def _live_row(conn: sqlite3.Connection, owner: Owner, name: str) -> str | None:
@@ -348,7 +384,7 @@ def save_account(
     for other in accounts.values():
         if other.forge != forge and other.readable and _authority(other.url) == _authority(url):
             raise ForgeAccountError(
-                "host_taken", f"This server is already used by the {_LABELS[other.forge]} account", field="url")
+                "host_taken", f"This server is already used by the {LABELS[other.forge]} account", field="url")
     if token is None:
         stored = accounts.get(forge)
         # A new address never gets the old token: it would be sent to the new host.
@@ -443,6 +479,21 @@ def _operator_account(config: Config, forge: str) -> dict[str, str]:
     }
 
 
+def operator_tokens(conn: sqlite3.Connection | None, config: Config) -> dict[str, bool]:
+    """Each forge with a token in ``[developer]``, and whether it was copied already."""
+    from istota import db
+
+    return {
+        forge: conn is not None and db.shared_kv_get(conn, IMPORT_NAMESPACE, f"imported:{forge}") is not None
+        for forge in CONNECTABLE if getattr(config.developer, f"{forge}_token")
+    }
+
+
+def operator_address_usable(config: Config, forge: str) -> bool:
+    """Whether the broker could bind a token to ``developer.<forge>_url``: https, with a valid host."""
+    return _authority(getattr(config.developer, f"{forge}_url")) is not None
+
+
 def import_operator_accounts(conn: sqlite3.Connection, config: Config) -> list[str]:
     """Copy each ``[developer]`` account once to the people who could use it. Returns the forges done.
 
@@ -460,15 +511,14 @@ def import_operator_accounts(conn: sqlite3.Connection, config: Config) -> list[s
     if not recipients:
         return []
     done = []
-    for forge in CONNECTABLE:
-        account = _operator_account(config, forge)
-        marker = f"imported:{forge}"
-        if not account["token"] or db.shared_kv_get(conn, IMPORT_NAMESPACE, marker):
+    for forge, imported in operator_tokens(conn, config).items():
+        if imported:
             continue
-        if _authority(account["url"]) is None:
+        if not operator_address_usable(config, forge):
             logger.warning("forge_account_not_imported forge=%s: developer.%s_url is not an https address "
                            "with a valid host, so its token is used by nobody", forge, forge)
             continue
+        account = _operator_account(config, forge)
         written = []
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -479,7 +529,7 @@ def import_operator_accounts(conn: sqlite3.Connection, config: Config) -> list[s
                 _write(conn, owner, forge, account, "import")
                 _bind_and_grant(conn, config, owner, forge)
                 written.append(user)
-            db.shared_kv_set(conn, IMPORT_NAMESPACE, marker, ",".join(written), "daemon")
+            db.shared_kv_set(conn, IMPORT_NAMESPACE, f"imported:{forge}", ",".join(written), "daemon")
             conn.commit()
         except Exception as exc:  # noqa: BLE001 - the daemon starts without it
             conn.rollback()

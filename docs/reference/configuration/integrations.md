@@ -115,7 +115,7 @@ Git repositories, forges and code review. For admins, and for users an admin [gi
 | `gitlab_username` | `""` | User name for Git over HTTPS |
 | `gitlab_default_namespace` | `""` | Namespace of a repository named without one |
 | `gitlab_reviewer` | `""` | User name of the reviewer of new merge requests |
-| `gitlab_reviewer_id` | `""` | That user's number. It sets no reviewer. `istota doctor` warns when it is set and `gitlab_reviewer` is not |
+| `gitlab_reviewer_id` | `""` | That user's number. It sets no reviewer, and nothing reads it |
 | `github_url` | `"https://github.com"` | The GitHub instance, with the same rule as `gitlab_url` |
 | `github_token` | `""` | Personal access token. On the stack, `istota_developer_github_token` |
 | `github_username` | `""` | User name for Git over HTTPS. Empty is `x-access-token` |

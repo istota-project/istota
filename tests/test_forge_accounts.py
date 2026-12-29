@@ -507,7 +507,8 @@ def test_removing_the_account_deletes_the_rows_and_archives_none(config):
 
 
 TOKEN_READERS = {
-    # The operator's account, to blank it and to import it.
+    # The operator's account: whether it has a token, and the copy the import makes.
+    "credentials/forge_accounts.py:operator_tokens",
     "credentials/forge_accounts.py:_operator_account",
     # Each is handed a config that `with_forge_accounts` made for the task's user.
     "credentials/broker/bindings.py:forge_bindings",
@@ -517,9 +518,6 @@ TOKEN_READERS = {
     "devbox/proxy.py:providers",
     "devbox/proxy.py:handle_git_credential",
     "devbox/proxy.py:handle_forge_token",
-    # The checks on `[developer]` itself, which stage 7 rewrites for accounts.
-    "doctor.py:_forge_token_gate",
-    "doctor.py:check_forge_transport",
     # An operator's answers on their way into the secret files, in setup's process.
     "setup_wizard.py:collect_container_answers",
     "setup_wizard.py:container_secret_values",

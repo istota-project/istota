@@ -15,6 +15,7 @@ spawning nothing, and a raising check reported rather than propagated.
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -104,6 +105,21 @@ def _dev_config(make_config, tmp_path, **developer_overrides):
     }
     fields.update(developer_overrides)
     return make_config(developer=DeveloperConfig(**fields))
+
+
+_FORGE_KEY = "deadbeef" * 8
+
+
+def _connect_forge(config, user, forge="gitlab", *, kind="user", **fields):
+    """A stored Git account, written past the checks of a save."""
+    from istota import db
+    from istota.credentials import forge_accounts
+    from istota.sandbox.developer_scope import Owner
+
+    db.init_db(config.db_path)
+    account = {"url": f"https://{forge}.com", "token": f"{user}-forge-token", **fields}
+    with db.get_db(config.db_path) as conn:
+        forge_accounts._write(conn, Owner(kind, user), forge, account, "test")
 
 
 class TestRegistry:
@@ -3661,6 +3677,16 @@ class TestSkillProxy:
         if status == WARN:
             assert "readable by anything else the task runs" in posture.detail
 
+    def test_forge_posture_is_about_the_users_accounts(self, make_config, tmp_path, monkeypatch):
+        from istota.config import SecurityConfig
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", _FORGE_KEY)
+        config = _dev_config(make_config, tmp_path, gitlab_token="")
+        config.security = SecurityConfig(skill_proxy_enabled=False)
+        _connect_forge(config, "bob")
+        posture = self._run(config)["security.skill_proxy.forge_posture"]
+        assert posture.status == WARN and "bob" not in posture.detail
+
 
 class TestTaskCgroups:
     """`security.task_cgroups`: per-task resource limits are a parity row.
@@ -4639,6 +4665,40 @@ class TestForgeGating:
         assert results["developer.forge_config_drift.gh"].status == SKIP
         assert results["developer.forge_policy"].status != SKIP
 
+    GATED = ("developer.forge_binaries", "developer.forge_config_drift", "developer.forge_wrapper_shadowing")
+
+    def _skipped(self, config):
+        return {result.status == SKIP for result in run_checks(config, only=self.GATED, probe=False)}
+
+    def test_a_connected_account_makes_them_run_without_the_key_that_opens_it(
+        self, make_config, tmp_path, monkeypatch
+    ):
+        config = _dev_config(make_config, tmp_path, gitlab_token="")
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", _FORGE_KEY)
+        _connect_forge(config, "bob", "github")
+        monkeypatch.delenv("ISTOTA_SECRET_KEY")
+        assert self._skipped(config) == {False}
+
+    def test_a_token_that_was_copied_and_given_up_by_everybody_does_not(self, make_config, tmp_path):
+        """A `[developer]` token still to be copied counts, since its users are about to have it."""
+        from istota import db
+
+        config = _dev_config(make_config, tmp_path)
+        db.init_db(config.db_path)
+        assert self._skipped(config) == {False}
+        with db.get_db(config.db_path) as conn:
+            db.shared_kv_set(conn, "_forge_accounts", "imported:gitlab", "alice", "daemon")
+        assert self._skipped(config) == {True}
+
+    def test_a_database_from_before_the_accounts(self, make_config, tmp_path):
+        config = _dev_config(make_config, tmp_path, gitlab_token="")
+        sqlite3.connect(config.db_path).execute("CREATE TABLE secrets (user_id TEXT)")
+        results = run_checks(config, only=self.GATED, probe=False)
+        assert {result.status for result in results} == {SKIP}
+        assert "could not be read" in results[0].detail
+        config.developer.gitlab_token = "t" * 20
+        assert self._skipped(config) == {False}
+
 
 class TestForgeBinaries:
     def _run(self, config, **kwargs):
@@ -4836,135 +4896,90 @@ class TestForgePolicy:
 
 
 class TestGitlabReviewer:
-    """ISSUE-289. The setting was silent in both directions: a numeric value
-    produced `failed to find user by name` inside the task, and an unset one
-    produced nothing at all, so every MR for weeks opened with no reviewer. A
-    boot-time line is the only thing that closes that loop. It never fails."""
+    """ISSUE-289. `glab` finds a reviewer by username, and a value it cannot find
+    fails inside the task, where only the model sees it. A save refuses one; an
+    imported account keeps what `[developer]` had. It never fails."""
+
+    @pytest.fixture
+    def config(self, make_config, tmp_path, monkeypatch):
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", _FORGE_KEY)
+        return _dev_config(make_config, tmp_path, gitlab_reviewer="1234567")
 
     def _run(self, config):
         r = run_checks(config, only=("developer.gitlab_reviewer",))[0]
         assert r.status != FAIL
         return r
 
-    @pytest.mark.parametrize(
-        "fields,status",
-        [
-            ({"gitlab_reviewer": "reviewer-user"}, OK),
-            # Not configuring a reviewer is a choice, not a misconfiguration.
-            ({"gitlab_reviewer": ""}, OK),
-            ({"gitlab_reviewer": "reviewer-user", "gitlab_reviewer_id": "1234567"}, OK),
-            # TOML types its scalars, so an unquoted value arrives as an int; a
-            # crash would page the operator, since a raising check is a FAIL.
-            ({"gitlab_reviewer": "", "gitlab_reviewer_id": 1234567}, WARN),
-        ],
-        ids=["username", "unset", "id-beside-username", "int-in-old-key"],
-    )
-    def test_status(self, make_config, tmp_path, fields, status):
-        assert self._run(_dev_config(make_config, tmp_path, **fields)).status == status
+    @pytest.mark.parametrize("reviewer,status,said", [
+        ("reviewer-user", OK, ""),
+        # Not naming a reviewer is a choice, not a misconfiguration.
+        ("", OK, ""),
+        # A GitLab username cannot be all digits, so this can only be the user id.
+        ("1234567", WARN, "user id"),
+        # The recipe expands `--reviewer $GITLAB_REVIEWER` unquoted.
+        ("First Last", WARN, "whitespace"),
+        # `str.isdigit` is Unicode-wide; Arabic-Indic digits are no user id.
+        ("\u0661\u0662\u0663", OK, ""),
+    ], ids=["username", "unset", "all-digits", "whitespace", "non-ascii-digits"])
+    def test_each_accounts_own(self, config, reviewer, status, said):
+        _connect_forge(config, "alice", reviewer="fine-user")
+        _connect_forge(config, "bob", reviewer=reviewer)
+        r = self._run(config)
+        assert r.status == status
+        assert said in r.detail
+        if status == WARN:
+            assert "bob" in r.detail and "alice" not in r.detail and r.remedy
+            assert reviewer not in r.detail + r.remedy
 
-    @pytest.mark.parametrize(
-        "fields,in_detail,in_remedy",
-        [
-            # `glab mr create --reviewer` resolves by username, and a GitLab
-            # username cannot be all digits, so this can only be the user id.
-            ({"gitlab_reviewer": "1234567"}, ("1234567",), ()),
-            ({"gitlab_reviewer": 1234567}, ("user id",), ()),
-            # The upgrade shape: only `gitlab_reviewer_id` set used to build a
-            # reviewer flag and now builds none.
-            ({"gitlab_reviewer": "", "gitlab_reviewer_id": "1234567"}, ("gitlab_reviewer",), ("username",)),
-            # `gitlab_reviewer_id` was documented as a username for one day, so
-            # a host may have a working username in the retired key; calling it
-            # "the id" sends that operator looking for something they have.
-            ({"gitlab_reviewer": "", "gitlab_reviewer_id": "reviewer-user"}, (), ("reviewer-user", "copy it verbatim")),
-            # The recipe expands `--reviewer $GITLAB_REVIEWER` unquoted.
-            ({"gitlab_reviewer": "First Last"}, ("whitespace",), ()),
-        ],
-        ids=["all-digits", "int", "old-id-key-alone", "username-in-old-key", "whitespace"],
-    )
-    def test_warns(self, make_config, tmp_path, fields, in_detail, in_remedy):
-        r = self._run(_dev_config(make_config, tmp_path, **fields))
-        assert r.status == WARN
-        assert r.remedy
-        for text in in_detail:
-            assert text in r.detail
-        for text in in_remedy:
-            assert text in r.remedy
+    def test_the_operators_and_a_github_accounts_are_not_judged(self, config):
+        _connect_forge(config, "alice", "github", reviewer="1234567")
+        assert self._run(config).status == OK
 
-    def test_non_ascii_digits_are_not_called_a_user_id(self, make_config, tmp_path):
-        """`str.isdigit` is Unicode-wide; Arabic-Indic digits are no user id."""
-        r = self._run(_dev_config(make_config, tmp_path, gitlab_reviewer="\u0661\u0662\u0663"))
-        assert "user id" not in r.detail
-
-    def test_skips_when_the_developer_skill_is_off(self, make_config):
+    def test_skips_where_there_is_nothing_to_read(self, config, make_config, monkeypatch):
         from istota.config import DeveloperConfig
 
-        config = make_config(developer=DeveloperConfig(enabled=False))
+        assert self._run(make_config(developer=DeveloperConfig(enabled=False))).status == SKIP
+        assert self._run(config).status == SKIP  # no database yet
+        _connect_forge(config, "bob", reviewer="1234567")
+        monkeypatch.delenv("ISTOTA_SECRET_KEY")
         assert self._run(config).status == SKIP
 
 
 class TestForgeTransport:
-    """A forge token sent over plain HTTP.
-
-    Reachable since the developer skill seeds glab's `api_protocol` for an
-    `http://` forge URL; before that a plain-HTTP forge failed at the TLS
-    handshake. A working plaintext credential transport is worth one line in
-    the report. It never fails.
-    """
+    """The two addresses in `[developer]`: a token is sent over https alone, so
+    nobody can connect an account at a plain-HTTP one. It never fails."""
 
     def _run(self, make_config, tmp_path, **fields):
-        r = run_checks(_dev_config(make_config, tmp_path, **fields), only=("developer.forge_transport",))[0]
+        r = run_checks(
+            _dev_config(make_config, tmp_path, **{"gitlab_token": "", **fields}),
+            only=("developer.forge_transport",),
+        )[0]
         assert r.status != FAIL, r.detail
         return r
 
     def test_https_is_ok(self, make_config, tmp_path):
         assert self._run(make_config, tmp_path, gitlab_url="https://gitlab.com").status == OK
 
-    def test_plain_http_with_a_token_warns_naming_the_url_and_not_the_token(
-        self, make_config, tmp_path
-    ):
-        r = self._run(
-            make_config, tmp_path,
-            gitlab_url="http://gitlab.internal:8080", gitlab_token="glpat-" + "s" * 20,
-        )
-        assert r.status == WARN
-        assert "http://gitlab.internal:8080" in r.detail
-        assert r.remedy
-        # The detail names the URL, and a URL can carry userinfo.
-        assert "glpat-" not in (r.detail + (r.remedy or ""))
-
-    @pytest.mark.parametrize(
-        "fields",
-        [
-            # No carve-out for localhost: a loopback forge URL in a deployment
-            # is a proxy or a tunnel, and its far side is not knowable here.
-            {"gitlab_url": "http://127.0.0.1:18080"},
-            # gh refuses a scheme inside `GH_HOST`, so the token never leaves,
-            # but the operator still wrote `http://`.
-            {"gitlab_url": "https://gitlab.com", "github_url": "http://ghe.internal", "github_token": "g" * 20},
-        ],
-        ids=["loopback", "github"],
-    )
-    def test_still_warns(self, make_config, tmp_path, fields):
-        assert self._run(make_config, tmp_path, **fields).status == WARN
-
-    def test_skips_without_a_token(self, make_config, tmp_path):
-        r = self._run(
-            make_config, tmp_path,
-            gitlab_url="http://gitlab.internal:8080", gitlab_token="", github_token="",
-        )
-        assert r.status == SKIP
+    @pytest.mark.parametrize("fields", [
+        {"gitlab_url": "http://gitlab.internal:8080"},
+        # No carve-out for localhost: a save refuses it as well.
+        {"gitlab_url": "http://127.0.0.1:18080"},
+        {"github_url": "http://ghe.internal"},
+    ], ids=["gitlab", "loopback", "github"])
+    def test_plain_http_warns_naming_the_url(self, make_config, tmp_path, fields):
+        r = self._run(make_config, tmp_path, **fields)
+        assert r.status == WARN and r.remedy
+        [(key, url)] = fields.items()
+        assert f"{key} = {url}" in r.detail
 
     def test_a_url_carrying_a_credential_is_warned_about_and_redacted_visibly(
         self, make_config, tmp_path
     ):
-        """The token belongs in `gitlab_token`; `_plain_http_host_entry` refuses
-        to write an entry for such a URL, so without this nothing says why the
-        call fails. Removing the userinfo silently would hide that the
-        configured value carried a credential at all."""
+        """Removing the userinfo silently would hide that the configured value
+        carried a credential at all."""
         r = self._run(make_config, tmp_path, gitlab_url="https://bot:sekritvalue@gitlab.internal")
 
         assert r.status == WARN
-        assert "gitlab.internal" in r.detail
         assert "sekritvalue" not in (r.detail + (r.remedy or "")), r.detail
         assert "@gitlab.internal" in r.detail, r.detail
 
@@ -4973,7 +4988,150 @@ class TestForgeTransport:
     ):
         """`urlsplit` raises on `http://[::1`; unguarded, `run_checks` reports a
         FAIL blaming the check for the operator's typo."""
-        self._run(make_config, tmp_path, gitlab_url="http://[::1")
+        assert self._run(make_config, tmp_path, gitlab_url="http://[::1").status == WARN
+
+
+class TestForgeAccounts:
+    """`developer.forge_accounts`: what an operator has to act on in the users' own
+    Git accounts and in what is left of the one in `[developer]`."""
+
+    ADDRESSES = {"git.lan": ["192.168.1.20"], "git.example.com": ["93.184.216.36"]}
+
+    @pytest.fixture
+    def config(self, make_config, tmp_path, monkeypatch):
+        from istota.sandbox import net_guard
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", _FORGE_KEY)
+        monkeypatch.setattr(net_guard, "resolve_host", lambda host, port: self.ADDRESSES.get(host, []))
+        for name in ("ISTOTA_TASK_ID", "ISTOTA_SANDBOXED"):
+            monkeypatch.delenv(name, raising=False)
+        return _dev_config(make_config, tmp_path, gitlab_token="")
+
+    def _run(self, config, probe=True):
+        r = run_checks(config, only=("developer.forge_accounts",), probe=probe)[0]
+        assert r.status != FAIL, r.detail
+        assert "forge-token" not in r.detail + r.remedy and "t" * 20 not in r.detail + r.remedy
+        return r
+
+    def _imported(self, config, forge="gitlab"):
+        from istota import db
+
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            db.shared_kv_set(conn, "_forge_accounts", f"imported:{forge}", "alice", "daemon")
+
+    def test_counts_the_accounts_of_each_forge(self, config):
+        _connect_forge(config, "alice")
+        _connect_forge(config, "bob", url="https://git.example.com")
+        _connect_forge(config, "bob", "github")
+        r = self._run(config)
+        assert (r.status, r.detail) == (OK, "3 Git accounts connected: 2 GitLab, 1 GitHub")
+
+    def test_skips_with_development_off_and_without_a_database(self, config, make_config):
+        from istota.config import DeveloperConfig
+
+        assert self._run(make_config(developer=DeveloperConfig(enabled=False))).status == SKIP
+        assert self._run(config).status == SKIP
+
+    def test_none_connected_is_ok(self, config):
+        from istota import db
+
+        db.init_db(config.db_path)
+        r = self._run(config)
+        assert (r.status, r.detail) == (OK, "no Git account is connected")
+
+    def test_an_older_database_is_a_warning_that_says_what_makes_the_table(self, config):
+        sqlite3.connect(config.db_path).execute("CREATE TABLE secrets (user_id TEXT)")
+        r = self._run(config)
+        assert r.status == WARN and "istota init" in r.remedy
+
+    def test_an_unreadable_row_names_its_owner_and_forge(self, config, monkeypatch):
+        _connect_forge(config, "alice")
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "0badcafe" * 8)
+        _connect_forge(config, "bob")
+        _connect_forge(config, "tools", "github", kind="group")
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", _FORGE_KEY)
+        r = self._run(config)
+        assert r.status == WARN
+        assert "bob (GitLab)" in r.detail and "group tools (GitHub)" in r.detail
+        assert "alice" not in r.detail
+        assert "Settings > Connections" in r.remedy
+
+    def test_an_unreadable_commit_identity_is_named(self, config, monkeypatch):
+        _connect_forge(config, "alice")
+        _connect_forge(config, "alice", "commit_identity", name="Alice", email="alice@example.com")
+        assert self._run(config).status == OK
+        _connect_forge(config, "alice", "commit_identity", name="", email="")
+        assert "alice (commit identity)" in self._run(config).detail
+
+    def test_a_private_server_needs_the_grant(self, config):
+        _connect_forge(config, "bob", url="https://git.lan/")
+        r = self._run(config)
+        assert r.status == WARN
+        assert "git.lan" in r.detail and "bob (GitLab)" in r.detail
+        assert '"git.lan" = ["developer"]' in r.remedy
+        config.developer.private_hosts = ["git.lan"]
+        assert self._run(config).status == OK
+
+    @pytest.mark.parametrize("operators", ["forge url", "extra host"])
+    def test_an_address_the_operator_wrote_needs_none(self, config, operators):
+        """The set a task's requests go by, so doctor does not warn about a server that works."""
+        _connect_forge(config, "bob", url="https://git.lan")
+        if operators == "forge url":
+            config.developer.gitlab_url = "https://git.lan"
+        else:
+            config.security.network.extra_hosts = ["git.lan:443"]
+        assert self._run(config).status == OK
+
+    def test_without_a_probe_no_name_is_looked_up(self, config):
+        _connect_forge(config, "bob", url="https://git.lan")
+        assert self._run(config, probe=False).status == OK
+        _connect_forge(config, "bob", url="https://10.0.0.7")
+        assert '"10.0.0.7" = ["developer"]' in self._run(config, probe=False).remedy
+
+    def test_a_copied_token_can_go(self, config):
+        config.developer.gitlab_token = "t" * 20
+        self._imported(config)
+        r = self._run(config)
+        assert r.status == WARN
+        assert "can be removed" in r.detail
+        assert "developer.gitlab_token" in r.remedy and "istota_developer_gitlab_token" in r.remedy
+        config.developer.gitlab_token = ""
+        assert self._run(config).status == OK
+
+    def test_a_token_still_to_be_copied_is_ok_and_named(self, config):
+        from istota import db
+
+        db.init_db(config.db_path)
+        config.developer.github_token = "t" * 20
+        r = self._run(config)
+        assert r.status == OK and "GitHub" in r.detail and "next start" in r.detail
+
+    def test_a_token_at_an_http_address_was_given_to_nobody(self, config):
+        from istota import db
+
+        db.init_db(config.db_path)
+        config.developer.gitlab_token = "t" * 20
+        config.developer.gitlab_url = "http://git.example.com"
+        r = self._run(config)
+        assert r.status == WARN
+        assert "GitLab" in r.detail and "developer.gitlab_url" in r.remedy and "https" in r.remedy
+
+    def test_no_master_key(self, config, monkeypatch):
+        config.developer.gitlab_token = "t" * 20
+        _connect_forge(config, "bob", "github")
+        monkeypatch.delenv("ISTOTA_SECRET_KEY")
+        r = self._run(config)
+        assert r.status == WARN and "ISTOTA_SECRET_KEY" in r.detail and "GitLab" in r.detail
+        assert "1 saved" in r.detail and r.remedy
+        # A task's environment never holds the key, so its absence there says nothing.
+        monkeypatch.setenv("ISTOTA_TASK_ID", "7")
+        assert self._run(config).status == SKIP
+
+    def test_registered(self):
+        from istota import doctor
+
+        assert doctor.CHECK_SCOPES["developer.forge_accounts"] == doctor.DEPLOYMENT
 
 
 class TestWebStatic:
