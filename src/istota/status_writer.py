@@ -37,7 +37,7 @@ def init_status_writer() -> None:
 
 def write_status(
     config: Config, active_workers: int, pending_fg: int, pending_bg: int,
-    *, pending_assignment: int = 0,
+    *, pending_assignment: int = 0, pending_module: int = 0,
 ) -> None:
     """Write a JSON status file to the bot user's Nextcloud storage via WebDAV.
 
@@ -76,11 +76,13 @@ def write_status(
             "active": active_workers,
             "max_foreground": config.scheduler.max_foreground_workers,
             "max_background": config.scheduler.max_background_workers,
+            "max_module": config.scheduler.max_module_workers,
         },
         "queue": {
             "pending_foreground": pending_fg,
             "pending_background": pending_bg,
             "pending_assignment": pending_assignment,
+            "pending_module": pending_module,
         },
         "users_configured": len(config.users),
         "updated_at": int(now),

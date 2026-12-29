@@ -1110,6 +1110,7 @@ class SchedulerConfig:
     main_loop_read_timeout_ms: int = 2000  # busy_timeout for the dispatch scan's read-only queries; a lock past this skips the tick instead of blocking the loop 30s (0 = keep the 30s default)
     max_foreground_workers: int = 5  # instance-level foreground (interactive) worker cap
     max_background_workers: int = 3  # instance-level background (scheduled/briefing) worker cap
+    max_module_workers: int = 3  # instance-level cap on module jobs (feeds poll, Garmin sync, ...); always one per user
     user_max_foreground_workers: int = 2  # global per-user fg worker default
     user_max_background_workers: int = 1  # global per-user bg worker default
     # Elapsed-time slot reclassification (C1). A *running* foreground task older

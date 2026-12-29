@@ -2356,9 +2356,10 @@ class WorkerPool:
         Concurrency control, in the order it binds:
         1. Instance-level fg cap: max_foreground_workers — a *hard* ceiling on
            foreground threads, which the long allowance below never raises
-        2. Instance-level bg cap: max_background_workers, and for the
-           assignment lane `[assignments] max_workers`
-        3. Per-user caps (the assignment lane's is `[assignments] user_max_workers`): effective_user_max_fg_workers / effective_user_max_bg_workers
+        2. Instance-level bg cap: max_background_workers, for the assignment
+           lane `[assignments] max_workers`, for the module lane
+           max_module_workers
+        3. Per-user caps (the assignment lane's is `[assignments] user_max_workers`, the module lane's is always 1): effective_user_max_fg_workers / effective_user_max_bg_workers
         4. Per-user long allowance (C1, foreground only): a running task past
            `long_task_threshold_minutes` stops counting against (3), which
            raises that user's thread ceiling to `user_fg_cap +
@@ -2395,6 +2396,7 @@ class WorkerPool:
                 fg_users = db.get_users_with_pending_fg_queue_tasks(conn)
                 bg_users = db.get_users_with_pending_bg_queue_tasks(conn)
                 asg_users = db.get_users_with_pending_assignment_queue_tasks(conn)
+                module_users = db.get_users_with_pending_module_queue_tasks(conn)
                 # Pre-fetch *claimable* task counts for users that may need multiple
                 # workers. Claimable (not raw pending) so a follow-up gated behind an
                 # active task in the same room counts as 0 — dispatch won't spawn a
@@ -2404,6 +2406,7 @@ class WorkerPool:
                 fg_pending = {uid: db.count_claimable_tasks_for_user_queue(conn, uid, "foreground") for uid in fg_users}
                 bg_pending = {uid: db.count_claimable_tasks_for_user_queue(conn, uid, "background") for uid in bg_users}
                 asg_pending = {uid: db.count_claimable_tasks_for_user_queue(conn, uid, "assignment") for uid in asg_users}
+                module_pending = {uid: db.count_claimable_tasks_for_user_queue(conn, uid, db.MODULE_QUEUE) for uid in module_users}
                 # One extra grouped query, joining the same pre-lock scan: the
                 # per-user count of foreground tasks that have demonstrated
                 # they are not interactive (C1). Skipped entirely when the
@@ -2508,6 +2511,15 @@ class WorkerPool:
                 lambda _uid: self.config.assignments.user_max_workers,
             )
 
+            # Phase 4: module jobs, so a long job of the user's never holds up
+            # their feeds poll (#1542). One per user and no setting for it: the
+            # feeds poll and prune share a database and must not overlap.
+            self._spawn_capped_workers(
+                db.MODULE_QUEUE, module_users, module_pending,
+                self.config.scheduler.max_module_workers,
+                lambda _uid: 1,
+            )
+
     def _spawn_capped_workers(
         self,
         queue_type: str,
@@ -2518,7 +2530,7 @@ class WorkerPool:
     ) -> None:
         """Spawn workers on one queue up to an instance cap and a per-user cap.
 
-        The background and assignment phases. Caller holds ``self._lock``.
+        The background, assignment and module phases. Caller holds ``self._lock``.
         """
         active = sum(1 for (_, qt, _) in self._workers if qt == queue_type)
         for user_id in users:
@@ -4304,7 +4316,7 @@ def _process_one_task(
 
     Args:
         user_id: If provided, only claim tasks for this user.
-        queue: If provided, only claim tasks in this queue ('foreground' or 'background').
+        queue: If provided, only claim tasks in this queue ('foreground', 'background', 'assignment' or 'module').
     """
     worker_id = get_worker_id(user_id)
 
@@ -9687,7 +9699,7 @@ def _emit_host_pressure_breadcrumb() -> None:
 
 
 def _claimable_backlog(config: Config) -> int:
-    """Total claimable tasks across the three queues, or 0 if it cannot be read.
+    """Total claimable tasks across the four queues, or 0 if it cannot be read.
 
     The signal that survives the admission gate. `active_count` does not: a shut
     gate drains the pool within `worker_idle_timeout`, so "no workers" stops
@@ -9706,6 +9718,7 @@ def _claimable_backlog(config: Config) -> int:
                 (db.get_users_with_pending_fg_queue_tasks(conn), "foreground"),
                 (db.get_users_with_pending_bg_queue_tasks(conn), "background"),
                 (db.get_users_with_pending_assignment_queue_tasks(conn), "assignment"),
+                (db.get_users_with_pending_module_queue_tasks(conn), db.MODULE_QUEUE),
             ):
                 for user_id in users:
                     total += db.count_claimable_tasks_for_user_queue(
@@ -11340,7 +11353,7 @@ def _sync_feeds_module_jobs(conn, app_config: Config) -> None:
             skip_log_channel=True,
             skill=j["skill"],
             skill_args=j["skill_args"],
-            queue="background",
+            queue=db.MODULE_QUEUE,
             scheduled_job_id=row[0] if row else None,
         )
         logger.info(
@@ -11405,7 +11418,7 @@ def _sync_health_module_jobs(conn, app_config: Config) -> None:
             skip_log_channel=True,
             skill="health",
             skill_args=json.dumps(["garmin-sync", "--days-back", "30"]),
-            queue="background",
+            queue=db.MODULE_QUEUE,
             scheduled_job_id=scheduled_job_id,
         )
         logger.info(
@@ -11603,6 +11616,7 @@ def _create_scheduled_job_task(
     The three after it are what a finished precheck hands the prompt task.
     """
     from istota.briefings.group_migrate import publisher_retired
+    from istota.notifications.resolvers.cron_job import is_module_job
     if publisher_retired(conn, job.user_id, job.name):
         raise ValueError("publisher_retired")
     # Again here, not only at the sync: the sync runs when the file changes,
@@ -11671,7 +11685,7 @@ def _create_scheduled_job_task(
             command=job.precheck if precheck else job.command,
             skill=None if precheck else job.skill,
             skill_args=None if precheck else job.skill_args,
-            queue="background",
+            queue=db.MODULE_QUEUE if is_module_job(job.name) else "background",
             model=job_model or None,
             effort=job_effort or None,
             brain=admitted_brain or None,
@@ -12353,9 +12367,13 @@ def build_interval_gates(
                 db.count_pending_tasks_for_user_queue(conn, uid, "assignment")
                 for uid in db.get_users_with_pending_assignment_queue_tasks(conn)
             )
+            module_pending = sum(
+                db.count_pending_tasks_for_user_queue(conn, uid, db.MODULE_QUEUE)
+                for uid in db.get_users_with_pending_module_queue_tasks(conn)
+            )
         write_status(
             config, pool.active_count, fg_pending, bg_pending,
-            pending_assignment=assignment_pending,
+            pending_assignment=assignment_pending, pending_module=module_pending,
         )
 
     def _db_health(now: float) -> None:

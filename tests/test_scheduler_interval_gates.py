@@ -1287,8 +1287,8 @@ class TestTheBodiesCloseOverTheDaemonsState:
         monkeypatch.setattr(
             status_writer,
             "write_status",
-            lambda config, active, fg, bg, *, pending_assignment: seen.append(
-                (active, fg, bg, pending_assignment)),
+            lambda config, active, fg, bg, *, pending_assignment, pending_module: seen.append(
+                (active, fg, bg, pending_assignment, pending_module)),
         )
 
         class _Pool:
@@ -1296,7 +1296,7 @@ class TestTheBodiesCloseOverTheDaemonsState:
 
         config, gates = self._table(tmp_path, pool=_Pool())
         self._row(gates, "status-write").run(1.0)
-        assert seen == [(3, 0, 0, 0)]
+        assert seen == [(3, 0, 0, 0, 0)]
 
     def test_a_body_resolves_its_module_global_at_call_time(
         self, tmp_path, monkeypatch

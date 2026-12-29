@@ -2273,7 +2273,7 @@ def claim_task(
         max_retry_age_minutes: Tasks asked for longer ago than this
             (`_REQUESTED_AT_SQL`) are failed instead of retried.
         user_id: If provided, only claim tasks for this user.
-        queue: If provided, only claim tasks in this queue ('foreground' or 'background').
+        queue: If provided, only claim tasks in this queue ('foreground', 'background', 'assignment' or 'module').
         stuck_running_minutes: Fallback stuck threshold for a 'running' task that
             never recorded a heartbeat (legacy rows). Must exceed the task
             timeout, or a healthy still-running worker — especially the in-process
@@ -15122,6 +15122,9 @@ def get_users_with_pending_background_tasks(conn: sqlite3.Connection) -> list[st
     return [row[0] for row in cursor.fetchall()]
 
 
+#: The lane `_module.*` jobs run in, one at a time per user (#1542).
+MODULE_QUEUE = "module"
+
 # Longest-waiting user first, for both queue scans. `dispatch` walks this list
 # and breaks at the instance cap, so the order decides who gets a worker when
 # there are more users with pending work than slots. It used to be a bare
@@ -15168,6 +15171,14 @@ def get_users_with_pending_assignment_queue_tasks(conn: sqlite3.Connection) -> l
     """Users with pending assignment wakes, longest-waiting first."""
     cursor = conn.execute(
         _PENDING_USERS_SQL.format(inline_only=_INLINE_ONLY_IN), ("assignment",),
+    )
+    return [row[0] for row in cursor.fetchall()]
+
+
+def get_users_with_pending_module_queue_tasks(conn: sqlite3.Connection) -> list[str]:
+    """Users with pending module jobs (`_module.*`), longest-waiting first."""
+    cursor = conn.execute(
+        _PENDING_USERS_SQL.format(inline_only=_INLINE_ONLY_IN), (MODULE_QUEUE,),
     )
     return [row[0] for row in cursor.fetchall()]
 

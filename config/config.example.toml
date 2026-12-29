@@ -907,6 +907,9 @@ max_subtask_prompt_chars = 8000
 max_foreground_workers = 5
 # Maximum concurrent background (scheduled/briefing) worker threads
 max_background_workers = 3
+# Maximum concurrent workers for module jobs (feeds poll, Garmin sync, the daily
+# money run). One user never has more than one.
+max_module_workers = 3
 # Global per-user worker defaults (individual users can override in their config)
 # user_max_foreground_workers = 2
 # user_max_background_workers = 1
