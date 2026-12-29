@@ -1940,7 +1940,7 @@ class TestTheMailboxQuestions:
             return next((value for part, value in answers.items() if prompt.startswith(part)), "")
 
         code = setup_wizard.run_setup(
-            _bare_args(tmp_path, yes=False, user="alice", hostname=hostname, email=True, **kw),
+            _bare_args(tmp_path, yes=False, user="alice", hostname=hostname, **{"email": True, **kw}),
             input_fn=ask, getpass_fn=lambda _prompt: "", out=said.append,
         )
         assert code == 0
@@ -2073,6 +2073,13 @@ class TestTheMailboxQuestions:
             _bare_args(tmp_path, yes=True, bot_email="Other@BOT.example.com"), out=said.append)
         assert self._email(tmp_path)["catchall_domain"] is True
         assert "Catch-all mode" not in "\n".join(said)
+
+    def test_email_off_ends_it_too_and_keeps_the_alias_settings(self, tmp_path):
+        self._catchall_stack(tmp_path)
+        _prompts, said = self._asked(tmp_path, {"Enable email": "n"}, hostname=None, email=False)
+        assert "Catch-all mode is turned off too" in said
+        assert self._email(tmp_path) == {"enabled": False, "alias": self._KEPT["alias"]}
+        assert setup_wizard.run_setup(_bare_args(tmp_path, yes=True), out=lambda *_: None) == 0
 
     def test_an_address_the_kept_settings_reserve_is_refused(self, tmp_path):
         """Written, it would stop the next re-run."""

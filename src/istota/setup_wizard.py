@@ -2719,9 +2719,9 @@ def mail_provider_lines(provider: MailProvider) -> tuple[str, ...]:
         f"    A subdomain as the mail domain: {documented[provider.subdomain]}",
         f"    Sending as any address at the domain: {documented[provider.send_as]}",
         *(f"    {line}" for caveat in provider.caveats for line in textwrap.wrap(caveat, 74)),
-        "",
-        "  An account there is not enough: it has to be set up for Istota's domain first.",
     ]
+    if provider.own_domain:
+        lines += ["", "  An account there is not enough: it has to be set up for Istota's domain first."]
     if provider.website:
         lines.append(f"  Plans and prices: {provider.website}")
     groups = (
@@ -3159,6 +3159,8 @@ def collect_container_answers(
         _refuse_on(a, "authserv_id")
         for line in sender_match_lines(a):
             out(line)
+    elif ends_catchall(a):
+        out("  Catch-all mode is turned off too, since email is off.")
 
     # Calendar, where there is no Nextcloud to derive it from.
     if not a.uses_nextcloud:
