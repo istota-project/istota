@@ -190,8 +190,13 @@ class TestNotYet:
         self._then(config, lambda: setattr(config, "admin_users", {"alice"}))
 
     def test_development_is_off(self, config):
-        config.developer.enabled = False
+        config.developer.enabled, config.devbox.forge_users = False, []
         self._then(config, lambda: setattr(config.developer, "enabled", True))
+
+    def test_development_is_off_and_a_devbox_uses_the_token(self, config):
+        config.developer.enabled = False
+        assert _import(config) == ["gitlab", "github"]
+        assert ("dora", "gitlab") in _rows(config)
 
     @pytest.mark.parametrize("url", ["http://git.example.com", "", "https://bad_host.example"])
     def test_an_address_the_broker_cannot_bind(self, config, caplog, url):

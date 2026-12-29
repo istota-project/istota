@@ -282,9 +282,11 @@ def _checked_url(config: Config, forge: str, raw: object) -> str:
     if net_guard.is_own_host(host, origin.own_hosts(config)):
         raise bad("This is Istota's own address. Use the address of the Git server", "own_host")
     allowed = [*config.developer.private_hosts]
-    operators = _spelling(getattr(config.developer, f"{forge}_url"))
-    if operators:
-        allowed.append(service_http.host_of(operators))
+    # The operator's address opens its own port alone: the task's shell reaches
+    # whatever `host:port` is saved here.
+    operators = _authority(getattr(config.developer, f"{forge}_url"))
+    if operators is not None and operators == _authority(url):
+        allowed.append(host)
     problem = service_http.address_problem(url, consumer="developer", private_hosts=allowed)
     if problem:
         raise bad(problem, "private_address")
@@ -509,12 +511,13 @@ def import_operator_accounts(conn: sqlite3.Connection, config: Config) -> list[s
     ``config`` is the operator's, with every user known. One transaction and one
     marker per forge. The marker is permanent, so an account somebody disconnects
     does not come back. Without one the next start tries again: no master key, no
-    recipient, development off, an address the broker cannot bind, or a failure,
+    recipient, development off and no forge user, an address the broker cannot bind, or a failure,
     which is logged here and leaves nothing of that forge behind.
     """
     from istota import db
 
-    if not config.developer.enabled or not store.secret_key_available():
+    # A devbox gets its user's token without the developer skill.
+    if not (config.developer.enabled or config.devbox.forge_users) or not store.secret_key_available():
         return []
     recipients = _import_recipients(config)
     if not recipients:

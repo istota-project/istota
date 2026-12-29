@@ -1632,7 +1632,8 @@ class DeveloperConfig:
     github_default_owner: str = ""  # Default org/user for resolving short repo names
     github_reviewer: str = ""     # GitHub username to request as PR reviewer
     # Set by the loader from [private_hosts]: the private addresses a user's own
-    # Git account may name, in Settings > Connections. The two URLs above need no grant.
+    # Git account may name, in Settings > Connections. The two URLs above need no
+    # grant, each on its own port.
     private_hosts: list[str] = field(default_factory=list)
     author_credit: str = ""       # Appended to every commit message (e.g., "Co-Authored-By: Name <email>")
     # Forge CLI wrapper (src/istota/sandbox/forge_cli.py). The real `gh` and `glab`

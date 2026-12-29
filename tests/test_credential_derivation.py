@@ -529,9 +529,9 @@ class TestAnAdminOnlyVariable:
     """No bundled skill has one; an operator's own skill can."""
 
     @pytest.mark.parametrize("is_admin, develops, value", [
-        (True, True, "from-the-environment"), (True, False, None), (False, True, None),
+        (True, False, "from-the-environment"), (False, True, None),
     ])
-    def test_it_needs_an_admin_whose_task_may_develop(self, monkeypatch, is_admin, develops, value):
+    def test_it_is_for_admins_and_not_for_who_may_develop(self, monkeypatch, is_admin, develops, value):
         """Ahead of the fallback too, or the operator's environment would hand it on (ISSUE-1104)."""
         from dataclasses import replace
 

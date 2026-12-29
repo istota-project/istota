@@ -1711,5 +1711,5 @@ class TestAUsersOwnGitAccount:
         self._connect("alice", url="https://git.lan")
         runtime = self._run("alice", egress_hosts=frozenset({"git.lan"}))
         assert "git.lan" not in runtime.net_proxy_ctx.private_hosts
-        limited = self._run("alice", withheld=frozenset({"developer"}), egress_hosts=frozenset({"news.example"}))
-        assert limited.net_proxy_ctx.allowed_hosts == {"news.example:443"}
+        assert self._run("alice", egress_hosts=frozenset({"news.example"})).net_proxy_ctx.allowed_hosts == {
+            "news.example:443"}

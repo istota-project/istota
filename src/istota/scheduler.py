@@ -3149,10 +3149,15 @@ def _execute_skill_task(
     if not reach.public and needs_discovered_calendars([skill_name], skill_index):
         discovered_calendars = discover_calendars_for_task(task, config)
 
-    # The user's own, whatever the room withholds: a scheduled code review
-    # reads its worktree through it.
-    developer = developer_scope(config, None, task.user_id)
-    accounts = {} if developer is None else load_accounts(config, developer.owner)
+    # Whatever the room withholds, since a scheduled code review reads its
+    # worktree through it. A public job holds nothing private.
+    developer = developer_scope(
+        config, None, task.user_id, reach.withheld if reach.public else frozenset())
+    # The env below is built from the whole index, so a skill that asks for no
+    # forge token would be handed the user's.
+    wants_token = {"GITLAB_TOKEN", "GITHUB_TOKEN"} & {
+        spec.var for spec in skill_index[skill_name].env_specs}
+    accounts = load_accounts(config, developer.owner) if developer and wants_token else {}
     ctx = EnvContext(
         config=with_forge_accounts(config, accounts),
         task=task,

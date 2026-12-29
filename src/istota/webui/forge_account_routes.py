@@ -47,8 +47,6 @@ def _not_found() -> JSONResponse:
 
 def _used_in(config, conn: sqlite3.Connection, user_id: str) -> dict[str, bool] | None:
     """Where this user's accounts are used, or None for a user who has no use for one."""
-    if not (config.developer.enabled and config.developer.repos_dir):
-        return None
     used_in = {
         "tasks": developer_scope(config, conn, user_id) is not None,
         "devbox": user_id in config.devbox.forge_users,

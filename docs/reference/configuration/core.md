@@ -228,7 +228,7 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 | `egress` | A job's owner, on the job's page | The owner may grant that job `<host>:<port>`, at any port, and a [limited job](../sandbox.md#what-each-task-may-reach) may then reach it from its shell. Nothing opens until a job is granted it, and only for that job |
 | `ntfy` | The user who enters an ntfy server in Settings > Connections | The daemon [sends that user's pushes](messaging.md#ntfy-push-notifications) to the host, with the token or password they entered. Plain HTTP is allowed to any server, listed or not |
 | `bookmarks` | The user who enters a Karakeep address there | The [`bookmarks` skill](../skills.md) sends that user's API key to the host. Plain HTTP is allowed to any server, listed or not |
-| `developer` | The user who connects their own Git account there | That user's tasks reach the host from their shell, with the account's access token. HTTPS is still required. The two addresses in [`[developer]`](integrations.md#developer) need no grant |
+| `developer` | The user who connects their own Git account there | That user's tasks reach the host from their shell, with the account's access token. HTTPS is still required. The two addresses in [`[developer]`](integrations.md#developer) need no grant, each on its own port |
 
 - A key is a host name or an IP address, matched exactly, or a [wildcard](#wildcards). Case and a trailing dot are ignored. A key with a scheme, port or path matches nothing, and the load warns about it.
 - A name with letters outside ASCII is written in its punycode form (`xn--…`), here and in the address of the site.

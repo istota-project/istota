@@ -82,6 +82,17 @@ class TestEncryption:
             assert secrets_store.unseal(written) == "zażółć: an example value"
 
 
+def test_the_key_is_derived_once(monkeypatch):
+    """Values are sealed and opened under the database's write lock."""
+    import hashlib
+
+    derive, calls = hashlib.scrypt, []
+    monkeypatch.setattr(hashlib, "scrypt", lambda *a, **k: calls.append(1) or derive(*a, **k))
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a-key-no-other-test-uses-" * 2)
+    assert [secrets_store.unseal(secrets_store.seal(value)) for value in ("one", "two")] == ["one", "two"]
+    assert len(calls) == 1
+
+
 class TestKeyMissing:
     def test_set_without_key_raises(self, db_path):
         with mock.patch.dict(os.environ, {}, clear=False):

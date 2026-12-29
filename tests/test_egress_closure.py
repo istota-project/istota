@@ -568,6 +568,7 @@ class TestTheDevboxExecSocket:
     def test_a_limited_job_has_no_socket_to_the_container(self, config, index, limited, tmp_path):
         self._devbox_on(config, tmp_path)
         reach = _reach(config, index, limited)
+        # It keeps development: only its network is limited.
         assert "developer" not in reach.withheld
         assert "devbox_exec_socket" not in self._mount_reasons(config, limited, reach, tmp_path)
 

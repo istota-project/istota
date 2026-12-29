@@ -5033,6 +5033,14 @@ class TestForgeAccounts:
         assert self._run(make_config(developer=DeveloperConfig(enabled=False))).status == SKIP
         assert self._run(config).status == SKIP
 
+    def test_a_devbox_user_has_an_account_with_development_off(self, config):
+        _connect_forge(config, "bob", url="https://git.lan/")
+        config.developer.enabled = False
+        assert self._run(config).status == SKIP
+        config.devbox.forge_users = ["bob"]
+        r = self._run(config)
+        assert (r.status, r.detail) == (OK, "1 Git account connected: 1 GitLab")
+
     def test_none_connected_is_ok(self, config):
         from istota import db
 

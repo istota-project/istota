@@ -71,9 +71,9 @@ A server at a private address is refused until you allow its exact host name, an
 "git.example.com" = ["developer"]
 ```
 
-If the host is in the table already, add `"developer"` to its line. The hosts of `gitlab_url` and `github_url` in [`[developer]`](../../reference/configuration/integrations.md#developer) need no line. Those two are also what the form suggests, so set them to the servers your users have.
+If the host is in the table already, add `"developer"` to its line. The addresses in `gitlab_url` and `github_url` in [`[developer]`](../../reference/configuration/integrations.md#developer) need no line, each on its own port. Those two are also what the form suggests, so set them to the servers your users have.
 
-A grant opens the host to the shell of the tasks of whoever connects an account there. HTTPS is still needed.
+A grant opens the host to the shell of the tasks of whoever connects an account there, on the port of that account's address. HTTPS is still needed.
 
 ## For the operator: replace a token from the config
 

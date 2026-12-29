@@ -6416,7 +6416,7 @@ def check_forge_accounts(config: "Config", probe: bool) -> CheckResult:
 
     name = "developer.forge_accounts"
     dev, reason = _dev_gate(config)
-    if dev is None:
+    if dev is None and not config.devbox.forge_users:
         return CheckResult(name, SKIP, reason)
     if not Path(config.db_path).exists():
         return CheckResult(name, SKIP, f"no framework database at {config.db_path}")
@@ -6463,9 +6463,10 @@ def check_forge_accounts(config: "Config", probe: bool) -> CheckResult:
             ))
         from istota.executor import _network_private_hosts
 
-        reachable = _network_private_hosts(config, ["developer"]) | set(dev.private_hosts)
+        reachable = _network_private_hosts(config, ["developer"]) | set(config.developer.private_hosts)
         refused: dict[str, list[tuple[Owner, str]]] = {}
-        for owner, account in found.accounts:
+        # With development off no task goes to any of them.
+        for owner, account in found.accounts if dev else ():
             if service_http.address_problem(
                 account.url, consumer="developer", private_hosts=reachable,
                 resolve=net_guard.resolve_host if probe else lambda host, port: [],

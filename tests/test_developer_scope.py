@@ -191,7 +191,7 @@ class TestTheSeamsAgree:
 
 
 def test_no_bundled_skill_marks_a_variable_admin_only():
-    """It reads the developer scope besides the admin list, which only a skill about code wants."""
+    """Development is a permission, and a variable marked so would leave out its other users."""
     index = load_skill_index(Path("config/skills"), SRC / "skills")
     assert not [n for n, meta in index.items() if any(s.admin_only for s in meta.env_specs)]
 

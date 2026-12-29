@@ -17,6 +17,7 @@ Resolution order used by callers (see ``resolve_secret``):
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import logging
 import json
@@ -67,6 +68,7 @@ class SecretKeyTooWeakError(RuntimeError):
     """Raised when ISTOTA_SECRET_KEY is shorter than the minimum length."""
 
 
+@functools.lru_cache(maxsize=4)
 def _derive_fernet_key(secret: str) -> bytes:
     """Derive a urlsafe-base64 Fernet key from the master secret via scrypt.
 
@@ -74,8 +76,8 @@ def _derive_fernet_key(secret: str) -> bytes:
     no-op security-wise — the keyspace is already 256 bits. Its real job
     here is to slow down anyone who tries to brute-force a leaked DB
     against a guessable master passphrase. Fixed salt is deliberate (the
-    master key is per-deployment), and the cost factors are tuned to add
-    a few-millisecond delay per call without burdening the import path.
+    master key is per-deployment). Kept per secret, because callers seal and
+    open values while they hold the database's write lock.
     """
     derived = hashlib.scrypt(
         secret.encode("utf-8"),

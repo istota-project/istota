@@ -8420,7 +8420,7 @@ def build_prompt(
         withheld_scopes=card_withheld,
         room_cli_available=cli_skill_names is None or "room" in cli_skill_names,
         correspondent_line=correspondent_line,
-        # From the task's whole withheld set: a limited job has no development.
+        # From the task's whole withheld set, which decides it everywhere else too.
         development=withheld_scopes is not None and developer_scope(
             config, conn, task.user_id, withheld_scopes) is not None,
     )

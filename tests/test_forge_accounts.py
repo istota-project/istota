@@ -283,8 +283,10 @@ class TestTheAddress:
 
     def test_the_operators_own_forge_needs_no_grant_for_that_forge_alone(self, config):
         assert self._url(config, "https://forge.internal", forge="github").reason == "private_address"
-        _save(config, url="https://forge.internal:8443/git")
-        assert load_accounts(config, BOB)["gitlab"].url == "https://forge.internal:8443/git"
+        # Any other port would open that one to the task's shell.
+        assert self._url(config, "https://forge.internal:5432").reason == "private_address"
+        _save(config, url="https://forge.internal:443/git")
+        assert load_accounts(config, BOB)["gitlab"].url == "https://forge.internal/git"
 
     def test_a_name_that_does_not_resolve_is_taken(self, config):
         _save(config, url="https://down.example.com")

@@ -137,6 +137,8 @@ async def test_who_has_the_page_and_where_the_account_is_used(http, forges, kind
         allow(forges, "bob", may=True)
     if kind in ("devbox", "both"):
         forges.devbox.forge_users = ["bob"]
+    if kind == "devbox":
+        forges.developer.enabled = False
     assert (await http.get(BASE)).json()["used_in"] == used_in
     for method, path in WRITES:
         response = await http.request(method, BASE + path, json=body_for(path), headers=ORIGIN)
@@ -150,10 +152,8 @@ async def test_for_anybody_else_the_routes_are_not_there(http, forges, kind):
         await login(http, "bob")
     elif kind == "development off":
         forges.developer.enabled = False
-        forges.devbox.forge_users = ["alice"]
     else:
         forges.developer.repos_dir = ""
-        forges.devbox.forge_users = ["alice"]
     before = rows(forges)
     for method, path in ROUTES:
         # A body the route would refuse: whoever has no page learns nothing of the rules.
