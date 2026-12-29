@@ -16,12 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Your own Git account.** Connect GitLab and GitHub under Settings > Connections, on a server of your choice, with your own token and reviewer. What the bot pushes and opens for you is under your account's name, also in a room with other people. See docs/how-to/connect/connect-a-git-account.md.
+- **Gitea and Forgejo.** Connect your account on one of these servers under Settings > Connections, and the bot clones, pushes, opens and merges pull requests, and works with issues and CI there. It uses `tea`, the servers' own command line, with the same checks as `gh` and `glab`. An operator can name a server for everybody with `gitea_url` in `[developer]`.
 - **Your name on the commits.** Set a name and email under Settings > Connections, and the commits your tasks make carry them. That includes a commit made by a command in your devbox, such as a release script.
 - **Code for more than the admins.** An admin can let the bot write code for any user, under Admin > Users or with `istota user ensure --grant develop`. The user gets repositories of their own on the server, the package registries, and the developer and code review skills, and nothing else that an admin has.
 
 ### Changed
 
 - **Setup no longer asks for Git tokens.** It says at the end where each user connects their own account. A token in a secret file or in the management role's variables is still accepted, for the copy at the first start.
+- **Git commands without an account.** Where no account is connected for a server, `gh`, `glab` and `tea` stop with a message that names Settings > Connections, Git accounts. The bot can pass that on, so you know what to connect.
 - **The developer skill needs a permission.** It is offered to admins and to users with the permission to write code. Everyone else saw it before and had no repositories to use it on.
 
 - **Approval requests stay in the conversation.** Once you answer one in web chat, its card keeps the question and says whether it was approved or declined, and when. The card holds only what you are asked to approve, and the rest of the answer is above it as usual. One that expired, or that a newer message replaced, says so. The card stays as long as the message does, also after the finished task is cleaned up. The buttons are now called Approve and Decline, and are larger on a phone.
@@ -37,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Late feeds.** Feeds, the Garmin sync and the daily money run no longer wait while one of your scheduled jobs is running. A long job could hold them up for an hour.
 - **Two Monarch syncs at once.** A second Monarch sync or CSV import now waits for the first to finish. With the older profile setup, both could book the same transactions.
 - **`!steer` notes in the conversation.** A note you send to a running task stays visible in web chat: below the answer until the bot reads it, then in the answer at that point. It used to jump above the question or approval card, out of sight, or show only in the closed list of steps.
-- **Refused `gh` and `glab` commands.** The check on what the bot may do with `gh` and `glab` missed some short names and unusual argument orders, so a refused command such as deleting a secret could still run. It now covers them. If you lifted a refusal in the settings, its short names stay refused until you list them too.
+- **Refused `gh` and `glab` commands.** The check on what the bot may do with `gh` and `glab` covers every short name of a refused command and any order of its arguments. If you lifted a refusal in the settings, its short names stay refused until you list them too.
 
 ## [0.60.0] - 2026-12-28
 

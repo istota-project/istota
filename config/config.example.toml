@@ -1281,35 +1281,37 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #                                     # than N days
 
 # ============================================================================
-# Developer Skill (Git + GitLab/GitHub Workflows)
+# Developer Skill (Git on GitLab, GitHub, Gitea and Forgejo)
 # ============================================================================
-# Enables Claude Code to work in git repositories, create GitLab merge requests,
-# and GitHub pull requests. Uses bare clones + git worktrees for branch isolation.
+# Enables Claude Code to work in git repositories and create merge and pull
+# requests on those servers. Uses bare clones + git worktrees for branch isolation.
 # Each user connects their own Git account in Settings > Connections, and a task
 # uses the account of the user it runs as. Who may use the skill at all is a
 # permission: every admin, and each user given `develop`. A dedicated bot account
 # with minimal permissions is a good one to connect.
 
-# The bot drives the real `gh` and `glab`, not a REST client of our own. Both
-# run behind the wrapper in `src/istota/sandbox/forge_cli.py`: it checks the argv
-# against a deny policy first, and only then fetches the token and puts it in
-# the CLI's own environment — a denied command contacts nothing and fetches no
-# credential. With `[security] skill_proxy_enabled` on, the token comes from
-# the proxy socket per call; with it off, from the task environment. A user's
-# token needs the scopes those CLIs use: GitLab `api`, GitHub `repo` (plus
-# `read:org` for an org repo, and `workflow` only if the bot must touch Actions
-# workflow files).
+# The bot drives the real `gh`, `glab` and `tea` (Gitea and Forgejo), not a
+# REST client of our own. All run behind the wrapper in
+# `src/istota/sandbox/forge_cli.py`: it checks the argv against a deny policy
+# first, and only then fetches the token and puts it in the CLI's own
+# environment — a denied command contacts nothing and fetches no credential.
+# With `[security] skill_proxy_enabled` on, the token comes from the proxy
+# socket per call; with it off, from the task environment. A user's token needs
+# the scopes those CLIs use: GitLab `api`, GitHub `repo` (plus `read:org` for
+# an org repo, and `workflow` only if the bot must touch Actions workflow
+# files), Gitea and Forgejo `repository` and `issue`, each with read and write.
 #
-# One instance per forge and user. An account has one URL, the forge URLs
-# below are what the form starts with and what a user without an account
-# reads public repositories from, and everything a task gets derives from
-# that one URL: the CONNECT allowlist gets one host per forge, the git credential helpers install under a per-host
-# `credential.{host}.helper` key, and the wrapper points `GITLAB_HOST` /
-# `GH_HOST` at that one host. A repository on a *second* GitLab or GitHub
-# instance is therefore unreachable — the CONNECT proxy refuses it before
-# anything authenticates, which is safe but opaque. Adding the second host to
-# `[security.network] extra_hosts` buys reachability and no credential, so the
-# clone still fails. There is no supported way to give one user two of either.
+# One instance per forge and user. An account has one URL, the forge URLs below
+# are what the form starts with and what a user without an account reads public
+# repositories from, and everything a task gets derives from that one URL: the
+# CONNECT allowlist gets one host per forge, the git credential helpers install
+# under a per-host `credential.{host}.helper` key, and the wrapper points
+# `GITLAB_HOST` / `GH_HOST` / `GITEA_INSTANCE_URL` at that one host. A
+# repository on a *second* server of the same kind is therefore unreachable —
+# the CONNECT proxy refuses it before anything authenticates, which is safe but
+# opaque. Adding the second host to `[security.network] extra_hosts` buys
+# reachability and no credential, so the clone still fails. There is no
+# supported way to give one user two of the same kind.
 # An account on a server with a private address needs a grant from you:
 # `[private_hosts] "git.example.com" = ["developer"]`, unless it is the host here.
 #
