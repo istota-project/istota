@@ -240,7 +240,7 @@ What each devbox gets, and nothing else:
 
 The credential proxy has no forge token to give unless `[devbox] forge_users` names the user. Then it gives the tokens of that user's own Git accounts, and any code in that devbox can read them. It reads the accounts on every connection, so a change to one needs no restart.
 
-A commit made inside a devbox carries the name and email from the repository's Git configuration, or `Istota Agent` from the image. The name and email a user set for their commits apply to the task's own `git`, not in the devbox.
+A commit that a command from the bot makes in a devbox carries the name and email the user set for their commits, as in a task. This needs the permission to have the bot write code, and not `forge_users`. They win over `user.name` and `user.email` in the repository, and `git -c` wins over them. Without them, or when the credential proxy is off or does not answer within two seconds, the repository's Git configuration decides, or else `Istota Agent` from the image. That is also so in a shell that an operator opens in the container, and under `sudo`.
 
 `/data/repos/<user>` has to be a folder inside `/data`. If it is a link to a place outside, Docker refuses to start that devbox. Removing the `devbox-state-…` volume does not remove the repositories.
 

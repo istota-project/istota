@@ -75,9 +75,11 @@ in the devbox and is already root there. It is named because the sentence above
 would otherwise read as a guarantee against the container, which it is not.
 
 stdlib only, and it imports nothing from ``istota``: this runs in a container
-with no such package. The one module it needs travels as a vendored, byte-
+with no such package. The protocol module it needs travels as a vendored, byte-
 identical copy of ``src/istota/devbox/exec_protocol.py``, kept in step by
-``scripts/sync-devbox-lib.sh``.
+``scripts/sync-devbox-lib.sh``. The other module, ``istota_devbox_client``, is
+the credential helper's: a command's git gets the user's commit name and email,
+asked of the credential proxy as the command starts (ISSUE-1546).
 
 Driven end to end by ``tests/test_devbox_exec_server.py``, on the host, with no
 Docker at all — every root is an argument rather than a constant, which is what
@@ -91,6 +93,7 @@ import argparse
 import asyncio
 import contextlib
 import itertools
+import json
 import logging
 import os
 import shutil
@@ -101,7 +104,8 @@ import sys
 import time
 
 # In the image the vendored protocol module is installed under
-# /usr/local/lib/istota_devbox_exec/. In a checkout it sits at
+# /usr/local/lib/istota_devbox_exec/ and the credential socket's client under
+# /usr/local/lib/istota_devbox/. In a checkout both sit at
 # docker/devbox/lib/, two levels up from this script — the same self-locating
 # trick forge_cli uses for its policy file, and deliberately not an environment
 # variable: a path this process reads out of its environment is one more thing
@@ -115,14 +119,15 @@ import time
 # there would shadow one this server imports.
 _THIS_SCRIPT = os.path.abspath(__file__)
 _HERE = os.path.dirname(_THIS_SCRIPT)
-for _candidate in (
-    "/usr/local/lib/istota_devbox_exec",
-    os.path.join(os.path.dirname(_HERE), "lib"),
+for _installed, _file in (
+    ("/usr/local/lib/istota_devbox_exec", "istota_devbox_exec_protocol.py"),
+    ("/usr/local/lib/istota_devbox", "istota_devbox_client.py"),
 ):
-    _module = os.path.join(_candidate, "istota_devbox_exec_protocol.py")
-    if os.path.isfile(_module) and _candidate not in sys.path:
-        sys.path.insert(0, _candidate)
+    for _candidate in (_installed, os.path.join(os.path.dirname(_HERE), "lib")):
+        if os.path.isfile(os.path.join(_candidate, _file)) and _candidate not in sys.path:
+            sys.path.insert(0, _candidate)
 
+from istota_devbox_client import request_line, socket_path  # noqa: E402
 from istota_devbox_exec_protocol import (  # noqa: E402
     ACTION_EXEC,
     ACTION_PING,
@@ -185,6 +190,10 @@ DRAIN_GRACE_SECONDS = 5.0
 # How long a killed process group gets to actually die before the terminal frame
 # gives up on having a status to report.
 REAP_TIMEOUT_SECONDS = 30.0
+
+# How long a command may wait for the user's commit name and email. It is paid
+# in full only where the daemon accepts a connection and does not answer.
+IDENTITY_TIMEOUT_SECONDS = 2.0
 
 # Refused on the file verbs whatever the roots say, each with its own message.
 REFUSED_BY_NAME = ("/run/istota-cred", "/run/istota-exec")
@@ -338,6 +347,61 @@ def _refuse_by_name(raw: str, resolved: str) -> None:
                     f"{_REFUSAL_REASONS[refused]}, and this transport never "
                     "reads or writes it on a caller's behalf",
                 )
+
+
+# ---- The user's commit identity --------------------------------------------
+
+
+async def commit_identity(
+    timeout: float = IDENTITY_TIMEOUT_SECONDS,
+) -> tuple[str, str] | None:
+    """The user's name and email for commits, asked of the credential proxy.
+
+    None for anything else that happens, an older daemon included: git then uses
+    its own configuration, and the command runs. The log never has the values.
+    """
+    try:
+        async with asyncio.timeout(timeout):
+            reader, writer = await asyncio.open_unix_connection(socket_path())
+            try:
+                writer.write(request_line("commit_identity"))
+                reply = json.loads(await reader.readline())
+            finally:
+                writer.close()
+        name, email = reply.get("name"), reply.get("email")
+        if not (name and email):
+            return None
+        for value in (name, email):
+            # What the spawn would raise on, which would fail the command.
+            if b"\0" in os.fsencode(value):
+                raise ValueError("NUL in a value")
+        return name, email
+    except Exception as e:
+        logger.info("no commit identity from the credential proxy: %s", type(e).__name__)
+        return None
+
+
+def child_environment(identity: tuple[str, str] | None) -> dict[str, str] | None:
+    """This process's environment with the identity as git configuration.
+
+    None when there is nothing to add, which leaves the child to inherit. The
+    pairs outrank a repository's own ``user.*`` and not ``git -c``, as in a
+    task. They go after any already set, since git reads a numbered list.
+    """
+    if identity is None:
+        return None
+    try:
+        first = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    except ValueError:
+        return None
+    if first < 0:
+        return None
+    env = dict(os.environ)
+    for index, (key, value) in enumerate(zip(("user.name", "user.email"), identity), first):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
+    env["GIT_CONFIG_COUNT"] = str(first + 2)
+    return env
 
 
 # ---- Small helpers ---------------------------------------------------------
@@ -931,6 +995,8 @@ class ExecServer:
     async def _do_exec(
         self, request: dict, reader: asyncio.StreamReader, conn: Connection
     ) -> None:
+        # Before the path check, so that nothing waits between it and the spawn.
+        env = child_environment(await commit_identity())
         raw_cwd = request["cwd"]
         if raw_cwd is None:
             cwd = self.roots.default_cwd()
@@ -946,11 +1012,12 @@ class ExecServer:
         try:
             # start_new_session makes the child a session and process-group
             # leader, so its pid is the pgid and one killpg reaches everything
-            # it forked. No env argument: the child's environment is this
-            # process's own, and there is no request field that can alter it.
+            # it forked. The child's environment is this process's own plus the
+            # commit identity, and there is no request field that can alter it.
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=cwd,
+                env=env,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

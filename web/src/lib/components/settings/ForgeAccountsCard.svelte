@@ -232,7 +232,7 @@
             </FirstLine>
           </li>
         {/each}
-        <!-- Only tasks read it, so somebody with a devbox alone has no use for one. -->
+        <!-- A task and a devbox both use it only for somebody who may develop. -->
         {#if inTasks || settings.identity}
           <li class="git-account">
             <RowText>

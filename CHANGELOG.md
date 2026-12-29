@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Your own Git account.** Connect GitLab and GitHub under Settings > Connections, on a server of your choice, with your own token and reviewer. What the bot pushes and opens for you is under your account's name, also in a room with other people. See docs/how-to/connect/connect-a-git-account.md.
-- **Your name on the commits.** Set a name and email under Settings > Connections, and the commits your tasks make carry them.
+- **Your name on the commits.** Set a name and email under Settings > Connections, and the commits your tasks make carry them. That includes a commit made by a command in your devbox, such as a release script.
 - **Code for more than the admins.** An admin can let the bot write code for any user, under Admin > Users or with `istota user ensure --grant develop`. The user gets repositories of their own on the server, the package registries, and the developer and code review skills, and nothing else that an admin has.
 
 ### Changed

@@ -7,8 +7,9 @@
 # that as "no credential" — the right outcome.
 #
 # The placeholder [user] keeps `git commit` working without per-container
-# bootstrap; agents typically commit to bot-owned branches where the
-# placeholder is fine, and any project can override via `git config user.*`.
+# bootstrap. A command that comes over the exec transport also gets the name
+# and email its user set for commits, as GIT_CONFIG_* pairs that outrank this
+# file and a repository's own `user.*` (istota-exec-serve).
 
 [credential]
 	helper = istota
