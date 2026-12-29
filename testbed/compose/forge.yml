@@ -1,0 +1,18 @@
+# The https forge stub's certificate, trusted by the daemon and by its tasks.
+#
+# A harness addition, as `mail/mail.yml` is: the stub runs in the pytest process
+# with a self-signed certificate, and an operator whose Git server has a private
+# authority sets the same variables. `GitLabService.compose_env()` names the file.
+#
+# Under /etc/ssl, which `build_bwrap_cmd` binds read-only, so the path is the
+# same inside a task's sandbox. `SSL_CERT_DIR` keeps the image's own authorities,
+# as `mail/mail.yml` explains. git takes neither variable and reads the third.
+
+services:
+  daemon:
+    volumes:
+      - ${ISTOTA_TESTBED_FORGE_CERT:?the harness must export ISTOTA_TESTBED_FORGE_CERT}:/etc/ssl/istota-testbed/forge.crt:ro
+    environment:
+      SSL_CERT_FILE: /etc/ssl/istota-testbed/forge.crt
+      SSL_CERT_DIR: /etc/ssl/certs
+      GIT_SSL_CAINFO: /etc/ssl/istota-testbed/forge.crt

@@ -47,6 +47,8 @@ class ServiceCall:
     path: str
     """Query-stripped. The query string is parsed into `query`."""
     auth: str = ""
+    account: str = ""
+    """Whose credential it was, by the name the service knows it under."""
     body: bytes = b""
     headers: dict[str, str] = field(default_factory=dict)
     query: dict = field(default_factory=dict)
@@ -70,7 +72,8 @@ class ServiceCall:
         return parsed if isinstance(parsed, dict) else {"_body": parsed}
 
     def __str__(self) -> str:  # pragma: no cover - diagnostic
-        return f"{self.method} {self.path} auth={self.auth}"
+        account = f" account={self.account}" if self.account else ""
+        return f"{self.method} {self.path} auth={self.auth}{account}"
 
     # `repr`, not just `str`. pytest's assertion rewriting renders the *repr* of
     # whatever a failing comparison touched, so a dataclass's generated one is
@@ -88,7 +91,7 @@ class Service(Protocol):
     """What the stack fixture needs from any external service."""
 
     name: str
-    """Registry key: "gitlab", "ntfy", "feeds", "tls", "mail", "model", "nextcloud"."""
+    """Registry key: "gitlab", "gitlab-http", "ntfy", "feeds", "tls", "mail", "model", "nextcloud"."""
 
     @property
     def container_url(self) -> str:
@@ -139,6 +142,15 @@ def _gitlab_service(*args, **kwargs) -> Service:
     return gitlab.serve(*args, **kwargs)
 
 
+def _gitlab_http_service(*args, **kwargs) -> Service:
+    """The forge on plain http, under a name of its own."""
+    from . import gitlab
+
+    stub = gitlab.serve(*args, **kwargs)
+    stub.name = "gitlab-http"
+    return stub
+
+
 def _nextcloud_service(*args, **kwargs) -> Service:
     from . import nextcloud
 
@@ -182,6 +194,7 @@ def _signaling_service(*args, **kwargs) -> Service:
 REGISTRY: dict[str, Callable[..., Service]] = {
     "model": _model_service,
     "gitlab": _gitlab_service,
+    "gitlab-http": _gitlab_http_service,
     "nextcloud": _nextcloud_service,
     "mail": _mail_service,
     "ntfy": _ntfy_service,
@@ -199,7 +212,7 @@ REGISTRY: dict[str, Callable[..., Service]] = {
 #: binds nothing has no such hazard and no credential to publish, so a guard
 #: iterating `REGISTRY` and demanding one of every member would be asserting
 #: something false about half of it.
-HOST_STUBS = frozenset({"model", "gitlab", "ntfy", "feeds", "tls"})
+HOST_STUBS = frozenset({"model", "gitlab", "gitlab-http", "ntfy", "feeds", "tls"})
 
 #: Registry names that attach to something a compose file already runs.
 #:
@@ -257,11 +270,12 @@ def build(name: str, *, scratch: Path, host: str, credentials=None) -> Service:
             [], host=host, credential=model_endpoint.ENDPOINT_CREDENTIAL
         )
 
-    if name == "gitlab":
+    if name in ("gitlab", "gitlab-http"):
         from . import gitlab
 
-        stub = gitlab.serve(
-            scratch / "gitlab", host=host, token=gitlab.FORGE_TOKEN
+        tls = {"cert_dir": scratch / "gitlab-tls"} if name == "gitlab" else {}
+        stub = REGISTRY[name](
+            scratch / name, host=host, token=gitlab.FORGE_TOKEN, **tls
         )
         # Seeded here rather than by the caller: a forge with no repository is
         # not a thing any scenario in this tier can use, and `reset()` rebuilds

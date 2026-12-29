@@ -14,11 +14,15 @@ first, naming the protocol rather than the symptom.
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 
 import pytest
 
@@ -567,3 +571,62 @@ class TestAgainstRealGlab:
         )
 
         assert result.returncode != 0, result.stdout
+
+
+class TestWhoseTokenACallCarried:
+    """`ServiceCall.account`, which the two-user smoke scenario stands on."""
+
+    @staticmethod
+    def _get(url: str, headers: dict, context=None) -> int:
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(url, headers=headers), timeout=10, context=context,
+            ) as reply:
+                return reply.status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    @pytest.fixture
+    def forge(self, tmp_path):
+        service = serve(tmp_path / "repos", token="the-operators")
+        service.seed_repo("group/project")
+        service.add_account("alice", "the-second")
+        yield service
+        service.close()
+
+    @pytest.mark.parametrize("token, account, status", [
+        ("the-operators", "operator", 200), ("the-second", "alice", 200),
+        ("somebody-elses", "unknown", 401), ("", "", 401),
+    ])
+    def test_git_is_answered_and_named_by_its_password(self, forge, token, account, status):
+        basic = base64.b64encode(f"oauth2:{token}".encode()).decode()
+        headers = {"Authorization": f"Basic {basic}"} if token else {}
+
+        answered = self._get(
+            f"{forge.url}/group/project.git/info/refs?service=git-upload-pack", headers)
+
+        assert (answered, forge.git_calls[-1].account) == (status, account)
+
+    @pytest.mark.parametrize("headers, account", [
+        ({"PRIVATE-TOKEN": "the-second"}, "alice"),
+        ({"Authorization": "Bearer the-operators"}, "operator"),
+        ({"PRIVATE-TOKEN": "{{cred:forge.gitlab}}"}, "unknown"),
+        ({}, ""),
+    ])
+    def test_rest_is_named_by_either_header(self, forge, headers, account):
+        self._get(f"{forge.url}/api/v4/projects/group%2Fproject", headers)
+        assert forge.calls[-1].account == account
+
+    def test_a_record_shows_the_name_and_no_token(self, forge):
+        self._get(f"{forge.url}/api/v4/user", {"PRIVATE-TOKEN": "the-second"})
+        assert "alice" in repr(forge.calls[-1]) and "the-second" not in repr(forge.calls[-1])
+
+    def test_with_a_certificate_it_is_https_and_says_where_the_certificate_is(self, tmp_path):
+        service = serve(tmp_path / "repos", cert_dir=tmp_path / "tls")
+        try:
+            certificate = service.compose_env()["ISTOTA_TESTBED_FORGE_CERT"]
+            context = ssl.create_default_context(cafile=certificate)
+            assert service.url.startswith("https://") and service.container_url.startswith("https://")
+            assert self._get(f"{service.url}/api/v4/user", {}, context) == 200
+        finally:
+            service.close()

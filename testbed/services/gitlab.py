@@ -14,19 +14,19 @@ version-specific contract whose stub would break on gh upgrades in a way that
 reads as a product bug. The gh path is asserted at unit level against
 `build_invocation` instead, which is pure and needs no server.
 
-**Plain HTTP, and that is a product property rather than a shortcut.** glab
-discards the scheme inside `GITLAB_HOST`, so reaching a plain-HTTP forge needs a
-per-host `api_protocol` in glab's own config — which the developer skill writes
-(`_plain_http_host_entry`). This stub therefore doubles as the test that the
-entry works: if it stops being written, nothing here is reachable and every
-scenario fails on a TLS handshake.
+**https with a certificate directory, plain http without one.** A user's Git
+account is https only, so a stack that is about accounts runs the first, and the
+profile's overlay (`compose/forge.yml`) makes the daemon trust the certificate.
+The second is what `gitlab-http` builds, for the one witness that needs an
+allowlisted host speaking no TLS, and what the default suite drives on loopback.
 
 **No credential reaches the report.** `ServiceCall.auth` records the *shape* of
-the `Authorization` / `PRIVATE-TOKEN` header — scheme and length — never its
-value, and everything this tier needs to assert ("a token was injected", "it was
-not the ambient one") is satisfiable from that. The query and the body *are*
-kept whole, because assertions need them, so the guarantee is about rendering
-rather than about storage — see `ServiceCall.__repr__`.
+the `Authorization` / `PRIVATE-TOKEN` header, scheme and length, and
+`ServiceCall.account` the *name* this stub knows the credential under: `operator`
+for the one in `[developer]`, or the name given to `add_account`. Never the
+value. The query and the body *are* kept whole, because assertions need them, so
+the guarantee is about rendering rather than about storage — see
+`ServiceCall.__repr__`.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ import binascii
 import json
 import secrets
 import shutil
+import ssl
 import subprocess
 import threading
 from contextlib import contextmanager
@@ -43,7 +44,8 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from ..httpstub import LOOPBACK, HttpStub
+from ..certs import generate_self_signed
+from ..httpstub import FROM_CONTAINER, LOOPBACK, HttpStub
 from . import ServiceCall
 
 # `git http-backend` streams a packfile; a clone of a seeded repo is tiny, but
@@ -78,6 +80,11 @@ FORGE_PROJECT = "istota-test/smoke-project"
 # by the developer skill.
 CONTAINER_REPOS_DIR = "/data/repos"
 
+#: `ServiceCall.account` for the token in `[developer]`, and for a credential
+#: this stub was never told about.
+OPERATOR = "operator"
+UNKNOWN = "unknown"
+
 
 def _auth_shape(headers) -> str:
     """`""`, `"bearer:<len>"` or `"private-token:<len>"` — never the value.
@@ -100,30 +107,23 @@ def _auth_shape(headers) -> str:
     return ""
 
 
-def _password_accepted(headers, expected: str | None) -> bool:
-    """Whether a git request's Basic password is the one we are waiting for.
-
-    `None` accepts anything that carried a credential at all — the shape the
-    loopback-bound default-suite tests use, since they have no token to expect.
-
-    Never returns *why* it failed and never logs the value. A mismatch is a
-    401, which is indistinguishable to the caller from having sent nothing, and
-    that is the correct amount to say.
-    """
-    if expected is None:
-        return True
-    authorization = headers.get("Authorization") or ""
-    scheme, _, encoded = authorization.partition(" ")
-    if scheme.lower() != "basic" or not encoded:
-        return False
+def _sent_token(headers) -> str:
+    """The token a request carries: a REST header's value, or git's Basic password."""
+    private = headers.get("PRIVATE-TOKEN")
+    if private:
+        return private
+    scheme, _, value = (headers.get("Authorization") or "").partition(" ")
+    if scheme.lower() == "bearer":
+        return value
+    if scheme.lower() != "basic" or not value:
+        return ""
     try:
-        decoded = base64.b64decode(encoded, validate=True).decode("utf-8", "replace")
+        decoded = base64.b64decode(value, validate=True).decode("utf-8", "replace")
     except (ValueError, binascii.Error):
-        return False
+        return ""
     # `partition`, not `split`: a password may legitimately contain a colon,
     # and only the first one separates it from the username.
-    _, _, password = decoded.partition(":")
-    return secrets.compare_digest(password, expected)
+    return decoded.partition(":")[2]
 
 
 class GitLabService(HttpStub):
@@ -156,6 +156,11 @@ class GitLabService(HttpStub):
         self.token = token
         self.project = project
         self.require_git_auth = require_git_auth
+        #: Name to token, for every account besides the operator's. Kept across
+        #: `reset`, as the account the daemon stores is. `Stack._scrub` reads it.
+        self.credentials: dict[str, str] = {}
+        #: The certificate served, or None on plain http.
+        self.certificate: Path | None = None
         # Git-over-HTTP requests, kept apart from `calls` because they are a
         # different protocol answered by a different program. A scenario
         # asserting "one merge request was opened" must not have to filter out
@@ -178,6 +183,8 @@ class GitLabService(HttpStub):
     def expect_git_password(self) -> str | None:
         """The password a git request must carry, or `None` to accept any.
 
+        With one, the tokens of `add_account` are taken too.
+
         This is `HttpStub.start(credential=...)` under its original name, and
         two things turn on it.
 
@@ -196,6 +203,34 @@ class GitLabService(HttpStub):
         from reaching that state.
         """
         return self.credential
+
+    @property
+    def scheme(self) -> str:
+        return "https" if self.certificate else "http"
+
+    @property
+    def url(self) -> str:
+        return f"{self.scheme}://{LOOPBACK}:{self.port}"
+
+    @property
+    def container_url(self) -> str:
+        return f"{self.scheme}://{FROM_CONTAINER}:{self.port}"
+
+    def add_account(self, name: str, token: str) -> None:
+        """Take `token` as well, and call it `name` in every record."""
+        if name in (OPERATOR, UNKNOWN) or not token:
+            raise ValueError(f"not a usable account: {name!r}")
+        self.credentials[name] = token
+
+    def account_of(self, headers) -> str:
+        """Whose token a request carries; `""` for none and `UNKNOWN` for a stranger's."""
+        if not _auth_shape(headers):
+            return ""
+        sent = _sent_token(headers).encode()
+        for name, token in [(OPERATOR, self.token), *self.credentials.items()]:
+            if secrets.compare_digest(sent, token.encode()):
+                return name
+        return UNKNOWN
 
     def start(self, handler_cls: type, *, host: str = LOOPBACK, **kwargs) -> None:
         """The base's guard, plus the one it cannot see.
@@ -227,6 +262,10 @@ class GitLabService(HttpStub):
         forge this stub is. The token is inline: the lean stack has no secrets
         directory, and the secret-isolation scenario is about the token never
         reaching a task, which holds wherever the daemon read it from.
+
+        On https the daemon copies this token into an account for the stack's
+        admin at its first start, which is how testuser has one. On plain http
+        it copies nothing, and nobody has.
         """
         return {
             "developer": {
@@ -242,6 +281,12 @@ class GitLabService(HttpStub):
                 "gitlab_default_namespace": self.project.split("/")[0],
             },
         }
+
+    def compose_env(self) -> dict[str, str]:
+        """The certificate `compose/forge.yml` binds, where one is served."""
+        if self.certificate is None:
+            return {}
+        return {"ISTOTA_TESTBED_FORGE_CERT": str(self.certificate)}
 
     @contextmanager
     def serving_git(self, timeout: float | None = None):
@@ -539,6 +584,7 @@ class _Handler(BaseHTTPRequestHandler):
             method=method,
             path=path,
             auth=_auth_shape(self.headers),
+            account=self.stub.account_of(self.headers),
             body=raw,
             # `headers` is left empty deliberately. `ServiceCall` carries the
             # field for a stub whose assertion is about header bytes; here the
@@ -573,9 +619,10 @@ class _Handler(BaseHTTPRequestHandler):
         packfile, and a scenario asserting on a push reads the repository
         itself (`branches`) rather than the bytes that produced it.
         """
+        account = self.stub.account_of(self.headers)
         with self.stub._lock:
             self.stub.git_calls.append(
-                ServiceCall(method=method, path=path, auth=auth)
+                ServiceCall(method=method, path=path, auth=auth, account=account)
             )
 
     def _git_http(self, method: str, path: str, query: str) -> None:
@@ -591,8 +638,11 @@ class _Handler(BaseHTTPRequestHandler):
         # succeed with the credential helper broken or absent — and the helper
         # is precisely the piece that fetches the token from the skill proxy.
         shape = _auth_shape(self.headers)
-        accepted = bool(shape) and _password_accepted(
-            self.headers, self.stub.expect_git_password
+        # With no token to expect (loopback, the default suite) any one will do.
+        # Otherwise a mismatch is a 401, as sending nothing is, and never says why.
+        accepted = bool(shape) and (
+            self.stub.expect_git_password is None
+            or self.stub.account_of(self.headers) != UNKNOWN
         )
 
         # Read the body *before* branching, always. On the 401 path this looks
@@ -834,6 +884,7 @@ def _merge_request(project: str, body: dict) -> dict:
 def serve(
     repo_root: Path,
     *,
+    cert_dir: Path | None = None,
     host: str = LOOPBACK,
     port: int = 0,
     token: str | None = None,
@@ -842,6 +893,8 @@ def serve(
 ) -> GitLabService:
     """Start the stub. Port 0 lets the OS choose, which is what keeps
     concurrent sessions from colliding.
+
+    `cert_dir` makes it an https server, with a certificate written there.
 
     `host` defaults to loopback and only the deployment tiers override it.
     Binding all interfaces unconditionally would publish an unauthenticated
@@ -866,6 +919,11 @@ def serve(
         project=project,
         require_git_auth=require_git_auth,
     )
+    context = None
+    if cert_dir is not None:
+        stub.certificate, key = generate_self_signed(cert_dir, sans=(FROM_CONTAINER, LOOPBACK))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(stub.certificate, key)
     handler = type("_BoundHandler", (_Handler,), {"stub": stub})
     stub.start(
         handler,
@@ -874,5 +932,6 @@ def serve(
         # `token=""` is treated as absent rather than as a credential of
         # length zero, so the two can never disagree about what is enforced.
         credential=challenge if token else None,
+        tls=context,
     )
     return stub

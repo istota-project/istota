@@ -31,12 +31,15 @@ catches the same drift without Docker.
 
 from __future__ import annotations
 
+import json
 from pathlib import PurePosixPath
 
 import pytest
 
 from istota.sandbox.shell_exec import SIGPIPE_EXIT, SIGPIPE_NOTE
-from testbed.services.gitlab import CONTAINER_REPOS_DIR, FORGE_PROJECT, FORGE_TOKEN
+from testbed.services.gitlab import CONTAINER_REPOS_DIR, FORGE_PROJECT, FORGE_TOKEN, OPERATOR
+from testbed.stack import CONTAINER_CONFIG
+from tests.support.email_people import run_istota
 
 pytestmark = pytest.mark.smoke
 
@@ -466,6 +469,118 @@ class TestTokenIsolation:
         )
 
 
+#: Somebody with an account of their own, and somebody with none. Neither is an
+#: admin: both may develop because they were given the permission.
+CONNECTED = "alice"
+CONNECTED_TOKEN = "a-second-token-for-the-smoke-tier"
+UNCONNECTED = "bob"
+
+#: The write a user makes in Settings > Connections, through the same function.
+#: The daemon's shell has no master key, so it is read as the entrypoint reads it.
+_SAVE_ACCOUNT = """
+import json, sys
+from pathlib import Path
+from istota import db
+from istota.config import load_config
+from istota.credentials.forge_accounts import save_account
+from istota.sandbox.developer_scope import Owner
+config = load_config(Path(sys.argv[1]))
+with db.get_db(config.db_path) as conn:
+    save_account(conn, config, Owner("user", sys.argv[2]), "gitlab",
+                 json.loads(sys.argv[3]), actor=sys.argv[2])
+print("SAVED")
+"""
+
+#: Both halves of the chain, and neither ends the script: with no account each
+#: is expected to fail, and what matters is what reached the forge.
+_REACH_THE_FORGE = """
+cd "$DEVELOPER_REPOS_DIR"
+git clone {clone_url} project; echo "CLONE=$?"
+glab repo view {project} >/dev/null; echo "VIEW=$?"
+"""
+
+
+def _connect(stack) -> None:
+    """Two users who may develop, one with an account at the stub. Safe to repeat."""
+    forge = stack.service("gitlab")
+    forge.add_account(CONNECTED, CONNECTED_TOKEN)
+    for user in (CONNECTED, UNCONNECTED):
+        run_istota(stack, "user", "ensure", "--name", user, "--grant", "develop")
+    fields = {"url": forge.container_url, "token": CONNECTED_TOKEN, "username": CONNECTED}
+    saved = stack.exec([
+        "sh", "-c",
+        "ISTOTA_SECRET_KEY=$(cat /data/.secret_key); export ISTOTA_SECRET_KEY; "
+        'exec uv run python -c "$@"',
+        "sh", _SAVE_ACCOUNT, CONTAINER_CONFIG, CONNECTED, json.dumps(fields),
+    ], timeout=120)
+    assert "SAVED" in saved.stdout, stack._scrub(saved.stdout + saved.stderr)
+
+
+class _EachUsersOwnAccount:
+    """A task's requests carry the token of the user it runs as, and no other.
+
+    Three users on one install whose `[developer]` still holds the operator's
+    token. testuser, the admin, got a copy of it at the first start. alice has a
+    token of her own. bob may develop and has no account, so his tasks reach the
+    forge with nothing.
+
+    Every assertion names whose token arrived rather than that one did: with the
+    operator's token in the config, "a credential reached the forge" is also
+    what a daemon that ignores accounts answers. bob's is an absence, so it needs
+    the request that carried nothing to be in the record as well.
+
+    Run in both modes a token travels in, since they share little below
+    `build_task_runtime`: through the skill proxy, and put in by the broker.
+    """
+
+    #: Whether the task is in a room of its user's.
+    in_a_room = False
+
+    def _calls(self, stack, user: str) -> list:
+        forge = stack.service("gitlab")
+        _connect(stack)
+        stack.script(_script(_REACH_THE_FORGE.format(
+            clone_url=forge.clone_url(FORGE_PROJECT), project=FORGE_PROJECT)))
+        room = f"forge-{user}" if self.in_a_room else ""
+        task_id = stack.submit("look at the repository", user_id=user, conversation_token=room)
+        task = stack.probe.wait_for_task(status="completed", task_id=task_id, timeout=300)
+        transcript = stack.endpoint.transcript()
+        assert FORGE_TOKEN not in transcript, stack.diagnostics(task)
+        assert CONNECTED_TOKEN not in transcript, stack.diagnostics(task)
+        assert "CLONE=" in transcript and "VIEW=" in transcript, stack.diagnostics(task)
+        self.report = stack.diagnostics(task)
+        with forge._lock:
+            return [("git", call) for call in forge.git_calls] + [("rest", call) for call in forge.calls]
+
+    @pytest.mark.parametrize("user, account", [("testuser", OPERATOR), (CONNECTED, CONNECTED)])
+    def test_every_request_carries_the_users_own_token(self, stack, user, account):
+        calls = self._calls(stack, user)
+
+        for kind in ("git", "rest"):
+            carried = {call.account for made_by, call in calls if made_by == kind and call.auth}
+            assert carried == {account}, f"{kind}: {calls}\n{self.report}"
+        assert "CLONE=0" in stack.endpoint.transcript(), self.report
+        assert "VIEW=0" in stack.endpoint.transcript(), self.report
+
+    def test_a_user_with_no_account_sends_no_token(self, stack):
+        calls = self._calls(stack, UNCONNECTED)
+
+        assert [call for made_by, call in calls if made_by == "git"], (
+            f"the task never reached the forge, so nothing below was asked\n{self.report}")
+        assert not [call for _, call in calls if call.auth], f"{calls}\n{self.report}"
+
+
+@FORGE
+class TestEachUsersOwnAccountThroughTheProxy(_EachUsersOwnAccount):
+    pass
+
+
+@pytest.mark.profile("forge-broker")
+class TestEachUsersOwnAccountThroughTheBroker(_EachUsersOwnAccount):
+    # The broker lets a task use a stored credential by the access its room has.
+    in_a_room = True
+
+
 @pytest.mark.profile("no-forge")
 class TestTheNegativeControl:
     """The same scenarios against an image with the forge binaries removed.
@@ -487,9 +602,8 @@ class TestTheNegativeControl:
         """The report says so up front, which is what ISSUE-263 lacked.
 
         Two assertions, and the SKIP one is not padding. Every `developer.*`
-        check skips when no forge token is configured, so "no FAIL was
-        reported" is also what a correctly-configured *tokenless* deployment
-        says — and a suite asserting only that is green on precisely the broken
+        check skips when nobody has a Git account, so "no FAIL was reported" is
+        also what a correctly-configured deployment *without accounts* says — and a suite asserting only that is green on precisely the broken
         image. The check has to have run.
         """
         report = stack.doctor(scope="image")

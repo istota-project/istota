@@ -35,9 +35,10 @@ A test names one with `@pytest.mark.profile("forge")`. Without the marker it get
 | --- | --- | --- |
 | `base` | lean | model |
 | `group-memory` | lean | model, with web and nginx |
-| `forge` | lean | model, gitlab, with the network sandbox off, because the stub speaks plain HTTP |
+| `forge` | lean | model, gitlab, with the network sandbox off, and with it the credential broker |
+| `forge-broker` | lean | model, gitlab, with both on, as setup leaves them |
 | `no-forge` | lean | model, gitlab, on an image without the forge programs |
-| `network` | lean | model, gitlab, tls, with the network sandbox on |
+| `network` | lean | model, gitlab-http (the forge over plain HTTP), tls, with the network sandbox on |
 | `notify` | lean | model, ntfy |
 | `feeds` | lean | model, feeds |
 | `mail` | lean | model, mail |
@@ -57,7 +58,7 @@ Five members are required: `name`, `container_url` (the address from inside a co
 
 | Member | Used by | For |
 | --- | --- | --- |
-| `compose_env()` | `mail`, `signaling` | Host paths, image tags and container secrets for the compose files. None reaches Istota's config |
+| `compose_env()` | `mail`, `signaling`, `gitlab` | Host paths, image tags and container secrets for the compose files. None reaches Istota's config |
 | `container_state_paths` | `gitlab` | Directories in the container that its tests dirty. They are deleted as root, so the list is checked: no `..`, no relative path, nothing at or under the database and config directories |
 | `bind_stack(stack)` | `nextcloud`, `mail` | Gives the service the stack it belongs to |
 | `describe()` | most | What it adds to `Stack.diagnostics` |

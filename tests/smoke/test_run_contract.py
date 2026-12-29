@@ -436,7 +436,7 @@ class TestATasksNetworkAndItsProxies:
 
     def test_the_proxies_answer_the_task_and_refuse_everyone_else(self, stack):
         target = stack.service("tls")
-        forge = stack.service("gitlab")
+        forge = stack.service("gitlab-http")
         allowed = _hostport(target.container_url)
         no_tls = _hostport(forge.container_url)
         denied = _hostport(stack.endpoint.container_url)
