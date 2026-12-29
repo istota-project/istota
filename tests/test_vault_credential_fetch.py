@@ -42,7 +42,7 @@ from istota.sandbox import task_env
 from istota.config import Config, DevboxConfig, SecurityConfig
 from istota.sandbox.skill_proxy import SkillProxy
 from tests.support.broker import broker_off
-from tests.support.developer import scope_for
+from tests.support.developer import dev_bin, scope_for
 
 #: Distinct enough that a sweep over two whole environment dicts means
 #: something. Every one of these is a *value*; the names beside them are
@@ -1073,11 +1073,11 @@ class TestTheDeveloperGitHelper:
         ctx.config = config
         ctx.user_temp_dir = str(user_temp)
         ctx.developer = scope_for(config, "alice")
-        ctx.task = type("T", (), {"user_id": "alice"})()
+        ctx.task = type("T", (), {"id": 1, "attempt_count": 0, "user_id": "alice"})()
         setup_env(ctx)
 
         assert task_env._write_credential_shim(user_temp) is not None
-        helper = user_temp / ".developer" / "git-credential-helper"
+        helper = dev_bin(user_temp, 1) / "git-credential-helper"
 
         with SkillProxy(
             sock_path,

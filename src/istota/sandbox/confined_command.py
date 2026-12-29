@@ -23,6 +23,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .developer_dir import remove_task_developer_dir, task_developer_dir
 from .network_proxy import BRIDGE_PORT
 from .peer_process import reporting_pid
 from .process_group import run_capture
@@ -126,31 +127,36 @@ def run_confined_command(
             user_resources = user_resources_for(config, conn, task.user_id)
         group_ids = _resolve_task_groups(config, task, None)
 
-    runtime = task_env.build_task_runtime(
-        config,
-        task,
-        user_temp_dir=temp_dir,
-        control_dir=control_dir,
-        task_attempt=task.attempt_count + 1,
-        selected_skills=[],
-        skill_index=skill_index,
-        is_admin=config.is_admin(task.user_id),
-        user_resources=user_resources,
-        user_config=config.get_user(task.user_id),
-        discovered_calendars=discovered_calendars,
-        withheld_scopes=withheld,
-        restricted=reach.restricted,
-        isolated_browser=reach.isolated_browser,
-        group_ids=group_ids,
-        egress_hosts=limit,
-        granted_hosts=reach.granted_hosts if from_reach else frozenset(),
-        egress_withheld=reach.egress_withheld,
-        egress_subject=reach.egress_subject,
-        egress_log=egress_log,
-        send_mail_policy=reach.send_mail_policy,
-        mail_trigger=reach.mail_trigger,
-        posture_gmail=reach.posture_gmail,
-    )
+    developer_dir = task_developer_dir(temp_dir, task)
+    try:
+        runtime = task_env.build_task_runtime(
+            config,
+            task,
+            user_temp_dir=temp_dir,
+            control_dir=control_dir,
+            task_attempt=task.attempt_count + 1,
+            selected_skills=[],
+            skill_index=skill_index,
+            is_admin=config.is_admin(task.user_id),
+            user_resources=user_resources,
+            user_config=config.get_user(task.user_id),
+            discovered_calendars=discovered_calendars,
+            withheld_scopes=withheld,
+            restricted=reach.restricted,
+            isolated_browser=reach.isolated_browser,
+            group_ids=group_ids,
+            egress_hosts=limit,
+            granted_hosts=reach.granted_hosts if from_reach else frozenset(),
+            egress_withheld=reach.egress_withheld,
+            egress_subject=reach.egress_subject,
+            egress_log=egress_log,
+            send_mail_policy=reach.send_mail_policy,
+            mail_trigger=reach.mail_trigger,
+            posture_gmail=reach.posture_gmail,
+        )
+    except BaseException:
+        remove_task_developer_dir(developer_dir)
+        raise
 
     # An unattended shell, so a `git commit` from it refuses when a scan cannot run.
     runtime.env["PRECOMMIT_SCANS_REQUIRED"] = "1"
@@ -225,3 +231,4 @@ def run_confined_command(
         # Outside the stack, so the proxies have stopped writing to it.
         if egress_log is not None:
             record_egress_refusals(config, task, egress_log)
+        remove_task_developer_dir(developer_dir)

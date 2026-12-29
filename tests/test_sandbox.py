@@ -1848,7 +1848,7 @@ class TestPerUserReposDir:
             developer = scope_for(sandbox_config, "")
 
         ctx = _Ctx()
-        ctx.task = None
+        ctx.task = db.Task(id=1, status="running", source_type="cli", user_id="", prompt="")
         setup_env(ctx)
 
         assert list(repos.iterdir()) == []

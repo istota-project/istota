@@ -131,6 +131,7 @@ from istota.lib.approval_question import (
     is_offer,
 )
 from istota.sandbox.confined import open_dir
+from istota.sandbox.developer_dir import remove_task_developer_dir, task_developer_dir
 from istota.sandbox.developer_scope import developer_scope
 from istota.credentials.forge_accounts import (
     commit_identity,
@@ -3058,6 +3059,16 @@ def _execute_skill_task(
 
     Skill-tasks are not arbitrary shell, so they are not admin-gated.
     """
+    from .executor import get_user_temp_dir
+
+    developer_dir = task_developer_dir(get_user_temp_dir(config, task.user_id), task)
+    try:
+        return _run_skill_task(task, config)
+    finally:
+        remove_task_developer_dir(developer_dir)
+
+
+def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
     from .executor import (
         SKILL_DAEMON_CREDENTIAL_VARS,
         SKILL_MODEL_CALLERS,

@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from istota.sandbox import forge_cli
-from tests.test_developer_shims import _make_config, _run_hook
+from tests.test_developer_shims import _make_config, _run_hook, dev_bin_of
 
 
 @pytest.mark.parametrize("forge", ["gitlab", "github", "gitea"])
@@ -18,14 +18,14 @@ def test_helpers_and_wrapper_use_placeholders(tmp_path, forge, skill_proxy, monk
     config.developer.gitea_url = "https://git.example.com"
     setattr(config.developer, forge + "_token", "fixture-forge-password")
     env, temp = _run_hook(config, tmp_path)
-    helper = temp / ".developer" / ("git-credential-helper" + ("" if forge == "gitlab" else f"-{forge}"))
+    helper = dev_bin_of(temp) / ("git-credential-helper" + ("" if forge == "gitlab" else f"-{forge}"))
     result = subprocess.run([str(helper), "get"], capture_output=True, text=True,
                             env={"PATH": os.environ["PATH"], forge.upper() + "_TOKEN": "ambient-password"})
     assert result.returncode == 0
     placeholder = "{{cred:forge." + forge + "}}"
     assert "password=" + placeholder in result.stdout
     assert "ambient-password" not in result.stdout
-    policy = forge_cli.load_policy(str(temp / ".developer/forge-policy.json"), forge)
+    policy = forge_cli.load_policy(str(dev_bin_of(temp) / "forge-policy.json"), forge)
     assert policy["credential_broker"] is True
     assert policy["direct_token"] is False
     def no_socket(*args):
@@ -46,7 +46,7 @@ def test_broker_wrapper_still_checks_deny_policy(tmp_path, monkeypatch):
     config.developer.gitlab_token = "fixture-forge-password"
     _, temp = _run_hook(config, tmp_path)
     monkeypatch.setattr(forge_cli, "fetch_forge_credentials", lambda *args: pytest.fail("denied command requested credentials"))
-    assert forge_cli.main([str(temp / ".developer/glab"), "repo", "delete"]) == forge_cli.EXIT_DENIED
+    assert forge_cli.main([str(dev_bin_of(temp) / "glab"), "repo", "delete"]) == forge_cli.EXIT_DENIED
 
 
 def test_disabled_broker_policy_keeps_legacy_mode(tmp_path):
@@ -54,9 +54,9 @@ def test_disabled_broker_policy_keeps_legacy_mode(tmp_path):
     config.security.credential_broker.enabled = False
     config.developer.gitlab_token = "fixture-forge-password"
     _, temp = _run_hook(config, tmp_path)
-    policy = json.loads((temp / ".developer/forge-policy.json").read_text())
+    policy = json.loads((dev_bin_of(temp) / "forge-policy.json").read_text())
     assert not policy["gitlab"].get("credential_broker")
-    assert " env GITLAB_TOKEN" in (temp / ".developer/git-credential-helper").read_text()
+    assert " env GITLAB_TOKEN" in (dev_bin_of(temp) / "git-credential-helper").read_text()
 
 
 @pytest.fixture
@@ -196,7 +196,7 @@ def test_real_forge_cli_through_broker(forge_clients, binary):
     if sys.platform != "linux":
         pytest.skip("Go SSL_CERT_FILE trust is supported on Linux; do not modify host trust")
     env, temp, host, received = forge_clients
-    result = subprocess.run([str(temp / ".developer" / binary), "api", "user"],
+    result = subprocess.run([str(dev_bin_of(temp) / binary), "api", "user"],
                             env=env, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr.decode()
     assert json.loads(result.stdout)["username"] == "alice"

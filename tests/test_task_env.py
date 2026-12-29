@@ -17,6 +17,7 @@ from istota.sandbox import skill_proxy
 from istota.sandbox import task_env
 from istota.config import Config, CredentialBrokerConfig, DevboxConfig, NetworkConfig, SecurityConfig
 from istota.skills._types import EnvSpec, SkillMeta
+from tests.support.developer import dev_bin
 
 
 @pytest.fixture
@@ -1540,7 +1541,7 @@ class TestAUsersOwnGitAccount:
         with db.get_db(self.config.db_path) as conn:
             task_id = db.create_task(conn, user_id=user, prompt="p", source_type="talk",
                                      conversation_token="room-a")
-        self.temp = temp
+        self.temp, self.dev_bin = temp, dev_bin(temp, task_id)
         return task_env.build_task_runtime(
             self.config, self.make_task(id=task_id, user_id=user, conversation_token="room-a"),
             user_temp_dir=temp, control_dir=control, task_attempt=1, selected_skills=["developer"],
@@ -1568,7 +1569,7 @@ class TestAUsersOwnGitAccount:
             assert runtime.env["GITLAB_REVIEWER"] == f"{user}-reviewer"
             assert runtime.env["GITLAB_DEFAULT_NAMESPACE"] == f"{user}-team"
             assert runtime.env["GIT_CONFIG_KEY_0"] == f"credential.https://git.{user}.example.helper"
-            assert f" {user}-bot\n" in (self.temp / ".developer/git-credential-helper").read_text()
+            assert f" {user}-bot\n" in (self.dev_bin / "git-credential-helper").read_text()
             assert f"git.{user}.example:443" in runtime.net_proxy_ctx.allowed_hosts
             assert runtime.net_proxy_ctx.broker.forge_accounts["gitlab"].token == f"{user}-token"
             held = self._held(runtime)
@@ -1590,7 +1591,7 @@ class TestAUsersOwnGitAccount:
         runtime = self._run("bob")
         assert {"registry.npmjs.org:443", "forge.internal:443", "github.com:443"} <= (
             runtime.net_proxy_ctx.allowed_hosts)
-        assert "forge.internal" in (self.temp / ".developer/istota-dev.json").read_text()
+        assert "forge.internal" in (self.dev_bin / "istota-dev.json").read_text()
         assert runtime.net_proxy_ctx.broker.forge_accounts == {}
         assert not {"GITLAB_TOKEN", "GITHUB_TOKEN"} & {*runtime.env, *runtime.proxy_ctx.credential_env}
         held = self._held(runtime)
@@ -1649,7 +1650,7 @@ class TestAUsersOwnGitAccount:
     def _json(self, name):
         import json
 
-        return json.loads((self.temp / ".developer" / name).read_text())
+        return json.loads((self.dev_bin / name).read_text())
 
     def test_a_gitea_account_reaches_git_the_wrapper_and_the_prompt_variables(self):
         self._connect("alice", "gitea", url="https://git.alice.example/forge")
@@ -1670,7 +1671,7 @@ class TestAUsersOwnGitAccount:
         assert not [name for name in runtime.env if name.startswith("GITEA_")]
         assert set(self._json("istota-dev.json")["forges"]) == {"gitlab", "github"}
 
-    def test_a_disconnected_account_leaves_no_helper(self):
+    def test_a_task_after_a_disconnect_has_no_helper(self):
         from istota import db
         from istota.credentials import forge_accounts
         from istota.sandbox.developer_scope import Owner
@@ -1678,16 +1679,63 @@ class TestAUsersOwnGitAccount:
         for forge in ("gitlab", "github", "gitea"):
             self._connect("alice", forge, url=f"https://{forge}.alice.example")
         self._run("alice")
-        helpers = [self.temp / ".developer" / name
-                   for name in ("git-credential-helper", "git-credential-helper-github",
-                                "git-credential-helper-gitea")]
-        assert all(path.is_file() for path in helpers)
+        assert len(list(self.dev_bin.glob("git-credential-helper*"))) == 3
         with db.get_db(self.config.db_path) as conn:
             for forge in ("gitlab", "github", "gitea"):
                 forge_accounts.delete_account(conn, self.config, Owner("user", "alice"), forge, actor="alice")
         runtime = self._run("alice")
-        assert not any(path.exists() for path in helpers)
+        assert not list(self.dev_bin.glob("git-credential-helper*"))
         assert "GIT_CONFIG_COUNT" not in runtime.env
+
+    def _skill_job(self, monkeypatch, skill="feeds"):
+        """A module's scheduled job, as the scheduler runs it; the env its CLI was given."""
+        import json
+        import subprocess
+
+        from istota import db, scheduler
+
+        seen = {}
+
+        def child(cmd, **kwargs):
+            seen["env"] = dict(kwargs["env"])
+            seen["files"] = [path.name for path in dev_bin(self.config.temp_dir / "alice", task_id).iterdir()]
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+        monkeypatch.setattr(scheduler, "_run_capture", child)
+        with db.get_db(self.config.db_path) as conn:
+            task_id = db.create_task(conn, user_id="alice", prompt="", source_type="cli")
+        ok, message = scheduler._execute_skill_task(self.make_task(
+            id=task_id, user_id="alice", source_type="cli", skill=skill,
+            skill_args=json.dumps(["run-scheduled"])), self.config)
+        assert ok, message
+        return seen
+
+    def test_a_job_beside_a_running_task_leaves_its_logins_and_tools(self, monkeypatch):
+        """A job whose skill wants no Git account runs the same hook, in the same
+        temp directory, with no account in its config."""
+        import shutil
+        import subprocess
+
+        self.config.temp_dir = self.tmp_path / "temp"
+        self._connect("alice")
+        env = self._run("alice").env
+        tools = {name: shutil.which(name, path=env["PATH"]) for name in ("gh", "glab", "tea", "istota-dev")}
+        assert all(tools.values()), tools
+        helper = env["GIT_CONFIG_VALUE_0"]
+        before = subprocess.run([helper, "get"], capture_output=True, text=True, check=True).stdout
+        assert "username=alice-bot" in before
+
+        self._skill_job(monkeypatch)
+
+        assert {name: shutil.which(name, path=env["PATH"]) for name in tools} == tools
+        after = subprocess.run([helper, "get"], capture_output=True, text=True, check=True).stdout
+        assert after == before
+
+    def test_a_skill_job_takes_its_own_files_away_when_it_ends(self, monkeypatch):
+        self.config.temp_dir = self.tmp_path / "temp"
+        seen = self._skill_job(monkeypatch)
+        assert "istota-dev" in seen["files"]
+        assert not list((self.config.temp_dir / "alice" / ".developer").iterdir())
 
     def _identity(self, runtime):
         env = runtime.env

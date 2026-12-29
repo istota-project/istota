@@ -8,8 +8,8 @@ pre-submission namespace check). Each recipe shipped defects a model retyping
 it could make again (ISSUE-125, ISSUE-264, ISSUE-269, ISSUE-291); a program
 makes each mistake at most once.
 
-Where it runs. ``setup_env`` copies this file into ``{user_temp_dir}/.developer``
-beside the forge wrappers, so it runs as a child of the model's own shell,
+Where it runs. ``setup_env`` copies this file into the task's own directory in
+``.developer``, beside the forge wrappers, so it runs as a child of the model's own shell,
 inside the sandbox, with the model's own ``git``, credential helper and CONNECT
 proxy. It adds no capability the model does not already have. That is why it
 is not an ``istota-skill`` verb: a skill CLI runs host-side with the daemon's

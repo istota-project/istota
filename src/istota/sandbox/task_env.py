@@ -49,6 +49,7 @@ from ..credentials.forge_accounts import (
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from .claude_runtime_env import without_claude_runtime_env
+from .developer_dir import DEVELOPER_DIR_NAME
 from .developer_scope import DeveloperScope, developer_scope
 from .forge_cli import FORGES
 from .host_paths import ATTACHMENTS_DIR_VAR
@@ -833,7 +834,7 @@ def build_task_runtime(
                 c.commit()
 
     # PATH entries contributed by setup_env hooks — today the developer
-    # skill's .developer dir, so the model can type `gh` and reach the
+    # skill's directory in .developer, so the model can type `gh` and reach the
     # wrapper rather than the real binary.
     #
     # Applied *here*, after the proxy's base env was snapshotted above, and
@@ -855,7 +856,7 @@ def build_task_runtime(
     # reserved key is the explicit alternative. It is consumed here and
     # never reaches the model.
     # The credential shim's directory goes on first, so the hook's entries
-    # below end up *ahead* of it — `.developer` first, so the forge wrappers
+    # below end up *ahead* of it — the forge wrappers' first, so they
     # win any collision, which is the rule the hook already states for its own
     # two entries. Both directories are re-bound read-only inside the sandbox
     # now (`sandbox_plan`'s `developer_dir` and `credential_shim_dir`), so the
@@ -902,8 +903,9 @@ def build_task_runtime(
                 config, authorized_skills, granted_hosts=open_grants or frozenset(),
             )
 
-        # Write bridge script to .developer/ (RO inside sandbox)
-        dev_dir = Path(user_temp_dir) / ".developer"
+        # Write bridge script to .developer/ (RO inside sandbox). Beside the
+        # tasks' own directories: it is the same for every task.
+        dev_dir = Path(user_temp_dir) / DEVELOPER_DIR_NAME
         dev_dir.mkdir(parents=True, exist_ok=True)
         write_bridge_script(dev_dir / "net-bridge")
 

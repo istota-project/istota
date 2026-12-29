@@ -34,6 +34,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.developer import dev_bin
 from istota.devbox.exec_protocol import (
     ERR_BAD_REQUEST,
     ERR_COMMAND_NOT_FOUND,
@@ -2079,7 +2080,7 @@ class TestAShimReachesThisServerEndToEnd:
             id=1, prompt="p", user_id=user, source_type="talk", status="running",
         )
         setup_env(ctx)
-        return user_temp / ".developer" / "exec-shims" / "sh"
+        return dev_bin(user_temp, 1) / "exec-shims" / "sh"
 
     def _run(self, shim, *args, cwd, stdin=None):
         return subprocess.run(

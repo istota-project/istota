@@ -70,8 +70,8 @@ def atomic_writer(
     The staging file is created by ``tempfile.mkstemp`` in ``path``'s own
     directory — same filesystem, so the publishing ``os.replace`` is a rename
     rather than a copy — under a dot-prefixed name derived from the target, so
-    a sweep that skips dot files (``skills/developer``'s ``_remove_shims``)
-    cannot delete another writer's in-flight staging file.
+    a sweep that skips dot files (the health document sweeps) cannot delete
+    another writer's in-flight staging file.
 
     **Do not close the yielded handle.** The flush, the optional fsync and the
     rename all happen after the body returns, and a handle the caller closed
@@ -84,8 +84,8 @@ def atomic_writer(
     and these are not, which is the price of making the name unique per call.
     They are inert — every directory scan in the tree either enumerates whole
     entries or globs a suffix these names cannot match (checked against
-    ``money/work._load_all``, ``brain_availability.clear_all``,
-    ``skills/developer._remove_shims`` and the health document sweeps).
+    ``money/work._load_all``, ``brain_availability.clear_all`` and the health
+    document sweeps).
     """
     path = Path(path)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")

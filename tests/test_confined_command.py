@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from istota import db
-from istota.config import Config, SecurityConfig
+from istota.config import Config, DeveloperConfig, SecurityConfig
 from istota.heartbeat import HeartbeatCheck, _check_shell_command
 from istota.scheduler import _execute_command_task
 
@@ -115,6 +115,34 @@ class TestWrappedInTheTaskSandbox:
             result = _check_shell_command(_check("cat /etc/hostname"), config, "alice")
         assert result.healthy, result.message
         self._assert_confined(seen, config)
+
+    @pytest.mark.parametrize("built", [True, False], ids=["runs", "cannot_start"])
+    def test_its_developer_files_go_when_it_ends(self, db_path, tmp_path, monkeypatch, built):
+        """A check runs every few minutes and `temp_dir` is memory on the stack."""
+        config = _config(db_path, tmp_path, developer=DeveloperConfig(
+            enabled=True, repos_dir=str(tmp_path / "repos")))
+        config.admin_users = {"alice"}
+        root = tmp_path / "temp" / "alice" / ".developer"
+        seen = {}
+
+        def child(cmd, **kwargs):
+            seen["during"] = [path for path in root.rglob("istota-dev")]
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+        if not built:
+            def refuse(*args, **kwargs):
+                seen["during"] = [path for path in root.rglob("istota-dev")]
+                raise RuntimeError("no bridge")
+            monkeypatch.setattr("istota.sandbox.network_proxy.write_bridge_script", refuse)
+        with (
+            patch("istota.executor._bwrap_available", return_value=True),
+            patch("istota.sandbox.confined_command.on_daemon_path", _on_daemon_path),
+            patch("istota.sandbox.confined_command.run_capture", side_effect=child),
+        ):
+            result = _check_shell_command(_check("true"), config, "alice")
+        assert result.healthy is built, result.message
+        assert len(seen["during"]) == 1
+        assert [path for path in root.iterdir() if path.is_dir()] == []
 
     def test_sandbox_off_is_the_operator_s_choice(self, db_path, tmp_path):
         config = _config(

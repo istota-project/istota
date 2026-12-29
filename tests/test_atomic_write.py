@@ -216,8 +216,7 @@ class TestConcurrentWriters:
 
 class TestTheStagingName:
     def test_it_is_dot_prefixed_and_derived_from_the_target(self, tmp_path):
-        """`skills/developer._remove_shims` skips dot files, which is what stops
-        one writer's sweep deleting another's in-flight staging file."""
+        """A sweep that skips dot files must not delete an in-flight staging file."""
         target = tmp_path / "glab"
         with atomic_writer(target):
             staged = [p.name for p in tmp_path.iterdir()]
