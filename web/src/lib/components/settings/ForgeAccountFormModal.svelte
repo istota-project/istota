@@ -32,6 +32,10 @@
   const editing = start.state === 'connected';
   const terms = forgeTerms(start.forge);
 
+  const several = (terms.token?.scopes.length ?? 0) > 1;
+  const setTo = terms.token?.level ? ` set to ${terms.token.level}` : '';
+  const scopesSuffix = several ? `scopes${setTo && `, each${setTo}`}` : `scope${setTo}`;
+
   let open = $state(true);
   let busy = $state(false);
   let errors: Record<string, string> = $state({});
@@ -56,12 +60,14 @@
   }
 
   async function submit() {
-    errors = {};
     const entered = token.trim();
-    if (!entered && !keepsToken && isServerAddress(url)) {
-      errors = { token: 'Enter the access token for this server address' };
-      return false;
-    }
+    const blank = !url.trim();
+    const missing: Record<string, string> = {};
+    if (blank) missing.url = 'Enter the server address';
+    if (!entered && !keepsToken && (blank || isServerAddress(url)))
+      missing.token = 'Enter the access token for this server address';
+    errors = missing;
+    if (Object.keys(missing).length) return false;
     busy = true;
     try {
       await save(start.forge, {
@@ -129,7 +135,12 @@
           {#if keepsToken}Leave blank to keep the stored token.
           {:else if editing}The address changed, so enter a token for this server.
           {/if}
-          {#if terms.token}A token needs the <code>{terms.token.scope}</code> scope.{/if}
+          {#if terms.token}
+            A token needs the {#each terms.token.scopes as scope, i (scope)}{i ? ' and ' : ''}<code
+                >{scope}</code
+              >{/each}
+            {scopesSuffix}.
+          {/if}
           {#if tokenPage}<a href={tokenPage} target="_blank" rel="noopener noreferrer"
               >Create a token</a
             >{/if}

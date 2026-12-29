@@ -22,6 +22,8 @@ function row(overrides: Partial<ForgeAccount> = {}): ForgeAccount {
   };
 }
 
+const gitea = row({ forge: 'gitea', label: 'Gitea/Forgejo', default_url: '' });
+
 const connected = row({
   state: 'connected',
   url: 'https://git.example.com',
@@ -110,6 +112,26 @@ it('needs a token for an account that could not be read', async () => {
   expect(props.save).not.toHaveBeenCalled();
 });
 
+it('starts with no address where there is none to suggest, and asks for it and the token', async () => {
+  const props = mount(gitea);
+  expect(field('Server URL')).toHaveValue('');
+  expect(link()).toBeNull();
+  await type(field('Server URL'), '  ');
+  await press('Connect');
+  expect(await screen.findByText('Enter the server address')).toBeInTheDocument();
+  expect(field('Server URL')).toHaveAttribute('aria-invalid', 'true');
+  expect(token()).toHaveAttribute('aria-invalid', 'true');
+  expect(props.save).not.toHaveBeenCalled();
+  await type(token(), 'made-up');
+  await press('Connect');
+  expect(token()).not.toHaveAttribute('aria-invalid', 'true');
+  expect(await screen.findByText('Enter the server address')).toBeInTheDocument();
+  expect(props.save).not.toHaveBeenCalled();
+  await type(field('Server URL'), 'https://git.example.com');
+  await press('Connect');
+  await waitFor(() => expect(props.save).toHaveBeenCalledOnce());
+});
+
 describe('a refusal', () => {
   const PRIVATE =
     'git.lan resolves to a private or reserved address. It needs a grant from the operator in config.toml, below [private_hosts]: "git.lan" = ["developer"]. If the host is there already, "developer" goes into its list. Nothing was sent.';
@@ -177,6 +199,17 @@ describe('the token link', () => {
     );
     expect(screen.getByText(/A token needs the/)).toHaveTextContent('repo scope');
     expect(field(/Default owner/)).toBeInTheDocument();
+  });
+
+  it('names both scopes of a Gitea token, and what to choose for each', async () => {
+    mount(gitea);
+    await type(field('Server URL'), 'https://git.example.com');
+    expect(link()).toHaveAttribute('href', 'https://git.example.com/user/settings/applications');
+    expect(screen.getByText(/A token needs the/)).toHaveTextContent(
+      'A token needs the repository and issue scopes, each set to Read and write. Create a token',
+    );
+    expect(field(/Default owner/)).toBeInTheDocument();
+    expect(screen.getByText(/asked to review each pull request/)).toBeInTheDocument();
   });
 
   it('is absent while the address is not one, and the scope stays', async () => {

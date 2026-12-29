@@ -57,7 +57,7 @@
       : inTasks
         ? 'Your tasks and your devbox use'
         : 'Your devbox uses';
-    return `Your own accounts on Git servers. ${users} them to clone, push and open merge requests.`;
+    return `Your own accounts on Git servers. ${users} them to clone, push and open merge or pull requests.`;
   });
 
   const loads = latest();
