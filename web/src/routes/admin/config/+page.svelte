@@ -25,6 +25,7 @@
   import BackupDialog from '$lib/admin/config/BackupDialog.svelte';
   import FieldRow from '$lib/admin/config/FieldRow.svelte';
   import FieldControl from '$lib/admin/config/FieldControl.svelte';
+  import CatchallField from '$lib/admin/config/CatchallField.svelte';
   import MailProviderField from '$lib/admin/config/MailProviderField.svelte';
   import HistoryList from '$lib/admin/config/HistoryList.svelte';
   import RawEditor from '$lib/admin/config/RawEditor.svelte';
@@ -820,6 +821,14 @@
                 {botName}
                 editable={formEditable}
                 problem={problemByKey.get('email.provider')}
+                onOp={setOp}
+              />
+            {:else if field.key === 'email.catchall_domain'}
+              <CatchallField
+                {field}
+                op={draft.ops[pathKey(field.path)]}
+                editable={formEditable}
+                problem={problemByKey.get(field.key)}
                 onOp={setOp}
               />
             {:else}

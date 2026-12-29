@@ -8520,6 +8520,45 @@ export function getAdminMailDomain(provider: string, address: string): Promise<M
   return apiFetch<MailDomainAnswer>(`/admin/config${mailDomainQuery(provider, address)}`);
 }
 
+/** One thing the test of the bot's mail server found out (`istota.mail.probe`). */
+export interface MailProbeAnswer<State extends string> {
+  state: State | 'unknown';
+  message: string;
+  /** The header that names the recipient, for that answer alone. */
+  header?: string | null;
+}
+
+export interface MailProbeResult {
+  /** Whether anything could be learned; the three answers are null when not run. */
+  ok: boolean;
+  reason: string;
+  message: string;
+  catchall: MailProbeAnswer<'yes' | 'no'> | null;
+  recipient_header: MailProbeAnswer<'listed' | 'unlisted' | 'none'> | null;
+  send_as: MailProbeAnswer<'off' | 'header' | 'full'> | null;
+  notes: string[];
+}
+
+export type MailProbeStage = 'queued' | 'signing_in' | 'sending' | 'waiting' | 'cleaning_up';
+
+export type MailProbeState =
+  | { status: 'pending'; stage: MailProbeStage }
+  | { status: 'answered'; result: MailProbeResult }
+  | { status: 'unknown' };
+
+/** Leaves the test for the daemon; poll `getMailProbe` with the id. */
+export function requestMailProbe(): Promise<{ request_id: string }> {
+  return apiFetch('/admin/config/mail-probe', { method: 'POST' });
+}
+
+/** An answer is given once, so a second read of it is `unknown`. */
+export function getMailProbe(
+  requestId: string,
+  limits: RequestLimits = {},
+): Promise<MailProbeState> {
+  return limitedRead(`/admin/config/mail-probe/${encodeURIComponent(requestId)}`, limits);
+}
+
 export type SetupPhase = 'locked' | 'open' | 'finishing' | 'configured';
 
 export interface SetupSenderCheck {

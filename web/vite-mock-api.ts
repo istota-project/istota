@@ -7604,6 +7604,148 @@ function adminBrowsersHandler({ url, method, body }: MockReq): unknown | undefin
   return undefined;
 }
 
+/**
+ * The test of the bot's mail server under `email.catchall_domain`. Each press
+ * gives the next of these outcomes; `VITE_MOCK_MAIL_PROBE=<name>` gives that
+ * one every time. `busy`, `limited` and `shared-domain` are refused at once, and
+ * `stuck` stays queued until the page gives up after six minutes.
+ */
+const mockProbeLimits =
+  'The mailbox wrote to itself, so this says nothing about MX, SPF or DKIM. To check those, send a mail to an address elsewhere and look at its headers.';
+const mockProbeUnknown = {
+  catchall: { state: 'unknown', message: 'Could not tell: no test message arrived at all.' },
+  recipient_header: {
+    state: 'unknown',
+    header: null,
+    message: 'Could not tell: this needs mail that arrives through the catch-all rule.',
+  },
+  send_as: {
+    state: 'unknown',
+    message:
+      'Could not tell whether the bot can send from other addresses: the mail server did not take such a mail just now, or no test message arrived.',
+  },
+};
+const mockProbeWorks = {
+  ok: true,
+  reason: '',
+  message: 'The test is finished.',
+  catchall: {
+    state: 'yes',
+    message: 'Mail to an address nobody has at mine.example.com reaches the mailbox.',
+  },
+  recipient_header: {
+    state: 'listed',
+    header: 'X-Original-To',
+    message:
+      'The mail server writes the address into X-Original-To, which is in recipient_headers.',
+  },
+  send_as: {
+    state: 'full',
+    message: 'The bot can send from other addresses at the domain, the envelope sender included.',
+  },
+  notes: [mockProbeLimits],
+};
+const mockProbeNotRun = { catchall: null, recipient_header: null, send_as: null, notes: [] };
+const mockProbeOutcomes: Record<string, any> = {
+  works: mockProbeWorks,
+  'no-catchall': {
+    ...mockProbeWorks,
+    catchall: {
+      state: 'no',
+      message:
+        "Mail to an address nobody has at mine.example.com did not arrive within two minutes, and mail to the bot's address did. The catch-all rule is missing, or it delivers somewhere else.",
+    },
+    recipient_header: mockProbeUnknown.recipient_header,
+    send_as: {
+      state: 'off',
+      message:
+        'The bot can send only from its own address: the mail server refuses mail from another address.',
+    },
+  },
+  'unlisted-header': {
+    ...mockProbeWorks,
+    recipient_header: {
+      state: 'unlisted',
+      header: 'X-Envelope-Recipient',
+      message:
+        'The mail server writes the address into X-Envelope-Recipient. Add it to recipient_headers.',
+    },
+    send_as: {
+      state: 'header',
+      message:
+        "The bot can send with another address as From and its own as the envelope sender. With both changed, the mail server puts the bot's address back as the envelope sender.",
+    },
+  },
+  'no-header': {
+    ...mockProbeWorks,
+    recipient_header: {
+      state: 'none',
+      header: null,
+      message:
+        'The mail server writes the address into no header, so an alias is found only where To or Cc names it. Mail sent to one by Bcc cannot be matched to it.',
+    },
+    notes: [
+      'Some test messages may still be in the mailbox. Their subject starts with “Mail server test”.',
+      mockProbeLimits,
+    ],
+  },
+  'nothing-arrived': {
+    ...mockProbeUnknown,
+    ok: false,
+    reason: 'nothing_arrived',
+    message:
+      'The mail server took the test messages and none arrived within two minutes, so little can be said.',
+    notes: [mockProbeLimits],
+  },
+  unreachable: {
+    ...mockProbeNotRun,
+    ok: false,
+    reason: 'unreachable',
+    message: "The mail server didn't accept that username and password.",
+  },
+  busy: {
+    __status: 409,
+    error: 'busy',
+    detail: 'Another test of the mailbox is running. Try again in a few minutes.',
+  },
+  limited: {
+    __status: 429,
+    error: 'rate_limited',
+    detail: 'The mailbox was tested many times in the past hour. Try again later.',
+    retry_after: 1200,
+  },
+  'shared-domain': {
+    __status: 400,
+    error: 'shared_domain',
+    detail:
+      "The other addresses at gmail.com belong to other people, so the test would write to strangers. Catch-all mode needs a domain of the bot's own.",
+  },
+  stuck: null,
+};
+const mockProbes = new Map<string, { asked: number; outcome: string }>();
+let mockProbePresses = 0;
+
+function mockMailProbe(url: string, method: string): unknown | undefined {
+  const root = '/istota/api/admin/config/mail-probe';
+  if (url === root && method === 'POST') {
+    const names = Object.keys(mockProbeOutcomes);
+    const pinned = process.env.VITE_MOCK_MAIL_PROBE ?? '';
+    const outcome = names.includes(pinned) ? pinned : names[mockProbePresses++ % names.length];
+    if (mockProbeOutcomes[outcome]?.__status) return mockProbeOutcomes[outcome];
+    const id = mockProbePresses.toString(16).padStart(16, '0');
+    mockProbes.set(id, { asked: Date.now(), outcome });
+    return { __status: 202, request_id: id };
+  }
+  const probe = mockProbes.get(url.slice(root.length + 1));
+  if (!probe) return { status: 'unknown' };
+  const stages = ['queued', 'signing_in', 'sending', 'waiting', 'waiting', 'cleaning_up'];
+  const step = Math.floor((Date.now() - probe.asked) / 2000);
+  if (probe.outcome === 'stuck') return { status: 'pending', stage: 'queued' };
+  if (step < stages.length) return { status: 'pending', stage: stages[step] };
+  mockProbes.delete(url.slice(root.length + 1));
+  return { status: 'answered', result: mockProbeOutcomes[probe.outcome] };
+}
+
 function configEditorHandler({ url, method, body }: MockReq): unknown | undefined {
   if (url === '/istota/api/settings/step-up' && method === 'POST') {
     const { action, method: asked } = (body ?? {}) as { action?: string; method?: string };
@@ -7625,6 +7767,7 @@ function configEditorHandler({ url, method, body }: MockReq): unknown | undefine
     const saved = mockConfigEditor.values.get(JSON.stringify(['email', 'bot_email']));
     return mockMailDomain(url, MOCK_SITE_NAME, String(saved ?? ''));
   }
+  if (url.startsWith('/istota/api/admin/config/mail-probe')) return mockMailProbe(url, method);
   if (url === '/istota/api/admin/config/preview' && method === 'POST') {
     return mockConfigPreview(body);
   }
