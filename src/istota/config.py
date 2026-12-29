@@ -4300,9 +4300,9 @@ _UNSHIMMABLE_COMMANDS = frozenset({
     "sh", "bash", "env",
     # Host-side by design, each with credential machinery the container has no
     # copy of: git's credential helper is registered per task via
-    # `GIT_CONFIG_KEY_*`, `gh` and `glab` on PATH are the policy wrapper, and
+    # `GIT_CONFIG_KEY_*`, `gh`, `glab` and `tea` on PATH are the policy wrapper, and
     # `istota-skill` is the skill proxy's client.
-    "git", "gh", "glab", "istota-skill",
+    "git", "gh", "glab", "tea", "istota-skill",
 })
 
 #: A versioned interpreter is the same refusal. `python3.12` would otherwise

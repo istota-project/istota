@@ -4062,7 +4062,7 @@ class TestTheDeveloperContainerBlock:
     @pytest.mark.parametrize(
         "interpreter",
         ["python", "python3", "python3.12", "sh", "bash", "env",
-         "git", "gh", "glab", "istota-skill"],
+         "git", "gh", "glab", "tea", "istota-skill"],
     )
     def test_the_sandboxs_own_machinery_cannot_be_shimmed(self, interpreter, caplog):
         """Each of these is machinery the sandbox itself runs, so shimming one
