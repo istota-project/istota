@@ -6,6 +6,7 @@
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { getCurrentUser } from '$lib/userContext';
   import {
+    Alert,
     Badge,
     Button,
     Card,
@@ -39,6 +40,7 @@
   const identity = getCurrentUser();
   let shown = $state(false);
   let list = $state<MailAlias[] | null>(null);
+  let sendAs = $state<'off' | 'header' | 'full'>('off');
   let loading = $state(true);
   let error = $state('');
   let adding = $state(false);
@@ -78,10 +80,11 @@
     loading = true;
     error = '';
     try {
-      const { aliases } = await getMailAliases();
+      const { aliases, send_as } = await getMailAliases();
       if (!current()) return;
       const first = list === null;
       list = aliases;
+      sendAs = send_as;
       shown = true;
       if (first) openId = selection.current()?.alias ?? null;
       closeIfGone();
@@ -212,6 +215,13 @@
     {/snippet}
     <LoadState scope="card" {loading} {error} hasData={!!list} onRetry={reload}>
       {#if list}
+        {#if sendAs === 'header'}
+          <Alert appearance="inline" variant="info">
+            Istota can answer from an alias, but its own address stays visible in the raw message.
+          </Alert>
+        {:else if sendAs === 'full' && on.length}
+          <p class="caption">Istota can answer mail from the alias it was sent to.</p>
+        {/if}
         {#if on.length}
           {@render rows(on)}
         {:else if off.length}

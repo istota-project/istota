@@ -1077,6 +1077,12 @@ def ends_catchall(a: ContainerAnswers) -> bool:
     return a.email_kept.get("catchall_domain") is True and "catchall_domain" not in kept_email_settings(a)
 
 
+def shows_bot_address(a: ContainerAnswers) -> bool:
+    """Whether mail sent as another address will still name the bot's own."""
+    kept = kept_email_settings(a)
+    return kept.get("catchall_domain") is True and kept.get("send_as") == "header"
+
+
 def _load_kept_email(table: dict) -> tuple[EmailConfig, list[str]]:
     """`[email]` as the loader reads ``table``, and why it replaces an `EMAIL_KEPT` setting."""
     from .config import config_from_document  # noqa: PLC0415 - keep the import graph lean
@@ -3151,6 +3157,9 @@ def collect_container_answers(
         if ends_catchall(a):
             out("  Catch-all mode is turned off, since it was set for the old mail domain. Turn it on")
             out("  again under Admin > Configuration once the new one delivers every address here.")
+        if shows_bot_address(a):
+            out("  Mail sent as an alias still has the bot's own address in the raw message, because")
+            out("  [email] send_as is \"header\".")
         a.imap_password = secret("istota_email_imap_password", "IMAP password", a.imap_password)
         if interactive and flag("authserv_id") is None:
             for line in AUTHSERV_ID_EXPLANATION:

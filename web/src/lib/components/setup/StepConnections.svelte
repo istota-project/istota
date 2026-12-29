@@ -414,6 +414,10 @@
       This turns catch-all mode off: it was turned on for the domain {botName}'s mail uses now. Turn
       it on again in Admin, Configuration, once the new domain's catch-all works.
     </Alert>
+  {:else if mailDomain.answer?.shows_bot_address}
+    <Alert appearance="inline" variant="info" role="status">
+      Mail that {botName} sends as an alias still has its own address in the raw message.
+    </Alert>
   {/if}
 
   {#if !nextcloud}

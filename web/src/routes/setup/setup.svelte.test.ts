@@ -1522,6 +1522,7 @@ describe('who hosts the mailbox', () => {
     vi.mocked(getSetupMailDomain).mockImplementation(async (_provider, asked) => ({
       ...mailAnswer(),
       ends_catchall: !asked.endsWith('@bot.example.com'),
+      shows_bot_address: asked.endsWith('@bot.example.com'),
     }));
     const kept = {
       email_enabled: true,
@@ -1533,6 +1534,7 @@ describe('who hosts the mailbox', () => {
     await openEmail(kept, true);
     await waitFor(() => expect(getSetupMailDomain).toHaveBeenCalled());
     expect(screen.queryByText(/turns catch-all mode off/)).toBeNull();
+    expect(await screen.findByText(/its own address in the raw message/)).toBeInTheDocument();
     // Folded away in a re-run, since the provider was set up long ago.
     expect(screen.getByText('What to set up: Migadu').closest('details')).toHaveProperty(
       'open',
@@ -1540,6 +1542,7 @@ describe('who hosts the mailbox', () => {
     );
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(await screen.findByText(/turns catch-all mode off/)).toBeInTheDocument();
+    expect(screen.queryByText(/its own address in the raw message/)).toBeNull();
   });
 });
 

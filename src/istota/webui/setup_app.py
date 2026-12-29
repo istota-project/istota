@@ -772,6 +772,7 @@ def _mail_domain_answer(state: SetupState, provider_id: str, address: str) -> di
     )
     after = dataclasses.replace(a, email_enabled=True, imap_user=address, bot_email=address)
     answer["ends_catchall"] = setup_wizard.ends_catchall(after)
+    answer["shows_bot_address"] = setup_wizard.shows_bot_address(after)
     return answer
 
 

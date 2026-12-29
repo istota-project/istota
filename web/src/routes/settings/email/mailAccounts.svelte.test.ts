@@ -153,7 +153,7 @@ describe('Mail accounts', () => {
 });
 
 it('puts the aliases between the address and mail from other people', async () => {
-  api.getMailAliases.mockResolvedValueOnce({ aliases: [] });
+  api.getMailAliases.mockResolvedValueOnce({ aliases: [], send_as: 'off' });
   mount({ email: 'istota+alice@bot.example.com' });
   expect(await screen.findByRole('heading', { name: 'Aliases' })).toBeInTheDocument();
   const cards = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim());

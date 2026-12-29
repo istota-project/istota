@@ -68,10 +68,11 @@ function start(url: string) {
   page.state = {};
 }
 
+type SendAs = 'off' | 'header' | 'full';
 const expireSession = vi.fn();
-function mount(aliases: MailAlias[] | Error = [alias()]) {
+function mount(aliases: MailAlias[] | Error = [alias()], sendAs: SendAs = 'off') {
   if (aliases instanceof Error) api.getMailAliases.mockRejectedValue(aliases);
-  else api.getMailAliases.mockResolvedValue({ aliases });
+  else api.getMailAliases.mockResolvedValue({ aliases, send_as: sendAs });
   return render(Harness, {
     component: AliasesCard,
     user: { username: 'alice', features: {} } as unknown as User,
@@ -115,9 +116,21 @@ describe('the card', () => {
   it('shows a failed first load with a retry', async () => {
     mount(new Error('That could not be done.'));
     expect(await screen.findByRole('alert')).toHaveTextContent('That could not be done.');
-    api.getMailAliases.mockResolvedValue({ aliases: [alias()] });
+    api.getMailAliases.mockResolvedValue({ aliases: [alias()], send_as: 'off' });
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('Corner shop')).toBeInTheDocument();
+  });
+
+  it.each<[SendAs, string | null]>([
+    ['off', null],
+    ['header', 'its own address stays visible in the raw message'],
+    ['full', 'Istota can answer mail from the alias it was sent to'],
+  ])('says what sending as an alias hides with send_as %s', async (level, said) => {
+    mount([alias()], level);
+    await screen.findByText('Corner shop');
+    expect(screen.queryByText(/its own address stays visible/) !== null).toBe(level === 'header');
+    if (said) expect(screen.getByText(new RegExp(said))).toBeInTheDocument();
+    else expect(screen.queryByText(/Istota can answer/)).toBeNull();
   });
 
   it('ends the session on a 401', async () => {

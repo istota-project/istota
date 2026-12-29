@@ -2079,6 +2079,7 @@ class TestTheMailboxQuestions:
         text = (tmp_path / "data" / "config" / "config.toml").read_text()
         email = _load(tmp_path, text, monkeypatch).email
         assert email.catchall_domain is True and email.alias.recipient_headers == ["X-Original-To"]
+        assert email.send_as == "header"
 
     @pytest.mark.parametrize("change", [
         dict(bot_email="istota@other.example.com"), dict(imap_user="bot", bot_email="bot"),
@@ -2093,6 +2094,7 @@ class TestTheMailboxQuestions:
         assert "catchall_domain" not in table and "send_as" not in table
         assert table["alias"] == self._KEPT["alias"]
         assert "Catch-all mode is turned off" in "\n".join(said)
+        assert "raw message" not in "\n".join(said)
 
     def test_another_address_at_the_same_domain_keeps_it(self, tmp_path):
         self._catchall_stack(tmp_path)
@@ -2101,6 +2103,7 @@ class TestTheMailboxQuestions:
             _bare_args(tmp_path, yes=True, bot_email="Other@BOT.example.com"), out=said.append)
         assert self._email(tmp_path)["catchall_domain"] is True
         assert "Catch-all mode" not in "\n".join(said)
+        assert "still has the bot's own address in the raw message" in "\n".join(said)
 
     def test_email_off_ends_it_too_and_keeps_the_alias_settings(self, tmp_path):
         self._catchall_stack(tmp_path)

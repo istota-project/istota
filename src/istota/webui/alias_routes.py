@@ -62,7 +62,10 @@ def _row(alias: aliases.Alias, domains: dict[int, list[str]]) -> dict:
 
 def _list(conn, config, user_id: str) -> dict:
     domains = aliases.sender_domains(conn, user_id)
-    return {"aliases": [_row(alias, domains) for alias in aliases.list_aliases(conn, user_id)]}
+    return {
+        "aliases": [_row(alias, domains) for alias in aliases.list_aliases(conn, user_id)],
+        "send_as": config.email.send_as,
+    }
 
 
 def _make(conn, config, user_id: str, body: dict) -> dict | JSONResponse:

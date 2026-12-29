@@ -8086,7 +8086,11 @@ export interface AliasMessagePage {
 }
 
 /** Refused with `catchall_off` when catch-all mode is off, as every call here is. */
-export function getMailAliases(): Promise<{ aliases: MailAlias[] }> {
+export function getMailAliases(): Promise<{
+  aliases: MailAlias[];
+  /** What Istota may write mail as: `full` alone keeps its own address out of it. */
+  send_as: 'off' | 'header' | 'full';
+}> {
   return apiFetch('/settings/aliases');
 }
 /** `notify` off makes an address whose mail is counted and not kept. */
@@ -8510,6 +8514,8 @@ export interface MailDomainAnswer {
   domain: MailDomainCheck;
   /** Setup only: this address turns an install's catch-all mode off. */
   ends_catchall?: boolean;
+  /** Mail sent as an alias goes on naming the bot's own address. */
+  shows_bot_address?: boolean;
 }
 
 function mailDomainQuery(provider: string, address: string): string {

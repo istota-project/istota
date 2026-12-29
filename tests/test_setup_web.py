@@ -1637,7 +1637,7 @@ class TestTheMailProviders:
         _set_up(dirs, **{
             **_EMAIL_STACK, "hostname": "istota.example.com", "ingress": "direct",
             "imap_user": "istota@bot.example.com", "bot_email": "istota@bot.example.com",
-        }, prior_mail_domain="bot.example.com", email_kept={"catchall_domain": True})
+        }, prior_mail_domain="bot.example.com", email_kept={"catchall_domain": True, "send_as": "header"})
         _app, client = _rerun(dirs, clock)
         _unlock(client)
 
@@ -1646,7 +1646,9 @@ class TestTheMailProviders:
 
         assert ask("istota@bot.example.com")["suggestion"]["state"] == "none"
         assert ask("istota@bot.example.com")["ends_catchall"] is False
-        assert ask("istota@other.example.com")["ends_catchall"] is True
+        assert ask("istota@bot.example.com")["shows_bot_address"] is True
+        gone = ask("istota@other.example.com")
+        assert gone["ends_catchall"] is True and gone["shows_bot_address"] is False
 
     def test_a_slow_lookup_leaves_the_server_answering(self, unlocked, monkeypatch):
         """The lookup is off the event loop: another request is answered while it waits."""

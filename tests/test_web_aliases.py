@@ -96,7 +96,9 @@ class TestOwnRowsOnly:
         mine, theirs = _mint(mode), _mint(mode, "bob", "bank")
         _file(mode, mine)
         _file(mode, theirs, "a@elsewhere.example.org")
-        rows = (await admin.get(BASE)).json()["aliases"]
+        answer = (await admin.get(BASE)).json()
+        assert answer["send_as"] == "off"
+        rows = answer["aliases"]
         assert [(row["id"], row["sender_domains"]) for row in rows] == [(mine.id, ["shop.example.com"])]
 
     async def test_no_parameter_names_a_user(self, admin, mode):
