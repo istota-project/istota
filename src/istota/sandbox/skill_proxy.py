@@ -816,7 +816,7 @@ class SkillProxy:
                         metadata = {name: get_binding(database, self.user_id, name)
                                     for name in names}
                         # Forge names are visible only when this task already
-                        # has access to the corresponding deployment token.
+                        # has access to the token of the user's Git account.
                         from istota.credentials.broker.bindings import forge_bindings
                         for name, binding in forge_bindings(self.config.developer).items():
                             env_name = name.split(".")[1].upper() + "_TOKEN"

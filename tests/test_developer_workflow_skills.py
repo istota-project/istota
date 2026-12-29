@@ -61,19 +61,15 @@ class TestDocumentSplit:
             "will not reach it through code_review"
         )
 
-    def test_code_review_is_admin_only(self, bundled_index):
-        assert bundled_index["code_review"].admin_only is True
+    def test_developer_and_code_review_need_the_permission_and_not_an_admin(self, bundled_index):
+        for name in ("developer", "code_review"):
+            assert bundled_index[name].requires_permission == "develop"
+            assert bundled_index[name].admin_only is False
 
-    def test_commit_is_not_admin_only(self, bundled_index):
-        """A non-admin who can commit still needs the scrub rules."""
+    def test_commit_needs_nothing(self, bundled_index):
+        """Anybody who can commit needs the scrub rules."""
         assert bundled_index["commit"].admin_only is False
-
-    def test_non_admin_developer_pull_drops_code_review(self, bundled_index):
-        """admin_only gates companion expansion, so a non-admin gets the two
-        that apply to them rather than a body whose CLI would refuse them."""
-        companions = expand_companions(["developer"], bundled_index, is_admin=False)
-        assert set(companions) == {"commit", "untrusted_input"}
-        assert "code_review" not in companions
+        assert bundled_index["commit"].requires_permission == ""
 
 
 class TestMenuEntries:
@@ -590,20 +586,25 @@ class TestBodiesDoNotContradict:
         # And the spine itself.
         assert "machinery, not method" in out
 
-    def test_non_admin_gets_commit_and_a_marker_for_code_review(
+    def test_a_user_with_the_permission_gets_the_same_and_others_are_refused(
         self, tmp_path, monkeypatch, capsys
     ):
         import argparse
 
+        from istota import db, permissions
         from istota.skills.skills import cmd_show
 
-        self._config(tmp_path, monkeypatch, user="alice", admins=("boss",))
-        cmd_show(argparse.Namespace(name="developer"))
-        out = capsys.readouterr().out
+        config = self._config(tmp_path, monkeypatch, user="alice", admins=("boss",))
+        for name in ("developer", "code_review"):
+            with pytest.raises(SystemExit):
+                cmd_show(argparse.Namespace(name=name))
+            assert "needs the develop permission" in capsys.readouterr().out
 
-        assert "<!-- companion: commit -->" in out
-        # Gated off, but announced rather than silently dropped.
-        assert "<!-- companion code_review: unavailable -->" in out
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            permissions.grant(conn, "user", "alice", "develop", by="boss")
+        cmd_show(argparse.Namespace(name="developer"))
+        assert "<!-- companion: code_review -->" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

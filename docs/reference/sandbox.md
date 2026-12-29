@@ -43,7 +43,7 @@ A command blocked in a read on a FUSE mount survives its kill until the read ret
 | The room's folder, `Channels/<token>/` | Read-write | Unless the room's notes are withheld, as for a public job |
 | `Groups/<id>/`, for each group the task may use | Read-write. All users is read-only unless the user is an admin | Not for a guest, someone else's mail or a text message |
 | Linked resources (`istota resource`) | As the resource says | Unless files are withheld |
-| The user's repositories, `<repos_dir>/<id>/`, with the package cache in them | Read-write | An admin's task, with the developer skill on and not withheld |
+| The user's repositories, `<repos_dir>/<id>/`, with the package cache in them | Read-write | A user with the permission `develop`, with the developer skill on and not withheld |
 | A package cache under `sandbox_cache_dir` | Read-write | When that is set and the row above does not apply |
 | The Hugging Face model cache | Read-only | When it exists |
 | The directory of the user's devbox socket | Read-write | When a devbox is configured, the developer skill is authorized and devbox is not withheld |
@@ -66,7 +66,7 @@ A linked resource is opened without following a symbolic link in any part of its
 | The Docker socket | Not mounted, and no `DOCKER_HOST` is set. A `docker` program that is in `/usr` fails to connect |
 | The credential sockets of the devboxes | Not mounted |
 
-Admins are no exception. An admin's task sees one more thing than another user's, that admin's own repositories, and not another admin's.
+Admins are no exception. An admin's task sees no other user's folder and no other user's repositories.
 
 A mask covers a path and does not revoke it. Paths in `sandbox_ro_paths` are mounted before the masks, so a broad entry is covered where a mask applies and exposes everything else below it. Istota warns when it loads an entry that overlaps the control directories. A database directory that contains the workspace or the source tree is not masked, and the log says so.
 
@@ -99,7 +99,7 @@ A skill may use a credential when that credential exists for this user, whether 
 
 `istota-credential env <VAR>` asks the proxy for one value. While the credential broker enforces reveal, which is the default, every such request is refused. The reason is `credential_brokered` for a value the task could otherwise have, and `not_authorized_credential` or `credential_not_present` for the others.
 
-With `[security.credential_broker] enforce_reveal = false`, a task can ask by name for the Karakeep, Tumblr, ntfy, Monarch and Google values above when they exist for its user, and an admin's task for the forge tokens. These are refused either way:
+With `[security.credential_broker] enforce_reveal = false`, a task can ask by name for the Karakeep, Tumblr, ntfy, Monarch and Google values above when they exist for its user, and the forge tokens of that user's own Git accounts. These are refused either way:
 
 - the bot's own mailbox, calendar, contacts and Nextcloud passwords
 - `ISTOTA_SECRET_KEY`, the master key, which no skill command's environment holds either
@@ -167,13 +167,13 @@ With `[security.network] enabled = true`, the default, the sandbox has no networ
 |---|---|
 | `pypi.org`, `files.pythonhosted.org` | `allow_pypi = true`, the default |
 | Each entry of `extra_hosts`, at the port it names | In every task |
-| The hosts of `[developer] gitlab_url` and `github_url` | The developer skill is on and authorized |
-| `api.github.com`, `results-receiver.actions.githubusercontent.com` | The same, with `github_url` on github.com. The second serves job logs |
+| The hosts of the user's Git accounts. For a forge without one, the host of `[developer] gitlab_url` or `github_url` | The developer skill is on and authorized |
+| `api.github.com`, `results-receiver.actions.githubusercontent.com` | The same, with GitHub at github.com. The second serves job logs |
 | `registry.npmjs.org`, `index.crates.io`, `static.crates.io` | The developer skill is on and authorized |
 | The host of `[nextcloud] url` | The nextcloud skill is authorized |
 | `www`, `oauth2`, `sheets`, `docs`, `drive`, `calendar-json`, `chat`, `gmail`, `people` and `admin`, each `.googleapis.com` | The google_workspace skill is authorized |
 
-The developer skill is authorized as soon as a forge token resolves for the user, not only in tasks about code.
+The developer skill is authorized in every task of a user who [may have the bot write code](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user), also without a Git account, and not only in tasks about code.
 
 No Anthropic host is on the list. A task that calls Anthropic's API from Bash needs `api.anthropic.com:443` in `extra_hosts`.
 

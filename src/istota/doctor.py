@@ -30,8 +30,8 @@ host-side skill CLI the skill proxy spawns *per call*. ``probe=False`` is what
 keeps a free ``os.path.exists`` from becoming five ``--version`` spawns.
 
 **A check can only be an oracle for a test if the test names the environment
-that makes it run.** The ``developer.*`` checks ``SKIP`` when no token is
-configured — correct for an operator, and fatal for a test, because a suite
+that makes it run.** The ``developer.*`` checks ``SKIP`` when no Git account is
+connected — correct for an operator, and fatal for a test, because a suite
 asserting "no FAIL" is green on exactly the broken image. Callers asserting over
 doctor must assert the checks they care about did not ``SKIP``.
 
@@ -84,6 +84,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only; a runtime import is a cycle
     import sqlite3
 
     from .config import Config
+    from istota.credentials.forge_accounts import Survey
+    from istota.sandbox.developer_scope import Owner
     from istota.usage.subscription import UsageSnapshot, UsageWindow
 
 logger = logging.getLogger(__name__)
@@ -221,11 +223,32 @@ def _looks_like_a_user_id(value: str) -> bool:
     return value.isascii() and value.isdigit()
 
 
-def _forge_token_gate(dev) -> str:
-    """"" when a forge token is configured, else the reason to SKIP."""
-    if dev.gitlab_token or dev.github_token:
-        return ""
-    return "no forge token configured"
+def _forge_token_gate(config: "Config") -> str:
+    """"" when some task has a forge token or is about to, else the reason to SKIP.
+
+    That is a user's connected Git account, or a ``[developer]`` token that was
+    not copied to the users yet. The second also keeps the ``image`` checks
+    answerable in a container with no database.
+
+    Runs inside every ``load_config``: it counts rows and opens none.
+    """
+    import sqlite3
+
+    from istota.credentials import forge_accounts
+
+    reason = "no Git account is connected"
+    try:
+        if Path(config.db_path).is_file():
+            conn = sqlite_util.connect_read_only(config.db_path)
+            try:
+                conn.row_factory = sqlite3.Row
+                waiting = not all(forge_accounts.operator_tokens(conn, config).values())
+                return "" if waiting or forge_accounts.count_accounts(conn) else reason
+            finally:
+                conn.close()
+    except Exception as exc:  # noqa: BLE001 - `runtime.framework_db` says what is wrong
+        reason = f"the connected Git accounts could not be read ({type(exc).__name__})"
+    return "" if forge_accounts.operator_tokens(None, config) else reason
 
 
 def _bwrap_usable() -> bool:
@@ -3133,7 +3156,7 @@ def _control_overlap_findings(
       repeats it because that warning goes to a log once per process and
       doctor is the surface an operator reads.
     - ``{repos_dir}/{user_id}`` and the package cache under it, read-write for
-      an admin developer task.
+      a user who may develop.
     - ``{mount}/Users/{user_id}`` read-write and ``{mount}/Channels`` — the
       last as the whole directory, since the bind is per conversation token
       and doctor has no task to take one from.
@@ -3168,6 +3191,12 @@ def _control_overlap_findings(
         get_user_temp_dir,
         resolve_sandbox_cache_dir,
     )
+    from .sandbox.developer_scope import developer_scope  # noqa: PLC0415
+
+    def _cache_dir(config: "Config", user_id: str) -> Path | None:
+        return resolve_sandbox_cache_dir(
+            config, user_id, developer=developer_scope(config, None, user_id),
+        )
 
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
@@ -3206,7 +3235,7 @@ def _control_overlap_findings(
     for user_id in users:
         for label, resolver in (
             ("the repos subtree", get_user_repos_dir),
-            ("the package cache", resolve_sandbox_cache_dir),
+            ("the package cache", _cache_dir),
         ):
             try:
                 _check(f"{label} of user {user_id!r}", resolver(config, user_id))
@@ -4002,6 +4031,7 @@ def check_model_execution(config: "Config", probe: bool) -> CheckResult:
         build_model_cli_env,
         effective_sandboxing,
     )
+    from .sandbox.developer_scope import developer_scope
 
     remedy = "Check the model credential and network egress, then retry."
     wrap = None
@@ -4029,11 +4059,11 @@ def check_model_execution(config: "Config", probe: bool) -> CheckResult:
                 conversation_token="",
             )
             user_resources = _read_user_resources(config, user_id)
-            is_admin = config.is_admin(user_id)
+            developer = developer_scope(config, None, user_id)
 
             def wrap(cmd: list[str]) -> list[str]:
                 return build_bwrap_cmd(
-                    cmd, config, fake_task, is_admin, user_resources, user_temp,
+                    cmd, config, fake_task, developer, user_resources, user_temp,
                     extra_ro_binds=[control_dir] if control_dir is not None else [],
                     profile=SandboxProfile.NATIVE,
                 )
@@ -4245,9 +4275,9 @@ def check_skill_model_credential(
     # statement, and `effective_disabled_skills` takes a user id because a user
     # may disable a skill for themselves. "" is the deployment's own view —
     # `config.disabled_skills` plus the capability gate — so a skill one user
-    # turned off is still reported as wired, which is what it is.
+    # turned off, or holds no permission for, is still reported as wired.
     try:
-        disabled = effective_disabled_skills(config, "", index)
+        disabled = effective_disabled_skills(config, "", index, include_permissions=False)
     except Exception:  # noqa: BLE001 - a check never raises
         disabled = set()
 
@@ -4744,7 +4774,7 @@ def check_admins(config: "Config", probe: bool) -> CheckResult:
     """An empty admin set on a config with two or more users (#745).
 
     ``Config.is_admin`` reads that state as "nobody is admin", so admin-only
-    work (``command`` cron jobs, subtasks, the developer repos and forge token)
+    work (``command`` cron jobs, subtasks, the forge token in `[developer]`)
     stops for everyone with nothing else saying why. Reads config only.
     """
     name = "security.admins"
@@ -4929,12 +4959,10 @@ def check_skill_proxy(config: "Config", probe: bool) -> list[CheckResult]:
     dev, reason = _dev_gate(config)
     if dev is None:
         posture_reason = reason
-    elif _forge_token_gate(dev):
-        posture_reason = _forge_token_gate(dev)
     elif enabled:
         posture_reason = "the skill proxy is enabled; tokens are injected per call"
     else:
-        posture_reason = ""
+        posture_reason = _forge_token_gate(config)
 
     if posture_reason:
         results.append(
@@ -4946,10 +4974,10 @@ def check_skill_proxy(config: "Config", probe: bool) -> list[CheckResult]:
                 "security.skill_proxy.forge_posture",
                 WARN,
                 (
-                    "forge tokens are configured but [security] skill_proxy_enabled = false; "
-                    "gh and glab will work — the policy grants them the ambient token — but "
-                    "that token is readable by anything else the task runs, instead of being "
-                    "injected per call"
+                    "[security] skill_proxy_enabled = false, so the token of a user's Git "
+                    "account is in the environment of that user's tasks; gh and glab will "
+                    "work — the policy grants them the ambient token — but that token is "
+                    "readable by anything else the task runs, instead of being injected per call"
                 ),
                 remedy="Enable the skill proxy to keep the token out of the task environment.",
             )
@@ -6057,7 +6085,7 @@ def check_forge_binaries(config: "Config", probe: bool) -> list[CheckResult]:
             CheckResult(f"developer.forge_binaries.{n}", SKIP, reason, scope=IMAGE)
             for n in _FORGE_BINARIES
         ]
-    token_reason = _forge_token_gate(dev)
+    token_reason = _forge_token_gate(config)
     if token_reason:
         return [
             CheckResult(f"developer.forge_binaries.{n}", SKIP, token_reason, scope=IMAGE)
@@ -6105,7 +6133,7 @@ def check_forge_config_drift(config: "Config", probe: bool) -> list[CheckResult]
             CheckResult(f"developer.forge_config_drift.{n}", SKIP, reason)
             for n in _FORGE_BINARIES
         ]
-    token_reason = _forge_token_gate(dev)
+    token_reason = _forge_token_gate(config)
     if token_reason:
         return [
             CheckResult(f"developer.forge_config_drift.{n}", SKIP, token_reason)
@@ -6230,7 +6258,7 @@ def check_forge_wrapper_shadowing(config: "Config", probe: bool) -> list[CheckRe
     # being bypassed. Without this gate a tokenless deployment on any host with a
     # real `gh` on PATH (every developer laptop) goes from silent today to
     # alerting, which is the exact regression the gating exists to prevent.
-    token_reason = _forge_token_gate(dev)
+    token_reason = _forge_token_gate(config)
     if token_reason:
         return [
             CheckResult(f"developer.forge_wrapper_shadowing.{n}", SKIP, token_reason, scope=IMAGE)
@@ -6350,190 +6378,244 @@ def check_forge_policy(config: "Config", probe: bool) -> CheckResult:
     )
 
 
-def check_gitlab_reviewer(config: "Config", probe: bool) -> CheckResult:
-    """A GitLab MR reviewer that `glab` will not resolve.
+def _forge_rows(config: "Config") -> "tuple[int, dict[str, bool], Survey | None]":
+    """How many accounts are saved, where each ``[developer]`` token stands, and what
+    the rows hold, which is None without the master key. Raises what the read raises."""
+    import sqlite3
 
-    ISSUE-289. The setting is silent in both directions. A value `glab` cannot
-    resolve fails inside the task, where only the model sees it; an unset one
-    produces no message at all. Either way the MR opens with nobody assigned,
-    which is the step that puts a person in the loop, and the deployment ran
-    that way for weeks. WARN rather than FAIL: an MR with no reviewer is still
-    an MR, and the operator may simply not want one.
+    from istota.credentials import forge_accounts
+    from istota.credentials import store as secrets_store
 
-    Everything is read through ``str()``. TOML types its scalars, so an
-    unquoted ``gitlab_reviewer = 1234567`` — the natural hand-edit for a field
-    whose example value is a number in quotes — arrives as an ``int``, and a
-    check that called a string method on it would raise. ``run_checks`` turns a
-    raising check into a FAIL, which is the one status that alerts, so the
-    crash would page the operator in exactly the misconfiguration this exists
-    to describe.
+    conn = sqlite_util.connect_read_only(config.db_path)
+    try:
+        conn.row_factory = sqlite3.Row
+        return (
+            forge_accounts.count_accounts(conn),
+            forge_accounts.operator_tokens(conn, config),
+            forge_accounts.survey(conn) if secrets_store.secret_key_available() else None,
+        )
+    finally:
+        conn.close()
+
+
+def _forge_rows_named(rows: "Iterable[tuple[Owner, str]]") -> str:
+    """``alice (GitLab), group tools (GitHub)``, ten of them at most."""
+    from istota.credentials.forge_accounts import LABELS
+
+    names = [f"{'group ' if owner.kind == 'group' else ''}{owner.id} ({LABELS[name]})"
+             for owner, name in rows]
+    more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+    return ", ".join(names[:10]) + more
+
+
+def check_forge_accounts(config: "Config", probe: bool) -> CheckResult:
+    """The users' own Git accounts, and what is left of the one in ``[developer]``.
+
+    WARN for each thing an operator or a user has to do something about: a row
+    that cannot be read, a server on a private address no task may reach, and a
+    ``[developer]`` token that was copied and can go or cannot be copied. The
+    address is judged against the set a task's requests go by, so a server the
+    operator wrote anywhere in the config needs no grant. ``probe=False`` looks
+    up no name. Names owners, forges and hosts, and no other value of an account.
     """
+    from istota.credentials import forge_accounts
+    from istota.sandbox import net_guard, service_http
+
+    name = "developer.forge_accounts"
+    dev, reason = _dev_gate(config)
+    if dev is None and not config.devbox.forge_users:
+        return CheckResult(name, SKIP, reason)
+    if not Path(config.db_path).exists():
+        return CheckResult(name, SKIP, f"no framework database at {config.db_path}")
+    try:
+        saved, tokens, found = _forge_rows(config)
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        return CheckResult(
+            name, WARN, f"could not read the Git accounts ({type(exc).__name__})",
+            remedy=(
+                "Check `runtime.framework_db`; a missing table means the "
+                "database has not been migrated, which `istota init` does."
+            ),
+        )
+
+    key = "ISTOTA_SECRET_KEY"
+    if found is None and (_non_daemon_env_markers() or _secret_key_from_env_file(config, key)[1]):
+        return CheckResult(
+            name, SKIP, f"the accounts cannot be read without {key}, which this process does not have",
+        )
+
+    def forges(names: Iterable[str]) -> str:
+        return _names([forge_accounts.LABELS[forge] for forge in names])
+
+    copied = [forge for forge, imported in tokens.items() if imported]
+    waiting = [forge for forge, imported in tokens.items() if not imported]
+    stuck = [forge for forge in waiting if not forge_accounts.operator_address_usable(config, forge)]
+    waiting = [forge for forge in waiting if forge not in stuck]
+    problems: list[tuple[str, str]] = []
+
+    if found is None:
+        lost = []
+        if saved:
+            lost.append(f"{saved} saved Git account(s) cannot be read")
+        if waiting:
+            lost.append(f"the {forges(waiting)} token in [developer] cannot be copied to the users")
+        if lost:
+            problems.append((f"without a usable {key}, {' and '.join(lost)}", _secret_key_remedy(config)))
+    else:
+        if found.unreadable:
+            problems.append((
+                f"no longer readable, so not used: {_forge_rows_named(found.unreadable)}",
+                "The owner enters it again in Settings > Connections. If the master key was "
+                "changed, putting the old one back makes every row readable.",
+            ))
+        from istota.executor import _network_private_hosts
+
+        reachable = _network_private_hosts(config, ["developer"]) | set(config.developer.private_hosts)
+        refused: dict[str, list[tuple[Owner, str]]] = {}
+        # With development off no task goes to any of them.
+        for owner, account in found.accounts if dev else ():
+            if service_http.address_problem(
+                account.url, consumer="developer", private_hosts=reachable,
+                resolve=net_guard.resolve_host if probe else lambda host, port: [],
+            ):
+                refused.setdefault(service_http.host_of(account.url), []).append((owner, account.forge))
+        if refused:
+            problems.append((
+                "on a private address with no grant, so no task can reach it: " + "; ".join(
+                    f"{host}, the server of {_forge_rows_named(rows)}" for host, rows in sorted(refused.items())),
+                "If you trust the server, add below [private_hosts] in config.toml: "
+                + ", ".join(service_http.grant_line(host, "developer") for host in sorted(refused))
+                + ". For a host already there, add the name to its list.",
+            ))
+    if stuck:
+        problems.append((
+            f"the {forges(stuck)} token in [developer] was given to nobody, because its address is "
+            "not https with a valid host",
+            f"Put the https address in {_names([f'developer.{forge}_url' for forge in stuck])} and restart, "
+            "or remove the token and let each user connect an account in Settings > Connections.",
+        ))
+    if copied:
+        problems.append((
+            f"the {forges(copied)} token in [developer] was copied to the users' own accounts and is "
+            "no longer used, so it can be removed",
+            f"Remove {_names([f'developer.{forge}_token' for forge in copied])} from config.toml, or empty "
+            f"{_names([f'istota_developer_{forge}_token' for forge in copied])} among the secret files. "
+            "An older release still needs it, if you mean to go back to one.",
+        ))
+    if problems:
+        return CheckResult(
+            name, WARN, "; ".join(detail for detail, _ in problems),
+            remedy=" ".join(remedy for _, remedy in problems),
+        )
+
+    accounts = found.accounts if found else []
+    counts = [(forge, sum(account.forge == forge for _, account in accounts))
+              for forge in forge_accounts.CONNECTABLE]
+    detail = "no Git account is connected"
+    if accounts:
+        detail = f"{len(accounts)} Git account{'s' if len(accounts) > 1 else ''} connected: " + ", ".join(
+            f"{count} {forge_accounts.LABELS[forge]}" for forge, count in counts if count)
+    if waiting:
+        detail += (f"; the {forges(waiting)} token in [developer] is copied to its users at the "
+                   "daemon's next start")
+    return CheckResult(name, OK, detail)
+
+
+def check_gitlab_reviewer(config: "Config", probe: bool) -> CheckResult:
+    """A GitLab account whose reviewer `glab` will not resolve.
+
+    ISSUE-289. A value `glab` cannot resolve fails inside the task, where only
+    the model sees it, and the merge request opens with nobody assigned, which
+    is the step that puts a person in the loop. A save refuses such a name, so
+    what is found here was copied from ``[developer]``, which took anything.
+    WARN rather than FAIL: a merge request with no reviewer is still one.
+    """
+    name = "developer.gitlab_reviewer"
     dev, reason = _dev_gate(config)
     if dev is None:
-        return CheckResult("developer.gitlab_reviewer", SKIP, reason)
+        return CheckResult(name, SKIP, reason)
+    try:
+        found = _forge_rows(config)[2]
+    except Exception as exc:  # noqa: BLE001 - `developer.forge_accounts` says what is wrong
+        return CheckResult(name, SKIP, f"the Git accounts could not be read ({type(exc).__name__})")
+    if found is None:
+        return CheckResult(name, SKIP, "the Git accounts cannot be read without ISTOTA_SECRET_KEY")
 
-    reviewer = str(dev.gitlab_reviewer or "")
-    named = reviewer.strip()
-    if named:
-        if _looks_like_a_user_id(named):
-            return CheckResult(
-                "developer.gitlab_reviewer",
-                WARN,
-                f"developer.gitlab_reviewer is {named!r}, which is a user id, not a username",
-                remedy=(
-                    "`glab mr create --reviewer` resolves by username, and a GitLab "
-                    "username is never all digits. Set the reviewer's username; "
-                    "`glab api users/<id>` reports it."
-                ),
-            )
-        if any(char.isspace() for char in reviewer):
-            # The recipe expands `--reviewer $GITLAB_REVIEWER` unquoted, so an
-            # internal space hands `glab` a stray positional and a surrounding
-            # one is eaten by word-splitting. Neither is a username.
-            return CheckResult(
-                "developer.gitlab_reviewer",
-                WARN,
-                f"developer.gitlab_reviewer is {reviewer!r}, which contains whitespace",
-                remedy=(
-                    "A GitLab username has no spaces in it. This is most likely the "
-                    "reviewer's display name; set their username instead."
-                ),
-            )
-        return CheckResult(
-            "developer.gitlab_reviewer",
-            OK,
-            f"MR reviewer {named!r}",
+    reviewers = [(owner, account) for owner, account in found.accounts
+                 if account.forge == "gitlab" and account.reviewer]
+    ids = [(owner, account.forge) for owner, account in reviewers
+           if _looks_like_a_user_id(account.reviewer.strip())]
+    # The recipe expands `--reviewer $GITLAB_REVIEWER` unquoted, so a space
+    # splits the name.
+    spaced = [(owner, account.forge) for owner, account in reviewers
+              if (owner, account.forge) not in ids and any(char.isspace() for char in account.reviewer)]
+    if not ids and not spaced:
+        return CheckResult(name, OK, f"{len(reviewers)} GitLab account(s) name a reviewer")
+    details, remedies = [], []
+    if ids:
+        details.append(f"the reviewer is a user id, not a username: {_forge_rows_named(ids)}")
+        remedies.append(
+            "`glab mr create --reviewer` resolves by username, and a GitLab username is "
+            "never all digits. `glab api users/<id>` reports it."
         )
-
-    recorded = str(dev.gitlab_reviewer_id or "").strip()
-    if recorded:
-        # Which message is right depends on what the operator was told. The
-        # field was documented as a username for one day before ISSUE-289 was
-        # filed (56d21548), and as a numeric id for everything before that, so
-        # both shapes are deployed and the remedy differs.
-        if _looks_like_a_user_id(recorded):
-            remedy = (
-                "The id is recorded and read by nothing. Add "
-                "developer.gitlab_reviewer with the same person's username; "
-                "`glab api users/<id>` reports it."
-            )
-        else:
-            remedy = (
-                f"{recorded!r} is already a username — copy it verbatim into "
-                "developer.gitlab_reviewer, which is the key that is read now."
-            )
-        return CheckResult(
-            "developer.gitlab_reviewer",
-            WARN,
-            "developer.gitlab_reviewer_id is set but developer.gitlab_reviewer is not, "
-            "so new merge requests get no reviewer",
-            remedy=remedy,
+    if spaced:
+        details.append(f"the reviewer contains whitespace: {_forge_rows_named(spaced)}")
+        remedies.append(
+            "A GitLab username has no spaces in it. This is most likely the reviewer's display name."
         )
-    return CheckResult(
-        "developer.gitlab_reviewer",
-        OK,
-        "no MR reviewer configured",
-    )
+    remedies.append("The user enters the username in Settings > Connections.")
+    return CheckResult(name, WARN, "; ".join(details), remedy=" ".join(remedies))
 
 
 def check_forge_transport(config: "Config", probe: bool) -> CheckResult:
-    """A forge token that travels over plain HTTP.
+    """A forge address in ``[developer]`` that no Git account can be connected at.
 
-    WARN, never FAIL: the operator wrote the `http://` themselves, the
-    deployment works, and refusing to run over it is not doctor's call. What it
-    is is a credential leaving the host in cleartext, which nothing else in the
-    report says.
+    It is the address the connect form suggests, and a token is sent over https
+    alone: a save and the import refuse anything else, so no account's own
+    address needs asking. WARN, never FAIL: a user can still connect at another
+    address, and a public repository needs no account.
 
-    This is newly reachable rather than newly true. A plain-HTTP `gitlab_url`
-    used to die at the TLS handshake — glab forces https and discards the
-    scheme in `GITLAB_HOST` — so no token ever left, and the deployment was
-    broken rather than insecure. The developer skill now seeds glab's own
-    `api_protocol` for that case (`_plain_http_host_entry`), which makes the
-    call work and the plaintext transport real.
-
-    Both forges are checked, and for gh the plaintext is the whole of what is
-    wrong: gh refuses a scheme inside `GH_HOST` outright, so a plain-HTTP
-    `github_url` cannot connect however it is spelled. The port half of that
-    used to be broken too and no longer is — `forge_cli._gh_host` keeps a
-    non-default port (ISSUE-279), so a forge on `:8443` is reachable and only
-    its scheme is this check's business.
-
-    The detail names the URL and never the token. A URL can carry userinfo, so
-    it is redacted rather than printed raw. `load_config` refuses userinfo in
-    either forge URL (ISSUE-620, `config.forge_url_errors`), so the `embedded`
-    arm is a backstop for a `Config` built without the loader.
+    A URL can carry userinfo, so it is redacted rather than printed raw.
+    `load_config` refuses userinfo and an unparseable URL (ISSUE-620,
+    `config.forge_url_errors`), so those arms are a backstop for a `Config`
+    built without the loader.
     """
+    name = "developer.forge_transport"
     dev, reason = _dev_gate(config)
     if dev is None:
-        return CheckResult("developer.forge_transport", SKIP, reason, scope=DEPLOYMENT)
-    token_reason = _forge_token_gate(dev)
-    if token_reason:
-        return CheckResult(
-            "developer.forge_transport", SKIP, token_reason, scope=DEPLOYMENT
-        )
+        return CheckResult(name, SKIP, reason)
 
     plaintext, embedded = [], []
-    for label, url, token in (
-        ("gitlab_url", dev.gitlab_url, dev.gitlab_token),
-        ("github_url", dev.github_url, dev.github_token),
-    ):
-        # Only where a token would actually be sent. A configured-but-tokenless
-        # forge sends no credential, so its scheme is not this check's business.
-        if not token or not url:
+    for label, url in (("gitlab_url", dev.gitlab_url), ("github_url", dev.github_url)):
+        if not url:
             continue
         try:
             parts = urlsplit(url)
         except ValueError:
             # `http://[::1` raises Invalid IPv6 URL. Unguarded, `run_checks`
-            # turns that into a FAIL whose remedy says "this is a defect in the
-            # check" — a WARN-only check emitting a FAIL, and blaming itself
-            # for the operator's typo.
+            # turns that into a FAIL that blames the check for the typo.
             embedded.append(f"{label} is not a parseable URL")
             continue
         if "@" in (parts.netloc or ""):
-            # Any scheme. A credential in the URL is a disclosure on https too,
-            # and since `_plain_http_host_entry` refuses to write glab's
-            # protocol entry for such a URL — the entry would have to carry the
-            # password, into a file the sandbox can read — a plain-HTTP one
-            # also silently fails to connect. This is the only thing that says
-            # why.
             embedded.append(f"{label} = {_redact_userinfo(url)}")
         elif parts.scheme == "http":
             plaintext.append(f"{label} = {_redact_userinfo(url)}")
 
     if not plaintext and not embedded:
-        return CheckResult(
-            "developer.forge_transport",
-            OK,
-            "every configured forge with a token is reached over https",
-            scope=DEPLOYMENT,
-        )
+        return CheckResult(name, OK, "the forge addresses in [developer] are https, as an account needs")
 
     details, remedies = [], []
     if embedded:
-        details.append(f"a forge URL carries a credential: {', '.join(embedded)}")
+        details.append(f"a forge URL carries a credential or cannot be read: {', '.join(embedded)}")
         remedies.append(
-            "Move the credential to [developer] gitlab_token / github_token and "
-            "rotate it — a URL reaches logs, remotes and process arguments. A "
-            "plain-HTTP forge configured this way also cannot connect at all, "
-            "because the protocol entry that would fix it is not written for a "
-            "URL that would put the password in a sandbox-readable file."
+            "Take the credential out of the URL and revoke it, since a URL reaches logs, "
+            "remotes and process arguments. Each user connects an account in Settings > Connections."
         )
     if plaintext:
-        details.append(f"a forge token is sent over plain HTTP: {', '.join(plaintext)}")
-        remedies.append(
-            "Point the URL at https, or accept that the token — and everything "
-            "the CLI sends with it — crosses the network in the clear. A "
-            "loopback URL is usually a tunnel, and what is on its far side is "
-            "not visible from here."
-        )
-    return CheckResult(
-        "developer.forge_transport",
-        WARN,
-        "; ".join(details),
-        remedy=" ".join(remedies),
-        scope=DEPLOYMENT,
-    )
+        details.append(
+            f"no Git account can be connected at {', '.join(plaintext)}, since a token is only sent over https")
+        remedies.append("Point the URL at https and restart. A user can also connect at another https address.")
+    return CheckResult(name, WARN, "; ".join(details), remedy=" ".join(remedies))
 
 
 # ---------------------------------------------------------------------------
@@ -7563,7 +7645,7 @@ def check_sandbox_masks(config: "Config", probe: bool) -> CheckResult:
                 ["/bin/sh", "-c", probe_script],
                 config,
                 task,
-                is_admin=False,
+                developer=None,
                 user_resources=[],
                 user_temp_dir=Path(user_temp),
                 # NATIVE, because this probe execs `/bin/sh` and not the
@@ -13331,6 +13413,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("developer.forge_config_drift", check_forge_config_drift),
     ("developer.forge_wrapper_shadowing", check_forge_wrapper_shadowing),
     ("developer.forge_policy", check_forge_policy),
+    ("developer.forge_accounts", check_forge_accounts),
     ("developer.gitlab_reviewer", check_gitlab_reviewer),
     ("developer.forge_transport", check_forge_transport),
     ("developer.repos_layout", check_repos_layout),
@@ -13510,6 +13593,7 @@ CHECK_SCOPES: dict[str, str] = {
     "developer.forge_config_drift": DEPLOYMENT,
     "developer.forge_wrapper_shadowing": IMAGE,
     "developer.forge_policy": DEPLOYMENT,
+    "developer.forge_accounts": DEPLOYMENT,
     "developer.gitlab_reviewer": DEPLOYMENT,
     "developer.forge_transport": DEPLOYMENT,
     # Deployment, not image: four of its five results need a running

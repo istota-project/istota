@@ -125,7 +125,6 @@ def run_confined_command(
         with _db.get_db_if_present(config.db_path) as conn:
             user_resources = user_resources_for(config, conn, task.user_id)
         group_ids = _resolve_task_groups(config, task, None)
-    is_admin = config.is_admin(task.user_id)
 
     runtime = task_env.build_task_runtime(
         config,
@@ -135,7 +134,7 @@ def run_confined_command(
         task_attempt=task.attempt_count + 1,
         selected_skills=[],
         skill_index=skill_index,
-        is_admin=is_admin,
+        is_admin=config.is_admin(task.user_id),
         user_resources=user_resources,
         user_config=config.get_user(task.user_id),
         discovered_calendars=discovered_calendars,
@@ -198,7 +197,7 @@ def run_confined_command(
             # After both proxies are up: the plan binds a socket only if it exists.
             if config.security.sandbox_enabled:
                 argv = build_bwrap_cmd(
-                    argv, config, task, is_admin, user_resources, temp_dir,
+                    argv, config, task, runtime.developer, user_resources, temp_dir,
                     proxy_sock=runtime.proxy_sock,
                     net_proxy_sock=runtime.net_proxy_sock,
                     extra_ro_binds=runtime.extra_ro_binds,

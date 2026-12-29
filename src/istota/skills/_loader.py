@@ -108,6 +108,11 @@ def _egress_value(raw: object) -> str:
     return "local" if raw == "local" else "external"
 
 
+def _permission_value(raw: object) -> str:
+    """The name as written. A value that is no name becomes one nobody holds."""
+    return "" if raw in (None, "") else str(raw)
+
+
 def _has_unread_env(md_path: Path) -> bool:
     """Whether a skill.md whose frontmatter did not parse has an ``env`` in it."""
     try:
@@ -190,6 +195,7 @@ def _load_skill_meta(skill_dir: Path, *, toml_fallback: bool = True) -> SkillMet
         description=_get("description", "") or "",
         always_include=_get_bool("always_include"),
         admin_only=_get_bool("admin_only"),
+        requires_permission=_permission_value(_get("requires_permission")),
         keywords=keywords,
         resource_types=_get_list("resource_types"),
         source_types=_get_list("source_types"),
@@ -247,6 +253,7 @@ def _load_legacy_index(skills_dir: Path) -> dict[str, SkillMeta]:
             description=meta.get("description", ""),
             always_include=meta.get("always_include", False),
             admin_only=meta.get("admin_only", False),
+            requires_permission=_permission_value(meta.get("requires_permission")),
             keywords=meta.get("keywords", []),
             resource_types=meta.get("resource_types", []),
             source_types=meta.get("source_types", []),
@@ -665,6 +672,20 @@ def capability_disabled_skills(
     return disabled
 
 
+def permission_withheld_skills(
+    config, user_id: str, skill_index: dict[str, SkillMeta],
+) -> set[str]:
+    """The skills whose `requires_permission` this user does not hold."""
+    from istota import permissions
+
+    wanted = {name: meta.requires_permission for name, meta in skill_index.items() if meta.requires_permission}
+    held = {
+        permission for permission in set(wanted.values()) & set(permissions.PERMISSIONS)
+        if permissions.may(None, config, user_id, permission)
+    }
+    return {name for name, permission in wanted.items() if permission not in held}
+
+
 def effective_disabled_skills(
     config,
     user_id: str,
@@ -672,8 +693,9 @@ def effective_disabled_skills(
     *,
     withheld_scopes: "frozenset[str] | set[str]" = frozenset(),
     include_user: bool = True,
+    include_permissions: bool = True,
 ) -> set[str]:
-    """The full disabled set for a task: instance-wide + per-user + capability gate.
+    """The full disabled set for a task: instance-wide + per-user + capability gate + permissions.
 
     Unions ``config.disabled_skills``, the user's per-user ``disabled_skills``,
     any skill whose ``requires_capability`` isn't in
@@ -685,7 +707,8 @@ def effective_disabled_skills(
     duck-typed (no import) to avoid a config→loader cycle.
 
     ``include_user=False`` leaves the user's own list out, for the picker that
-    edits that list (:func:`user_skill_names`).
+    edits that list (:func:`user_skill_names`). ``include_permissions=False``
+    is for a caller asking about the install and not about a user (doctor).
     """
     disabled = set(config.disabled_skills)
     user_config = config.get_user(user_id)
@@ -705,6 +728,8 @@ def effective_disabled_skills(
                 contacts_granted = "contacts" in levels_from_scopes(usable_scopes(conn, config, user_id) or [])
         if not contacts_granted:
             disabled.add("contacts")
+    if include_permissions:
+        disabled |= permission_withheld_skills(config, user_id, skill_index)
     disabled |= set(withheld_scopes) & set(skill_index)
     return disabled
 

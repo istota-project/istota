@@ -532,6 +532,60 @@ probe_wire /tmp/exec-dir/exec.sock /tmp/supervisor.log
             f"and dev is {uid}:{gid}"
         )
 
+    def test_a_command_gets_the_users_commit_identity(self, devbox_image_under_test):
+        # The installed server, the installed credential client and the image's
+        # own git and /etc/gitconfig together (ISSUE-1546). The first answer is
+        # with no daemon on the credential socket, the second with a stub.
+        result = sh(
+            devbox_image_under_test,
+            _script(
+                devbox_image_under_test,
+                """
+mkdir -p /tmp/exec-dir /tmp/repos-root
+ISTOTA_CRED_SOCK=/tmp/cred.sock \
+ISTOTA_EXEC_SOCKET=/tmp/exec-dir/exec.sock \
+ISTOTA_EXEC_REPOS_ROOT=/tmp/repos-root \
+    SUPERVISOR > /tmp/supervisor.log 2>&1 &
+probe_wire /tmp/exec-dir/exec.sock /tmp/supervisor.log > /dev/null
+python3 - <<'PY'
+import socket, sys, threading
+sys.path.insert(0, "/usr/local/lib/istota_devbox_exec")
+import istota_devbox_exec_protocol as p
+
+def author():
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(30)
+    s.connect("/tmp/exec-dir/exec.sock")
+    s.sendall(p.encode_exec_request(shell="git var GIT_AUTHOR_IDENT", cwd="/tmp/repos-root"))
+    data = b""
+    while chunk := s.recv(65536):
+        data += chunk
+    frames = p.FrameDecoder().feed(data.split(b"\\n", 1)[1])
+    out = b"".join(payload for stream, payload in frames if stream == p.STREAM_STDOUT)
+    return out.decode().rsplit(" ", 2)[0]
+
+print("WITHOUT", author())
+listener = socket.socket(socket.AF_UNIX)
+listener.bind("/tmp/cred.sock")
+listener.listen()
+
+def answer():
+    peer, _ = listener.accept()
+    peer.recv(4096)
+    peer.sendall(b'{"ok":true,"name":"Alice Example","email":"alice@example.com"}\\n')
+    peer.close()
+
+threading.Thread(target=answer, daemon=True).start()
+print("WITH", author())
+PY
+"""
+            ),
+        )
+        out = assert_ok(result, "asking git for its author over the exec transport")
+
+        assert _field(out, "WITHOUT") == "Istota Agent <istota@local>"
+        assert _field(out, "WITH") == "Alice Example <alice@example.com>"
+
     def test_the_supervisor_restarts_the_server_after_it_dies(self, devbox_image_under_test):
         # The reason the container's command is a supervisor at all. Nothing
         # else restarts the server after a container OOM picks it off, and

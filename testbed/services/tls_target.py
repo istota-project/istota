@@ -1,14 +1,14 @@
 """An allowlisted host that speaks TLS, for the network witness to reach.
 
 The CONNECT proxy carries only TLS whose ClientHello names the CONNECT host, and
-every other stub here speaks plain HTTP, so none of them can answer through a
-tunnel. This one can: a real `curl` over a real handshake, ending in a status the
+the other stubs on this one's profile speak plain HTTP, so none of them can answer
+through a tunnel. This one can: a real `curl` over a real handshake, ending in a status the
 stub recorded, which is the only evidence that bytes crossed the tunnel. A closed
 connection looks the same whether the proxy refused the hello or passed it on.
 
-The configured forge stays plain HTTP because `https` would make it a bound
-credential host, and then the broker would intercept the tunnel rather than
-pass it through.
+The forge beside it is the plain HTTP one (`gitlab-http`), because on https it
+would be a bound credential host, and then the broker would intercept the tunnel
+rather than pass it through.
 """
 
 from __future__ import annotations

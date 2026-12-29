@@ -53,6 +53,7 @@ from istota import db
 from istota.config import Config, SiteConfig, UserConfig, WebConfig
 from istota.transport.whatsapp import baileys_bridge, pairing_relay
 
+from .support.developer import scope_for
 from .support.drift import source_of
 from .support.whatsapp_config import build_whatsapp_config
 
@@ -708,12 +709,10 @@ class TestTheSandboxBoundRelayRefusal:
         repos root already covers; with it off — and on every deployment
         without the developer skill — the cache is
         `{security.sandbox_cache_dir}/{user_id}`, bound **rw** and covered by
-        nothing else. Parametrizing on the plan's `is_admin` argument instead
-        looks equivalent and is not: `sandbox_cache_is_derived` reads the
-        config's own admin list rather than that argument, so both values take
-        the derived branch and the read-write bind is never emitted — measured,
-        and it is why the control that drops the `package_cache` root used to
-        pass.
+        nothing else. Parametrizing on whether the plan gets a developer scope
+        instead looks equivalent and is not: without one the cache is dropped,
+        since `sandbox_cache_is_derived` reads the config, and the read-write
+        bind is never emitted.
 
         The fixture also sets `sandbox_cache_dir` itself, since leaving it
         empty makes `resolve_sandbox_cache_dir` answer `None`, no
@@ -749,7 +748,7 @@ class TestTheSandboxBoundRelayRefusal:
             task = db.get_task(conn, task_id)
 
         plan = sandbox_plan.build_mount_plan(
-            config, task, True, [], user_temp, profile=SandboxProfile.NATIVE,
+            config, task, scope_for(config, task.user_id), [], user_temp, profile=SandboxProfile.NATIVE,
         )
         checked = 0
         reasons = set()

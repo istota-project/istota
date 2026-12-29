@@ -35,6 +35,7 @@ def sock_path():
     finally:
         shutil.rmtree(dirpath, ignore_errors=True)
 
+from istota.config import Config
 from istota.devbox.proxy import (
     DevboxProxyContext,
     handle_connection,
@@ -557,17 +558,7 @@ class TestEndToEnd:
 
         sock = sock_path
 
-        # Build a tiny config stub matching what serve() reads.
-        class _Dev:
-            gitlab_url = "https://gitlab.com"
-            gitlab_token = "GL"
-            github_url = "https://github.com"
-            github_token = "GH"
-
-        class _Cfg:
-            developer = _Dev()
-
-        task = asyncio.create_task(serve("alice", _Cfg(), socket_path=sock))
+        task = asyncio.create_task(serve("alice", Config(), socket_path=sock))
         # Give serve() a moment to bind.
         for _ in range(50):
             if sock.exists():
@@ -628,17 +619,8 @@ class TestEndToEnd:
 
         sock = sock_path
 
-        class _Dev:
-            gitlab_url = "https://gitlab.com"
-            gitlab_token = "GL"
-            github_url = "https://github.com"
-            github_token = "GH"
-
-        class _Cfg:
-            developer = _Dev()
-
         async def _run_one_cycle():
-            task = asyncio.create_task(serve("alice", _Cfg(), socket_path=sock))
+            task = asyncio.create_task(serve("alice", Config(), socket_path=sock))
             for _ in range(50):
                 if sock.exists():
                     break
@@ -685,16 +667,7 @@ class TestEndToEnd:
 
         sock = sock_path
 
-        class _Dev:
-            gitlab_url = "https://gitlab.com"
-            gitlab_token = "GL"
-            github_url = "https://github.com"
-            github_token = "GH"
-
-        class _Cfg:
-            developer = _Dev()
-
-        task = asyncio.create_task(serve("alice", _Cfg(), socket_path=sock))
+        task = asyncio.create_task(serve("alice", Config(), socket_path=sock))
         for _ in range(50):
             if sock.exists():
                 break

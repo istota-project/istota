@@ -3195,8 +3195,10 @@ def collect_container_answers(
             input_fn, "Enable the developer skill?", a.developer_enabled, out=out,
         )
     if a.developer_enabled:
-        a.gitlab_token = secret("istota_developer_gitlab_token", "GitLab token", a.gitlab_token)
-        a.github_token = secret("istota_developer_github_token", "GitHub token", a.github_token)
+        # Not asked: each user connects their own. One supplied anyway is copied
+        # to the admins at the first start.
+        a.gitlab_token = _env_credential("istota_developer_gitlab_token") or a.gitlab_token
+        a.github_token = _env_credential("istota_developer_github_token") or a.github_token
 
     _collect_speech_model(
         a, flag, input_fn=input_fn, out=out, interactive=interactive, first_run=prior is None,
@@ -3349,6 +3351,8 @@ def run_container_setup(args, *, input_fn, out, getpass_fn) -> int:
     if vm_dir is not None:
         out(f"  Stack:   {vm_dir / '.env'}, {vm_dir / 'host.env'}, {secrets_dir}/")
     out(f"  First admin: {a.user_id}")
+    if a.developer_enabled:
+        out("  Git:     each user connects their own Git account in Settings > Connections")
     return 0
 
 

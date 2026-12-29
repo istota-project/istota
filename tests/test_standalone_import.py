@@ -581,11 +581,11 @@ def test_the_encrypted_tables_are_every_table_the_master_key_writes():
     callers = set()
     for path in src.rglob("*.py"):
         if path != Path(store.__file__).resolve() and re.search(
-            r"\._get_fernet\(|import[^\n]*\b_get_fernet\b", path.read_text(encoding="utf-8")
+            r"\._get_fernet\(|store\.seal\(|import[^\n]*\b(_get_fernet|seal)\b", path.read_text(encoding="utf-8")
         ):
             callers.add(str(path.relative_to(src)))
     # doctor decrypts wallet rows of `secrets` to check them and writes nothing.
-    assert callers == {"db.py", "doctor.py"}
+    assert callers == {"db.py", "doctor.py", "config_editor/requests.py", "credentials/forge_accounts.py"}
 
     def inserts(node) -> set[str]:
         found = set()
@@ -599,10 +599,11 @@ def test_the_encrypted_tables_are_every_table_the_master_key_writes():
         module = importlib.import_module("istota." + name.removesuffix(".py").replace("/", "."))
         for fn in ast.walk(ast.parse(source_of(module))):
             if isinstance(fn, ast.FunctionDef) and any(
-                isinstance(n, ast.Attribute) and n.attr == "_get_fernet" for n in ast.walk(fn)
+                isinstance(n, ast.Attribute) and n.attr in ("_get_fernet", "seal") for n in ast.walk(fn)
             ):
                 tables |= inserts(fn)
-    assert tables == set(store.MASTER_KEY_COLUMNS)
+    # Holds a change only until the host takes it.
+    assert tables == {*store.MASTER_KEY_COLUMNS, "config_change_requests"}
 
 
 class TestADryRun:

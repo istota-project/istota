@@ -156,7 +156,7 @@ def live_cgroup():
 def _wrap_for(layout, task, user_temp):
     def _wrap(cmd):
         wrapped = build_bwrap_cmd(
-            cmd, layout, task, False, [], user_temp, profile=SandboxProfile.NATIVE,
+            cmd, layout, task, None, [], user_temp, profile=SandboxProfile.NATIVE,
         )
         assert wrapped[0] == "bwrap", "sandbox unavailable — nothing below is meaningful"
         return wrapped

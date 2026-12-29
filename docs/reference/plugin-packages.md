@@ -45,6 +45,7 @@ The fields between the `---` lines of `skill.md`. Each is on one line, except th
 | `cli` | `false` | The skill has a program. Without it the skill is [only text](../how-to/extend/write-a-skill-without-code.md) |
 | `env` | `[]` | [Variables](#environment-variables) for the program |
 | `admin_only` | `false` | Offered to admins only. [Not a check](#admin-only-commands) |
+| `requires_permission` | `""` | Offered only to users with this permission, and to admins. The one permission is `develop`. [Not a check](#admin-only-commands) either |
 | `source_types`, `file_types` | `[]` | Load the skill at once for these kinds of task or attachment |
 | `companion_skills` | `[]` | Load these skills with it, such as `untrusted_input` |
 | `requires_capability` | `[]` | Offer the skill only where [the service](skills.md#what-a-skill-needs) is set up |

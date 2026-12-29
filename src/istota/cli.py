@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from . import db
+from . import permissions
 from . import user_profiles
 from .build_info import version_label
 from istota.sandbox.user_scope import is_scopable_user_id
@@ -2377,6 +2378,17 @@ def _whatsapp_binding_for_display(db_path, user_id):
         return None
 
 
+def _permissions_for_display(db_path, user_id):
+    """The user's permission rows, or none before `istota init` made the table."""
+    try:
+        with db.get_db(db_path) as conn:
+            return permissions.held(conn, "user", user_id)
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return []
+
+
 # Compatibility for callers that compare ensure's enrollment state.
 _whatsapp_binding_state = user_profiles.whatsapp_binding_state
 
@@ -2498,11 +2510,22 @@ def cmd_user_ensure(args):
     clear_whatsapp = bool(getattr(args, "clear_whatsapp", False))
     reset_whatsapp = bool(getattr(args, "reset_whatsapp_identity", False))
 
+    wanted = {name: True for name in getattr(args, "grant", None) or ()}
+    for name in getattr(args, "revoke", None) or ():
+        if name in wanted:
+            print(f"Error: --grant {name} and --revoke {name} cannot be combined", file=sys.stderr)
+            sys.exit(2)
+        wanted[name] = False
+
     managed_mode = bool(getattr(args, "managed", False))
     seed_mode = bool(getattr(args, "seed", False))
     if managed_mode and seed_mode:
         # The parser refuses the pair; this is for a caller building `args`.
         print("Error: --managed and --seed cannot be combined", file=sys.stderr)
+        sys.exit(2)
+    if seed_mode and wanted:
+        # A seed runs on every converge and must not undo what an admin chose since.
+        print("Error: --seed cannot be combined with --grant or --revoke", file=sys.stderr)
         sys.exit(2)
 
     if clear_whatsapp:
@@ -2543,6 +2566,16 @@ def cmd_user_ensure(args):
                 "binding; clear that one first", file=sys.stderr,
             )
             sys.exit(1)
+
+    if wanted:
+        from istota.groups import rooms as group_rooms
+
+        with db.get_db(db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            change = permissions.set_for_user(conn, config, user_id, wanted, by="cli")
+        group_rooms.signal_stopped_tasks(change.pids)
+        if change.changed and state == "noop":
+            state = "updated"
 
     print(f"User {user_id!r} ensured.")
     if confirmed is not None:
@@ -2593,6 +2626,8 @@ def cmd_user_ensure(args):
             print(f"  whatsapp_hold: since {binding.held_at} UTC, until the number is confirmed")
         if binding.opted_out_at:
             print("  whatsapp: opted out")
+    if held := _permissions_for_display(db_path, user_id):
+        print(f"  permissions: {', '.join(held)}")
     if profile.log_channel:
         print(f"  log_channel:  {profile.log_channel}")
     if profile.alerts_channel:
@@ -2648,7 +2683,6 @@ def cmd_user_show(args):
         return
 
     binding = _whatsapp_binding_for_display(db_path, args.name)
-
     print(json.dumps({
         "user_id": profile.user_id,
         "display_name": profile.display_name,
@@ -2679,6 +2713,7 @@ def cmd_user_show(args):
         "max_background_workers": profile.max_background_workers,
         "disabled_skills": profile.disabled_skills,
         "disabled_modules": profile.disabled_modules,
+        "permissions": _permissions_for_display(db_path, args.name),
         "correspondent_scopes": profile.correspondent_scopes,
         "trusted_email_senders": profile.trusted_email_senders,
         "quiet_email_senders": profile.quiet_email_senders,
@@ -5791,6 +5826,17 @@ def add_user_ensure_arguments(user_ensure_parser):
             "Module to opt this user out of (repeatable). One of "
             "feeds, money, location. Pass an empty value to clear."
         ),
+    )
+    user_ensure_parser.add_argument(
+        "--grant", action="append", choices=permissions.PERMISSIONS, metavar="PERMISSION",
+        help=(
+            "Permission to give this user (repeatable). `develop` lets the bot write "
+            "code for them, in a repository tree of their own. Admins always have it."
+        ),
+    )
+    user_ensure_parser.add_argument(
+        "--revoke", action="append", choices=permissions.PERMISSIONS, metavar="PERMISSION",
+        help="Permission to take away (repeatable). Stops the user's unfinished tasks.",
     )
     correspondent_assignment = user_ensure_parser.add_mutually_exclusive_group()
     correspondent_assignment.add_argument(

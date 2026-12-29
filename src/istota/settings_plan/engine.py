@@ -24,7 +24,9 @@ from istota.lib.sqlite_util import is_locked_error
 from istota.memory.curation.file_lock import deferred_lock_dir, lock_path_for
 from istota.settings_plan.schema import Plan, Sidecar, select_users
 
-USER_SECTIONS = ("profile", "resources", "briefings", "briefing_content", "scheduled_jobs", "heartbeat", "secrets")
+USER_SECTIONS = (
+    "profile", "permissions", "resources", "briefings", "briefing_content", "scheduled_jobs", "heartbeat", "secrets",
+)
 
 
 class ExecutionError(Exception):
@@ -252,6 +254,7 @@ def build_plan(plan: Plan, context: Context, options: Options) -> list[Operation
     context.options = options
     context.units.clear()
     from istota.settings_plan.profiles import plan_profile
+    from istota.settings_plan.permissions import plan_permissions
     from istota.settings_plan.resources import plan_resources
     from istota.settings_plan.files import plan_cron, plan_heartbeat
     from istota.settings_plan.briefings import plan_schedules
@@ -262,7 +265,8 @@ def build_plan(plan: Plan, context: Context, options: Options) -> list[Operation
     context.profiles.clear()
     context.profile_claims.clear()
     context.briefing_blocks.clear()
-    planners = {"config": _plan_config, "profile": plan_profile, "resources": plan_resources,
+    planners = {"config": _plan_config, "profile": plan_profile,
+                "permissions": plan_permissions, "resources": plan_resources,
                 "briefings": plan_schedules, "scheduled_jobs": plan_cron, "heartbeat": plan_heartbeat,
                 "shared_briefing_blocks": plan_shared_blocks, "group_briefings": plan_group_briefings, "secrets": plan_secrets, **context.planners}
     sections = []

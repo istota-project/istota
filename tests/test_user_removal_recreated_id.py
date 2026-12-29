@@ -53,7 +53,7 @@ def _archived(report, table):
 
 #: A column whose value may be a user's id.
 _USER_COLUMN = re.compile(
-    r"user_id$|_by$|^actor$|actor_id|owner|requester|^person$|admin_id|^tag$|surface_ref$|^user")
+    r"user_id$|_by$|^actor$|actor_id|owner|requester|^person$|admin_id|^holder_id$|^tag$|surface_ref$|^user")
 
 #: Matches the pattern and never holds a user's id.
 _NOT_A_USER = {
@@ -61,6 +61,7 @@ _NOT_A_USER = {
     ("secrets_history", "actor"),         # the same
     ("assignment_events", "actor"),       # user, assignment or system
     ("assignment_wakes", "fired_by"),     # time, inbox, deadline or manual
+    ("forge_accounts", "owner_kind"),     # user or group
     ("notifications", "resolved_by"),     # user or system
     ("room_bindings", "surface_ref"),     # the surface's conversation
     ("tasks", "locked_by"),               # the worker
@@ -99,6 +100,8 @@ _KEPT = {
     ("i18n_strings", "reviewed_by"): "which admin reviewed a translation",
     ("config_change_requests", "admin_id"): "which admin changed the configuration",
     ("whatsapp_runtime", "pairing_requested_by"): "which admin asked for the pairing",
+    ("permissions", "granted_by"): "which admin gave somebody else the permission",
+    ("forge_accounts", "updated_by"): "who last changed another owner's Git account",
     ("web_auth_retired_epochs", "user_id"): "keeps the old session cookies refused",
     ("web_auth_tokens", "created_by"): "who made somebody else's sign-in link",
 }

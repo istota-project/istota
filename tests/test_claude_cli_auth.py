@@ -31,6 +31,7 @@ from istota.llm.providers import (
     resolve_process_auth,
     strip_model_credentials,
 )
+from tests.support.developer import scope_for
 
 OAUTH = "OAUTH-SENTINEL"
 KEY = "APIKEY-SENTINEL"
@@ -487,7 +488,7 @@ class TestNoCredentialsBind:
 
         config, task, user_temp, home = world
         plan = build_mount_plan(
-            config, task, True, [], user_temp, profile=SandboxProfile.NATIVE,
+            config, task, scope_for(config, task.user_id), [], user_temp, profile=SandboxProfile.NATIVE,
         )
         assert not [m for m in plan.mounts if str(home / ".claude") in f"{m.source} {m.dest}"]
         assert not [m for m in plan.mounts if m.reason.startswith("claude_")]

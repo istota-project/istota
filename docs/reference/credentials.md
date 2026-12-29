@@ -17,8 +17,7 @@ The account is the bot's own, or the install's. On the stack each one with a var
 | CalDAV, with Nextcloud | taken from `[nextcloud]` | `ISTOTA_NEXTCLOUD_APP_PASSWORD` | `calendar` and `location` skills |
 | CalDAV, other server | `[caldav]` | `ISTOTA_CALDAV_PASSWORD` | `calendar` and `location` skills. A field set here wins over the one from Nextcloud |
 | Nextcloud | `[nextcloud]` | `ISTOTA_NEXTCLOUD_APP_PASSWORD` | `nextcloud` skill, Talk, and the workspace mount |
-| GitLab token | `[developer]` | `ISTOTA_DEVELOPER_GITLAB_TOKEN` | `developer` skill, for admins |
-| GitHub token | `[developer]` | `ISTOTA_DEVELOPER_GITHUB_TOKEN` | `developer` skill, for admins |
+| GitLab and GitHub tokens | `[developer]` | `ISTOTA_DEVELOPER_GITLAB_TOKEN`, `ISTOTA_DEVELOPER_GITHUB_TOKEN` | Nothing but [one copy](configuration/integrations.md#retired-account-settings) to the users' own Git accounts |
 | Google OAuth client secret | `[google_workspace]` | `ISTOTA_GOOGLE_WORKSPACE_CLIENT_SECRET` | Connecting a user's Google account |
 | Arr API keys | `[servarr.apps.<app>]` | `ISTOTA_SERVARR_<APP>_API_KEY` | `servarr` skill, one for each app |
 | Nextcloud sign-in client secret | `[web]` | `ISTOTA_WEB_OAUTH2_CLIENT_SECRET` | Signing in with Nextcloud |
@@ -66,6 +65,7 @@ The account is the user's. The values are encrypted under the master key in the 
 |---|---|---|---|
 | Karakeep | `karakeep`: `base_url`, `api_key` | Connections | `bookmarks` skill |
 | Google Workspace | None: Google's consent page | Connections | `google_workspace` skill, and others that read Google data |
+| Git accounts | None of these: a server address, an access token, and optional names, for GitLab and GitHub each | Connections | `developer` and `code_review` skills, and the user's devbox if `[devbox] forge_users` lists them. For users who may have the bot write code, and those in `forge_users`. The command line cannot set one, and no export or settings plan holds it |
 | Garmin Connect | None: the address and password of the account, and a code if Garmin asks | Connections | Health and location |
 | ntfy | `ntfy`: `topic`, `server_url`\*, `username`\*, `password`\*, `token`\* | Connections | Notifications |
 | Provider keys | `provider_keys`: the provider's id | Command line only | [The user's own key](models.md#whose-key-a-request-carries) for a model provider |
@@ -89,7 +89,7 @@ Logins and keys that a user gives the bot for other sites, in Settings > Credent
 |---|---|---|
 | Istota | Added in Settings, saved from a [link](#secret-links), or imported from KeePass | The user |
 | Generated | Made by the bot, or by `istota secret vault-new`. The name starts with `generated_` | Retired by the user. The value is never shown |
-| Deployment | The install's own GitLab and GitHub tokens, for admins | The operator |
+| Git account | A [Git account](../how-to/connect/connect-a-git-account.md) of the user's. Only its access is chosen here | The user, in Settings > Connections |
 
 On an install with several users and no working sandbox, stored credentials are off, unless the operator [allows them](configuration/security.md#stored-credentials) and accepts that one user's task can then read another's. `istota doctor --only security.credential_isolation` says which it is.
 
@@ -207,7 +207,7 @@ A two-factor secret and recovery codes cannot be read by a task, whatever the se
 | `credential_not_bound` | The host is not a site of the credential | "Site" or "Also used on" |
 | `credential_header_not_allowed` | The header is not in the list | "Headers" |
 | `credential_https_required` | The request was not encrypted | Use `https` |
-| `credential_changed` | The credential was changed after the task started | Ask again |
+| `credential_changed` | The credential was changed after the task started. For a Git account: it was disconnected or got another address | Ask again |
 | `credential_brokered` | A task asked for the value itself, and "Tasks may read the secret" is off | A placeholder, or a skill for that service |
 
 The name of a proxy's refusal is in the `X-Istota-Refused` header of the answer.
@@ -218,7 +218,7 @@ The name of a proxy's refusal is in the `X-Istota-Refused` header of the answer.
 - A compressed request, a compressed answer to a request that carried a value, trailers and protocol upgrades are refused on such a site.
 - Values are removed from what the site answers, up to a point. A site that sends a credential back in a changed form can still show it to the task. Do not give access to a site that repeats what it was sent.
 - A credential for something other than a web request cannot be a placeholder. It needs a skill, or "Tasks may read the secret".
-- The devbox is outside it. An admin named in `[devbox] forge_users` has the forge tokens there as plain values.
+- The devbox is outside it. A user named in `[devbox] forge_users` has the tokens of their own Git accounts there as plain values.
 
 `istota doctor --only security.credential_broker` reports whether it works, and how many credentials of each user no task can use, for want of a site or of access. The [settings](configuration/security.md#securitycredential_broker) say when it is on.
 

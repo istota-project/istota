@@ -27,7 +27,7 @@ Credentials that users store are then withheld when there is more than one user,
 
 ## What a task can see
 
-A task sees its own user's folder, the folder of the room it runs in, the folders of the groups that user is in, any folder that was linked for that user, and the system's programs. Group and linked folders can hold other people's files, and the task can often write there. The folder of All users, which reaches everybody, is written only by an admin's task. An admin's task also sees that admin's repositories. [What a task sees](../reference/sandbox.md#what-a-task-sees) lists every path. Everything else is absent, and the difference between absent and forbidden matters: a task cannot be talked into opening a file that is not there.
+A task sees its own user's folder, the folder of the room it runs in, the folders of the groups that user is in, any folder that was linked for that user, and the system's programs. Group and linked folders can hold other people's files, and the task can often write there. The folder of All users, which reaches everybody, is written only by an admin's task. A task of a user who may write code also sees that user's repositories. [What a task sees](../reference/sandbox.md#what-a-task-sees) lists every path. Everything else is absent, and the difference between absent and forbidden matters: a task cannot be talked into opening a file that is not there.
 
 **No task sees a database**, an admin's included. The databases hold everyone's conversations, health records and money. Changes and lookups go through skill commands that run outside the sandbox and answer only for the task's own user. So the boundary between users in the databases is those commands, and the sandbox is a second one behind them. The database directories are also covered with an empty directory, mounted after everything else, because an earlier design that only left them out was undone by one broad setting. The cover hides what is under it and does not take it away, so [extra paths for the sandbox](../reference/sandbox.md#what-is-hidden) should stay narrow.
 
@@ -153,7 +153,7 @@ A [devbox](../reference/stack.md#devboxes) is a container where one user's build
 
 - **It is one user's.** It holds that user's repositories, home and sockets, and no one else's. The network list does not apply in it, so only tasks that may use the developer skill reach it, and a job with limited access needs its owner's approval.
 - **It is not a limit on the model.** The model can be root in there and run anything.
-- **It has no forge credentials** unless you list the user. Then any code in that box can read the token, and the token is the deployment's, shared by everyone. The token's own rights are the only limit left, so give it few.
+- **It has no forge credentials** unless you list the user. Then any code in that box can read the tokens of that user's own Git accounts. The tokens' own rights are the only limit left, so give them few.
 - **It cannot ask for containers.** Nothing in Istota can talk to Docker, and no task sees its socket.
 - **It has open access to the internet.** A firewall on the machine drops what it sends to private networks, cloud metadata and the machine itself. Treat those rules as a limit on ordinary programs, not on a determined attacker who is root in the container.
 - **Its memory and processor limits are the container's**, for all of that user's tasks together. One runaway build can take another of the same user's tasks down, and not another user's.

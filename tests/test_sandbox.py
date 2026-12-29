@@ -22,9 +22,9 @@ from istota.executor import (
     get_task_control_dir,
     native_fs_confinement_active,
     native_fs_roots,
-    resolve_sandbox_cache_dir,
     sandbox_cache_is_derived,
 )
+from tests.support.developer import cache_dir_for, scope_for
 
 
 @pytest.fixture
@@ -90,7 +90,7 @@ def _run_bwrap(config, task, is_admin, resources=None, user_temp=None,
     ):
         return build_bwrap_cmd(
             ["claude", "-p", "test"],
-            config, task, is_admin, resources, user_temp,
+            config, task, scope_for(config, task.user_id, is_admin), resources, user_temp,
             profile=profile,
         )
 
@@ -172,7 +172,7 @@ class TestBuildBwrapCmdDisabled:
 
         with patch("istota.executor._bwrap_available", return_value=False):
             result = build_bwrap_cmd(
-                cmd, sandbox_config, task, False, [], user_temp,
+                cmd, sandbox_config, task, None, [], user_temp,
                 profile=SandboxProfile.NATIVE,
             )
 
@@ -588,7 +588,7 @@ class TestBuildBwrapCmdTaskControlDirectory:
         with _patch_linux():
             return build_bwrap_cmd(
                 ["claude", "-p", "test"],
-                config, task, False, [], user_temp,
+                config, task, None, [], user_temp,
                 extra_ro_binds=[control],
                 profile=profile,
             )
@@ -747,7 +747,7 @@ class TestBuildBwrapCmdTaskControlDirectory:
         with _patch_linux():
             result = build_bwrap_cmd(
                 ["claude", "-p", "test"],
-                sandbox_config, task, False, [], user_temp,
+                sandbox_config, task, None, [], user_temp,
                 extra_ro_binds=[missing],
                 profile=SandboxProfile.NATIVE,
             )
@@ -779,7 +779,7 @@ class TestNativeFsRootsTaskControlDirectory:
         user_temp = config.temp_dir / task.user_id
         user_temp.mkdir(parents=True, exist_ok=True)
         return native_fs_roots(
-            config, task, False, [], user_temp, control_dir=control,
+            config, task, None, [], user_temp, control_dir=control,
         )
 
     def test_the_control_directory_is_write_denied(
@@ -862,7 +862,7 @@ class TestNativeFsRootsTaskControlDirectory:
         user_temp.mkdir(parents=True, exist_ok=True)
 
         _read, _write, denied = native_fs_roots(
-            sandbox_config, task, False, [], user_temp,
+            sandbox_config, task, None, [], user_temp,
         )
 
         assert denied == [
@@ -999,7 +999,7 @@ class TestNetworkProxyBwrapIntegration:
         sock.touch()
         with _patch_linux():
             result = build_bwrap_cmd(
-                ["claude", "-p", "-"], sandbox_config, task, False,
+                ["claude", "-p", "-"], sandbox_config, task, None,
                 [], user_temp, net_proxy_sock=sock,
                 profile=SandboxProfile.NATIVE,
             )
@@ -1018,7 +1018,7 @@ class TestNetworkProxyBwrapIntegration:
         sock.touch()
         with _patch_linux():
             result = build_bwrap_cmd(
-                ["claude", "-p", "-"], sandbox_config, task, False,
+                ["claude", "-p", "-"], sandbox_config, task, None,
                 [], user_temp, net_proxy_sock=sock,
                 profile=SandboxProfile.NATIVE,
             )
@@ -1033,7 +1033,7 @@ class TestNetworkProxyBwrapIntegration:
         sock.touch()
         with _patch_linux():
             result = build_bwrap_cmd(
-                ["claude", "-p", "-"], sandbox_config, task, False,
+                ["claude", "-p", "-"], sandbox_config, task, None,
                 [], user_temp, net_proxy_sock=sock,
                 profile=SandboxProfile.NATIVE,
             )
@@ -1068,7 +1068,7 @@ class TestNetworkProxyBwrapIntegration:
         with _patch_linux():
             result = build_bwrap_cmd(
                 ["claude", "-p", "-", "--allowedTools", "Read"],
-                sandbox_config, task, False, [], user_temp,
+                sandbox_config, task, None, [], user_temp,
                 net_proxy_sock=sock,
                 profile=SandboxProfile.NATIVE,
             )
@@ -1485,7 +1485,7 @@ class TestNativeFsRoots:
         if user_temp is None:
             user_temp = config.temp_dir / task.user_id
             user_temp.mkdir(parents=True, exist_ok=True)
-        return native_fs_roots(config, task, is_admin, resources or [], user_temp)
+        return native_fs_roots(config, task, scope_for(config, task.user_id, is_admin), resources or [], user_temp)
 
     def test_user_temp_dir_is_writable(self, sandbox_config, make_sandbox_task):
         task = make_sandbox_task()
@@ -1746,7 +1746,7 @@ class TestPerUserReposDir:
 
         with patch("istota.executor._bwrap_available", return_value=True):
             read, write, _ = native_fs_roots(
-                sandbox_config, make_sandbox_task(), True, [], user_temp,
+                sandbox_config, make_sandbox_task(), scope_for(sandbox_config, "alice"), [], user_temp,
             )
 
         assert (repos / "alice").resolve() in write
@@ -1811,7 +1811,7 @@ class TestPerUserReposDir:
         class _Ctx:
             config = sandbox_config
             user_temp_dir = str(user_temp)
-            is_admin = True
+            developer = scope_for(sandbox_config, "alice")
 
         ctx = _Ctx()
         ctx.task = task
@@ -1843,7 +1843,7 @@ class TestPerUserReposDir:
         class _Ctx:
             config = sandbox_config
             user_temp_dir = str(user_temp)
-            is_admin = True
+            developer = scope_for(sandbox_config, "")
 
         ctx = _Ctx()
         ctx.task = None
@@ -1888,7 +1888,7 @@ class TestPerUserReposDir:
         class _Ctx:
             config = sandbox_config
             user_temp_dir = str(user_temp)
-            is_admin = True
+            developer = scope_for(sandbox_config, "alice")
 
         ctx = _Ctx()
         ctx.task = make_sandbox_task()
@@ -1949,7 +1949,7 @@ class TestPerUserReposDir:
         class _Ctx:
             config = sandbox_config
             user_temp_dir = str(user_temp)
-            is_admin = True
+            developer = scope_for(sandbox_config, "alice")
 
         ctx = _Ctx()
         ctx.task = make_sandbox_task()
@@ -1974,7 +1974,7 @@ class TestPerUserReposDir:
         class _Ctx:
             config = sandbox_config
             user_temp_dir = str(user_temp)
-            is_admin = False
+            developer = None
 
         ctx = _Ctx()
         ctx.task = make_sandbox_task()
@@ -2211,7 +2211,7 @@ class TestDerivedSandboxCacheDir:
         self, sandbox_config, tmp_path,
     ):
         repos = self._setup(sandbox_config, tmp_path)
-        cache = resolve_sandbox_cache_dir(sandbox_config, "alice")
+        cache = cache_dir_for(sandbox_config, "alice")
 
         assert cache == repos / "alice" / ".package-caches"
         assert cache.is_dir()
@@ -2228,7 +2228,7 @@ class TestDerivedSandboxCacheDir:
         stale.mkdir()
         sandbox_config.security.sandbox_cache_dir = str(stale)
 
-        cache = resolve_sandbox_cache_dir(sandbox_config, "alice")
+        cache = cache_dir_for(sandbox_config, "alice")
         assert cache == repos / "alice" / ".package-caches"
         assert not (stale / "alice").exists()
 
@@ -2241,12 +2241,12 @@ class TestDerivedSandboxCacheDir:
         cache_root.mkdir()
         sandbox_config.security.sandbox_cache_dir = str(cache_root)
 
-        assert resolve_sandbox_cache_dir(sandbox_config, "alice") == cache_root / "alice"
+        assert cache_dir_for(sandbox_config, "alice") == cache_root / "alice"
 
     def test_two_users_get_caches_in_their_own_subtrees(self, sandbox_config, tmp_path):
         repos = self._setup(sandbox_config, tmp_path)
-        alice = resolve_sandbox_cache_dir(sandbox_config, "alice")
-        bob = resolve_sandbox_cache_dir(sandbox_config, "bob")
+        alice = cache_dir_for(sandbox_config, "alice")
+        bob = cache_dir_for(sandbox_config, "bob")
 
         assert alice == repos / "alice" / ".package-caches"
         assert bob == repos / "bob" / ".package-caches"
@@ -2308,7 +2308,7 @@ class TestDerivedSandboxCacheDir:
         repos = self._setup(sandbox_config, tmp_path)
         (repos / "alice" / ".package-caches").symlink_to(repos / "bob")
 
-        assert resolve_sandbox_cache_dir(sandbox_config, "alice") is None
+        assert cache_dir_for(sandbox_config, "alice") is None
         # Nothing was created through the link either.
         assert list((repos / "bob").iterdir()) == []
 
@@ -2323,7 +2323,7 @@ class TestDerivedSandboxCacheDir:
         (cache_root / "alice").symlink_to(cache_root / "bob")
         sandbox_config.security.sandbox_cache_dir = str(cache_root)
 
-        assert resolve_sandbox_cache_dir(sandbox_config, "alice") is None
+        assert cache_dir_for(sandbox_config, "alice") is None
 
     def test_an_empty_user_id_does_not_collapse_onto_the_root(
         self, sandbox_config, tmp_path,
@@ -2335,23 +2335,25 @@ class TestDerivedSandboxCacheDir:
         cache_root.mkdir()
         sandbox_config.security.sandbox_cache_dir = str(cache_root)
 
-        assert resolve_sandbox_cache_dir(sandbox_config, "") is None
+        assert cache_dir_for(sandbox_config, "") is None
 
     def test_a_non_admin_gets_a_cache_but_no_repos_bind(
         self, sandbox_config, make_sandbox_task, tmp_path,
     ):
-        """ISSUE-305 applies to any task that runs a package manager, so the
-        cache is gated on neither admin nor skill selection. Its parent is not
-        bound for a non-admin, so it is its own mount and a venv in the task
-        workspace pays the copy — the same cost as before this change, stated
-        here so nobody reads it as a regression.
+        """ISSUE-305 applies to any task that runs a package manager, so a
+        non-admin has a cache too: under the configured root, on its own mount,
+        so a venv in the task workspace pays the copy.
         """
         repos = self._setup(sandbox_config, tmp_path)
+        sandbox_config.admin_users = {"bob"}
+        cache_root = tmp_path / "caches"
+        cache_root.mkdir()
+        sandbox_config.security.sandbox_cache_dir = str(cache_root)
         result = _run_bwrap(sandbox_config, make_sandbox_task(), False)
 
         dests = [d for _, d in _get_bind_pairs(result, "--bind")]
-        assert str(repos / "alice" / ".package-caches") in dests
-        assert str(repos / "alice") not in dests
+        assert str(cache_root / "alice") in dests
+        assert not [d for d in dests if d.startswith(str(repos))]
 
     def test_a_first_task_creates_the_subtree_the_cache_needs(
         self, sandbox_config, tmp_path,
@@ -2364,7 +2366,7 @@ class TestDerivedSandboxCacheDir:
         sandbox_config.developer.enabled = True
         sandbox_config.developer.repos_dir = str(repos)
 
-        cache = resolve_sandbox_cache_dir(sandbox_config, "carol")
+        cache = cache_dir_for(sandbox_config, "carol")
         assert cache == repos / "carol" / ".package-caches"
         assert cache.is_dir()
         # Both levels 0700, not just the leaf: a directory made by
@@ -2381,7 +2383,7 @@ class TestDerivedSandboxCacheDir:
         sandbox_config.developer.enabled = True
         sandbox_config.developer.repos_dir = str(tmp_path / "never-created")
 
-        assert resolve_sandbox_cache_dir(sandbox_config, "alice") is None
+        assert cache_dir_for(sandbox_config, "alice") is None
         assert not (tmp_path / "never-created").exists()
 
     def test_an_old_bwrap_still_gets_a_disk_backed_cache(
@@ -2421,7 +2423,7 @@ class TestDerivedSandboxCacheDir:
 
         with patch("istota.executor._bwrap_available", return_value=True):
             _, write, denied = native_fs_roots(
-                sandbox_config, make_sandbox_task(), True, [], user_temp,
+                sandbox_config, make_sandbox_task(), scope_for(sandbox_config, "alice"), [], user_temp,
             )
 
         assert not any("bob" in str(p) for p in denied), denied
@@ -2490,7 +2492,7 @@ class TestDerivedSandboxCacheDir:
         class _Ctx:
             config = sandbox_config
             user_temp_dir = str(user_temp)
-            is_admin = True
+            developer = scope_for(sandbox_config, "alice")
 
         ctx = _Ctx()
         ctx.task = make_sandbox_task()
@@ -2522,7 +2524,7 @@ class TestDerivedSandboxCacheDir:
         sandbox_config.developer.repos_dir = str(repos)
         sandbox_config.security.sandbox_cache_dir = str(cache_root)
 
-        assert resolve_sandbox_cache_dir(sandbox_config, "alice") == cache_root / "alice"
+        assert cache_dir_for(sandbox_config, "alice") == cache_root / "alice"
         assert not (repos / "alice").exists()
 
     def test_the_never_raises_contract_covers_the_branch_selection(
@@ -2542,7 +2544,7 @@ class TestDerivedSandboxCacheDir:
         sandbox_config.developer.repos_dir = str(repos)
 
         for user_id in ("al\x00ice", 7):
-            assert resolve_sandbox_cache_dir(sandbox_config, user_id) is None
+            assert cache_dir_for(sandbox_config, user_id) is None
 
     def test_a_symlink_planted_after_the_check_does_not_get_chmodded(
         self, sandbox_config, tmp_path, monkeypatch,
@@ -2571,7 +2573,7 @@ class TestDerivedSandboxCacheDir:
             return real_mkdir(self, *a, **kw)
 
         monkeypatch.setattr(Path, "mkdir", _plant)
-        assert resolve_sandbox_cache_dir(sandbox_config, "alice") is None
+        assert cache_dir_for(sandbox_config, "alice") is None
         assert stat.S_IMODE(victim.stat().st_mode) == 0o755, \
             "another user's subtree was chmodded through a planted symlink"
 
@@ -2614,7 +2616,7 @@ class TestTheDerivationIsGatedOnAdmin:
         self._setup(sandbox_config, tmp_path, admins={"alice"})
 
         assert sandbox_cache_is_derived(sandbox_config, "bob") is False
-        assert resolve_sandbox_cache_dir(sandbox_config, "bob") is None
+        assert cache_dir_for(sandbox_config, "bob") is None
 
     def test_a_non_admin_falls_back_to_the_configured_root(
         self, sandbox_config, tmp_path,
@@ -2629,7 +2631,7 @@ class TestTheDerivationIsGatedOnAdmin:
         cache_root.mkdir()
         sandbox_config.security.sandbox_cache_dir = str(cache_root)
 
-        assert resolve_sandbox_cache_dir(sandbox_config, "bob") == cache_root / "bob"
+        assert cache_dir_for(sandbox_config, "bob") == cache_root / "bob"
 
     def test_an_admin_still_derives(self, sandbox_config, tmp_path):
         """The other half. Without this the gate could be `False` always and
@@ -2638,7 +2640,7 @@ class TestTheDerivationIsGatedOnAdmin:
         repos = self._setup(sandbox_config, tmp_path, admins={"alice"})
 
         assert sandbox_cache_is_derived(sandbox_config, "alice") is True
-        assert resolve_sandbox_cache_dir(sandbox_config, "alice") == \
+        assert cache_dir_for(sandbox_config, "alice") == \
             repos / "alice" / ".package-caches"
 
     def test_an_empty_admin_set_derives_for_everyone(self, sandbox_config, tmp_path):
@@ -2648,7 +2650,7 @@ class TestTheDerivationIsGatedOnAdmin:
         repos = self._setup(sandbox_config, tmp_path, admins=set())
 
         assert sandbox_cache_is_derived(sandbox_config, "bob") is True
-        assert resolve_sandbox_cache_dir(sandbox_config, "bob") == \
+        assert cache_dir_for(sandbox_config, "bob") == \
             repos / "bob" / ".package-caches"
 
     def test_the_gate_matches_the_repos_bind_exactly(
@@ -2718,7 +2720,7 @@ class TestTheNativeBrainDoesNotAddTheDerivedCache:
         user_temp = sandbox_config.temp_dir / user
         user_temp.mkdir(parents=True, exist_ok=True)
         _, write, _ = native_fs_roots(
-            sandbox_config, task, is_admin, [], user_temp, None,
+            sandbox_config, task, scope_for(sandbox_config, task.user_id, is_admin), [], user_temp, None,
         )
         return [str(p) for p in write]
 
@@ -3052,7 +3054,7 @@ class TestSessionLogContainment:
         log_dir.mkdir(parents=True, exist_ok=True)
 
         read, write, _ = native_fs_roots(
-            config, make_sandbox_task(), is_admin, [], user_temp,
+            config, make_sandbox_task(), scope_for(config, "alice", is_admin), [], user_temp,
         )
 
         for root in [*read, *write]:
@@ -3202,7 +3204,7 @@ class TestSandboxProfiles:
     def _argv(self, config, task, **kwargs):
         with _patch_linux():
             return build_bwrap_cmd(
-                ["/bin/sh", "-c", "true"], config, task, False, [],
+                ["/bin/sh", "-c", "true"], config, task, None, [],
                 config.temp_dir / task.user_id,
                 profile=SandboxProfile.NATIVE, **kwargs,
             )
@@ -3254,7 +3256,7 @@ class TestSandboxProfiles:
         (sandbox_config.temp_dir / "alice").mkdir(parents=True)
         with _patch_linux(), pytest.raises(TypeError):
             build_bwrap_cmd(
-                ["/bin/sh"], sandbox_config, make_sandbox_task(), False, [],
+                ["/bin/sh"], sandbox_config, make_sandbox_task(), None, [],
                 sandbox_config.temp_dir / "alice",
             )
 
@@ -3266,7 +3268,7 @@ class TestSandboxProfiles:
         (sandbox_config.temp_dir / "alice").mkdir(parents=True)
         with _patch_linux(), pytest.raises(TypeError):
             build_bwrap_cmd(
-                ["/bin/sh"], sandbox_config, make_sandbox_task(), False, [],
+                ["/bin/sh"], sandbox_config, make_sandbox_task(), None, [],
                 sandbox_config.temp_dir / "alice",
                 None, None, None, None, None, SandboxProfile.NATIVE,
             )
@@ -3282,7 +3284,7 @@ class TestSandboxProfiles:
         with patch("istota.executor._bwrap_available", return_value=False):
             for profile in SandboxProfile:
                 assert build_bwrap_cmd(
-                    cmd, sandbox_config, make_sandbox_task(), False, [], user_temp,
+                    cmd, sandbox_config, make_sandbox_task(), None, [], user_temp,
                     profile=profile,
                 ) == cmd
 
@@ -3300,7 +3302,7 @@ class TestBindOrderUnderBothProfiles:
     def _argv(self, config, task, user_temp, profile, is_admin=False):
         with _patch_linux():
             return build_bwrap_cmd(
-                ["/bin/sh", "-c", "true"], config, task, is_admin, [], user_temp,
+                ["/bin/sh", "-c", "true"], config, task, scope_for(config, task.user_id, is_admin), [], user_temp,
                 profile=profile,
             )
 

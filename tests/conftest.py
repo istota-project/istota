@@ -385,17 +385,15 @@ def _init_db_from_a_template(tmp_path_factory):
 
 @pytest.fixture(scope="session", autouse=True)
 def _scrypt_once_per_key():
-    """The two credential stores derive their Fernet key with scrypt on every
-    encrypt and decrypt. The derivation is a pure function of the key, so each
-    worker pays it once per key."""
+    """The web token store derives its Fernet key with scrypt on every encrypt and
+    decrypt. The derivation is a pure function of the key, so each worker pays it
+    once per key, as the credential store does by itself."""
     import functools
 
-    from istota.credentials import store as secrets_store
     from istota.webui import tokens as web_tokens
 
     patcher = pytest.MonkeyPatch()
-    for module in (secrets_store, web_tokens):
-        patcher.setattr(module, "_derive_fernet_key", functools.cache(module._derive_fernet_key))
+    patcher.setattr(web_tokens, "_derive_fernet_key", functools.cache(web_tokens._derive_fernet_key))
     yield
     patcher.undo()
 
@@ -473,12 +471,16 @@ def fake_talk(db_path):
     bot = talk_bot_client(client)
     scheduler_module._channel_name_cache.clear()
     talk_inbound._participant_cache.clear()
+    talk_inbound._roster_changed_at.clear()
+    talk_inbound._roster_applied.clear()
     with patch("istota.transport.talk.get_talk_client", bot), \
          patch("istota.transport.talk.inbound.get_talk_client", bot), \
          patch("istota.async_runtime.get_talk_client", bot):
         yield client
     scheduler_module._channel_name_cache.clear()
     talk_inbound._participant_cache.clear()
+    talk_inbound._roster_changed_at.clear()
+    talk_inbound._roster_applied.clear()
 
 
 @pytest.fixture

@@ -103,7 +103,7 @@ The hooks take a shell for unattended if one of these is set:
 | Variable | Set for |
 | --- | --- |
 | `ISTOTA_SANDBOXED` | A task in the sandbox |
-| `DEVELOPER_REPOS_DIR` | An admin's task on an install with the developer feature |
+| `DEVELOPER_REPOS_DIR` | The task of a user who may develop, on an install with the developer feature |
 | `PRECOMMIT_SCANS_REQUIRED=1` | Scheduled commands and heartbeat shell checks |
 
 A refusal there means that the install is broken. Fix the install.

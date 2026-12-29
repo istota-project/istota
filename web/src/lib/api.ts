@@ -1253,6 +1253,10 @@ export interface AdminUserDetail {
     provider: string | null;
     last_seen_at: string | null;
   };
+  /** What an admin has given this user. Absent on a backend that predates it. */
+  permissions?: AdminUserPermission[];
+  /** An admin, who has every permission with none given. */
+  holds_every_permission?: boolean;
   /** Fields the deployment writes on every converge; the PATCH refuses them. */
   managed: string[];
   options: {
@@ -1281,13 +1285,21 @@ export interface AdminUserDetail {
     email_login_enabled: boolean;
     sms_enabled: boolean;
     whatsapp_enabled: boolean;
+    /** Whether this server has `[developer]` set up. */
+    developer_enabled?: boolean;
   };
   /** On an identity PUT whose address append was skipped. */
   addresses_skipped?: 'managed';
 }
 
-/** A partial update: any profile field, plus the WhatsApp number (`""` clears it). */
-export type AdminUserPatch = Partial<AdminUserProfile> & { whatsapp_number?: string };
+/** A permission an admin gives to a user (`istota.permissions.PERMISSIONS`). */
+export type AdminUserPermission = 'develop';
+
+/** A partial update: any profile field, the WhatsApp number (`""` clears it),
+ *  and each permission as whether the user has it. */
+export type AdminUserPatch = Partial<AdminUserProfile> & { whatsapp_number?: string } & Partial<
+    Record<AdminUserPermission, boolean>
+  >;
 
 /** A refused admin PATCH. `fields` names the inputs it is about (a managed
  *  field, a malformed value, a value another user holds); empty for a refusal
@@ -8094,6 +8106,72 @@ export function setMailAliasOn(id: number, on: boolean): Promise<{ alias: MailAl
 export function getAliasMessages(id: number, before?: number): Promise<AliasMessagePage> {
   const query = before === undefined ? '' : `?before=${before}`;
   return apiFetch(`/settings/aliases/${id}/messages${query}`);
+}
+
+/** A user's own account on one Git server. The token never comes back. */
+export interface ForgeAccount {
+  forge: string;
+  label: string;
+  /** `unreadable`: something is stored and cannot be used, so every other field is blank. */
+  state: 'connected' | 'none' | 'unreadable';
+  url: string;
+  username: string;
+  default_owner: string;
+  reviewer: string;
+  /** False only where a missing grant keeps tasks from the account, null where no grant decides. */
+  has_grant: boolean | null;
+  /** The address a new account starts with. */
+  default_url: string;
+}
+/** The name and email on the commits a user's tasks make. */
+export interface CommitIdentity {
+  name: string;
+  email: string;
+}
+export interface ForgeAccountsSettings {
+  forges: ForgeAccount[];
+  identity: CommitIdentity | null;
+  used_in: { tasks: boolean; devbox: boolean };
+  /** Off, a token is an ordinary variable that tasks can read. */
+  broker_enabled: boolean;
+  /** Why writes are refused on this deployment, else ''. */
+  refusal: string;
+}
+/** The whole account. Without a `token` the stored one stays, at the stored address only. */
+export interface ForgeAccountInput {
+  url: string;
+  token?: string;
+  username: string;
+  default_owner: string;
+  reviewer: string;
+}
+
+/** 404 for a user who has no use for a Git account. */
+export function getForgeAccounts(): Promise<ForgeAccountsSettings> {
+  return apiFetch('/settings/forge-accounts');
+}
+export function saveForgeAccount(
+  forge: string,
+  input: ForgeAccountInput,
+): Promise<{ account: ForgeAccount }> {
+  return apiFetch(`/settings/forge-accounts/${encodeURIComponent(forge)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+export function deleteForgeAccount(forge: string): Promise<{ deleted: boolean }> {
+  return apiFetch(`/settings/forge-accounts/${encodeURIComponent(forge)}`, { method: 'DELETE' });
+}
+export function saveCommitIdentity(input: CommitIdentity): Promise<{ identity: CommitIdentity }> {
+  return apiFetch('/settings/forge-accounts/identity', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+export function deleteCommitIdentity(): Promise<{ deleted: boolean }> {
+  return apiFetch('/settings/forge-accounts/identity', { method: 'DELETE' });
 }
 
 /** A calendar the user shared with Istota by its feed address. The address never comes back. */

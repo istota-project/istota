@@ -238,7 +238,9 @@ What each devbox gets, and nothing else:
 | `devbox-cred-<user>` | `/run/istota-cred` | The credential proxy's socket, which Istota creates at `[developer] devbox_proxy_socket_dir`/`<user>`. The proxy answers on it as that user, whoever connects. No other container mounts it, and no task sandbox binds a credential socket directory |
 | The user's folder in `devbox-state-…`, a volume over `/srv/app/istota/data` | `/data/repos/<user>` | The user's repositories, at the same path on both sides |
 
-The credential proxy has no forge token to give unless `[devbox] forge_users` names the user. Then any code in that devbox can read the token.
+The credential proxy has no forge token to give unless `[devbox] forge_users` names the user. Then it gives the tokens of that user's own Git accounts, and any code in that devbox can read them. It reads the accounts on every connection, so a change to one needs no restart.
+
+A commit that a command from the bot makes in a devbox carries the name and email the user set for their commits, as in a task. This needs the permission to have the bot write code, and not `forge_users`. They win over `user.name` and `user.email` in the repository, and `git -c` wins over them. Without them, or when the credential proxy is off or does not answer within two seconds, the repository's Git configuration decides, or else `Istota Agent` from the image. That is also so in a shell that an operator opens in the container, and under `sudo`.
 
 `/data/repos/<user>` has to be a folder inside `/data`. If it is a link to a place outside, Docker refuses to start that devbox. Removing the `devbox-state-…` volume does not remove the repositories.
 
@@ -401,7 +403,7 @@ Each credential is a file under `/srv/app/istota/secrets/`, named for the variab
 | `istota_web_session_secret_key` | The key web sessions are signed with. `web` does not start without it |
 | `istota_email_imap_password`, `istota_email_smtp_password` | The bot's mailbox. An empty SMTP password falls back to the IMAP one |
 | `istota_caldav_password` | The calendar account |
-| `istota_developer_gitlab_token`, `istota_developer_github_token` | The developer skill's forge tokens |
+| `istota_developer_gitlab_token`, `istota_developer_github_token` | [Retired](configuration/integrations.md#retired-account-settings). Copied once to the users' own Git accounts |
 | `istota_google_workspace_client_secret` | The Google OAuth client's secret |
 | `istota_servarr_sonarr_api_key`, `istota_servarr_radarr_api_key`, `istota_servarr_lidarr_api_key`, `istota_servarr_prowlarr_api_key` | One per app of the servarr skill |
 | `istota_sms_telnyx_api_key`, `istota_sms_telnyx_public_key`, `istota_sms_telnyx_messaging_profile_id` | Telnyx |

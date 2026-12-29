@@ -29,6 +29,7 @@ from istota import db
 from istota.config import Config, DeveloperConfig, SecurityConfig
 from istota.executor import build_bwrap_cmd, native_fs_roots
 from istota.sandbox.plan import SandboxProfile
+from tests.support.developer import scope_for
 
 
 @pytest.fixture
@@ -66,7 +67,7 @@ def user_temp(config):
 def _argv(config, task, user_temp, **kwargs):
     with patch("istota.executor._bwrap_available", return_value=True):
         return build_bwrap_cmd(
-            ["cmd"], config, task, False, [], user_temp,
+            ["cmd"], config, task, None, [], user_temp,
             profile=SandboxProfile.NATIVE, **kwargs,
         )
 
@@ -104,7 +105,7 @@ class TestTheDeveloperCarveOut:
     """
 
     def _denied(self, config, task, user_temp):
-        return native_fs_roots(config, task, False, [], user_temp)[2]
+        return native_fs_roots(config, task, None, [], user_temp)[2]
 
     def test_denied_when_the_directory_is_absent(self, config, task, user_temp):
         assert not (user_temp / ".developer").exists()
@@ -211,7 +212,7 @@ class TestReadOnlyNestedInsideReadWrite:
         nested.mkdir()
 
         read, write, denied = native_fs_roots(
-            config, task, False, [self._resource("Channels/room123/ref")], user_temp,
+            config, task, None, [self._resource("Channels/room123/ref")], user_temp,
         )
 
         assert nested.resolve() in denied
@@ -232,7 +233,7 @@ class TestReadOnlyNestedInsideReadWrite:
             patch("istota.executor._bwrap_fd_bind_binary", return_value="/usr/bin/bwrap"),
         ):
             argv = build_bwrap_cmd(
-                ["cmd"], config, task, False,
+                ["cmd"], config, task, None,
                 [self._resource("Channels/room123/ref")], user_temp,
                 profile=SandboxProfile.NATIVE,
             )
@@ -251,7 +252,7 @@ class TestReadOnlyNestedInsideReadWrite:
         outside.mkdir()
 
         read, _write, denied = native_fs_roots(
-            config, task, False, [self._resource("Reference")], user_temp,
+            config, task, None, [self._resource("Reference")], user_temp,
         )
 
         assert outside.resolve() in read
@@ -272,7 +273,7 @@ class TestARejectedWorkspaceCostsOnlyTheWorkspace:
 
         with caplog.at_level("WARNING"):
             read, write, denied = native_fs_roots(
-                config, task, False, [], user_temp, workspace_dir=forbidden,
+                config, task, None, [], user_temp, workspace_dir=forbidden,
             )
 
         assert any("rejected by blocklist" in r.message for r in caplog.records)
@@ -302,7 +303,7 @@ class TestTheDerivedCacheIsNotAWriteRoot:
     def test_derived(self, config, task, user_temp, tmp_path):
         repos = self._setup(config, tmp_path, admin=True)
 
-        _read, write, _denied = native_fs_roots(config, task, True, [], user_temp)
+        _read, write, _denied = native_fs_roots(config, task, scope_for(config, task.user_id), [], user_temp)
 
         cache = (repos / "alice" / ".package-caches").resolve()
         roots = [Path(p).resolve() for p in write]
@@ -316,6 +317,6 @@ class TestTheDerivedCacheIsNotAWriteRoot:
         fallback.mkdir()
         config.security.sandbox_cache_dir = str(fallback)
 
-        _read, write, _denied = native_fs_roots(config, task, False, [], user_temp)
+        _read, write, _denied = native_fs_roots(config, task, None, [], user_temp)
 
         assert (fallback / "alice").resolve() in [Path(p).resolve() for p in write]

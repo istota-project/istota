@@ -92,7 +92,7 @@ src/istota/
 ├── config.py             # TOML loader + DB-overlay (user_profiles / user_resources / briefing_configs)
 ├── config_mapper.py      # Maps a parsed TOML document onto the `Config` dataclass tree → leaf-modules.md
 ├── apply.py              # `istota apply -f plan`: config.toml and the settings plan's other sections, exit 0/2/1 → config.md
-├── settings_plan/        # The application-settings plan behind `istota apply` and `istota snapshot`: schema, engine (ordering, preconditions, result), report, one adapter per store (profiles, resources, briefings, group_briefings, shared_briefings, files, secrets), paths, snapshot, and role_input (the management role's variables → plan and sidecar) → config.md
+├── settings_plan/        # The application-settings plan behind `istota apply` and `istota snapshot`: schema, engine (ordering, preconditions, result), report, one adapter per store (profiles, permissions, resources, briefings, group_briefings, shared_briefings, files, secrets), paths, snapshot, and role_input (the management role's variables → plan and sidecar) → config.md
 ├── config_editor/        # The web config editor's core: reference (example docs, credential files, setup paths), secrets (one secret-path predicate, sentinels), edits (a change set previewed: ops or raw, credentials, admins, the lockout checks, the redacted document diff `istota apply` prints too), schema (read-only and risky keys, table paths, editor kinds, `MODEL_FIELDS`), check (`istota apply --check` in a child process), models (the `model` / `model_unknown` problems that check reports), requests (the `config_change_requests` table, credentials sealed until the host takes a row), handoff (the files `istota config-request take` writes for the host applier), applier (whether the host applier is there, the trigger file, `managed.json` read fail-closed) → config.md, web-ui.md
 ├── context.py            # Hybrid conversation context selection
 ├── db.py                 # SQLite operations (framework tables)
@@ -111,6 +111,7 @@ src/istota/
 ├── modules.py            # MODULE_NAMES (feeds, money, location, health, briefings) + EXPERIMENTAL_MODULES (empty)
 ├── experimental.py       # Operator feature-flag gate (`@requires_feature`, env helpers)
 ├── user_profiles.py      # Per-user profile store
+├── permissions.py        # What an admin gave a user (`develop`): the one reader `may`, and `set_for_user`, which stops tasks when one is taken away → sandbox.md
 ├── user_briefings.py     # Per-user briefings store
 ├── shared_file_organizer.py
 ├── logging_setup.py
@@ -147,6 +148,7 @@ src/istota/
 ├── sandbox/              # A task's runtime and its boundaries → sandbox.md
 │   ├── task_env.py       # `build_task_runtime`: one task's env, the credential split, the proxies, the bind list → sandbox.md
 │   ├── plan.py           # The sandbox mount plan, as data: what `build_bwrap_cmd` binds, masks and unshares
+│   ├── developer_scope.py  # Whether a task may do development and in which tree: `DeveloperScope`, `Owner`, `may_develop` → sandbox.md
 │   ├── bind_launcher.py  # Opens a task's linked resources by descriptor and execs bwrap holding them, so a swapped name cannot change what is bound; imports only `confined` → sandbox.md
 │   ├── confined.py       # Opening a file in a task-writable tree by fd from a daemon-composed root, never by name; the guard in `tests/test_confined_file_access.py` → sandbox.md
 │   ├── claude_runtime_env.py  # What a task env carries only because the outer process is the `claude` CLI → sandbox.md
@@ -190,12 +192,13 @@ src/istota/
 │   ├── kdbx_import.py, kdbx_export.py  # Selected import and fresh in-memory export
 │   ├── kdbx_worker.py    # An untrusted KeePass file opened in a disposable child, behind one installation-wide decrypt slot whose lock the child holds until it exits → sandbox.md
 │   ├── vault_retire.py   # One-time legacy file import; remove after the next release
+│   ├── forge_accounts.py # A user's or a group's own Git accounts: the `forge_accounts` rows, every check on what is typed, and the overlay that puts them in place of `[developer]`'s → sandbox.md
 │   ├── generated.py      # Credentials Istota generates: stored in the table, exported on request, retired only by the user → sandbox.md
 │   ├── schema.py         # Shared service/key schema for `istota secret` CLI + web UI
 │   ├── google_scopes.py  # The Google service ↔ OAuth scope table, bounded by the operator's configured ceiling
 │   └── broker/           # Credential grants, the broker CA and the intercepting proxy → sandbox.md
 ├── devbox/               # The development container's daemon side → devbox.md
-│   ├── proxy.py          # One credential listener per devbox user, identified by its socket: git credentials and the forge token
+│   ├── proxy.py          # One credential listener per devbox user, identified by its socket: git credentials, the forge token and the commit identity
 │   ├── compose_file.py   # `istota devbox compose-file`: the stack's per-user devbox services and socket volumes → devbox.md
 │   ├── proxy_protocol.py # Wire protocol for the devbox proxy (single-line JSON, 16 MiB cap) → devbox.md
 │   ├── exec_protocol.py  # The exec transport's wire format → devbox.md
@@ -239,6 +242,7 @@ src/istota/
 │   ├── job_routes.py     # Settings, Scheduled jobs: a user's own jobs, the file merged with the table, and the writes → sandbox.md
 │   ├── assignment_routes.py  # Settings, Assignments: a user's own assignments, read and steered → assignments.md
 │   ├── alias_routes.py   # Settings, Email, Aliases: a user's own alias addresses and the mail filed under them, and the bell's link to one → web-ui.md
+│   ├── forge_account_routes.py  # Settings, Connections: a user's own Git account per forge and the name on their commits → web-ui.md
 │   ├── settings_http.py  # What the per-user settings routers share: the refusal shape, the id parser, the config off the app → sandbox.md
 │   ├── chat_files.py     # Which paths `/chat/files` will serve, and the stored-answer check that rewrites links it would refuse
 │   └── nextcloud_sharing.py  # The user's calendars and address books, and their DAV shares to the bot, over the user's own token through `nextcloud_files.dav_request` → web-ui.md
@@ -385,7 +389,7 @@ Full posture, with the reasoning and the shape-by-shape caveats, in `.claude/rul
 - **Native web credentials**: password hashes and token digests live in the framework DB, bound into no sandbox. Email identities are separate from inbound email routing addresses.
 - **No databases in the sandbox**: `build_bwrap_cmd` ends by masking `db_path.parent` and `module_db_root()` with an empty read-only tmpfs, after every other mount. Nothing binds the framework DB for anyone, and `sandbox_ro_paths` defaults to `[]`. Reads and writes go through skill CLIs that run host-side and scope by `ISTOTA_USER_ID`; the masks are defence in depth behind that.
 - **Session logs are unbound** and a transcript holds the assembled prompt: `{db_path.parent}/logs/{user_id}/` is bound at no path and is in no `native_fs_roots` root. That is an absence rather than a guard, so keep `sandbox_ro_paths` narrow and add no `user_resources` row naming it. A task reads its own finished transcripts through `istota-skill tasks transcript`.
-- **One admin's repositories are not in another's sandbox**: `developer.repos_dir` is a root of per-user subtrees and `build_bwrap_cmd` binds `{repos_dir}/{user_id}`, never the root. The package cache is derived inside that subtree, gated on the repos bind's own condition.
+- **One user's repositories are not in another's sandbox**: `developer.repos_dir` is a root of per-user subtrees and `build_bwrap_cmd` binds `{repos_dir}/{user_id}`, never the root. The package cache is derived inside that subtree, gated on the repos bind's own condition.
 - **Config dir out of the sandbox**: emissaries, persona, guidelines and skill bodies become prompt text, so `config/` is never bound, `config/system-prompt.md` included: the native brain reads it in the daemon and the `claude` CLI, which opens it itself, runs outside the sandbox.
 - **Network proxy**: `--unshare-net` + CONNECT proxy on a Unix socket; allowlist of `host:port`. TLS interception only for hosts bound to a credential in the task snapshot, by the credential broker.
 - **Credential broker and reveal enforcement, on by default**: a task sends `{{cred:NAME}}` and the proxy substitutes the value for a granted, bound host; `istota-credential get`/`run`/`env` are refused for entries not marked readable, and for a stored one the task has no access to. Left unset, both follow the boundary (`config._default_broker_to_boundary`: Linux, `sandbox_enabled`, `[security.network] enabled`). The first task per user runs the one-time `grant_what_exists`.
@@ -463,7 +467,7 @@ Anything added to `testbed/` is bound by four rules, the first three enforced in
 
 ## Committing
 
-This repo is public, so `.githooks/pre-commit` scans staged content twice, and `.githooks/commit-msg` the message the same way: `gitleaks` for credentials and `scripts/check-private-data.sh` for private data (a real name, a production hostname, a home-directory path, an account number). Enabled per clone by `git config core.hooksPath .githooks`, which `scripts/setup.sh` does. **A scan that cannot run refuses the commit when the shell is an unattended one** — a model task, an admin task with a checkout, or `PRECOMMIT_SCANS_REQUIRED=1`; a human gets a warning and the commit. That refusal is a broken install to report, not a step to work around, and `--no-verify` drops both scans. Patterns come from the committed `.private-data-patterns`, the gitignored `.private-data-local` (a linked worktree uses the primary checkout's) and two terms derived at runtime. Neither scan prints the matched value. Details in `.claude/rules/committing.md` and `docs/development/secret-scanning.md`.
+This repo is public, so `.githooks/pre-commit` scans staged content twice, and `.githooks/commit-msg` the message the same way: `gitleaks` for credentials and `scripts/check-private-data.sh` for private data (a real name, a production hostname, a home-directory path, an account number). Enabled per clone by `git config core.hooksPath .githooks`, which `scripts/setup.sh` does. **A scan that cannot run refuses the commit when the shell is an unattended one** — a model task, a task with a checkout, or `PRECOMMIT_SCANS_REQUIRED=1`; a human gets a warning and the commit. That refusal is a broken install to report, not a step to work around, and `--no-verify` drops both scans. Patterns come from the committed `.private-data-patterns`, the gitignored `.private-data-local` (a linked worktree uses the primary checkout's) and two terms derived at runtime. Neither scan prints the matched value. Details in `.claude/rules/committing.md` and `docs/development/secret-scanning.md`.
 
 ## Configuration
 

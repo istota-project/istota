@@ -243,6 +243,7 @@ Only the options you give are written. A repeatable option replaces the stored l
 | `--disabled-module NAME` | Repeatable: `feeds`, `money`, `location`, `health`, `briefings`. `''` turns all on |
 | `--disabled-skill NAME` | Repeatable. A skill the bot does not choose for this user |
 | `--max-foreground-workers N`, `--max-background-workers N` | How many tasks run at once for them. 0 follows the install |
+| `--grant PERMISSION`, `--revoke PERMISSION` | Repeatable. The one permission is `develop`: the bot may [write code](../skills.md#repositories) for this user. Admins have it already. Revoking stops the user's running tasks. Cannot be combined with `--seed` |
 | `--managed` | Records the fields of this call as managed. The web UI then refuses to change them. A field that a later `--managed` call leaves out is released |
 | `--seed` | Writes a new user in full. On an existing one it fills only an empty SMS number or WhatsApp connection, and releases every managed field |
 

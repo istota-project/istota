@@ -42,6 +42,7 @@ from istota.sandbox import task_env
 from istota.config import Config, DevboxConfig, SecurityConfig
 from istota.sandbox.skill_proxy import SkillProxy
 from tests.support.broker import broker_off
+from tests.support.developer import scope_for
 
 #: Distinct enough that a sweep over two whole environment dicts means
 #: something. Every one of these is a *value*; the names beside them are
@@ -1071,7 +1072,7 @@ class TestTheDeveloperGitHelper:
         ctx = _Ctx()
         ctx.config = config
         ctx.user_temp_dir = str(user_temp)
-        ctx.is_admin = True
+        ctx.developer = scope_for(config, "alice")
         ctx.task = type("T", (), {"user_id": "alice"})()
         setup_env(ctx)
 

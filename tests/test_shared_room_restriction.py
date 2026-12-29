@@ -35,6 +35,7 @@ from istota.config import (
     SchedulerConfig,
     SecurityConfig,
 )
+from tests.support.developer import scope_for
 
 HEALTH_DB = "/nonexistent/alice/health.db"
 
@@ -392,7 +393,7 @@ class TestTheMountPlanPerScope:
             return_value=(world["src"], world["venv"]),
         ), patch("istota.executor.python_base_prefix_binds", return_value=[]):
             plan = build_mount_plan(
-                config, task, True, resources, world["user_temp"],
+                config, task, scope_for(config, task.user_id, withheld_scopes=withheld), resources, world["user_temp"],
                 profile=SandboxProfile.NATIVE, withheld_scopes=withheld,
             )
         return {m.reason for m in plan.mounts}

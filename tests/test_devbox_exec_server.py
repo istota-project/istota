@@ -783,6 +783,131 @@ class TestTheChildsEnvironmentIsTheServersOwn:
 
 
 # --------------------------------------------------------------------------- #
+# The user's commit identity
+# --------------------------------------------------------------------------- #
+
+
+class TestACommitCarriesTheUsersIdentity:
+    """ISSUE-1546: asked of the credential proxy per command, given to git as config pairs."""
+
+    NAME = "Bób \"$(touch pwned)\" O'Neil"
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _daemon(monkeypatch, reply: bytes | None):
+        """A credential socket that gives one answer, or with None never answers."""
+        base = tempfile.mkdtemp(dir="/tmp", prefix="istota-cred-")
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(f"{base}/sock")
+        listener.listen()
+        monkeypatch.setenv("ISTOTA_CRED_SOCK", f"{base}/sock")
+
+        def answer():
+            with contextlib.suppress(OSError):
+                peer, _ = listener.accept()
+                peer.recv(4096)
+                peer.sendall(reply)
+                peer.close()
+
+        if reply is not None:
+            threading.Thread(target=answer, daemon=True).start()
+        try:
+            yield
+        finally:
+            listener.close()
+            shutil.rmtree(base, ignore_errors=True)
+
+    async def test_with_the_real_proxy_and_the_real_git(self, server_factory, tmp_path, monkeypatch):
+        from istota import db
+        from istota.config import Config, DevboxConfig, DeveloperConfig
+        from istota.credentials import forge_accounts
+        from istota.devbox import proxy
+        from istota.sandbox.developer_scope import Owner
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+        srv = server_factory(env={
+            "ISTOTA_CRED_SOCK": f"{(base := tempfile.mkdtemp(dir='/tmp', prefix='istota-cred-'))}/alice/sock",
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "istota.kept", "GIT_CONFIG_VALUE_0": "yes",
+        })
+
+        async def run(script: str) -> str:
+            out = await asyncio.to_thread(srv.run, shell=script, cwd=str(srv.repos))
+            assert out.terminal["exit_code"] == 0, out.stderr
+            return out.stdout.decode().strip()
+
+        async def commit(options: str = "") -> str:
+            # git by its full path, from a script the command runs.
+            return await run(f"""sh -c '"$(command -v git)" {options} commit -q --allow-empty -m m' """
+                             "&& git log -1 --format='%an <%ae>|%cn <%ce>'")
+
+        config = Config(
+            db_path=tmp_path / "istota.db",
+            developer=DeveloperConfig(
+                enabled=True, repos_dir=str(srv.repos), devbox_proxy_socket_dir=base),
+            devbox=DevboxConfig(enabled=True, users=["alice"]),
+        )
+        config.admin_users = {"alice"}
+        db.init_db(config.db_path)
+        repository = "Repo <repo@example.com>|Repo <repo@example.com>"
+        await run("git init -q . && git config user.name Repo && git config user.email repo@example.com")
+        assert await commit() == repository, "no daemon"
+
+        listeners = await proxy.start_listeners(config)
+        try:
+            assert await commit() == repository, "no identity set"
+            with db.get_db(config.db_path) as conn:
+                forge_accounts.save_identity(
+                    conn, Owner("user", "alice"), self.NAME, "alice@example.com", actor="alice")
+            assert await commit() == f"{self.NAME} <alice@example.com>|{self.NAME} <alice@example.com>"
+            assert await commit("-c user.email=bob@example.com") == (
+                f"{self.NAME} <bob@example.com>|{self.NAME} <bob@example.com>")
+            assert await run("git config istota.kept") == "yes"
+            assert not (srv.repos / "pwned").exists()
+        finally:
+            await proxy.stop_listeners(listeners)
+            shutil.rmtree(base, ignore_errors=True)
+        assert "Neil" not in srv.log_text() and "alice@example.com" not in srv.log_text()
+
+    @pytest.mark.parametrize("reply", [
+        b'{"ok":false,"error":"unknown_action","message":"unknown action"}\n',
+        b'{"ok":true,"name":"","email":""}\n',
+        b'{"ok":true,"name":"Alice"}\n',
+        b'{"ok":true,"name":["Alice"],"email":"alice@example.com"}\n',
+        b'{"ok":true,"name":"Al\\u0000ice","email":"alice@example.com"}\n',
+        b'{"ok":true,"name":"Al\\ud800ice","email":"alice@example.com"}\n',
+        b"[]\n", b"not json\n", b"", b"x" * 200_000, None,
+    ])
+    async def test_anything_but_a_name_and_an_email_is_none(self, monkeypatch, reply):
+        module = _load_server_module()
+        with self._daemon(monkeypatch, reply):
+            assert await module.commit_identity(timeout=0.05 if reply is None else 10) is None
+        assert module.child_environment(None) is None
+
+    @pytest.mark.parametrize("before, first", [
+        ({}, 0), ({"GIT_CONFIG_COUNT": ""}, 0),
+        ({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c"}, 1),
+    ])
+    def test_the_pairs_follow_those_already_there_and_are_data(self, monkeypatch, tmp_path, before, first):
+        for name, value in before.items():
+            monkeypatch.setenv(name, value)
+        name = "A\n[user]\n\tname = 'x' \"$HOME\""
+        env = _load_server_module().child_environment((name, "alice@example.com"))
+        assert env == {
+            **os.environ, "GIT_CONFIG_COUNT": str(first + 2),
+            f"GIT_CONFIG_KEY_{first}": "user.name", f"GIT_CONFIG_VALUE_{first}": name,
+            f"GIT_CONFIG_KEY_{first + 1}": "user.email", f"GIT_CONFIG_VALUE_{first + 1}": "alice@example.com",
+        }
+        read = subprocess.run(["git", "config", "--null", "user.name"], env=env, cwd=tmp_path,
+                              capture_output=True, text=True, check=True)
+        assert read.stdout == name + "\0"
+
+    @pytest.mark.parametrize("count", ["x", "-1", "9" * 5000])
+    def test_a_count_git_refuses_is_left_alone(self, monkeypatch, count):
+        monkeypatch.setenv("GIT_CONFIG_COUNT", count)
+        assert _load_server_module().child_environment(("Alice", "alice@example.com")) is None
+
+
+# --------------------------------------------------------------------------- #
 # Reaping
 # --------------------------------------------------------------------------- #
 

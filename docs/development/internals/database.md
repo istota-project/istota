@@ -101,6 +101,7 @@ The room model (defined in `schema.sql`) has one registry of rooms and one trans
 
 | Table | Purpose |
 |---|---|
+| `permissions` | What an admin gave a user or a group: `holder_kind, holder_id, permission, granted_by, granted_at`. Read through `permissions.may`, where an admin needs no row. A group's row gives its members nothing |
 | `groups` | A named set of Istota users with a store of its own; `group_id` is also a directory under `{mount}/Groups/`. `kind` is display-only. Archived rather than deleted |
 | `group_members` | Membership history: removal sets `ended_at` and a re-join inserts a new row |
 | `group_kv` | Key-value store shared by a group's members; `written_by` is provenance, never authorization |
@@ -150,6 +151,7 @@ See [notifications and the inbox](web.md#notifications).
 
 | Table | Purpose |
 |---|---|
+| `forge_accounts` | The Git account a user or a group connected, one row per forge, and the name and email for their commits (`name = 'commit_identity'`): `owner_kind, owner_id, name, sealed, updated_by, updated_at`. `sealed` is one JSON object under the master key, so the address and its token change together. `credentials/forge_accounts.py` is the only writer |
 | `credential_bindings` | Which hosts and headers a stored credential may be sent to through the credential broker, whether it is revealable, and its source and kind |
 | `credential_grants` / `credential_grant_rooms` | Where a user lets a credential be used: every room or listed rooms, which methods, whether scheduled tasks may use it |
 | `credential_task_grants` | The grants a task was given, snapshotted with their policy revision |

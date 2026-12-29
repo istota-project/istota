@@ -48,8 +48,8 @@ class EnvSpec:
     # developer skill's forge tokens, which its git credential helper fetches
     # with `istota-credential env` inside the sandbox when the broker is off.
     by_name: bool = False
-    # Resolves only for an admin's task. For an operator credential the repos
-    # bind and the broker's forge bindings already keep to admins: the
+    # Resolves only for an admin's task with a `DeveloperScope`. For an operator
+    # credential the broker's forge bindings already keep to those tasks: the
     # developer skill's forge tokens, which reached every user's task through
     # this spec alone (ISSUE-1104).
     admin_only: bool = False
@@ -81,6 +81,9 @@ class SkillMeta:
     description: str
     always_include: bool = False
     admin_only: bool = False
+    # A name in `istota.permissions.PERMISSIONS` the user must hold, which every
+    # admin does. A name that is not in it withholds the skill from everyone.
+    requires_permission: str = ""
     keywords: list[str] = field(default_factory=list)
     resource_types: list[str] = field(default_factory=list)
     source_types: list[str] = field(default_factory=list)

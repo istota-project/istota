@@ -8,7 +8,7 @@ sidebar_label: Doctor checks
 
 Select checks by name prefix with `--only` (`istota doctor --only security.` or `--only nextcloud.rclone_rc`). `--scope image` runs only the checks a bare `docker run` of the image can answer (marked *image* below); `--scope deployment` runs the rest. Three checks are opt-in: `sandbox.masks` and `skills.plugin_imports` run with `--deep`, and `runtime.model_execution` runs with `--live` and from the `self-check` heartbeat, where `execution_test` (on by default) asks for it. It calls the configured model and is billed for it, so `istota doctor` without `--live` skips it even when named with `--only`. After changing a model, a key or a provider, `istota doctor --live --only runtime.model_execution` answers whether a task can run without waiting for the next heartbeat.
 
-A `skip` is not a pass. The forge checks skip when no forge token is configured, and most connection checks skip when their service is off, so a run with no `fail` says nothing about a feature whose checks skipped. Run inside a task, checks that need the daemon's environment skip rather than fail.
+A `skip` is not a pass. Some of the forge checks skip when no user has connected a Git account, and most connection checks skip when their service is off, so a run with no `fail` says nothing about a feature whose checks skipped. Run inside a task, checks that need the daemon's environment skip rather than fail.
 
 ## Runtime
 
@@ -62,7 +62,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 
 | Check | What it answers |
 |---|---|
-| `security.skill_proxy` | The `istota-skill` entry point the proxy runs resolves on the daemon's PATH, and, as `security.skill_proxy.forge_posture`, where the forge token sits while the proxy is off |
+| `security.skill_proxy` | The `istota-skill` entry point the proxy runs resolves on the daemon's PATH, and, as `security.skill_proxy.forge_posture`, where the token of a user's Git account sits while the proxy is off |
 | `security.sandbox_effective` | The sandbox the config asks for is in force |
 | `security.task_cgroups` | Each task gets a cgroup of its own with its memory, process and CPU limits written |
 | `security.linked_resource_binds` | This bubblewrap can bind from a file descriptor, which linked folders need |
@@ -96,7 +96,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 
 ## Developer
 
-These skip when the developer skill has no forge token configured.
+These skip when `[developer]` is off. The first three also skip while no user has connected a Git account and `[developer]` holds no token that is still to be copied to the users.
 
 | Check | What it answers |
 |---|---|
@@ -104,8 +104,9 @@ These skip when the developer skill has no forge token configured.
 | `developer.forge_config_drift` | The configured forge binary path is the one that resolves |
 | `developer.forge_wrapper_shadowing` | Nothing resolves `gh` or `glab` by name to an unexpected binary. *image* |
 | `developer.forge_policy` | Every `forge_cli_permit` entry matches a rule |
-| `developer.gitlab_reviewer` | `[developer] gitlab_reviewer` is a username `glab` can resolve |
-| `developer.forge_transport` | No forge token travels over plain HTTP or sits in a URL |
+| `developer.forge_accounts` | Every saved Git account can be read, and each server on a private address has a `developer` grant in `[private_hosts]`. It also warns about a token in `[developer]` that was copied to the users and can be removed, or that cannot be copied because its address is not https or there is no master key. It names users, forges and hosts, and no token |
+| `developer.gitlab_reviewer` | The reviewer in each user's GitLab account is a username `glab` can resolve |
+| `developer.forge_transport` | `[developer] gitlab_url` and `github_url` are https, which an account needs, and hold no credential |
 | `developer.repos_layout` | Clones are in the per-user layout the daemon reads |
 | `developer.container` | The development container's backend, transport, identity and the rest of what fails silently, as separate results |
 

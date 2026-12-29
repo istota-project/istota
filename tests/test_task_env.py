@@ -525,12 +525,11 @@ class TestTheOrderOfTheTwoCredentialSplits:
         # and `sensitive` never reaches `credential_env`.
         monkeypatch.setattr(executor, "_bwrap_available", lambda: True)
         config = _config(tmp_path)
-        config.developer.enabled = True
-        config.developer.gitlab_token = "glpat-xxxxxxxxxxxxxxxxxxxx"
+        config.nextcloud.app_password = "fixture-app-password"
         spec = EnvSpec(
             var="BOTH_WAYS",
             source="config",
-            config_path="developer.gitlab_token",
+            config_path="nextcloud.app_password",
             sensitive=True,
             proxy_only=True,
         )
@@ -546,7 +545,7 @@ class TestTheOrderOfTheTwoCredentialSplits:
         assert "BOTH_WAYS" not in runtime.env
         assert "BOTH_WAYS" not in runtime.proxy_ctx.credential_env
         assert runtime.proxy_ctx.base_env["BOTH_WAYS"] == (
-            "glpat-xxxxxxxxxxxxxxxxxxxx"
+            "fixture-app-password"
         )
 
     def test_a_sensitive_only_var_goes_to_the_credential_bucket(
@@ -556,12 +555,11 @@ class TestTheOrderOfTheTwoCredentialSplits:
         # survives the first split and is taken by the second.
         monkeypatch.setattr(executor, "_bwrap_available", lambda: True)
         config = _config(tmp_path)
-        config.developer.enabled = True
-        config.developer.gitlab_token = "glpat-xxxxxxxxxxxxxxxxxxxx"
+        config.nextcloud.app_password = "fixture-app-password"
         spec = EnvSpec(
             var="SECRET_ONLY",
             source="config",
-            config_path="developer.gitlab_token",
+            config_path="nextcloud.app_password",
             sensitive=True,
         )
         runtime_inputs = {
@@ -575,7 +573,7 @@ class TestTheOrderOfTheTwoCredentialSplits:
         assert runtime.proxy_ctx is not None
         assert "SECRET_ONLY" not in runtime.env
         assert runtime.proxy_ctx.credential_env["SECRET_ONLY"] == (
-            "glpat-xxxxxxxxxxxxxxxxxxxx"
+            "fixture-app-password"
         )
         assert "SECRET_ONLY" not in runtime.proxy_ctx.base_env
 
@@ -779,12 +777,11 @@ class TestTheReachabilityNames:
         monkeypatch.setattr(executor, "_bwrap_available", lambda: True)
         monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/from-the-daemon.pem")
         config = _config(tmp_path)
-        config.developer.enabled = True
-        config.developer.gitlab_token = "glpat-xxxxxxxxxxxxxxxxxxxx"
+        config.nextcloud.app_password = "fixture-app-password"
         spec = EnvSpec(
             var="SSL_CERT_FILE",
             source="config",
-            config_path="developer.gitlab_token",
+            config_path="nextcloud.app_password",
             sensitive=True,
         )
         runtime_inputs = {
@@ -797,7 +794,7 @@ class TestTheReachabilityNames:
 
         proxy = runtime.proxy_ctx
         assert proxy.credential_env["SSL_CERT_FILE"] == (
-            "glpat-xxxxxxxxxxxxxxxxxxxx"
+            "fixture-app-password"
         )
         assert "SSL_CERT_FILE" not in proxy.base_env
 
@@ -1253,7 +1250,7 @@ class TestBrokerTrustSplit:
             assert "PRIVATE KEY" not in Path(path).read_text()
         for profile in (SandboxProfile.NATIVE,):
             argv = executor.build_bwrap_cmd(
-                ["echo", "ok"], config, runtime_inputs["task"], True, [],
+                ["echo", "ok"], config, runtime_inputs["task"], runtime.developer, [],
                 runtime_inputs["user_temp_dir"], net_proxy_sock=runtime.net_proxy_sock,
                 extra_ro_binds=runtime.extra_ro_binds, profile=profile,
                 sandbox_env=runtime.sandbox_env,
@@ -1313,21 +1310,36 @@ class TestBrokerTrustSplit:
             task_env.build_task_runtime(config, **runtime_inputs)
 
 
+def _connect_gitlab(config, monkeypatch, user="testuser"):
+    from istota import db
+    from istota.credentials import forge_accounts
+    from istota.sandbox import service_http
+    from istota.sandbox.developer_scope import Owner
+
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+    monkeypatch.setattr(service_http, "_resolver", lambda: lambda host, port: [])
+    with db.get_db(config.db_path) as conn:
+        forge_accounts.save_account(conn, config, Owner("user", user), "gitlab",
+                                    {"url": "https://gitlab.com", "token": "fixture-forge-password"}, actor=user)
+
+
 @pytest.mark.parametrize("proxy_enabled", [True, False])
-def test_broker_strips_forge_tokens_without_requiring_skill_proxy(tmp_path, runtime_inputs, proxy_enabled, caplog):
-    from istota.config import CredentialBrokerConfig
+def test_broker_strips_forge_tokens_without_requiring_skill_proxy(
+    tmp_path, runtime_inputs, proxy_enabled, caplog, monkeypatch,
+):
     from istota import db
     from istota.credentials.broker.bindings import get_binding
     config = _config(tmp_path, skill_proxy_enabled=proxy_enabled,
                      credential_broker=CredentialBrokerConfig(enabled=True))
     config.security.network.enabled = False
     config.developer.enabled = True
-    config.developer.gitlab_token = "fixture-forge-password"
+    config.developer.repos_dir = str(tmp_path / "repos")
     runtime_inputs["skill_index"] = {"developer": _skill("developer", EnvSpec(
         var="GITLAB_TOKEN", source="config", config_path="developer.gitlab_token", sensitive=True,
     ))}
     runtime_inputs["selected_skills"] = ["developer"]
     db.init_db(config.db_path)
+    _connect_gitlab(config, monkeypatch)
     with db.get_db(config.db_path) as conn:
         task_id = db.create_task(conn, user_id="testuser", prompt="test", source_type="talk", conversation_token="room-a")
         runtime_inputs["task"] = db.get_task(conn, task_id)
@@ -1338,31 +1350,6 @@ def test_broker_strips_forge_tokens_without_requiring_skill_proxy(tmp_path, runt
     assert "GITLAB_TOKEN" not in runtime.env
     if runtime.proxy_ctx:
         assert "GITLAB_TOKEN" not in runtime.proxy_ctx.base_env
-
-
-def test_a_task_without_the_forge_token_keeps_the_users_forge_binding(tmp_path, runtime_inputs):
-    """Bindings are per user; a shared-room task with `developer` withheld has
-    no token in its env and must not delete the row other tasks read."""
-    from istota.config import CredentialBrokerConfig
-    from istota import db
-    from istota.credentials.broker.bindings import get_binding
-    config = _config(tmp_path, credential_broker=CredentialBrokerConfig(enabled=True))
-    config.security.network.enabled = False
-    config.developer.enabled = True
-    config.developer.gitlab_token = "fixture-forge-password"
-    runtime_inputs["skill_index"] = {}
-    db.init_db(config.db_path)
-    with db.get_db(config.db_path) as conn:
-        task_id = db.create_task(conn, user_id="testuser", prompt="test", source_type="talk",
-                                 conversation_token="room-a")
-        runtime_inputs["task"] = db.get_task(conn, task_id)
-    task_env.build_task_runtime(config, **runtime_inputs)
-    with db.get_db(config.db_path) as conn:
-        assert get_binding(conn, "testuser", "forge.gitlab") is not None
-    config.admin_users = {"someone-else"}
-    task_env.build_task_runtime(config, **runtime_inputs)
-    with db.get_db(config.db_path) as conn:
-        assert get_binding(conn, "testuser", "forge.gitlab") is None
 
 
 class TestTheGrantSnapshotJoinsTheCallersTransaction:
@@ -1502,21 +1489,227 @@ class TestTheUsersTimezone:
         assert "ISTOTA_USER_TZ" not in runtime.proxy_ctx.base_env
 
 
-@pytest.mark.parametrize("is_admin", [False, True])
-def test_the_forge_token_reaches_only_an_admins_proxy(tmp_path, runtime_inputs, is_admin):
-    """ISSUE-1104, through the real seam: with the broker off a token in the
-    proxy's credential env is one any task of that user can fetch by name."""
-    from istota.skills._loader import load_skill_index
+class TestAUsersOwnGitAccount:
+    """Every task has its own user's Git account or none, and never the operator's."""
 
-    config = _config(tmp_path)
-    config.security.network.enabled = False
-    config.developer.enabled = True
-    config.developer.repos_dir = str(tmp_path / "repos")
-    config.developer.gitlab_token = "fixture-forge-password"
-    index = load_skill_index(Path("config/skills"), Path("src/istota/skills"))
-    runtime_inputs["skill_index"] = {"developer": index["developer"]}
-    runtime_inputs["selected_skills"] = ["developer"]
-    runtime_inputs["is_admin"] = is_admin
-    runtime = task_env.build_task_runtime(config, **runtime_inputs)
-    assert "GITLAB_TOKEN" not in runtime.env
-    assert ("GITLAB_TOKEN" in runtime.proxy_ctx.credential_env) is is_admin
+    OPERATOR = ("operator-lab-token", "operator-hub-token", "operator-lab", "operator-ns",
+                "operator-reviewer", "operator-hub", "operator-org")
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, tmp_path, monkeypatch, make_task):
+        import certifi
+        from istota import db
+        from istota.sandbox import net_guard
+        from istota.skills._loader import load_skill_index
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+        monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+        monkeypatch.setattr(executor, "_bwrap_available", lambda: True)
+        self.addresses = {"git.lan": ["192.168.1.20"], "forge.internal": ["10.0.0.7"]}
+        monkeypatch.setattr(net_guard, "resolve_host", lambda host, port: self.addresses.get(host, []))
+        self.tmp_path, self.make_task = tmp_path, make_task
+        self.index = load_skill_index(Path("config/skills"), Path("src/istota/skills"))
+        config = self.config = _config(tmp_path, credential_broker=CredentialBrokerConfig(enabled=True))
+        config.admin_users = {"alice", "bob"}
+        dev = config.developer
+        dev.enabled, dev.repos_dir = True, str(tmp_path / "repos")
+        dev.gitlab_url = "https://forge.internal"
+        dev.gitlab_token, dev.github_token = self.OPERATOR[:2]
+        dev.gitlab_username, dev.gitlab_default_namespace, dev.gitlab_reviewer = self.OPERATOR[2:5]
+        dev.github_username, dev.github_default_owner = self.OPERATOR[5:]
+        db.init_db(config.db_path)
+
+    def _connect(self, user, forge="gitlab", **fields):
+        from istota import db
+        from istota.credentials import forge_accounts
+        from istota.sandbox.developer_scope import Owner
+
+        fields = {"url": f"https://git.{user}.example", "token": f"{user}-token", "username": f"{user}-bot",
+                  "default_owner": f"{user}-team", "reviewer": f"{user}-reviewer", **fields}
+        with db.get_db(self.config.db_path) as conn:
+            forge_accounts.save_account(conn, self.config, Owner("user", user), forge, fields, actor=user)
+
+    def _run(self, user, withheld=frozenset(), **kwargs):
+        from istota import db
+
+        temp, control = self.tmp_path / "temp" / user, self.tmp_path / "control" / user
+        for path in (temp, control):
+            path.mkdir(parents=True, exist_ok=True)
+        with db.get_db(self.config.db_path) as conn:
+            task_id = db.create_task(conn, user_id=user, prompt="p", source_type="talk",
+                                     conversation_token="room-a")
+        self.temp = temp
+        return task_env.build_task_runtime(
+            self.config, self.make_task(id=task_id, user_id=user, conversation_token="room-a"),
+            user_temp_dir=temp, control_dir=control, task_attempt=1, selected_skills=["developer"],
+            skill_index=self.index, is_admin=self.config.is_admin(user), user_resources=[],
+            user_config=None, withheld_scopes=withheld, **kwargs)
+
+    def _held(self, runtime):
+        """Everything a task or its brokers were given, as text: both environments,
+        every file, the broker's and the proxy's own copies of the config."""
+        proxy, network = runtime.proxy_ctx, runtime.net_proxy_ctx
+        files = [path.read_text() for path in sorted(self.temp.rglob("*")) if path.is_file()]
+        accounts = [(a.url, a.token, a.username, a.default_owner, a.reviewer)
+                    for a in network.broker.forge_accounts.values()]
+        configs = [value for config in (network.broker.config, proxy.config)
+                   for name, value in vars(config.developer).items() if name.startswith(("git", "hub"))]
+        return repr((runtime.env, proxy.base_env, proxy.credential_env, proxy.skill_credential_map,
+                     files, accounts, configs, sorted(network.allowed_hosts)))
+
+    def test_two_admins_have_their_own_and_never_the_others(self):
+        self._connect("alice")
+        self._connect("bob")
+        for user, other in (("alice", "bob"), ("bob", "alice")):
+            runtime = self._run(user)
+            assert runtime.env["GITLAB_URL"] == f"https://git.{user}.example"
+            assert runtime.env["GITLAB_REVIEWER"] == f"{user}-reviewer"
+            assert runtime.env["GITLAB_DEFAULT_NAMESPACE"] == f"{user}-team"
+            assert runtime.env["GIT_CONFIG_KEY_0"] == f"credential.https://git.{user}.example.helper"
+            assert f" {user}-bot\n" in (self.temp / ".developer/git-credential-helper").read_text()
+            assert f"git.{user}.example:443" in runtime.net_proxy_ctx.allowed_hosts
+            assert runtime.net_proxy_ctx.broker.forge_accounts["gitlab"].token == f"{user}-token"
+            held = self._held(runtime)
+            assert f"{user}-token" in held
+            assert f"{user}-token" not in repr((runtime.env, runtime.proxy_ctx.base_env))
+            assert other not in held
+            assert not [value for value in self.OPERATOR if value in held]
+
+    def test_the_raw_token_is_in_the_proxys_env_alone_with_the_broker_off(self):
+        self.config.security.credential_broker = CredentialBrokerConfig(enabled=False, enforce_reveal=False)
+        self._connect("alice")
+        runtime = self._run("alice")
+        assert runtime.proxy_ctx.credential_env["GITLAB_TOKEN"] == "alice-token"
+        assert "GITHUB_TOKEN" not in runtime.proxy_ctx.credential_env
+        assert "alice-token" not in repr((runtime.env, runtime.proxy_ctx.base_env))
+
+    def test_an_admin_without_an_account_keeps_public_clones_and_has_no_token(self):
+        self._connect("alice")
+        runtime = self._run("bob")
+        assert {"registry.npmjs.org:443", "forge.internal:443", "github.com:443"} <= (
+            runtime.net_proxy_ctx.allowed_hosts)
+        assert "forge.internal" in (self.temp / ".developer/istota-dev.json").read_text()
+        assert runtime.net_proxy_ctx.broker.forge_accounts == {}
+        assert not {"GITLAB_TOKEN", "GITHUB_TOKEN"} & {*runtime.env, *runtime.proxy_ctx.credential_env}
+        held = self._held(runtime)
+        assert "alice" not in held
+        assert not [value for value in self.OPERATOR if value in held]
+
+    def test_a_user_with_the_permission_uses_their_own(self):
+        """Nobody but an admin could have a token before; theirs is not the operator's."""
+        from istota import db, permissions
+
+        self.config.admin_users = {"alice"}
+        self._connect("bob")
+        self.config.security.credential_broker = CredentialBrokerConfig(enabled=False, enforce_reveal=False)
+        assert self._run("bob").proxy_ctx.credential_env.get("GITLAB_TOKEN") is None
+        with db.get_db(self.config.db_path) as conn:
+            permissions.grant(conn, "user", "bob", "develop", by="alice")
+        runtime = self._run("bob")
+        assert runtime.proxy_ctx.credential_env["GITLAB_TOKEN"] == "bob-token"
+        assert runtime.env["GITLAB_REVIEWER"] == "bob-reviewer"
+
+    def test_a_task_that_may_not_develop_holds_no_account_and_leaves_the_binding(self):
+        """The rows are the user's, and another of their tasks may be using them."""
+        from istota import db
+        from istota.credentials.broker.bindings import get_binding
+
+        self._connect("alice")
+        runtime = self._run("alice", withheld=frozenset({"developer"}))
+        assert runtime.net_proxy_ctx.broker.forge_accounts == {}
+        assert "alice-token" not in self._held(runtime)
+        with db.get_db(self.config.db_path) as conn:
+            assert get_binding(conn, "alice", "forge.gitlab")["hosts"] == ["git.alice.example"]
+
+    def test_the_binding_is_the_accounts_as_they_are_now(self, monkeypatch):
+        """A disconnect while the task is starting leaves no row for a missing account."""
+        from istota import db
+        from istota.credentials import forge_accounts
+        from istota.credentials.broker.bindings import get_binding
+        from istota.sandbox.developer_scope import Owner
+
+        self._connect("alice")
+        load = forge_accounts.load_accounts
+
+        def disconnected_after_the_read(config, owner, *, connection=None):
+            accounts = load(config, owner, connection=connection)
+            with db.get_db(config.db_path) as conn:
+                forge_accounts.delete_account(conn, config, owner, "gitlab", actor="alice")
+            return accounts
+
+        monkeypatch.setattr(task_env, "load_accounts", disconnected_after_the_read)
+        runtime = self._run("alice")
+        assert runtime.net_proxy_ctx.broker.forge_accounts["gitlab"].token == "alice-token"
+        with db.get_db(self.config.db_path) as conn:
+            assert get_binding(conn, "alice", "forge.gitlab") is None
+        assert load(self.config, Owner("user", "alice")) == {}
+
+    def test_a_disconnected_account_leaves_no_helper(self):
+        from istota import db
+        from istota.credentials import forge_accounts
+        from istota.sandbox.developer_scope import Owner
+
+        for forge in ("gitlab", "github"):
+            self._connect("alice", forge, url=f"https://{forge}.alice.example")
+        self._run("alice")
+        helpers = [self.temp / ".developer" / name
+                   for name in ("git-credential-helper", "git-credential-helper-github")]
+        assert all(path.is_file() for path in helpers)
+        with db.get_db(self.config.db_path) as conn:
+            for forge in ("gitlab", "github"):
+                forge_accounts.delete_account(conn, self.config, Owner("user", "alice"), forge, actor="alice")
+        runtime = self._run("alice")
+        assert not any(path.exists() for path in helpers)
+        assert "GIT_CONFIG_COUNT" not in runtime.env
+
+    def _identity(self, runtime):
+        env = runtime.env
+        pairs = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
+                 for i in range(int(env.get("GIT_CONFIG_COUNT", 0)))}
+        return pairs.get("user.name"), pairs.get("user.email")
+
+    def test_commits_carry_the_identity_of_the_tasks_own_user(self):
+        """With or without an account, and only where the task may do development."""
+        from istota import db
+        from istota.credentials import forge_accounts
+        from istota.sandbox.developer_scope import Owner
+
+        with db.get_db(self.config.db_path) as conn:
+            for user in ("alice", "carol"):
+                forge_accounts.save_identity(
+                    conn, Owner("user", user), user.title(), f"{user}@example.com", actor=user)
+        assert self._identity(self._run("alice")) == ("Alice", "alice@example.com")
+        self._connect("alice")
+        assert self._identity(self._run("alice")) == ("Alice", "alice@example.com")
+        assert self._identity(self._run("bob")) == (None, None)
+        for runtime in (self._run("carol"), self._run("alice", withheld=frozenset({"developer"}))):
+            assert "GIT_CONFIG_COUNT" not in runtime.env
+            assert "@example.com" not in repr((runtime.env, runtime.proxy_ctx.base_env))
+
+    def test_a_private_forge_needs_the_grant_or_the_operators_own_address(self):
+        def reaches(runtime, host):
+            proxy = runtime.net_proxy_ctx
+            assert f"{host}:443" in proxy.allowed_hosts
+            try:
+                return bool(network_proxy.checked_addresses(host, 443, private_hosts=proxy.private_hosts))
+            except network_proxy.UpstreamRefused:
+                return False
+
+        self.config.developer.private_hosts = ["git.lan"]
+        self._connect("alice", url="https://git.lan")
+        assert reaches(self._run("alice"), "git.lan")
+        # Withdrawing the grant withdraws the reach, whatever was allowed at the save.
+        self.config.developer.private_hosts = []
+        assert not reaches(self._run("alice"), "git.lan")
+        self._connect("bob", url="https://forge.internal")
+        assert reaches(self._run("bob"), "forge.internal")
+        self._connect("alice", url="https://git.alice.example")
+        assert "git.alice.example" not in self._run("alice").net_proxy_ctx.private_hosts
+
+    def test_a_limited_job_gets_no_private_host_from_an_account(self):
+        self.config.developer.private_hosts = ["git.lan"]
+        self._connect("alice", url="https://git.lan")
+        runtime = self._run("alice", egress_hosts=frozenset({"git.lan"}))
+        assert "git.lan" not in runtime.net_proxy_ctx.private_hosts
+        assert self._run("alice", egress_hosts=frozenset({"news.example"})).net_proxy_ctx.allowed_hosts == {
+            "news.example:443"}

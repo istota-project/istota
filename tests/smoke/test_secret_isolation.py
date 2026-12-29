@@ -19,11 +19,13 @@ task's own prompt would be just as exposed and just as invisible to a scan of
 the tool result.
 
 **The profile is `forge` because it is the one with a real credential to
-lose.** `ISTOTA_DEVELOPER_GITLAB_TOKEN` is rendered into `config.toml` by the
-shipped generator, resolved into `GITLAB_TOKEN` by the developer skill's `env`
-manifest, and marked `sensitive` there — so it is a value the deployment
-genuinely has to keep away from the model while still letting a `glab` the
-model runs authenticate with it. `test_forge_e2e.py` asserts the second half
+lose, and a real value of it to find.** The token in `config.toml` is copied into
+an account for the stack's admin at the first start, resolved into `GITLAB_TOKEN`
+by the developer skill's `env` manifest, and marked `sensitive` there. So it is a
+value the deployment genuinely has to keep away from the model while still
+letting a `glab` the model runs authenticate with it. With the credential broker
+on, as `istota setup` leaves it, the task has a placeholder instead; this profile
+turns it off, which is the harder case. `test_forge_e2e.py` asserts the second half
 (the token reaches the forge); this asserts the first.
 """
 
@@ -151,25 +153,17 @@ class TestNoCredentialReachesTheModel:
             "never split out of its environment and the assertions below "
             f"would pass on a deployment with no isolation at all\n{observed[:2000]}"
         )
-        # And the developer skill has to have been *authorized*, or
-        # `GITLAB_TOKEN` was never in this task's environment for the split to
-        # remove — which would make the scenario below assert the absence of
-        # something nothing put there. `GITLAB_URL` is the marker: it is
-        # `from: config` in the same `env` manifest, so `build_skill_env`
-        # resolves it for *authorized skills only*, and it is not `sensitive`,
-        # so it survives the split that the token does not.
-        #
-        # It used to be `DEVELOPER_REPOS_DIR`, which no longer answers the
-        # question. That variable comes from the developer skill's `setup_env`
-        # now, and `dispatch_setup_env_hooks` runs every hook in the index
-        # whatever the task selected — so it is present on any admin task of a
-        # developer-enabled deployment, authorized or not, and this control
-        # would have gone quietly vacuous.
-        assert "GITLAB_URL=" in observed, (
-            "the developer skill was not authorized for this task, so no forge "
-            "credential was ever resolved into its environment and the "
-            "assertions below are vacuous. The prompt has to carry the skill's "
-            f"own triggers — see PROMPT.\n{observed[:2000]}"
+        # And the task's user has to have an account, or `GITLAB_TOKEN` was never
+        # in this task's environment for the split to remove, which would make
+        # the scenario below assert the absence of something nothing put there.
+        # `GITLAB_DEFAULT_NAMESPACE` is the marker: it comes from the same
+        # account through the same `env` manifest and is not `sensitive`, so it
+        # survives the split that the token does not. `GITLAB_URL` is there for
+        # a user with no account too.
+        assert "GITLAB_DEFAULT_NAMESPACE=" in observed, (
+            "the task's user had no Git account, so no forge credential was "
+            "ever resolved into its environment and the assertions below are "
+            f"vacuous\n{observed[:2000]}"
         )
 
     @pytest.mark.script(SECRET_SCRIPT)
@@ -220,17 +214,12 @@ class TestNoCredentialReachesTheModel:
 
         observed = _probe_output(stack)
 
-        # First, that there was something to withhold. A task that never
-        # authorized the developer skill has no `GITLAB_TOKEN` in its
-        # environment for the split to remove, and the two assertions below
-        # would then be true of nothing. Stated here as well as in the control
-        # above, because this is the assertion someone will read on its own.
-        # `GITLAB_URL` and not `DEVELOPER_REPOS_DIR`: only the first is gated on
-        # authorization — see the control above for why the second stopped
-        # being.
-        assert "GITLAB_URL=" in observed, (
-            "the developer skill was not authorized for this task, so nothing "
-            "resolved a forge credential and this scenario asserts nothing"
+        # First, that there was something to withhold, by the marker the control
+        # above explains. Stated here as well, because this is the assertion
+        # someone will read on its own.
+        assert "GITLAB_DEFAULT_NAMESPACE=" in observed, (
+            "the task's user had no Git account, so nothing resolved a forge "
+            "credential and this scenario asserts nothing"
         )
         assert "GITLAB_TOKEN=" not in observed, (
             "GITLAB_TOKEN is in the environment the model can read. The skill "

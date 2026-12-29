@@ -11,6 +11,7 @@ exception text.
 """
 
 import base64
+from collections.abc import Mapping
 from contextlib import nullcontext
 import html
 import json
@@ -27,12 +28,16 @@ import h11
 
 from istota import db
 from istota.credentials import store as secrets_store
+from istota.credentials.forge_accounts import ForgeAccount, live_token, with_forge_accounts
+from istota.sandbox.developer_scope import Owner, may_develop
 from istota.sandbox.network_proxy import (
     REQUEST_DEADLINE_SECONDS, UpstreamRefused, checked_connection,
 )
 from istota.sandbox.unix_server import arm_until
 from . import ca
-from .bindings import get_entry_binding, https_host, credential_host, daemon_only_refusal
+from .bindings import (
+    FORGE_CREDENTIALS, credential_host, daemon_only_refusal, forge_bindings, get_entry_binding, https_host,
+)
 from .grants import check_credential_grant
 
 if TYPE_CHECKING:
@@ -54,14 +59,25 @@ class Broker:
     task_id: int
     user_id: str
     authority: ca.Authority
+    #: The user's Git accounts as the task started, by forge. A forge missing here is refused.
+    forge_accounts: Mapping[str, ForgeAccount]
+
+    def __post_init__(self):
+        self.config = with_forge_accounts(self.config, self.forge_accounts)
 
     def covers(self, host):
+        # The stored binding follows an account that is moved or disconnected. The host the task
+        # started with stays intercepted, so that its requests are refused and not sent on.
+        started = forge_bindings(self.config.developer)
         with db.get_db(self.config.db_path) as conn:
             for row in conn.execute(
                 "SELECT name FROM credential_task_grants WHERE task_id=? AND user_id=?",
                 (self.task_id, self.user_id),
             ):
-                binding = get_entry_binding(conn, self.user_id, row[0])
+                if row[0] in FORGE_CREDENTIALS:
+                    binding = started.get(row[0])
+                else:
+                    binding = get_entry_binding(conn, self.user_id, row[0])
                 if binding and host in binding["hosts"]:
                     return True
         return False
@@ -190,6 +206,21 @@ def _echo_forms(value):
     }
 
 
+def forge_secret(conn, broker, name):
+    """The live token of a forge credential, or `Refused`. Asked in the check's transaction.
+
+    A replaced token is used at once. An account that is gone, unreadable or at another
+    address is not the one the task started with.
+    """
+    forge = FORGE_CREDENTIALS[name]
+    if not may_develop(broker.config, conn, broker.user_id):
+        raise Refused("credential_not_granted")
+    token = live_token(conn, Owner("user", broker.user_id), broker.forge_accounts.get(forge))
+    if token is None:
+        raise Refused("credential_changed")
+    return token
+
+
 def _headers(broker, request, host):
     """Authorize and resolve every placeholder in one consistent DB view."""
     headers = []
@@ -218,8 +249,8 @@ def _headers(broker, request, host):
                 )
                 if reason:
                     raise Refused(reason)
-                if name in ("forge.gitlab", "forge.github"):
-                    secret = getattr(broker.config.developer, name.split(".")[1] + "_token")
+                if name in FORGE_CREDENTIALS:
+                    secret = forge_secret(conn, broker, name)
                 else:
                     secret = secrets_store.get_secret(broker.config.db_path, broker.user_id,
                                                      "vault_entries", name, connection=conn)

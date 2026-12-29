@@ -123,6 +123,42 @@ describe('the admin user editor', () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  const develop = (dialog: HTMLElement) =>
+    within(dialog).queryByRole('checkbox', { name: 'Let the bot write code for this user' });
+
+  it('gives the develop permission, and says what taking it away does', async () => {
+    const off = detail({ permissions: [], holds_every_permission: false });
+    off.options.developer_enabled = true;
+    const first = await open(off);
+    expect(develop(first.dialog)).not.toBeChecked();
+    await fireEvent.click(develop(first.dialog)!);
+    await fireEvent.click(within(first.dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.updateAdminUser).toHaveBeenCalledWith('bob', { develop: true }));
+    cleanup();
+
+    // Granted and then switched off on the server: still shown, to be taken away.
+    const { dialog } = await open(detail({ permissions: ['develop'] }));
+    expect(develop(dialog)).toBeChecked();
+    expect(within(dialog).queryByText(/stops the tasks/)).toBeNull();
+    await fireEvent.click(develop(dialog)!);
+    expect(within(dialog).getByText(/stops the tasks/)).toBeTruthy();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(api.updateAdminUser).toHaveBeenLastCalledWith('bob', { develop: false }),
+    );
+  });
+
+  it('shows the develop permission on and locked for an admin, and nowhere without [developer]', async () => {
+    const admin = detail({ is_admin: true, permissions: [], holds_every_permission: true });
+    admin.options.developer_enabled = true;
+    const { dialog } = await open(admin);
+    expect(develop(dialog)).toBeChecked();
+    expect(develop(dialog)).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
+    cleanup();
+    expect(develop((await open()).dialog)).toBeNull();
+  });
+
   it('disables a managed field and badges it, and leaves the rest editable', async () => {
     const { dialog } = await open(detail({ managed: ['email_addresses', 'disabled_modules'] }));
     const addresses = within(dialog).getByRole('textbox', { name: /Email addresses/ });

@@ -407,3 +407,32 @@ class TestTheDeclineLine:
             room_cli_available=False,
         )
         assert speech_gate.DECLINE_TASK_LINE in card
+
+
+class TestWhoseDevelopmentItIs:
+    LINE = "Development work here uses alice's own Git account and copy of the code."
+
+    @pytest.fixture(autouse=True)
+    def _develop(self, config, tmp_path):
+        (tmp_path / "repos").mkdir()
+        config.developer.enabled, config.developer.repos_dir = True, str(tmp_path / "repos")
+        config.admin_users = {"alice"}
+        with db.get_db(config.db_path) as conn:
+            _shared(conn)
+
+    def _system(self, config, task, withheld=frozenset()):
+        return build_prompt(task, [], config, withheld_scopes=withheld).system
+
+    def test_a_member_who_may_develop_is_named(self, config):
+        assert self.LINE in self._system(config, _task("alice"))
+
+    def test_nobody_else_is(self, config):
+        with db.get_db(config.db_path) as conn:
+            guest = _guest(conn)
+            db.register_room(conn, "own", "alice", origin="web", name="Mine")
+        assert "Development work" not in self._system(config, _task("bob"))
+        assert "Development work" not in self._system(
+            config, _task("alice", guest_participant_id=guest), frozenset({"developer"}))
+        assert "Development work" not in self._system(config, _task("alice"), frozenset({"developer"}))
+        assert "Development work" not in self._system(
+            config, _task("alice", token="own", is_group_chat=False))

@@ -45,6 +45,7 @@ from istota.sandbox.git_remote_scrub import (
     strip_url_credential,
     url_credential,
 )
+from tests.support.developer import scope_for
 
 # A fixed identity, not the operator's (ISSUE-301). `GIT_CONFIG_NOSYSTEM` and
 # `GIT_CONFIG_GLOBAL=/dev/null` correctly refuse to read the host's git config
@@ -777,7 +778,7 @@ class TestDeveloperSetupEnvSweep:
         ctx.user_temp_dir = str(user_temp)
         # The hook creates and scrubs the repos subtree only for an admin,
         # matching the bind's own gate.
-        ctx.is_admin = True
+        ctx.developer = scope_for(config, user_id)
         # The hook sweeps the task's own subtree of `repos_dir`, so the task —
         # and specifically its user id — is what says which tree that is.
         ctx.task = db.Task(

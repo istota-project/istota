@@ -11,8 +11,10 @@
   } from '$lib/api';
   import { EmptyState, LoadState, SettingsLayout } from '@minot/ui';
   import { notifyError } from '@minot/ui/stores/notices';
+  import { userForgeAccounts } from '$lib/settings/forgeAccounts';
   import { getCurrentUser } from '$lib/userContext';
   import {
+    ForgeAccountsCard,
     ServiceCard,
     GarminCard,
     GoogleWorkspaceCard,
@@ -77,6 +79,8 @@
     if (e instanceof AuthError) identity.expireSession();
     else notifyError((e as Error).message || 'The shared calendars could not be changed.');
   }
+
+  let gitShown = $state(false);
 
   onMount(() => {
     void loadServices();
@@ -143,10 +147,16 @@
       {/if}
     {/each}
 
-    {#if loaded && !ncToken && activeServices.length === 0 && !sharingShown}
+    {#if loaded && !ncToken && activeServices.length === 0 && !sharingShown && !gitShown}
       <EmptyState>No connected services are available on this deployment.</EmptyState>
     {/if}
   </LoadState>
+
+  <ForgeAccountsCard
+    api={userForgeAccounts}
+    bind:shown={gitShown}
+    onSignedOut={() => identity.expireSession()}
+  />
 
   {#if sharingShown}
     <SharingCard

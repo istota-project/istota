@@ -3,7 +3,8 @@ name: developer
 triggers: [git, gitlab, github, repo, repository, commit, branch, merge request, MR, pull request, PR, code review, develop, worktree, clone]
 description: Git repository management, GitLab merge requests, and GitHub pull requests
 companion_skills: [commit, code_review, untrusted_input]
-env: [{"var":"DEVELOPER_REPOS_DIR","from":"setup_env"},{"var":"GITLAB_URL","from":"config","config_path":"developer.gitlab_url","when":["developer.enabled","developer.repos_dir"]},{"var":"GITHUB_URL","from":"config","config_path":"developer.github_url","when":["developer.enabled","developer.repos_dir"]},{"var":"GITLAB_DEFAULT_NAMESPACE","from":"config","config_path":"developer.gitlab_default_namespace","when":["developer.enabled","developer.gitlab_default_namespace"]},{"var":"GITLAB_REVIEWER","from":"config","config_path":"developer.gitlab_reviewer","when":["developer.enabled","developer.gitlab_reviewer"]},{"var":"GITHUB_DEFAULT_OWNER","from":"config","config_path":"developer.github_default_owner","when":["developer.enabled","developer.github_default_owner"]},{"var":"GITHUB_REVIEWER","from":"config","config_path":"developer.github_reviewer","when":["developer.enabled","developer.github_reviewer"]},{"var":"DEVELOPER_AUTHOR_CREDIT","from":"config","config_path":"developer.author_credit","when":["developer.enabled","developer.author_credit"]},{"var":"GITLAB_TOKEN","from":"config","config_path":"developer.gitlab_token","when":["developer.enabled","developer.repos_dir","developer.gitlab_token"],"sensitive":true,"by_name":true,"admin_only":true},{"var":"GITHUB_TOKEN","from":"config","config_path":"developer.github_token","when":["developer.enabled","developer.repos_dir","developer.github_token"],"sensitive":true,"by_name":true,"admin_only":true}]
+requires_permission: develop
+env: [{"var":"DEVELOPER_REPOS_DIR","from":"setup_env"},{"var":"GITLAB_URL","from":"config","config_path":"developer.gitlab_url","when":["developer.enabled","developer.repos_dir"]},{"var":"GITHUB_URL","from":"config","config_path":"developer.github_url","when":["developer.enabled","developer.repos_dir"]},{"var":"GITLAB_DEFAULT_NAMESPACE","from":"config","config_path":"developer.gitlab_default_namespace","when":["developer.enabled","developer.gitlab_default_namespace"]},{"var":"GITLAB_REVIEWER","from":"config","config_path":"developer.gitlab_reviewer","when":["developer.enabled","developer.gitlab_reviewer"]},{"var":"GITHUB_DEFAULT_OWNER","from":"config","config_path":"developer.github_default_owner","when":["developer.enabled","developer.github_default_owner"]},{"var":"GITHUB_REVIEWER","from":"config","config_path":"developer.github_reviewer","when":["developer.enabled","developer.github_reviewer"]},{"var":"DEVELOPER_AUTHOR_CREDIT","from":"config","config_path":"developer.author_credit","when":["developer.enabled","developer.author_credit"]},{"var":"GITLAB_TOKEN","from":"config","config_path":"developer.gitlab_token","when":["developer.enabled","developer.repos_dir","developer.gitlab_token"],"sensitive":true,"by_name":true},{"var":"GITHUB_TOKEN","from":"config","config_path":"developer.github_token","when":["developer.enabled","developer.repos_dir","developer.github_token"],"sensitive":true,"by_name":true}]
 egress: local
 ---
 # Developer Skill: Git, GitLab & GitHub
@@ -23,13 +24,13 @@ What does **not** yield is this deployment's mechanics: the forge boundary and i
 | `DEVELOPER_REPOS_DIR` | Your own base directory for repo clones and worktrees. Every path below is relative to it; nothing outside it is reachable |
 | `GITLAB_URL` | GitLab instance URL (e.g., `https://gitlab.com`) |
 | `GITLAB_DEFAULT_NAMESPACE` | Default GitLab namespace (user/group) for resolving short repo names |
-| `GITLAB_REVIEWER` | GitLab username to assign as MR reviewer |
+| `GITLAB_REVIEWER` | GitLab username to assign as MR reviewer, unless the request names one |
 | `GITHUB_URL` | GitHub instance URL (e.g., `https://github.com`) |
 | `GITHUB_DEFAULT_OWNER` | Default GitHub org/user for resolving short repo names |
-| `GITHUB_REVIEWER` | GitHub username to request as PR reviewer |
+| `GITHUB_REVIEWER` | GitHub username to request as PR reviewer, unless the request names one |
 | `DEVELOPER_AUTHOR_CREDIT` | Optional text appended to every commit message (e.g., `Co-Authored-By: ...`) |
 
-Git credentials are configured automatically for both platforms: clone and push work without manual authentication.
+You work with the Git account of the user you are working for, one per forge, connected by them in Settings > Connections. The names above are that account's, and clone and push authenticate as it without further steps. In a shared room it is the account of whoever asked. With none for a forge, `git` can still clone its public repositories, its CLI fails (command not found, exit 5 or an authentication error), and nothing can be pushed: say so, and that they can connect one under Settings > Connections, Git accounts. Never ask for a token in chat. If the user has set a name and email for commits, `git` already uses them: set no other author unless you are asked to.
 
 **Namespace resolution**: When the user gives a short repo name (e.g., "nebula" instead of "namespace/nebula"), use `$GITLAB_DEFAULT_NAMESPACE` or `$GITHUB_DEFAULT_OWNER` as the default namespace/owner depending on the platform. Always confirm the resolved path exists before cloning: `gh repo view OWNER/REPO` or `glab repo view NAMESPACE/PROJECT`.
 
@@ -60,7 +61,7 @@ Five things do change, and none is guessable from the error you get.
 
 - **A command that runs in the container sees the container's filesystem, not the host's.** Nothing you wrote outside `$DEVELOPER_REPOS_DIR` is there. `uv run python /tmp/analyze.py` fails "no such file or directory" from a command that worked one directory over, and a `#!/usr/bin/env node` script written outside the repository does not run. Put the file in the worktree.
 - **`make` is normally not routed, and neither is anything it invokes.** That is deliberate: routing `make` would route every `git`, `gh` and `python3` in a recipe with it. A recipe calling `npm` or `cargo` is fine, because each of those routes on its own. A recipe calling `./node_modules/.bin/<tool>` by path is not, and neither is an absolute `.venv/bin/<tool>` you invoke yourself: that venv's interpreter exists only in the container. Use `uv run <tool>` instead.
-- **A command in the container normally has no forge credential.** Your own `git`, `gh` and `glab` are not routed there and keep working, but a build that clones a private dependency (`uv sync`, `npm ci`, `cargo`, `go`) fails to authenticate unless the operator has listed this user in `[devbox] forge_users`. Report that failure; do not look for the token elsewhere.
+- **A command in the container normally has no forge credential.** Your own `git`, `gh` and `glab` are not routed there and keep working, but a build that clones a private dependency (`uv sync`, `npm ci`, `cargo`, `go`) fails to authenticate unless the operator has listed this user in `[devbox] forge_users` and the user has connected an account for that server. Report that failure; do not look for the token elsewhere.
 - **Do not rely on a background process outliving the command that started it.** The container kills the whole process group when the command ends, so `npm run dev &` is gone when that command returns and `nohup` does not save it. Start and use anything long-running inside one command.
 - **Some exit statuses are the transport reporting rather than your command.** Each prints one stderr line starting `istota-devbox-exec:`, which is what tells them apart, including `141` and `130`, which the shim can produce standing in for a command that never ran. `120`, nothing ran: either the container could not be reached, or it refused the request. Read the stderr line: a refusal naming the working directory means you are outside `$DEVELOPER_REPOS_DIR`, so `cd` into the worktree and re-run; a refusal saying the command is routed into the container and not installed there means exactly that: it ran nowhere, and the fix is to install it in the container rather than to look for a host copy (the image ships `uv`, Node, Go and Python; a Rust toolchain is an on-demand `rustup` install and does not survive a `devbox reset`); an unreachable container is worth reporting rather than retrying, and a job limited to approved hosts has none unless its owner added `skill:devbox`. `121`, the two halves of the transport are different versions, which is an operator problem. `122`, a malformed reply. `123`, the connection dropped after the command had started, so **what it did is unknown**: say exactly that rather than reporting success or failure, and read the tree's state before repeating anything that writes.
 
@@ -175,9 +176,9 @@ istota-dev verify-remote namespace/project || exit     # pre-submission check 1
 
 git push -u origin "$BRANCH"
 
-# The reviewer variable is absent entirely unless the operator configured one,
-# and `--reviewer ""` is an error rather than a no-op — so build the flag
-# rather than interpolating it.
+# A reviewer the request names wins over this one, which is absent unless the
+# user's account has one. `--reviewer ""` is an error rather than a no-op, so
+# build the flag rather than interpolating it.
 REVIEWER_ARGS=""
 [ -n "${GITLAB_REVIEWER:-}" ] && REVIEWER_ARGS="--reviewer $GITLAB_REVIEWER"
 
@@ -191,7 +192,7 @@ glab mr create \
     --yes
 ```
 
-`--yes` skips the confirmation prompt; without it the command waits for a terminal that is not there. If `glab` rejects the reviewer (`failed to find user by name`), retry once without `--reviewer` so the merge request still opens, and tell the user that `developer.gitlab_reviewer` needs the reviewer's GitLab username. Do not guess a different value for it.
+`--yes` skips the confirmation prompt; without it the command waits for a terminal that is not there. If `glab` rejects the reviewer (`failed to find user by name`), retry once without `--reviewer` so the merge request still opens, and tell the user that the reviewer of their account in Settings > Connections has to be a GitLab username. Do not guess a different value for it.
 
 Then verify it exists, and capture the id for later steps (pre-submission check 2):
 
@@ -387,7 +388,7 @@ Check the help before trusting a spelling from memory: the deployed CLIs may be 
   **Never force-push a shared branch.** `--force-with-lease` is permitted on `$BRANCH`, the topic branch you created for this task, and nowhere else. A rejected push to `$DEFAULT_BRANCH` or any branch you did not create means someone else moved it: report it via the abort path and let the user decide. Do not resolve it.
 - **MR/PR has merge conflicts**: Rebase the worktree branch onto the latest target and force-push `$BRANCH`, subject to the same restriction.
 - **Exit 3 from `gh` / `glab`, "not permitted by this deployment"**: a refused verb. Stop and tell the user what you were about to do and why you wanted to. Do not reach for `gh api`, a raw `curl`, or the web UI to get the same effect.
-- **Exit 4 or 5 from `gh` / `glab`**: the credential path, not your command. Exit 4 means no credential proxy is reachable; exit 5 means the proxy refused or has no token for that forge. Both are deployment problems; report them, and note that only the affected forge is down (a missing GitLab token does not stop `gh`).
+- **Exit 4 or 5 from `gh` / `glab`**: the credential path, not your command. Exit 4 means no credential proxy is reachable; exit 5 means the proxy refused or the user has no account for that forge. The first is a deployment problem to report; the second the user settles in Settings > Connections. Only the affected forge is down (no GitLab account does not stop `gh`).
 - **Exit 2 from `gh` / `glab`**: a usage error, or one of the retired `github-api` / `gitlab-api` names. Use `gh` / `glab`.
 - **Exit 7**: the wrapper is misconfigured (no CLI config directory). A deployment problem, report it.
 - **Exit 6**: the real CLI is missing or not executable on this host. Report the path in the message; the operator has to install it.

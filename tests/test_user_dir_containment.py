@@ -89,7 +89,7 @@ def _user_temp(config, task):
 def _argv(config, task, *, user_temp=None, resources=None, **kwargs):
     with patch("istota.executor._bwrap_available", return_value=True):
         return build_bwrap_cmd(
-            ["cmd"], config, task, False, resources or [],
+            ["cmd"], config, task, None, resources or [],
             user_temp if user_temp is not None else _user_temp(config, task),
             profile=SandboxProfile.NATIVE, **kwargs,
         )
@@ -240,7 +240,7 @@ class TestTheSandboxRefusal:
         task = _task(user_id)
         with pytest.raises(ValueError, match="does not name a directory under"):
             build_mount_plan(
-                config, task, False, [], _user_temp(config, task),
+                config, task, None, [], _user_temp(config, task),
                 profile=SandboxProfile.NATIVE,
             )
 
@@ -257,7 +257,7 @@ class TestTheSandboxRefusal:
         task = _task(user_id)
         with patch("istota.executor._bwrap_available", return_value=True):
             with pytest.raises(ValueError):
-                native_fs_roots(config, task, False, [], _user_temp(config, task))
+                native_fs_roots(config, task, None, [], _user_temp(config, task))
 
     def test_the_shared_temp_root_is_never_bound(self, config):
         """The exposure named directly, with its control.
@@ -288,7 +288,7 @@ class TestTheSandboxRefusal:
         cwd_rooted = replace(config, temp_dir=Path(""))
         with pytest.raises(ValueError, match="does not name a directory under"):
             build_mount_plan(
-                cwd_rooted, _task("alice"), False, [], tmp_path / "alice",
+                cwd_rooted, _task("alice"), None, [], tmp_path / "alice",
                 profile=SandboxProfile.NATIVE,
             )
 
@@ -336,7 +336,7 @@ class TestTheMountJoinIsGuardedSeparately:
         task = _task("alice")
         with patch("istota.executor._bwrap_available", return_value=True):
             read, write, _denied = native_fs_roots(
-                config, task, False, [], _user_temp_for(config, "alice"),
+                config, task, None, [], _user_temp_for(config, "alice"),
             )
         users_root = (config.workspace_path / "Users").resolve()
         assert elsewhere.resolve() not in write
@@ -361,7 +361,7 @@ class TestTheMountJoinIsGuardedSeparately:
             permissions="read",
         )
         plan = build_mount_plan(
-            config, _task("alice"), False, [resource],
+            config, _task("alice"), None, [resource],
             _user_temp_for(config, "alice"), profile=SandboxProfile.NATIVE,
         )
         assert "user_resource" in [m.reason for m in plan.mounts], (
@@ -377,7 +377,7 @@ class TestTheProjectionForAnOrdinaryId:
         task = _task("alice")
         with patch("istota.executor._bwrap_available", return_value=True):
             _read, write, _denied = native_fs_roots(
-                config, task, False, [], _user_temp(config, task),
+                config, task, None, [], _user_temp(config, task),
             )
         assert (config.workspace_path / "Users" / "alice").resolve() in write
 

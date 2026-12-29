@@ -92,7 +92,7 @@ class HttpStub:
 
         Empty counts as absent. `credential=""` would satisfy a `is None` test
         while leaving a subclass that compares against it accepting anything —
-        the forge's `_password_accepted` would take `Basic base64("anyone:")`
+        the forge's password check would take `Basic base64("anyone:")`
         from the network — so the guard is falsiness, not identity.
         """
         if host != LOOPBACK and not credential:

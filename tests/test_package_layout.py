@@ -84,6 +84,7 @@ ROOT_ALLOWLIST = frozenset({
     "logging_setup",
     "module_loader",
     "modules",
+    "permissions",  # read by the sandbox, the skills loader, the CLI and the web app
     "scheduler",
     "scheduler_deferred",
     "serve",
