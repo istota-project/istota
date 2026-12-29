@@ -27,7 +27,8 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from istota.credentials import store
-from istota.credentials.broker.bindings import https_host
+from istota.credentials.broker.bindings import https_host, sync_forge_binding
+from istota.credentials.broker.grants import grant_if_undecided
 from istota.lib.addresses import addresses_in_text
 from istota.sandbox.developer_scope import Owner
 from istota.sandbox.forge_cli import FORGE_GITHUB, FORGE_GITLAB, FORGES
@@ -84,8 +85,8 @@ class CommitIdentity:
 # --- reading ----------------------------------------------------------------
 
 
-def _unsealed(owner: Owner, name: str, sealed: str) -> dict | None:
-    """What a row holds, or None and a WARNING. An error can quote its input, so only its type is logged."""
+def _unsealed(owner: Owner, name: str, sealed: str, level: int = logging.WARNING) -> dict | None:
+    """What a row holds, or None and a log line. An error can quote its input, so only its type is logged."""
     try:
         value = json.loads(store.unseal(sealed))
         problem = None if isinstance(value, dict) else "NotAnObject"
@@ -93,18 +94,18 @@ def _unsealed(owner: Owner, name: str, sealed: str) -> dict | None:
         problem = type(exc).__name__
     if problem is None:
         return value
-    logger.warning("forge account cannot be read owner=%s:%s name=%s error=%s",
-                   owner.kind, owner.id, name, problem)
+    logger.log(level, "forge account cannot be read owner=%s:%s name=%s error=%s",
+               owner.kind, owner.id, name, problem)
     return None
 
 
-def _account(owner: Owner, forge: str, sealed: str) -> ForgeAccount:
-    value = _unsealed(owner, forge, sealed)
+def _account(owner: Owner, forge: str, sealed: str, level: int = logging.WARNING) -> ForgeAccount:
+    value = _unsealed(owner, forge, sealed, level)
     if value is not None:
         values = {name: value.get(name, "") for name in _FIELDS}
         if all(isinstance(text, str) for text in values.values()) and values["url"] and values["token"]:
             return ForgeAccount(forge=forge, **values)
-        logger.warning("forge account is incomplete owner=%s:%s name=%s", owner.kind, owner.id, forge)
+        logger.log(level, "forge account is incomplete owner=%s:%s name=%s", owner.kind, owner.id, forge)
     return ForgeAccount(forge=forge, url="", token="", readable=False)
 
 
@@ -129,6 +130,28 @@ def load_accounts(
         logger.error("forge accounts could not be read, none used owner=%s:%s error=%s",
                      owner.kind, owner.id, type(exc).__name__)
         return {}
+
+
+def _live_account(conn: sqlite3.Connection, owner: Owner, forge: str) -> ForgeAccount | None:
+    """One account, for a caller that asks per request: an unreadable row is no WARNING here."""
+    row = conn.execute(
+        "SELECT sealed FROM forge_accounts WHERE owner_kind = ? AND owner_id = ? AND name = ?",
+        (owner.kind, owner.id, forge),
+    ).fetchone()
+    return None if row is None else _account(owner, forge, row[0], logging.DEBUG)
+
+
+def live_token(conn: sqlite3.Connection, owner: Owner, started: ForgeAccount | None) -> str | None:
+    """The token stored now for an account a task started with.
+
+    None when the task had none, or when it is gone, unreadable or at another address since.
+    """
+    if started is None or not started.readable:
+        return None
+    account = _live_account(conn, owner, started.forge)
+    if account is None or not account.readable or _spelling(account.url) != _spelling(started.url):
+        return None
+    return account.token
 
 
 def commit_identity(
@@ -259,7 +282,16 @@ def _delete(conn: sqlite3.Connection, owner: Owner, name: str) -> bool:
 def _account_changed(
     conn: sqlite3.Connection, config: Config, owner: Owner, forge: str, *, change: str, actor: str,
 ) -> None:
-    """What follows a written or deleted account, in the same transaction."""
+    """What follows a written or deleted account, in the same transaction.
+
+    Grants are to a user's rooms, so a group's account has none. A deleted
+    account keeps its grant, for when the user connects again.
+    """
+    if owner.kind == "user":
+        account = _live_account(conn, owner, forge)
+        overlaid = with_forge_accounts(config, {forge: account} if account else {})
+        sync_forge_binding(conn, owner.id, overlaid.developer, f"forge.{forge}")
+        grant_if_undecided(conn, owner.id, f"forge.{forge}")
     logger.info("forge_account_%s owner=%s:%s forge=%s by=%s", change, owner.kind, owner.id, forge, actor)
 
 

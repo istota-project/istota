@@ -8,6 +8,9 @@ from urllib.parse import urlsplit
 DEFAULT_HEADERS = ["authorization", "private-token", "x-api-key", "x-auth-token"]
 _HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9a-z-]+")
 
+#: Credential name to forge. No stored credential can take one: `forge.` is reserved.
+FORGE_CREDENTIALS = {"forge.gitlab": "gitlab", "forge.github": "github"}
+
 
 def effective_source(source: str) -> str:
     """Treat rows left by an older daemon as user-owned credentials."""
@@ -156,13 +159,13 @@ def daemon_only_refusal(conn, user_id, name):
 def forge_bindings(developer):
     """Deployment tokens retain their config values and have a separate namespace."""
     result = {}
-    for forge in ("gitlab", "github"):
+    for name, forge in FORGE_CREDENTIALS.items():
         if not getattr(developer, forge + "_token"):
             continue
         binding = parse_binding(getattr(developer, forge + "_url"), {}, [], source="config")
         if forge == "github" and binding["hosts"] == ["github.com"]:
             binding["hosts"].insert(0, "api.github.com")
-        result["forge." + forge] = binding
+        result[name] = binding
     return result
 
 
@@ -199,6 +202,16 @@ def sync_forge_bindings(conn, user_id, developer, *, available_names=None):
     for name, binding in bindings.items():
         put_binding(conn, user_id, name, binding)
     return bindings
+
+
+def sync_forge_binding(conn, user_id, developer, name):
+    """``sync_forge_bindings`` for one name; the user's other forge is not touched."""
+    binding = forge_bindings(developer).get(name)
+    if binding is None:
+        conn.execute("DELETE FROM credential_bindings WHERE user_id=? AND name=? AND source='config'",
+                     (user_id, name))
+    else:
+        put_binding(conn, user_id, name, binding)
 
 
 def credential_name(conn, user_id, name):

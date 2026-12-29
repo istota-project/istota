@@ -207,7 +207,7 @@ A two-factor secret and recovery codes cannot be read by a task, whatever the se
 | `credential_not_bound` | The host is not a site of the credential | "Site" or "Also used on" |
 | `credential_header_not_allowed` | The header is not in the list | "Headers" |
 | `credential_https_required` | The request was not encrypted | Use `https` |
-| `credential_changed` | The credential was changed after the task started | Ask again |
+| `credential_changed` | The credential was changed after the task started. For a Git account: it was disconnected or got another address | Ask again |
 | `credential_brokered` | A task asked for the value itself, and "Tasks may read the secret" is off | A placeholder, or a skill for that service |
 
 The name of a proxy's refusal is in the `X-Istota-Refused` header of the answer.
