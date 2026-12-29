@@ -63,6 +63,8 @@ The turn is one row that two namespaces read, and it is embedded once. Who reads
 | A job's answer that a shared room was not shown | the user | NULL |
 | A correspondent's mail, on a thread room | `channel:{token}` | NULL |
 
+The indexed answer also holds each answer the turn asked for approval in, with a note of how the question closed (`search.turn_answer`). A question asked in private is left out. A turn whose question was declined, expired or passed over never completes, so the `closed-question-index` gate indexes it within a minute or so.
+
 A room that was deleted before the write leaves nothing to index. `reindex_all` and `memory_search index conversation` write for the user alone.
 
 Filters that apply before indexing:

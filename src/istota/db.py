@@ -3188,13 +3188,22 @@ class SteerNote:
     read: bool = True
 
 
+@dataclass(frozen=True)
+class ParkedAnswer:
+    """An answer that asked for approval, and how its question closed
+    (`confirmations.OUTCOMES`)."""
+
+    text: str
+    outcome: str
+
+
 @dataclass
 class ConversationMessage:
     # The turn's task id, or 0 for an unanswered turn, which has no task.
     id: int
     prompt: str
-    # None means nobody answered this turn: a message the room recorded
-    # without creating a task for it.
+    # None means no answer followed: nobody answered the turn, or its question
+    # closed without a yes and `parked` holds what was said.
     result: str | None
     created_at: str
     actions_taken: str | None = None
@@ -3211,6 +3220,8 @@ class ConversationMessage:
     # for every unanswered turn.
     message_id: int | None = None
     steer_notes: tuple[SteerNote, ...] = ()
+    # What was said before `result`, by each attempt that stopped to ask.
+    parked: tuple[ParkedAnswer, ...] = ()
 
 
 @dataclass
@@ -3489,7 +3500,8 @@ def get_conversation_history(
     Get completed conversation history for a conversation token.
 
     Returns the most recent N completed tasks (oldest-first order),
-    excluding the current task if specified.
+    excluding the current task if specified. A task whose question closed
+    without a yes is returned too, with no result (`with_parked_answers`).
 
     Reads from the canonical `messages` store (unified Talk/web room sync) when
     that store is caught up to the latest completed task for the token,
@@ -3571,6 +3583,116 @@ def with_steer_notes(
     ]
 
 
+def _asks_in_private(conn: sqlite3.Connection, room_token: str) -> bool:
+    """Whether a question asked about this room is kept out of its history.
+
+    `private_replies.park_about`'s rule, over everyone who ever read the room:
+    a trace stored before that rule holds the question whole.
+    """
+    from .rooms.scopes import is_email_thread_room
+
+    return (room_was_ever_shared(conn, room_token)
+            or is_group_owned_room(get_room(conn, room_token))
+            or is_email_thread_room(conn, room_token))
+
+
+def _unapproved_sql(conn: sqlite3.Connection, room_token: str, alias: str) -> str:
+    """The SQL condition for a task that ended on an answer asking for approval.
+
+    A coarse form of `parked_answers`, for a query with a LIMIT: a row that
+    reader would give nothing for must not take a turn's place.
+    """
+    if _asks_in_private(conn, room_token):
+        return "0"
+    from .confirmations import GATE_TRACE_TYPE, LOCATION_GATE_TEXT, PRIVATE_GATE_TEXT
+
+    # Mail in no room can be a correspondent's, who was never shown the question.
+    roomless = "" if get_room(conn, room_token) else f"AND {alias}.source_type != 'email'"
+    return f"""(
+        {alias}.status IN ('cancelled', 'failed')
+        AND {alias}.confirmation_prompt IS NOT NULL
+        AND {alias}.private_park = 0 AND {alias}.is_group_chat = 0
+        AND {alias}.guest_participant_id IS NULL
+        AND COALESCE({alias}.withheld_from_room, 0) = 0
+        AND {alias}.question_deleted = 0 AND {alias}.answer_deleted = 0
+        {roomless}
+        AND CASE WHEN json_valid({alias}.execution_trace) THEN EXISTS (
+            SELECT 1 FROM json_each({alias}.execution_trace) gate
+            WHERE CASE WHEN gate.type = 'object' THEN
+                json_extract(gate.value, '$.type') = '{GATE_TRACE_TYPE}'
+                AND json_extract(gate.value, '$.preview') IS NULL
+                AND json_extract(gate.value, '$.text') NOT IN (
+                    '{PRIVATE_GATE_TEXT}', '{LOCATION_GATE_TEXT}')
+                AND NOT EXISTS (SELECT 1 FROM whatsapp_skill_requests held
+                    WHERE held.origin_task_id = {alias}.id
+                    AND held.preview = json_extract(gate.value, '$.text'))
+                ELSE 0 END
+        ) ELSE 0 END
+    )"""
+
+
+def parked_answers(
+    conn: sqlite3.Connection, task_ids: Iterable[int],
+) -> dict[int, tuple[ParkedAnswer, ...]]:
+    """The answers each finished task asked for approval with, oldest first.
+
+    A task with none is left out. Nothing for a question the room was not
+    shown, nor for a hold's preview, which is a message to somebody else and
+    not an answer.
+    """
+    from .confirmations import LOCATION_GATE_TEXT, PRIVATE_GATE_TEXT, settled_gates
+    from .relay.requests import text_hash
+
+    ids = sorted({ident for ident in task_ids if ident})
+    if not ids:
+        return {}
+    marks = ", ".join("?" for _ in ids)
+    # An entry stored before 0.61 does not say that it is a hold's preview. The
+    # digest outlives the preview itself.
+    previews = {(row[0], row[1]) for row in conn.execute(
+        "SELECT origin_task_id, preview_digest FROM whatsapp_skill_requests "
+        f"WHERE origin_task_id IN ({marks})", ids)}
+    in_private: dict[str, bool] = {}
+    found: dict[int, tuple[ParkedAnswer, ...]] = {}
+    for row in conn.execute(
+        "SELECT id, status, source_type, conversation_token, execution_trace FROM tasks "
+        f"WHERE id IN ({marks}) AND execution_trace IS NOT NULL "
+        "AND status IN ('completed', 'cancelled', 'failed') AND private_park = 0 "
+        "AND is_group_chat = 0 AND guest_participant_id IS NULL",
+        ids,
+    ).fetchall():
+        gates = [gate for gate in settled_gates(row["execution_trace"], row["status"])
+                 if isinstance(gate.get("text"), str) and gate["text"].strip()
+                 and gate["text"] not in (PRIVATE_GATE_TEXT, LOCATION_GATE_TEXT)
+                 and not gate.get("preview")
+                 and (row["id"], text_hash(gate["text"])) not in previews]
+        if not gates:
+            continue
+        token = row["conversation_token"]
+        if token:
+            token = _canonical_room_token(conn, token, cross_surface=False)
+            if token not in in_private:
+                in_private[token] = _asks_in_private(conn, token)
+            if in_private[token]:
+                continue
+        if row["source_type"] == "email" and not (token and get_room(conn, token)):
+            continue
+        found[row["id"]] = tuple(
+            ParkedAnswer(gate["text"], gate["outcome"]) for gate in gates)
+    return found
+
+
+def with_parked_answers(
+    conn: sqlite3.Connection, turns: list[ConversationMessage],
+) -> list[ConversationMessage]:
+    """`turns` with each answer that asked for approval put back on its turn."""
+    parked = parked_answers(conn, [turn.id for turn in turns])
+    return [
+        replace(turn, parked=parked[turn.id]) if turn.id in parked else turn
+        for turn in turns
+    ]
+
+
 def _conversation_history_from_tasks(
     conn: sqlite3.Connection,
     conversation_token: str,
@@ -3579,7 +3701,7 @@ def _conversation_history_from_tasks(
     exclude_source_types: list[str] | None,
     user_email_addresses: Mapping[str, Sequence[str]] | None = None,
 ) -> list[ConversationMessage]:
-    """Legacy path: reconstruct history from completed `tasks` rows."""
+    """Legacy path: reconstruct history from finished `tasks` rows."""
     # `withheld_from_room` excludes an exchange that keeps this token for context
     # but is deliberately not part of the room (ISSUE-255): a self-addressed
     # thread reply. Nothing sets the column since email on rooms gave such mail
@@ -3593,12 +3715,13 @@ def _conversation_history_from_tasks(
     refs = _room_ref_tokens(conn, conversation_token, include_surface_refs=False)
     ref_marks = ", ".join("?" for _ in refs)
     query = f"""
-        SELECT id, prompt, result, created_at, actions_taken, source_type, user_id,
+        SELECT id, prompt, CASE WHEN status = 'completed' THEN result END AS result,
+               created_at, actions_taken, source_type, user_id,
                {EMAIL_SENDER_SUBQUERY.format(alias="tasks")}
         FROM tasks
         WHERE conversation_token IN ({ref_marks})
-        AND status = 'completed'
-        AND result IS NOT NULL
+        AND ((status = 'completed' AND result IS NOT NULL)
+             OR {_unapproved_sql(conn, conversation_token, "tasks")})
         AND COALESCE(withheld_from_room, 0) = 0
         AND {TURN_KEPT_SQL}
     """
@@ -3622,7 +3745,7 @@ def _conversation_history_from_tasks(
     rows = cursor.fetchall()
 
     # Return in oldest-first order
-    return with_steer_notes(conn, [
+    return with_parked_answers(conn, with_steer_notes(conn, [
         ConversationMessage(
             id=row["id"],
             prompt=row["prompt"],
@@ -3634,7 +3757,7 @@ def _conversation_history_from_tasks(
             external_sender=_external_sender_for_row(row, user_email_addresses),
         )
         for row in reversed(rows)
-    ])
+    ]))
 
 
 def _conversation_history_from_messages(
@@ -3657,11 +3780,12 @@ def _conversation_history_from_messages(
 
     A user row with no `task_id` is a turn the room recorded and nobody
     answered, returned with `result=None` and `id=0`. Both joins are therefore
-    outer, with `t.status = 'completed'` in the join condition rather than the
+    outer, with the task's status in the join condition rather than the
     WHERE clause, where it would turn the outer join back into an inner one and
     drop exactly those rows. A user row that *has* a task still needs a
-    completed task and a paired assistant row, so an in-flight or failed turn is
-    excluded as before. An unanswered row starting with `!` is a command the
+    completed task and a paired assistant row, or a task that ended on an answer
+    asking for approval, which the store holds no assistant row for; any other
+    failed turn, and one in flight, is excluded as before. An unanswered row starting with `!` is a command the
     daemon dispatched (a phone room records one as a turn, and every room
     records a typed `!confirm`), not conversation, so it is left out. A `!steer`
     note has no `task_id` either and is no turn: `steered_task_id` names the turn
@@ -3671,7 +3795,7 @@ def _conversation_history_from_messages(
     """
     query = f"""
         SELECT mu.id AS message_id, mu.task_id AS task_id, mu.body AS prompt,
-               ma.body AS result,
+               CASE WHEN t.status = 'completed' THEN ma.body END AS result,
                COALESCE(t.created_at, mu.created_at) AS created_at,
                t.actions_taken AS actions_taken,
                COALESCE(t.source_type, mu.origin_surface) AS source_type,
@@ -3681,12 +3805,14 @@ def _conversation_history_from_messages(
                {EMAIL_SENDER_SUBQUERY.format(alias="t")}
         FROM messages mu
         LEFT JOIN tasks t
-          ON t.id = mu.task_id AND t.status = 'completed'
+          ON t.id = mu.task_id AND (t.status = 'completed'
+             OR {_unapproved_sql(conn, conversation_token, "t")})
         LEFT JOIN messages ma
           ON ma.room_token = mu.room_token AND ma.task_id = mu.task_id
              AND ma.role = 'assistant'
         WHERE mu.room_token = ? AND mu.role = 'user'
-          AND (mu.task_id IS NULL OR (t.id IS NOT NULL AND ma.id IS NOT NULL))
+          AND (mu.task_id IS NULL OR ma.id IS NOT NULL AND t.id IS NOT NULL
+               OR t.status != 'completed')
           AND (mu.task_id IS NOT NULL OR substr(mu.body, 1, 1) != '!')
           AND mu.steered_task_id IS NULL
     """
@@ -3730,7 +3856,7 @@ def _conversation_history_from_messages(
             ),
             message_id=row["message_id"],
         ))
-    return with_steer_notes(conn, history)
+    return with_parked_answers(conn, with_steer_notes(conn, history))
 
 
 def _third_party_label(row) -> str | None:
@@ -4085,12 +4211,13 @@ def get_previous_tasks(
     whose history reads cleanly from ``messages``.
     """
     query = f"""
-        SELECT id, prompt, result, created_at, actions_taken, source_type, user_id,
+        SELECT id, prompt, CASE WHEN status = 'completed' THEN result END AS result,
+               created_at, actions_taken, source_type, user_id,
                {EMAIL_SENDER_SUBQUERY.format(alias="tasks")}
         FROM tasks
         WHERE conversation_token = ?
-        AND status = 'completed'
-        AND result IS NOT NULL
+        AND ((status = 'completed' AND result IS NOT NULL)
+             OR {_unapproved_sql(conn, conversation_token, "tasks")})
         AND COALESCE(withheld_from_room, 0) = 0
         AND {TURN_KEPT_SQL}
     """
@@ -4126,7 +4253,7 @@ def get_previous_tasks(
     ]
     # Return in oldest-first order (query fetches newest-first)
     results.reverse()
-    return with_steer_notes(conn, results)
+    return with_parked_answers(conn, with_steer_notes(conn, results))
 
 
 def get_task_metadata_for_context(
@@ -6669,6 +6796,8 @@ def turns_as_the_room_shows(
             turn = replace(turn, prompt=prompt, result=result, actions_taken=None)
             if isinstance(turn, Task):
                 turn = replace(turn, execution_trace=None)
+            else:
+                turn = replace(turn, parked=())
         kept.append(turn)
     return kept
 
@@ -13345,8 +13474,8 @@ def get_reply_parent_task(
         FROM tasks
         WHERE conversation_token = ?
         AND (talk_message_id = ? OR talk_response_id = ?)
-        AND status = 'completed'
-        AND result IS NOT NULL
+        AND ((status = 'completed' AND result IS NOT NULL)
+             OR {_unapproved_sql(conn, conversation_token, "tasks")})
         AND {TURN_KEPT_SQL}
         ORDER BY created_at DESC
         LIMIT 1
@@ -13364,7 +13493,8 @@ def get_reply_parent_task_by_message_id(
     conversation_token: str,
     reply_to_message_id: int,
 ) -> Task | None:
-    """The completed task behind a cited canonical message, or None.
+    """The task behind a cited canonical message, or None: a completed one, or
+    one that ended on an answer asking for approval.
 
     The canonical-namespace sibling of `get_reply_parent_task`, resolving
     `messages.id` → `messages.task_id` → `tasks`. Deliberately a separate
@@ -13375,7 +13505,7 @@ def get_reply_parent_task_by_message_id(
 
     Returns None for the three cases that correctly fall through to the stored
     snapshot alone: a `role='system'` row (no task), a turn whose task retention
-    deleted, and a turn that failed, was cancelled, or is still running.
+    deleted, and any other turn that failed, was cancelled, or is still running.
     """
     row = conn.execute(
         f"""
@@ -13386,8 +13516,8 @@ def get_reply_parent_task_by_message_id(
             WHERE id = ? AND room_token = ?
         )
         AND conversation_token = ?
-        AND status = 'completed'
-        AND result IS NOT NULL
+        AND ((status = 'completed' AND result IS NOT NULL)
+             OR {_unapproved_sql(conn, conversation_token, "tasks")})
         AND {TURN_KEPT_SQL}
         """,
         (reply_to_message_id, conversation_token, conversation_token),

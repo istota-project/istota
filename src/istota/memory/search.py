@@ -875,6 +875,107 @@ def index_conversation(
                           room_namespace=room_namespace)
 
 
+def turn_readers(
+    conn: sqlite3.Connection, config, task,
+) -> tuple[str | None, str | None, str]:
+    """Which namespaces read ``task``'s turn, and who its prompt is labelled as.
+
+    ``(user, room, speaker)``, each reader None where it must not hold the turn.
+    A guest's or a correspondent's turn is the host's by authority only, never
+    by memory (multiplayer D2): nothing they wrote is recalled back into the
+    host's own private tasks. A correspondent's text stays in the thread room's
+    namespace, for the host's later turns there; their own later turns recall
+    nothing. A job answering a stranger's mail is recalled nowhere.
+    """
+    from ..mail.support import own_addresses
+    from ..rooms.scopes import in_job_mail_posture, turn_author
+    from .sleep_cycle import speaker_labels
+
+    # An indexed chunk is recalled into a later prompt, so it must not label an
+    # external contact's mail as the user's own words (ISSUE-226).
+    speaker = speaker_labels(conn, config, [task]).get(task.id, "User")
+    author = turn_author(conn, task, own_addresses=own_addresses(config, task.user_id))
+    if in_job_mail_posture(conn, task):
+        return None, None, speaker
+    room = None
+    if task.conversation_token and author != "guest":
+        room = f"channel:{task.conversation_token}"
+    return (task.user_id if author == "own" else None), room, speaker
+
+
+def turn_answer(conn: sqlite3.Connection, task_id: int, result: str | None) -> str:
+    """What a turn answered, with the answers it asked for approval in."""
+    from .. import db
+    from ..confirmations import indexed_answer
+
+    parked = db.parked_answers(conn, [task_id]).get(task_id, ())
+    return indexed_answer(parked, result)
+
+
+def _index_closed_question(conn: sqlite3.Connection, config, task_id: int) -> bool:
+    from .. import db
+    from ..executor import without_transcript_notes
+
+    answer = turn_answer(conn, task_id, None)
+    task = db.get_task(conn, task_id) if answer else None
+    if task is None:
+        return False
+    if task.conversation_token and db.room_is_deleted(conn, task.conversation_token):
+        return False
+    reader, room, speaker = turn_readers(conn, config, task)
+    namespace = reader or room
+    if namespace is None:
+        return False
+    return index_conversation(
+        conn, namespace, task_id, without_transcript_notes(task.prompt), answer,
+        speaker=speaker, room_namespace=room if reader else None,
+    ) > 0
+
+
+def index_closed_questions(
+    conn: sqlite3.Connection,
+    config,
+    *,
+    since_days: int,
+    user_id: str | None = None,
+    tried: set[int] | None = None,
+) -> int:
+    """Index the turns that ended on a question nobody approved.
+
+    The auto-index runs when a task completes, and these never do. Returns the
+    number of turns indexed. A turn that already has chunks is passed over, and
+    so is one in ``tried``, which collects every turn looked at: identical text
+    is stored once, so a turn can be indexed and still have no chunk. One that
+    raised is not collected, and does not stop the turns after it.
+    """
+    from .. import db
+
+    only_user = "" if user_id is None else "AND user_id = ? "
+    rows = conn.execute(
+        "SELECT id FROM tasks WHERE status IN ('cancelled', 'failed') "
+        "AND confirmation_prompt IS NOT NULL AND private_park = 0 "
+        "AND completed_at >= datetime('now', ?) "
+        f"{only_user}AND incognito = 0 AND heartbeat_silent = 0 "
+        f"AND {db.TURN_KEPT_SQL} AND {db.answered_by_model_sql()} "
+        "AND NOT EXISTS (SELECT 1 FROM memory_chunks WHERE source_type = 'conversation' "
+        "AND source_id = CAST(tasks.id AS TEXT)) ORDER BY id",
+        (f"-{int(since_days)} days", *(() if user_id is None else (user_id,))),
+    ).fetchall()
+    indexed = 0
+    for (task_id,) in rows:
+        if tried is not None and task_id in tried:
+            continue
+        try:
+            indexed += _index_closed_question(conn, config, task_id)
+        except Exception as e:
+            conn.rollback()
+            logger.debug("Task %d: closed question not indexed: %s", task_id, type(e).__name__)
+            continue
+        if tried is not None:
+            tried.add(task_id)
+    return indexed
+
+
 def source_path(file_path: str | os.PathLike[str]) -> str:
     """The one spelling a file gets as a ``source_id``.
 
@@ -1747,10 +1848,14 @@ def reindex_all(
                 continue
             if in_job_mail_posture(conn, task):
                 continue
-            n = index_conversation(conn, user_id, task_id, prompt or "", result or "")
+            n = index_conversation(
+                conn, user_id, task_id, prompt or "", turn_answer(conn, task_id, result))
             if n > 0:
                 stats["conversations"] += 1
                 stats["chunks"] += n
+
+    stats["conversations"] += index_closed_questions(
+        conn, config, since_days=lookback_days, user_id=user_id)
 
     forget_deleted_rooms(conn)
 

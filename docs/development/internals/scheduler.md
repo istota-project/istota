@@ -73,6 +73,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 | `whatsapp-requests` | every tick | background |
 | `room-notices` | 30s | background |
 | `phone-room-backfill` | 60s | background |
+| `closed-question-index` | 60s | background |
 | `i18n-translate` (fills the string catalog) | 60s; `[i18n] enabled` | background |
 | `whatsapp-pairing` | every tick; only when the Baileys bridge is wanted | loop |
 | `skill-overlay-reindex` | `skill_overlay_reindex_interval` (6h) | background |
@@ -236,7 +237,7 @@ A turn with less reach keeps fewer files. The rest are deleted unapplied:
 
 `_load_deferred_json(user_temp_dir, task_id, suffix, expected_type=...)` reads a file: it parses the JSON, checks the top-level shape (`list` or `dict`), and logs and deletes a malformed one. Each handler deletes its own file when it is done.
 
-`_purge_deferred_files_for_retry` deletes the files of an earlier attempt when a task is claimed again after a crash, a restart or a failure. Otherwise an operation such as a knowledge-graph `invalidate` could apply twice. A confirmed task is the exception on its first run after the answer: what it wrote before it asked is still waiting to be applied. `_warn_unconsumed_deferred_files` scans the user temp dir after the drain phase and logs WARN for files missing the `task_` prefix or carrying an unknown suffix; the misnamed file is left on disk for inspection.
+`_purge_deferred_files_for_retry` deletes the files of an earlier attempt when a task is claimed again after a crash, a restart or a failure. Otherwise an operation such as a knowledge-graph `invalidate` could apply twice. A confirmed task is the exception on its first run after the answer: what it wrote before it asked is still waiting to be applied, unless it asked about [an optional extra](tasks.md#deciding-that-an-answer-asks-for-approval). `_warn_unconsumed_deferred_files` scans the user temp dir after the drain phase and logs WARN for files missing the `task_` prefix or carrying an unknown suffix; the misnamed file is left on disk for inspection.
 
 `task_{id}_health_op_failures.json` (`_KNOWN_ARTIFACT_SUFFIXES`) is never deleted. A handler writes it: the rows that a health operation lost, kept so that an operator can recover them.
 

@@ -123,6 +123,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("whatsapp-requests", None),
     ("room-notices", None),
     ("phone-room-backfill", None),
+    # Turns that ended on a question nobody approved (ISSUE-1543).
+    ("closed-question-index", None),
     # The string catalog's translator (i18n-catalog spec, Stage 3).
     ("i18n-translate", None),
     ("whatsapp-pairing", None),
@@ -168,6 +170,7 @@ EXPECTED_BACKGROUND = {
     "whatsapp-requests",
     "room-notices",
     "phone-room-backfill",
+    "closed-question-index",
     "i18n-translate",
     "assignments",
     "sleep-cycles",
