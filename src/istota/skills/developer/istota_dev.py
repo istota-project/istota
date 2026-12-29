@@ -28,7 +28,7 @@ success), git's own output goes to stderr, and the exit code says what
 happened:
 
     0  done
-    1  verify-remote: the remote does not match
+    1  the remote is not the repository named, or is that path on another server
     2  usage error: bad arguments, missing config, repos_dir mismatch, no task id
     3  stop: a credential in repository config or a remote URL
     4  a git command failed
@@ -121,6 +121,12 @@ class Repo(NamedTuple):
     forge: str | None
     path: str  # namespace/.../project
     bare_dir: Path
+
+
+class Remote(NamedTuple):
+    host: str
+    port: int | None  # None for ssh
+    path: str
 
 
 class WorktreeRecord(NamedTuple):
@@ -406,20 +412,40 @@ def task_id() -> str:
 # Verbs
 # --------------------------------------------------------------------------
 
+def _clone_url(repo: Repo, cfg: HelperConfig) -> str:
+    return f"{cfg.forges[repo.forge]}/{repo.path}.git"
+
+
+def _move_origin(repo: Repo, cfg: HelperConfig) -> None:
+    """Point the clone at the named forge. Its branches and worktrees stay."""
+    bare, url = repo.bare_dir, _clone_url(repo, cfg)
+    # Before anything changes, so a wrong name leaves the clone as it was.
+    git(bare, "ls-remote", "--heads", url, timeout=NETWORK_TIMEOUT)
+    git(bare, "remote", "set-url", "origin", url)
+    git(bare, "config", "--unset-all", "remote.origin.pushurl", check=False)
+    # The old server's default branch. `default_branch` asks the new one.
+    git(bare, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD", check=False)
+
+
 def cmd_clone(args: argparse.Namespace, cfg: HelperConfig) -> dict:
     repo = parse_repo(args.repo, args.forge, cfg)
     bare = repo.bare_dir
     fresh = False
     if not bare.exists():
         bare.parent.mkdir(parents=True, exist_ok=True)
-        url = f"{cfg.forges[repo.forge]}/{repo.path}.git"
-        git(None, "clone", "--bare", url, str(bare), timeout=NETWORK_TIMEOUT)
+        git(None, "clone", "--bare", _clone_url(repo, cfg), str(bare), timeout=NETWORK_TIMEOUT)
         fresh = True
     else:
         # Read-only and local, so it costs nothing ahead of the fetch: a planted
         # credential is a common reason a fetch fails, and exit 4 there would
         # send the model to `git config --list` to find out why.
         _stop_on_credentials(bare)
+        try:
+            _stop_on_another_server(repo, cfg)
+        except Stop:
+            if not args.moved:
+                raise
+            _move_origin(repo, cfg)
 
     # ISSUE-623: every run, not only on clone day. `clone --bare` writes no
     # refspec, so a clone interrupted before this line fetches no
@@ -491,6 +517,7 @@ def cmd_worktree(args: argparse.Namespace, cfg: HelperConfig) -> dict:
                                   "hint": "run istota-dev clone first"})
 
     _stop_on_credentials(bare)
+    _stop_on_another_server(repo, cfg)
     git(bare, "fetch", "origin", "--prune", timeout=NETWORK_TIMEOUT)
     _stop_on_credentials(bare)
 
@@ -544,6 +571,7 @@ def cmd_show(args: argparse.Namespace, cfg: HelperConfig) -> None:
     if not bare.is_dir():
         raise Stop(EXIT_MISSING, {"error": f"no bare clone at {bare}",
                                   "hint": "run istota-dev clone first"})
+    _stop_on_another_server(repo, cfg)
     git(bare, "fetch", "-q", "origin", timeout=NETWORK_TIMEOUT)
     argv = ["git", "-C", str(bare), "show", f"{ref}:{args.path}"]
     try:
@@ -559,65 +587,120 @@ def cmd_show(args: argparse.Namespace, cfg: HelperConfig) -> None:
     sys.stdout.flush()
 
 
-def _parse_remote(url: str) -> tuple[str, str, str] | None:
-    """``(host, path, userinfo)`` of a remote URL, scp-style included."""
+def _parse_remote(url: str) -> tuple[Remote, str] | None:
+    """The remote a URL names and the URL's userinfo, scp-style included."""
     if "://" in url:
         try:
             parts = urlsplit(url)
             host = parts.hostname or ""
+            port = parts.port if parts.scheme in ("http", "https") else None
+            if parts.scheme in ("http", "https") and port in (None, 80):
+                port = 443
         except ValueError:
             return None
         userinfo = parts.netloc.rpartition("@")[0] if "@" in parts.netloc else ""
-        return host, parts.path, userinfo
+        return Remote(host, port, parts.path), userinfo
     # No `@` past the user part: `user:secret@host:path` must not parse with
     # the secret inside a path that a mismatch would then print.
     match = re.fullmatch(r"(?:([^@/:]+)@)?([^:/@]+):([^@]+)", url)
     if not match:
         return None
-    return match.group(2).lower(), "/" + match.group(3), match.group(1) or ""
+    return Remote(match.group(2).lower(), None, "/" + match.group(3)), match.group(1) or ""
 
 
-def _parse_origin_url(url: str, label: str = "origin URL") -> tuple[str, str]:
-    """``(host, path)`` of an origin URL, stopping on a credential in it."""
+def _parse_origin_url(url: str, label: str = "origin URL") -> Remote:
+    """The remote an origin URL names, stopping on a credential in it."""
     parsed = _parse_remote(url)
     if parsed is None and "@" in url:
         raise Stop(EXIT_CREDENTIAL, {"error": "origin URL holds userinfo in an unrecognised "
                                               "form; treat it as a credential to rotate"})
     if parsed is None:
         raise Stop(EXIT_GIT, {"error": f"could not parse the {label}"})
-    host, path, userinfo = parsed
+    remote, userinfo = parsed
     if userinfo and _userinfo_is_credential(userinfo):
         raise Stop(EXIT_CREDENTIAL, {"error": "credential embedded in the origin URL; "
                                               "report it as a credential to rotate"})
-    return host, path
+    return remote
 
 
-def _match_remote(host: str, path: str, cfg: HelperConfig) -> tuple[str | None, str]:
-    """``(forge, "host/path")`` for a parsed remote; forge is ``None`` when no
-    configured forge serves it."""
-    forge = None
-    for name, base in cfg.forges.items():
-        try:
-            base_parts = urlsplit(base)
-        except ValueError:
-            continue
-        if (base_parts.hostname or "") != host:
-            continue
-        prefix = base_parts.path.rstrip("/")
-        if prefix and not path.startswith(prefix + "/"):
-            continue
-        forge = name
-        path = path[len(prefix):]
-        break
+def _repo_paths(remote: Remote, cfg: HelperConfig) -> dict[str, str]:
+    """The repository path of ``remote`` under each configured forge that serves it.
 
+    A forge below a path of another's address is the one meant there.
+    """
+    found: dict[str, tuple[int, str]] = {}
+    for name, base_url in cfg.forges.items():
+        parsed = _parse_remote(base_url)
+        if parsed is None:
+            continue
+        base = parsed[0]
+        if base.host != remote.host:
+            continue
+        # An ssh remote has no web port to compare.
+        if remote.port is not None and remote.port != base.port:
+            continue
+        prefix = base.path.rstrip("/")
+        if prefix and not remote.path.startswith(prefix + "/"):
+            continue
+        found[name] = len(prefix), _repo_path(remote.path[len(prefix):])
+    longest = max((length for length, _ in found.values()), default=0)
+    return {name: path for name, (length, path) in found.items() if length == longest}
+
+
+def _repo_path(path: str) -> str:
     path = path.strip("/")
-    if path.endswith(".git"):
-        path = path[: -len(".git")]
-    return forge, path
+    return path[: -len(".git")] if path.endswith(".git") else path
+
+
+def _match_remote(remote: Remote, cfg: HelperConfig) -> tuple[str | None, str]:
+    """``(forge, "path")`` for a remote; forge is ``None`` when no configured
+    forge serves it."""
+    for name, path in _repo_paths(remote, cfg).items():
+        return name, path
+    return None, _repo_path(remote.path)
+
+
+def _stop_on_another_server(repo: Repo, cfg: HelperConfig) -> None:
+    """The clone's directory is its path alone, so a clone of the same path on
+    another server is in the same place (ISSUE-1548)."""
+    if repo.forge is None:
+        return
+    url = git(repo.bare_dir, "remote", "get-url", "origin", check=False).strip()
+    parsed = _parse_remote(url)
+    if parsed is None:
+        return
+    remote = parsed[0]
+    serving = _repo_paths(remote, cfg)
+    configured = repo.forge in cfg.forges
+    if repo.forge in serving or (not configured and not serving):
+        return
+    # git's own `insteadOf` can send the configured address elsewhere.
+    if configured and url == git(
+        repo.bare_dir, "ls-remote", "--get-url", _clone_url(repo, cfg), check=False
+    ).strip():
+        return
+    actual, path = _match_remote(remote, cfg)
+    wanted = f"{repo.forge}:{repo.path}"
+    payload = {
+        "error": f"the clone here is not from the configured address of {repo.forge}; "
+                 "nothing was changed",
+        "remote": f"{remote.host}/{path}",
+        "forge": actual,
+        "expected": wanted,
+        "bare_dir": str(repo.bare_dir),
+    }
+    if configured:
+        payload["hint"] = ("ask the user whether the repository moved, and only then run "
+                           "to_move_it. Two repositories with one path cannot both be cloned")
+        payload["to_move_it"] = f"istota-dev clone {wanted} --moved"
+    else:
+        payload["hint"] = f"no address is configured for {repo.forge}"
+    raise Stop(EXIT_MISMATCH, payload)
 
 
 def cmd_verify_remote(args: argparse.Namespace, cfg: HelperConfig) -> tuple[int, dict]:
-    expected = _validate_repo_path(args.expected)
+    wanted = parse_repo(args.expected, None, cfg, need_forge=False)
+    expected = f"{wanted.forge}:{wanted.path}" if wanted.forge else wanted.path
     cwd = Path.cwd()
     fetch_url = git(cwd, "remote", "get-url", "origin").strip()
     # ISSUE-622: `git push` goes to `remote.origin.pushurl` (and through
@@ -636,27 +719,32 @@ def cmd_verify_remote(args: argparse.Namespace, cfg: HelperConfig) -> tuple[int,
     if failures:
         raise next((s for s in failures if s.code == EXIT_CREDENTIAL), failures[0])
 
-    host, path = parsed[0]
-    forge, path = _match_remote(host, path, cfg)
-    remote = f"{host}/{path}"
-    if forge is None or path != expected:
+    def is_wanted(origin: Remote) -> bool:
+        paths = _repo_paths(origin, cfg)
+        if wanted.forge:
+            return paths.get(wanted.forge) == wanted.path
+        return wanted.path in paths.values()
+
+    forge, path = _match_remote(parsed[0], cfg)
+    remote = f"{parsed[0].host}/{path}"
+    if not is_wanted(parsed[0]):
         return EXIT_MISMATCH, {
             "error": "origin does not match the expected repository",
             "remote": remote,
             "expected": expected,
             "forge": forge,
         }
-    for push_host, push_path in parsed[1:]:
-        push_forge, push_path = _match_remote(push_host, push_path, cfg)
-        if push_forge is None or push_path != expected:
+    for push in parsed[1:]:
+        push_forge, push_path = _match_remote(push, cfg)
+        if not is_wanted(push):
             return EXIT_MISMATCH, {
                 "error": "origin's push URL does not match the expected repository",
                 "remote": remote,
-                "push_remote": f"{push_host}/{push_path}",
+                "push_remote": f"{push.host}/{push_path}",
                 "expected": expected,
                 "forge": push_forge,
             }
-    return EXIT_OK, {"remote": remote, "forge": forge}
+    return EXIT_OK, {"remote": remote, "forge": wanted.forge or forge}
 
 
 # --------------------------------------------------------------------------
@@ -675,6 +763,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("clone", help="bare-clone a repository, or bring one up to date")
     p.add_argument("repo")
     p.add_argument("--forge", type=forge_name, choices=FORGES)
+    p.add_argument("--moved", action="store_true",
+                   help="the repository moved: point an older clone at this server")
 
     p = sub.add_parser("worktree", help="cut this task's worktree")
     p.add_argument("repo")

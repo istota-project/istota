@@ -50,7 +50,7 @@ This is an accident guard, not a security boundary. Hitting it means you are abo
 **No terminal, and a 120-second budget.** These commands run non-interactively under a Bash tool that times out. Avoid every watch and follow mode: `gh pr checks --watch`, `gh run watch`, `glab ci status --live`, `glab ci status --wait`, `glab ci trace`, and `glab ci view` (a full-screen TUI). Run the plain command again instead of waiting inside one.
 
 **Pre-submission checks** (mandatory before every MR/PR):
-1. **Namespace verification**: Before creating any MR or PR, run `istota-dev verify-remote <namespace/project>` from inside `$WORK_DIR`. It reads the worktree's `origin`, its fetch URL and every push URL, and compares each with the path you name, offline. If the user said "submit to `acme/widget`", the path is `acme/widget`. Exit 1 prints both and means abort and ask; exit 3 means `origin` carries a credential.
+1. **Namespace verification**: Before creating any MR or PR, run `istota-dev verify-remote <forge>:<namespace/project>` from inside `$WORK_DIR`. It reads the worktree's `origin`, its fetch URL and every push URL, and compares each with the server and path you name, offline. If the user said "submit to `acme/widget` on GitLab", that is `gitlab:acme/widget`. Exit 1 prints both and means abort and ask; exit 3 means `origin` carries a credential.
 2. **Response verification**: `gh pr create` and `glab mr create` exit non-zero on failure and print the URL on success, so check the exit status rather than scraping the output for error text. Then confirm the thing exists before reporting success: `gh pr view --json number,url,state` or `glab mr view -F json`.
 3. **No live source editing**: Never edit files under production installation paths (e.g., `/srv/app/*/src/`). All source changes must go through worktrees in `$DEVELOPER_REPOS_DIR` and be submitted as MRs/PRs.
 
@@ -138,7 +138,7 @@ $DEVELOPER_REPOS_DIR/
 └── .package-caches/                          # uv + npm caches; leave it alone
 ```
 
-Bare clones and worktrees are made by `istota-dev`, a helper on your `PATH`. It runs in your own shell with your own `git` and credentials, so it can do nothing you could not do by hand; it exists so the setup steps cannot be got slightly wrong. Each verb prints one JSON object on stdout, git's own output goes to stderr, and the exit status says what happened (table under Error Handling). `clone` takes the repository as `gitlab:namespace/project`, `github:owner/repo` or `gitea:owner/repo` (Forgejo too): give the prefix, since more than one forge is usually configured. Nested GitLab groups work (`gitlab:group/sub/project`). `worktree` and `show` accept the prefix and do not need it; `verify-remote` takes a bare `namespace/project`.
+Bare clones and worktrees are made by `istota-dev`, a helper on your `PATH`. It runs in your own shell with your own `git` and credentials, so it can do nothing you could not do by hand; it exists so the setup steps cannot be got slightly wrong. Each verb prints one JSON object on stdout, git's own output goes to stderr, and the exit status says what happened (table under Error Handling). `clone` takes the repository as `gitlab:namespace/project`, `github:owner/repo` or `gitea:owner/repo` (Forgejo too): give the prefix, since more than one forge is usually configured. Nested GitLab groups work (`gitlab:group/sub/project`). Give the prefix to `worktree`, `show` and `verify-remote` as well: a clone's directory is its path alone, and the prefix is what makes them stop when the clone there came from another server. If the user did not say which server and more than one could be meant, look on each, and ask when it is on several.
 
 ```bash
 istota-dev clone gitlab:namespace/project
@@ -175,7 +175,7 @@ Run these from inside `$WORK_DIR`; both CLIs read the repository from the worktr
 
 ```bash
 cd "$WORK_DIR"
-istota-dev verify-remote namespace/project || exit     # pre-submission check 1
+istota-dev verify-remote gitlab:namespace/project || exit     # pre-submission check 1
 
 git push -u origin "$BRANCH"
 
@@ -214,7 +214,7 @@ glab mr view -F json | python3 -c 'import json,sys; d=json.load(sys.stdin); prin
 
 ```bash
 cd "$WORK_DIR"
-istota-dev verify-remote owner/repo || exit            # pre-submission check 1
+istota-dev verify-remote github:owner/repo || exit            # pre-submission check 1
 
 git push -u origin "$BRANCH"
 
@@ -357,7 +357,7 @@ git -C "$BARE_DIR" update-ref -d "refs/heads/$BRANCH"
 
 | Task | GitHub | GitLab |
 |---|---|---|
-| Confirm the repo | `istota-dev verify-remote owner/repo` | `istota-dev verify-remote namespace/project` |
+| Confirm the repo | `istota-dev verify-remote github:owner/repo` | `istota-dev verify-remote gitlab:namespace/project` |
 | Create the change | `gh pr create` | `glab mr create --yes` |
 | List open | `gh pr list` | `glab mr list` |
 | Read one | `gh pr view N` | `glab mr view N` |
@@ -402,7 +402,7 @@ Check the help before trusting a spelling from memory: the deployed CLIs may be 
 | Exit | Meaning | What to do |
 |---|---|---|
 | 0 | done | read the JSON |
-| 1 | `verify-remote`: `origin` is not the repository you named | abort and ask; push nothing |
+| 1 | `origin` is not the repository you named, or is the same path on another server | push nothing and ask. Run the `to_move_it` command it prints (`clone … --moved`) only when the user says the repository moved |
 | 2 | usage: bad arguments, no `$ISTOTA_TASK_ID`, no helper config, or `$DEVELOPER_REPOS_DIR` disagreeing with it | fix the call; a config problem is a deployment problem to report |
 | 3 | a credential in the clone's config, in `origin`, or in the configured forge URL | stop, report the named settings as a credential to rotate, and do not work in that repository |
 | 4 | a git command failed or its answer was unusable; `error` says which, and `command`, when present, is what ran | read the error; a refused fetch is often the network boundary |
