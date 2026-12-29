@@ -12,7 +12,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 
 - **Who**: "Admins" are skills that others are not offered. "With `develop`" are for users an admin [lets write code](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user), and for admins.
 - **Loaded at once**: "Always" is with every task. A name in code is a [type of task](files/cron-md.md), or an ending of an attached file. For all others, the bot loads the skill when it needs it.
-- **Needs**: without it, the skill is not offered to anyone. For `contacts`, this is decided for each user.
+- **Needs**: without it, the skill is not offered to anyone. For `contacts` and `gitea`, this is decided for each user.
 
 | Skill | For | Who | Loaded at once | Needs |
 |---|---|---|---|---|
@@ -32,6 +32,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 | `email` | Reading and sending [mail](messaging/email.md), from the bot's mailbox and your own accounts | Everyone | `email`, `signup` | |
 | `feeds` | Your [feeds](modules/feeds.md) | Everyone | | |
 | `files` | Files in your workspace | Everyone | Always | |
+| `gitea` | Pull requests, issues and CI on [Gitea and Forgejo](#repositories) | With `develop` | | A Gitea or Forgejo account, or `gitea_url` |
 | `google_workspace` | Drive, Gmail, Docs, Sheets, Calendar and Chat, with [your Google account](google-workspace.md) | Everyone | | |
 | `health` | Your [health records](modules/health.md) | Everyone | | |
 | `heartbeat` | Setting up [health checks](files/heartbeat-md.md) in `HEARTBEAT.md` | Everyone | | |

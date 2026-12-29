@@ -151,11 +151,16 @@ def user_developer(conn: sqlite3.Connection, config: Config, user_id: str) -> De
     return with_forge_accounts(config, accounts).developer
 
 
-def count_accounts(conn: sqlite3.Connection, forges: Sequence[str] = CONNECTABLE) -> int:
-    """How many accounts are saved, whoever owns them. Opens none, so it needs no master key."""
+def count_accounts(
+    conn: sqlite3.Connection, forges: Sequence[str] = CONNECTABLE, owner: Owner | None = None,
+) -> int:
+    """How many accounts are saved, of one owner or of all. Opens none, so it needs no master key."""
     marks = ", ".join("?" * len(forges))
-    return conn.execute(
-        f"SELECT COUNT(*) FROM forge_accounts WHERE name IN ({marks})", tuple(forges)).fetchone()[0]
+    query, values = f"SELECT COUNT(*) FROM forge_accounts WHERE name IN ({marks})", list(forges)
+    if owner is not None:
+        query += " AND owner_kind = ? AND owner_id = ?"
+        values += [owner.kind, owner.id]
+    return conn.execute(query, values).fetchone()[0]
 
 
 @dataclass(frozen=True)
