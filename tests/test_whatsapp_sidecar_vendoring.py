@@ -72,6 +72,7 @@ _PINS = {
     "index.js": "TestTheSidecarSpeaksTheSameProtocol",
     "package.json": "TestThePinnedLibrary",
     "package-lock.json": "TestTheLockfileInstallsThePinnedLibrary",
+    ".npmrc": "TestNpmWaitsBeforeTakingARelease",
     "Dockerfile": "TestTheImageCopiesWhatTheProgramNeeds",
     ".dockerignore": "TestTheImageCopiesWhatTheProgramNeeds",
     "README.md": "TestTheReadmeSaysWhatIsNotCovered",
@@ -145,6 +146,12 @@ class TestTheDirectoryIsFullyAccountedFor:
         """`npm ci` writes `node_modules` here, and committing it would put a
         few hundred megabytes and somebody else's code into a public repo."""
         assert not (SIDECAR_DIR / "node_modules").exists()
+
+
+class TestNpmWaitsBeforeTakingARelease:
+    def test_a_release_has_to_be_a_week_old(self):
+        settings = (SIDECAR_DIR / ".npmrc").read_text().splitlines()
+        assert "min-release-age=7" in settings
 
 
 class TestTheSidecarSpeaksTheSameProtocol:
