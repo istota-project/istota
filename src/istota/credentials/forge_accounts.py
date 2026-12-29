@@ -24,7 +24,7 @@ import logging
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -151,11 +151,11 @@ def user_developer(conn: sqlite3.Connection, config: Config, user_id: str) -> De
     return with_forge_accounts(config, accounts).developer
 
 
-def count_accounts(conn: sqlite3.Connection) -> int:
+def count_accounts(conn: sqlite3.Connection, forges: Sequence[str] = CONNECTABLE) -> int:
     """How many accounts are saved, whoever owns them. Opens none, so it needs no master key."""
-    marks = ", ".join("?" * len(CONNECTABLE))
+    marks = ", ".join("?" * len(forges))
     return conn.execute(
-        f"SELECT COUNT(*) FROM forge_accounts WHERE name IN ({marks})", CONNECTABLE).fetchone()[0]
+        f"SELECT COUNT(*) FROM forge_accounts WHERE name IN ({marks})", tuple(forges)).fetchone()[0]
 
 
 @dataclass(frozen=True)

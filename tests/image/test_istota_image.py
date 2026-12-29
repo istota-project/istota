@@ -266,7 +266,9 @@ class TestGroupATheDoctorUmbrella:
         # "did not skip". Verified against the negative control: on an image
         # with /usr/local/lib/istota_forge removed, this reports `fail` on both.
         results, _ = _setup_and_doctor(istota_image, shape)
-        forge = [r for r in results if r["name"].startswith("developer.forge_binaries")]
+        # `tea` waits for a connected Gitea/Forgejo account, which no shape has.
+        forge = [r for r in results if r["name"].startswith("developer.forge_binaries")
+                 and r["name"] != "developer.forge_binaries.tea"]
 
         assert forge, "no developer.forge_binaries check ran at all"
         not_ok = [r for r in forge if r["status"] != STATUS_OK]

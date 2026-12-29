@@ -612,6 +612,8 @@ class TestTheNegativeControl:
             check
             for check in report
             if check["name"].startswith("developer.forge_binaries")
+            # Checked only for a Gitea/Forgejo account, and the stack has none.
+            and check["name"] != "developer.forge_binaries.tea"
         ]
         assert binaries, f"the check did not run at all: {[c['name'] for c in report]}"
         assert all(check["status"] != "skip" for check in binaries), (
@@ -640,6 +642,8 @@ class TestTheNegativeControl:
             check
             for check in report
             if check["name"].startswith("developer.forge_binaries")
+            # Checked only for a Gitea/Forgejo account, and the stack has none.
+            and check["name"] != "developer.forge_binaries.tea"
         ]
         assert binaries, f"the check did not run at all: {[c['name'] for c in report]}"
         assert all(check["status"] != "skip" for check in binaries), binaries
