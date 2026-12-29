@@ -8,28 +8,93 @@ How the bot receives, answers and sends mail. The settings are in [`[email]`](..
 
 ## Addresses
 
-For a bot with the address `istota@example.com`:
+There are two modes. In the ordinary one, the bot has one mailbox and tells its users apart by what follows a `+`. In [catch-all mode](#catch-all-mode), it has a domain of its own and receives all mail there.
 
-| Address | Use |
-|---|---|
-| `istota@example.com` | Users write here from their own addresses. Mail from anyone else is ignored, unless it answers a mail the bot sent |
-| `istota+alice@example.com` | The address of the user `alice`. Anyone can write to it. It is the sender of the mail that the bot writes for her |
-| `istota+alice+shop@example.com` | A signup address, used when the bot opens an account somewhere |
+| Use | Ordinary, with `istota@example.com` | Catch-all, with `istota@bot.example.com` |
+|---|---|---|
+| Users write to the bot here, from their own addresses. Mail from anyone else is ignored, unless it answers a mail the bot sent | `istota@example.com` | `istota@bot.example.com` |
+| The address of the user `alice`. Anyone can write to it | `istota+alice@example.com` | `alice@bot.example.com`. The one with the `+` works too |
+| A signup address, used when the bot opens an account somewhere | `istota+alice+shop@example.com` | A random [alias](#aliases), such as `k7m2q9x4t8wd@bot.example.com` |
+
+Mail the bot writes leaves as the bot's own address. In catch-all mode it can also leave [as a user's address or an alias](#sending-as-another-address).
 
 A **signup address** takes mail only while the credential it was made for exists. Such mail is stored and never read as a request. The first one starts one follow-up task, with a text that Istota wrote, if it comes within `signup_task_window_minutes` (30) of the address being opened. Others raise a notification. Mail to an unknown or closed signup address is ignored.
 
-With [`catchall_domain`](../configuration/messaging.md) on, a new signup address is a random alias, which names neither the user nor the service. The same rules hold for it. It counts against `max_aliases_per_user`, and when no alias can be made the bot stores no credential. An address made before the setting changed goes on as it was, but an alias takes mail only while the setting is on.
+In catch-all mode a new signup address is an alias. The same rules hold for it. It counts against `max_aliases_per_user`, and when no alias can be made the bot stores no credential. A signup address made before the mode was turned on goes on as it was.
+
+## Catch-all mode
+
+[`catchall_domain`](../configuration/messaging.md#email) turns it on. **Istota then takes all mail for the domain of `bot_email`, whoever it is for.** The only exceptions are the addresses the mail server answers itself, such as `postmaster@` and `abuse@`. So nobody else may have mail at that domain: a colleague's `anna@bot.example.com` would arrive at Istota and be thrown away. A subdomain that is only for the bot is the usual choice.
+
+Setup and Admin > Configuration offer the mode and never turn it on by themselves. The mail server has to deliver every address at the domain into the bot's mailbox, and [the guide](../../how-to/connect/set-up-the-bot-mailbox.md#give-the-bot-a-domain-of-its-own) says how to test that first.
+
+| Mail to | What happens |
+|---|---|
+| The bot, or a user's address | It is handled [as in the ordinary mode](#which-user-a-mail-belongs-to) |
+| An alias in use | It is stored for the alias's owner, or only counted |
+| An alias that was turned off, or an address nobody has | Ignored. `istota doctor` counts it |
+| A name in `reserved_local_parts` | Ignored. The mail server should answer these itself |
+
+Mail from a sender at the bot's own domain is ignored too, apart from the mail server's delivery reports, since nobody has a mailbox there.
+
+When the mode is turned off, `alice@bot.example.com` stops working and the address with the `+` goes on. The aliases stay in the database with their mail, take no new mail, and cannot be seen or used until the mode is on again.
+
+### Aliases
+
+An alias is a random address, made for one user and one service. It says neither whose it is nor what it is for. A user makes one [in Settings > Email or in chat](../../how-to/connect/use-an-email-alias.md), and the operator with [`istota alias`](../cli/istota.md#aliases).
+
+**Mail to an alias never starts a task, whoever wrote it**, the owner included. The one exception is the single follow-up of a signup, above. The bot reads the rest only when its owner asks.
+
+| | |
+|---|---|
+| Stored | Sender, subject and text. Attachments are not kept with it. A long text keeps its start and its end |
+| Notice | The owner gets a [notification](../notifications.md) for each stored mail, unless the mail started a signup's follow-up task. It opens the mail in Settings > Email. The bell has the sender and the subject, and so does the iPhone app's alert with previews on. An alert sent anywhere else names only the alias |
+| "Not kept" | An alias made without notices counts its mail and stores none of it |
+| Text removed after | `signup_body_retention_days` (14). Sender, subject and date stay |
+| Kept for each alias | The newest `max_filed_per_alias` (200) |
+| Stored in an hour | `max_filed_per_alias_per_hour` (30). More is counted and thrown away |
+| Turned off | New mail is thrown away. The mail that was stored stays, and the address is never given to anybody else |
+| Turned on again | It takes mail from then on. What came in between is lost |
+| Made for a stored credential | It is turned off by removing the credential, and not by itself |
+
+**Mail sent to an alias by Bcc is matched only if the mail server writes the recipient into a header.** Such a mail names the alias nowhere else. `recipient_headers` lists the headers Istota reads, and `istota email probe` says which one the server writes, if any. Without one, an alias still gets the mail that names it in To or Cc.
+
+### Sending as another address
+
+[`send_as`](../configuration/messaging.md#email) decides whether mail leaves from anything but the bot's address. `istota email probe` says what the mail server allows.
+
+| `send_as` | The recipient sees | What still shows the bot |
+|---|---|---|
+| `off` | The bot's address | |
+| `header` | The other address | **The bot's address stays in the source of the mail**, as the envelope sender (`Return-Path`). Some mail programs show it beside the sender |
+| `full` | The other address, as envelope sender too | A mail server can still write the login name into a `Received` line. The domain is the bot's in any case |
+
+- A reply leaves from the user's address when the mail was sent to that one and to no other address of Istota's. A reply to anything else, and a new mail, leaves as the bot, unless the user asks for another address.
+- A user's mail can leave only from that user's address or from one of their aliases in use.
+- Mail from an alias carries no name beside the address. The answer to it is stored with the alias and starts nothing.
+- The [approval rules](#which-outgoing-mail-waits) are the same. Whether an address is still allowed is checked again when a held mail goes out.
+
+## Mail providers
+
+Setup and Admin > Configuration have a list of providers. Choosing one fills in its servers and shows what has to be set up there. It does nothing else, and any other server with IMAP, SMTP and a password works as well. "Not known" means that this list has no statement of the provider on it. `istota email probe` answers the first and the third question for a mailbox you have.
+
+| Provider | Every address into one mailbox | A subdomain as the domain | Sending as other addresses | Know first |
+|---|---|---|---|---|
+| Your own server, such as Stalwart (`self_hosted`) | Yes | Yes | Depends on the server | You run its DNS and see to it that its mail is accepted elsewhere |
+| Purelymail (`purelymail`) | Yes | Not known where the parent domain has its mail elsewhere | Not known | About 3,000 messages a day to addresses outside the account |
+| Migadu (`migadu`) | Yes | Not known | Yes, with Wildcard Sending | The daily limits count incoming mail, so spam uses them up |
+| Fastmail (`fastmail`) | Yes | Not known | Not known. Its help describes it for the web page only | Needs a plan with custom domains and app access |
+| Google Workspace (`google_workspace`) | Yes | Not known | Not known | Needs 2-Step Verification and an app password, which an organization can turn off |
+| Gmail (`gmail`) | No | No | No | The domain is Google's, so there is only the ordinary mode |
 
 ## Which user a mail belongs to
 
-With [`catchall_domain`](../configuration/messaging.md) on, two kinds of mail are taken out first and are never read as a request. Mail from a sender at the bot's own domain is ignored, apart from the mail server's delivery reports. Mail to an address at that domain that is neither the bot's nor a user's is stored when the address is an alias in use, and ignored otherwise. The alias's owner gets a [notification](../notifications.md) for each stored mail, which opens it in Settings > Email, unless the mail started a signup's follow-up task. The bell has the sender and the subject, and so does the iPhone app's alert with previews on. An alert sent anywhere else names only the alias.
-
-The first line that applies decides:
+In [catch-all mode](#catch-all-mode), mail from the bot's own domain and mail to an address that is neither the bot's nor a user's are taken out first. They are never read as a request, and an alias outranks everything else the mail names. For the rest, the first line that applies decides:
 
 1. Mail to a signup address is stored.
 2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../sharing.md), are handled at once. They start no task.
 3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host. The host's own mail to the bot alone goes to [their private email room](#the-private-email-room) and not to the thread.
-4. Mail to a plus address belongs to that user. With [`catchall_domain`](../configuration/messaging.md) on, so does mail to the user ID at the bot's domain, such as `alice@bot.example.com`, with or without a tag (`alice+news@`). A user the mail server names in a header comes before the addresses in To and Cc.
+4. Mail to a plus address belongs to that user. In catch-all mode so does mail to the user ID at the bot's domain, such as `alice@bot.example.com`, with or without a tag (`alice+news@`). A user the mail server names in a header comes before the addresses in To and Cc.
 5. Mail from an address in a user's settings belongs to that user.
 6. A reply to a mail the bot sent belongs to the user it was sent for.
 7. Anything else is ignored. It stays in the mailbox until it is deleted there.
@@ -48,7 +113,7 @@ A **delivery report**, such as "Undelivered Mail Returned to Sender", contains t
 |---|---|
 | From one of the user's own addresses | Depends on [`confirm_sender_match`](../configuration/messaging.md#mail-from-a-users-own-address). With `gate`, which a new install has, it waits. With `verify` it runs with the user's full reach if it passed the mail server's check, and waits otherwise. With `off` it always runs |
 | From an address on the trusted list | Runs |
-| From somebody new, to the plus address | Waits, unless the user [answers people they don't know](../../how-to/chat/let-istota-answer-people-you-dont-know.md) |
+| From somebody new, to a user's address | Waits, unless the user [answers people they don't know](../../how-to/chat/let-istota-answer-people-you-dont-know.md) |
 | On a thread, from somebody who is on it already | Runs. On a thread without a room yet, that is somebody the bot wrote to |
 | On a thread, from somebody else | Waits |
 | From an address with too many [flags](#flagged-senders) | Waits, on every route |
@@ -172,7 +237,7 @@ Istota mails back what it did. An answer that does not pass is dropped, with one
 A thread with somebody other than the user and the bot becomes a [shared room](../shared-rooms.md) for the user whose thread it is, the host. That happens when:
 
 - the bot sends a mail to somebody else for the user
-- a stranger's first mail to the plus address is let in
+- a stranger's first mail to the user's address is let in
 - two or more people besides the bot are on a mail that belongs to the user
 
 Everyone in From, To and Cc is a participant. Mail between the host and the bot alone is not part of the thread, also when it is a reply on it. The host is the only member, and other Istota users on it count as correspondents.
@@ -315,6 +380,9 @@ Stored mail stays in the mailbox, and the user can ask the bot to read it.
 | `email.sender_flags` | A user trusts a pattern, and flags are off |
 | `email.answer_unknown_senders_auth` | A user answers strangers, and flags are off |
 | `email.catch_all_trust` | A user trusts everybody |
+| `email.alias_config` | In catch-all mode, something around it is not in place: where the domain's mail goes, a user ID or address that cannot work there, or a setting that is read as off |
+| `email.alias_recipient_header` | In catch-all mode, the last mails to aliases named them only in To or Cc |
+| `email.alias_volume` | In catch-all mode, an alias went over its hourly limit, or 1,000 mails in a day went to addresses not in use |
 | `mail.connect_verified` | The code that connects does not check certificates |
 | `mail.account_isolation` | Account passwords would not be protected from other users' tasks |
 

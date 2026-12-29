@@ -1,5 +1,10 @@
 # Skills Changelog
 
+## 2026-12-29
+- `istota-skill email alias new --service SLUG` makes a random address for one shop, site or newsletter, on an install whose bot has a mail domain of its own; elsewhere it answers `catchall_off`. `alias list`, `alias inbox`, `alias reply` and `alias revoke` do the rest. Mail to an alias starts no task and is in no `list`, `search` or `read`, so look with `alias inbox` when the user asks what came
+- `istota-skill email send --from ADDRESS` writes as one of the user's aliases, or as their own address at the bot's domain. Use it only when the recipient knows the user by that address. On `from_not_allowed` nothing was sent: say so, and do not send it as the bot instead
+- A user's mail settings (approval of outgoing mail, trusted and quiet senders, answering strangers, mail accounts and aliases) are under Settings > Email now, not under Preferences or Connections
+
 ## 2026-12-27
 - `istota-skill feeds add --url gmail:LABEL --category SLUG` reads the mail under one of the user's Gmail labels as feeds: one for each sender or mailing list, or one for the whole label with `--group-by label`. Use it when a user wants to follow newsletters, bug reports or other mail as feeds. It is read within about five minutes, and what is under the label can then be read by any task that can read feeds, so say so. `feeds mail-feeds list`, `restore`, `merge` and `split` put right what went into the wrong feed
 - New `relics` skill: write one HTML file and `istota-skill relics save` gives it an address where the user opens it, on a phone too. Use it when a report, an itinerary, a dashboard, a tool or a game is better as a page than as a message, instead of handing over source code. Everything has to be inline; `save` lists what will not load. The same `--name` again replaces the page and keeps its address. On WhatsApp, SMS or Talk run `relics link` after saving a new one: the user gets a one-use link that opens it on that device without signing in. `relics share` sends the user a page where they decide whether other people may open it, and `relics unshare` stops that

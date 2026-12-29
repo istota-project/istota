@@ -191,7 +191,7 @@ On a narrow screen, the sections are behind the button at the top left.
 |---|---|
 | Account | Profile picture, display name, email addresses, timezone, [language](languages.md), [document languages](languages.md#document-languages). Security: "Sign out everywhere", and for users with an email sign-in the login address and password |
 | Preferences | Theme and text size, unread marks, modules and skills to turn off, how much of outside mail shows in chat, text messages, the [quick notes](files/workspace.md#quick-notes) folder |
-| Email | Your address at Istota, [mail from people you do not know](../how-to/chat/let-istota-answer-people-you-dont-know.md), trusted and quiet senders, whether [mail waits for your approval](messaging/email.md#which-outgoing-mail-waits), and your [mail accounts](../how-to/connect/connect-your-own-mail-account.md) |
+| Email | Your address at Istota, [mail from people you do not know](../how-to/chat/let-istota-answer-people-you-dont-know.md), trusted and quiet senders, your [aliases](../how-to/connect/use-an-email-alias.md) where the install has them, whether [mail waits for your approval](messaging/email.md#which-outgoing-mail-waits), and your [mail accounts](../how-to/connect/connect-your-own-mail-account.md) |
 | Notifications | [Push to the iPhone app](notifications.md#push-settings) |
 | Delivery | [Where results, questions, alerts and logs go](delivery-routing.md) |
 | Credentials | [What tasks may use](credentials.md), and import and export |

@@ -20,6 +20,12 @@ The better way is to let the verdict decide. Mail from you that passed runs, and
 
 It matters because your own mail is as good as you. It reaches your files and your accounts.
 
+## What an address can tell
+
+An install can have a domain of its own and give you a random address for each shop or newsletter, an [alias](../how-to/connect/use-an-email-alias.md). If mail comes to the alias you gave to one shop, you learn something: somebody got the address from there. **That is where the mail was sent. It is not who wrote it.** The shop can sell the address, lose it, or print it in a mail that others read.
+
+So an alias opens nothing. Mail to it is stored for you, and the bot starts no work from it, even when the From line has your name. The one exception is an account the bot opened for you: the first mail from there may start a task, with a text that Istota wrote and nothing from the mail. A sender does not become trusted by knowing the address. What you gain is that you can turn off one address and lose nothing else, and that a shop cannot tell from the address who you are.
+
 ## What somebody else's mail may do
 
 A mail from another person is text that somebody wrote to a machine that follows instructions. It can contain some. The bot is told to treat such text as content and not as orders, and mostly does. "Mostly" is not enough to protect your files.

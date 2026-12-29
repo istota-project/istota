@@ -19,8 +19,19 @@ The mailbox needs:
 
 - **IMAP and SMTP with a password.** Microsoft 365 and Outlook.com do not work: they no longer accept a password. For Gmail, make an app password, which Google offers once 2-step verification is on. The servers are `imap.gmail.com` and `smtp.gmail.com`.
 - **A certificate that verifies**, for the names you enter. Istota does not connect without encryption, and nothing turns the check off.
-- **Plus addresses.** Each user gets an address made from the bot's: `istota+alice@example.com` for the user `alice`. The mail server has to deliver those to the bot's mailbox. Send a mail to such an address from another account now, and look whether it arrives. For the addresses the bot uses when it signs up somewhere, `istota+alice+shop@example.com` has to arrive too.
+- **Plus addresses**, unless you [give the bot a domain](#give-the-bot-a-domain-of-its-own). Each user gets an address made from the bot's: `istota+alice@example.com` for the user `alice`. The mail server has to deliver those to the bot's mailbox. Send a mail to such an address from another account now, and look whether it arrives. For the addresses the bot uses when it signs up somewhere, `istota+alice+shop@example.com` has to arrive too.
 - **DMARC checks on incoming mail**, if you can choose. Without them, anyone who writes your address in the From line can pass for you.
+
+## Prepare it at the provider
+
+Setup and Admin > Configuration have a list of [providers](../../reference/messaging/email.md#mail-providers). When you choose one, its steps are shown with links to its own help. Any other provider that gives you IMAP, SMTP and a password works too. An account there is not enough: these four steps come first. With a mailbox at an address that already works, or at Gmail, only the last two apply.
+
+1. Add your domain at the provider, and prove that it is yours.
+2. Publish the MX, SPF, DKIM and DMARC records it lists, where your domain's DNS is kept. For a domain that has mail already, do not change the MX. Use a subdomain, such as `bot.example.com`.
+3. Create one mailbox for the bot, with a password that IMAP and SMTP accept.
+4. Turn off sorting into a spam folder for this mailbox, where you can. Istota reads one folder. When an expected mail is missing, look in the spam folder first.
+
+If the install has a public name, setup suggests an address at that name for the bot. [What it looks at](../../reference/setup-questions.md#the-bots-address) is in the reference.
 
 ## Enter the mailbox
 
@@ -30,6 +41,7 @@ During the first setup, give the same answers to setup's questions about email. 
 
    | Setting | Value |
    |---|---|
+   | `provider` | Who hosts the mailbox. This fills in the servers it knows |
    | `enabled` | On |
    | `imap_host`, `imap_user` | The server for incoming mail, and the user name |
    | `imap_password` | The password |
@@ -123,7 +135,7 @@ An address belongs to one user only. **Whoever can send from an address in the l
    The rows that start with `email.` should be OK. A warning says what to change. `email.sender_match` warns as long as `confirm_sender_match` is `off`.
 
 2. Write to the bot from one of your own addresses. It answers by mail. The mailbox is read once a minute.
-3. Write to your plus address, `istota+<your user id>@example.com`, from an address that is not in any account. You are asked in your alerts and in the bell. Choose Decline to end the test.
+3. Write to your address at Istota, which Settings > Email shows, from an address that is not in any account. You are asked in your alerts and in the bell. Choose Decline to end the test.
 
 If nothing happens, look at the log:
 
@@ -136,6 +148,36 @@ sudo istota-stack logs --since 30m
 - **You are asked about your own mail**: it did not pass the check. An alert says what was wrong. "No Authentication-Results header from" your `authserv_id` means that this is not the name your server writes.
 - **The plus address bounces**: the mail server does not deliver plus addresses. Turn that on there.
 
+## Give the bot a domain of its own
+
+This is optional. With it, users have short addresses, such as `alice@bot.example.com` in place of `istota+alice@example.com`, and can make a random [alias](use-an-email-alias.md) for each shop or newsletter.
+
+**Istota then receives all mail for the domain**, except for the addresses that the mail server answers itself, such as `postmaster@`. So the domain must have no other users or mailboxes: their mail would go to Istota, which throws away what is for nobody it knows. Nothing turns this on by itself, neither setup nor the choice of a provider.
+
+1. Use a domain or subdomain that is only for the bot, and give the bot an address there, such as `istota@bot.example.com`.
+2. At the provider, deliver every address at the domain that has no mailbox to the bot's mailbox. Most call this a catch-all. The provider's steps in Admin > Configuration say where it is.
+3. Have the mail server answer `postmaster@` and `abuse@` itself.
+4. If users should be able to write from their short address or an alias, let the bot's mailbox send as other addresses at the domain, if the provider has a setting for it.
+5. In Admin > Configuration, under `catchall_domain`, choose "Test the mail server". On the command line it is `sudo istota email probe`. It writes to the bot's own mailbox for up to two minutes, and changes no setting. It uses the mailbox Istota runs with, so apply a changed `bot_email` first.
+
+   | It says | What to do |
+   |---|---|
+   | Mail to an address nobody has reaches the mailbox | Go on |
+   | There is no catch-all rule, or it delivers somewhere else | Stop here, and look at step 2 again |
+   | The server writes the address into a header, and to add it to `recipient_headers` | Add the header's name to that list, under `[email.alias]` |
+   | The server writes the address into no header | You can go on. Mail that somebody sends to an alias by Bcc then cannot be matched to it and is lost to its owner |
+   | Which `send_as` works here | Remember it for step 7 |
+
+   The mailbox writes to itself, so this says nothing about whether mail from outside finds the domain. Write a mail to it from another account as well.
+
+6. Turn on `catchall_domain`, and submit. The page asks you to type `apply`.
+7. To have mail leave from the other addresses, set `send_as` to what the test found. With `header`, **the bot's address stays in the source of each mail**, where the recipient can find it. `full` changes that one too, but a server can still write the login name into the mail. The [reference](../../reference/messaging/email.md#sending-as-another-address) compares them.
+8. Run `sudo istota doctor`. The three rows that start with `email.alias` say whether the domain's mail comes here, and which users cannot have a short address.
+
+Tell your users their new address. The one with the plus goes on working.
+
+To go back, turn `catchall_domain` off first and then take away the rule at the provider. The short addresses and all aliases stop working at once. The aliases and their mail are kept, and work again when you turn it on again with the same domain.
+
 ## Decide what goes out without approval
 
 A new install holds each mail to somebody whom the user has not trusted, until the user approves it. No user can choose less than `outbound_approval_floor` allows. Lower that only if you want users to be able to let mail go out unread. Under `off`, that includes replies that agree to a price or a date. The levels are in [Email](../../reference/messaging/email.md#which-outgoing-mail-waits).
@@ -145,5 +187,6 @@ A new install holds each mail to somebody whom the user has not trusted, until t
 ## Related
 
 - [How to approve or discard held mail](../chat/approve-or-discard-held-mail.md)
+- [How to use an email alias](use-an-email-alias.md)
 - [Settings under `[email]`](../../reference/configuration/messaging.md#email)
 - [Email](../../reference/messaging/email.md)
