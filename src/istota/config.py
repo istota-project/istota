@@ -821,8 +821,8 @@ class DevboxConfig:
     # The users who get a devbox: one compose service each, and one
     # credential-proxy listener each in the daemon. Empty means nobody.
     users: list[str] = field(default_factory=list)
-    # The users whose devbox may fetch the operator's [developer] forge tokens
-    # over the credential socket. Code in such a box can read and export them.
+    # The users whose devbox may fetch the tokens of their own Git accounts over
+    # the credential socket. Code in such a box can read and export them.
     forge_users: list[str] = field(default_factory=list)
     # Per-container limits and logging, rendered into each service.
     mem_limit: str = "4g"
@@ -1664,7 +1664,7 @@ class DeveloperConfig:
     # `devbox-credential-proxy` spec for the design. For a user in
     # [devbox] forge_users it answers two things for the container: a git
     # credential and, for `gh` / `glab`, the forge token. Both are the raw
-    # token. Everyone else's socket has none to give.
+    # token of that user's own account. Everyone else's socket has none to give.
     devbox_proxy_enabled: bool = True
     devbox_proxy_socket_dir: str = "/var/run/istota"
     devbox_proxy_audit_log: str = ""   # empty = journal only; set to a path for file fan-out

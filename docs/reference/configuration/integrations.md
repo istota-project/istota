@@ -128,7 +128,7 @@ Git repositories, forges and code review. For admins, and for users an admin [gi
 | `glab_bin_path` | `"/usr/local/bin/glab"` | The same for `glab` |
 | `worktree_reap_enabled` | `true` | Remove a worktree when all its commits are upstream, squashed and rebased ones included, it has no changed, untracked or ignored files, it is not locked, and it has been idle for the time below. Upstream is what the last developer task fetched. `git worktree lock` keeps one. Runs every `[scheduler] worktree_reap_interval` |
 | `worktree_retention_hours` | `24.0` | Idle hours before that, at least 1. This is all that protects a worktree a task is using |
-| `devbox_proxy_enabled` | `true` | Run the proxy that gives forge tokens to the devboxes of `[devbox] forge_users` |
+| `devbox_proxy_enabled` | `true` | Run the proxy that gives the devboxes of `[devbox] forge_users` their user's own forge tokens |
 | `devbox_proxy_socket_dir` | `"/var/run/istota"` | Where its sockets are, one directory per user |
 | `devbox_proxy_audit_log` | `""` | File for its audit log. Empty logs to the journal only |
 
@@ -180,7 +180,7 @@ A Linux container for each listed user, in which the bot installs packages and b
 |---|---|---|
 | `enabled` | `false` | Turn on the devbox skill for the listed users, and with `[developer]` set up, their builds in the container |
 | `users` | `[]` | The users who get one. Everyone else is not offered the skill, and their builds run in the task's sandbox. An empty list is nobody |
-| `forge_users` | `[]` | The users whose devbox may fetch `[developer] gitlab_token` and `github_token`. Any code in that devbox can read and copy them, so the token should allow as little as possible. A task's own `git`, `gh` and `glab` do not need this. A build that clones a private dependency does |
+| `forge_users` | `[]` | The users whose devbox may fetch the tokens of their own Git accounts, whether or not they have the `develop` permission. Any code in that devbox can read and copy them, so a token should allow as little as possible. A task's own `git`, `gh` and `glab` do not need this. A build that clones a private dependency does |
 | `container_prefix` | `"devbox-"` | A container is named `{prefix}{user_id}` |
 | `max_output_bytes` | `102400` | Most output returned from each stream of a command |
 | `mem_limit` | `"4g"` | Memory of one container |

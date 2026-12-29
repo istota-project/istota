@@ -38,7 +38,7 @@ This guide shows you how to give a user a devbox, a Linux container of their own
 
 A task's own `git`, `gh` and `glab` work without this. Only a build inside the devbox that fetches a private dependency needs it.
 
-1. Give Istota a forge token with as few rights as the build needs. Any program in that devbox can read it.
+1. The devbox uses the user's own Git account, so give that account a token with as few rights as the build needs. Any program in that devbox can read it.
 2. Add the user to `forge_users`, and restart the stack:
 
    ```toml

@@ -238,7 +238,9 @@ What each devbox gets, and nothing else:
 | `devbox-cred-<user>` | `/run/istota-cred` | The credential proxy's socket, which Istota creates at `[developer] devbox_proxy_socket_dir`/`<user>`. The proxy answers on it as that user, whoever connects. No other container mounts it, and no task sandbox binds a credential socket directory |
 | The user's folder in `devbox-state-…`, a volume over `/srv/app/istota/data` | `/data/repos/<user>` | The user's repositories, at the same path on both sides |
 
-The credential proxy has no forge token to give unless `[devbox] forge_users` names the user. Then any code in that devbox can read the token.
+The credential proxy has no forge token to give unless `[devbox] forge_users` names the user. Then it gives the tokens of that user's own Git accounts, and any code in that devbox can read them. It reads the accounts on every connection, so a change to one needs no restart.
+
+A commit made inside a devbox carries the name and email from the repository's Git configuration, or `Istota Agent` from the image. The name and email a user set for their commits apply to the task's own `git`, not in the devbox.
 
 `/data/repos/<user>` has to be a folder inside `/data`. If it is a link to a place outside, Docker refuses to start that devbox. Removing the `devbox-state-…` volume does not remove the repositories.
 

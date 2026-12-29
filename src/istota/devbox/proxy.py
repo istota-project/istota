@@ -5,8 +5,8 @@ for git credentials and forge tokens. The protocol is in
 ``src/istota/devbox/proxy_protocol.py``.
 
 Three actions: ``ping``, ``git_credential`` (get/store/erase), and
-``forge_token``. Every one of them answers out of the context held in
-memory — the daemon makes no outbound requests of its own.
+``forge_token``. Every one of them answers out of the connection's context —
+the daemon makes no outbound requests of its own.
 
 **Who a caller is, is which socket it reached.** Each listener is bound for
 one user and answers as that user, fixed when it is bound; nothing in a
@@ -33,13 +33,17 @@ paginates), so the container now runs the real ``gh`` / ``glab`` behind
 ``forge_cli.py`` and asks here only for the token.
 
 **A devbox gets no forge credential unless ``[devbox] forge_users`` names its
-user** (#887). Both token-bearing actions return the raw value, the configured
-tokens are the operator's and shared by every user, and any process in the box
-can write to this socket, so a build script or a dependency's install hook could
-take the token away. A task's own ``git``, ``gh`` and ``glab`` run in the sandbox
-behind the credential broker and are unaffected; builds are what reach the
-devbox. Naming a user accepts that their box can read the token, and the
-boundary left for them is its scope.
+user** (#887). Both token-bearing actions return the raw value and any process
+in the box can write to this socket, so a build script or a dependency's install
+hook could take the token away. A task's own ``git``, ``gh`` and ``glab`` run in
+the sandbox behind the credential broker and are unaffected; builds are what
+reach the devbox. Naming a user accepts that their box can read the token, and
+the boundary left for them is its scope.
+
+The tokens are the user's own Git accounts (``credentials/forge_accounts.py``),
+an admin or not, with or without the ``develop`` permission, and never the
+operator's. They are read for each connection, so a change on the Connections
+page needs no restart. The process needs ``ISTOTA_SECRET_KEY`` for that.
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from istota.credentials.forge_accounts import load_accounts, with_forge_accounts
 from istota.devbox.proxy_protocol import (
     ACTION_FORGE_TOKEN,
     ACTION_GIT_CREDENTIAL,
@@ -72,6 +77,7 @@ from istota.devbox.proxy_protocol import (
     encode_response,
 )
 from istota.lib.https_endpoint import https_host_port
+from istota.sandbox.developer_scope import Owner
 
 logger = logging.getLogger("istota.devbox.proxy")
 audit_logger = logging.getLogger("istota.devbox.proxy.audit")
@@ -84,10 +90,7 @@ audit_logger.setLevel(logging.INFO)
 
 @dataclass(frozen=True)
 class DevboxProxyContext:
-    """Per-user runtime context for the proxy daemon.
-
-    Held in memory for the lifetime of the listener. Tokens are loaded
-    once at startup; rotation is a restart of whatever runs the listener.
+    """What one connection is answered from, made by :func:`build_context`.
 
     No HTTP client and no timeout: since ``forge_token`` replaced the two
     REST actions the daemon answers every request out of these fields and
@@ -270,7 +273,11 @@ def _no_token_error(provider: str, ctx: DevboxProxyContext) -> str:
             f"this devbox has no {provider} credential: the operator has not "
             f"added {ctx.user_id!r} to [devbox] forge_users",
         )
-    return encode_error(ERR_NO_TOKEN, f"no token configured for {provider}")
+    return encode_error(
+        ERR_NO_TOKEN,
+        f"no token for {provider}: {ctx.user_id!r} has no {provider} account that can be "
+        "used. They connect one in Settings > Connections",
+    )
 
 
 # ---- Action handlers -------------------------------------------------------
@@ -379,9 +386,9 @@ async def handle_forge_token(request: dict, ctx: DevboxProxyContext) -> str:
     file in the image, and re-deciding it on this side would mean parsing
     an argv the proxy never sees.
 
-    The configured URL rides along with the token. The devbox image is built
-    once and shared by every user, so its baked policy cannot name a per-user
-    ``gitlab_url``; without this the wrapper leaves ``GITLAB_HOST`` unset and
+    The account's URL rides along with the token. The devbox image is built
+    once and shared by every user, so its baked policy cannot name a user's
+    server; without this the wrapper leaves ``GITLAB_HOST`` unset and
     glab sends a self-hosted token to gitlab.com. This daemon is per-user and
     already hands over the token, so it is the right place to answer from.
 
@@ -454,6 +461,14 @@ _RETIRED_ACTIONS = {
 # fan-out from the shims).
 MAX_CONCURRENT_CONNECTIONS: int = 32
 
+# The accounts are read on the daemon's shared thread pool, and decrypting one
+# is deliberately slow, so one devbox gets a few reads at a time. A read ends by
+# itself at the lock wait; the limit is what a connection waits, turn included,
+# so a database that does not answer cannot keep every connection.
+MAX_CONCURRENT_READS: int = 4
+CONTEXT_TIMEOUT_SECONDS: float = 5.0
+_DB_LOCK_WAIT_MS = 2000
+
 
 async def handle_connection(
     reader: asyncio.StreamReader,
@@ -463,8 +478,8 @@ async def handle_connection(
     """Read one request, dispatch, write one response, close.
 
     Errors at any layer collapse into the canonical structured envelope —
-    the client always sees JSON. There is no peer check: ``ctx`` is the
-    listener's, so a caller is whoever this socket's user is.
+    the client always sees JSON. There is no peer check: ``ctx`` is for the
+    listener's user, so a caller is whoever this socket's user is.
     """
     try:
         try:
@@ -535,23 +550,53 @@ async def _write_line(writer: asyncio.StreamWriter, line: str) -> None:
 # ---- Daemon entry point ----------------------------------------------------
 
 
-async def build_context(user_id: str, config) -> DevboxProxyContext:
-    """Build a DevboxProxyContext from a loaded Config.
+def _may_have_accounts(user_id: str, config) -> bool:
+    return user_id in config.devbox.forge_users
 
-    A user outside ``[devbox] forge_users`` gets a context with no tokens, so
-    no action on their socket has one to return.
-    """
-    dev = config.developer
-    forge_users = getattr(getattr(config, "devbox", None), "forge_users", None) or []
-    granted = user_id in forge_users
+
+def _context(user_id: str, config, accounts) -> DevboxProxyContext:
+    dev = with_forge_accounts(config, accounts).developer
     return DevboxProxyContext(
         user_id=user_id,
-        gitlab_token=(getattr(dev, "gitlab_token", "") or "") if granted else "",
-        github_token=(getattr(dev, "github_token", "") or "") if granted else "",
-        forge_granted=granted,
-        gitlab_url=getattr(dev, "gitlab_url", "https://gitlab.com") or "https://gitlab.com",
-        github_url=getattr(dev, "github_url", "https://github.com") or "https://github.com",
+        gitlab_token=dev.gitlab_token,
+        github_token=dev.github_token,
+        forge_granted=_may_have_accounts(user_id, config),
+        gitlab_url=dev.gitlab_url,
+        github_url=dev.github_url,
     )
+
+
+def build_context(user_id: str, config) -> DevboxProxyContext:
+    """The context with the user's Git accounts as they are now. Blocks on the database.
+
+    For a user in ``[devbox] forge_users``; :func:`_connection_context` asks first.
+    """
+    from istota import db
+
+    if not db.database_present(config.db_path):
+        return _context(user_id, config, {})
+    with db.get_db(config.db_path, busy_timeout_ms=_DB_LOCK_WAIT_MS) as conn:
+        accounts = load_accounts(config, Owner("user", user_id), connection=conn)
+    return _context(user_id, config, accounts)
+
+
+async def _connection_context(
+    user_id: str, config, reads: asyncio.Semaphore,
+) -> DevboxProxyContext:
+    """The context for one connection. Without tokens when the accounts cannot be read.
+
+    ``load_accounts`` logs a row or a table it cannot read; this logs the rest.
+    """
+    if _may_have_accounts(user_id, config):
+        try:
+            async with asyncio.timeout(CONTEXT_TIMEOUT_SECONDS), reads:
+                return await asyncio.to_thread(build_context, user_id, config)
+        except Exception as exc:
+            logger.error(
+                "devbox_proxy could not read the Git accounts, none given user_id=%s error=%s",
+                user_id, type(exc).__name__,
+            )
+    return _context(user_id, config, {})
 
 
 def _socket_dir(config) -> Path:
@@ -582,8 +627,8 @@ class Listener:
     server: asyncio.AbstractServer
 
 
-async def _bind(ctx: DevboxProxyContext, sock_path: Path) -> asyncio.AbstractServer:
-    """Bind ``sock_path`` for ``ctx``'s user and return the listening server."""
+async def _bind(user_id: str, config, sock_path: Path) -> asyncio.AbstractServer:
+    """Bind ``sock_path`` for ``user_id`` and return the listening server."""
     # 0o750 explicitly rather than through the umask. The devbox reaches it
     # as the same uid in the stack, and through the istota group on bare
     # metal; nobody else needs to traverse it.
@@ -597,6 +642,7 @@ async def _bind(ctx: DevboxProxyContext, sock_path: Path) -> asyncio.AbstractSer
         sock_path.unlink()
 
     connection_sem = asyncio.Semaphore(MAX_CONCURRENT_CONNECTIONS)
+    reads = asyncio.Semaphore(MAX_CONCURRENT_READS)
 
     async def _client_callback(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -618,6 +664,7 @@ async def _bind(ctx: DevboxProxyContext, sock_path: Path) -> asyncio.AbstractSer
                     pass
             return
         async with connection_sem:
+            ctx = await _connection_context(user_id, config, reads)
             await handle_connection(reader, writer, ctx)
 
     # Tighten the umask so start_unix_server() creates the socket inode
@@ -636,8 +683,8 @@ async def _bind(ctx: DevboxProxyContext, sock_path: Path) -> asyncio.AbstractSer
         os.umask(previous_umask)
     os.chmod(str(sock_path), 0o660)
     logger.info(
-        "devbox_proxy listening user_id=%s socket=%s providers=%s",
-        ctx.user_id, sock_path, ",".join(ctx.providers) or "none",
+        "devbox_proxy listening user_id=%s socket=%s forge_accounts=%s",
+        user_id, sock_path, "own" if _may_have_accounts(user_id, config) else "none",
     )
     return server
 
@@ -676,10 +723,9 @@ async def start_listeners(config, users: list[str] | None = None) -> list[Listen
                 "under %s", user_id, root,
             )
             continue
-        ctx = await build_context(user_id, config)
         sock_path = user_dir / "sock"
         try:
-            server = await _bind(ctx, sock_path)
+            server = await _bind(user_id, config, sock_path)
         except OSError:
             logger.exception("devbox_proxy could not bind %s", sock_path)
             continue
@@ -734,11 +780,10 @@ async def serve(
     Returns when the server is stopped (cancelled). Cleans up the socket
     file on the way out.
     """
-    ctx = await build_context(user_id, config)
     audit_log_path = getattr(config.developer, "devbox_proxy_audit_log", "") or ""
     configure_audit_log(audit_log_path or None)
     sock_path = socket_path or _default_socket_path(user_id, config)
-    server = await _bind(ctx, sock_path)
+    server = await _bind(user_id, config, sock_path)
 
     # SIGTERM cleanup: systemd sends SIGTERM on stop. Without an explicit
     # handler asyncio surfaces it as KeyboardInterrupt only on the main

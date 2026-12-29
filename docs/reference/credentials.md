@@ -218,7 +218,7 @@ The name of a proxy's refusal is in the `X-Istota-Refused` header of the answer.
 - A compressed request, a compressed answer to a request that carried a value, trailers and protocol upgrades are refused on such a site.
 - Values are removed from what the site answers, up to a point. A site that sends a credential back in a changed form can still show it to the task. Do not give access to a site that repeats what it was sent.
 - A credential for something other than a web request cannot be a placeholder. It needs a skill, or "Tasks may read the secret".
-- The devbox is outside it. An admin named in `[devbox] forge_users` has the forge tokens there as plain values.
+- The devbox is outside it. A user named in `[devbox] forge_users` has the tokens of their own Git accounts there as plain values.
 
 `istota doctor --only security.credential_broker` reports whether it works, and how many credentials of each user no task can use, for want of a site or of access. The [settings](configuration/security.md#securitycredential_broker) say when it is on.
 

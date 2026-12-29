@@ -512,9 +512,8 @@ TOKEN_READERS = {
     # Each is handed a config that `with_forge_accounts` made for the task's user.
     "credentials/broker/bindings.py:forge_bindings",
     "skills/developer/__init__.py:setup_env",
-    # Still the operator's, until a devbox has its own user's account (spec stage 7).
-    "devbox/proxy.py:build_context",
-    # What `build_context` put in its own object.
+    # It makes the overlay itself, for the devbox's user, and answers from it.
+    "devbox/proxy.py:_context",
     "devbox/proxy.py:providers",
     "devbox/proxy.py:handle_git_credential",
     "devbox/proxy.py:handle_forge_token",

@@ -16,34 +16,49 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import stat
 import tempfile
+import threading
+import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from istota.config import DevboxConfig, load_config
+from istota import db
+from istota.config import Config, DevboxConfig, DeveloperConfig, load_config
+from istota.credentials import forge_accounts
 from istota.devbox import proxy
+from istota.sandbox.developer_scope import Owner
+
+
+@pytest.fixture(autouse=True)
+def _key(monkeypatch):
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
 
 
 def _config(
     sock_dir: Path, users: list[str], *, forge_users: list[str] | None = None, **developer,
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        developer=SimpleNamespace(
-            devbox_proxy_enabled=True,
-            devbox_proxy_socket_dir=str(sock_dir),
-            devbox_proxy_audit_log="",
-            github_token=developer.get("github_token", "gh-token"),
-            gitlab_token=developer.get("gitlab_token", ""),
-            github_url="https://github.com",
-            gitlab_url="https://gitlab.com",
-        ),
-        devbox=SimpleNamespace(
-            enabled=True, users=list(users), forge_users=list(forge_users or []),
-        ),
+) -> Config:
+    return Config(
+        db_path=sock_dir / "istota.db",
+        developer=DeveloperConfig(devbox_proxy_socket_dir=str(sock_dir), **developer),
+        devbox=DevboxConfig(enabled=True, users=list(users), forge_users=list(forge_users or [])),
     )
+
+
+def _connect(config, user, forge, token, url=None):
+    """A stored account, written past the checks and the DNS lookup of a save."""
+    account = {"url": url or f"https://{forge}.com", "token": token}
+    if not config.db_path.exists():
+        db.init_db(config.db_path)
+    with db.get_db(config.db_path) as conn:
+        forge_accounts._write(conn, Owner("user", user), forge, account, user)
+
+
+def _disconnect(config, user, forge):
+    with db.get_db(config.db_path) as conn:
+        forge_accounts.delete_account(conn, config, Owner("user", user), forge, actor=user)
 
 
 @pytest.fixture
@@ -186,32 +201,149 @@ class TestOneListenerPerUser:
         finally:
             await proxy.stop_listeners(listeners)
 
-    async def test_forge_users_grants_only_the_user_it_names(self, sock_dir):
-        listeners = await proxy.start_listeners(
-            _config(sock_dir, ["alice", "bob"], forge_users=["alice"], github_token="gh-operator")
-        )
-        request = {"action": "forge_token", "provider": "github"}
+    async def test_an_unlisted_users_own_account_stays_out_of_their_devbox(self, sock_dir):
+        config = _config(sock_dir, ["alice", "bob"], forge_users=["alice"], github_token="gh-operator")
+        for user in ("alice", "bob"):
+            _connect(config, user, "github", f"{user}-token")
+        listeners = await proxy.start_listeners(config)
         try:
-            alice = await _ask(sock_dir / "alice" / "sock", request)
-            bob = await _ask(sock_dir / "bob" / "sock", request)
-            assert alice["ok"] is True
-            assert alice["token"] == "gh-operator"
-            assert bob["ok"] is False
-            assert "token" not in bob
+            alice = await _ask(sock_dir / "alice" / "sock", GITHUB)
+            assert (alice["ok"], alice["token"]) == (True, "alice-token")
+            bob = await _ask(sock_dir / "bob" / "sock", GITHUB)
+            assert (bob["ok"], bob["error"]) == (False, "forge_not_granted")
         finally:
             await proxy.stop_listeners(listeners)
 
-    async def test_the_config_loader_reads_forge_users(self, sock_dir, tmp_path):
+    def test_the_config_loader_reads_forge_users(self, tmp_path):
         toml = tmp_path / "config.toml"
-        toml.write_text(
-            f'[developer]\ngithub_token = "gh-operator"\ndevbox_proxy_socket_dir = "{sock_dir}"\n'
-            '[devbox]\nenabled = true\nusers = ["alice", "bob"]\nforge_users = ["bob"]\n'
-        )
-        config = load_config(toml)
-        assert config.devbox.forge_users == ["bob"]
-        assert (await proxy.build_context("alice", config)).github_token == ""
-        assert (await proxy.build_context("bob", config)).github_token == "gh-operator"
+        toml.write_text('[devbox]\nenabled = true\nusers = ["alice", "bob"]\nforge_users = ["bob"]\n')
+        assert load_config(toml).devbox.forge_users == ["bob"]
         assert DevboxConfig().forge_users == []
+
+
+GITHUB = {"action": "forge_token", "provider": "github"}
+GITLAB = {"action": "forge_token", "provider": "gitlab"}
+
+
+def _credential(host):
+    return {"action": "git_credential", "op": "get", "input": f"protocol=https\nhost={host}\n\n"}
+
+
+@pytest.fixture
+async def alice(sock_dir):
+    """alice, in `forge_users`: her config and a function that asks her listener."""
+    config = _config(
+        sock_dir, ["alice"], forge_users=["alice"], gitlab_token="gl-operator",
+        gitlab_url="https://git.operator.example", github_token="gh-operator",
+    )
+    listeners = await proxy.start_listeners(config)
+
+    async def ask(request):
+        return await _ask(sock_dir / "alice" / "sock", request)
+
+    yield config, ask
+    await proxy.stop_listeners(listeners)
+
+
+class TestTheUsersOwnAccount:
+    """A listed user's devbox has that user's accounts, read for each connection."""
+
+    async def test_no_account_is_no_token_and_never_the_operators(self, alice):
+        config, ask = alice
+        db.init_db(config.db_path)
+        for request in (GITHUB, GITLAB, _credential("github.com"), _credential("git.operator.example")):
+            reply = await ask(request)
+            assert (reply["ok"], reply["error"]) == (False, "no_token")
+            assert "operator" not in reply["message"]
+        assert "Settings > Connections" in (await ask(GITLAB))["message"]
+        assert (await ask({"action": "ping"}))["providers"] == []
+
+    async def test_the_token_comes_with_the_accounts_own_address(self, alice):
+        config, ask = alice
+        _connect(config, "alice", "gitlab", "alice-token", "https://git.alice.example:8443")
+        reply = await ask(GITLAB)
+        assert (reply["token"], reply["url"]) == ("alice-token", "https://git.alice.example:8443")
+        assert "password=alice-token\n" in (await ask(_credential("git.alice.example:8443")))["stdout"]
+        refused = await ask(_credential("git.operator.example"))
+        assert (refused["ok"], refused["error"]) == (False, "no_token")
+
+    async def test_it_needs_neither_admin_nor_the_develop_permission(self, alice):
+        config, ask = alice
+        config.admin_users = {"somebody-else"}
+        _connect(config, "alice", "github", "alice-token")
+        assert not config.is_admin("alice")
+        assert (await ask(GITHUB))["token"] == "alice-token"
+
+    async def test_a_change_needs_no_restart(self, alice):
+        config, ask = alice
+        _connect(config, "alice", "github", "first")
+        assert (await ask(GITHUB))["token"] == "first"
+        _connect(config, "alice", "github", "second")
+        assert (await ask(GITHUB))["token"] == "second"
+        _disconnect(config, "alice", "github")
+        assert (await ask(GITHUB))["error"] == "no_token"
+
+    async def test_another_users_account_is_not_theirs(self, alice):
+        config, ask = alice
+        _connect(config, "bob", "github", "bob-token")
+        assert (await ask(GITHUB))["error"] == "no_token"
+
+    @pytest.mark.parametrize("damage", ["row", "table", "file"])
+    async def test_what_cannot_be_read_is_no_token_and_one_line(self, alice, caplog, damage):
+        config, ask = alice
+        _connect(config, "alice", "github", "alice-token")
+        if damage == "file":
+            config.db_path.write_bytes(b"not a database, " * 400)
+        else:
+            with db.get_db(config.db_path) as conn:
+                conn.execute("UPDATE forge_accounts SET sealed = 'spoiled'" if damage == "row"
+                             else "DROP TABLE forge_accounts")
+        with caplog.at_level(logging.WARNING):
+            assert (await ask(GITHUB))["error"] == "no_token"
+        lines = [r.getMessage() for r in caplog.records]
+        assert len(lines) == 1 and "alice" in lines[0]
+        assert "alice-token" not in caplog.text and "spoiled" not in caplog.text
+        assert (await ask({"action": "ping"}))["ok"] is True
+
+    async def test_a_read_that_hangs_gives_its_connections_back(self, alice, monkeypatch, caplog):
+        config, ask = alice
+        _connect(config, "alice", "github", "alice-token")
+        release = threading.Event()
+        real = proxy.build_context
+        monkeypatch.setattr(proxy, "build_context", lambda *args: release.wait(20) and real(*args))
+        monkeypatch.setattr(proxy, "CONTEXT_TIMEOUT_SECONDS", 0.2)
+        try:
+            started = time.monotonic()
+            replies = await asyncio.gather(*(ask(GITHUB) for _ in range(10)))
+            assert time.monotonic() - started < 3
+            assert {reply["error"] for reply in replies} == {"no_token"}
+            assert "alice-token" not in caplog.text
+        finally:
+            release.set()
+        monkeypatch.setattr(proxy, "build_context", real)
+        assert (await ask(GITHUB))["token"] == "alice-token"
+
+    async def test_the_start_names_who_may_have_one_and_reads_nothing(self, sock_dir, caplog, monkeypatch):
+        monkeypatch.setattr(proxy, "build_context", lambda *args: pytest.fail("read at start"))
+        with caplog.at_level(logging.INFO, logger="istota.devbox.proxy"):
+            listeners = await proxy.start_listeners(
+                _config(sock_dir, ["alice", "bob"], forge_users=["alice"]))
+            await proxy.stop_listeners(listeners)
+        lines = [r.getMessage() for r in caplog.records if "listening" in r.getMessage()]
+        assert ["forge_accounts=own" in line for line in lines] == [True, False]
+
+    async def test_the_single_user_entry_point_reads_them_too(self, sock_dir):
+        config = _config(sock_dir, [], forge_users=["alice"])
+        path = sock_dir / "alice" / "sock"
+        server = asyncio.create_task(proxy.serve("alice", config, socket_path=path))
+        try:
+            await _wait_for(path)
+            _connect(config, "alice", "github", "alice-token")
+            assert (await _ask(path, GITHUB))["token"] == "alice-token"
+        finally:
+            server.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await server
 
 
 class TestTheDaemonDecidesWhetherToRunThem:
