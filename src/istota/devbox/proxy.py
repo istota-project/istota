@@ -4,9 +4,8 @@ Listens on one Unix socket per devbox user and answers structured requests
 for git credentials and forge tokens. The protocol is in
 ``src/istota/devbox/proxy_protocol.py``.
 
-Three actions: ``ping``, ``git_credential`` (get/store/erase), and
-``forge_token``. Every one of them answers out of the connection's context —
-the daemon makes no outbound requests of its own.
+Four actions: ``ping``, ``git_credential`` (get/store/erase), ``forge_token``
+and ``commit_identity``. The daemon makes no outbound requests of its own.
 
 **Who a caller is, is which socket it reached.** Each listener is bound for
 one user and answers as that user, fixed when it is bound; nothing in a
@@ -44,6 +43,10 @@ The tokens are the user's own Git accounts (``credentials/forge_accounts.py``),
 an admin or not, with or without the ``develop`` permission, and never the
 operator's. They are read for each connection, so a change on the Connections
 page needs no restart. The process needs ``ISTOTA_SECRET_KEY`` for that.
+
+``commit_identity`` gives the name and email for the user's commits. It is no
+secret and does not ask ``forge_users``: the rule is a task's own, that the user
+may do development.
 """
 
 from __future__ import annotations
@@ -54,12 +57,20 @@ import os
 import signal
 import time
 import urllib.parse
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from istota.credentials.forge_accounts import load_accounts, with_forge_accounts
+from istota.credentials.forge_accounts import (
+    CommitIdentity,
+    commit_identity,
+    load_accounts,
+    with_forge_accounts,
+)
 from istota.devbox.proxy_protocol import (
+    ACTION_COMMIT_IDENTITY,
     ACTION_FORGE_TOKEN,
     ACTION_GIT_CREDENTIAL,
     ACTION_PING,
@@ -77,7 +88,7 @@ from istota.devbox.proxy_protocol import (
     encode_response,
 )
 from istota.lib.https_endpoint import https_host_port
-from istota.sandbox.developer_scope import Owner
+from istota.sandbox.developer_scope import Owner, developer_scope
 
 logger = logging.getLogger("istota.devbox.proxy")
 audit_logger = logging.getLogger("istota.devbox.proxy.audit")
@@ -103,6 +114,8 @@ class DevboxProxyContext:
     gitlab_url: str
     github_url: str
     forge_granted: bool = True
+    # Read when it is asked for, so that no other action opens the database for it.
+    load_identity: Callable[[], Awaitable[CommitIdentity | None]] | None = None
 
     @property
     def providers(self) -> list[str]:
@@ -426,6 +439,22 @@ async def handle_forge_token(request: dict, ctx: DevboxProxyContext) -> str:
     return encode_response(ok=True, token=token, url=url)
 
 
+async def handle_commit_identity(request: dict, ctx: DevboxProxyContext) -> str:
+    """The name and email for the user's commits, both empty when there are none.
+
+    The audit line says only whether there were.
+    """
+    start = time.perf_counter()
+    identity = await ctx.load_identity() if ctx.load_identity else None
+    _audit(
+        user_id=ctx.user_id, action=ACTION_COMMIT_IDENTITY,
+        result="ok" if identity else "none", dur_ms=_elapsed_ms(start),
+    )
+    if identity is None:
+        return encode_response(ok=True, name="", email="")
+    return encode_response(ok=True, name=identity.name, email=identity.email)
+
+
 # ---- Connection dispatch ---------------------------------------------------
 
 
@@ -433,6 +462,7 @@ _ACTION_HANDLERS = {
     ACTION_PING: handle_ping,
     ACTION_GIT_CREDENTIAL: handle_git_credential,
     ACTION_FORGE_TOKEN: handle_forge_token,
+    ACTION_COMMIT_IDENTITY: handle_commit_identity,
 }
 
 # Actions this daemon used to answer, kept only as a diagnosis.
@@ -599,6 +629,32 @@ async def _connection_context(
     return _context(user_id, config, {})
 
 
+def read_commit_identity(user_id: str, config) -> CommitIdentity | None:
+    """The identity a task of this user commits with. Blocks on the database."""
+    from istota import db
+
+    if not db.database_present(config.db_path):
+        return None
+    with db.get_db(config.db_path, busy_timeout_ms=_DB_LOCK_WAIT_MS) as conn:
+        scope = developer_scope(config, conn, user_id)
+        return None if scope is None else commit_identity(config, scope.owner, connection=conn)
+
+
+async def _load_identity(
+    user_id: str, config, reads: asyncio.Semaphore,
+) -> CommitIdentity | None:
+    """The identity now, or None when it cannot be read."""
+    try:
+        async with asyncio.timeout(CONTEXT_TIMEOUT_SECONDS), reads:
+            return await asyncio.to_thread(read_commit_identity, user_id, config)
+    except Exception as exc:
+        logger.error(
+            "devbox_proxy could not read the commit identity, none given user_id=%s error=%s",
+            user_id, type(exc).__name__,
+        )
+        return None
+
+
 def _socket_dir(config) -> Path:
     return Path(getattr(config.developer, "devbox_proxy_socket_dir", "/var/run/istota"))
 
@@ -665,7 +721,8 @@ async def _bind(user_id: str, config, sock_path: Path) -> asyncio.AbstractServer
             return
         async with connection_sem:
             ctx = await _connection_context(user_id, config, reads)
-            await handle_connection(reader, writer, ctx)
+            identity = partial(_load_identity, user_id, config, reads)
+            await handle_connection(reader, writer, replace(ctx, load_identity=identity))
 
     # Tighten the umask so start_unix_server() creates the socket inode
     # already at mode 0o660 — closes the window where a fast-reconnecting

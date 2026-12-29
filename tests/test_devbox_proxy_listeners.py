@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from istota import db
+from istota import db, permissions
 from istota.config import Config, DevboxConfig, DeveloperConfig, load_config
 from istota.credentials import forge_accounts
 from istota.devbox import proxy
@@ -344,6 +344,80 @@ class TestTheUsersOwnAccount:
             server.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await server
+
+
+IDENTITY = {"action": "commit_identity"}
+
+
+class TestTheCommitIdentity:
+    """The name and email for commits, for whoever a task of theirs would give them to."""
+
+    @pytest.fixture
+    async def box(self, sock_dir):
+        """alice is no admin, may develop and has no forge grant. bob has all of hers too."""
+        config = _config(sock_dir, ["alice", "bob"], enabled=True, repos_dir=str(sock_dir / "repos"))
+        config.admin_users = {"somebody-else"}
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            for user in ("alice", "bob"):
+                permissions.grant(conn, "user", user, "develop", by="somebody-else")
+                forge_accounts.save_identity(
+                    conn, Owner("user", user), f"{user} O'Neil", f"{user}@example.com", actor=user)
+        listeners = await proxy.start_listeners(config)
+
+        async def ask(user="alice", /, **fields):
+            reply = await _ask(sock_dir / user / "sock", IDENTITY | fields)
+            assert reply.pop("ok") is True, reply
+            return reply
+
+        yield config, ask
+        await proxy.stop_listeners(listeners)
+
+    async def test_it_is_the_sockets_own_user_without_a_forge_grant(self, box, monkeypatch, caplog):
+        _, ask = box
+        monkeypatch.setattr(proxy, "build_context", lambda *args: pytest.fail("tokens were read"))
+        with caplog.at_level(logging.INFO):
+            for user in ("alice", "bob"):
+                reply = await ask(user, user="mallory", user_id="alice", owner="alice")
+                assert reply == {"name": f"{user} O'Neil", "email": f"{user}@example.com"}
+        audited = [r.getMessage() for r in caplog.records if "action=commit_identity" in r.getMessage()]
+        assert ["result=ok" in line for line in audited] == [True, True]
+        assert "O'Neil" not in caplog.text and "@example.com" not in caplog.text
+
+    @pytest.mark.parametrize("why", [
+        "not set", "may not develop", "forge grant alone", "development off", "row", "table", "file",
+    ])
+    async def test_otherwise_there_is_none(self, box, why, caplog):
+        config, ask = box
+        assert (await ask())["name"]
+        if why == "forge grant alone":
+            config.devbox.forge_users.append("alice")
+        if why == "development off":
+            config.developer.enabled = False
+        if why == "file":
+            config.db_path.write_bytes(b"not a database, " * 400)
+        else:
+            with db.get_db(config.db_path) as conn:
+                if why == "not set":
+                    forge_accounts.delete_identity(conn, Owner("user", "alice"))
+                elif why in ("may not develop", "forge grant alone"):
+                    permissions.revoke(conn, "user", "alice", "develop")
+                elif why == "row":
+                    conn.execute("UPDATE forge_accounts SET sealed = 'spoiled'")
+                elif why == "table":
+                    conn.execute("DROP TABLE forge_accounts")
+        assert await ask() == {"name": "", "email": ""}
+        assert "O'Neil" not in caplog.text and "@example.com" not in caplog.text
+
+    async def test_a_read_that_hangs_is_none(self, box, monkeypatch):
+        _, ask = box
+        release = threading.Event()
+        monkeypatch.setattr(proxy, "read_commit_identity", lambda *args: release.wait(20))
+        monkeypatch.setattr(proxy, "CONTEXT_TIMEOUT_SECONDS", 0.05)
+        try:
+            assert await ask() == {"name": "", "email": ""}
+        finally:
+            release.set()
 
 
 class TestTheDaemonDecidesWhetherToRunThem:

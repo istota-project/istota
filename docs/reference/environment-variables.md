@@ -283,7 +283,7 @@ Skills add these, which are addresses, names and settings and not credentials. E
 | `GITHUB_URL`, `GITHUB_DEFAULT_OWNER`, `GITHUB_REVIEWER` | `developer` | The same, with `GITHUB_URL` |
 | `DEVELOPER_AUTHOR_CREDIT` | `developer` | `[developer] author_credit` |
 
-None of this goes into a devbox: a command there has the container's own environment.
+None of this goes into a devbox: a command there has the container's own environment, plus `GIT_CONFIG_*` for the user's commit name and email.
 
 The developer skill also sets `GIT_CONFIG_*`, which give git its credential helpers and, when the user has set a name and email for commits, `user.name` and `user.email`. The `gh` and `glab` wrappers set `GH_HOST` and `GITLAB_HOST` for the program they start.
 

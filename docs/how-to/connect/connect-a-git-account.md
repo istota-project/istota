@@ -36,7 +36,7 @@ The token is stored encrypted, and the web app never shows it again. Your tasks 
 
 ## Put your name on the commits
 
-Choose Set next to Commit identity, and enter the name and email for the commits your tasks make. Use an email that the server knows, or it does not show the commits as yours. Without this, a task chooses the author itself. A repository that sets an author of its own keeps it.
+Choose Set next to Commit identity, and enter the name and email for the commits your tasks make, also in your devbox if you have one. Use an email that the server knows, or it does not show the commits as yours. Without this, a task chooses the author itself. They replace `user.name` and `user.email` in a repository's own Git configuration. Only its `author.name` and `author.email` are kept.
 
 ## Check that it works
 
