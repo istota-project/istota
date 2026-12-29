@@ -149,6 +149,9 @@
     align-items: stretch;
     gap: var(--space-3);
   }
+  .alias-mail p {
+    margin: 0;
+  }
   .alias-mail > :global(.btn) {
     align-self: flex-start;
   }

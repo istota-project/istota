@@ -509,7 +509,12 @@ const user = {
   // How the bot is reachable outside the web UI. `email` is null on an
   // instance with email switched off, which drops the dashboard's email tip.
   contact: {
-    email: MOCK_MAIL === 'no-mailbox' ? null : 'istota+carol@bot.example.com',
+    email:
+      MOCK_MAIL === 'no-mailbox'
+        ? null
+        : /aliases/.test(MOCK_MAIL)
+          ? 'carol@bot.example.com'
+          : 'istota+carol@bot.example.com',
     talk: true,
   } as { email: string | null; talk: boolean },
   // Present only when the instance runs [web] token_storage = "encrypted";
