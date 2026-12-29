@@ -87,7 +87,17 @@ The argument is one line, at most 500 characters, saying what you will do once t
 2. Take no action in that turn. The user's yes runs the task again, and that run does the work.
 3. If the verb answers `not_recorded`, or fails, ask in prose anyway, with the request placed as described above.
 
-`recorded` means the task waits for the user's answer whatever your wording, in a scheduled job too. One call per answer is enough. Run it only for a real request for approval: not for an offer of more help ("Want me to look at the other folder too?"), and not for a question that asks for information ("Which Sam did you mean?").
+`recorded` means the task waits for the user's answer whatever your wording, in a scheduled job too. One call per answer is enough.
+
+One test decides whether to declare: would a yes make you create, change, send or delete something you can name? If so, declare it, because the user then gets buttons to answer with and the yes is tied to that action. If not, just ask: an offer to look, read, compare or explain ("Want me to look at the other folder too?") and a question that asks for information ("Which Sam did you mean?") are plain text.
+
+When the action is an optional extra on top of work you have finished in this turn ("I saved the plan. Want me to file both bumps as issues?"), add `--extra`:
+
+```bash
+istota-skill sensitive_actions ask --extra "File both version bumps as issues"
+```
+
+What you already did in the turn is then kept even if the user never answers. Leave `--extra` out when the answer is waiting for approval of the task itself: what the turn wrote is then held until the yes. Don't declare an extra in a scheduled job, a briefing or a room other people read. Nothing is held there, so your offer stays plain text in the answer.
 
 The user sees the action you declare above the Approve button and in the question on their phone, and a yes runs the task again told that this action, and only this one, was approved. So name exactly one action in the ask, the one a yes will carry out. When you offer alternatives (keep one file or delete all six), name the default in the ask and list the others in prose; the user picks another by typing it, which starts a new turn.
 

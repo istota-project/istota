@@ -60,6 +60,13 @@ class TestRecording:
         assert "Do not take the action" in out["next"]
         assert json.loads(_marker(deferred_dir).read_text()) == [{"action": "Delete x"}]
 
+    def test_an_extra_says_so_in_the_marker(self, deferred_dir, capsys):
+        out = _run_ok(capsys, "--extra", "File both as issues")
+        assert out["status"] == "recorded"
+        assert json.loads(_marker(deferred_dir).read_text()) == [
+            {"action": "File both as issues", "extra": True},
+        ]
+
     def test_a_second_ask_appends(self, deferred_dir, capsys):
         _run_ok(capsys, "Delete x")
         _run_ok(capsys, "Delete y")

@@ -131,9 +131,13 @@ Back in the scheduler, the result is handled in one transaction.
 
 Three rules, in this order:
 
-- **A declared ask.** The model ran `istota-skill sensitive_actions ask`, which leaves a marker. `consume_declared_ask` reads and removes it right after the run, failed runs included, so that no later attempt finds it. It parks the task whatever the answer says, on any surface that can hold a task, for scheduled jobs too.
+- **A declared ask.** The model ran `istota-skill sensitive_actions ask`, which leaves a marker. `consume_declared_ask` reads and removes it right after the run, failed runs included, so that no later attempt finds it. It parks the task whatever the answer says, on any surface that can hold a task, for scheduled jobs too. With `--extra` the action is an optional addition to finished work, and it parks only where an offer does, as below.
 - **The wording.** `asks_for_confirmation` matches a request for confirmation in the last paragraph. If that paragraph is a draft or a list, the paragraph above it counts when it ends in `?` or `:`. Quoted text, code fences and inline code are skipped.
-- **The classifier.** For an answer somebody is waiting for, a small model decides when a question in the last two paragraphs names an action (`approval_question_candidate`).
+- **The classifier.** For an answer somebody is waiting for, a small model decides when a question in the last two paragraphs names an action or offers to do something, such as "Want me to file both?" (`approval_question_candidate`). It is asked one thing: would a yes make the assistant create, change, send or delete something it can name?
+
+A list of sources at the end of an answer is skipped, so the paragraph above it counts as the last one.
+
+An offer is held only where the question is asked in place. In a shared room the question goes to one person in private, and the answer with it, so an offer there stays in the answer as text. So does one in an answer to mail, where the park would hold the reply. What the turn wrote is applied when it parks on an offer that was declared with `--extra` or found by the classifier. For any other approval it waits for the yes.
 
 `db.confirm_task` puts a confirmed task back to `pending` with `confirmed_at` set, and it runs again. `db.cancel_pending_confirmations` cancels a parked task when the user writes something else in the same conversation, except for a private question.
 

@@ -1,11 +1,15 @@
 """The `sensitive_actions` CLI: `ask`, a declared request for the user's approval.
 
-`ask ACTION` appends `{"action": ACTION}` to `task_<id>_confirmation_ask.json`
-in the task's deferred directory. The daemon reads and removes that file right
+`ask ACTION` appends `{"action": ACTION}`, with `"extra": true` under
+`--extra`, to `task_<id>_confirmation_ask.json` in the task's deferred directory. The daemon reads and removes that file right
 after the attempt and parks the task in `pending_confirmation` on it, whatever
 the answer's wording (`scheduler.consume_declared_ask`).
 
-The marker can only add a park. It answers nothing and skips nothing, so who
+`--extra` marks an optional addition to finished work: the daemon applies what
+the turn wrote when it parks, and does not park at all in a shared room or a
+scheduled job, where the answer would be held back with the question.
+
+Without `--extra` the marker can only add a park. It answers nothing and skips nothing, so who
 wrote it does not matter: a model writing the file with its own tools gets the
 same park, which is why the verb checks no turn and reads nothing.
 """
@@ -52,7 +56,8 @@ def cmd_ask(args) -> dict:
 
     path = Path(deferred_dir) / f"task_{task_id}_{DEFERRED_SUFFIX}.json"
     try:
-        deferred.append_json(path, [{"action": action}])
+        entry = {"action": action, "extra": True} if args.extra else {"action": action}
+        deferred.append_json(path, [entry])
     except (OSError, ValueError):
         return error_envelope("could not record the ask")
     return {"status": "recorded", "next": RECORDED_NEXT}
@@ -69,6 +74,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ask.add_argument(
         "action", help="One line saying what you will do once the user says yes",
+    )
+    p_ask.add_argument(
+        "--extra", action="store_true",
+        help="The action is an optional extra on top of work this answer reports as done",
     )
     return parser
 
