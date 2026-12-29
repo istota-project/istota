@@ -1,0 +1,311 @@
+"""The alias store (`mail/aliases.py`): minting, filing, the limits and retention.
+
+Nothing routes mail here yet, so every case drives the store on a real
+database. What the tables look like is compared between the migration and
+`schema.sql`, which an upgraded and a fresh install get respectively.
+"""
+
+import logging
+import sqlite3
+import threading
+
+import pytest
+
+from istota import db
+from istota.config import EmailAliasConfig, EmailConfig, UserConfig
+from istota.mail import aliases
+
+DOMAIN = "bot.example.com"
+
+
+@pytest.fixture
+def config(make_config):
+    cfg = make_config(
+        users={"alice": UserConfig(), "bob": UserConfig()},
+        email=EmailConfig(enabled=True, bot_email=f"Istota@{DOMAIN}", catchall_domain=True),
+    )
+    db.init_db(cfg.db_path)
+    return cfg
+
+
+@pytest.fixture
+def conn(config):
+    with db.get_db(config.db_path) as connection:
+        yield connection
+
+
+def _file(conn, config, alias, **kw):
+    kw.setdefault("sender", "Acme <no-reply@Mail.Acme.example>")
+    kw.setdefault("subject", "Your receipt")
+    kw.setdefault("body", "Thanks for the order.")
+    return aliases.file_message(conn, config, alias, **kw)
+
+
+def _age(conn, message_id, modifier):
+    conn.execute(
+        "UPDATE alias_messages SET received_at = datetime('now', ?) WHERE id = ?",
+        (modifier, message_id),
+    )
+
+
+class TestTheAddress:
+    def test_a_local_part_is_drawn_from_the_alphabet_at_the_configured_length(self, conn, config):
+        assert len(aliases.ALIAS_ALPHABET) == len(set(aliases.ALIAS_ALPHABET)) == 31
+        assert not set("ilo01") & set(aliases.ALIAS_ALPHABET)
+        config.email.alias.local_part_length = 20
+        seen = {aliases.mint_alias(conn, config, "alice", "acme").alias for _ in range(20)}
+        assert len(seen) == 20
+        for address in seen:
+            local, domain = address.split("@")
+            assert domain == DOMAIN
+            assert len(local) == 20 and set(local) <= set(aliases.ALIAS_ALPHABET)
+
+    def test_it_names_neither_the_user_nor_the_service(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme", label="  Acme \n shop ")
+        assert "alice" not in alias.alias and "acme" not in alias.alias
+        assert (alias.user_id, alias.service, alias.purpose, alias.status, alias.label) == (
+            "alice", "acme", "notify", "live", "Acme shop")
+        assert aliases.get_alias_by_address(conn, alias.alias.upper()) == alias
+
+
+class TestMinting:
+    def _draws(self, monkeypatch, *parts):
+        queue = list(parts)
+        monkeypatch.setattr(aliases, "generate_local_part", lambda length: queue.pop(0))
+        return queue
+
+    def test_a_taken_address_is_drawn_again(self, conn, config, monkeypatch):
+        self._draws(monkeypatch, "aaaaaaaaaaaa", "aaaaaaaaaaaa", "bbbbbbbbbbbb")
+        aliases.mint_alias(conn, config, "alice", "acme")
+        assert aliases.mint_alias(conn, config, "bob", "acme").alias == f"bbbbbbbbbbbb@{DOMAIN}"
+
+    @pytest.mark.parametrize("taken", ["istota", "ab2cd3ef4gh5", "abuse"])
+    def test_the_bots_a_users_and_a_reserved_local_part_are_drawn_again(
+        self, conn, config, monkeypatch, taken,
+    ):
+        config.users["AB2cd3ef4gh5"] = UserConfig()
+        self._draws(monkeypatch, taken, "bbbbbbbbbbbb")
+        assert aliases.mint_alias(conn, config, "alice", "acme").alias == f"bbbbbbbbbbbb@{DOMAIN}"
+
+    def test_a_saturated_generator_fails_rather_than_looping(self, conn, config, monkeypatch):
+        drawn = []
+        monkeypatch.setattr(
+            aliases, "generate_local_part", lambda length: drawn.append(length) or "aaaaaaaaaaaa")
+        aliases.mint_alias(conn, config, "alice", "acme")
+        drawn.clear()
+        with pytest.raises(aliases.AliasRefused) as refused:
+            aliases.mint_alias(conn, config, "alice", "acme")
+        assert refused.value.reason == "no_free_address"
+        assert len(drawn) == 8
+
+    @pytest.mark.parametrize("change, reason", [
+        ({"user_id": ""}, "bad_user"),
+        ({"user_id": " alice"}, "bad_user"),
+        ({"user_id": "../bob"}, "bad_user"),
+        ({"service": "Acme Shop"}, "bad_service"),
+        ({"service": ""}, "bad_service"),
+        ({"purpose": "feed"}, "bad_purpose"),
+        # Mail to a signup alias can start a task, so no ordinary mint makes one.
+        ({"purpose": "signup"}, "bad_purpose"),
+    ])
+    def test_a_refused_mint_writes_nothing(self, conn, config, change, reason):
+        wanted = {"user_id": "alice", "service": "acme", "purpose": "notify", **change}
+        with pytest.raises(aliases.AliasRefused) as refused:
+            aliases.mint_alias(conn, config, **wanted)
+        assert refused.value.reason == reason
+        assert conn.execute("SELECT COUNT(*) FROM email_aliases").fetchone()[0] == 0
+
+    def test_the_mode_being_off_is_a_named_refusal(self, conn, config):
+        config.email.catchall_domain = False
+        with pytest.raises(aliases.AliasRefused, match="catch-all mode is off") as refused:
+            aliases.mint_alias(conn, config, "alice", "acme")
+        assert refused.value.reason == "catchall_off"
+
+    def test_the_limit_counts_a_users_aliases_that_are_not_revoked(self, conn, config):
+        config.email.alias.max_aliases_per_user = 2
+        first = aliases.mint_alias(conn, config, "alice", "acme")
+        aliases.mint_alias(conn, config, "alice", "acme")
+        with pytest.raises(aliases.AliasRefused) as refused:
+            aliases.mint_alias(conn, config, "alice", "other")
+        assert refused.value.reason == "limit"
+        aliases.mint_alias(conn, config, "bob", "acme")
+        assert aliases.revoke_alias(conn, "alice", first.id)
+        aliases.mint_alias(conn, config, "alice", "other")
+
+    def test_two_connections_cannot_pass_the_limit_together(self, config):
+        config.email.alias.max_aliases_per_user = 1
+        outcomes, gate = [], threading.Barrier(2)
+
+        def mint():
+            with db.get_db(config.db_path) as own:
+                gate.wait()
+                try:
+                    aliases.mint_alias(own, config, "alice", "acme")
+                    outcomes.append("minted")
+                except aliases.AliasRefused as refused:
+                    outcomes.append(refused.reason)
+
+        threads = [threading.Thread(target=mint) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert sorted(outcomes) == ["limit", "minted"]
+
+
+class TestReadingAndRevoking:
+    def test_every_read_and_the_revoke_are_the_owners(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        _file(conn, config, alias)
+        assert aliases.list_aliases(conn, "bob") == []
+        assert aliases.list_messages(conn, "bob", alias.id) == []
+        assert aliases.revoke_alias(conn, "bob", alias.id) is False
+        assert [a.id for a in aliases.list_aliases(conn, "alice")] == [alias.id]
+        assert len(aliases.list_messages(conn, "alice", alias.id)) == 1
+
+    def test_a_revoked_alias_keeps_its_row_and_its_address(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        assert aliases.revoke_alias(conn, "alice", alias.id) is True
+        assert aliases.revoke_alias(conn, "alice", alias.id) is False
+        kept = aliases.get_alias_by_address(conn, alias.alias)
+        assert kept.status == "revoked" and kept.revoked_at
+
+
+class TestFiling:
+    def test_a_message_is_filed_and_counted(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        message_id = _file(
+            conn, config, alias, message_id="<m1@acme.example>", references="<m0@acme.example>",
+            reply_to="help@acme.example",
+        )
+        message, = aliases.list_messages(conn, "alice", alias.id)
+        assert message.id == message_id
+        assert (message.sender_email, message.sender_domain) == (
+            "no-reply@Mail.Acme.example", "mail.acme.example")
+        assert (message.user_id, message.subject, message.body) == (
+            "alice", "Your receipt", "Thanks for the order.")
+        assert (message.message_id, message.references, message.reply_to) == (
+            "<m1@acme.example>", "<m0@acme.example>", "help@acme.example")
+        after = aliases.get_alias_by_address(conn, alias.alias)
+        assert after.received_count == 1 and after.last_received_at
+
+    def test_the_store_commits_nothing(self, config):
+        with db.get_db(config.db_path) as conn:
+            alias = aliases.mint_alias(conn, config, "alice", "acme")
+            conn.commit()
+            _file(conn, config, alias)
+            conn.rollback()
+            assert aliases.list_messages(conn, "alice", alias.id) == []
+            assert aliases.get_alias_by_address(conn, alias.alias).received_count == 0
+
+    def test_the_oldest_goes_when_the_alias_is_full(self, conn, config):
+        config.email.alias.max_filed_per_alias = 3
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        other = aliases.mint_alias(conn, config, "alice", "other")
+        kept = _file(conn, config, other)
+        for n in range(5):
+            _age(conn, _file(conn, config, alias, subject=f"mail {n}"), "-2 hours")
+        assert [m.subject for m in aliases.list_messages(conn, "alice", alias.id)] == [
+            "mail 4", "mail 3", "mail 2"]
+        assert [m.id for m in aliases.list_messages(conn, "alice", other.id)] == [kept]
+        assert aliases.get_alias_by_address(conn, alias.alias).received_count == 5
+
+    def test_over_the_hourly_cap_a_message_is_counted_and_not_filed(self, conn, config, caplog):
+        config.email.alias.max_filed_per_alias_per_hour = 2
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        first = _file(conn, config, alias)
+        assert _file(conn, config, alias)
+        with caplog.at_level(logging.INFO, logger="istota.mail.aliases"):
+            assert _file(conn, config, alias, body="a private body") is None
+        assert alias.alias in caplog.text and "a private body" not in caplog.text
+        assert len(aliases.list_messages(conn, "alice", alias.id)) == 2
+        assert aliases.get_alias_by_address(conn, alias.alias).received_count == 3
+        _age(conn, first, "-61 minutes")
+        assert _file(conn, config, alias)
+
+    def test_a_small_store_does_not_lift_the_hourly_cap(self, conn, config):
+        """The cap counts rows, and the store deletes the ones over its size."""
+        config.email.alias.max_filed_per_alias = 2
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        assert [_file(conn, config, alias) is None for _ in range(4)] == [False, False, True, True]
+
+    def test_a_long_body_keeps_its_head_and_its_tail(self, conn, config):
+        config.email.alias.max_body_chars = 400
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        _file(conn, config, alias, body="Hello Alice." + "x" * 5000 + "https://acme.example/confirm")
+        body = aliases.list_messages(conn, "alice", alias.id)[0].body
+        assert len(body) <= 400
+        assert body.startswith("Hello Alice.") and body.endswith("https://acme.example/confirm")
+        assert "truncated" in body
+
+    def test_hostile_headers_are_bounded_and_storable(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        _file(
+            conn, config, alias, sender="not an address", subject="\ud800" + "s" * 100_000,
+            body="\udcff", message_id="<" + "m" * 100_000 + ">", references="r" * 100_000,
+        )
+        message, = aliases.list_messages(conn, "alice", alias.id)
+        assert message.sender_domain == ""
+        assert len(message.subject) < 5000
+        # A clipped id would thread on nothing.
+        assert (message.message_id, message.references) == (None, None)
+
+
+class TestRetention:
+    def test_an_old_body_is_blanked_and_its_row_kept(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        old, new = _file(conn, config, alias), _file(conn, config, alias)
+        _age(conn, old, "-15 days")
+        assert aliases.prune_bodies(conn, 14) == 1
+        messages = {m.id: m for m in aliases.list_messages(conn, "alice", alias.id)}
+        assert messages[old].body is None and messages[old].body_blanked_at
+        assert messages[old].subject == "Your receipt"
+        assert messages[new].body and messages[new].body_blanked_at is None
+        assert aliases.prune_bodies(conn, 14) == 0
+
+
+class TestTheTables:
+    def _tables(self, conn):
+        found = {}
+        for table in ("email_aliases", "alias_messages"):
+            found[table] = [tuple(row) for row in conn.execute(f"PRAGMA table_info({table})")]
+            for row in conn.execute(f"PRAGMA index_list({table})").fetchall():
+                columns = [tuple(c) for c in conn.execute(f'PRAGMA index_info("{row[1]}")')]
+                found[row[1]] = (row[2], row[4], columns)
+        return found
+
+    def test_the_migration_and_the_schema_make_the_same_tables(self, conn):
+        with sqlite3.connect(":memory:") as migrated:
+            db._migrate_email_aliases(migrated)
+            db._migrate_email_aliases(migrated)
+            assert self._tables(migrated) == self._tables(conn)
+        assert self._tables(conn)["email_aliases"]
+
+    def test_one_open_signup_alias_per_user_and_service(self, conn):
+        def insert(alias, user_id="alice", purpose="signup", status="live"):
+            conn.execute(
+                "INSERT INTO email_aliases (alias, user_id, service, purpose, status) "
+                "VALUES (?, ?, 'acme', ?, ?)", (alias, user_id, purpose, status))
+
+        insert("a@x.example")
+        insert("b@x.example", user_id="bob")
+        insert("c@x.example", purpose="notify")
+        insert("d@x.example", status="revoked")
+        with pytest.raises(sqlite3.IntegrityError):
+            insert("e@x.example", status="reserved")
+        # Two users cannot share an address.
+        with pytest.raises(sqlite3.IntegrityError):
+            insert("a@x.example", user_id="carla", purpose="notify")
+
+    def test_the_dataclasses_are_the_columns(self, conn):
+        from dataclasses import fields
+
+        for table, row_type in (("email_aliases", aliases.Alias), ("alias_messages", aliases.AliasMessage)):
+            columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+            assert [f.name for f in fields(row_type)] == columns
+
+
+def test_catch_all_mode_is_opt_in(make_config):
+    cfg = make_config()
+    assert cfg.email.catchall_domain is False
+    assert cfg.email.alias == EmailAliasConfig()

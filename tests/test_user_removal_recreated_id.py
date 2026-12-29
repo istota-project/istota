@@ -10,7 +10,8 @@ import sqlite3
 import pytest
 
 from istota import db, user_profiles
-from istota.config import UserConfig
+from istota.config import EmailConfig, UserConfig
+from istota.mail import aliases
 from istota.maintenance import removal_archive
 from istota.relay import relays
 from istota.wallet import purchases
@@ -246,6 +247,26 @@ def test_purchases_and_signup_mail_are_archived(config):
     assert _archived(report, "wallet_purchases")[0]["description"] == "A present"
     assert _archived(report, "signup_emails")[0]["body"] == "Code 123456"
     assert _archived(report, "signup_tags")[0]["closed_at"]
+
+
+def test_mail_aliases_are_revoked_and_archived_with_their_mail(config):
+    config.email = EmailConfig(enabled=True, bot_email="istota@bot.example.com", catchall_domain=True)
+    with db.get_db(config.db_path) as conn:
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        aliases.file_message(conn, config, alias, sender="shop@acme.example", subject="Reset",
+                             body="Code 123456")
+        bobs = aliases.mint_alias(conn, config, "bob", "acme")
+        aliases.file_message(conn, config, bobs, sender="shop@acme.example", subject="Hi", body="Hi")
+    report = _remove(config)
+    with db.get_db(config.db_path) as conn:
+        assert aliases.list_aliases(conn, "alice") == []
+        assert aliases.get_alias_by_address(conn, alias.alias) is None
+        assert aliases.list_messages(conn, "alice", alias.id) == []
+        assert [a.status for a in aliases.list_aliases(conn, "bob")] == ["live"]
+        assert len(aliases.list_messages(conn, "bob", bobs.id)) == 1
+    archived, = _archived(report, "email_aliases")
+    assert (archived["alias"], archived["status"]) == (alias.alias, "revoked") and archived["revoked_at"]
+    assert _archived(report, "alias_messages")[0]["body"] == "Code 123456"
 
 
 def test_a_relay_stays_for_the_other_person_without_the_id(config):

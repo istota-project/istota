@@ -1579,6 +1579,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     if "reserved_at" not in {row[1] for row in conn.execute("PRAGMA table_info(signup_tags)")}:
         conn.execute("ALTER TABLE signup_tags ADD COLUMN reserved_at TEXT")
         conn.execute("UPDATE signup_tags SET reserved_at = datetime('now')")
+    _migrate_email_aliases(conn)
     # Pure DDL with no marker — see the docstring. Last because it depends on
     # nothing above it.
     _migrate_notifications(conn)
@@ -11992,6 +11993,42 @@ def _migrate_relic_share_audience(conn: sqlite3.Connection) -> None:
 
 def _migrate_notifications_push_pending(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "notifications", {"push_pending": "INTEGER NOT NULL DEFAULT 0"})
+
+
+def _migrate_email_aliases(conn: sqlite3.Connection) -> None:
+    """Create the alias tables on existing DBs: pure DDL, as `_migrate_notifications` is.
+
+    Kept in step with `schema.sql`, which has the column commentary, by
+    `tests/test_mail_aliases.py`.
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS email_aliases (
+            id INTEGER PRIMARY KEY, alias TEXT NOT NULL, user_id TEXT NOT NULL,
+            service TEXT NOT NULL, purpose TEXT NOT NULL DEFAULT 'notify',
+            status TEXT NOT NULL DEFAULT 'live', label TEXT,
+            created_at TEXT DEFAULT (datetime('now')), revoked_at TEXT,
+            window_opened_at TEXT, signup_task_id INTEGER, last_received_at TEXT,
+            received_count INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (alias), FOREIGN KEY (signup_task_id) REFERENCES tasks(id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_email_aliases_user ON email_aliases(user_id)")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_email_aliases_signup ON email_aliases(user_id, service) "
+        "WHERE purpose = 'signup' AND status != 'revoked'"
+    )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS alias_messages (
+            id INTEGER PRIMARY KEY, alias_id INTEGER NOT NULL, user_id TEXT NOT NULL,
+            sender_email TEXT NOT NULL, sender_domain TEXT NOT NULL, subject TEXT,
+            body TEXT, body_blanked_at TEXT, message_id TEXT, "references" TEXT, reply_to TEXT,
+            received_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (alias_id) REFERENCES email_aliases(id)
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_alias_messages_alias ON alias_messages(alias_id, received_at)"
+    )
 
 
 def _migrate_notifications(conn: sqlite3.Connection) -> None:
