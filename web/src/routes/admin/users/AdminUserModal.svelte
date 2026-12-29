@@ -731,7 +731,7 @@
               checkbox
               description={alwaysDevelops
                 ? 'Always on for an admin.'
-                : 'The bot can keep repositories for them on this server and install packages.'}
+                : 'The bot can keep repositories for them on this server, install packages and use the Git account they connect.'}
               warning={mayDevelop && !form.develop && !alwaysDevelops
                 ? 'Saving this stops the tasks this user has running.'
                 : undefined}
