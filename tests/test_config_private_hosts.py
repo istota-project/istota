@@ -19,6 +19,7 @@ from istota import apply, config as config_module
 from istota.apply import CheckResult
 from istota.config import (
     PRIVATE_HOST_CONSUMERS,
+    PRIVATE_HOST_EXACT_CONSUMERS,
     Config,
     config_from_document,
     fold_section_private_hosts,
@@ -59,10 +60,11 @@ class TestTheConsumers:
     def test_the_seven_are_the_ones_with_the_field(self):
         assert PRIVATE_HOST_CONSUMERS == (
             "browser", "wordpress", "mail_accounts", "sharing", "servarr", "feeds", "heartbeat",
-            "egress", "ntfy", "bookmarks",
+            "egress", "ntfy", "bookmarks", "developer",
         )
         for name in PRIVATE_HOST_CONSUMERS:
             assert getattr(Config(), name).private_hosts == []
+        assert PRIVATE_HOST_EXACT_CONSUMERS == ("heartbeat", "egress", "developer")
 
     @pytest.mark.parametrize("consumer", PRIVATE_HOST_CONSUMERS)
     def test_a_grant_reaches_the_consumer_it_names_and_no_other(self, tmp_path, consumer):
@@ -294,7 +296,7 @@ class TestShapes:
 class TestAWildcard:
     WILDCARD = "*.example.internal"
 
-    @pytest.mark.parametrize("consumer", [c for c in PRIVATE_HOST_CONSUMERS if c not in ("browser", "heartbeat", "egress")])
+    @pytest.mark.parametrize("consumer", [c for c in PRIVATE_HOST_CONSUMERS if c not in ("browser", *PRIVATE_HOST_EXACT_CONSUMERS)])
     def test_it_is_a_grant_like_a_name(self, tmp_path, consumer):
         config, problems = _load(tmp_path, f'[private_hosts]\n"{self.WILDCARD}" = ["{consumer}"]\n')
         assert problems == []
@@ -302,7 +304,7 @@ class TestAWildcard:
             name: [self.WILDCARD] if name == consumer else [] for name in PRIVATE_HOST_CONSUMERS
         }
 
-    @pytest.mark.parametrize("consumer", ["heartbeat", "egress"])
+    @pytest.mark.parametrize("consumer", PRIVATE_HOST_EXACT_CONSUMERS)
     def test_a_consumer_that_takes_exact_names_drops_it_and_the_others_keep_it(self, tmp_path, consumer):
         config, problems = _load(
             tmp_path, f'[private_hosts]\n"{self.WILDCARD}" = ["{consumer}", "feeds"]\n"{HOST}" = ["{consumer}"]\n',
@@ -313,7 +315,7 @@ class TestAWildcard:
         assert config.feeds.private_hosts == [self.WILDCARD]
         assert config.private_hosts == {self.WILDCARD: ["feeds"], HOST: [consumer]}
 
-    @pytest.mark.parametrize("consumer", ["heartbeat", "egress"])
+    @pytest.mark.parametrize("consumer", PRIVATE_HOST_EXACT_CONSUMERS)
     def test_the_old_key_is_held_to_it_too(self, tmp_path, consumer):
         config, problems = _load(tmp_path, f'[{consumer}]\nprivate_hosts = ["{self.WILDCARD}"]\n')
         assert ("discarded", ("private_hosts", self.WILDCARD)) in _kinds(problems)

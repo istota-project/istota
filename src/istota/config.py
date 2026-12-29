@@ -665,12 +665,13 @@ PRIVATE_HOST_PATTERN = (
 # `docs/reference/configuration/core.md`.
 PRIVATE_HOST_CONSUMERS: tuple[str, ...] = (
     "browser", "wordpress", "mail_accounts", "sharing", "servarr", "feeds", "heartbeat",
-    "egress", "ntfy", "bookmarks",
+    "egress", "ntfy", "bookmarks", "developer",
 )
 
-# The consumers that take no wildcard. A task writes the host these two reach, so
-# with one it could name any host below it.
-PRIVATE_HOST_EXACT_CONSUMERS: tuple[str, ...] = ("heartbeat", "egress")
+# The consumers that take no wildcard. A task writes the host the first two reach,
+# so with one it could name any host below it. A `developer` grant opens the host
+# to a task's shell.
+PRIVATE_HOST_EXACT_CONSUMERS: tuple[str, ...] = ("heartbeat", "egress", "developer")
 
 
 # The WireGuard providers gluetun has a server list for, at the version
@@ -1612,7 +1613,7 @@ class DeveloperConfig:
     # remove.
     repos_dir: str = ""
     gitlab_url: str = "https://gitlab.com"
-    gitlab_token: str = ""        # API token (read_api + write_repository scope recommended)
+    gitlab_token: str = field(default="", repr=False)  # API token (read_api + write_repository scope recommended)
     gitlab_username: str = ""     # GitLab username for HTTPS auth
     gitlab_default_namespace: str = ""  # Default namespace for resolving short repo names (e.g., "myorg")
     # The reviewer `glab mr create --reviewer` is given. It resolves by
@@ -1626,10 +1627,13 @@ class DeveloperConfig:
     # a name and every MR opened unassigned.
     gitlab_reviewer_id: str = ""  # GitLab numeric user id, recorded not consumed
     github_url: str = "https://github.com"
-    github_token: str = ""        # Personal access token (repo scope recommended)
+    github_token: str = field(default="", repr=False)  # Personal access token (repo scope recommended)
     github_username: str = ""     # GitHub username for HTTPS auth (defaults to x-access-token if empty)
     github_default_owner: str = ""  # Default org/user for resolving short repo names
     github_reviewer: str = ""     # GitHub username to request as PR reviewer
+    # Set by the loader from [private_hosts]: the private addresses a user's own
+    # Git account may name, in Settings > Connections. The two URLs above need no grant.
+    private_hosts: list[str] = field(default_factory=list)
     author_credit: str = ""       # Appended to every commit message (e.g., "Co-Authored-By: Name <email>")
     # Forge CLI wrapper (src/istota/sandbox/forge_cli.py). The real `gh` and `glab`
     # run behind a wrapper that injects the token and checks the argv against
