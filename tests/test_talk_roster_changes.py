@@ -5,6 +5,7 @@ These drive the shared results transaction, both signaling entry points and the
 reconciliation pass, down to what a personal delivery is refused.
 """
 
+import asyncio
 import time
 from unittest.mock import AsyncMock
 
@@ -32,6 +33,7 @@ def _clean_caches():
     def clear():
         inbound._participant_cache.clear()
         inbound._roster_changed_at.clear()
+        inbound._roster_applied.clear()
         inbound._conversation_cache = None
         inbound._dm_token_cache.clear()
         inbound._last_full_sweep = None
@@ -254,6 +256,145 @@ async def test_a_turn_with_a_fresh_roster_settles_an_unread_one(config):
     client.get_participants.side_effect = None
     client.get_participants.return_value = [ALICE, BOT]
     await process(config, client, turn(11, "hello"))
+    assert not is_shared(config, room)
+
+
+def visitor_turn(mid, text):
+    return {**turn(mid, text), "actorId": "g1", "actorType": "guests",
+            "actorDisplayName": "Visitor"}
+
+
+def mention(mid, text):
+    return {**turn(mid, f"{{mention-user1}} {text}"),
+            "messageParameters": {"mention-user1": {"type": "user", "id": "bot"}}}
+
+
+@pytest.mark.parametrize("age", [0, 60])
+async def test_a_visitor_who_wrote_still_counts_while_the_roster_is_cached(config, age):
+    """Talk announces nobody who enters by the link, so a cached roster lacks a
+    visitor whose message was just handled."""
+    room = register(config, [ALICE, BOT])
+    inbound._participant_cache[TOKEN] = ([ALICE, BOT], time.monotonic() - age)
+    client = client_with([ALICE, GUEST, BOT])
+
+    await process(config, client, visitor_turn(10, "hello"))
+    created = await process(config, client, mention(11, "what is on today?"))
+
+    client.get_participants.assert_not_awaited()
+    assert is_shared(config, room)
+    assert not delivers(config)
+    with db.get_db(config.db_path) as conn:
+        assert [db.get_task(conn, t).audience for t in created] == ["mixed"]
+
+
+async def test_a_visitor_on_no_cached_roster_keeps_the_groups_material_out(config):
+    room = register(config, [ALICE, BOB, BOT])
+    with db.get_db(config.db_path) as conn:
+        db.create_group(conn, "band", kind="group", display_name="Band",
+                        created_by="operator")
+        for user in ("alice", "bob"):
+            db.add_room_member(conn, room, user)
+            db.add_group_member(conn, "band", user, added_by="operator")
+        db.set_room_group(conn, room, "band")
+    inbound._participant_cache[TOKEN] = ([ALICE, BOB, BOT], time.monotonic() - 60)
+    client = client_with([ALICE, BOB, GUEST, BOT])
+
+    async def groups_of_a_question(mid):
+        created = await process(config, client, mention(mid, "what did we decide?"))
+        with db.get_db(config.db_path) as conn:
+            return task_group_ids(conn, db.get_task(conn, created[-1]))
+
+    assert await groups_of_a_question(10) == ["band"]
+    await process(config, client, visitor_turn(11, "hello"))
+    assert await groups_of_a_question(12) == []
+
+
+async def test_a_visitor_who_writes_while_the_pass_reads_the_roster_stays(config):
+    """The pass's answer can predate a message handled while it was out."""
+    room = register(config, [ALICE, BOT])
+    inbound._participant_cache[TOKEN] = ([ALICE, BOT], time.monotonic() - 60)
+    client = client_with([ALICE, BOT])
+    asked = time.monotonic()
+    await inbound._fetch_roster(client, TOKEN)
+    await process(config, client, visitor_turn(10, "hello"))
+    with db.get_db(config.db_path) as conn:
+        inbound._apply_delivery_rosters(conn, config, {TOKEN: asked})
+    assert is_shared(config, room)
+
+
+async def test_a_visitor_who_writes_while_talk_fails_is_not_undone_by_the_pass(config):
+    """The pass asked first and is answered last; the turn's own read failed."""
+    room = register(config, [ALICE, BOT])
+    client = client_with([ALICE, BOT])
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow(_token):
+        asked.set()
+        await answer.wait()
+        return [ALICE, BOT]
+
+    client.get_participants.side_effect = slow
+    since = time.monotonic()
+    out = asyncio.create_task(inbound._fetch_roster(client, TOKEN))
+    await asked.wait()
+    failing = client_with([])
+    failing.get_participants.side_effect = httpx.ReadTimeout("slow")
+    await process(config, failing, visitor_turn(10, "hello"))
+    answer.set()
+    await out
+    with db.get_db(config.db_path) as conn:
+        inbound._apply_delivery_rosters(conn, config, {TOKEN: since})
+    assert is_shared(config, room)
+
+
+@pytest.mark.parametrize("text", ["yes", "sure, see you at noon"])
+async def test_a_plain_reply_after_a_visitor_wrote_leaves_the_question_open(config, text):
+    """The room is shared by then, so only an addressed answer counts."""
+    room = register(config, [ALICE, BOT])
+    inbound._participant_cache[TOKEN] = ([ALICE, BOT], time.monotonic() - 60)
+    client = client_with([ALICE, GUEST, BOT])
+    with db.get_db(config.db_path) as conn:
+        parked = db.create_task(conn, prompt="send it", user_id="alice",
+                                source_type="talk", conversation_token=room)
+        db.update_task_status(conn, parked, "running")
+        db.set_task_confirmation(conn, parked, "Shall I send it?")
+
+    await process(config, client, visitor_turn(10, "hello"))
+    await process(config, client, turn(11, text))
+
+    with db.get_db(config.db_path) as conn:
+        assert db.get_task(conn, parked).status == "pending_confirmation"
+
+
+async def test_a_bot_that_writes_is_not_put_on_the_roster(config):
+    register(config, [ALICE, BOT])
+    inbound._participant_cache[TOKEN] = ([ALICE, BOT], time.monotonic())
+    await process(config, client_with([ALICE, BOT]), {
+        **turn(10, "build passed"), "actorId": "b1", "actorType": "bots"})
+    assert inbound._participant_cache[TOKEN][0] == [ALICE, BOT]
+
+
+async def test_a_departure_is_recorded_however_late_the_roster_is_applied(config):
+    """A slow classifier or a slow Talk stands between the request and the sync."""
+    room = register(config, [ALICE, GUEST, BOT])
+    assert is_shared(config, room)
+    inbound._participant_cache[TOKEN] = ([ALICE, BOT], time.monotonic() - 40)
+    await process(config, client_with([ALICE, BOT]), mention(10, "what is on today?"))
+    assert not is_shared(config, room)
+
+
+async def test_a_roster_read_again_takes_out_a_visitor_who_left(config):
+    room = register(config, [ALICE, BOT])
+    inbound._participant_cache[TOKEN] = ([ALICE, BOT], time.monotonic() - 60)
+    client = client_with([ALICE, BOT])
+    await process(config, client, visitor_turn(10, "hello"))
+    assert is_shared(config, room)
+
+    inbound._participant_cache[TOKEN] = (
+        [ALICE, BOT], time.monotonic() - inbound._PARTICIPANT_CACHE_TTL - 1)
+    await process(config, client, mention(11, "what is on today?"))
+
+    client.get_participants.assert_awaited_once_with(TOKEN)
     assert not is_shared(config, room)
 
 

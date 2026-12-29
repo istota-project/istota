@@ -299,7 +299,7 @@ class TestWhatIsRecordedAsAJoin:
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
             _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
-            _sync_talk_roster(conn, config, token, [ALICE, BOB, BOT])
+            _sync_talk_roster(conn, config, token, [ALICE, BOB, BOT], current=True)
             _turn(conn, token, "alice", "said while max was away", "Ok.")
             _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
             context = _db_context(config, conn, _front_stage_task(conn, token))
