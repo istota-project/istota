@@ -12,7 +12,7 @@ Keep it stdlib-only and free of ``istota`` imports so the container copy runs
 under a bare ``python3`` — ``scripts/sync-devbox-lib.sh`` regenerates it and a
 test fails when the two drift. Both copies are live: the sandbox writes this
 file into ``.developer`` per task, and the devbox image installs it at
-``/usr/local/bin/{gh,glab,github-api,gitlab-api}`` in front of the real
+``/usr/local/bin/{gh,glab,tea,github-api,gitlab-api}`` in front of the real
 binaries under ``/usr/local/lib/istota_forge/``.
 
 What the policy is and is not: it stops a *mistaken* ``gh repo delete``. It does

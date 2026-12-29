@@ -258,7 +258,7 @@ class GitLabService(HttpStub):
         """Turn the `[developer]` block on and point it at this stub.
 
         The same keys the container's `istota setup` writes for the developer
-        skill (the repos directory and the two forge binaries' paths), plus the
+        skill (the repos directory and the forge binaries' paths), plus the
         forge this stub is. The token is inline: the lean stack has no secrets
         directory, and the secret-isolation scenario is about the token never
         reaching a task, which holds wherever the daemon read it from.
@@ -275,6 +275,7 @@ class GitLabService(HttpStub):
                 "repos_dir": CONTAINER_REPOS_DIR,
                 "gh_bin_path": "/usr/local/lib/istota_forge/gh",
                 "glab_bin_path": "/usr/local/lib/istota_forge/glab",
+                "tea_bin_path": "/usr/local/lib/istota_forge/tea",
                 "gitlab_url": self.container_url,
                 "gitlab_token": self.token,
                 "gitlab_username": STUB_USER["username"],

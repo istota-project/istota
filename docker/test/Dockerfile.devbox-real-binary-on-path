@@ -29,6 +29,7 @@ USER root
 # the only difference is what the name resolves to.
 RUN cp /usr/local/lib/istota_forge/gh /usr/local/bin/gh \
     && cp /usr/local/lib/istota_forge/glab /usr/local/bin/glab \
-    && echo "control: gh and glab on PATH are now the real binaries"
+    && cp /usr/local/lib/istota_forge/tea /usr/local/bin/tea \
+    && echo "control: gh, glab and tea on PATH are now the real binaries"
 
 USER dev

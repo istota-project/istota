@@ -132,7 +132,7 @@ FROM tools
 COPY --from=ghcr.io/astral-sh/uv:0.12.5@sha256:e85be844203885286c60ffad8a858d48afb6c5a5c237ca0e67f12e74b8f174b1 /uv /usr/local/bin/uv
 
 # Forge CLIs (developer skill). The skill's forge verbs — MR/PR creation,
-# review, ci/run status, repo view — exec a real `gh` or `glab` through
+# review, ci/run status, repo view — exec a real `gh`, `glab` or `tea` through
 # src/istota/sandbox/forge_cli.py, which the daemon writes per task. Without the
 # binaries every one of them exits 6 at exec, while git clone/branch/push keep
 # working, so the skill looks configured and dies at the point it would publish.
@@ -171,12 +171,13 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.5@sha256:e85be844203885286c60ffad8a858d48a
 # property for nobody and break `gh` for an operator on the box.
 #
 # The daemon cannot find an off-PATH binary by name, so it is named twice:
-# `istota setup` writes gh_bin_path / glab_bin_path into the [developer] block,
+# `istota setup` writes each one's `*_bin_path` into the [developer] block,
 # and `_resolve_real_bin` probes this location for a config.toml that predates
 # it.
 #
 # Extracted from the .deb rather than installed with it: dpkg would put a
 # second, real `gh` at /usr/bin/gh, which is the same bypass by another route.
+# `tea` (Gitea and Forgejo) is released as one static binary, with no archive.
 #
 # The `dpkg-deb | tar` pipeline has no pipefail under Docker's default /bin/sh
 # (dash), so a dpkg-deb that fails partway leaves tar exiting 0 over a
@@ -189,12 +190,17 @@ ARG GH_DEB_SHA256_ARM64=bbc4ac7964c2a091fd555cd1758d10a7cfcfdc472e405f0b0fb958f0
 ARG GLAB_VERSION=1.114.0
 ARG GLAB_DEB_SHA256_AMD64=6df680f88a2a45700d1dd6a08a44a74838473ef3dcc5cb1ad243f4d1fd704ad0
 ARG GLAB_DEB_SHA256_ARM64=c2bcb44cc10d849cccb879e687f3b9e102a3415c3d02f0cecfd9ce1442519350
+ARG TEA_VERSION=0.16.0
+ARG TEA_SHA256_AMD64=9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636
+ARG TEA_SHA256_ARM64=0e14a036322eeb1fc55e266acafeb8490e523ed99f9232034ae74861e2339879
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "${arch}" in \
-        amd64) gh_sha="${GH_DEB_SHA256_AMD64}"; glab_sha="${GLAB_DEB_SHA256_AMD64}" ;; \
-        arm64) gh_sha="${GH_DEB_SHA256_ARM64}"; glab_sha="${GLAB_DEB_SHA256_ARM64}" ;; \
-        *) echo "no pinned gh/glab checksum for ${arch}" >&2; exit 1 ;; \
+        amd64) gh_sha="${GH_DEB_SHA256_AMD64}"; glab_sha="${GLAB_DEB_SHA256_AMD64}"; \
+               tea_sha="${TEA_SHA256_AMD64}" ;; \
+        arm64) gh_sha="${GH_DEB_SHA256_ARM64}"; glab_sha="${GLAB_DEB_SHA256_ARM64}"; \
+               tea_sha="${TEA_SHA256_ARM64}" ;; \
+        *) echo "no pinned gh/glab/tea checksum for ${arch}" >&2; exit 1 ;; \
     esac; \
     mkdir -p /usr/local/lib/istota_forge; \
     curl -fsSL -o /tmp/gh.deb \
@@ -207,10 +213,15 @@ RUN set -eux; \
     echo "${glab_sha}  /tmp/glab.deb" | sha256sum -c -; \
     dpkg-deb --fsys-tarfile /tmp/glab.deb \
         | tar -xO ./usr/bin/glab > /usr/local/lib/istota_forge/glab; \
-    rm -f /tmp/gh.deb /tmp/glab.deb; \
+    curl -fsSL -o /tmp/tea \
+        "https://gitea.com/gitea/tea/releases/download/v${TEA_VERSION}/tea-${TEA_VERSION}-linux-${arch}"; \
+    echo "${tea_sha}  /tmp/tea" | sha256sum -c -; \
+    install -m 0755 /tmp/tea /usr/local/lib/istota_forge/tea; \
+    rm -f /tmp/gh.deb /tmp/glab.deb /tmp/tea; \
     chmod 0755 /usr/local/lib/istota_forge/gh /usr/local/lib/istota_forge/glab; \
     /usr/local/lib/istota_forge/gh --version; \
-    /usr/local/lib/istota_forge/glab --version
+    /usr/local/lib/istota_forge/glab --version; \
+    /usr/local/lib/istota_forge/tea --version
 
 # gitleaks and gws, the two binaries the Ansible role installed and this image
 # did not (#695). gitleaks is the credential half of .githooks/pre-commit, which

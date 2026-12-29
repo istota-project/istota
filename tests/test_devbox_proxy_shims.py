@@ -437,9 +437,9 @@ class TestImageStaticContent:
         ):
             assert line in dockerfile, f"missing Dockerfile line: {line}"
 
-    def test_dockerfile_installs_the_wrapper_under_all_four_names(self):
+    def test_dockerfile_installs_the_wrapper_under_every_name(self):
         dockerfile = DOCKERFILE.read_text()
-        assert "for name in gh glab github-api gitlab-api" in dockerfile, (
+        assert "for name in gh glab tea github-api gitlab-api" in dockerfile, (
             "the retired names carry the one-line explanation; without them a "
             "cached habit gets 'command not found' and reaches for something else"
         )
@@ -450,6 +450,7 @@ class TestImageStaticContent:
         dockerfile = DOCKERFILE.read_text()
         assert "/usr/local/lib/istota_forge/gh" in dockerfile
         assert "/usr/local/lib/istota_forge/glab" in dockerfile
+        assert "/usr/local/lib/istota_forge/tea" in dockerfile
         assert "dpkg-deb --fsys-tarfile" in dockerfile
         assert "dpkg -i" not in dockerfile
 
@@ -466,6 +467,7 @@ class TestImageStaticContent:
         dockerfile = DOCKERFILE.read_text()
         assert "ARG GH_VERSION=" in dockerfile
         assert "ARG GLAB_VERSION=" in dockerfile
+        assert "ARG TEA_VERSION=" in dockerfile
 
         # Fold shell line continuations first: the Go layer puts its `-o` on the
         # next line, so a line-scoped regex sees two downloads where there are
@@ -474,8 +476,8 @@ class TestImageStaticContent:
         # `[^\s;"]+` rather than `\S+`: a shell `;` or a closing quote directly
         # after the path is punctuation, not part of the filename.
         downloads = re.findall(r"curl [^\n]*?-o \"?(/tmp/[^\s;\"]+)", folded)
-        assert len(downloads) >= 3, (
-            f"expected the go, gh and glab downloads, found {downloads}"
+        assert len(downloads) >= 4, (
+            f"expected the go, gh, glab and tea downloads, found {downloads}"
         )
         for target in downloads:
             assert f'{target}" | sha256sum -c -' in folded, (
@@ -486,8 +488,8 @@ class TestImageStaticContent:
         # carry an architecture suffix now, so matching them exactly is what
         # went stale last time.
         digests = re.findall(r"^ARG\s+(\w*SHA256\w*)=(\S+)", dockerfile, re.M)
-        assert len(digests) >= 6, (
-            f"expected two digests per artifact for three artifacts, found "
+        assert len(digests) >= 8, (
+            f"expected two digests per artifact for four artifacts, found "
             f"{[name for name, _ in digests]}"
         )
         for name, digest in digests:
@@ -528,10 +530,10 @@ class TestSeedForgePolicy:
         result, lib, etc = self._seed(tmp_path)
         assert result.returncode == 0, result.stderr
 
-        from istota.sandbox.forge_cli import FORGE_GITHUB, FORGE_GITLAB, load_policy
+        from istota.sandbox.forge_cli import load_policy
 
         out = str(etc / "policy.json")
-        for forge, binary in ((FORGE_GITHUB, "gh"), (FORGE_GITLAB, "glab")):
+        for forge, binary in (("github", "gh"), ("gitlab", "glab"), ("gitea", "tea")):
             loaded = load_policy(out, forge)
             # real_bin is absent from the baseline, so its presence proves the
             # file was read rather than fallen back from.
@@ -546,13 +548,19 @@ class TestSeedForgePolicy:
         result, lib, etc = self._seed(tmp_path)
         assert result.returncode == 0, result.stderr
 
-        from istota.sandbox.forge_cli import FORGE_GITHUB, denied_reason, load_policy
+        from istota.sandbox.forge_cli import FORGE_GITEA, FORGE_GITHUB, denied_reason, load_policy
 
         policy = load_policy(str(etc / "policy.json"), FORGE_GITHUB)
         for args in (["repo", "delete", "o/r"], ["auth", "status"],
                      ["api", "graphql"], ["gist", "create", "-"]):
             assert denied_reason(FORGE_GITHUB, args, policy) is not None, args
         assert denied_reason(FORGE_GITHUB, ["pr", "list"], policy) is None
+
+        policy = load_policy(str(etc / "policy.json"), FORGE_GITEA)
+        for args in (["repo", "rm", "o/r"], ["pulls", "list", "--debug"],
+                     ["api", "-method", "DELETE", "/repos/o/r"]):
+            assert denied_reason(FORGE_GITEA, args, policy) is not None, args
+        assert denied_reason(FORGE_GITEA, ["pulls", "list"], policy) is None
 
     def test_container_policy_never_grants_a_direct_token(self, tmp_path):
         """direct_token lets the wrapper read an ambient GITHUB_TOKEN. The
@@ -561,6 +569,7 @@ class TestSeedForgePolicy:
         result, lib, etc = self._seed(tmp_path)
         assert result.returncode == 0, result.stderr
         policy = json.loads((etc / "policy.json").read_text())
+        assert set(policy) == {"github", "gitlab", "gitea"}
         for section in policy.values():
             assert section["direct_token"] is False
             # The devbox has its own egress path, even on a broker-enabled host.
