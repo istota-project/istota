@@ -524,9 +524,7 @@ TOKEN_READERS = {
     "skills/developer/__init__.py:setup_env",
     # It makes the overlay itself, for the devbox's user, and answers from it.
     "devbox/proxy.py:_context",
-    "devbox/proxy.py:providers",
-    "devbox/proxy.py:handle_git_credential",
-    "devbox/proxy.py:handle_forge_token",
+    "devbox/proxy.py:token",
     # An operator's answers on their way into the secret files, in setup's process.
     "setup_wizard.py:collect_container_answers",
     "setup_wizard.py:container_secret_values",
