@@ -261,6 +261,10 @@ class ProcessedEmail:
     # The namespace `email_id` counts in; the two together are the key
     # (ISSUE-250). 0 means the server never reported a UIDVALIDITY.
     uidvalidity: int = 0
+    # In catch-all mode, the address that said whom the mail is for and where it
+    # was: a header's name, or `to_cc` (`mail.ownership.classify_recipient`).
+    recipient: str | None = None
+    recipient_source: str | None = None
 
 
 @dataclass
@@ -748,6 +752,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "processed_emails", {
         "answered_unknown": "INTEGER NOT NULL DEFAULT 0",
     })
+    # Which address decided whom a mail is for, in catch-all mode.
+    _add_columns(conn, "processed_emails", {"recipient": "TEXT", "recipient_source": "TEXT"})
 
     # WhatsApp bindings: the adapter split (whatsapp-baileys-adapter spec).
     # `jid` is the Baileys-native identity and `provider` says which adapter
@@ -9440,6 +9446,8 @@ def _migrate_processed_emails_uidvalidity(conn: sqlite3.Connection) -> None:
                 mail_meta TEXT,
                 attachments_held INTEGER NOT NULL DEFAULT 0,
                 answered_unknown INTEGER NOT NULL DEFAULT 0,
+                recipient TEXT,
+                recipient_source TEXT,
                 UNIQUE (uidvalidity, email_id),
                 FOREIGN KEY (task_id) REFERENCES tasks(id)
             )
@@ -12679,6 +12687,8 @@ def mark_email_processed(
     mail_meta: dict | None = None,
     attachments_held: bool = False,
     answered_unknown: bool = False,
+    recipient: str | None = None,
+    recipient_source: str | None = None,
 ) -> int:
     """Record a processed email, keyed by (uidvalidity, email_id).
 
@@ -12689,17 +12699,18 @@ def mark_email_processed(
     room row (`mail_card.received_mail_meta`). ``attachments_held`` marks a held
     mail whose attachments were left in the mailbox until it is approved.
     ``answered_unknown`` marks first contact run without asking because the
-    user answers unknown senders.
+    user answers unknown senders. ``recipient`` and ``recipient_source`` are the
+    ``address`` and ``source`` of `mail.ownership.classify_recipient`'s answer.
     """
     cursor = conn.execute(
         """
-        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta, attachments_held, answered_unknown)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta, attachments_held, answered_unknown, recipient, recipient_source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (uidvalidity, email_id, sender_email, subject, thread_id, message_id, references, user_id, task_id, routing_method, recipients, int(bool(host_asked)), in_reply_to,
          json.dumps(mail_meta) if mail_meta is not None else None, int(bool(attachments_held)),
-         int(bool(answered_unknown))),
+         int(bool(answered_unknown)), recipient, recipient_source),
     )
     return cursor.fetchone()[0]
 
@@ -12708,7 +12719,8 @@ def get_email_for_task(conn: sqlite3.Connection, task_id: int) -> ProcessedEmail
     """Get the original email info for a task."""
     cursor = conn.execute(
         """
-        SELECT id, uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, processed_at, routing_method
+        SELECT id, uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, processed_at, routing_method,
+               recipient, recipient_source
         FROM processed_emails
         WHERE task_id = ?
         """,
@@ -12730,6 +12742,8 @@ def get_email_for_task(conn: sqlite3.Connection, task_id: int) -> ProcessedEmail
         processed_at=row["processed_at"],
         routing_method=row["routing_method"],
         uidvalidity=row["uidvalidity"],
+        recipient=row["recipient"],
+        recipient_source=row["recipient_source"],
     )
 
 

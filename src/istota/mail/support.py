@@ -148,6 +148,7 @@ def get_email_config(config: Config) -> EmailConfig:
         imap_timeout=config.email.imap_timeout_seconds,
         imap_security=config.email.imap_security,
         smtp_security=config.email.smtp_security,
+        recipient_headers=tuple(config.email.alias.recipient_headers),
     )
 
 

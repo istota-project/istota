@@ -22,10 +22,16 @@ change while a mail is still in the mailbox. ``processed_emails.user_id`` is
 what the poll decided when the mail came in, so a mail that had an owner never
 becomes shared (ISSUE-1488); ``resolve_email_owner`` has the order.
 
+In catch-all mode every address at the bot's domain is Istota's, and
+``classify_recipient`` says which kind a message was sent to: an alias, a user,
+the bot, or an address nobody has. It is the one reading of those rules, for
+the poll and the reads alike.
+
 The email object passed to these helpers is duck-typed: it only needs
 ``sender`` (str), ``to`` / ``cc`` (iterables of address strings), and
 ``references`` / ``in_reply_to`` (str | None, both read via ``getattr`` so a
-caller carrying neither still works). Both the imap-tools ``Email`` returned by
+caller carrying neither still works), and ``delivered_to``, the headers the
+server names the envelope recipient in. Both the imap-tools ``Email`` returned by
 ``skills.email.read_email`` and the enriched ``EmailEnvelope`` satisfy this.
 """
 
@@ -33,10 +39,13 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
+from dataclasses import dataclass
 from email.utils import getaddresses, parseaddr
 
 from istota import db
 from istota.config import Config
+from istota.mail.aliases import get_alias_by_address
 
 logger = logging.getLogger("istota.mail.ownership")
 
@@ -44,8 +53,146 @@ _SIGNUP_PRIVATE_OWNER = "\x00signup-private"
 _REPORT_PRIVATE_OWNER = "\x00delivery-report"
 _FORMER_PRIVATE_OWNER = "\x00former-owner"
 _UNKNOWN_TAG_PRIVATE_OWNER = "\x00unknown-plus-tag"
+_ALIAS_PRIVATE_OWNER = "\x00alias"
+_OWN_DOMAIN_PRIVATE_OWNER = "\x00own-domain"
+_UNNAMED_PRIVATE_OWNER = "\x00unnamed-recipient"
 
 _REPORT_SENDERS = ("mailer-daemon", "postmaster")
+
+#: `Recipient.kind`. An alias (whatever its status) and an unknown address are
+#: alias traffic; the bot's address and a user's are where a request is sent.
+ALIAS, USER, BOT, RESERVED, UNKNOWN = "alias", "user", "bot", "reserved", "unknown"
+#: `Recipient.source` for an address found in To or Cc rather than in a header
+#: the server wrote.
+TO_CC = "to_cc"
+
+#: `processed_emails.routing_method` of mail that is no user's mailbox mail. The
+#: row keeps it private once the alias, or catch-all mode, is gone.
+PRIVATE_ROUTES = frozenset({
+    "alias", "alias_unknown", "alias_revoked", "alias_orphaned", "alias_off",
+    "alias_throttled", "reserved", "own_domain",
+})
+
+
+@dataclass(frozen=True)
+class Recipient:
+    """Whom a message is for: the address that decided, and where it was."""
+
+    kind: str
+    address: str | None = None  # lowercased; None when nothing named the domain
+    source: str | None = None  # a header's name, or `TO_CC`
+    user_id: str | None = None  # the user the address names, if it names one
+
+
+# An unquoted local part (RFC 5322 dot-atom, at the length RFC 5321 allows).
+_DOT_ATOM = re.compile(r"(?=.{1,64}\Z)[\w!#$%&'*+/=?^`{|}~-]+(?:\.[\w!#$%&'*+/=?^`{|}~-]+)*", re.ASCII)
+
+
+def has_bare_address(config: Config, user_id: str) -> bool:
+    """Whether ``{user_id}@{bot_domain}`` is this user's in catch-all mode.
+
+    Not when it is the bot's address or a plus address of it, one the mail
+    server answers itself, or no address at all. Such a user keeps the plus form.
+    """
+    local, bot = user_id.lower(), config.email.bot_local_part
+    return (
+        _DOT_ATOM.fullmatch(local) is not None
+        and local != bot and not local.startswith(bot + "+")
+        and local not in config.email.alias.reserved_local_parts
+    )
+
+
+def _user_at(config: Config, local: str) -> str | None:
+    """The user whose bare address has ``local`` before the @. An id may hold a
+    plus sign, so the whole is compared before the part in front of a tag."""
+    for candidate in (local, local.partition("+")[0]):
+        user_id = config.resolve_user_id(candidate)
+        if user_id is not None and has_bare_address(config, user_id):
+            return user_id
+    return None
+
+
+def _domain_recipient(config: Config, source: str, address: str) -> Recipient | None:
+    """What one address at the bot's domain is, aliases aside; None elsewhere."""
+    local, _, domain = address.rpartition("@")
+    if not local or domain != config.email.bot_domain:
+        return None
+    bot = config.email.bot_local_part
+    if local == bot:
+        return Recipient(BOT, address, source)
+    if local.startswith(bot + "+"):
+        return Recipient(BOT, address, source, config.resolve_user_id(local[len(bot) + 1:]))
+    user_id = _user_at(config, local)
+    if user_id is not None:
+        return Recipient(USER, address, source, user_id)
+    reserved = local in config.email.alias.reserved_local_parts
+    return Recipient(RESERVED if reserved else UNKNOWN, address, source)
+
+
+def _named_addresses(email) -> Iterator[tuple[str, str]]:
+    """``(source, address)`` for every address a message was sent to, lowercased,
+    the server's headers first. One that SQLite cannot bind is left out."""
+    named = list(getattr(email, "delivered_to", ()) or ())
+    for value in list(getattr(email, "to", ()) or ()) + list(getattr(email, "cc", ()) or ()):
+        named.append((TO_CC, value))
+    for source, value in named:
+        for _, address in getaddresses([value]):
+            if "@" in address and not _has_raw_byte(address):
+                yield source, address.lower()
+
+
+def classify_recipient(config: Config, conn, email) -> Recipient | None:
+    """Whom ``email`` is for. First match wins:
+
+    1. An alias, wherever it is named and whatever its status.
+    2. A user's address in one of the server's headers.
+    3. The bot's or a user's address in To or Cc: the first that names a user,
+       else the bot's.
+    4. A reserved address, then any other at the domain.
+    5. The bot, with a header or nothing as the source. The mail reached the
+       box and does not say how, so it may have been sent to an alias.
+
+    With catch-all mode off only the first is asked, and None is every other
+    mail: the server may still deliver an alias's, and the domain is not
+    Istota's. ``conn`` None leaves the first out.
+    """
+    named = list(_named_addresses(email))
+    if conn is not None:
+        for source, address in named:
+            if get_alias_by_address(conn, address) is not None:
+                return Recipient(ALIAS, address, source)
+    if not config.email.catchall_domain:
+        return None
+
+    found = [
+        recipient for source, address in named
+        if (recipient := _domain_recipient(config, source, address)) is not None
+    ]
+    in_headers = [r for r in found if r.source != TO_CC]
+    for recipient in in_headers:
+        if recipient.kind == USER:
+            return recipient
+    addressed = [r for r in found if r.source == TO_CC and r.kind in (USER, BOT)]
+    if addressed:
+        return next((r for r in addressed if r.user_id is not None), addressed[0])
+    for kind in (RESERVED, UNKNOWN):
+        for recipient in found:
+            if recipient.kind == kind:
+                return recipient
+    return next(iter(in_headers), Recipient(BOT))
+
+
+def sent_from_own_domain(config: Config, sender: str | None) -> bool:
+    """Whether a message claims a sender at the bot's domain in catch-all mode.
+
+    Nobody has a mailbox there, so it is Istota's own mail come back or a
+    forgery. The server's delivery reports are neither, and are told by the
+    address alone: the sender writes every other sign of one.
+    """
+    if not config.email.catchall_domain:
+        return False
+    local, _, domain = parseaddr(sender or "")[1].lower().rpartition("@")
+    return domain == config.email.bot_domain and local not in _REPORT_SENDERS
 
 
 def signup_recipient_tails(config: Config, email) -> list[str]:
@@ -135,6 +282,11 @@ def exact_recipient_users(config: Config, email) -> list[str]:
     return users
 
 
+def _has_raw_byte(value: str) -> bool:
+    """Whether a header value holds an undecoded byte, which SQLite cannot bind."""
+    return any("\ud800" <= c <= "\udfff" for c in value)
+
+
 # A msg-id as RFC 5322 writes it: angle-bracketed, no whitespace inside. Used to
 # tokenize a References / In-Reply-To chain by its own grammar rather than by
 # whitespace — see `parse_message_ids`.
@@ -169,7 +321,7 @@ def parse_message_ids(value: str | None) -> list[str]:
     if not value:
         return []
     ids = _MSG_ID_RE.findall(value) or value.split()
-    return [i for i in ids if not any("\ud800" <= c <= "\udfff" for c in i)]
+    return [i for i in ids if not _has_raw_byte(i)]
 
 
 def match_thread(conn, email) -> "db.SentEmail | None":
@@ -315,6 +467,40 @@ def _same_sender(stored: str | None, sender: str | None) -> bool:
     return address(stored) == address(sender)
 
 
+def _own_rows(conn, email) -> tuple:
+    """The ledger row under this message's UID, or None, and every row with its
+    Message-ID and sender, oldest first. `_own_record` says what each proves."""
+    sender = getattr(email, "sender", None)
+    same_id = [
+        row for message_id in parse_message_ids(getattr(email, "message_id", None))[:1]
+        for row in conn.execute(
+            "SELECT id, uidvalidity, user_id, sender_email, routing_method FROM processed_emails "
+            "WHERE message_id = ? ORDER BY id", (message_id,),
+        ) if _same_sender(row["sender_email"], sender)
+    ]
+    uid, uidvalidity = getattr(email, "id", None), getattr(email, "uidvalidity", 0)
+    filed = conn.execute(
+        "SELECT id, uidvalidity, user_id, sender_email, routing_method FROM processed_emails "
+        "WHERE uidvalidity = ? AND email_id = ?", (uidvalidity, str(uid)),
+    ).fetchone() if uid and uidvalidity else None
+    if filed is not None and not _same_sender(filed["sender_email"], sender):
+        filed = None
+    return filed, same_id
+
+
+def _filed_private(conn, email) -> bool:
+    """Whether the poll filed this message under one of `PRIVATE_ROUTES`, now or
+    before the mailbox was renumbered. Another copy's row counts only for a
+    message with none of its own."""
+    filed, rows = _own_rows(conn, email)
+    if filed is not None:
+        rows = [filed] + [
+            row for row in rows
+            if row["uidvalidity"] != filed["uidvalidity"] and row["id"] < filed["id"]
+        ]
+    return any(row["routing_method"] in PRIVATE_ROUTES for row in rows)
+
+
 def _own_record(conn, email, *, filing: bool = False) -> str | None:
     """The user the poll filed this very message under, or None.
 
@@ -326,20 +512,9 @@ def _own_record(conn, email, *, filing: bool = False) -> str | None:
     with an owner of its own. A mail with no row of its own (another folder)
     takes the earliest of them, unless the poll is ``filing`` it now.
     """
-    sender = getattr(email, "sender", None)
-    same_id = [
-        row for message_id in parse_message_ids(getattr(email, "message_id", None))[:1]
-        for row in conn.execute(
-            "SELECT id, uidvalidity, user_id, sender_email FROM processed_emails "
-            "WHERE message_id = ? ORDER BY id", (message_id,),
-        ) if _same_sender(row["sender_email"], sender)
-    ]
-    uid, uidvalidity = getattr(email, "id", None), getattr(email, "uidvalidity", 0)
-    filed = conn.execute(
-        "SELECT id, user_id, sender_email FROM processed_emails "
-        "WHERE uidvalidity = ? AND email_id = ?", (uidvalidity, str(uid)),
-    ).fetchone() if uid and uidvalidity else None
-    if filed is None or not _same_sender(filed["sender_email"], sender):
+    filed, same_id = _own_rows(conn, email)
+    uidvalidity = getattr(email, "uidvalidity", 0)
+    if filed is None:
         return next((
             row["user_id"] for row in same_id
             if not (filing and row["uidvalidity"] == uidvalidity)
@@ -423,7 +598,12 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
     ``None`` is the *shared pool*, which every user reads: mail a stranger sent
     to the bare bot address that never had an owner. A private sentinel, in no
     user's scope, is mail that had one who is gone, or that nobody can be named
-    for. First match wins:
+    for.
+
+    Before every rule below: mail to an alias, a reserved address or an unknown
+    one (`classify_recipient`), mail the poll filed as such, and mail that
+    claims a sender at the bot's own domain are private. An alias's is read
+    through its store. Then first match wins:
 
     1. Signup tags.
     2. The user the message was filed under when it came in. A room made since,
@@ -434,7 +614,8 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
        the bot's own sends.
     4. The user an earlier mail it names was filed under. Last of the rules
        that name somebody, since the sender writes those ids.
-    5. Private: a thread room whose host is no user, a plus tag that names none.
+    5. Private: a thread room whose host is no user, a plus tag that names none,
+       and in catch-all mode all that does not name the bot in To or Cc.
 
     ``conn`` may be ``None`` (e.g. a caller without DB access); the arms that
     read the database are skipped in that case. A database error propagates: a
@@ -442,6 +623,14 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
     """
     def still_a_user(recorded: str) -> str:
         return recorded if recorded in config.users else _FORMER_PRIVATE_OWNER
+
+    recipient = classify_recipient(config, conn, email)
+    if recipient is not None and recipient.kind in (ALIAS, RESERVED, UNKNOWN):
+        return _ALIAS_PRIVATE_OWNER
+    if conn is not None and _filed_private(conn, email):
+        return _ALIAS_PRIVATE_OWNER
+    if sent_from_own_domain(config, getattr(email, "sender", None)):
+        return _OWN_DOMAIN_PRIVATE_OWNER
 
     tails = signup_recipient_tails(config, email)
     # Only an exact user ID with a plus sign may use the ordinary mailbox.
@@ -497,7 +686,11 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
         if recorded:
             return still_a_user(recorded)
 
-    return _UNKNOWN_TAG_PRIVATE_OWNER if _has_plus_tag(config, email) else None
+    if _has_plus_tag(config, email):
+        return _UNKNOWN_TAG_PRIVATE_OWNER
+    if recipient is not None and (recipient.kind, recipient.source) != (BOT, TO_CC):
+        return _UNNAMED_PRIVATE_OWNER
+    return None
 
 
 def owner_in_scope(owner: str | None, scope: str, user_id: str) -> bool:

@@ -397,6 +397,10 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     -- First contact at the plus-address run without asking because the user
     -- answers unknown senders (`mail/correspondence.py`): the audit trail.
     answered_unknown INTEGER NOT NULL DEFAULT 0,
+    -- In catch-all mode, the address that said whom the mail is for, and where
+    -- it was: a header's name, or `to_cc` (`mail/ownership.py`). NULL otherwise.
+    recipient TEXT,
+    recipient_source TEXT,
     UNIQUE (uidvalidity, email_id),
     FOREIGN KEY (task_id) REFERENCES tasks(id)
 );

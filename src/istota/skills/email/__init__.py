@@ -162,6 +162,10 @@ class EmailEnvelope:
     message_id: str | None = None
     # What `mail.marks` reads off the message; never in JSON output.
     marks: MessageMarks = field(default_factory=MessageMarks)
+    # ``(header, value)`` for each of `EmailConfig.recipient_headers` the message
+    # has: whom the server delivered it to. Read by `mail.ownership` alone, and
+    # empty for Gmail, whose mail is all one user's.
+    delivered_to: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -212,6 +216,8 @@ class Email:
     uidvalidity: int = 0
     # The message as the server sent it, where `read_email` was asked to keep it.
     source: bytes | None = field(default=None, repr=False)
+    # As on `EmailEnvelope`: `mail.ownership` reads either one.
+    delivered_to: tuple[tuple[str, str], ...] = ()
 
     @property
     def authentication_results_headers(self) -> tuple[str, ...]:
@@ -226,6 +232,11 @@ class Email:
         if self.authentication_results_all:
             return self.authentication_results_all
         return (self.authentication_results,) if self.authentication_results else ()
+
+
+def _default_recipient_headers() -> tuple[str, ...]:
+    from istota.config import EmailAliasConfig
+    return tuple(EmailAliasConfig().recipient_headers)
 
 
 @dataclass
@@ -254,6 +265,8 @@ class EmailConfig:
     # A folder reporting anything else (0 included) is refused, since the
     # trigger's UID may name another message there now.
     expected_uidvalidity: int = 0
+    # `[email.alias] recipient_headers`, read into `delivered_to`.
+    recipient_headers: tuple[str, ...] = field(default_factory=_default_recipient_headers)
 
     @property
     def effective_smtp_user(self) -> str:
@@ -341,6 +354,20 @@ def _header_str(msg, name: str) -> str | None:
     if isinstance(value, tuple):
         value = value[0] if value else None
     return value
+
+
+def _delivered_to(msg, headers: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """The topmost occurrence of each of ``headers``, as ``(header, value)``.
+
+    A server adds its own above what the message arrived with, so a lower one
+    is an earlier server's or the sender's.
+    """
+    found = []
+    for name in headers:
+        value = _header_str(msg, name.lower())
+        if isinstance(value, str) and value.strip():
+            found.append((name, " ".join(value.split())))
+    return tuple(found)
 
 
 def _header_all(msg, name: str) -> tuple[str, ...]:
@@ -488,7 +515,9 @@ def _folder_uidnext(mailbox, folder: str) -> int:
         return 0
 
 
-def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
+def _msg_to_envelope(
+    msg, uidvalidity: int = 0, recipient_headers: tuple[str, ...] = (),
+) -> EmailEnvelope:
     """Map an imap-tools message to an enriched EmailEnvelope."""
     return EmailEnvelope(
         uidvalidity=uidvalidity,
@@ -505,10 +534,13 @@ def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         in_reply_to=_decoded_header_str(msg, "in-reply-to"),
         message_id=_decoded_header_str(msg, "message-id"),
         marks=marks_of(getattr(msg, "obj", None)),
+        delivered_to=_delivered_to(msg, recipient_headers),
     )
 
 
-def _listed_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
+def _listed_envelope(
+    msg, uidvalidity: int = 0, recipient_headers: tuple[str, ...] = (),
+) -> EmailEnvelope:
     """`_msg_to_envelope`, or a bare envelope when that raises.
 
     One message must not fail a listing: a bare envelope keeps it in the batch,
@@ -516,13 +548,13 @@ def _listed_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
     than the whole listing failing on every run (ISSUE-1068).
     """
     try:
-        return _msg_to_envelope(msg, uidvalidity)
+        return _msg_to_envelope(msg, uidvalidity, recipient_headers)
     except Exception as e:  # noqa: BLE001 — see the docstring
         logger.warning(
             "email: envelope for uid=%s not readable, listing it bare: %s",
             msg.uid, type(e).__name__,
         )
-        return _bare_envelope(msg, uidvalidity)
+        return _bare_envelope(msg, uidvalidity, recipient_headers)
 
 
 def _parse_message(fetch_item):
@@ -592,12 +624,15 @@ def _fetch_each(
     return items
 
 
-def _fetch_listed(mailbox, criteria, *, limit, reverse: bool, uidvalidity: int = 0) -> list[EmailEnvelope]:
+def _fetch_listed(
+    mailbox, criteria, *, limit, reverse: bool, uidvalidity: int = 0,
+    recipient_headers: tuple[str, ...] = (),
+) -> list[EmailEnvelope]:
     """Envelopes for ``criteria``. A UID that cannot be parsed is listed by id
     alone, for the poll's per-message ladder to retry and file."""
     return _fetch_each(
         mailbox, criteria, limit=limit, reverse=reverse,
-        build=lambda msg: _listed_envelope(msg, uidvalidity),
+        build=lambda msg: _listed_envelope(msg, uidvalidity, recipient_headers),
         unparsed=lambda uid: EmailEnvelope(
             uidvalidity=uidvalidity, id=str(uid), subject="(no subject)",
             sender="unknown", date="", is_read=False,
@@ -605,7 +640,9 @@ def _fetch_listed(mailbox, criteria, *, limit, reverse: bool, uidvalidity: int =
     )
 
 
-def _bare_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
+def _bare_envelope(
+    msg, uidvalidity: int = 0, recipient_headers: tuple[str, ...] = (),
+) -> EmailEnvelope:
     """The envelope with each field read on its own, a default for any that raises."""
     def field(read, default):
         try:
@@ -628,6 +665,7 @@ def _bare_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         in_reply_to=field(lambda: _decoded_header_str(msg, "in-reply-to"), None),
         message_id=field(lambda: _decoded_header_str(msg, "message-id"), None),
         marks=marks_of(getattr(msg, "obj", None)),
+        delivered_to=field(lambda: _delivered_to(msg, recipient_headers), ()),
     )
 
 
@@ -683,7 +721,7 @@ def list_emails(
 
         envelopes = _fetch_listed(
             mailbox, fetch_criteria, limit=limit, reverse=not oldest_first,
-            uidvalidity=uidvalidity,
+            uidvalidity=uidvalidity, recipient_headers=config.recipient_headers,
         )
 
         if oldest_first:
@@ -711,7 +749,7 @@ def read_email(
         uidvalidity = _folder_uidvalidity(mailbox, folder)
         # Fetch specific email by UID
         for msg in mailbox.fetch(AND(uid=email_id), mark_seen=False):
-            email = _msg_to_email(msg, uidvalidity)
+            email = _msg_to_email(msg, uidvalidity, config.recipient_headers)
             if keep_source:
                 email.source = msg.source
             return email
@@ -719,7 +757,9 @@ def read_email(
     raise RuntimeError(f"Email {email_id} not found in {folder}")
 
 
-def _msg_to_email(msg, uidvalidity: int = 0) -> Email:
+def _msg_to_email(
+    msg, uidvalidity: int = 0, recipient_headers: tuple[str, ...] = (),
+) -> Email:
     """Map an imap-tools message to a full Email (headers, both body parts, manifest)."""
     manifest = [
         {
@@ -768,6 +808,7 @@ def _msg_to_email(msg, uidvalidity: int = 0) -> Email:
         calendar_parts=_calendar_parts(getattr(msg, "obj", None)),
         marks=marks_of(getattr(msg, "obj", None)),
         uidvalidity=uidvalidity,
+        delivered_to=_delivered_to(msg, recipient_headers),
     )
 
 
@@ -825,7 +866,8 @@ def fetch_emails_full(
         uidvalidity = _folder_uidvalidity(mailbox, folder)
         return _fetch_each(
             mailbox, fetch_criteria, limit=limit, reverse=True,
-            build=lambda msg: _msg_to_email(msg, uidvalidity), unparsed=lambda uid: None,
+            build=lambda msg: _msg_to_email(msg, uidvalidity, config.recipient_headers),
+            unparsed=lambda uid: None,
         )
 
 
@@ -1474,7 +1516,11 @@ def search_emails(
     with imap_session(config) as mailbox:
         _select(mailbox, folder, config)
 
-        return _fetch_listed(mailbox, criteria, limit=limit, reverse=True)
+        return _fetch_listed(
+            mailbox, criteria, limit=limit, reverse=True,
+            uidvalidity=_folder_uidvalidity(mailbox, folder),
+            recipient_headers=config.recipient_headers,
+        )
 
 
 def get_emails_from_senders(
@@ -1920,6 +1966,14 @@ def _config_from_env() -> EmailConfig:
     )
 
 
+def _bot_box() -> EmailConfig:
+    """The bot mailbox, with the operator's `recipient_headers`, which the
+    environment does not carry: whose a mail is depends on them."""
+    bot = _config_from_env()
+    bot.recipient_headers = tuple(_account_settings().email.alias.recipient_headers)
+    return bot
+
+
 # --- Connected mail accounts ----------------------------------------------
 #
 # `--account <slug>` reads a mailbox the user connected under Settings >
@@ -2061,7 +2115,7 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
                 f"accounts with --account. {hint}".strip(),
                 BOT_SLUG,
             )
-        bot = _config_from_env()
+        bot = _bot_box()
         return Account(
             slug=BOT_SLUG, label="Bot mailbox", is_bot=True, permission="read_send",
             default_folder=_DEFAULT_FOLDER, sent_folder=BOT_SENT_FOLDER,
@@ -4695,7 +4749,7 @@ def cmd_delete(args):
     if not getattr(args, "confirmed", False):
         return _confirmation_required("delete", args.id, "deleting it")
     app_config, user_id = _scope_context()
-    email_config = _config_from_env()
+    email_config = _bot_box()
     _, err = _read_scoped(app_config, user_id, "all", email_config, args.id, shows_text=False)
     if err is not None:
         return err
