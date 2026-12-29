@@ -123,7 +123,7 @@ Git repositories, forges and code review. Only admins can use the developer skil
 | `github_reviewer` | `""` | User name of the reviewer of new pull requests |
 | `author_credit` | `""` | Text added at the end of every commit message, such as a `Co-Authored-By:` line |
 | `forge_cli_extra_denied` | `[]` | More commands that `gh` and `glab` refuse, written as typed (`"gh repo delete"`). Without a program's name it applies to both |
-| `forge_cli_permit` | `[]` | Built-in refusals to lift. Each entry removes a protection. One that matches no refusal gets a warning |
+| `forge_cli_permit` | `[]` | Built-in refusals to lift. Each entry removes a protection. A command's other names, such as `gh secret remove` for `gh secret delete`, need an entry of their own. One that matches no refusal gets a warning |
 | `gh_bin_path` | `"/usr/local/bin/gh"` | The real `gh`, which the [wrapper](../stack.md#files) starts. Another path is used as written. With the default, the image's `/usr/local/lib/istota_forge/gh` and then `gh` on the daemon's `PATH` are tried too |
 | `glab_bin_path` | `"/usr/local/bin/glab"` | The same for `glab` |
 | `worktree_reap_enabled` | `true` | Remove a worktree when all its commits are upstream, squashed and rebased ones included, it has no changed, untracked or ignored files, it is not locked, and it has been idle for the time below. Upstream is what the last developer task fetched. `git worktree lock` keeps one. Runs every `[scheduler] worktree_reap_interval` |

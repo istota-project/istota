@@ -1,4 +1,4 @@
-"""Where the real ``gh`` / ``glab`` binaries are, and how to find them.
+"""Where the real ``gh`` / ``glab`` / ``tea`` binaries are, and how to find them.
 
 A stdlib-only leaf, deliberately. This rule is needed by two callers with
 opposite cost profiles: the developer skill, which has its own imports to pay
@@ -26,7 +26,11 @@ import shutil
 # location, and since the role stopped taking these two from the Debian archive
 # they are also where the Ansible role installs them and what it renders into
 # config.toml — so the configured path and this default now normally agree.
-FALLBACK_BIN = {"gh": "/usr/local/bin/gh", "glab": "/usr/local/bin/glab"}
+FALLBACK_BIN = {
+    "gh": "/usr/local/bin/gh",
+    "glab": "/usr/local/bin/glab",
+    "tea": "/usr/local/bin/tea",
+}
 
 # Where the docker image puts them (`docker/istota/Dockerfile`). Deliberately
 # not a PATH directory, so `shutil.which` below cannot find them and the probe
@@ -35,6 +39,7 @@ FALLBACK_BIN = {"gh": "/usr/local/bin/gh", "glab": "/usr/local/bin/glab"}
 IMAGE_BIN = {
     "gh": "/usr/local/lib/istota_forge/gh",
     "glab": "/usr/local/lib/istota_forge/glab",
+    "tea": "/usr/local/lib/istota_forge/tea",
 }
 
 
