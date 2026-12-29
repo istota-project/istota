@@ -1613,7 +1613,7 @@ class DeveloperConfig:
     # remove.
     repos_dir: str = ""
     gitlab_url: str = "https://gitlab.com"
-    gitlab_token: str = field(default="", repr=False)  # API token (read_api + write_repository scope recommended)
+    gitlab_token: str = field(default="", repr=False)  # retired: copied once to the users' own accounts
     gitlab_username: str = ""     # GitLab username for HTTPS auth
     gitlab_default_namespace: str = ""  # Default namespace for resolving short repo names (e.g., "myorg")
     # The reviewer `glab mr create --reviewer` is given. It resolves by

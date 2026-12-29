@@ -64,7 +64,7 @@ The questions, in order. Each has a flag, so that `--yes` can run without a term
 | CalDAV URL, username and password | `--caldav-url`, `--caldav-username` | without Nextcloud |
 | GPS location tracking | `--location` | always |
 | Money, Health, Feeds, Briefings | `--no-money`, `--no-health`, `--no-feeds`, `--no-briefings` | first run |
-| The developer skill, and GitLab and GitHub tokens | `--developer` | always |
+| The developer skill. Each user [connects their Git account](../how-to/connect/connect-a-git-account.md) in the web app | `--developer` | always |
 | Speech model: `cohere-2b`, `cohere-nano`, a file on Hugging Face, or `off`. The first run suggests `cohere-nano` on a machine with less than 6 GB of memory, and `cohere-2b` otherwise. `--yes` takes that | `--speech-model` | always |
 | The browser container, the Talk signaling server (with Talk), the WhatsApp sidecar | `--profile` | always |
 | Read websites through a [VPN](configuration/core.md#vpn). No, unless it is on already | `--vpn-provider` turns it on, `--no-vpn` off | always |
