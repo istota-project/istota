@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -46,6 +47,8 @@ GATE_TRACE_TYPE = "gate"
 # What a gate entry says to anyone but the task's owner, and what it stores when
 # the question was asked in private.
 PRIVATE_GATE_TEXT = "Approval asked for in private."
+#: What a location share's entry says in place of its preview.
+LOCATION_GATE_TEXT = "Location sharing awaiting private approval."
 
 # How a question closed, on its gate entry and on the wire. Only the first two
 # are somebody's decision. ``superseded`` is a newer message in the room;
@@ -294,6 +297,71 @@ def settled_gates(execution_trace: str | None, status: str | None) -> list[dict]
             out.append({**entry, "outcome": outcome})
         worked = worked or entry.get("type") != "cm_boundary"
     return out[::-1]
+
+
+_CLOSINGS = {
+    "approved": "asked for approval; approved by the user",
+    "declined": "asked for approval; not approved, the user declined",
+    "expired": "asked for approval; not approved, nobody answered in time",
+    "superseded": "asked for approval; not approved, the user moved on without answering",
+}
+
+
+def closing_note(answer: db.ParkedAnswer, *, last: bool, result: str | None) -> str:
+    """How ``answer``'s question closed, for a model or a reader of an export.
+
+    ``last`` and ``result`` are the turn's: with no result after its last
+    question, an approved run ended before it answered.
+    """
+    note = _CLOSINGS.get(answer.outcome, "asked for approval; not approved")
+    if answer.outcome == "approved" and last and result is None:
+        note += ", but the run after that did not finish"
+    return note
+
+
+def closed_answers(turn: db.ConversationMessage) -> list[tuple[str, str]]:
+    """``(text, closing note)`` for each answer of ``turn`` that asked."""
+    last = len(turn.parked) - 1
+    return [(answer.text, closing_note(answer, last=i == last, result=turn.result))
+            for i, answer in enumerate(turn.parked)]
+
+
+def quoted_answer(parked: Sequence[db.ParkedAnswer], result: str | None, limit: int) -> str:
+    """Everything one turn answered, in about ``limit`` characters.
+
+    The result is what the turn came to, so it is cut last, and a note never.
+    """
+    result = (result or "")[:limit]
+    parts: list[str] = []
+    room = max(limit - len(result), 0) // max(len(parked), 1)
+    for i, answer in enumerate(parked):
+        note = closing_note(answer, last=i == len(parked) - 1, result=result or None)
+        text = answer.text if len(answer.text) <= room else answer.text[:room] + "...[truncated]"
+        parts += [text, f"[{note}]"]
+    if result:
+        parts.append(result)
+    return "\n\n".join(parts)
+
+
+# Well under the size of an index chunk, so that every chunk holds a note.
+_NOTE_EVERY_WORDS = 150
+
+
+def indexed_answer(parked: Sequence[db.ParkedAnswer], result: str | None) -> str:
+    """Everything one turn answered, for the memory index.
+
+    A search returns one chunk of it, so the note is repeated through a long
+    answer: a piece without one would read as something the bot did.
+    """
+    parts: list[str] = []
+    for i, answer in enumerate(parked):
+        note = f"[{closing_note(answer, last=i == len(parked) - 1, result=result)}]"
+        words = [match.group() for match in re.finditer(r"\S+\s*", answer.text)]
+        for start in range(0, len(words), _NOTE_EVERY_WORDS):
+            parts += ["".join(words[start:start + _NOTE_EVERY_WORDS]).rstrip(), note]
+    if result:
+        parts.append(result)
+    return "\n\n".join(parts)
 
 
 def settled_record(

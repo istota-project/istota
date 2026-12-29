@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Approval cards answered elsewhere.** A question answered under the bell or by typing yes or no no longer keeps its buttons in the chat. A Decline that did not reach the server says so and leaves the question open, and answering a card that had already expired or been answered shows how it really ended.
+- **Answers that asked for approval.** The bot remembers what it wrote when it asked you to approve something, and how you answered. It used to see only what came after the yes, and nothing when you declined or moved on. `!export` and memory search include these answers too.
 - **Late feeds.** Feeds, the Garmin sync and the daily money run no longer wait while one of your scheduled jobs is running. A long job could hold them up for an hour.
 - **Two Monarch syncs at once.** A second Monarch sync or CSV import now waits for the first to finish. With the older profile setup, both could book the same transactions.
 - **`!steer` notes in the conversation.** A note you send to a running task stays visible in web chat: below the answer until the bot reads it, then in the answer at that point. It used to jump above the question or approval card, out of sight, or show only in the closed list of steps.

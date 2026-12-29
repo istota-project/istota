@@ -5124,7 +5124,7 @@ def _process_one_task(
                     conn, task_id, result, actions_taken=actions_taken,
                     execution_trace=confirmations.trace_with_gate(
                         task.execution_trace, attempt_trace,
-                        prompt=("Location sharing awaiting private approval."
+                        prompt=(confirmations.LOCATION_GATE_TEXT
                                 if authorization_question and authorization_question["kind"] == "location_share"
                                 else result),
                         action=park_action,
@@ -5447,36 +5447,15 @@ def _process_one_task(
                     and task.source_type not in NO_DELIVERY_SOURCE_TYPES
                 ):
                     try:
-                        from .mail.support import own_addresses
-                        from .memory.sleep_cycle import speaker_labels
-                        from .rooms.scopes import in_job_mail_posture, turn_author
-                        # An indexed chunk is recalled back into a later prompt,
-                        # so it must not label an external contact's mail as the
-                        # user's own words (ISSUE-226).
-                        _speaker = speaker_labels(conn, config, [task]).get(
-                            task_id, "User",
-                        )
-                        # A guest's or a correspondent's turn is the host's by
-                        # authority only, never by memory (multiplayer D2):
-                        # nothing they wrote is recalled back into the host's
-                        # own private tasks. A correspondent's text stays in
-                        # the thread room's namespace, for the host's later
-                        # turns there; their own later turns recall nothing.
-                        _author = turn_author(
-                            conn, task,
-                            own_addresses=own_addresses(config, task.user_id),
-                        )
-                        _indexed_body = normalized["body"] if briefing_document else result
-                        # A job answering a stranger's mail keeps the user's own
-                        # turn, and its answer is recalled nowhere.
-                        _posture = in_job_mail_posture(conn, task)
-                        _reader = task.user_id if _author == "own" and not _posture else None
-                        _room_reader = None
-                        if task.conversation_token and _author != "guest" and not _posture:
-                            _room_reader = f"channel:{task.conversation_token}"
+                        from .memory.search import turn_answer, turn_readers
+                        _reader, _room_reader, _speaker = turn_readers(conn, config, task)
                         if _reader or _room_reader:
                             conversation_to_index = (
-                                _reader, _room_reader, _indexed_body, _speaker)
+                                _reader, _room_reader,
+                                turn_answer(
+                                    conn, task_id,
+                                    normalized["body"] if briefing_document else result),
+                                _speaker)
                     except Exception as e:
                         logger.debug("Memory search indexing failed for task %s: %s", task_id, e)
 
@@ -5987,7 +5966,7 @@ def _process_one_task(
         if not decision.will_retry and not flags["is_requeued"]:
             if is_confirmation_request:
                 event_writer.emit("confirmation", {
-                    "prompt": ("Location sharing awaiting private approval."
+                    "prompt": (confirmations.LOCATION_GATE_TEXT
                                if authorization_question and authorization_question["kind"] == "location_share"
                                else result),
                     **({"preview": True}
@@ -8639,6 +8618,29 @@ def check_skill_overlay_reindex(config: Config) -> list:
 # Daily: the retention knobs count in days, and a pass lists every user's and
 # room's `memories/` on the mount.
 MEMORY_MAINTENANCE_INTERVAL = 86400
+
+
+#: (database, task) of each closed question this process has tried to index.
+_closed_questions_tried: dict[Path, set[int]] = {}
+
+
+def check_closed_question_index(config: Config) -> None:
+    """Index the turns that ended on a question nobody approved (ISSUE-1543).
+
+    A question closes in many places, the web process among them, and only the
+    daemon should load the embedding model. Never raises.
+    """
+    from .memory.search import index_closed_questions
+
+    settings = config.memory_search
+    if not (settings.enabled and settings.auto_index_conversations):
+        return
+    tried = _closed_questions_tried.setdefault(config.db_path, set())
+    try:
+        with db.get_db(config.db_path) as conn:
+            index_closed_questions(conn, config, since_days=2, tried=tried)
+    except Exception as e:
+        logger.warning("Indexing closed questions failed: %s", type(e).__name__)
 
 
 def check_memory_maintenance(config: Config) -> None:
@@ -12464,6 +12466,9 @@ def build_interval_gates(
     def _phone_room_backfill(now: float) -> None:
         backfill_phone_rooms(config)
 
+    def _closed_question_index(now: float) -> None:
+        check_closed_question_index(config)
+
     def _i18n_translate(now: float) -> None:
         from istota.i18n import translate
 
@@ -12996,6 +13001,13 @@ def build_interval_gates(
         IntervalGate(
             name="phone-room-backfill",
             run=_phone_room_backfill,
+            fixed_interval=60,
+            background=True,
+        ),
+        # Background: it can load the embedding model.
+        IntervalGate(
+            name="closed-question-index",
+            run=_closed_question_index,
             fixed_interval=60,
             background=True,
         ),

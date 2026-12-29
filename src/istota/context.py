@@ -9,6 +9,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from .config import Config
+from .confirmations import closed_answers
 from .db import ConversationMessage, SteerNote, TalkMessage
 from istota.lib.llm_json import find_fenced_block, widest_object
 from istota.lib.untrusted import frame_untrusted
@@ -415,6 +416,8 @@ def _triage_older_messages(
         lines = f"[{i}] ({ts}) {_speaker_label(msg)}: {msg.prompt}"
         for note in msg.steer_notes:
             lines += f"\n{_note_label(note)}: {note.text}"
+        for answer, closing in closed_answers(msg):
+            lines += f"\nBot ({closing}): {answer}"
         # An unanswered turn has no reply; a `Bot:` line would invent one.
         if msg.result is not None:
             lines += f"\nBot: {msg.result}"
@@ -476,6 +479,12 @@ Rules:
     return selected
 
 
+def _truncated(text: str, limit: int) -> str:
+    if limit > 0 and len(text) > limit:
+        return text[:limit] + "...[truncated]"
+    return text
+
+
 def format_context_for_prompt(
     messages: list[ConversationMessage],
     truncation: int = 3000,
@@ -508,11 +517,10 @@ def format_context_for_prompt(
             sent = _format_created_at(note.created_at, user_tz)
             text = _fence_other(note.user_id or "", note.text, principal)
             formatted.append(f"[{sent}] {_note_label(note)}: {text}")
-        result = msg.result
-        if result is not None:
-            if truncation > 0 and len(result) > truncation:
-                result = result[:truncation] + "...[truncated]"
-            formatted.append(f"[{timestamp}] Bot: {result}")
+        for answer, closing in closed_answers(msg):
+            formatted.append(f"[{timestamp}] Bot ({closing}): {_truncated(answer, truncation)}")
+        if msg.result is not None:
+            formatted.append(f"[{timestamp}] Bot: {_truncated(msg.result, truncation)}")
 
         # Append compact actions summary if available
         if msg.actions_taken:

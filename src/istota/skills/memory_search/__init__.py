@@ -112,7 +112,7 @@ def cmd_search(args) -> dict:
 def cmd_index_conversation(args) -> dict:
     """Index a specific conversation by task ID."""
     from istota.db import answered_by_model, get_task
-    from istota.memory.search import index_conversation
+    from istota.memory.search import index_conversation, turn_answer
     from istota.rooms.scopes import in_job_mail_posture, turn_author
 
     conn = _get_conn()
@@ -154,7 +154,8 @@ def cmd_index_conversation(args) -> dict:
             "error": f"Task {args.task_id} answered somebody else's message, so it stays out of {user_id}'s memory",
         }
 
-    n = index_conversation(conn, user_id, args.task_id, row[0] or "", row[1] or "")
+    n = index_conversation(
+        conn, user_id, args.task_id, row[0] or "", turn_answer(conn, args.task_id, row[1]))
     conn.close()
 
     return {"status": "ok", "task_id": args.task_id, "chunks_inserted": n}

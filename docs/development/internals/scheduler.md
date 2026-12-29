@@ -73,6 +73,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 | `whatsapp-requests` | every tick | background |
 | `room-notices` | 30s | background |
 | `phone-room-backfill` | 60s | background |
+| `closed-question-index` | 60s | background |
 | `i18n-translate` (fills the string catalog) | 60s; `[i18n] enabled` | background |
 | `whatsapp-pairing` | every tick; only when the Baileys bridge is wanted | loop |
 | `skill-overlay-reindex` | `skill_overlay_reindex_interval` (6h) | background |

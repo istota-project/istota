@@ -6386,6 +6386,18 @@ def _detect_notification_reply(
     return shown[0] if shown else None
 
 
+def _notification_text(parent: db.Task, conn: "db.sqlite3.Connection") -> str:
+    """What a scheduled post said, an answer that asked for approval included."""
+    from istota.confirmations import quoted_answer
+
+    # A turn cut to the room's transcript carries no trace, and keeps nothing
+    # the transcript does not show.
+    parked = db.parked_answers(conn, [parent.id]).get(parent.id, ()) \
+        if parent.execution_trace else ()
+    result = parent.result if parent.status == "completed" else None
+    return quoted_answer(parked, result, 2000)
+
+
 def _user_email_address_map(config: Config) -> dict[str, list[str]]:
     """Every configured user's own email addresses, keyed by user id.
 
@@ -6488,7 +6500,7 @@ def _ensure_reply_parent_in_history(
         turn = db.ConversationMessage(
             id=parent.id,
             prompt=parent.prompt,
-            result=parent.result or "",
+            result=(parent.result or "") if parent.status == "completed" else None,
             created_at=parent.created_at or "",
             actions_taken=parent.actions_taken,
             source_type=parent.source_type,
@@ -6498,7 +6510,7 @@ def _ensure_reply_parent_in_history(
                 address_map.get(parent.user_id or "", []),
             ),
         )
-        return db.with_steer_notes(c, [turn])[0]
+        return db.with_parked_answers(c, db.with_steer_notes(c, [turn]))[0]
 
     parent_msg = None
     with db.get_db_if_present(config.db_path, conn) as c:
@@ -10042,14 +10054,14 @@ def execute_task(
         logger.info("Skipping context lookup: %s", context_skip_reason)
     elif notification_parent is not None:
         # Reply to a scheduled/briefing notification — scope context narrowly
-        parent_result = notification_parent.result or ""
+        parent_result = _notification_text(notification_parent, conn)
         if parent_result:
             conversation_context = (
                 "[Note: The user is replying to a scheduled notification. "
                 "If they are simply acknowledging it, respond very briefly (1 sentence or less). "
                 "Do not investigate or bring up unrelated topics.]\n\n"
                 f"[Scheduled notification (task {notification_parent.id})]:\n"
-                f"{parent_result[:2000]}"
+                f"{parent_result}"
             )
         logger.info(
             "Notification reply detected for task %d (parent task %d, source_type=%s)",
