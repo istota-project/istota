@@ -272,6 +272,18 @@ class TestGitCredential:
         assert "GHE-TOKEN" not in json.dumps(resp)
 
     @pytest.mark.asyncio
+    async def test_an_address_with_no_account_does_not_hide_one_on_the_same_host(self):
+        """An operator's `gitea_url` can share a host with the user's own server."""
+        ctx = _ctx(
+            gitlab_url="https://git.example.com/lab", gitlab_token="LAB",
+            gitea_url="https://git.example.com/forge",
+        )
+        request = {"action": "git_credential", "op": "get",
+                   "input": "protocol=https\nhost=git.example.com\n\n"}
+        answer = json.loads(await handle_git_credential(request, ctx))
+        assert "password=LAB\n" in answer.get("stdout", ""), answer
+
+    @pytest.mark.asyncio
     async def test_get_unknown_host_returns_no_token(self):
         ctx = _ctx()
         req = {

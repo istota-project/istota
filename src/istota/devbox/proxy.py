@@ -262,16 +262,20 @@ def _provider_for(protocol: str, host: str, ctx: DevboxProxyContext) -> str | No
     clear (ISSUE-1148). The defaults of ``gitlab_url`` and ``github_url``
     already name the public hosts; ``gitea_url`` has none, and an empty URL
     names no ``host:port``. Host case is ignored.
+
+    Where two forges share the address, the one with a token is meant: the
+    other can be an operator's address that this user has no account for.
     """
     if protocol != "https" or not host or any(c in host for c in "/?#@\\"):
         return None
     wanted = https_host_port(f"https://{host}")
     if wanted is None:
         return None
-    for provider in _PROVIDERS:
-        if wanted == https_host_port(ctx.url(provider)):
+    matching = [name for name in _PROVIDERS if wanted == https_host_port(ctx.url(name))]
+    for provider in matching:
+        if ctx.token(provider):
             return provider
-    return None
+    return matching[0] if matching else None
 
 
 def _names_a_configured_forge(host: str, ctx: DevboxProxyContext) -> bool:
