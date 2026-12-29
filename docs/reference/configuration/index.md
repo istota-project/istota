@@ -76,7 +76,7 @@ The file is read when Istota starts. On the stack it is changed on the [Configur
 | Brain and provider of a room or job | Can choose from what the operator allows | Cannot |
 | Tasks of others | Can look at, stop and retry them by number | Only their own |
 | Files in Nextcloud, through the skill | Any path of the bot's account, and its trash | Their own folder |
-| Repositories and forge tokens, where the developer skill is on | Their own repositories, and the tokens | Neither |
+| Repositories, and [Git accounts](../../how-to/connect/connect-a-git-account.md), where the developer skill is on | Their own | Their own, with the permission `develop` |
 
 No task of either kind can open a database, and an admin's task does not see another user's folder in its sandbox.
 

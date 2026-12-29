@@ -166,13 +166,13 @@ With `[security.network] enabled = true`, the default, the sandbox has no networ
 |---|---|
 | `pypi.org`, `files.pythonhosted.org` | `allow_pypi = true`, the default |
 | Each entry of `extra_hosts`, at the port it names | In every task |
-| The hosts of `[developer] gitlab_url` and `github_url` | The developer skill is on and authorized |
-| `api.github.com`, `results-receiver.actions.githubusercontent.com` | The same, with `github_url` on github.com. The second serves job logs |
+| The hosts of the user's Git accounts. For a forge without one, the host of `[developer] gitlab_url` or `github_url` | The developer skill is on and authorized |
+| `api.github.com`, `results-receiver.actions.githubusercontent.com` | The same, with GitHub at github.com. The second serves job logs |
 | `registry.npmjs.org`, `index.crates.io`, `static.crates.io` | The developer skill is on and authorized |
 | The host of `[nextcloud] url` | The nextcloud skill is authorized |
 | `www`, `oauth2`, `sheets`, `docs`, `drive`, `calendar-json`, `chat`, `gmail`, `people` and `admin`, each `.googleapis.com` | The google_workspace skill is authorized |
 
-The developer skill is authorized as soon as a forge token resolves for the user, not only in tasks about code.
+The developer skill is authorized in every task of a user who [may have the bot write code](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user), also without a Git account, and not only in tasks about code.
 
 No Anthropic host is on the list. A task that calls Anthropic's API from Bash needs `api.anthropic.com:443` in `extra_hosts`.
 

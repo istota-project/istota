@@ -169,13 +169,14 @@ What a skill can do is in its instructions. Ask the bot: "What can you do with t
 
 ## Repositories
 
-`developer` is for Git repositories on GitLab and GitHub. It needs [`[developer]`](configuration/integrations.md#developer) with `repos_dir`, and the permission `develop`, which admins have and [give to others](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user). Each user has repositories of their own on the server, and no other user's tasks see them. The tokens in `[developer]` are for admins only.
+`developer` is for Git repositories on GitLab and GitHub. It needs [`[developer]`](configuration/integrations.md#developer) with `repos_dir`, and the permission `develop`, which admins have and [give to others](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user). Each user has repositories of their own on the server, and no other user's tasks see them. A task works with the [Git account](../how-to/connect/connect-a-git-account.md) of the user it runs for, and without one it reads public repositories only.
 
 | | |
 |---|---|
 | Clones | `istota-dev` makes the bot's clones and worktrees, prints files from the remote, and checks a repository before a push. It adds no rights. A repository with a credential in its Git configuration is refused, with exit status 3 and the name of the setting |
 | `gh` and `glab` | The real programs, behind a check that refuses some commands and passes the token along. Refused is what deletes or changes a project as a whole. It is there against accidents. [Two settings](configuration/integrations.md#developer) change the list |
-| Token | GitLab: `api` and `write_repository`. GitHub: `repo`. With less, the commands of the forge fail |
+| Token | GitLab: `api`. GitHub: `repo`. With less, the commands of the forge fail |
+| Reviewer | The one you name in the request, else the one of your Git account |
 | Review | When you ask for one, or your [workflow](../how-to/extend/set-your-developer-workflow.md) does. A second model reads the change and what surrounds it. It says what it is sure of and what not. Without a review, a merge request still opens, and says that there was none |
 
 `spec` keeps its plans in `Specs/` in your notes folder, or in that of a project, in `Drafts`, `Active` and `Done`.

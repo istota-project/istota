@@ -403,7 +403,7 @@ Each credential is a file under `/srv/app/istota/secrets/`, named for the variab
 | `istota_web_session_secret_key` | The key web sessions are signed with. `web` does not start without it |
 | `istota_email_imap_password`, `istota_email_smtp_password` | The bot's mailbox. An empty SMTP password falls back to the IMAP one |
 | `istota_caldav_password` | The calendar account |
-| `istota_developer_gitlab_token`, `istota_developer_github_token` | The developer skill's forge tokens |
+| `istota_developer_gitlab_token`, `istota_developer_github_token` | [Retired](configuration/integrations.md#retired-account-settings). Copied once to the users' own Git accounts |
 | `istota_google_workspace_client_secret` | The Google OAuth client's secret |
 | `istota_servarr_sonarr_api_key`, `istota_servarr_radarr_api_key`, `istota_servarr_lidarr_api_key`, `istota_servarr_prowlarr_api_key` | One per app of the servarr skill |
 | `istota_sms_telnyx_api_key`, `istota_sms_telnyx_public_key`, `istota_sms_telnyx_messaging_profile_id` | Telnyx |

@@ -17,8 +17,7 @@ The account is the bot's own, or the install's. On the stack each one with a var
 | CalDAV, with Nextcloud | taken from `[nextcloud]` | `ISTOTA_NEXTCLOUD_APP_PASSWORD` | `calendar` and `location` skills |
 | CalDAV, other server | `[caldav]` | `ISTOTA_CALDAV_PASSWORD` | `calendar` and `location` skills. A field set here wins over the one from Nextcloud |
 | Nextcloud | `[nextcloud]` | `ISTOTA_NEXTCLOUD_APP_PASSWORD` | `nextcloud` skill, Talk, and the workspace mount |
-| GitLab token | `[developer]` | `ISTOTA_DEVELOPER_GITLAB_TOKEN` | `developer` skill, for admins alone |
-| GitHub token | `[developer]` | `ISTOTA_DEVELOPER_GITHUB_TOKEN` | `developer` skill, for admins alone |
+| GitLab and GitHub tokens | `[developer]` | `ISTOTA_DEVELOPER_GITLAB_TOKEN`, `ISTOTA_DEVELOPER_GITHUB_TOKEN` | Nothing but [one copy](configuration/integrations.md#retired-account-settings) to the users' own Git accounts |
 | Google OAuth client secret | `[google_workspace]` | `ISTOTA_GOOGLE_WORKSPACE_CLIENT_SECRET` | Connecting a user's Google account |
 | Arr API keys | `[servarr.apps.<app>]` | `ISTOTA_SERVARR_<APP>_API_KEY` | `servarr` skill, one for each app |
 | Nextcloud sign-in client secret | `[web]` | `ISTOTA_WEB_OAUTH2_CLIENT_SECRET` | Signing in with Nextcloud |
@@ -66,6 +65,7 @@ The account is the user's. The values are encrypted under the master key in the 
 |---|---|---|---|
 | Karakeep | `karakeep`: `base_url`, `api_key` | Connections | `bookmarks` skill |
 | Google Workspace | None: Google's consent page | Connections | `google_workspace` skill, and others that read Google data |
+| Git accounts | None of these: a server address, an access token, and optional names, for GitLab and GitHub each | Connections | `developer` and `code_review` skills, and the user's devbox if `[devbox] forge_users` lists them. For users who may have the bot write code, and those in `forge_users`. The command line cannot set one, and no export or settings plan holds it |
 | Garmin Connect | None: the address and password of the account, and a code if Garmin asks | Connections | Health and location |
 | ntfy | `ntfy`: `topic`, `server_url`\*, `username`\*, `password`\*, `token`\* | Connections | Notifications |
 | Provider keys | `provider_keys`: the provider's id | Command line only | [The user's own key](models.md#whose-key-a-request-carries) for a model provider |
@@ -89,7 +89,7 @@ Logins and keys that a user gives the bot for other sites, in Settings > Credent
 |---|---|---|
 | Istota | Added in Settings, saved from a [link](#secret-links), or imported from KeePass | The user |
 | Generated | Made by the bot, or by `istota secret vault-new`. The name starts with `generated_` | Retired by the user. The value is never shown |
-| Deployment | The install's own GitLab and GitHub tokens, for admins | The operator |
+| Git account | A [Git account](../how-to/connect/connect-a-git-account.md) of the user's. Only its access is chosen here | The user, in Settings > Connections |
 
 On an install with several users and no working sandbox, stored credentials are off, unless the operator [allows them](configuration/security.md#stored-credentials) and accepts that one user's task can then read another's. `istota doctor --only security.credential_isolation` says which it is.
 

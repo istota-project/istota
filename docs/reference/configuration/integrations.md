@@ -104,23 +104,14 @@ Without a value, an app with exactly one profile or folder uses it, and otherwis
 
 ## `[developer]`
 
-Git repositories, forges and code review. For admins, and for users an admin [gives the permission](../../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user) `develop`. The tokens here are used for admins alone.
+Git repositories, forges and code review. For admins, and for users an admin [gives the permission](../../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user) `develop`. Each user [connects their own account](../../how-to/connect/connect-a-git-account.md), which has the token, the default owner and the reviewer.
 
 | Setting | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Turn on the developer skill |
 | `repos_dir` | `""` | Root of the repositories. Required for the skill. A clone is `{repos_dir}/{user_id}/{namespace}/{project}.git`, with its worktrees beside it. A task sees only `{repos_dir}/{user_id}`. The root must exist and belong to the daemon's user; the rest is created. A tree from before user directories is moved with [`repos_relocate`](../../how-to/operate/upgrade-from-an-old-release.md#if-you-set-repos_dir-by-hand) |
-| `gitlab_url` | `"https://gitlab.com"` | The GitLab instance. A user name or password in the URL fails the load |
-| `gitlab_token` | `""` | API token. On the stack, the secret file `istota_developer_gitlab_token` |
-| `gitlab_username` | `""` | User name for Git over HTTPS |
-| `gitlab_default_namespace` | `""` | Namespace of a repository named without one |
-| `gitlab_reviewer` | `""` | User name of the reviewer of new merge requests |
-| `gitlab_reviewer_id` | `""` | That user's number. It sets no reviewer, and nothing reads it |
-| `github_url` | `"https://github.com"` | The GitHub instance, with the same rule as `gitlab_url` |
-| `github_token` | `""` | Personal access token. On the stack, `istota_developer_github_token` |
-| `github_username` | `""` | User name for Git over HTTPS. Empty is `x-access-token` |
-| `github_default_owner` | `""` | Owner of a repository named without one |
-| `github_reviewer` | `""` | User name of the reviewer of new pull requests |
+| `gitlab_url` | `"https://gitlab.com"` | The GitLab instance that the form suggests, and that a task without an account reads public repositories from. An account on this host needs no [grant](core.md#private_hosts), whatever its address. A user name or password in the URL fails the load |
+| `github_url` | `"https://github.com"` | The same for GitHub |
 | `author_credit` | `""` | Text added at the end of every commit message, such as a `Co-Authored-By:` line |
 | `forge_cli_extra_denied` | `[]` | More commands that `gh` and `glab` refuse, written as typed (`"gh repo delete"`). Without a program's name it applies to both |
 | `forge_cli_permit` | `[]` | Built-in refusals to lift. Each entry removes a protection. A command's other names, such as `gh secret remove` for `gh secret delete`, need an entry of their own. One that matches no refusal gets a warning |
@@ -135,6 +126,28 @@ Git repositories, forges and code review. For admins, and for users an admin [gi
 A task keeps large throwaway files in `<repos_dir>/<user>/scratch-<task id>/`. Every half hour the daemon removes the ones whose task has completed, failed or been cancelled, or is no longer in the database. A task that waits for a confirmation keeps its directory.
 
 `gh` and `glab` take their refusals, forge addresses and program paths from a file the daemon writes, in the sandbox and in a devbox alike, and not from the environment. Without a usable forge address they refuse to run and do not fall back to a public host.
+
+### Retired account settings
+
+These described the one account that admins shared. They can still be set, and all but one are read once.
+
+| Setting | Default | Copied to the user's account as |
+|---|---|---|
+| `gitlab_token` | `""` | Access token. On the stack, the credential file `istota_developer_gitlab_token` |
+| `gitlab_username` | `""` | Username |
+| `gitlab_default_namespace` | `""` | Default namespace |
+| `gitlab_reviewer` | `""` | Reviewer |
+| `gitlab_reviewer_id` | `""` | Nothing. No part of Istota reads it |
+| `github_token` | `""` | Access token. On the stack, `istota_developer_github_token` |
+| `github_username` | `""` | Username |
+| `github_default_owner` | `""` | Default owner |
+| `github_reviewer` | `""` | Reviewer |
+
+- At the first start with a token whose address is https, the daemon copies the token and the names beside it to every admin, and to every user in `[devbox] forge_users`, who has no account for that forge.
+- After the copy nothing reads them. A new value has no effect, and a user who disconnects the copy does not get it again. To give the bot another token, see [How to connect a Git account](../../how-to/connect/connect-a-git-account.md#for-the-operator-replace-a-token-from-the-config).
+- A token for a server on plain http is not copied, and no task uses it.
+
+`istota doctor --only developer.forge_accounts` says whether a token was copied and can be removed.
 
 ### `[developer.review]`
 
