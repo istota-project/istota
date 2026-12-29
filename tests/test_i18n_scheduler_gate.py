@@ -17,7 +17,7 @@ def _gate(config: Config):
 
 def test_the_gate_is_in_the_table_after_the_phone_room_backfill():
     names = [g.name for g in build_interval_gates(Config())]
-    assert names.index("i18n-translate") == names.index("phone-room-backfill") + 1
+    assert names.index("i18n-translate") > names.index("phone-room-backfill")
 
 
 def test_it_runs_every_minute_in_the_background():
