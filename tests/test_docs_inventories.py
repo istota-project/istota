@@ -418,7 +418,8 @@ class TestTheSkillsPage:
             if meta is None:
                 continue
             read = {
-                "who": "Admins" if meta.admin_only else "Everyone",
+                "who": "Admins" if meta.admin_only
+                else "With `develop`" if meta.requires_permission == "develop" else "Everyone",
                 "loaded at once": {"Always"} if meta.always_include else {*meta.source_types, *meta.file_types},
                 "needs": cls.USER_NEEDS.get(name) or ", ".join(cls.NEEDS[c] for c in meta.requires_capability),
             }

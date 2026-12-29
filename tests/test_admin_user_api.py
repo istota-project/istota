@@ -632,3 +632,63 @@ async def test_create_refuses_an_address_another_user_routes(client, configured)
     response = await client.post(URL, json={"user_id": "dave", "email": "shared@example.com"})
     assert response.status_code == 400
     assert user_profiles.get_profile(configured._config.db_path, "dave") is None
+
+
+class TestTheDevelopPermission:
+    """"Let the bot write code for this user" on the Users page."""
+
+    def _running_task(self, configured):
+        with db.get_db(configured._config.db_path) as conn:
+            task_id = db.create_task(conn, prompt="p", user_id="bob")
+            conn.execute("UPDATE tasks SET status = 'running', worker_pid = 4242 WHERE id = ?", (task_id,))
+        return task_id
+
+    async def test_an_admin_gives_it_and_takes_it_away(self, client, configured, monkeypatch):
+        from istota import permissions
+        from istota.groups import rooms
+
+        committed = []
+
+        def signalled(pids):
+            # Another connection: only a committed write is seen here.
+            with db.get_db(configured._config.db_path) as conn:
+                committed.append((pids, permissions.held(conn, "user", "bob")))
+
+        monkeypatch.setattr(rooms, "signal_stopped_tasks", signalled)
+        before = (await client.get(URL + "/bob")).json()
+        assert (before["permissions"], before["holds_every_permission"]) == ([], False)
+        assert before["options"]["developer_enabled"] is False
+
+        given = await client.patch(URL + "/bob", json={"develop": True, "display_name": "Robert"})
+        assert given.status_code == 200, given.text
+        assert given.json()["permissions"] == ["develop"]
+        assert given.json()["profile"]["display_name"] == "Robert"
+        with db.get_db(configured._config.db_path) as conn:
+            assert conn.execute("SELECT granted_by FROM permissions").fetchone()[0] == "alice"
+            assert permissions.may(conn, configured._config, "bob", "develop") is True
+
+        task_id = self._running_task(configured)
+        # Another field leaves both alone.
+        await client.patch(URL + "/bob", json={"display_name": "Bob"})
+        taken = await client.patch(URL + "/bob", json={"develop": False})
+        assert taken.json()["permissions"] == []
+        with db.get_db(configured._config.db_path) as conn:
+            assert conn.execute("SELECT cancel_requested FROM tasks WHERE id = ?", (task_id,)).fetchone()[0] == 1
+        assert committed[-1] == ([4242], [])
+        assert all(pids == [] for pids, _held in committed[:-1])
+
+    async def test_a_refused_patch_changes_neither(self, client, configured):
+        for body in ({"develop": "yes"}, {"develop": 1}, {"develop": None}):
+            refused = await client.patch(URL + "/bob", json=body)
+            assert (refused.status_code, refused.json()["fields"]) == (400, ["develop"])
+        _manage(configured, "bob", "display_name")
+        assert (await client.patch(URL + "/bob", json={"develop": True, "display_name": "R"})).status_code == 409
+        assert (await client.get(URL + "/bob")).json()["permissions"] == []
+
+    async def test_an_admin_holds_it_without_a_row(self, client):
+        view = (await client.get(URL + "/alice")).json()
+        assert (view["permissions"], view["holds_every_permission"]) == ([], True)
+
+    async def test_nobody_gives_it_to_themselves(self, client, configured):
+        session(client, configured, "bob")
+        assert (await client.patch(URL + "/bob", json={"develop": True})).status_code == 403

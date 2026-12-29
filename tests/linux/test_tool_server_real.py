@@ -37,6 +37,7 @@ from istota.executor import SandboxProfile, _bwrap_available, build_bwrap_cmd
 from istota.session.tools import hello_payload, start_tool_server
 
 from .test_sandbox_real import _unavailable
+from tests.support.developer import scope_for
 
 pytestmark = pytest.mark.linux
 
@@ -196,7 +197,7 @@ def task():
 def _wrap_for(layout, task, user_temp, *, is_admin=False, user_resources=()):
     def _wrap(cmd):
         wrapped = build_bwrap_cmd(
-            cmd, layout, task, is_admin, list(user_resources), user_temp,
+            cmd, layout, task, scope_for(layout, task.user_id, is_admin), list(user_resources), user_temp,
             profile=SandboxProfile.NATIVE,
         )
         assert wrapped[0] == "bwrap", (

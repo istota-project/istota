@@ -97,7 +97,7 @@ class TestTheCredentialRuleIsStructural:
     def test_an_empty_credential_counts_as_none(self):
         """`credential=""` would satisfy an `is None` test and enforce nothing.
 
-        The forge's `_password_accepted` compares against the stored value, so
+        The forge's password check compares against the stored value, so
         an empty one accepts `Basic base64("anyone:")` from the network while
         the guard reports itself satisfied.
         """
@@ -166,6 +166,7 @@ class TestTheCredentialRuleIsStructural:
 _MINIMAL_ARGS = {
     "model": lambda tmp_path: (([{"text": "ok"}],), {}),
     "gitlab": lambda tmp_path: ((tmp_path / "repos",), {}),
+    "gitlab-http": lambda tmp_path: ((tmp_path / "repos",), {}),
     "ntfy": lambda tmp_path: ((), {}),
     "feeds": lambda tmp_path: ((), {}),
     "tls": lambda tmp_path: ((tmp_path / "tls",), {}),

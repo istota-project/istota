@@ -47,6 +47,7 @@ from istota.sandbox.network_proxy import NetworkProxy
 from istota.session.tools import ToolEnv, make_web_fetch_tool
 from istota.session.tools import web_fetch as wf
 from istota.skills._loader import load_skill_index
+from tests.support.developer import scope_for
 
 USER = "alice"
 CANARY = "synthetic-private-canary"
@@ -559,7 +560,7 @@ class TestTheDevboxExecSocket:
         from istota.sandbox.plan import SandboxProfile, build_mount_plan
 
         plan = build_mount_plan(
-            config, task, True, [], config.temp_dir / USER, profile=SandboxProfile.NATIVE,
+            config, task, scope_for(config, task.user_id, withheld_scopes=reach.withheld), [], config.temp_dir / USER, profile=SandboxProfile.NATIVE,
             authorized_skills=["developer"], withheld_scopes=reach.withheld,
         )
         return {mount.reason for mount in plan.mounts}
@@ -567,6 +568,7 @@ class TestTheDevboxExecSocket:
     def test_a_limited_job_has_no_socket_to_the_container(self, config, index, limited, tmp_path):
         self._devbox_on(config, tmp_path)
         reach = _reach(config, index, limited)
+        # It keeps development: only its network is limited.
         assert "developer" not in reach.withheld
         assert "devbox_exec_socket" not in self._mount_reasons(config, limited, reach, tmp_path)
 

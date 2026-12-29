@@ -64,7 +64,7 @@
 
   let { userId, onClose, onChanged, onSignedOut }: Props = $props();
 
-  type Form = AdminUserProfile & { whatsapp_number: string };
+  type Form = AdminUserProfile & { whatsapp_number: string; develop: boolean };
 
   // Same rule the server applies; the server still decides.
   const E164 = /^\+[1-9][0-9]{7,14}$/;
@@ -96,7 +96,11 @@
   let confirmingLogin = $state(false);
 
   function formFrom(d: AdminUserDetail): Form {
-    return { ...d.profile, whatsapp_number: d.whatsapp.number };
+    return {
+      ...d.profile,
+      whatsapp_number: d.whatsapp.number,
+      develop: !!d.permissions?.includes('develop'),
+    };
   }
 
   /** Take a fresh server answer without losing edits the admin has not saved:
@@ -168,6 +172,9 @@
         detail.whatsapp.number !== '' ||
         detail.whatsapp.status !== 'unbound'),
   );
+  const mayDevelop = $derived(!!detail?.permissions?.includes('develop'));
+  const alwaysDevelops = $derived(!!detail?.holds_every_permission);
+  const showDevelop = $derived(!!detail?.options.developer_enabled || mayDevelop);
   const whatsappHasIdentity = $derived(
     ['enrolled', 'opted_out', 'held'].includes(detail?.whatsapp.status ?? ''),
   );
@@ -244,6 +251,7 @@
   function showsError(field: string): boolean {
     if (field === 'sms_phone_number' || field === 'weak_turn_scopes') return showSms;
     if (field === 'whatsapp_number') return showWhatsApp;
+    if (field === 'develop') return showDevelop;
     if (field === 'disabled_modules') return !!detail?.options.modules.length;
     if (field === 'disabled_skills') return !!detail?.options.skills.length;
     return !!form && field in form;
@@ -717,6 +725,27 @@
 
         <section class="editor-section vstack" aria-labelledby="admin-user-access">
           <h3 id="admin-user-access" class="micro-label">Access and limits</h3>
+          {#if showDevelop}
+            <Field
+              label="Let the bot write code for this user"
+              checkbox
+              description={alwaysDevelops
+                ? 'Always on for an admin.'
+                : 'The bot can keep repositories for them on this server, install packages and use the Git account they connect.'}
+              warning={mayDevelop && !form.develop && !alwaysDevelops
+                ? 'Saving this stops the tasks this user has running.'
+                : undefined}
+              error={errors.develop}
+            >
+              <Checkbox
+                checked={form.develop || alwaysDevelops}
+                disabled={alwaysDevelops}
+                onchange={(on) => {
+                  if (form) form.develop = on;
+                }}
+              />
+            </Field>
+          {/if}
           {#if detail.options.modules.length}
             <Field
               label="Disabled modules"

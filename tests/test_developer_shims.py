@@ -40,7 +40,9 @@ from istota.config import (
     DeveloperConfig,
     SecurityConfig,
 )
+from istota.credentials.forge_accounts import CommitIdentity
 from istota.skills.developer import istota_dev, setup_env
+from tests.support.developer import scope_for
 
 SHIM_DIR_NAME = "exec-shims"
 
@@ -53,14 +55,15 @@ class _Ctx:
     skill index.
     """
 
-    def __init__(self, config, user_temp_dir: Path, user_id: str = "alice"):
+    def __init__(self, config, user_temp_dir: Path, user_id: str = "alice", commit_identity=None):
         self.config = config
         self.user_temp_dir = str(user_temp_dir)
         self.task = db.Task(
             id=7, prompt="work on repo x", user_id=user_id,
             source_type="talk", status="running", conversation_token="room-1",
         )
-        self.is_admin = True
+        self.developer = scope_for(config, user_id)
+        self.commit_identity = commit_identity
         self.user_resources = []
         self.user_config = None
         self.discovered_calendars = []
@@ -528,7 +531,7 @@ class TestTheRepositoryHelper:
         user_temp = tmp_path / "temp" / "alice"
         user_temp.mkdir(parents=True, exist_ok=True)
         ctx = _Ctx(config, user_temp)
-        ctx.is_admin = admin
+        ctx.developer = scope_for(config, "alice", admin)
         return setup_env(ctx), user_temp / ".developer"
 
     def test_the_helper_and_its_config_are_written_at_their_modes(self, tmp_path):
@@ -621,3 +624,91 @@ class TestTheRepositoryHelper:
             assert not (dev_bin / name).exists(), name
         assert (dev_bin / "istota-dev").is_file()
         assert env["ISTOTA_PATH_PREPEND"].split(os.pathsep) == [str(dev_bin)]
+
+
+class TestTheGitCredentialHelpers:
+    """The username is typed by a user, and the helper is a shell script."""
+
+    def _answer(self, tmp_path, **developer):
+        config = _make_config(tmp_path, devbox=False)
+        config.security.credential_broker.enabled = True
+        for name, value in developer.items():
+            setattr(config.developer, name, value)
+        env, _ = _run_hook(config, tmp_path)
+        proc = subprocess.run([env["GIT_CONFIG_VALUE_0"], "get"], capture_output=True, text=True,
+                              cwd=tmp_path, env={"PATH": os.environ["PATH"]})
+        assert (proc.returncode, proc.stderr) == (0, "")
+        return proc.stdout.splitlines()
+
+    @pytest.mark.parametrize("forge", ["gitlab", "github"])
+    @pytest.mark.parametrize("name", [
+        "a;touch pwned", "$(touch pwned)", "`touch pwned`", "it's \\n %s", "two  spaces", "-n",
+    ])
+    def test_a_username_is_data(self, tmp_path, forge, name):
+        lines = self._answer(tmp_path, **{f"{forge}_token": "t", f"{forge}_username": name})
+        assert lines == [f"username={name}", "password={{cred:forge." + forge + "}}"]
+        assert not (tmp_path / "pwned").exists()
+
+    @pytest.mark.parametrize("forge, name", [("gitlab", "oauth2"), ("github", "x-access-token")])
+    def test_no_username_is_the_forges_own_for_a_token(self, tmp_path, forge, name):
+        assert self._answer(tmp_path, **{f"{forge}_token": "t", f"{forge}_username": ""})[0] == (
+            f"username={name}")
+
+
+class TestTheCommitIdentity:
+    """The user's name and email for commits, given to git as config pairs."""
+
+    ALICE = CommitIdentity("Alice", "alice@example.com")
+
+    def _env(self, tmp_path, *forges, identity=ALICE):
+        config = _make_config(tmp_path, devbox=False)
+        for forge in forges:
+            setattr(config.developer, f"{forge}_token", "t")
+        user_temp = tmp_path / "temp" / "alice"
+        user_temp.mkdir(parents=True, exist_ok=True)
+        return setup_env(_Ctx(config, user_temp, commit_identity=identity))
+
+    @pytest.fixture
+    def git(self, tmp_path):
+        """git as the task's shell runs it, in a repository with an identity of its own."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+
+        def run(env, *args):
+            base = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+            return subprocess.run(["git", *args], cwd=repo, env={**base, **env}, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        run({}, "init", "-q")
+        run({}, "config", "user.name", "Repo")
+        run({}, "config", "user.email", "repo@example.com")
+        return run
+
+    def _commit(self, git, env, *options):
+        git(env, *options, "commit", "-q", "--allow-empty", "-m", "m")
+        return git({}, "log", "-1", "--format=%an <%ae>|%cn <%ce>").split("|")
+
+    @pytest.mark.parametrize("identity", [None, ALICE])
+    @pytest.mark.parametrize("forges", [(), ("gitlab",), ("github",), ("gitlab", "github")])
+    def test_git_reads_every_pair(self, tmp_path, git, forges, identity):
+        env = self._env(tmp_path, *forges, identity=identity)
+        keys = [f"credential.https://{forge}.com.helper" for forge in forges]
+        keys += ["user.name", "user.email"] if identity else []
+        listed = git(env, "config", "--list", "--name-only", "--show-scope").splitlines()
+        assert [line for line in listed if line.startswith("command")] == [f"command\t{key}" for key in keys]
+        assert env.get("GIT_CONFIG_COUNT") == (str(len(keys)) if keys else None)
+        assert len([name for name in env if name.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]) == 2 * len(keys)
+
+    def test_a_commit_has_the_users_name_and_not_the_repositorys(self, tmp_path, git):
+        assert self._commit(git, self._env(tmp_path, "gitlab")) == ["Alice <alice@example.com>"] * 2
+
+    def test_without_an_identity_the_repositorys_own_still_decides(self, tmp_path, git):
+        env = self._env(tmp_path, "gitlab", identity=None)
+        assert self._commit(git, env) == ["Repo <repo@example.com>"] * 2
+
+    def test_a_command_can_still_name_another(self, tmp_path, git):
+        env = self._env(tmp_path)
+        assert self._commit(git, env, "-c", "user.email=bob@example.com") == ["Alice <bob@example.com>"] * 2
+        author = {"GIT_AUTHOR_NAME": "Bob", "GIT_AUTHOR_EMAIL": "bob@example.com"}
+        assert self._commit(git, {**env, **author}) == ["Bob <bob@example.com>", "Alice <alice@example.com>"]
+        assert not [name for name in env if name.startswith(("GIT_AUTHOR", "GIT_COMMITTER"))]

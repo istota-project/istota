@@ -22,7 +22,8 @@ every skill's parser — argparse and Click both — and fails by name on one th
 carries no disposition, which is what makes it an enumeration nobody maintains.
 
 ``resolve_under_repos`` scopes a *worktree* against ``DEVELOPER_REPOS_DIR``,
-which is somewhere else entirely and is bound into the sandbox for admins only.
+which is somewhere else entirely and is bound into the sandbox only for a user who may
+develop.
 Its consumer is the ``code_review`` CLI. The two live in one module so neither
 the roots nor the error convention can drift apart, but they are separate
 allowlists and a path admitted by one is not admitted by the other.

@@ -131,6 +131,13 @@ from istota.lib.approval_question import (
     is_offer,
 )
 from istota.sandbox.confined import open_dir
+from istota.sandbox.developer_scope import developer_scope
+from istota.credentials.forge_accounts import (
+    commit_identity,
+    import_operator_accounts,
+    load_accounts,
+    with_forge_accounts,
+)
 from istota.sandbox.shell_exec import SIGPIPE_EXIT, SIGPIPE_NOTE, is_sigpipe_failure
 from .skills.briefing import (
     get_briefings_for_user,
@@ -2781,6 +2788,15 @@ def _purge_obsolete_skill_jobs(
     conn.commit()
 
 
+def _import_forge_accounts(config: Config) -> None:
+    """The one-time copy of ``[developer]``'s Git accounts. The daemon starts whatever happens."""
+    try:
+        with db.get_db(config.db_path) as conn:
+            import_operator_accounts(conn, config)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Git account import failed: %s", type(exc).__name__)
+
+
 def _purge_skill_jobs_at_startup(config: Config) -> None:
     """The boot purge, after one ERROR line per skill plugin that did not load.
 
@@ -3133,14 +3149,25 @@ def _execute_skill_task(
     if not reach.public and needs_discovered_calendars([skill_name], skill_index):
         discovered_calendars = discover_calendars_for_task(task, config)
 
+    # Whatever the room withholds, since a scheduled code review reads its
+    # worktree through it. A public job holds nothing private.
+    developer = developer_scope(
+        config, None, task.user_id, reach.withheld if reach.public else frozenset())
+    # The env below is built from the whole index, so a skill that asks for no
+    # forge token would be handed the user's.
+    wants_token = {"GITLAB_TOKEN", "GITHUB_TOKEN"} & {
+        spec.var for spec in skill_index[skill_name].env_specs}
+    accounts = load_accounts(config, developer.owner) if developer and wants_token else {}
     ctx = EnvContext(
-        config=config,
+        config=with_forge_accounts(config, accounts),
         task=task,
         user_resources=user_resources,
         user_config=user_cfg,
         user_temp_dir=user_temp_dir,
         is_admin=config.is_admin(task.user_id),
         discovered_calendars=discovered_calendars,
+        developer=developer,
+        commit_identity=None if developer is None else commit_identity(config, developer.owner),
     )
 
     env = build_clean_env(config)
@@ -8527,8 +8554,8 @@ def sandbox_cache_sweep_targets(
     other way round, and **both at once** where the deployment has users on
     each side (ISSUE-630). Which shape a user's *task* cache takes is
     `executor.sandbox_cache_is_derived`, asked per user here rather than
-    restated: it carries an `is_admin` term, so on a developer deployment with
-    an admins file a non-admin's cache is at `{sandbox_cache_dir}/{user_id}`.
+    restated: it asks who may develop, so on a developer deployment the cache of
+    a user who may not is at `{sandbox_cache_dir}/{user_id}`.
     Picking one root from `enabled and repos_dir` alone left those unswept.
 
     **It reproduces the resolver's branch selection, not its refusals.** The
@@ -8544,9 +8571,9 @@ def sandbox_cache_sweep_targets(
     * `(repos_dir, every user in config.users)`, whenever the developer branch
       is on. **Every user, not only the derived ones**: the devbox sets
       `UV_CACHE_DIR` to `{repos_dir}/{user}/.package-caches` for each user in
-      `[devbox] users`, with no admin gate, so a non-admin can have a
+      `[devbox] users`, with no such gate, so one who may not develop can have a
       cache there that no task wrote. **The list is passed rather than
-      enumerated**, because `repos_dir` is bound read-write into every admin
+      enumerated**, because `repos_dir` is bound read-write into every
       developer task and a directory name found there is not evidence of a user
       — see `sandbox_cache_sweeper._candidates_for_users`.
     * `(sandbox_cache_dir, None)`, when the key is set and the developer branch
@@ -13925,6 +13952,10 @@ def run_daemon(
         refresh_all_users(config, provision=True)
     except Exception as e:  # noqa: BLE001
         logger.warning("user_profiles migration skipped: %s", e)
+
+    # After the users are complete, since who is an admin without an admins
+    # file depends on how many there are; before any task or devbox can ask.
+    _import_forge_accounts(config)
 
     # Phase 7b: copy the retired [users.X.briefings] into briefing_configs,
     # once per user (a sentinel per user, so a deleted row is never

@@ -231,13 +231,14 @@ Admin > Users > Edit settings. [How to manage users](../how-to/operate/manage-us
 | Login | The login address. It has a Save of its own, which asks for the admin's own password or a mailed code. "Also add to email addresses" lists it for mail to the bot as well |
 | Email | Addresses, trusted and quiet senders, and whether outgoing mail waits for approval. "Deployment default" follows [`outbound_approval_default`](configuration/messaging.md#email). A level below `outbound_approval_floor` is refused |
 | Phone | SMS and WhatsApp numbers, as `+` with country code, shown where that service is on. "Reset identity" forgets the phone and keeps the number, for a user who moved it to a new phone |
-| Access and limits | Modules and skills to turn off, how many tasks run at once (empty for the server's value), and the first briefings |
+| Access and limits | Whether the bot may [write code](skills.md#repositories) for them, shown where `[developer]` is on; it is always on for an admin. Modules and skills to turn off, how many tasks run at once (empty for the server's value), and the first briefings |
 | Channels | Rooms for logs and alerts, to read only |
 
 - All changed fields are saved, or none.
 - **Changing the login address ends all of the user's sessions,** Nextcloud's too, and makes earlier invitation and reset links useless. The old address gets a mail about it, where mail is set up.
 - An admin who has no login address of their own cannot set one here, for themselves or others. The operator does it with [`istota auth add`](cli/istota.md#web-login-identities).
 - Changing a WhatsApp number that is in use forgets the enrolled phone and any opt-out.
+- Taking away the right to write code stops the tasks the user has running. Their repositories stay on the server.
 - An address or number that belongs to another user is refused. `istota doctor --only users.email_address_uniqueness` lists older duplicates.
 - A field marked "Set by deployment" was set with `istota user ensure --managed`. `istota user ensure --name <id> --seed` makes it editable again.
 - The user is told that an admin changed their addresses, numbers or login. The message names the fields, not the values.

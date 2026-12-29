@@ -30,6 +30,9 @@ from typing import Literal
 MAIL_OVERLAY = Path(__file__).resolve().parent / "compose" / "mail" / "mail.yml"
 MAIL_WEB_OVERLAY = MAIL_OVERLAY.with_name("web.yml")
 
+#: What makes the daemon trust the certificate of the https forge.
+FORGE_OVERLAY = Path(__file__).resolve().parent / "compose" / "forge.yml"
+
 
 @dataclass(frozen=True)
 class Profile:
@@ -134,21 +137,38 @@ MAIL_CONFIG: dict = {
 
 BASE = Profile("base")
 GROUP_MEMORY = Profile("group-memory", web=True)
-#: The forge profiles run with the network sandbox off, and only they do. The
-#: forge stub speaks plain HTTP, and the CONNECT proxy carries only tunnels, so
-#: git's absolute-form `GET http://…` through it is refused (405) where a real
-#: forge, reached over https, is tunnelled. The `network` profile below is the
-#: same services with the sandbox on, for the network witness.
-FORGE_CONFIG: dict = {"security": {"network": {"enabled": False}}}
+#: These two run with the network sandbox off, and only they do. That turns the
+#: credential broker off too, which is the other way a token travels: the skill
+#: proxy hands it to `gh`, `glab` and git's helper by name, and no other profile
+#: drives the framework credential shim inside a real sandbox. With no broker
+#: nothing writes the sandbox a trust bundle, so what `FORGE_OVERLAY` sets for
+#: the daemon is passed on to the task (`/etc/ssl` is bound in both).
+FORGE_CONFIG: dict = {"security": {
+    "network": {"enabled": False},
+    "passthrough_env_vars": [
+        "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
+    ],
+}}
 
-FORGE = Profile("forge", services=("model", "gitlab"), config=FORGE_CONFIG)
+FORGE = Profile(
+    "forge", services=("model", "gitlab"), config=FORGE_CONFIG, compose_overlays=(FORGE_OVERLAY,),
+)
+
+#: The forge as `istota setup` leaves an install: the network sandbox on, so a
+#: task holds a placeholder and the broker puts the user's own token in. Its
+#: tasks are in rooms, since access is given to rooms, and the memory pass over a
+#: new room would take turns of a later test's script.
+FORGE_BROKER = Profile(
+    "forge-broker", services=("model", "gitlab"), compose_overlays=(FORGE_OVERLAY,),
+    config={"channel_sleep_cycle": {"enabled": False}},
+)
 
 #: Parity rows 2 and 3: the TLS stub is the allowlisted host a tunnel can reach,
-#: the forge stub the allowlisted host that speaks no TLS (the developer skill
-#: allowlists a configured forge's URL), the scripted model endpoint the host
-#: that is not allowlisted, and the network sandbox is on as `istota setup`
-#: leaves it.
-NETWORK = Profile("network", services=("model", "gitlab", "tls"))
+#: the plain HTTP forge stub the allowlisted host that speaks no TLS (the
+#: developer skill allowlists a configured forge's URL), the scripted model
+#: endpoint the host that is not allowlisted, and the network sandbox is on as
+#: `istota setup` leaves it.
+NETWORK = Profile("network", services=("model", "gitlab-http", "tls"))
 
 # No config of its own: ntfy is a per-user connected service in the encrypted
 # secrets store rather than a config block, so the scenario points the daemon at
@@ -209,7 +229,9 @@ PLUGINS = Profile("plugins")
 # removed, reproducing ISSUE-263. The tag is empty here and filled in by the
 # fixture that builds the control, because it is derived from whatever the
 # session's real image turned out to be — there is no constant to write down.
-NO_FORGE = Profile("no-forge", services=("model", "gitlab"), config=FORGE_CONFIG)
+NO_FORGE = Profile(
+    "no-forge", services=("model", "gitlab"), config=FORGE_CONFIG, compose_overlays=(FORGE_OVERLAY,),
+)
 
 # There is no `cache` profile, and the reason it went is the reason it existed.
 # It was `forge` plus `ISTOTA_SECURITY_SANDBOX_CACHE_DIR`, kept separate so the
@@ -338,6 +360,7 @@ ALL: tuple[Profile, ...] = (
     BASE,
     GROUP_MEMORY,
     FORGE,
+    FORGE_BROKER,
     NO_FORGE,
     NETWORK,
     NOTIFY,

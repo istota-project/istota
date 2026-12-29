@@ -494,6 +494,34 @@ class TestTheRun:
 
         assert (tmp_path / "vm" / "secrets" / "istota_developer_gitlab_token").read_text() == "glpat-rotated"
 
+    def test_a_git_token_is_not_asked_for_and_the_end_says_where_it_goes(self, tmp_path):
+        """A person at the terminal enters their own in Settings; one that is
+        already in the environment or a secret file still reaches the import."""
+        asked: list[str] = []
+
+        def answer(prompt: str) -> str:
+            asked.append(prompt)
+            return "y" if "developer skill" in prompt else ""
+
+        def answer_secret(prompt: str) -> str:
+            asked.append(prompt)
+            return ""
+
+        said: list[str] = []
+        setup_wizard.run_setup(
+            _args(tmp_path, yes=False), input_fn=answer, getpass_fn=answer_secret, out=said.append,
+        )
+
+        assert any("developer skill" in prompt for prompt in asked)
+        assert not [p for p in asked if "GitLab" in p or "GitHub" in p]
+        assert "Settings > Connections" in said[-1]
+        assert not (tmp_path / "vm" / "secrets" / "istota_developer_gitlab_token").read_text()
+
+    def test_with_the_developer_skill_off_the_end_names_no_git_account(self, tmp_path):
+        said: list[str] = []
+        setup_wizard.run_setup(_args(tmp_path), out=said.append)
+        assert not [line for line in said if "Git account" in line]
+
     def test_without_a_vm_dir_credentials_go_into_the_private_config(self, tmp_path):
         setup_wizard.run_setup(_args(tmp_path, vm_dir=None), out=lambda *_: None)
 

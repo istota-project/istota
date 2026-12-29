@@ -15,10 +15,12 @@ import h11
 import pytest
 from cryptography.hazmat.primitives import serialization
 from istota import db
+from istota.credentials import forge_accounts
 from istota.credentials import store as secrets_store
 from istota.config import Config
 from istota.credentials.broker import ca, grants, intercept
 from istota.credentials.broker.bindings import parse_binding
+from istota.sandbox.developer_scope import Owner
 from istota.sandbox.network_proxy import NetworkProxy
 
 VALUE = b"fixture-broker-password"
@@ -130,7 +132,7 @@ def broker(tmp_path, monkeypatch, request, broker_responder, broker_scheme):
     socket_dir = tempfile.TemporaryDirectory(prefix="broker-", dir="/tmp")
     # The upstream is a loopback listener, which only a private_hosts grant reaches.
     proxy = NetworkProxy(Path(socket_dir.name) / "p.sock", {host}, trusted_roots=[os.getpid()],
-                         broker=Broker(config, task_id, "alice", authority),
+                         broker=Broker(config, task_id, "alice", authority, {}),
                          private_hosts=[upstream_host])
     with proxy:
         yield config, task_id, authority, upstream_ca, proxy, host, received
@@ -640,3 +642,149 @@ def test_curl_http_through_bridge_and_native_environment(broker, tmp_path):
     finally:
         process.terminate()
         process.wait(timeout=3)
+
+
+FORGE_HOST = "forge.example.test"
+FORGE_PLACEHOLDER = b"Bearer {{cred:forge.gitlab}}"
+OPERATOR_TOKEN = "operator-forge-token"
+ALICE = Owner("user", "alice")
+
+
+@pytest.mark.parametrize("broker", [FORGE_HOST], indirect=True)
+class TestAUsersOwnForge:
+    """A task holds the account it started with; the token is the live one."""
+
+    @pytest.fixture
+    def forge(self, broker, monkeypatch):
+        from istota import permissions
+        from istota.sandbox import service_http
+        monkeypatch.setattr(service_http, "_resolver", lambda: lambda name, port: [])
+        config, _, authority, _, proxy, host, received = broker
+        # The operator's own account is at the same server, so a fallback would work.
+        config.admin_users = {"carla"}
+        config.developer.enabled = True
+        config.developer.gitlab_url = "https://" + host
+        config.developer.gitlab_token = OPERATOR_TOKEN
+
+        class Forge:
+            def save(self, token=VALUE.decode(), url="https://" + host):
+                with db.get_db(config.db_path) as conn:
+                    forge_accounts.save_account(
+                        conn, config, ALICE, "gitlab", {"url": url, "token": token}, actor="alice")
+
+            def delete(self):
+                with db.get_db(config.db_path) as conn:
+                    assert forge_accounts.delete_account(conn, config, ALICE, "gitlab", actor="alice")
+
+            def start(self, accounts=None):
+                """A task of alice's, with the accounts she has now unless others are given."""
+                with db.get_db(config.db_path) as conn:
+                    task_id = db.create_task(conn, user_id="alice", prompt="test", source_type="talk",
+                                             conversation_token="room-a")
+                    grants.ensure_credential_grants(conn, task_id, "alice")
+                if accounts is None:
+                    accounts = forge_accounts.load_accounts(config, ALICE)
+                proxy.broker = intercept.Broker(config, task_id, "alice", authority, forge_accounts=accounts)
+                return proxy.broker
+
+            def ask(self, tls):
+                """The refusal, or what the server was sent."""
+                count = len(received)
+                response, _ = exchange(tls, host, value=FORGE_PLACEHOLDER)
+                refused = dict(response.headers).get(b"x-istota-refused")
+                if refused:
+                    assert len(received) == count
+                    return refused.decode()
+                return dict(received[-1][0].headers)[b"authorization"].decode()
+
+            def ask_anew(self):
+                with connect(broker, sni=FORGE_HOST) as tls:
+                    return self.ask(tls)
+
+        with db.get_db(config.db_path) as conn:
+            permissions.grant(conn, "user", "alice", "develop", by="carla")
+            # The other credential at this server would keep it intercepted.
+            conn.execute("DELETE FROM credential_grants WHERE name='portal'")
+        made = Forge()
+        made.config, made.received = config, received
+        made.save()
+        return made
+
+    def test_the_users_token_is_sent_and_never_logged(self, broker, forge, broker_log):
+        forge.start()
+        assert forge.ask_anew() == "Bearer " + VALUE.decode()
+        lines = broker_log()
+        assert any("name=forge.gitlab" in line for line in lines)
+        assert not any(VALUE.decode() in line or OPERATOR_TOKEN in line for line in lines)
+
+    def test_a_replaced_token_is_used_at_once(self, broker, forge):
+        forge.start()
+        with connect(broker, sni=FORGE_HOST) as tls:
+            assert forge.ask(tls) == "Bearer " + VALUE.decode()
+            forge.save(token="replacement-token")
+            assert forge.ask(tls) == "Bearer replacement-token"
+
+    def test_a_disconnect_stops_a_running_task(self, broker, forge):
+        """On a new connection too: the host has to stay the broker's, or the placeholder goes out."""
+        forge.start()
+        with connect(broker, sni=FORGE_HOST) as tls:
+            assert forge.ask(tls) == "Bearer " + VALUE.decode()
+            forge.delete()
+            assert forge.ask(tls) == "credential_changed"
+        assert forge.ask_anew() == "credential_changed"
+        forge.save(token="replacement-token")
+        assert forge.ask_anew() == "Bearer replacement-token"
+
+    def test_another_address_is_another_account(self, forge):
+        broker = forge.start()
+        forge.save(url="https://moved.example")
+        assert forge.ask_anew() == "credential_changed"
+        assert not broker.covers("moved.example")
+
+    def test_an_account_that_cannot_be_read_any_more_is_refused(self, forge, broker_log, caplog):
+        forge.start()
+        with db.get_db(forge.config.db_path) as conn:
+            conn.execute("UPDATE forge_accounts SET sealed='junk'")
+        assert [forge.ask_anew() for _ in range(3)] == ["credential_changed"] * 3
+        assert not any(VALUE.decode() in line for line in broker_log(tunnels=3))
+        # The refusal is logged each time; that the row cannot be read is said when a task starts.
+        assert not [r for r in caplog.records
+                    if r.name == forge_accounts.logger.name and r.levelno >= logging.WARNING]
+
+    def test_losing_the_permission_stops_it(self, forge):
+        from istota import permissions
+        broker = forge.start()
+        with db.get_db(forge.config.db_path) as conn:
+            permissions.revoke(conn, "user", "alice", "develop")
+            with pytest.raises(intercept.Refused, match="credential_not_granted"):
+                intercept.forge_secret(conn, broker, "forge.gitlab")
+        assert forge.ask_anew() == "credential_not_granted"
+
+    def test_no_account_never_falls_back_to_the_operators(self, broker, forge):
+        """Another credential at this server keeps the host the broker's."""
+        with db.get_db(forge.config.db_path) as conn:
+            grants.put_grant(conn, "alice", "portal")
+        forge.config.admin_users = {"alice"}
+        started = forge.start(accounts={})
+        assert started.config.developer.gitlab_token == ""
+        assert forge.config.developer.gitlab_token == OPERATOR_TOKEN
+        assert forge.ask_anew() == "credential_changed"
+        with connect(broker, sni=FORGE_HOST) as tls:
+            assert exchange(tls, broker[5])[0].status_code == 200
+
+    def test_the_token_goes_to_its_own_server_alone(self, forge):
+        with db.get_db(forge.config.db_path) as conn:
+            grants.put_grant(conn, "alice", "portal")
+        forge.save(url="https://moved.example")
+        forge.start()
+        assert forge.ask_anew() == "credential_not_bound"
+
+    def test_the_secret_is_read_on_the_callers_connection(self, forge):
+        broker = forge.start()
+        with db.get_db(forge.config.db_path) as conn:
+            assert intercept.forge_secret(conn, broker, "forge.gitlab") == VALUE.decode()
+            forge_accounts.delete_account(conn, forge.config, ALICE, "gitlab", actor="alice")
+            with pytest.raises(intercept.Refused, match="credential_changed"):
+                intercept.forge_secret(conn, broker, "forge.gitlab")
+            conn.rollback()
+            assert intercept.forge_secret(conn, broker, "forge.gitlab") == VALUE.decode()

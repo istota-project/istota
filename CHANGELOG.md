@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Before you upgrade.**
+
+- **Git tokens in the config.** The GitLab and GitHub tokens in `[developer]` are copied once, at the first start, to every admin and every user in `[devbox] forge_users`, as their own Git accounts. After that they are not read, and you can remove them, together with the user name, default owner and reviewer beside them. To replace the token later, see docs/how-to/connect/connect-a-git-account.md.
+- **A Git server on plain http.** Its token is not copied, and tasks can no longer use it. Give the server https and put that address in `gitlab_url` or `github_url`.
+- **`gitlab_reviewer_id`.** It sets no reviewer and nothing reads it. Remove it.
+
+### Added
+
+- **Your own Git account.** Connect GitLab and GitHub under Settings > Connections, on a server of your choice, with your own token and reviewer. What the bot pushes and opens for you is under your account's name, also in a room with other people. See docs/how-to/connect/connect-a-git-account.md.
+- **Your name on the commits.** Set a name and email under Settings > Connections, and the commits your tasks make carry them.
+- **Code for more than the admins.** An admin can let the bot write code for any user, under Admin > Users or with `istota user ensure --grant develop`. The user gets repositories of their own on the server, the package registries, and the developer and code review skills, and nothing else that an admin has.
+
 ### Changed
+
+- **Setup no longer asks for Git tokens.** It says at the end where each user connects their own account. A token in a secret file or in the management role's variables is still accepted, for the copy at the first start.
+- **The developer skill needs a permission.** It is offered to admins and to users with the permission to write code. Everyone else saw it before and had no repositories to use it on.
 
 - **Approval requests stay in the conversation.** Once you answer one in web chat, its card keeps the question and says whether it was approved or declined, and when. The card holds only what you are asked to approve, and the rest of the answer is above it as usual. One that expired, or that a newer message replaced, says so. The card stays as long as the message does, also after the finished task is cleaned up. The buttons are now called Approve and Decline, and are larger on a phone.
 

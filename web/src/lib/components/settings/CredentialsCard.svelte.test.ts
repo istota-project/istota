@@ -134,11 +134,11 @@ describe('the list', () => {
     const expected: Record<string, string> = {
       openrouter_key: 'Istota',
       portal: 'Istota',
-      'forge.github': 'Deployment',
+      'forge.github': 'Git account',
     };
     for (const [name, label] of Object.entries(expected)) {
       const badges = within(row(name))
-        .getAllByText(/^(Istota|KeePassXC|Deployment)$/)
+        .getAllByText(/^(Istota|KeePassXC|Git account)$/)
         .map((el) => el.textContent);
       expect(badges).toEqual([label]);
     }
@@ -261,12 +261,15 @@ describe('the row menu', () => {
     expect(await menuLabels('portal')).toEqual(['Edit', 'Edit access', 'History', 'Delete']);
   });
 
-  it('offers only access for a deployment credential', async () => {
+  it('offers only access for a Git account, and says where it is managed', async () => {
     vi.mocked(getCredentialGrants).mockResolvedValue(
       settings({ credentials: [portal({ name: 'forge.github', source: 'config' })] }),
     );
     render(CredentialsCard);
     await screen.findByText('portal.example');
+    const link = within(row('forge.github')).getByRole('link', { name: 'Settings, Connections' });
+    expect(link.getAttribute('href')).toMatch(/\/settings\/connections$/);
+    expect(within(row('forge.github')).getByText(/^Managed in/)).toBeInTheDocument();
     expect(await menuLabels('forge.github')).toEqual(['Edit access']);
   });
 

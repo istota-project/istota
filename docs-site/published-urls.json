@@ -1524,6 +1524,17 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/connect/connect-a-git-account/": [
+    "choose-the-account",
+    "connect-it",
+    "put-your-name-on-the-commits",
+    "check-that-it-works",
+    "know-whose-account-a-shared-room-uses",
+    "change-or-disconnect-it",
+    "for-the-operator-a-server-in-your-own-network",
+    "for-the-operator-replace-a-token-from-the-config",
+    "related"
+  ],
   "/how-to/connect/connect-contacts/": [
     "share-an-address-book-from-nextcloud",
     "use-google-contacts",
@@ -1956,7 +1967,8 @@
     "keep-someone-out-of-the-web-app",
     "remove-a-user",
     "check-that-it-worked",
-    "related"
+    "related",
+    "let-the-bot-write-code-for-a-user"
   ],
   "/how-to/operate/move-sign-in-to-email/": [
     "before-you-start",
@@ -2118,7 +2130,8 @@
     "related",
     "if-credentials-came-from-a-keepass-file",
     "if-tasks-could-not-use-credentials-before",
-    "if-people-send-voice-messages"
+    "if-people-send-voice-messages",
+    "if-the-database-should-give-back-its-space"
   ],
   "/how-to/operate/users-and-access/": [],
   "/how-to/operate/verify-and-rotate-the-release-key/": [

@@ -27,7 +27,6 @@ from istota.executor import (
     build_allowed_tools,
     build_clean_env,
     build_model_cli_env,
-    resolve_sandbox_cache_dir,
     derive_authorized_skills,
     derive_credential_set,
     derive_lookup_allowlist,
@@ -38,6 +37,7 @@ from istota.executor import (
 from istota.sandbox.shell_exec import PIPEFAIL_SHELLOPTS, SHELLOPTS_VAR
 from istota.skills._env import EnvContext, build_identity_env, build_skill_env
 from istota.skills._types import EnvSpec, SkillMeta
+from tests.support.developer import cache_dir_for
 
 pytestmark = pytest.mark.usefixtures("cli_without_tool_server")
 
@@ -456,8 +456,8 @@ class TestSandboxCacheDirEnv:
         cache = tmp_path / "uvcache"
         cache.mkdir()
         config = self._config(tmp_path, cache)
-        alice = resolve_sandbox_cache_dir(config, "alice")
-        bob = resolve_sandbox_cache_dir(config, "bob")
+        alice = cache_dir_for(config, "alice")
+        bob = cache_dir_for(config, "bob")
         assert alice == cache / "alice"
         assert bob == cache / "bob"
         assert alice.is_dir() and bob.is_dir()
@@ -476,21 +476,21 @@ class TestSandboxCacheDirEnv:
         (link / "cache").mkdir()
 
         config = self._config(tmp_path, link / "cache")
-        resolved = resolve_sandbox_cache_dir(config, "alice")
+        resolved = cache_dir_for(config, "alice")
         assert resolved == link / "cache" / "alice"
         assert str(real) not in str(resolved)
 
     def test_unset_returns_none(self, tmp_path):
         config = Config(db_path=tmp_path / "data" / "istota.db", temp_dir=tmp_path / "temp")
-        assert resolve_sandbox_cache_dir(config, "alice") is None
+        assert cache_dir_for(config, "alice") is None
 
     def test_a_missing_directory_returns_none(self, tmp_path):
         config = self._config(tmp_path, tmp_path / "never-created")
-        assert resolve_sandbox_cache_dir(config, "alice") is None
+        assert cache_dir_for(config, "alice") is None
 
     def test_a_relative_path_returns_none(self, tmp_path):
         config = self._config(tmp_path, "relative/cache")
-        assert resolve_sandbox_cache_dir(config, "alice") is None
+        assert cache_dir_for(config, "alice") is None
 
     def test_a_root_above_the_task_workspace_returns_none(self, tmp_path):
         """`config.temp_dir` holds every user's workspace and the read-only
@@ -498,7 +498,7 @@ class TestSandboxCacheDirEnv:
         temp = tmp_path / "temp"
         temp.mkdir()
         config = self._config(tmp_path, temp)
-        assert resolve_sandbox_cache_dir(config, "alice") is None
+        assert cache_dir_for(config, "alice") is None
 
     def test_a_broken_config_never_raises(self, tmp_path):
         """Both callers are on the task path — for NativeBrain, once per task attempt.
@@ -512,7 +512,7 @@ class TestSandboxCacheDirEnv:
         for attr in ("db_path", "temp_dir"):
             broken = self._config(tmp_path, cache)
             setattr(broken, attr, None)
-            assert resolve_sandbox_cache_dir(broken, "alice") is None
+            assert cache_dir_for(broken, "alice") is None
 
     def test_each_refusal_warns_once_per_process(self, tmp_path, caplog):
         """Both callers run on every task; two warnings per task forever is not
@@ -522,8 +522,8 @@ class TestSandboxCacheDirEnv:
         executor_mod._cache_dir_refusals.clear()
         config = self._config(tmp_path, "relative/cache")
         with caplog.at_level(logging.WARNING, logger="istota.executor"):
-            resolve_sandbox_cache_dir(config, "alice")
-            resolve_sandbox_cache_dir(config, "alice")
+            cache_dir_for(config, "alice")
+            cache_dir_for(config, "alice")
         hits = [r for r in caplog.records if "sandbox_cache_dir" in r.getMessage()]
         assert len(hits) == 1, [r.getMessage() for r in hits]
 

@@ -321,9 +321,11 @@ class TestTheCredentialGateAsksTheDaemon:
 
         import istota.webui.app as web
 
-        text = Path(web.__file__).read_text()
-        bare = [m.group(0) for m in re.finditer(r"vault_isolation_refusal\b[^\n]*", text)
-                if "sandboxed=" not in m.group(0)]
+        calls = [(path.name, m.group(0))
+                 for path in sorted(Path(web.__file__).parent.glob("*.py"))
+                 for m in re.finditer(r"vault_isolation_refusal\b[^\n]*", path.read_text())]
+        assert {"app.py", "forge_account_routes.py"} <= {name for name, _ in calls}
+        bare = [call for call in calls if "sandboxed=" not in call[1]]
         assert bare == [], bare
 
 

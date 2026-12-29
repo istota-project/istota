@@ -1285,38 +1285,41 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # ============================================================================
 # Enables Claude Code to work in git repositories, create GitLab merge requests,
 # and GitHub pull requests. Uses bare clones + git worktrees for branch isolation.
-# Recommended: use dedicated bot accounts with minimal required permissions.
+# Each user connects their own Git account in Settings > Connections, and a task
+# uses the account of the user it runs as. Who may use the skill at all is a
+# permission: every admin, and each user given `develop`. A dedicated bot account
+# with minimal permissions is a good one to connect.
 
 # The bot drives the real `gh` and `glab`, not a REST client of our own. Both
 # run behind the wrapper in `src/istota/sandbox/forge_cli.py`: it checks the argv
 # against a deny policy first, and only then fetches the token and puts it in
 # the CLI's own environment — a denied command contacts nothing and fetches no
 # credential. With `[security] skill_proxy_enabled` on, the token comes from
-# the proxy socket per call; with it off, from the task environment. The token
-# needs the scopes those CLIs use, which is more than the old REST allowlist
-# needed:
-# GitLab `api` + `write_repository`, GitHub `repo` (plus `read:org` for an org
-# repo, and `workflow` only if the bot must touch Actions workflow files).
-# Reissue a narrower token before enabling this.
+# the proxy socket per call; with it off, from the task environment. A user's
+# token needs the scopes those CLIs use: GitLab `api`, GitHub `repo` (plus
+# `read:org` for an org repo, and `workflow` only if the bot must touch Actions
+# workflow files).
 #
-# One instance per forge. `gitlab_url` and `github_url` are single strings, and
-# everything downstream derives from them: the CONNECT allowlist gets one host
-# per configured URL, the git credential helpers install under a per-host
+# One instance per forge and user. An account has one URL, `gitlab_url` and
+# `github_url` below are what the form starts with and what a user without an
+# account reads public repositories from, and everything a task gets derives from
+# that one URL: the CONNECT allowlist gets one host per forge, the git credential helpers install under a per-host
 # `credential.{host}.helper` key, and the wrapper points `GITLAB_HOST` /
 # `GH_HOST` at that one host. A repository on a *second* GitLab or GitHub
 # instance is therefore unreachable — the CONNECT proxy refuses it before
 # anything authenticates, which is safe but opaque. Adding the second host to
 # `[security.network] extra_hosts` buys reachability and no credential, so the
-# clone still fails. There is no supported way to configure two of either.
+# clone still fails. There is no supported way to give one user two of either.
+# An account on a server with a private address needs a grant from you:
+# `[private_hosts] "git.example.com" = ["developer"]`, unless it is the host here.
 #
 # Neither URL may carry userinfo (`https://user:secret@host`): both reach the
 # task's sandbox as written, so the config fails to load rather than hand the
-# credential to every developer task. The token goes in `gitlab_token` /
-# `github_token`.
+# credential to every developer task.
 #
 # `git` itself is not wrapped and knows nothing about either forge: public
 # reads work against any allowlisted host, authenticated pushes only against
-# the two configured ones, and no policy gates git at all. Force-push
+# the servers of the user's two accounts, and no policy gates git at all. Force-push
 # protection belongs to the forge's branch rules, for the same reason
 # `pr merge` is left un-denied here.
 
@@ -1324,20 +1327,22 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # enabled = false
 # repos_dir = "/srv/repos"                          # base dir for clones + worktrees
 #
-# # GitLab settings
-# gitlab_url = "https://gitlab.com"                 # GitLab instance URL (one instance only — see above)
-# gitlab_token = "glpat-xxxxxxxxxxxxxxxxxxxx"        # API token (api + write_repository)
-# gitlab_username = "botuser"                        # GitLab username for HTTPS auth
-# gitlab_default_namespace = "example"                # default namespace for short repo names
-# gitlab_reviewer = "reviewer-user"                  # GitLab username to assign as MR reviewer
-# gitlab_reviewer_id = "1234567"                     # that user's numeric id — recorded, read by nothing
+# gitlab_url = "https://gitlab.com"                 # your GitLab, which users connect to unless they name another
+# github_url = "https://github.com"                 # your GitHub, or GitHub Enterprise
 #
-# # GitHub settings
-# github_url = "https://github.com"                 # GitHub instance URL, or GitHub Enterprise (one instance only)
-# github_token = "ghp_xxxxxxxxxxxxxxxxxxxx"          # Personal access token (repo scope)
-# github_username = ""                               # GitHub username (defaults to x-access-token)
-# github_default_owner = "myorg"                     # default org/user for short repo names
-# github_reviewer = "reviewer-user"                  # GitHub username to request as PR reviewer
+# # Retired: the account of a user has these now (Settings > Connections). Where a
+# # token is still set and its URL is https, the daemon copies it once, with the
+# # fields beside it, to every admin and every user in [devbox] forge_users that has
+# # no account. After that nothing reads them, so remove them.
+# gitlab_token = ""
+# gitlab_username = ""
+# gitlab_default_namespace = ""
+# gitlab_reviewer = ""
+# gitlab_reviewer_id = ""                            # read by nothing, not even the copy
+# github_token = ""
+# github_username = ""
+# github_default_owner = ""
+# github_reviewer = ""
 #
 # # Extend or puncture the forge CLI deny list, which lives in code. Write an
 # # entry as you would type it; one with no binary name applies to both CLIs.
@@ -1366,7 +1371,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # host inside the task's sandbox. docs/reference/configuration/integrations.md has the rest.
 
 # The devbox credential proxy: one socket per user under this directory. It
-# hands the forge tokens only to the users in [devbox] forge_users.
+# gives a user's own forge tokens only to the users in [devbox] forge_users.
 # devbox_proxy_enabled = true
 # devbox_proxy_socket_dir = "/var/run/istota"
 # devbox_proxy_audit_log = ""                       # empty = journal only; a path adds a file
@@ -1411,7 +1416,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # The rest sizes the per-user devbox services `istota devbox compose-file`
 # renders for the stack.
 # users = []                           # e.g. ["sam"]; one devbox each
-# forge_users = []                     # whose devbox may fetch the [developer] forge tokens; code in it can read them
+# forge_users = []                     # whose devbox may fetch that user's own forge tokens; code in it can read them
 # mem_limit = "4g"
 # cpus = 2.0
 # pids_limit = 512
@@ -1573,18 +1578,19 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # Hosts a part of Istota may reach on a private, loopback or reserved address;
 # every other address must be public. Each host lists the consumers it is for,
 # and reaches no others: browser, wordpress, mail_accounts, sharing, servarr,
-# feeds, ntfy, bookmarks. A grant means something different to each. ntfy and
-# bookmarks are for the ntfy and Karakeep servers users enter in Settings >
-# Connections, such as one in your own network. sharing and servarr may also
-# use plain http to it, and Chrome stays off loopback whatever is listed. Entries
-# are exact names or IP addresses, quoted when they hold a dot, or a wildcard:
-# "*.lab.example.com" is every name below lab.example.com, not that name itself.
-# Use one only for a domain whose DNS you control. heartbeat and egress take none,
-# and browser also needs the servers' IPv4 addresses. For a host already here,
-# add the consumer to its list: a second line for it is a TOML error. The old
-# [<consumer>] private_hosts keys still load, with a warning. A HEARTBEAT.md
-# url-health check fetches only hosts with a heartbeat grant, public ones too. An
-# egress grant lets a job's owner grant that job the host at any port, as host:port.
+# feeds, ntfy, bookmarks, developer. A grant means something different to each.
+# ntfy, bookmarks and developer are for the ntfy, Karakeep and Git servers users
+# enter in Settings > Connections, such as one in your own network. sharing and
+# servarr may also use plain http to it, and Chrome stays off loopback whatever
+# is listed. Entries are exact names or IP addresses, quoted when they hold a
+# dot, or a wildcard: "*.lab.example.com" is every name below lab.example.com,
+# not that name itself. Use one only for a domain whose DNS you control.
+# heartbeat, egress and developer take none, and browser also needs the servers'
+# IPv4 addresses. For a host already here, add the consumer to its list: a
+# second line for it is a TOML error. The old [<consumer>] private_hosts keys
+# still load, with a warning. A HEARTBEAT.md url-health check fetches only hosts
+# with a heartbeat grant, public ones too. An egress grant lets a job's owner
+# grant that job the host at any port, as host:port.
 # [private_hosts]
 # "wiki.example.internal" = ["browser"]
 # "status.example.com" = ["heartbeat"]
@@ -1594,6 +1600,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # "*.lab.example.com" = ["feeds", "wordpress"]
 # "ntfy.example.internal" = ["ntfy"]
 # "karakeep.example.internal" = ["bookmarks"]
+# "git.example.internal" = ["developer"]
 
 # ============================================================================
 # WordPress skill (docs/reference/wordpress.md)

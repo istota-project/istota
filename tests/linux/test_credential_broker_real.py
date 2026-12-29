@@ -46,7 +46,7 @@ def containment_probe(broker, tmp_path):
         "curl --retry 3 --retry-connrefused --retry-delay 1 --max-time 15 -v "
         f"-H 'Authorization: {PLACEHOLDER.decode()}' https://{host}/"
     )
-    argv = build_bwrap_cmd(["/bin/sh", "-c", command], config, task, False, [], user_temp,
+    argv = build_bwrap_cmd(["/bin/sh", "-c", command], config, task, None, [], user_temp,
                            net_proxy_sock=proxy.socket_path, profile=SandboxProfile.NATIVE,
                            extra_ro_binds=[control], sandbox_env=trust)
     assert argv[0] == "bwrap"

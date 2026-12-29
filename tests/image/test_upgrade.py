@@ -1026,6 +1026,37 @@ class EntrypointBoot:
     marker_present: bool
     pid1: str
     logs: str
+    # The admin, and the Git accounts after the first start and after a second.
+    admin: str
+    accounts: list[list]
+    accounts_after_restart: list[list]
+    daemon_starts: int
+
+
+#: A line of the daemon's that comes after it has copied the accounts.
+_PAST_THE_IMPORT = "STARTUP doctor:"
+
+_READ_FORGE_ACCOUNTS = """
+import json, sqlite3
+conn = sqlite3.connect("file:/data/db/istota.db?mode=ro", uri=True)
+print(json.dumps(conn.execute(
+    "SELECT owner_kind, owner_id, name, updated_by, updated_at, sealed FROM forge_accounts"
+    " ORDER BY owner_kind, owner_id, name").fetchall()))
+"""
+
+
+def _forge_accounts_after_start(container: str, starts: int) -> tuple[list[list], int]:
+    """The account rows once the daemon has started ``starts`` times, and how often it has."""
+    deadline = time.monotonic() + ENTRYPOINT_BOOT_TIMEOUT
+    seen = 0
+    while time.monotonic() < deadline:
+        logs = _docker("logs", container)
+        seen = (logs.stdout + logs.stderr).count(_PAST_THE_IMPORT)
+        if seen >= starts:
+            break
+        time.sleep(2)
+    read = _docker("exec", container, "istota-drop", "python3", "-c", _READ_FORGE_ACCOUNTS)
+    return (json.loads(read.stdout) if read.returncode == 0 else []), seen
 
 
 def _docker(*argv: str, timeout: int = 120) -> subprocess.CompletedProcess:
@@ -1103,6 +1134,9 @@ def entrypoint_boot(istota_image, platform, tmp_path_factory) -> EntrypointBoot:
         after = _docker("exec", container, "istota-drop", "sha256sum", "/data/config/config.toml")
         owner = _docker("exec", container, "stat", "-c", "%u", "/data/config/config.toml")
         marker = _docker("exec", container, "test", "-e", "/data/.ownership-10001")
+        accounts, _ = _forge_accounts_after_start(container, 1)
+        _docker("restart", container)
+        accounts_after_restart, daemon_starts = _forge_accounts_after_start(container, 2)
         logs = _docker("logs", container)
         return EntrypointBoot(
             anchor=anchor,
@@ -1113,10 +1147,28 @@ def entrypoint_boot(istota_image, platform, tmp_path_factory) -> EntrypointBoot:
             marker_present=marker.returncode == 0,
             pid1=pid1,
             logs=upgrade._scrub(logs.stdout + logs.stderr, env),
+            admin=env["USER_NAME"],
+            accounts=accounts,
+            accounts_after_restart=accounts_after_restart,
+            daemon_starts=daemon_starts,
         )
     finally:
         _docker("rm", "-f", container)
         _docker("volume", "rm", "-f", volume)
+
+
+class TestTheOperatorsGitAccountIsCopiedOnce:
+    """The old config's `[developer]` token becomes the admin's own account (spec: forge-accounts)."""
+
+    def test_the_admin_has_it_after_the_first_start(self, entrypoint_boot):
+        assert [row[:4] for row in entrypoint_boot.accounts] == [
+            ["user", entrypoint_boot.admin, "gitlab", "import"]
+        ], entrypoint_boot.logs[-4000:]
+
+    def test_a_second_start_changes_nothing(self, entrypoint_boot):
+        assert entrypoint_boot.daemon_starts == 2, entrypoint_boot.logs[-4000:]
+        assert entrypoint_boot.accounts
+        assert entrypoint_boot.accounts_after_restart == entrypoint_boot.accounts
 
 
 class TestTheNewEntrypointKeepsARenderedConfig:

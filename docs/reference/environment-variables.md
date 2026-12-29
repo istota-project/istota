@@ -186,8 +186,8 @@ The daemon and the web service hold them. A task's own commands get none of them
 | `ISTOTA_CALDAV_PASSWORD` | `caldav.password` |
 | `ISTOTA_EMAIL_IMAP_PASSWORD` | `email.imap_password` |
 | `ISTOTA_EMAIL_SMTP_PASSWORD` | `email.smtp_password` |
-| `ISTOTA_DEVELOPER_GITLAB_TOKEN` | `developer.gitlab_token` |
-| `ISTOTA_DEVELOPER_GITHUB_TOKEN` | `developer.github_token` |
+| `ISTOTA_DEVELOPER_GITLAB_TOKEN` | `developer.gitlab_token`, which is [retired](configuration/integrations.md#retired-account-settings) |
+| `ISTOTA_DEVELOPER_GITHUB_TOKEN` | `developer.github_token`, which is retired too |
 | `ISTOTA_GOOGLE_WORKSPACE_CLIENT_SECRET` | `google_workspace.client_secret` |
 | `ISTOTA_SERVARR_SONARR_API_KEY` | `servarr.apps.sonarr.api_key` |
 | `ISTOTA_SERVARR_RADARR_API_KEY` | `servarr.apps.radarr.api_key` |
@@ -278,14 +278,14 @@ Skills add these, which are addresses, names and settings and not credentials. E
 | `BRIEFINGS_USER` | `briefings` | The task's user |
 | `FEEDS_USER` | `feeds` | The task's user |
 | `MONEY_USER` | `money` | The task's user |
-| `DEVELOPER_REPOS_DIR` | `developer`, `code_review` | The admin's own directory of repositories. Admins only |
-| `GITLAB_URL`, `GITLAB_DEFAULT_NAMESPACE`, `GITLAB_REVIEWER` | `developer` | `[developer]` |
-| `GITHUB_URL`, `GITHUB_DEFAULT_OWNER`, `GITHUB_REVIEWER` | `developer` | `[developer]` |
+| `DEVELOPER_REPOS_DIR` | `developer`, `code_review` | The user's own directory of repositories. Only with the permission `develop` |
+| `GITLAB_URL`, `GITLAB_DEFAULT_NAMESPACE`, `GITLAB_REVIEWER` | `developer` | The user's own Git account. Without one, only `GITLAB_URL`, from `[developer]` |
+| `GITHUB_URL`, `GITHUB_DEFAULT_OWNER`, `GITHUB_REVIEWER` | `developer` | The same, with `GITHUB_URL` |
 | `DEVELOPER_AUTHOR_CREDIT` | `developer` | `[developer] author_credit` |
 
 None of this goes into a devbox: a command there has the container's own environment.
 
-The developer skill also sets `GIT_CONFIG_*`, which give git its credential helper. The `gh` and `glab` wrappers set `GH_HOST` and `GITLAB_HOST` for the program they start.
+The developer skill also sets `GIT_CONFIG_*`, which give git its credential helpers and, when the user has set a name and email for commits, `user.name` and `user.email`. The `gh` and `glab` wrappers set `GH_HOST` and `GITLAB_HOST` for the program they start.
 
 ### What only skill programs have
 
@@ -326,7 +326,7 @@ Only the program of the named skill gets the variable, and the model gets none. 
 | `CALDAV_PASSWORD` | `calendar`, `location` | `[caldav] password`, else the same |
 | `CARDDAV_PASSWORD` | `contacts` | The same as `NC_PASS` |
 | `SMTP_PASSWORD`, `IMAP_PASSWORD` | `email` | The bot's mailbox |
-| `GITLAB_TOKEN`, `GITHUB_TOKEN` | `developer` | `[developer]`. Admins only. A task may also ask the proxy for them by name, which git's credential helper does |
+| `GITLAB_TOKEN`, `GITHUB_TOKEN` | `developer` | The user's own Git account. A task may also ask the proxy for them by name, which git's credential helper does |
 | `GOOGLE_WORKSPACE_CLI_TOKEN` | `google_workspace` | The user's Google account |
 | `RELICS_SHARE_TOKENS` | `relics` | The links of the relics the user shares, on their own turn alone |
 | `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES` | `contacts` | The user's Google account |

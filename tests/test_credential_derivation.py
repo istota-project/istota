@@ -10,6 +10,7 @@ the four helpers that replace the deleted ``_PROXY_CREDENTIAL_VARS``,
 import time
 from pathlib import Path
 
+import pytest
 
 from istota.executor import (
     derive_authorized_skills,
@@ -17,6 +18,7 @@ from istota.executor import (
     derive_lookup_allowlist,
     derive_skill_credential_map,
 )
+from istota.sandbox.developer_scope import DeveloperScope, Owner
 from istota.skills._env import EnvContext, build_skill_env
 from istota.skills._loader import load_skill_index
 from istota.skills._types import EnvSpec, SkillMeta
@@ -523,46 +525,21 @@ class TestBuildSkillEnvConflict:
         assert env2["X"] == "value"
 
 
-class TestTheForgeTokensAreAdminOnly:
-    """ISSUE-1104: the operator's forge tokens reached every user's task; the
-    repos bind and the broker's forge bindings were admin-only, the manifest
-    specs were not."""
+class TestAnAdminOnlyVariable:
+    """No bundled skill has one; an operator's own skill can."""
 
-    @staticmethod
-    def _developer():
-        return load_skill_index(Path("config/skills"), Path("src/istota/skills"))["developer"]
-
-    @staticmethod
-    def _ctx(is_admin):
+    @pytest.mark.parametrize("is_admin, develops, value", [
+        (True, False, "from-the-environment"), (False, True, None),
+    ])
+    def test_it_is_for_admins_and_not_for_who_may_develop(self, monkeypatch, is_admin, develops, value):
+        """Ahead of the fallback too, or the operator's environment would hand it on (ISSUE-1104)."""
         from dataclasses import replace
 
-        ctx = _ctx(**{
-            "developer.enabled": True, "developer.repos_dir": "/srv/repos",
-            "developer.gitlab_token": "glpat-fixture", "developer.github_token": "ghp-fixture",
-        })
-        return replace(ctx, is_admin=is_admin)
-
-    def test_the_manifest_marks_both_tokens(self):
-        admin_only = {s.var for s in self._developer().env_specs if s.admin_only}
-        assert admin_only == {"GITLAB_TOKEN", "GITHUB_TOKEN"}
-
-    def test_a_non_admin_is_not_authorized_by_them(self):
-        index = {"developer": self._developer()}
-        assert derive_authorized_skills([], index, self._ctx(False)) == []
-        assert derive_authorized_skills([], index, self._ctx(True)) == ["developer"]
-
-    def test_a_non_admin_who_selected_the_skill_gets_no_value(self):
-        index = {"developer": self._developer()}
-        env = build_skill_env(["developer"], index, self._ctx(False))
-        assert "GITLAB_TOKEN" not in env and "GITHUB_TOKEN" not in env
-        admin_env = build_skill_env(["developer"], index, self._ctx(True))
-        assert admin_env["GITLAB_TOKEN"] == "glpat-fixture"
-
-    def test_an_environment_fallback_does_not_reach_a_non_admin(self, monkeypatch):
         from istota.skills._env import _resolve_env_spec
 
-        monkeypatch.setenv("FORGE_FALLBACK", "from-the-environment")
+        monkeypatch.setenv("SKILL_FALLBACK", "from-the-environment")
         spec = EnvSpec(var="T", source="config", config_path="developer.absent",
-                       sensitive=True, admin_only=True, fallback_var="FORGE_FALLBACK")
-        assert _resolve_env_spec(spec, self._ctx(False)) is None
-        assert _resolve_env_spec(spec, self._ctx(True)) == "from-the-environment"
+                       sensitive=True, admin_only=True, fallback_var="SKILL_FALLBACK")
+        scope = DeveloperScope(Owner("user", "alice"), Path("/srv/repos/alice"))
+        ctx = replace(_ctx(), is_admin=is_admin, developer=scope if develops else None)
+        assert _resolve_env_spec(spec, ctx) == value

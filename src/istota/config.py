@@ -665,12 +665,13 @@ PRIVATE_HOST_PATTERN = (
 # `docs/reference/configuration/core.md`.
 PRIVATE_HOST_CONSUMERS: tuple[str, ...] = (
     "browser", "wordpress", "mail_accounts", "sharing", "servarr", "feeds", "heartbeat",
-    "egress", "ntfy", "bookmarks",
+    "egress", "ntfy", "bookmarks", "developer",
 )
 
-# The consumers that take no wildcard. A task writes the host these two reach, so
-# with one it could name any host below it.
-PRIVATE_HOST_EXACT_CONSUMERS: tuple[str, ...] = ("heartbeat", "egress")
+# The consumers that take no wildcard. A task writes the host the first two reach,
+# so with one it could name any host below it. A `developer` grant opens the host
+# to a task's shell.
+PRIVATE_HOST_EXACT_CONSUMERS: tuple[str, ...] = ("heartbeat", "egress", "developer")
 
 
 # The WireGuard providers gluetun has a server list for, at the version
@@ -820,8 +821,8 @@ class DevboxConfig:
     # The users who get a devbox: one compose service each, and one
     # credential-proxy listener each in the daemon. Empty means nobody.
     users: list[str] = field(default_factory=list)
-    # The users whose devbox may fetch the operator's [developer] forge tokens
-    # over the credential socket. Code in such a box can read and export them.
+    # The users whose devbox may fetch the tokens of their own Git accounts over
+    # the credential socket. Code in such a box can read and export them.
     forge_users: list[str] = field(default_factory=list)
     # Per-container limits and logging, rendered into each service.
     mem_limit: str = "4g"
@@ -1606,13 +1607,13 @@ class DeveloperConfig:
     # `git_remote_scrub` — is handed that
     # rather than this. One rule closing three holes: a devbox mounting the
     # global root would give user B write access to user A's worktrees; a
-    # non-admin with a devbox would reach past the admin-only bwrap bind
+    # user with a devbox who may not develop would reach past the bwrap bind
     # through the transport; and a shared uv cache under it would re-create the
     # cross-user unpacked-wheel path `resolve_sandbox_cache_dir` was written to
     # remove.
     repos_dir: str = ""
     gitlab_url: str = "https://gitlab.com"
-    gitlab_token: str = ""        # API token (read_api + write_repository scope recommended)
+    gitlab_token: str = field(default="", repr=False)  # retired: copied once to the users' own accounts
     gitlab_username: str = ""     # GitLab username for HTTPS auth
     gitlab_default_namespace: str = ""  # Default namespace for resolving short repo names (e.g., "myorg")
     # The reviewer `glab mr create --reviewer` is given. It resolves by
@@ -1626,10 +1627,14 @@ class DeveloperConfig:
     # a name and every MR opened unassigned.
     gitlab_reviewer_id: str = ""  # GitLab numeric user id, recorded not consumed
     github_url: str = "https://github.com"
-    github_token: str = ""        # Personal access token (repo scope recommended)
+    github_token: str = field(default="", repr=False)  # Personal access token (repo scope recommended)
     github_username: str = ""     # GitHub username for HTTPS auth (defaults to x-access-token if empty)
     github_default_owner: str = ""  # Default org/user for resolving short repo names
     github_reviewer: str = ""     # GitHub username to request as PR reviewer
+    # Set by the loader from [private_hosts]: the private addresses a user's own
+    # Git account may name, in Settings > Connections. The two URLs above need no
+    # grant, each on its own port.
+    private_hosts: list[str] = field(default_factory=list)
     author_credit: str = ""       # Appended to every commit message (e.g., "Co-Authored-By: Name <email>")
     # Forge CLI wrapper (src/istota/sandbox/forge_cli.py). The real `gh` and `glab`
     # run behind a wrapper that injects the token and checks the argv against
@@ -1660,7 +1665,7 @@ class DeveloperConfig:
     # `devbox-credential-proxy` spec for the design. For a user in
     # [devbox] forge_users it answers two things for the container: a git
     # credential and, for `gh` / `glab`, the forge token. Both are the raw
-    # token. Everyone else's socket has none to give.
+    # token of that user's own account. Everyone else's socket has none to give.
     devbox_proxy_enabled: bool = True
     devbox_proxy_socket_dir: str = "/var/run/istota"
     devbox_proxy_audit_log: str = ""   # empty = journal only; set to a path for file fan-out
@@ -8485,12 +8490,12 @@ one of these checks is paid on all of them.
 tuple in a fresh interpreter.
 
 Deliberately not ``("developer.", "security.")`` or any other prefix, and the
-six ``developer.*`` checks it leaves out are left out for two different reasons.
+seven ``developer.*`` checks it leaves out are left out for two different reasons.
 ``repos_layout`` reaches ``istota.executor`` — and through it several
 skills — for a path derivation, and ``container`` opens a socket per user;
 both are correct as they stand, because they run from the ``doctor`` CLI, the
 daemon's boot run and the hourly sweep, none of which is a hot path and all of
-which have ``executor`` loaded anyway. The remaining four are excluded for the
+which have ``executor`` loaded anyway. The remaining five are excluded for the
 repetition reason :func:`_validate_forge_clis` gives below: this path runs per
 skill-CLI call, so a warning from it repeats for as long as the condition holds.
 """

@@ -40,9 +40,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..credentials.forge_accounts import (
+    commit_identity,
+    load_accounts,
+    user_developer,
+    with_forge_accounts,
+)
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from .claude_runtime_env import without_claude_runtime_env
+from .developer_scope import DeveloperScope, developer_scope
 from .host_paths import ATTACHMENTS_DIR_VAR
 
 if TYPE_CHECKING:
@@ -118,6 +125,9 @@ class TaskRuntime:
     # auto-authorizes — not ``selected_skills``. `build_bwrap_cmd`'s docstring
     # says why the distinction decides what gets bound.
     authorized_skills: frozenset[str]
+    # What the caller hands `build_bwrap_cmd` and `native_fs_roots`, so the bind
+    # covers the cache this runtime's env names.
+    developer: DeveloperScope | None
     # Applied by the sandbox exec wrapper, never by the daemon or skill proxy.
     sandbox_env: dict[str, str] = field(default_factory=dict)
 
@@ -326,6 +336,12 @@ def build_task_runtime(
         strip_model_credentials,
     )
 
+    developer = developer_scope(config, conn, task.user_id, withheld_scopes)
+    # From here on `config.developer` holds the user's own Git accounts, for every
+    # reader below. Only the private address rule asks what the operator wrote.
+    accounts = {} if developer is None else load_accounts(config, developer.owner, connection=conn)
+    identity = None if developer is None else commit_identity(config, developer.owner, connection=conn)
+    operator_config, config = config, with_forge_accounts(config, accounts)
     cli_mode = process_cli_auth(config)
     env = build_clean_env(config)
     env.update({
@@ -416,6 +432,8 @@ def build_task_runtime(
         user_temp_dir=Path(user_temp_dir),
         is_admin=is_admin,
         discovered_calendars=list(discovered_calendars or []),
+        developer=developer,
+        commit_identity=identity,
     )
     # Phase 3: resolve manifest env vars for ``authorized_skills`` —
     # the union of selected skills and skills auto-authorized via
@@ -439,6 +457,12 @@ def build_task_runtime(
         [s for s in selected_skills if s not in withheld_scopes],
         reach_index, env_ctx, hook_env=hook_env,
     )
+    # By the scope and not by a token: the registries, the forge hosts and the
+    # devbox socket come with this skill, and a user may develop without a token.
+    if developer is None:
+        authorized_skills = [s for s in authorized_skills if s != "developer"]
+    elif "developer" in reach_index:
+        authorized_skills = sorted({*authorized_skills, "developer"})
     skill_env = build_skill_env(authorized_skills, reach_index, env_ctx)
     # A menu-loaded skill (the model self-selects it at runtime via
     # ``skills show``) is neither eagerly selected nor credential-
@@ -750,7 +774,7 @@ def build_task_runtime(
     # bwrap there is no root tmpfs and nothing to move off it.
     if native_fs_confinement_active(config):
         _cache_dir = resolve_sandbox_cache_dir(
-            config, task.user_id, withheld_scopes=withheld_scopes,
+            config, task.user_id, developer=developer,
         )
         if _cache_dir is not None:
             env["UV_CACHE_DIR"] = str(_cache_dir / SANDBOX_CACHE_UV)
@@ -787,12 +811,11 @@ def build_task_runtime(
             began = not c.in_transaction
             if began:
                 c.execute("BEGIN IMMEDIATE")
-            # Bindings are per user and shared by every task, so they follow
-            # the identity gate the settings page uses. A task whose room
-            # withholds `developer` is kept out by the snapshot (`_withheld`),
+            # Bindings are per user and shared by every task, so they follow the
+            # accounts the user has now and not the ones this task holds. A task
+            # that withholds `developer` is kept out by the snapshot (`_withheld`),
             # not by deleting the rows a concurrent task of this user reads.
-            available: set[str] | None = None if config.is_admin(task.user_id) and config.developer.enabled else set()
-            sync_forge_bindings(c, task.user_id, config.developer, available_names=available)
+            sync_forge_bindings(c, task.user_id, user_developer(c, operator_config, task.user_id))
             # Grants were never consulted with the broker off, so an install
             # turning it on has none. Granting what exists once, as the
             # settings action does, keeps every bound entry usable on its
@@ -886,8 +909,8 @@ def build_task_runtime(
         _net_proxy_ctx = NetworkProxy(
             _net_proxy_sock, allowed_hosts,
             private_hosts=_network_private_hosts(
-                config, authorized_skills, egress_hosts=egress_hosts,
-                private_grants=private_grants,
+                operator_config, authorized_skills, egress_hosts=egress_hosts,
+                private_grants=private_grants, forge_accounts=accounts,
             ),
             max_connections=config.security.network_proxy_max_connections,
             refusal_log=egress_log if egress_hosts is not None else None,
@@ -929,7 +952,7 @@ def build_task_runtime(
         sandbox_env = write_trust_bundle(authority, control_dir / "trust")
         if _net_proxy_ctx is not None:
             from istota.credentials.broker.intercept import Broker
-            _net_proxy_ctx.broker = Broker(config, task.id, task.user_id, authority)
+            _net_proxy_ctx.broker = Broker(config, task.id, task.user_id, authority, accounts)
         else:
             logger.warning("Credential broker enabled without a network proxy: placeholders cannot authenticate")
         if not effective_sandboxing(config):
@@ -944,4 +967,5 @@ def build_task_runtime(
         net_proxy_sock=_net_proxy_sock,
         extra_ro_binds=_extra_ro_binds,
         authorized_skills=frozenset(authorized_skills),
+        developer=developer,
     )

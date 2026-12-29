@@ -4,7 +4,7 @@ sidebar_label: Set your developer workflow
 
 # How to set your developer workflow
 
-This guide shows you how to tell the bot how you want code changed: when it runs tests, whether it reviews its work, whether it merges. It is for admins, since only they can use the [repositories](../../reference/configuration/integrations.md#developer).
+This guide shows you how to tell the bot how you want code changed: when it runs tests, whether it reviews its work, whether it merges. It is for admins, and for users an admin [lets write code](../operate/manage-users.md#let-the-bot-write-code-for-a-user).
 
 Without instructions, the bot does what a request asks for, and no more. It makes the change, and runs tests or a review when you ask. **If that is what you want, paste nothing.** This page is for those who want a fixed routine.
 

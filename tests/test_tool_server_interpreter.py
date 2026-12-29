@@ -241,7 +241,7 @@ class TestTheInterpreterIsSomethingTheMountPlanActuallyBinds:
         )
         with tempfile.TemporaryDirectory() as td:
             plan = build_mount_plan(
-                Config(), task, True, [], Path(td), profile=SandboxProfile.NATIVE
+                Config(), task, None, [], Path(td), profile=SandboxProfile.NATIVE
             )
         return [
             m.source

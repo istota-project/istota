@@ -37,6 +37,7 @@ import pytest
 from istota import db
 from istota.config import SecurityConfig
 from istota.executor import SandboxProfile, _bwrap_available, build_bwrap_cmd
+from tests.support.developer import scope_for
 
 pytestmark = pytest.mark.linux
 
@@ -184,7 +185,7 @@ def run_probe(script, config, task, user_temp, *, is_admin=False,
     this file is about the generic plan (the masks, the per-user binds).
     """
     cmd = build_bwrap_cmd(
-        ["/bin/sh", "-c", script], config, task, is_admin, [], user_temp,
+        ["/bin/sh", "-c", script], config, task, scope_for(config, task.user_id, is_admin), [], user_temp,
         profile=profile, **kwargs,
     )
     assert cmd[0] == "bwrap", "sandbox unavailable — probe would have run unsandboxed"
@@ -325,7 +326,7 @@ class TestMountScoping:
              f'cat {_q(f"{mount}/Users/bob/secret.txt")} 2>/dev/null || echo BOB_UNREADABLE; '
              f'cat {_q(f"{mount}/Users/alice/shared/Doc/secret.txt")} 2>/dev/null '
              f'|| echo LINK_UNREADABLE'],
-            layout, task, False, resources, user_temp, profile=SandboxProfile.NATIVE,
+            layout, task, None, resources, user_temp, profile=SandboxProfile.NATIVE,
         )
         assert "--unshare-pid" in cmd, "sandbox unavailable — probe would have run unsandboxed"
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)

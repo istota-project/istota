@@ -228,6 +228,7 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 | `egress` | A job's owner, on the job's page | The owner may grant that job `<host>:<port>`, at any port, and a [limited job](../sandbox.md#what-each-task-may-reach) may then reach it from its shell. Nothing opens until a job is granted it, and only for that job |
 | `ntfy` | The user who enters an ntfy server in Settings > Connections | The daemon [sends that user's pushes](messaging.md#ntfy-push-notifications) to the host, with the token or password they entered. Plain HTTP is allowed to any server, listed or not |
 | `bookmarks` | The user who enters a Karakeep address there | The [`bookmarks` skill](../skills.md) sends that user's API key to the host. Plain HTTP is allowed to any server, listed or not |
+| `developer` | The user who connects their own Git account there | That user's tasks reach the host from their shell, with the account's access token. HTTPS is still required. The two addresses in [`[developer]`](integrations.md#developer) need no grant, each on its own port |
 
 - A key is a host name or an IP address, matched exactly, or a [wildcard](#wildcards). Case and a trailing dot are ignored. A key with a scheme, port or path matches nothing, and the load warns about it.
 - A name with letters outside ASCII is written in its punycode form (`xn--…`), here and in the address of the site.
@@ -245,7 +246,7 @@ This table does not affect [`[security.network] extra_hosts`](security.md#securi
 
 - The asterisk stands alone at the start, and at least two labels follow it. `"*"` and `"*.com"` grant nothing, and the load warns about them.
 - Use a wildcard only for a domain whose DNS you control. Whoever can add a name below it can point that name at any private address, and Istota then connects there.
-- `heartbeat` and `egress` take exact names only, since a task writes the host they reach. A wildcard that names one of them is discarded for it and kept for the others.
+- `heartbeat`, `egress` and `developer` take exact names only. A task writes the host that the first two reach, and a `developer` grant opens the host to a task's shell. A wildcard that names one of them is discarded for it and kept for the others.
 - `browser` needs the address of each server too. Chrome's proxy reads the wildcard, but the firewall outside it opens only addresses. A wildcard with neither an IPv4 address nor a name below it granted to `browser` logs a warning.
 
 ```toml

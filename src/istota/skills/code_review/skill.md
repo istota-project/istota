@@ -2,7 +2,7 @@
 name: code_review
 triggers: [review, code review, review the diff, review my changes, review before merge]
 description: How to run a review over a branch diff and what to do with the findings
-admin_only: true
+requires_permission: develop
 companion_skills: [untrusted_input]
 cli: true
 env: [{"var":"DEVELOPER_REPOS_DIR","from":"setup_env"}]

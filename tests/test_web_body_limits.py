@@ -43,6 +43,7 @@ JSON_ROUTES = (
     ("POST", f"{API}/garmin/connect"),
     ("POST", f"{API}/workspace/folders"),
     ("PATCH", f"{API}/groups/family"),
+    ("PUT", f"{API}/settings/forge-accounts/gitlab"),
 )
 
 

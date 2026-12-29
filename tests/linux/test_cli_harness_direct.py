@@ -198,7 +198,7 @@ def _attempt(tmp_path, layout, monkeypatch, *, leaky: bool = False) -> tuple:
 
     def native_wrap(cmd):
         argv = build_bwrap_cmd(
-            cmd, layout, task, False, [], user_temp, proxy_sock=sock,
+            cmd, layout, task, None, [], user_temp, proxy_sock=sock,
             extra_ro_binds=[control_dir], profile=SandboxProfile.NATIVE,
         )
         assert argv[0] == "bwrap", "sandbox unavailable: every absence would pass for the wrong reason"

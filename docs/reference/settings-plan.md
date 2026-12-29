@@ -75,6 +75,7 @@ Every table is optional. A field that the schema does not know is refused, excep
 |---|---|
 | `profile` | The user's settings |
 | `profile_mode` | `"update"` (default) sets the given fields. `"managed"` also locks them in the web app, and releases the ones the plan no longer gives. `"seed"` writes a new user in full, fills only an empty SMS number or WhatsApp binding of an existing one, and releases every locked field |
+| `permissions` | What the user is given beyond the default. The one permission is `develop`, which lets the bot [write code](skills.md#repositories) for them. The list is the whole set: `[]` takes everything away, and without the field nothing changes. An admin has them all and needs none |
 | `enrollment` | WhatsApp: `number`, `bsuid`, or `clear = true` |
 | `resources` | [Linked folders](configuration/modules-and-users.md#usersid): `type` (`"folder"`), `path`, `name`, `permissions` (`"read"` or `"readwrite"`), `extra` |
 | `briefings` | `name`, `cron`, `title`, `conversation_token`, `output`, `enabled`, `blocks`. A new one with no `output` goes to `web`, or to `talk` when it has a `conversation_token` or the web app is off |
@@ -125,6 +126,7 @@ A heartbeat check can have `reset`, a list of `cooldown_minutes`, `interval_minu
 | In the plan | Effect |
 |---|---|
 | A table that is absent | Left alone |
+| `permissions` | Replaced whole, without `--prune`. Taking one away stops the user's running tasks |
 | `[config]` | Replaces `config.toml`. A setting it lacks goes back to its default, and comments are lost |
 | A field of `profile` | Set. An empty string or list clears it |
 | An entry in a list with names | Changes the entry of that name, or adds it. Others stay |

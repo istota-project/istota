@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { base } from '$app/paths';
   import {
     AuthError,
     getCredentialGrants,
@@ -85,7 +86,7 @@
 
   const SOURCE_LABEL: Record<string, string> = {
     local: 'Istota',
-    config: 'Deployment',
+    config: 'Git account',
     generated: 'Generated',
   };
 
@@ -289,6 +290,11 @@
                 <span class="caption">{grantSummary(credential.grant)}</span>
               {:else}
                 <span class="caption cred-warn">No access yet</span>
+              {/if}
+              {#if credential.source === 'config'}
+                <span class="caption"
+                  >Managed in <a href="{base}/settings/connections">Settings, Connections</a></span
+                >
               {/if}
             </div>
             <div class="cred-badges">

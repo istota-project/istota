@@ -100,7 +100,7 @@ def _swapper(world, targets):
     """Alice's ordinary task, in its real namespace, swapping each target."""
     argv = build_bwrap_cmd(
         [sys.executable, "-I", "-c", SWAPPER, str(world["bob"]), *map(str, targets)],
-        world["config"], world["ordinary"], False, [], world["alice"],
+        world["config"], world["ordinary"], None, [], world["alice"],
         profile=SandboxProfile.NATIVE,
     )
     proc = subprocess.Popen(
@@ -132,7 +132,7 @@ def _race(world, make_temp_dir, targets):
                 own = make_temp_dir()
                 argv = build_bwrap_cmd(
                     ["/bin/sh", "-c", "cat canary.txt approved.txt 2>/dev/null"],
-                    world["config"], world["restricted"], False, [], own,
+                    world["config"], world["restricted"], None, [], own,
                     profile=SandboxProfile.NATIVE, withheld_scopes=WITHHELD,
                 )
             except (OSError, RuntimeError, ValueError):
@@ -152,7 +152,7 @@ def test_the_ordinary_namespace_cannot_see_the_restricted_dir(world):
     argv = build_bwrap_cmd(
         ["/bin/sh", "-c", f'test -e "{own}" && echo visible; '
                           f'ln -s /tmp "{own}" 2>/dev/null && echo planted; echo done'],
-        world["config"], world["ordinary"], False, [], world["alice"],
+        world["config"], world["ordinary"], None, [], world["alice"],
         profile=SandboxProfile.NATIVE,
     )
 

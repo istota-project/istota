@@ -8,8 +8,9 @@ same transaction as the caller's credential lookup before substitution.
 import json
 
 from istota import db
+from istota.sandbox.developer_scope import may_develop
 from .bindings import (
-    credential_groups, credential_name, forge_bindings, get_binding, get_entry_binding, grantable,
+    FORGE_CREDENTIALS, credential_groups, credential_name, forge_bindings, get_binding, get_entry_binding, grantable,
 )
 
 NAMESPACE = "_credential_grants"
@@ -117,10 +118,13 @@ def _claim_once(conn, user_id, key):
                         "VALUES (?, ?, ?, '1')", (user_id, NAMESPACE, key)).rowcount > 0
 
 
-def _grant_ungranted(conn, user_id, wanted):
-    """Grant what has no grant, except where that was decided: declined, or revoked since."""
+def _grant_ungranted(conn, user_id, wanted, *, only=None):
+    """Grant what has no grant, except where that was decided: declined, or revoked since.
+    ``only`` is the one credential to look at."""
     owners = {credential_name(conn, user_id, row["name"]) for row in conn.execute(
         "SELECT name FROM credential_bindings WHERE user_id=?", (user_id,))}
+    if only is not None:
+        owners &= {only}
     groups = credential_groups(conn, user_id)
     count = 0
     for owner in sorted(owners):
@@ -138,6 +142,13 @@ def grant_what_exists(conn, user_id):
     # It covers what `grant_readable_existing` would, which must not undo a revoke made since.
     _claim_once(conn, user_id, GRANTED_READABLE)
     return _grant_ungranted(conn, user_id, lambda binding: True)
+
+
+def grant_if_undecided(conn, user_id, name):
+    """Give a credential just connected to every room and scheduled work, unless access to it
+    was decided before. With the broker off too: turning it on may find the one-time grant
+    of ``grant_what_exists`` already spent."""
+    return _grant_ungranted(conn, user_id, lambda binding: True, only=name) > 0
 
 
 def readable_grant_due(conn, user_id):
@@ -332,7 +343,7 @@ def _approved(conn, task_id):
 def _withheld(binding, withheld_scopes):
     # A guest's turn withholds every scope, which keeps the host's credentials
     # out of the task (multiplayer D2): a vault entry whenever anything is withheld,
-    # as the skill proxy's vault map is emptied, and a deployment forge token
+    # as the skill proxy's vault map is emptied, and the user's own forge token
     # when the developer skill that declares it is.
     if not withheld_scopes:
         return False
@@ -425,16 +436,23 @@ def check_credential_use(conn, task_id, user_id, name):
 
 
 def check_credential_grant(conn, task_id, user_id, name, host, header, *, config=None):
-    """Return a refusal reason, or None. Read live policy and binding on every use."""
+    """Return a refusal reason, or None. Read live policy and binding on every use.
+
+    ``config.developer`` holds the Git accounts the task started with. Their hosts come from
+    there: the stored binding goes with a disconnected account, and the refusal is then that
+    it changed.
+    """
     reason = check_credential_use(conn, task_id, user_id, name)
     if reason:
         return reason
     grant = get_grant(conn, user_id, name)
     binding = get_binding(conn, user_id, name)
-    if binding and binding["source"] == "config":
-        if config is None or not config.developer.enabled or not config.is_admin(user_id):
+    if name in FORGE_CREDENTIALS:
+        if config is None or not may_develop(config, conn, user_id):
             return "credential_not_granted"
         binding = forge_bindings(config.developer).get(name)
+        if binding is None:
+            return "credential_changed"
     elif binding and not conn.execute(
             "SELECT 1 FROM secrets WHERE user_id=? AND service='vault_entries' AND key=?",
             (user_id, name)).fetchone():

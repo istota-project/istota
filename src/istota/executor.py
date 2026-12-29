@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .assignments.prompt import WakePrompt as AssignmentWakePrompt
     from .brain import BrainResult
     from .brain._types import HarnessSpec
+    from .credentials.forge_accounts import ForgeAccount
     from .rooms.scopes import Reach
 
 from . import db
@@ -109,6 +110,7 @@ from .image_attachments import (
 from istota.sandbox.shell_exec import pipefail_env
 from istota.sandbox.attachment_source import copy_fd, open_attachment, write_copy
 from istota.transport.web.room_uploads import ATTACHMENTS_DIR as SHARED_ATTACHMENTS_DIR
+from istota.sandbox.developer_scope import DeveloperScope, developer_scope, may_develop
 from istota.sandbox.host_paths import workspace_roots
 from istota.sandbox.user_scope import (
     ROOM_NOTES_WITHHELD, is_within, paths_overlap, scoped_user_dir,
@@ -1615,16 +1617,10 @@ def build_daemon_sandbox(
     run contract and does build one, which is why the health extractors run
     there and never in the web process (ISSUE-697, ``health/extract_requests``).
 
-    **`is_admin` is the caller's real one and stays that way**, which is worth
-    stating because narrowing it looks like a free win and is not. For an
-    admin on a `developer.enabled` deployment the namespace therefore also
-    carries `{repos_dir}/{user_id}` read-write and the derived package cache —
-    reached, on this path, by a prompt whose input is an uploaded document. It
-    stays because `sandbox_cache_is_derived` reads `config.is_admin(user_id)`
-    itself rather than this argument: passing `False` would derive the cache
-    inside the repos subtree and then skip the repos bind that buries a symlink
-    swapped in under it, which is ISSUE-320 reopened. The two gates are one on
-    purpose, and narrowing the namespace here means narrowing them together.
+    **The namespace carries the user's own `DeveloperScope`**: for a user who may
+    develop, on a `developer.enabled` deployment, `{repos_dir}/{user_id}` read-write and the
+    package cache derived inside it — reached, on this path, by a prompt whose
+    input is an uploaded document. `withheld_scopes` is how a caller narrows it.
 
     ``withheld_scopes`` narrows that, for a caller whose input is somebody
     else's content (the code reviewer reads a diff that may come from an
@@ -1716,7 +1712,7 @@ def build_daemon_sandbox(
             "daemon_sandbox_resources_unavailable user_id=%r error=%s", user_id, e
         )
         user_resources = []
-    is_admin = config.is_admin(user_id)
+    developer = developer_scope(config, None, user_id, withheld)
     binds: list[Path] = []
     for path in extra_ro_binds or []:
         try:
@@ -1728,7 +1724,7 @@ def build_daemon_sandbox(
 
     def _wrap(raw_cmd: list[str]) -> list[str]:
         return build_bwrap_cmd(
-            raw_cmd, config, task, is_admin, user_resources, work_dir,
+            raw_cmd, config, task, developer, user_resources, work_dir,
             extra_ro_binds=binds, profile=profile,
             withheld_scopes=withheld,
         )
@@ -1789,8 +1785,8 @@ def get_user_repos_dir(config: Config, user_id: str) -> Path | None:
     """The task's own subtree of ``developer.repos_dir``, or None.
 
     ``developer.repos_dir`` is a root of per-user subtrees rather than one
-    shared tree: ``{repos_dir}/{user_id}/{namespace}/{project}.git``. An admin
-    developer task binds only its own, so one admin cannot read or write
+    shared tree: ``{repos_dir}/{user_id}/{namespace}/{project}.git``. A
+    developer task binds only its own, so one user cannot read or write
     another's clones, worktrees, model-written git configs or package caches.
     That is structural — there is no mask to emit and no argv ordering to
     preserve, which is the whole of what ISSUE-319 had to get right.
@@ -4652,9 +4648,9 @@ _PYPI_HOSTS = frozenset({
 # **Authorized, not selected**, and the difference is worth stating because the
 # two read alike. ``authorized_skills`` is the union of the selected skills and
 # the ones ``derive_authorized_skills`` auto-authorizes on credential presence,
-# and ``developer`` auto-authorizes as soon as *either* forge token resolves.
-# So on a deployment where the user has configured a GitLab or GitHub token,
-# these hosts are on the allowlist for every one of that user's tasks — a Talk
+# and ``build_task_runtime`` adds ``developer`` to it for every task with a
+# ``DeveloperScope``. So for a user with the ``develop`` permission
+# these hosts are on the allowlist for every one of their tasks — a Talk
 # reply, a cron job, a briefing — and not only for tasks that chose the skill.
 # That is the same gate the forge hosts have always ridden, deliberately (the
 # symmetry `derive_authorized_skills` exists for), so this adds reach to an
@@ -4813,6 +4809,7 @@ def _network_private_hosts(
     authorized_skills: list[str],
     egress_hosts: frozenset[str] | None = None,
     private_grants: frozenset[str] = frozenset(),
+    forge_accounts: "Mapping[str, ForgeAccount] | None" = None,
 ) -> set[str]:
     """The allowlisted names the proxy lets reach a private address.
 
@@ -4823,8 +4820,13 @@ def _network_private_hosts(
     So must a user's grant, unless it names a host the operator also wrote or
     ``private_grants`` holds it (``_egress_grants_in_force``). A limited task
     keeps Nextcloud whatever its skills, as its list does.
+
+    ``config`` is the operator's, never one with a user's Git accounts in it. An
+    address in ``forge_accounts`` is a user's, so it needs the ``developer`` grant
+    in ``[private_hosts]``, now and not only at the save.
     """
-    from .sandbox.net_guard import normal_host
+    from .sandbox.net_guard import is_listed, normal_host
+    from .sandbox.service_http import host_of
 
     url_skills = list(authorized_skills) if egress_hosts is None else [*authorized_skills, "nextcloud"]
     entries = [*config.security.network.extra_hosts,
@@ -4837,6 +4839,10 @@ def _network_private_hosts(
         if host:
             names.add(normal_host(host))
     names.update(private_grants)
+    if egress_hosts is None:
+        for account in (forge_accounts or {}).values():
+            if account.readable and is_listed(host_of(account.url), config.developer.private_hosts):
+                names.add(host_of(account.url))
     return names
 
 
@@ -5332,11 +5338,10 @@ def _sandbox_bind_targets(config: Config) -> list[Path]:
     reach. The ``repos_dir`` entry below survives the demolition and is worth a
     word, because with the derivation in place nothing can currently produce a
     configured cache root while ``repos_dir`` is set —
-    the derived branch is gated on the ``sandbox_cache_is_derived`` triple —
-    ``is_admin and developer.enabled and developer.repos_dir`` — while this
+    the derived branch is taken only with a ``DeveloperScope``, while this
     entry is appended on ``repos_dir`` alone. So it fires on exactly one shape:
     a deployment with the path still set and the skill switched off, or a
-    non-admin, either of which takes the fallback branch and reads
+    user who may not develop, either of which takes the fallback branch and reads
     ``security.sandbox_cache_dir`` *and* carries this entry. That is the
     sandbox-without-developer deployment the fallback exists for, and a
     ``sandbox_cache_dir`` at or above ``repos_dir`` there would cover every
@@ -5667,48 +5672,39 @@ def sandbox_cache_is_derived(config: Config, user_id: str) -> bool:
     """Whether this user's cache is derived inside their repos subtree.
 
     **The derivation is only safe where the repos bind covers it, so this is
-    that bind's own gate and not a subset of it** — `is_admin and
-    developer.enabled and developer.repos_dir`, byte for byte what
-    `build_bwrap_cmd` emits the repos bind on and what `native_fs_roots` adds
-    the repos write root on.
+    that bind's own gate and not a subset of it**: ``developer_scope`` with the
+    task's withheld scopes left out, for a caller asking about a user.
 
     Gating on less than that was ISSUE-320. The derived cache's parent,
-    ``{repos_dir}/{user_id}``, is model-writable — through the repos bind for an
-    admin, and through the devbox's read-write mount of the same directory for
-    anyone the operator lists in ``[devbox] users``, which has no admin gate
-    and reaches a task via the exec socket, itself bound on ``"developer" in
-    authorized_skills`` with no admin gate either. So a *non-admin* took a cache
+    ``{repos_dir}/{user_id}``, is model-writable — through the repos bind for a
+    user who may develop, and through the devbox's read-write mount of the same directory for
+    anyone the operator lists in ``[devbox] users``, which has no such gate.
+    So a user who may *not* develop took a cache
     bind inside a directory they could write, with no covering bind over it,
     which is the one shape where a symlink swap between
     :func:`resolve_sandbox_cache_dir`'s check and bwrap's ``mount`` binds the
     link's target read-write into the sandbox. Measured, both halves:
     ``tests/linux/test_sandbox_cache_dir.py::TestTheCacheBindSymlinkRace``.
 
-    ``Config.is_admin`` is a pure function of the loaded config, so two
-    concurrent tasks for one user cannot disagree about it — which is what lets
-    the covering argument be about a user rather than about a task. Its
-    empty-``admin_users`` branch returns True for everyone, and that fails in
-    the safe direction here: everyone derives, and everyone gets the covering
-    bind too.
+    ``Config.is_admin`` answers True for the user of a single-user install with
+    no admin list, and that fails in the safe direction here: they derive, and
+    they get the covering bind too.
     """
-    return bool(
-        config.developer.enabled
-        and config.developer.repos_dir
-        and config.is_admin(user_id)
-    )
+    return bool(config.developer.repos_dir) and may_develop(config, None, user_id)
 
 
 def resolve_sandbox_cache_dir(
     config: Config,
     user_id: str,
     *,
-    withheld_scopes: "frozenset[str] | set[str]" = frozenset(),
+    developer: DeveloperScope | None,
 ) -> Path | None:
     """This user's package-cache directory, or None.
 
-    None as well where a shared room withholds ``developer`` and the cache
-    would be derived: the repos bind is dropped with that scope, and a derived
-    cache bound without it is ISSUE-320's uncovered bind.
+    ``developer`` is the task's scope, the value the repos bind is emitted on.
+    None as well where the user's cache would be derived and this task has no
+    scope, as in a shared room that withholds ``developer``: a derived cache
+    bound without the repos bind is ISSUE-320's uncovered bind.
 
     One predicate for two decisions — the RW bind in ``build_bwrap_cmd`` and the
     ``UV_CACHE_DIR`` / ``XDG_CACHE_HOME`` group in ``execute_task``. They must
@@ -5718,8 +5714,7 @@ def resolve_sandbox_cache_dir(
 
     **Two shapes, and the first one is derived rather than configured.**
 
-    * :func:`sandbox_cache_is_derived` — an admin, with the developer skill on
-      and a ``repos_dir``: ``{repos_dir}/{user_id}/.package-caches``.
+    * with a scope: ``{repos_dir}/{user_id}/.package-caches``.
       The repos bind is ``{repos_dir}/{user_id}`` and is emitted after the cache
       bind, so it is an ancestor and covers it — one mount, which is the only
       shape where uv hardlinks a wheel into a venv instead of copying it
@@ -5732,14 +5727,14 @@ def resolve_sandbox_cache_dir(
     * otherwise: ``{security.sandbox_cache_dir}/{user_id}``, unchanged. That
       serves a deployment running the sandbox without the developer skill,
       where ISSUE-305 still applies and there is no repos tree to put a cache
-      in — and, since ISSUE-320, a non-admin on a deployment that does have
-      one. Nothing binds an ancestor of it, so it is its own mount and a venv
+      in — and, since ISSUE-320, a user who may not develop on a deployment
+      that does have one. Nothing binds an ancestor of it, so it is its own mount and a venv
       in the task workspace pays the copy — the same cost it paid before, not a
       regression introduced here. The key is blank on a deployed developer
-      install, so in practice a non-admin there gets no disk cache at all and
+      install, so in practice such a user there gets no disk cache at all and
       falls back to the pre-ISSUE-305 tmpfs. That is the intended trade: the
       hardlink win the derivation exists for is between one user's *worktrees*,
-      and a non-admin has none, so the derivation was buying them nothing and
+      and such a user has none, so the derivation was buying them nothing and
       costing them the ISSUE-320 window.
 
     **Per user in both shapes.** A single shared directory would be the first RW
@@ -5805,45 +5800,33 @@ def resolve_sandbox_cache_dir(
     # immediately, so leaving the selection above it opened a hole that had not
     # been there.
     try:
-        if "developer" in withheld_scopes and sandbox_cache_is_derived(
-            config, user_id,
-        ):
-            return None
         # Which shape, and with it the three things that differ: the root the
         # leaf is created under, the leaf's name, and which directory the
         # *operator* is responsible for having created. On the derived branch
-        # that last one is `repos_dir` itself — `{repos_dir}/{user_id}` is made
-        # here (with parents) for a non-admin, whose subtree the developer
-        # skill's `setup_env` deliberately does not create, since no sandbox
-        # binds it.
+        # that last one is `repos_dir` itself.
         #
-        # **Gated on the repos bind's whole condition**, via
-        # `sandbox_cache_is_derived` — `is_admin` included, which this branch
-        # used to leave out while the comment here named it. The derivation's
-        # whole justification is that the repos bind covers the cache, and that
-        # bind is `is_admin and config.developer.enabled`; with either half
-        # missing there is no covering bind, so deriving would take the
-        # operator's explicit `security.sandbox_cache_dir` away and give nothing
-        # back — and, for a non-admin, would put the cache inside a directory
-        # the devbox lets them write with nothing on top of it (ISSUE-320).
-        # A sandbox running without the developer skill is exactly the
-        # deployment that key is kept for; so is a non-admin on one that has it.
-        if sandbox_cache_is_derived(config, user_id):
-            repos_root = get_user_repos_dir(config, user_id)
-            if repos_root is None:
-                # `get_user_repos_dir` has already said why. No fall back to
-                # `security.sandbox_cache_dir`: with the developer skill on,
-                # that key is not this deployment's cache location, and the
-                # reasons the join fails — no user id, a planted symlink — are
-                # reasons to give this task no disk-backed cache rather than to
-                # reach for another path.
+        # **Gated on the scope the repos bind is emitted on.** The derivation's
+        # whole justification is that the repos bind covers the cache; without
+        # it, deriving would take the operator's explicit
+        # `security.sandbox_cache_dir` away and give nothing back, and would put
+        # the cache inside a directory the devbox lets a user write with nothing
+        # on top of it (ISSUE-320). A sandbox running without the developer
+        # skill is exactly the deployment that key is kept for; so is a user who
+        # may not develop on one that has it.
+        if developer is None and sandbox_cache_is_derived(config, user_id):
+            # No fall back to `security.sandbox_cache_dir`: with the developer
+            # skill on, that key is not this user's cache location, and neither
+            # reason for having no scope, a withheld `developer` or a planted
+            # symlink, is one to reach for another path.
+            if get_user_repos_dir(config, user_id) is None:
                 _refuse(
                     f"sandbox cache: {config.developer.repos_dir} has no usable "
                     f"subtree for user {user_id!r}; not binding a cache. Package "
                     "caches stay on the sandbox's root tmpfs, in RAM."
                 )
-                return None
-            raw = str(repos_root)
+            return None
+        if developer is not None:
+            raw = str(developer.root)
             leaf = SANDBOX_CACHE_ROOT_NAME
             must_exist = Path(config.developer.repos_dir)
             key = "developer.repos_dir"
@@ -5964,8 +5947,8 @@ def resolve_sandbox_cache_dir(
             return None
 
         # `parents=True` matters on the derived branch: the developer skill's
-        # `setup_env` creates `{repos_dir}/{user_id}` for an *admin* only,
-        # matching the bind's gate, and a non-admin still gets a cache here —
+        # `setup_env` creates `{repos_dir}/{user_id}` for a user who may develop
+        # only, matching the bind's gate, and any other still gets a cache here —
         # ISSUE-305 applies to any task that runs a package manager.
         #
         # The intermediate directory is mode-set separately and best-effort. A
@@ -6009,8 +5992,8 @@ def resolve_sandbox_cache_dir(
         # again at bwrap's `mount`, so a swap after this returns still reaches
         # the bind — confirmed following a planted symlink into another user's
         # subtree (ISSUE-320). What stops it being an exposure is not anything
-        # in this function: it is that `sandbox_cache_is_derived` now takes this
-        # branch only where `build_bwrap_cmd` emits the covering repos bind, so
+        # in this function: it is that this branch is taken only on the scope
+        # that `build_bwrap_cmd` emits the covering repos bind on, so
         # a cache whose parent is model-writable always has that bind landing on
         # top of it. Closing the window here instead means binding through
         # `/proc/self/fd/N`, which changes the sandbox *destination* name — and
@@ -6072,7 +6055,7 @@ def build_bwrap_cmd(
     cmd: list[str],
     config: Config,
     task: db.Task,
-    is_admin: bool,
+    developer: DeveloperScope | None,
     user_resources: list[db.UserResource],
     user_temp_dir: Path,
     proxy_sock: Path | None = None,
@@ -6108,7 +6091,7 @@ def build_bwrap_cmd(
     plan = build_mount_plan(
         config,
         task,
-        is_admin,
+        developer,
         user_resources,
         user_temp_dir,
         profile=profile,
@@ -6152,7 +6135,7 @@ def native_fs_confinement_active(config: Config) -> bool:
 def native_fs_roots(
     config: Config,
     task: db.Task,
-    is_admin: bool,
+    developer: DeveloperScope | None,
     user_resources: list[db.UserResource],
     user_temp_dir: Path,
     workspace_dir: Path | None = None,
@@ -6317,7 +6300,7 @@ def native_fs_roots(
     plan = build_mount_plan(
         config,
         task,
-        is_admin,
+        developer,
         user_resources,
         user_temp_dir,
         profile=SandboxProfile.NATIVE,
@@ -7794,6 +7777,7 @@ def room_card(
     withheld_scopes: "frozenset[str] | set[str] | None",
     room_cli_available: bool,
     correspondent_line: str = "",
+    development: bool = False,
 ) -> str:
     """The room card (multiplayer D7): who reads this room and whom the bot serves.
 
@@ -7920,6 +7904,8 @@ def room_card(
             )
             if readers.guests > 0 or task.audience == "mixed":
                 lines.append("A guest reads this room.")
+    if development and not guest_turn:
+        lines.append(f"Development work here uses {principal}'s own Git account and copy of the code.")
 
     if ack:
         lines.append(speech_gate.ACK_TASK_LINE)
@@ -8434,6 +8420,9 @@ def build_prompt(
         withheld_scopes=card_withheld,
         room_cli_available=cli_skill_names is None or "room" in cli_skill_names,
         correspondent_line=correspondent_line,
+        # From the task's whole withheld set, which decides it everywhere else too.
+        development=withheld_scopes is not None and developer_scope(
+            config, conn, task.user_id, withheld_scopes) is not None,
     )
 
     # Between emissaries and persona, and skipped with them, so neutral output
@@ -10508,7 +10497,7 @@ def execute_task(
             if not config.security.sandbox_enabled:
                 return raw_cmd
             return build_bwrap_cmd(
-                raw_cmd, config, task, is_admin, user_resources,
+                raw_cmd, config, task, _runtime.developer, user_resources,
                 Path(user_temp_dir), proxy_sock=_proxy_sock,
                 net_proxy_sock=_net_proxy_sock,
                 extra_ro_binds=_extra_ro_binds,
@@ -10619,7 +10608,7 @@ def execute_task(
             _fs_read_roots, _fs_write_roots, _fs_write_denied_roots = native_fs_roots(
                 config,
                 task,
-                is_admin,
+                _runtime.developer,
                 user_resources,
                 Path(user_temp_dir),
                 workspace_dir,

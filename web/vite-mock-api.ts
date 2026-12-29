@@ -287,7 +287,7 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
   if (value && method === 'DELETE') {
     const name = decodeURIComponent(value[1]);
     if (name.startsWith('forge.')) {
-      return { __status: 400, detail: 'Deployment credentials are managed in configuration' };
+      return { __status: 400, detail: 'This Git account is managed in Settings, Connections' };
     }
     const at = mockCredentials.findIndex((c) => c.name === name);
     if (at >= 0) mockCredentials.splice(at, 1);
@@ -8204,6 +8204,7 @@ const mockAdminUsers: AdminUsers = {
 // `.../whatsapp/reset`, `PUT .../identity`). Carol's email addresses are
 // managed, so the editor's locked state can be seen.
 const mockAdminUserProfiles: Record<string, AdminUserProfile> = {};
+const mockAdminUserDevelops = new Set(['bob']);
 const mockAdminUserWhatsApp: Record<string, { number: string; enrolled: boolean }> = {
   bob: { number: '+15550100002', enrolled: true },
 };
@@ -8243,6 +8244,8 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
       provider: whatsapp?.enrolled ? 'baileys' : null,
       last_seen_at: whatsapp?.enrolled ? new Date().toISOString() : null,
     },
+    permissions: mockAdminUserDevelops.has(userId) ? ['develop'] : [],
+    holds_every_permission: row.is_admin,
     managed: userId === 'carol' ? ['email_addresses'] : [],
     options: {
       modules: ['briefings', 'feeds', 'health', 'location', 'money'],
@@ -8263,6 +8266,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
       email_login_enabled: true,
       sms_enabled: true,
       whatsapp_enabled: true,
+      developer_enabled: true,
     },
   };
 };
@@ -8337,8 +8341,17 @@ const adminUserDetailHandler: MockHandler = ({ url, method, body }) => {
         detail: 'Must be exact E.164.',
       };
   }
-  const { whatsapp_number: whatsappNumber, ...profileFields } = patch;
+  const { whatsapp_number: whatsappNumber, develop, ...profileFields } = patch;
+  if (develop !== undefined && typeof develop !== 'boolean')
+    return {
+      __status: 400,
+      error: 'invalid_field',
+      fields: ['develop'],
+      detail: 'develop must be true or false',
+    };
   Object.assign(mockAdminUserProfiles[userId], profileFields);
+  if (develop === true) mockAdminUserDevelops.add(userId);
+  if (develop === false) mockAdminUserDevelops.delete(userId);
   if (typeof whatsappNumber === 'string') {
     const current = mockAdminUserWhatsApp[userId];
     if (!whatsappNumber) delete mockAdminUserWhatsApp[userId];
@@ -9254,6 +9267,144 @@ function mockMailAccountRoutes(url: string, method: string, body: any): unknown 
     return { deleted: true, drafts_discarded: row.pending_drafts };
   }
   return undefined;
+}
+
+/**
+ * `VITE_MOCK_FORGE` picks what the Git accounts card on Settings, Connections
+ * has: unset, GitLab connected and GitHub not; `problems`, a GitLab token that
+ * can no longer be read, a GitHub account no task may use and a commit
+ * identity; `broker-off`, tasks that can read the token; `devbox`, a user whose
+ * devbox alone uses an account; `both`, tasks and a devbox; `refused`, writes
+ * refused; `failed`, a listing that fails; `off`, no card. In the form, a
+ * server whose name ends in `.lan` is refused as private.
+ */
+const MOCK_FORGE = process.env.VITE_MOCK_FORGE ?? '';
+const mockForgeRow = (forge: string, label: string, address: string) => ({
+  forge,
+  label,
+  state: 'none' as 'none' | 'connected' | 'unreadable',
+  url: '',
+  username: '',
+  default_owner: '',
+  reviewer: '',
+  has_grant: null as boolean | null,
+  default_url: address,
+});
+const mockForgeAccounts = {
+  forges: [
+    mockForgeRow('gitlab', 'GitLab', 'https://gitlab.com'),
+    mockForgeRow('github', 'GitHub', 'https://github.com'),
+  ],
+  identity: null as { name: string; email: string } | null,
+  used_in: { tasks: MOCK_FORGE !== 'devbox', devbox: ['devbox', 'both'].includes(MOCK_FORGE) },
+  broker_enabled: MOCK_FORGE !== 'broker-off',
+  refusal:
+    MOCK_FORGE === 'refused'
+      ? "vaults are disabled on a multi-user deployment without effective sandboxing; same-uid tasks can access another user's credentials. Enable a working sandbox, or have the operator accept this exposure with [security] allow_unsandboxed_multi_user_vaults = true and restart the services"
+      : '',
+};
+const mockForgeGrant = () =>
+  mockForgeAccounts.used_in.tasks && mockForgeAccounts.broker_enabled ? true : null;
+if (MOCK_FORGE === 'problems') {
+  mockForgeAccounts.forges[0].state = 'unreadable';
+  Object.assign(mockForgeAccounts.forges[1], {
+    state: 'connected',
+    url: 'https://github.com',
+    username: 'alice',
+    has_grant: false,
+  });
+  mockForgeAccounts.identity = { name: 'Alice Novak', email: 'alice@example.com' };
+} else {
+  Object.assign(mockForgeAccounts.forges[0], {
+    state: 'connected',
+    url: 'https://git.example.com',
+    username: 'alice-bot',
+    default_owner: 'alice/tools',
+    reviewer: 'alice',
+    has_grant: mockForgeGrant(),
+  });
+}
+function mockForgeAccountRoutes(url: string, method: string, body: any): unknown | undefined {
+  const root = '/istota/api/settings/forge-accounts';
+  if (url !== root && !url.startsWith(`${root}/`)) return undefined;
+  const refuse = (status: number, reason: string, detail: string, field: string | null = null) => ({
+    __status: status,
+    detail,
+    field,
+    reason,
+  });
+  if (MOCK_FORGE === 'off') return refuse(404, 'not_found', 'There is no such item.');
+  if (MOCK_FORGE === 'failed') return refuse(500, 'error', 'That could not be done.');
+  if (url === root) return method === 'GET' ? mockForgeAccounts : undefined;
+  if (mockForgeAccounts.refusal) return refuse(403, 'isolation', mockForgeAccounts.refusal);
+  if (url === `${root}/identity`) {
+    if (method === 'DELETE') {
+      const deleted = mockForgeAccounts.identity !== null;
+      mockForgeAccounts.identity = null;
+      return { deleted };
+    }
+    if (!body?.name)
+      return refuse(
+        400,
+        'invalid',
+        'Use a name of 1 to 100 characters on one line, without < or >',
+        'name',
+      );
+    if (!/^[^@\s]+@[^@\s]+\.\w+$/.test(body.email ?? ''))
+      return refuse(400, 'invalid', 'Use one email address', 'email');
+    mockForgeAccounts.identity = { name: body.name, email: body.email };
+    return { identity: mockForgeAccounts.identity };
+  }
+  const row = mockForgeAccounts.forges.find((f) => url === `${root}/${f.forge}`);
+  if (!row) return refuse(404, 'unknown_forge', 'No account can be made for this forge', 'forge');
+  if (method === 'DELETE') {
+    const deleted = row.state !== 'none';
+    Object.assign(row, mockForgeRow(row.forge, row.label, row.default_url));
+    return { deleted };
+  }
+  if (method !== 'PUT') return undefined;
+  for (const name of ['username', 'default_owner', 'reviewer'])
+    if (!/^[A-Za-z0-9._/-]{0,255}$/.test(body?.[name] ?? ''))
+      return refuse(
+        400,
+        'invalid',
+        'Use at most 255 letters, digits and the characters . _ / -',
+        name,
+      );
+  const address = String(body?.url ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (!/^https:\/\/[^/?#]+[^?#]*$/i.test(address))
+    return refuse(400, 'invalid', 'The server address must start with https://', 'url');
+  const host = new URL(address).hostname;
+  if (host.endsWith('.lan'))
+    return refuse(
+      400,
+      'private_address',
+      `${host} resolves to a private or reserved address. It needs a grant from the operator in config.toml, below [private_hosts]: "${host}" = ["developer"]. If the host is there already, "developer" goes into its list. Nothing was sent.`,
+      'url',
+    );
+  const other = mockForgeAccounts.forges.find(
+    (f) => f !== row && f.state === 'connected' && new URL(f.url).host === new URL(address).host,
+  );
+  if (other)
+    return refuse(
+      400,
+      'host_taken',
+      `This server is already used by the ${other.label} account`,
+      'url',
+    );
+  if (!body?.token && (row.state !== 'connected' || row.url !== address))
+    return refuse(400, 'token_required', 'Enter the access token for this server address', 'token');
+  Object.assign(row, {
+    state: 'connected',
+    url: address,
+    username: body.username ?? '',
+    default_owner: body.default_owner ?? '',
+    reviewer: body.reviewer ?? '',
+    has_grant: row.has_grant === false ? false : mockForgeGrant(),
+  });
+  return { account: row };
 }
 
 const searchHandler: MockHandler = ({ url }) => {
@@ -13276,6 +13427,7 @@ const handlers: MockHandler[] = [
   ({ url, method, body }) => mockJobRoutes(url, method, body),
   ({ url, method, body }) => mockAssignmentRoutes(url, method, body),
   ({ url, method, body }) => mockMailAccountRoutes(url, method, body),
+  ({ url, method, body }) => mockForgeAccountRoutes(url, method, body),
   ({ url }) => (url === '/istota/api/me' ? user : undefined),
   // The mock has no session to end: both answer, and the sign-in page opens.
   ({ url, method }) =>

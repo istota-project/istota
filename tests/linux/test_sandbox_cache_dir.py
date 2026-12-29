@@ -46,6 +46,7 @@ import os
 import select
 import shlex
 import subprocess
+from unittest.mock import patch
 
 import pytest
 
@@ -58,6 +59,7 @@ from istota.executor import (
     _bwrap_supports_disable_userns,
     build_bwrap_cmd,
 )
+from tests.support.developer import cache_dir_for, scope_for
 
 pytestmark = pytest.mark.linux
 
@@ -138,7 +140,7 @@ def _device_probe(path):
 
 def _run_probe(script, config, task, user_temp):
     cmd = build_bwrap_cmd(
-        ["/bin/sh", "-c", script], config, task, False, [], user_temp,
+        ["/bin/sh", "-c", script], config, task, None, [], user_temp,
         profile=SandboxProfile.NATIVE,
     )
     assert cmd[0] == "bwrap", "sandbox unavailable — probe would have run unsandboxed"
@@ -265,8 +267,8 @@ class TestTheCacheBindSymlinkRace:
     ``resolve_sandbox_cache_dir`` validated it, and the sandbox then binds the
     link's target read-write.
 
-    **The answer was yes**, and the fix is the gate in
-    ``sandbox_cache_is_derived``: the cache is derived inside the repos subtree
+    **The answer was yes**, and the fix is the gate, the task's
+    ``DeveloperScope``: the cache is derived inside the repos subtree
     only where the covering repos bind is also emitted. Before that, a
     non-admin derived a cache inside ``{repos_dir}/{user_id}`` — a directory
     their own devbox container mounts read-write, with no admin gate on that
@@ -281,8 +283,8 @@ class TestTheCacheBindSymlinkRace:
     nothing but bwrap's own path walk is left.
 
     The first two tests are a pair and neither means anything alone. The first
-    is the exposure, constructed by calling ``build_bwrap_cmd`` with the
-    pre-fix combination directly, so what it produced stays measured after the
+    is the exposure, constructed by handing the plan the pre-fix
+    combination, so what it produced stays measured after the
     gate makes it unreachable. The second is the covered shape. Without the
     first, the second proves only that the probe is blind.
     ``tests/test_sandbox.py::TestTheDerivationIsGatedOnAdmin`` is what holds the
@@ -298,11 +300,10 @@ class TestTheCacheBindSymlinkRace:
         branch while looking like it tested this one.
 
         ``admin_users`` is left empty, which `Config.is_admin` reads as everyone
-        being an admin, so `sandbox_cache_is_derived` is true here for whichever
-        `is_admin` a test passes to `build_bwrap_cmd`. That is what lets the
-        first test below construct the pre-fix shape — a derived cache with no
-        covering bind — which the fix makes unreachable and which is otherwise
-        not expressible.
+        being an admin, so `_build` can resolve a derived cache whichever
+        `is_admin` a test passes. That is what lets the first test below
+        construct the pre-fix shape — a derived cache with no covering bind —
+        which the fix makes unreachable.
         """
         db_dir = tmp_path / "app" / "data"
         db_dir.mkdir(parents=True)
@@ -337,10 +338,15 @@ class TestTheCacheBindSymlinkRace:
 
     @staticmethod
     def _build(config, task, user_temp, script, *, is_admin):
-        cmd = build_bwrap_cmd(
-            ["/bin/sh", "-c", script], config, task, is_admin, [], user_temp,
-            profile=SandboxProfile.NATIVE,
-        )
+        developer = scope_for(config, task.user_id, is_admin)
+        derived = cache_dir_for(config, task.user_id)
+        # The shape before ISSUE-320, which the resolver no longer gives: the
+        # derived cache bound for a task without the covering repos bind.
+        with patch("istota.executor.resolve_sandbox_cache_dir", return_value=derived):
+            cmd = build_bwrap_cmd(
+                ["/bin/sh", "-c", script], config, task, developer, [], user_temp,
+                profile=SandboxProfile.NATIVE,
+            )
         assert cmd[0] == "bwrap", "sandbox unavailable — probe would have run unsandboxed"
         return cmd
 
@@ -388,7 +394,7 @@ class TestTheCacheBindSymlinkRace:
         `developer.enabled` alone, so a non-admin derived a cache inside
         `{repos_dir}/{user_id}` and took this bind with no repos bind above it
         — while the devbox mounts that same directory read-write into their own
-        container. `build_bwrap_cmd` is called directly here, so the pre-fix
+        container. `_build` hands the plan that cache, so the pre-fix
         argv is still constructible and the exposure it produced stays
         measured; `TestTheDerivationIsGatedOnAdmin` in `tests/test_sandbox.py`
         is what holds the gate that stops it being reachable.

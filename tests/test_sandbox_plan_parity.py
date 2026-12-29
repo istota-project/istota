@@ -58,6 +58,7 @@ from tests.test_sandbox_argv_golden import (
     _RO,
     _RW,
 )
+from tests.support.developer import scope_for
 
 # ------------------------------------------------------- the three divergences
 
@@ -187,7 +188,7 @@ def _plan(case, config, task, resources, world, profile: SandboxProfile) -> Moun
         return build_mount_plan(
             config,
             task,
-            case.is_admin,
+            scope_for(config, task.user_id, case.is_admin),
             resources,
             world["user_temp"],
             profile=profile,
@@ -628,7 +629,7 @@ def test_native_fs_roots_is_this_projection(built: Built):
         native = native_fs_roots(
             built.config,
             built.task,
-            built.case.is_admin,
+            scope_for(built.config, built.task.user_id, built.case.is_admin),
             built.resources,
             built.world["user_temp"],
             built.world["workspace"] if built.case.workspace else None,
@@ -643,7 +644,7 @@ def test_native_fs_roots_is_this_projection(built: Built):
         plan = build_mount_plan(
             built.config,
             built.task,
-            built.case.is_admin,
+            scope_for(built.config, built.task.user_id, built.case.is_admin),
             built.resources,
             built.world["user_temp"],
             profile=SandboxProfile.NATIVE,

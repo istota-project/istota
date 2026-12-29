@@ -54,6 +54,7 @@ from istota.llm.providers import resolve_process_auth
 from istota.session.tools import WebFetchPolicy
 from tests.support.drift import source_of
 from tests.support.host_stubs import write_stub
+from tests.support.developer import scope_for
 
 OAUTH = "OAUTH-SENTINEL"
 DEPLOY_KEY = "DEPLOY-KEY-SENTINEL"
@@ -389,7 +390,7 @@ class TestTheMountPlanNeverNamesTheHarnessRoot:
         for profile in (SandboxProfile.NATIVE,):
             with patch.object(executor, "_bwrap_available", return_value=True):
                 argv = executor.build_bwrap_cmd(
-                    ["true"], config, task, True, [], user_temp,
+                    ["true"], config, task, scope_for(config, task.user_id), [], user_temp,
                     extra_ro_binds=[control], profile=profile,
                 )
             for arg in argv:

@@ -106,6 +106,25 @@ Tasks can read it. For writing too, add `--permissions readwrite`. The folder ca
 
 `sudo istota resource list --user alice` no longer shows the folder.
 
+## Let the bot write code for a user
+
+The bot can work on Git repositories for an admin, and for each user you give the permission `develop`. The server needs [`[developer]`](../../reference/configuration/integrations.md#developer) first.
+
+1. Open Admin > Users and pick Edit settings from the user's menu.
+2. Under Access and limits, turn on "Let the bot write code for this user", and save.
+
+From the machine:
+
+```bash
+istota user ensure --name bob --grant develop
+```
+
+The user's tasks then get a folder of repositories on the server's disk, the package registries for npm and Rust, and the `developer` and `code_review` skills. They get nothing else that an admin has.
+
+Tell the user to [connect a Git account](../connect/connect-a-git-account.md). Until then the bot reads only public repositories for them, and pushes nothing.
+
+To take it away, turn it off again, or use `--revoke develop`. That stops the tasks the user has running. The repositories stay on the disk.
+
 ## Choose who is an admin
 
 An admin sees and changes the install in the web app, and their tasks reach more. [What an admin can do](../../reference/configuration/index.md#what-an-admin-can-do) has the list. Name as few as you need, and more than one, so that somebody can still get in.

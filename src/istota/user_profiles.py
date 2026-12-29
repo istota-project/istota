@@ -63,7 +63,7 @@ CALENDAR_DELIVERY_VALUES = ("invite", "feed")
 # Never widened by a setting. `files` and `memory` would undo the two writes the
 # correspondent posture exists to stop, and a correspondent's mail would be the
 # query for `recall` or `memory_search`. `developer` would run a stranger's mail
-# with an admin host's repositories and the operator's forge tokens
+# with the host's repositories and the host's own Git account
 # (ISSUE-1104). Widening any of them is a code change.
 CORRESPONDENT_REFUSED_SCOPES = ("files", "memory", "recall", "memory_search", "developer")
 # Never widened for a weak-surface (SMS) turn, whose sender a cloned number can
@@ -1159,7 +1159,7 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
     which is derived from it, is deleted (#1196). `removal_archive.remove_user`
     is the whole removal, files included; this is its database half.
 
-    With it go the avatars, the WhatsApp binding, egress grants and refusals,
+    With it go the avatars, the WhatsApp binding, permissions, Git accounts, egress grants and refusals,
     every bell row the user holds, device tokens, quick note keys, secret links and
     their queued deliveries, location ingest tokens (with the legacy
     `overland` secret), the Istota calendar's events and feed token, the shared
@@ -1257,6 +1257,16 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
             # (`auth.retire_sessions_in`): one write that is not the user's row.
             rows_before += 1
         delete_user_credentials(conn, user_id)
+        from istota import permissions  # noqa: PLC0415
+
+        removal_archive.note_counts(archive, "permissions", permissions.forget_user(conn, user_id))
+        # Deleted and counted, never archived: the archive is plain files.
+        from istota.credentials import forge_accounts  # noqa: PLC0415
+        from istota.sandbox.developer_scope import Owner  # noqa: PLC0415
+
+        removal_archive.note_counts(
+            archive, "forge_accounts", forge_accounts.forget_owner(conn, Owner("user", user_id)),
+        )
         # After the credentials, whose KV namespaces are deleted, not archived.
         removal_archive.note_counts(
             archive, "memory", removal_archive.archive_memory(conn, archive, user_id),

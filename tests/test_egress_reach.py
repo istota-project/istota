@@ -1315,9 +1315,12 @@ class TestAPublicSkillJob:
         from istota.sandbox.host_paths import WITHHELD_SCOPES_VAR
         from istota.scheduler import _execute_skill_task
 
+        config.admin_users = {USER}
+        config.developer.enabled, config.developer.repos_dir = True, str(config.temp_dir / "repos")
         job_id = _public_job(conn)
         ok, _ = _execute_skill_task(self._skill_task(conn, job_id, "browse"), config)
         assert ok is True
+        assert "DEVELOPER_REPOS_DIR" not in env_of_the_run
         assert env_of_the_run[BROWSER_PROFILE_VAR] == ISOLATED_PROFILE
         assert "files" in env_of_the_run[WITHHELD_SCOPES_VAR].split(",")
         assert "ISTOTA_EGRESS_LIMITED" not in env_of_the_run

@@ -74,7 +74,7 @@ def _argv(world, script, path="Shared/docs", permissions="read", resource_type="
         display_name=None, permissions=permissions,
     )
     argv = build_bwrap_cmd(
-        ["/bin/sh", "-c", script], world["config"], task, False, [resource],
+        ["/bin/sh", "-c", script], world["config"], task, None, [resource],
         world["user_temp"], profile=SandboxProfile.NATIVE,
     )
     assert "--ro-bind-fd" in argv or "--bind-fd" in argv

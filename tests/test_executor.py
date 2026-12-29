@@ -50,6 +50,7 @@ from pathlib import Path
 
 from istota.config import Config, CredentialBrokerConfig, DeveloperConfig, EmailConfig as AppEmailConfig, NextcloudConfig, SecurityConfig, SiteConfig, UserConfig
 from istota import db
+from tests.support.developer import scope_for
 
 pytestmark = pytest.mark.usefixtures("cli_without_tool_server")
 
@@ -610,7 +611,7 @@ class TestDeveloperEnvVars:
         ctx.user_temp_dir = str(user_temp)
         # The hook creates and scrubs the repos subtree only for an admin,
         # matching the bind's own gate.
-        ctx.is_admin = True
+        ctx.developer = scope_for(config, "alice")
         # The hook reads the task's user id to name the repos subtree it
         # creates and sweeps; without one it takes the fail-closed branch and
         # every assertion below would be made against a hook that did half its
@@ -3805,7 +3806,7 @@ class TestWorkspaceDirBwrap:
         user_temp = tmp_path / "temp" / "alice"
         user_temp.mkdir(parents=True)
         return executor.build_bwrap_cmd(
-            ["claude"], cfg, task, True, [], user_temp, workspace_dir=workspace_dir,
+            ["claude"], cfg, task, scope_for(cfg, task.user_id), [], user_temp, workspace_dir=workspace_dir,
             profile=executor.SandboxProfile.NATIVE,
         )
 
