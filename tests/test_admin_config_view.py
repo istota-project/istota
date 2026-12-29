@@ -326,9 +326,10 @@ class TestExclusions:
         from istota.config import UserConfig
 
         cfg = Config()
-        cfg.users = {"alice": UserConfig(display_name="Alice")}
+        # Not a name the settings' own help text uses.
+        cfg.users = {"mireille": UserConfig(display_name="Mireille")}
         payload = view.build_config_view(cfg)
-        assert "alice" not in str(payload["sections"])
+        assert "mireille" not in str(payload["sections"]).lower()
 
     def test_user_count_is_summarized_instead(self):
         from istota.config import UserConfig
