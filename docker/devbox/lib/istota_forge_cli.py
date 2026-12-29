@@ -29,6 +29,7 @@ import json
 import os
 import socket
 import sys
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 # A deliberate identity marker, near the top of the file so it lands in the
@@ -43,15 +44,28 @@ FORGE_GITHUB = "github"
 FORGE_GITLAB = "gitlab"
 RETIRED = "retired"
 
-# argv[0] basename -> what we are being asked to be.
-_ARGV0_MAP = {
-    "gh": FORGE_GITHUB,
-    "glab": FORGE_GITLAB,
-    "github-api": RETIRED,
-    "gitlab-api": RETIRED,
-}
 
-_TOKEN_VAR = {FORGE_GITHUB: "GITHUB_TOKEN", FORGE_GITLAB: "GITLAB_TOKEN"}
+class Forge(NamedTuple):
+    name: str
+    binary: str
+    label: str
+
+
+# Every other spelling follows by rule: `<NAME>_TOKEN`, `developer.<name>_url`,
+# `developer.<binary>_bin_path`, `forge.<name>`.
+FORGES = (
+    Forge(FORGE_GITLAB, "glab", "GitLab"),
+    Forge(FORGE_GITHUB, "gh", "GitHub"),
+)
+
+_BINARY = {forge.name: forge.binary for forge in FORGES}
+
+# argv[0] basename -> what we are being asked to be.
+_ARGV0_MAP = {forge.binary: forge.name for forge in FORGES}
+_ARGV0_MAP["github-api"] = RETIRED
+_ARGV0_MAP["gitlab-api"] = RETIRED
+
+_TOKEN_VAR = {forge.name: f"{forge.name.upper()}_TOKEN" for forge in FORGES}
 
 # The devbox-proxy action the ISTOTA_CRED_SOCK branch sends. Duplicated from
 # devbox_proxy_protocol.ALL_ACTIONS because this module cannot import istota;
@@ -228,7 +242,7 @@ def baseline_policy(forge: str) -> dict:
 def _parse_entry(entry: str) -> tuple[str | None, list[str]]:
     """Split ``"gh repo delete"`` into ``("github", ["repo", "delete"])``.
 
-    An entry that does not name a binary applies to both forges. An entry
+    An entry that does not name a binary applies to every forge. An entry
     naming a *retired* binary yields no words, so the caller can report it
     rather than silently installing a rule that matches nothing.
     """
@@ -236,10 +250,10 @@ def _parse_entry(entry: str) -> tuple[str | None, list[str]]:
     if not words:
         return None, []
     scoped = _ARGV0_MAP.get(words[0])
-    if scoped in (FORGE_GITHUB, FORGE_GITLAB):
-        return scoped, words[1:]
     if scoped == RETIRED:
         return RETIRED, []
+    if scoped is not None:
+        return scoped, words[1:]
     return None, words
 
 
@@ -970,7 +984,7 @@ def build_invocation(
                 env["GH_TOKEN"] = token
             else:
                 env["GH_ENTERPRISE_TOKEN"] = token
-    else:
+    elif forge == FORGE_GITLAB:
         env["GLAB_CONFIG_DIR"] = config_dir
         # glab reads none of the GH_* knobs and ships no `help environment`
         # topic, so these spellings were taken from its documentation. All
@@ -989,6 +1003,8 @@ def build_invocation(
             env["GITLAB_HOST"] = forge_url
         if token:
             env["GITLAB_TOKEN"] = token
+    else:
+        raise ValueError(f"unknown forge: {forge!r}")
 
     return real_bin, [os.path.basename(real_bin), *args], env
 
@@ -1003,8 +1019,7 @@ def build_invocation(
 # the model chooses — see policy_path() for the full reasoning. Defaults apply
 # only when the policy omits a key.
 def _real_bin(forge: str, policy: dict) -> str:
-    default = "/usr/local/bin/gh" if forge == FORGE_GITHUB else "/usr/local/bin/glab"
-    return policy.get("real_bin") or default
+    return policy.get("real_bin") or f"/usr/local/bin/{_BINARY[forge]}"
 
 
 def _config_dir(forge: str, policy: dict) -> str:
@@ -1062,7 +1077,8 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
     if forge is None:
         print(
-            f"{name}: not a recognised forge CLI name (expected gh or glab)",
+            f"{name}: not a recognised forge CLI name (expected "
+            f"{' or '.join(sorted(_BINARY.values()))})",
             file=sys.stderr,
         )
         return EXIT_USAGE
@@ -1083,7 +1099,7 @@ def main(argv: list[str] | None = None) -> int:
         if not config_dir or not os.path.isdir(config_dir):
             print(
                 f"{name}: no CLI config directory configured "
-                f"(ISTOTA_{'GH' if forge == FORGE_GITHUB else 'GLAB'}_CONFIG_DIR), "
+                f"(ISTOTA_{_BINARY[forge].upper()}_CONFIG_DIR), "
                 f"refusing to fall back to a writable one",
                 file=sys.stderr,
             )

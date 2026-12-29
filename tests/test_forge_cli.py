@@ -26,6 +26,7 @@ from istota.sandbox.forge_cli import (
     EXIT_USAGE,
     FORGE_GITHUB,
     FORGE_GITLAB,
+    FORGES,
     RETIRED,
     baseline_policy,
     build_invocation,
@@ -60,6 +61,28 @@ class TestForgeFromArgv0:
     ])
     def test_dispatch(self, argv0, expected):
         assert forge_from_argv0(argv0) == expected
+
+
+class TestForgeTable:
+    def test_the_names_and_binaries(self):
+        assert [(f.name, f.binary, f.label) for f in FORGES] == [
+            (FORGE_GITLAB, "glab", "GitLab"),
+            (FORGE_GITHUB, "gh", "GitHub"),
+        ]
+
+    def test_every_forge_has_a_policy_and_a_name_it_is_called_by(self):
+        """A row with no path rules would be a wrapper that refuses nothing."""
+        assert set(_BASELINE_PATH_RULES) == {f.name for f in FORGES}
+        for forge in FORGES:
+            assert _BASELINE_PATH_RULES[forge.name]
+            assert forge_from_argv0(forge.binary) == forge.name
+
+    def test_an_unknown_forge_is_refused_not_treated_as_gitlab(self):
+        with pytest.raises(ValueError, match="unknown forge"):
+            build_invocation(
+                "nosuch", ["pr", "list"], {"PATH": "/usr/bin"}, SENTINEL,
+                "/usr/local/bin/x", "/tmp/cfg", "https://forge.example.com",
+            )
 
 
 class TestMetaInvocation:
