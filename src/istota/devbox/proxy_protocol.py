@@ -31,11 +31,15 @@ ACTION_GIT_CREDENTIAL = "git_credential"
 # could not describe what a real `gh` invocation does — `gh pr create` is
 # several calls and `gh pr checks` paginates.
 ACTION_FORGE_TOKEN = "forge_token"
+# The name and email for commits, asked by the exec server for each command
+# (ISSUE-1546). Both are empty when the user has none.
+ACTION_COMMIT_IDENTITY = "commit_identity"
 
 ALL_ACTIONS: frozenset[str] = frozenset({
     ACTION_PING,
     ACTION_GIT_CREDENTIAL,
     ACTION_FORGE_TOKEN,
+    ACTION_COMMIT_IDENTITY,
 })
 
 # ---- Error codes -----------------------------------------------------------

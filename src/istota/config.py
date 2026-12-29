@@ -1675,6 +1675,7 @@ class DeveloperConfig:
     # [devbox] forge_users it answers two things for the container: a git
     # credential and, for `gh` / `glab`, the forge token. Both are the raw
     # token of that user's own account. Everyone else's socket has none to give.
+    # Every devbox gets the name and email for its user's commits from it.
     devbox_proxy_enabled: bool = True
     devbox_proxy_socket_dir: str = "/var/run/istota"
     devbox_proxy_audit_log: str = ""   # empty = journal only; set to a path for file fan-out

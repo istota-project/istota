@@ -21,6 +21,7 @@ from istota.devbox.proxy_protocol import (
     ACTION_FORGE_TOKEN,
     ACTION_GIT_CREDENTIAL,
     ACTION_PING,
+    ACTION_COMMIT_IDENTITY,
     ALL_ACTIONS,
     ERR_BAD_REQUEST,
     ERR_FORGE_NOT_GRANTED,
@@ -43,12 +44,14 @@ class TestActionConstants:
         assert ACTION_PING == "ping"
         assert ACTION_GIT_CREDENTIAL == "git_credential"
         assert ACTION_FORGE_TOKEN == "forge_token"
+        assert ACTION_COMMIT_IDENTITY == "commit_identity"
 
     def test_all_actions_set_is_complete(self):
         assert ALL_ACTIONS == {
             ACTION_PING,
             ACTION_GIT_CREDENTIAL,
             ACTION_FORGE_TOKEN,
+            ACTION_COMMIT_IDENTITY,
         }
 
     def test_retired_rest_actions_are_gone(self):

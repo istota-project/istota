@@ -121,7 +121,7 @@ Git repositories, forges and code review. For admins, and for users an admin [gi
 | `tea_bin_path` | `"/usr/local/bin/tea"` | The same for `tea`, the Gitea and Forgejo client |
 | `worktree_reap_enabled` | `true` | Remove a worktree when all its commits are upstream, squashed and rebased ones included, it has no changed, untracked or ignored files, it is not locked, and it has been idle for the time below. Upstream is what the last developer task fetched. `git worktree lock` keeps one. Runs every `[scheduler] worktree_reap_interval` |
 | `worktree_retention_hours` | `24.0` | Idle hours before that, at least 1. This is all that protects a worktree a task is using |
-| `devbox_proxy_enabled` | `true` | Run the proxy that gives the devboxes of `[devbox] forge_users` their user's own forge tokens |
+| `devbox_proxy_enabled` | `true` | Run the proxy that gives the devboxes of `[devbox] forge_users` their user's own forge tokens, and every devbox the name and email for its user's commits |
 | `devbox_proxy_socket_dir` | `"/var/run/istota"` | Where its sockets are, one directory per user |
 | `devbox_proxy_audit_log` | `""` | File for its audit log. Empty logs to the journal only |
 

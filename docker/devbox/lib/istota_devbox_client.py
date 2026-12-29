@@ -7,7 +7,8 @@ The protocol mirrors what the host-side daemon expects: one JSON object
 per line, newline-terminated, one request and one response per
 connection.
 
-Only the credential helper uses this now. The curated ``gh`` / ``glab``
+``istota-exec-serve`` imports ``request_line`` and ``socket_path`` and does its
+own reading, under one deadline for the whole exchange. The curated ``gh`` / ``glab``
 shims and the ``github-api`` / ``gitlab-api`` REST wrappers are gone: the
 container runs the real binaries behind ``istota_forge_cli.py``, which is
 a stdlib-only leaf and deliberately imports nothing from here.

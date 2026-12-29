@@ -284,7 +284,7 @@ Skills add these, which are addresses, names and settings and not credentials. E
 | `GITEA_URL`, `GITEA_DEFAULT_OWNER`, `GITEA_REVIEWER` | `developer` | The same for a Gitea or Forgejo server. `GITEA_URL` is absent when neither the user nor `[developer]` names a server |
 | `DEVELOPER_AUTHOR_CREDIT` | `developer` | `[developer] author_credit` |
 
-None of this goes into a devbox: a command there has the container's own environment.
+None of this goes into a devbox: a command there has the container's own environment, plus `GIT_CONFIG_*` for the user's commit name and email.
 
 The developer skill also sets `GIT_CONFIG_*`, which give git its credential helpers and, when the user has set a name and email for commits, `user.name` and `user.email`. The `gh`, `glab` and `tea` wrappers set `GH_HOST`, `GITLAB_HOST` and `GITEA_INSTANCE_URL` for the program they start.
 
