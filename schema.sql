@@ -741,6 +741,18 @@ CREATE TABLE IF NOT EXISTS groups (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_groups_system_key ON groups(system_key) WHERE system_key IS NOT NULL;
 
+-- What an admin gave a person, by the names in `permissions.PERMISSIONS`. An
+-- admin holds every one of them without a row. A group's row is stored and
+-- gives its members nothing.
+CREATE TABLE IF NOT EXISTS permissions (
+    holder_kind TEXT NOT NULL CHECK (holder_kind IN ('user', 'group')),
+    holder_id   TEXT NOT NULL,
+    permission  TEXT NOT NULL,
+    granted_by  TEXT NOT NULL,                       -- an admin's user id, 'cli' or 'plan'
+    granted_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (holder_kind, holder_id, permission)
+);
+
 -- Membership is a history, never a set: removal sets `ended_at`, no row is
 -- deleted, and a re-join inserts a new row, so `(group_id, user_id)` is not
 -- unique. Owner roles govern administration through groups/service.py;

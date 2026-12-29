@@ -99,6 +99,7 @@ The room model (defined in `schema.sql`) has one registry of rooms and one trans
 
 | Table | Purpose |
 |---|---|
+| `permissions` | What an admin gave a user or a group: `holder_kind, holder_id, permission, granted_by, granted_at`. Read through `permissions.may`, where an admin needs no row. A group's row gives its members nothing |
 | `groups` | A named set of Istota users with a store of its own; `group_id` is also a directory under `{mount}/Groups/`. `kind` is display-only. Archived rather than deleted |
 | `group_members` | Membership history: removal sets `ended_at` and a re-join inserts a new row |
 | `group_kv` | Key-value store shared by a group's members; `written_by` is provenance, never authorization |

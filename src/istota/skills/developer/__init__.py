@@ -794,8 +794,8 @@ def setup_env(ctx) -> dict[str, str]:
         # manifest resolved this through `build_skill_env(authorized_skills,
         # …)`, so a deployment with `[developer]` configured but no forge token
         # had the config key and no variable. A hook is dispatched over the
-        # whole skill index whatever the task selected, so every admin task on
-        # a developer-enabled deployment now carries it. That widens what the
+        # whole skill index whatever the task selected, so every task of a
+        # user who may develop now carries it. That widens what the
         # model is *told*, not what it can reach: `build_bwrap_cmd` gates the
         # bind on the same scope, never on skill selection, so the directory
         # is already in the namespace of exactly this set of tasks, and naming it adds nothing. Two things did
@@ -804,7 +804,7 @@ def setup_env(ctx) -> dict[str, str]:
         # which now reads `GITLAB_URL`, a var that is still manifest-resolved
         # and so still gated) and the pre-commit hook's unattended-shell marker,
         # whose meaning shifted from "authorized for the developer skill" to
-        # "an admin task on a developer-enabled deployment" — see AGENTS.md.
+        # "a task of a user who may develop" — see AGENTS.md.
         env["DEVELOPER_REPOS_DIR"] = str(repos_root)
         scrub_and_report(repos_root, skip=[cache_root] if cache_root else [])
 

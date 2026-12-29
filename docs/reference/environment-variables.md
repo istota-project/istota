@@ -278,7 +278,7 @@ Skills add these, which are addresses, names and settings and not credentials. E
 | `BRIEFINGS_USER` | `briefings` | The task's user |
 | `FEEDS_USER` | `feeds` | The task's user |
 | `MONEY_USER` | `money` | The task's user |
-| `DEVELOPER_REPOS_DIR` | `developer`, `code_review` | The admin's own directory of repositories. Admins only |
+| `DEVELOPER_REPOS_DIR` | `developer`, `code_review` | The user's own directory of repositories. Only with the permission `develop` |
 | `GITLAB_URL`, `GITLAB_DEFAULT_NAMESPACE`, `GITLAB_REVIEWER` | `developer` | `[developer]` |
 | `GITHUB_URL`, `GITHUB_DEFAULT_OWNER`, `GITHUB_REVIEWER` | `developer` | `[developer]` |
 | `DEVELOPER_AUTHOR_CREDIT` | `developer` | `[developer] author_credit` |

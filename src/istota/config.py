@@ -1606,7 +1606,7 @@ class DeveloperConfig:
     # `git_remote_scrub` — is handed that
     # rather than this. One rule closing three holes: a devbox mounting the
     # global root would give user B write access to user A's worktrees; a
-    # non-admin with a devbox would reach past the admin-only bwrap bind
+    # user with a devbox who may not develop would reach past the bwrap bind
     # through the transport; and a shared uv cache under it would re-create the
     # cross-user unpacked-wheel path `resolve_sandbox_cache_dir` was written to
     # remove.

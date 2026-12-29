@@ -16,6 +16,7 @@ from istota.briefings.models import (
     ALLOWED_SHARED_SOURCE_KINDS, RENDER_MODES, SHARED_RENDER_MODES, SOURCE_KINDS, validate_block_options,
 )
 from istota.lib.user_ids import user_id_index
+from istota.permissions import PERMISSIONS
 from istota.sandbox.user_scope import is_scopable_user_id
 
 
@@ -72,7 +73,7 @@ CHECK_TYPE_FIELDS = {
     "self-check": {"execution_test": bool},
 }
 USER_FIELDS = {
-    "profile_mode": str, "profile": dict, "enrollment": dict, "resources": list,
+    "profile_mode": str, "profile": dict, "enrollment": dict, "resources": list, "permissions": list,
     "briefings": list, "scheduled_jobs": list, "heartbeat": dict, "secrets": list,
 }
 
@@ -288,6 +289,10 @@ def validate_user_plan(user_id: str, document: dict) -> UserPlan:
         _choice(resource["type"], ("folder",), [*resource_path, "type"])
         if "permissions" in resource:
             _choice(resource["permissions"], ("read", "readwrite"), [*resource_path, "permissions"])
+    if "permissions" in document:
+        _strings(document["permissions"], [*path, "permissions"], unique=True)
+        for index, name in enumerate(document["permissions"]):
+            _choice(name, PERMISSIONS, [*path, "permissions", index])
     for briefing, briefing_path in _entries(document.get("briefings", []), BRIEFING_FIELDS, [*path, "briefings"]):
         if "blocks" in briefing:
             _blocks(briefing["blocks"], [*briefing_path, "blocks"])

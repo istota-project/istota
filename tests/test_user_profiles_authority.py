@@ -66,11 +66,13 @@ class TestTheAuthorityTables:
         for field in ADMIN_EDITABLE_FIELDS:
             assert field in web_app._PROFILE_FIELD_SPECS, field
 
-    def test_the_admin_patch_accepts_the_admin_set_and_the_whatsapp_number(self):
+    def test_the_admin_patch_accepts_the_admin_set_the_whatsapp_number_and_the_permissions(self):
         pytest.importorskip("fastapi")
+        from istota.permissions import PERMISSIONS
         from istota.webui import app as web_app
 
-        assert set(web_app._ADMIN_PATCH_FIELDS) == {*ADMIN_EDITABLE_FIELDS, "whatsapp_number"}
+        assert set(web_app._ADMIN_PATCH_FIELDS) == {
+            *ADMIN_EDITABLE_FIELDS, "whatsapp_number", *PERMISSIONS}
 
 
 @pytest.fixture

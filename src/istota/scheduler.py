@@ -8492,8 +8492,8 @@ def sandbox_cache_sweep_targets(
     other way round, and **both at once** where the deployment has users on
     each side (ISSUE-630). Which shape a user's *task* cache takes is
     `executor.sandbox_cache_is_derived`, asked per user here rather than
-    restated: it carries an `is_admin` term, so on a developer deployment with
-    an admins file a non-admin's cache is at `{sandbox_cache_dir}/{user_id}`.
+    restated: it asks who may develop, so on a developer deployment the cache of
+    a user who may not is at `{sandbox_cache_dir}/{user_id}`.
     Picking one root from `enabled and repos_dir` alone left those unswept.
 
     **It reproduces the resolver's branch selection, not its refusals.** The
@@ -8509,9 +8509,9 @@ def sandbox_cache_sweep_targets(
     * `(repos_dir, every user in config.users)`, whenever the developer branch
       is on. **Every user, not only the derived ones**: the devbox sets
       `UV_CACHE_DIR` to `{repos_dir}/{user}/.package-caches` for each user in
-      `[devbox] users`, with no admin gate, so a non-admin can have a
+      `[devbox] users`, with no such gate, so one who may not develop can have a
       cache there that no task wrote. **The list is passed rather than
-      enumerated**, because `repos_dir` is bound read-write into every admin
+      enumerated**, because `repos_dir` is bound read-write into every
       developer task and a directory name found there is not evidence of a user
       — see `sandbox_cache_sweeper._candidates_for_users`.
     * `(sandbox_cache_dir, None)`, when the key is set and the developer branch

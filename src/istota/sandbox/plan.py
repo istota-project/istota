@@ -769,7 +769,7 @@ def build_mount_plan(
     # this bind's source sits in a model-writable parent, the repos bind is emitted after it, is an ancestor
     # of it, and lands on top: the swapped mount is buried and what the sandbox
     # sees at the cache path is the host symlink, dangling. Before that gate
-    # matched, a *non-admin* on a devbox deployment derived a cache inside
+    # matched, a user who may not develop on a devbox deployment derived a cache inside
     # `{repos_dir}/{user_id}` — which their own container mounts read-write —
     # and took this bind with nothing above it. That was ISSUE-320 holding.
     #
@@ -1301,7 +1301,7 @@ def config_sandbox_bound_roots(config: "Config") -> list[tuple[Path, str]]:
     # `resolve_sandbox_cache_dir` has two branches: the derived one lands
     # inside `{repos_dir}/{user_id}`, already covered above, and the configured
     # one is `{security.sandbox_cache_dir}/{user_id}` — which is the shape for
-    # every non-admin and for any deployment without the developer skill, so it
+    # every user who may not develop and any deployment without the developer skill, so it
     # is the common case rather than the exotic one. Widened to the root the
     # operator named, since the per-user component is not knowable here.
     cache_dir = (config.security.sandbox_cache_dir or "").strip()

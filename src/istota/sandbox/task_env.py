@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from .claude_runtime_env import without_claude_runtime_env
-from .developer_scope import DeveloperScope, developer_scope, may_develop
+from .developer_scope import DeveloperScope, developer_scope, may_use_operator_account
 from .host_paths import ATTACHMENTS_DIR_VAR
 
 if TYPE_CHECKING:
@@ -445,6 +445,12 @@ def build_task_runtime(
         [s for s in selected_skills if s not in withheld_scopes],
         reach_index, env_ctx, hook_env=hook_env,
     )
+    # By the scope and not by a token: the registries, the forge hosts and the
+    # devbox socket come with this skill, and a user may develop without a token.
+    if developer is None:
+        authorized_skills = [s for s in authorized_skills if s != "developer"]
+    elif "developer" in reach_index:
+        authorized_skills = sorted({*authorized_skills, "developer"})
     skill_env = build_skill_env(authorized_skills, reach_index, env_ctx)
     # A menu-loaded skill (the model self-selects it at runtime via
     # ``skills show``) is neither eagerly selected nor credential-
@@ -797,7 +803,8 @@ def build_task_runtime(
             # the identity gate the settings page uses. A task whose room
             # withholds `developer` is kept out by the snapshot (`_withheld`),
             # not by deleting the rows a concurrent task of this user reads.
-            available: set[str] | None = None if may_develop(config, c, task.user_id) else set()
+            available: set[str] | None = (
+                None if may_use_operator_account(config, c, task.user_id) else set())
             sync_forge_bindings(c, task.user_id, config.developer, available_names=available)
             # Grants were never consulted with the broker off, so an install
             # turning it on has none. Granting what exists once, as the

@@ -3157,6 +3157,7 @@ async def cmd_skills(ctx: CommandContext):
         effective_disabled_skills,
         get_skill_availability,
         load_skill_index,
+        permission_withheld_skills,
     )
     from .skills._types import is_plugin, plugin_label
 
@@ -3170,11 +3171,12 @@ async def cmd_skills(ctx: CommandContext):
     # requires_capability isn't available, e.g. browse/devbox with the service
     # undeployed). Shared with the executor + skills CLI so all three agree.
     disabled = effective_disabled_skills(config, user_id, index)
+    not_permitted = permission_withheld_skills(config, user_id, index)
 
     # Check for detail view: !skills <name>
     skill_arg = args.strip() if args else ""
     if skill_arg and skill_arg in index:
-        return _format_skill_detail(index[skill_arg], skill_arg, disabled, is_admin)
+        return _format_skill_detail(index[skill_arg], skill_arg, disabled, not_permitted)
 
     available = []
     unavailable = []
@@ -3182,7 +3184,7 @@ async def cmd_skills(ctx: CommandContext):
 
     for name in sorted(index):
         meta = index[name]
-        if meta.admin_only and not is_admin:
+        if (meta.admin_only and not is_admin) or name in not_permitted:
             continue
 
         if name in disabled:
@@ -3232,7 +3234,7 @@ async def cmd_skills(ctx: CommandContext):
     return "\n".join(lines)
 
 
-def _format_skill_detail(meta, name, disabled, is_admin):
+def _format_skill_detail(meta, name, disabled, not_permitted=frozenset()):
     """Format detailed view for a single skill."""
     from .skills._loader import get_skill_availability
     from .skills._types import is_plugin, plugin_label
@@ -3240,7 +3242,9 @@ def _format_skill_detail(meta, name, disabled, is_admin):
     lines = [f"**{name}**: {meta.description}", ""]
 
     status, missing_dep = get_skill_availability(meta)
-    if name in disabled:
+    if name in not_permitted:
+        lines.append("Status: not available to you")
+    elif name in disabled:
         lines.append("Status: disabled by config")
     elif status == "unavailable":
         lines.append(f"Status: unavailable (missing `{missing_dep}`)")
@@ -3268,6 +3272,8 @@ def _format_skill_detail(meta, name, disabled, is_admin):
 
     if meta.admin_only:
         lines.append("Access: admin only")
+    if meta.requires_permission:
+        lines.append(f"Access: needs the `{meta.requires_permission}` permission, which an admin gives")
 
     if meta.dependencies:
         lines.append(f"Dependencies: {', '.join(meta.dependencies)}")

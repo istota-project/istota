@@ -67,6 +67,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import compile_path
 
 from istota import db as _db
+from istota import permissions
 from istota import user_profiles
 from istota.mail import correspondence
 from istota.webui import auth as web_auth
@@ -4606,10 +4607,13 @@ async def admin_user_remove(user_id: str, _: dict = Depends(_require_admin), _cs
 # One user's profile, WhatsApp binding and login email, for the admin modal.
 # Which fields an admin may write is `user_profiles.ADMIN_EDITABLE_FIELDS`; the
 # validation is `coerce_profile_field`, shared with the self PUT. The WhatsApp
-# number and the login email are not profile columns and are handled beside it.
+# number, the permissions and the login email are not profile columns and are
+# handled beside it.
 
 _ADMIN_WHATSAPP_FIELD = user_profiles.WHATSAPP_NUMBER_FIELD
-_ADMIN_PATCH_FIELDS = (*user_profiles.ADMIN_EDITABLE_FIELDS, _ADMIN_WHATSAPP_FIELD)
+_ADMIN_PATCH_FIELDS = (
+    *user_profiles.ADMIN_EDITABLE_FIELDS, _ADMIN_WHATSAPP_FIELD, *permissions.PERMISSIONS,
+)
 _CONFLICT_KINDS = {"email_addresses": "email", "sms_phone_number": "sms",
                    _ADMIN_WHATSAPP_FIELD: "whatsapp"}
 
@@ -4684,6 +4688,7 @@ def _admin_user_options(config) -> dict:
         "email_login_enabled": config.web.has_method("email"),
         "sms_enabled": config.sms.enabled,
         "whatsapp_enabled": config.whatsapp.enabled,
+        "developer_enabled": bool(config.developer.enabled and config.developer.repos_dir),
     }
 
 
@@ -4703,6 +4708,9 @@ def _admin_user_detail(conn, config, user_id: str) -> dict | None:
         "profile": {field: getattr(profile, field) for field in user_profiles.ADMIN_EDITABLE_FIELDS},
         "channels": {"log_channel": profile.log_channel, "alerts_channel": profile.alerts_channel},
         "whatsapp": _whatsapp_view(_db.get_whatsapp_binding(conn, user_id)),
+        "permissions": permissions.held(conn, "user", user_id),
+        # Wider than `is_admin` above on a one-person install with no admins file.
+        "holds_every_permission": config.is_admin(user_id),
         "managed": sorted(user_profiles.managed_fields(conn, user_id)),
     }
 
@@ -4755,13 +4763,16 @@ def _write_admin_profile(config, admin: dict, user_id: str, updates: dict) -> tu
     Returns the GET body and the fields whose value changed. A refusal raises,
     and every check runs before the first write, so a refused PATCH writes
     nothing. The notification row and its hand-off to the daemon commit with
-    the change they report; the daemon sends the push (ISSUE-702).
+    the change they report; the daemon sends the push (ISSUE-702). A permission
+    taken away stops the user's tasks in the same transaction.
     """
+    from istota.groups import rooms as group_rooms
     from istota.notifications.resolvers import admin_profile_change
     from istota.notifications.store import hand_to_daemon
 
     admin_id = admin["username"]
     whatsapp = updates.pop(_ADMIN_WHATSAPP_FIELD, None)
+    wanted = {name: updates.pop(name) for name in permissions.PERMISSIONS if name in updates}
     with _db.get_db(config.db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         stored = user_profiles.get_profile(config.db_path, user_id, conn=conn)
@@ -4807,6 +4818,8 @@ def _write_admin_profile(config, admin: dict, user_id: str, updates: dict) -> tu
             except ValueError as exc:
                 raise _admin_conflict(admin_id, user_id, _ADMIN_WHATSAPP_FIELD, str(exc))
             changed.append(_ADMIN_WHATSAPP_FIELD)
+        granted = permissions.set_for_user(conn, config, user_id, wanted, by=admin_id)
+        changed += granted.changed
 
         contact = admin_profile_change.contact_fields(changed)
         if contact and user_id != admin_id:
@@ -4814,6 +4827,7 @@ def _write_admin_profile(config, admin: dict, user_id: str, updates: dict) -> tu
                 conn, user_id, admin_name=_admin_display_name(admin), fields=contact,
             )])
         detail = _admin_user_detail(conn, config, user_id)
+    group_rooms.signal_stopped_tasks(granted.pids)
     return _with_options(config, detail), changed
 
 
@@ -4855,6 +4869,10 @@ async def admin_user_update(
                 updates[field] = user_profiles.normalize_whatsapp_phone_number(
                     value.strip(), allow_empty=True,
                 )
+            elif field in permissions.PERMISSIONS:
+                if not isinstance(value, bool):
+                    raise ValueError(f"{field} must be true or false")
+                updates[field] = value
             else:
                 # No room-bearing field is admin-editable, so the target's
                 # room membership is never consulted here.
@@ -19593,14 +19611,14 @@ def _credential_settings(username: str, action="list", name="", payload=None):
     from istota.credentials import local as local_credentials
     from istota.credentials import names as secrets_vault
     from istota.credentials.broker import bindings, grants
-    from istota.sandbox.developer_scope import may_develop
+    from istota.sandbox.developer_scope import may_use_operator_account
 
     if _config is None or not _config.db_path:
         raise HTTPException(status_code=503, detail="config not loaded")
     with db.get_db(_config.db_path) as conn:
         # Config tokens are not per-user vault entries, and must not appear for
-        # a user who may not develop.
-        available = None if may_develop(_config, conn, username) else set()
+        # a user who may not use them.
+        available = None if may_use_operator_account(_config, conn, username) else set()
         # Asked before the transaction: one that began as a read cannot wait for
         # the write lock.
         due = _config.security.credential_broker.enabled and grants.readable_grant_due(conn, username)

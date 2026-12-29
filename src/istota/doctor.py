@@ -3133,7 +3133,7 @@ def _control_overlap_findings(
       repeats it because that warning goes to a log once per process and
       doctor is the surface an operator reads.
     - ``{repos_dir}/{user_id}`` and the package cache under it, read-write for
-      an admin developer task.
+      a user who may develop.
     - ``{mount}/Users/{user_id}`` read-write and ``{mount}/Channels`` — the
       last as the whole directory, since the bind is per conversation token
       and doctor has no task to take one from.
@@ -4252,9 +4252,9 @@ def check_skill_model_credential(
     # statement, and `effective_disabled_skills` takes a user id because a user
     # may disable a skill for themselves. "" is the deployment's own view —
     # `config.disabled_skills` plus the capability gate — so a skill one user
-    # turned off is still reported as wired, which is what it is.
+    # turned off, or holds no permission for, is still reported as wired.
     try:
-        disabled = effective_disabled_skills(config, "", index)
+        disabled = effective_disabled_skills(config, "", index, include_permissions=False)
     except Exception:  # noqa: BLE001 - a check never raises
         disabled = set()
 
@@ -4751,7 +4751,7 @@ def check_admins(config: "Config", probe: bool) -> CheckResult:
     """An empty admin set on a config with two or more users (#745).
 
     ``Config.is_admin`` reads that state as "nobody is admin", so admin-only
-    work (``command`` cron jobs, subtasks, the developer repos and forge token)
+    work (``command`` cron jobs, subtasks, the forge token in `[developer]`)
     stops for everyone with nothing else saying why. Reads config only.
     """
     name = "security.admins"

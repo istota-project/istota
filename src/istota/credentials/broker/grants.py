@@ -8,7 +8,7 @@ same transaction as the caller's credential lookup before substitution.
 import json
 
 from istota import db
-from istota.sandbox.developer_scope import may_develop
+from istota.sandbox.developer_scope import may_use_operator_account
 from .bindings import (
     credential_groups, credential_name, forge_bindings, get_binding, get_entry_binding, grantable,
 )
@@ -433,7 +433,7 @@ def check_credential_grant(conn, task_id, user_id, name, host, header, *, config
     grant = get_grant(conn, user_id, name)
     binding = get_binding(conn, user_id, name)
     if binding and binding["source"] == "config":
-        if config is None or not may_develop(config, conn, user_id):
+        if config is None or not may_use_operator_account(config, conn, user_id):
             return "credential_not_granted"
         binding = forge_bindings(config.developer).get(name)
     elif binding and not conn.execute(

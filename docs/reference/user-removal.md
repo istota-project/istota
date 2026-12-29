@@ -42,6 +42,7 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Addresses that need no sign-in | Secret links, location tokens, device tokens, the address of their calendar feed, the public links of their relics and the devices that could open one |
 | Access to relics, both ways | Their own open for nobody. They are taken out of those that others shared with them, and a share that names nobody else and has no public link ends |
 | Connections | WhatsApp binding, shared sources, network approvals |
+| Permissions | What an admin gave them |
 | Istota's own calendar | The user's events in it |
 | Location sharing | It stops. A position already posted in a room stays in its message |
 | Working files | The user's temporary task folders, after a running task has stopped |

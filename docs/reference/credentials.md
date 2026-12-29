@@ -17,8 +17,8 @@ The account is the bot's own, or the install's. On the stack each one with a var
 | CalDAV, with Nextcloud | taken from `[nextcloud]` | `ISTOTA_NEXTCLOUD_APP_PASSWORD` | `calendar` and `location` skills |
 | CalDAV, other server | `[caldav]` | `ISTOTA_CALDAV_PASSWORD` | `calendar` and `location` skills. A field set here wins over the one from Nextcloud |
 | Nextcloud | `[nextcloud]` | `ISTOTA_NEXTCLOUD_APP_PASSWORD` | `nextcloud` skill, Talk, and the workspace mount |
-| GitLab token | `[developer]` | `ISTOTA_DEVELOPER_GITLAB_TOKEN` | `developer` skill, for admins |
-| GitHub token | `[developer]` | `ISTOTA_DEVELOPER_GITHUB_TOKEN` | `developer` skill, for admins |
+| GitLab token | `[developer]` | `ISTOTA_DEVELOPER_GITLAB_TOKEN` | `developer` skill, for admins alone |
+| GitHub token | `[developer]` | `ISTOTA_DEVELOPER_GITHUB_TOKEN` | `developer` skill, for admins alone |
 | Google OAuth client secret | `[google_workspace]` | `ISTOTA_GOOGLE_WORKSPACE_CLIENT_SECRET` | Connecting a user's Google account |
 | Arr API keys | `[servarr.apps.<app>]` | `ISTOTA_SERVARR_<APP>_API_KEY` | `servarr` skill, one for each app |
 | Nextcloud sign-in client secret | `[web]` | `ISTOTA_WEB_OAUTH2_CLIENT_SECRET` | Signing in with Nextcloud |

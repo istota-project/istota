@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from istota import db, executor
+from istota import db, executor, permissions
 from istota.config import (
     Config,
     CredentialBrokerConfig,
@@ -43,6 +43,12 @@ def config(tmp_path):
     )
 
 
+def _give_develop(config, user_id):
+    db.init_db(config.db_path)
+    with db.get_db(config.db_path) as conn:
+        permissions.grant(conn, "user", user_id, "develop", by="alice")
+
+
 class TestTheScope:
     def test_an_admin_has_their_own_tree(self, config):
         scope = developer_scope(config, None, "alice", frozenset())
@@ -50,7 +56,17 @@ class TestTheScope:
         assert scope.owner == Owner("user", "alice")
         assert scope.root == Path(config.developer.repos_dir) / "alice"
 
-    def test_a_user_who_is_no_admin_has_none(self, config):
+    def test_a_user_with_the_permission_has_their_own_tree(self, config):
+        _give_develop(config, "bob")
+        assert may_develop(config, None, "bob") is True
+        scope = developer_scope(config, None, "bob", frozenset())
+        assert scope is not None and scope.owner == Owner("user", "bob")
+        assert scope.root == Path(config.developer.repos_dir) / "bob"
+        assert developer_scope(config, None, "carla", frozenset()) is None
+        config.developer.enabled = False
+        assert may_develop(config, None, "bob") is False
+
+    def test_a_user_without_it_has_none(self, config):
         assert may_develop(config, None, "bob") is False
         assert developer_scope(config, None, "bob", frozenset()) is None
 
@@ -74,7 +90,7 @@ class TestTheScope:
         assert developer_scope(config, None, "alice", frozenset()) is None
 
 
-def _reach(config, tmp_path, user_id, withheld):
+def _reach(config, tmp_path, user_id, withheld, selected=("developer",)):
     """What one task got at each seam, through the real builders."""
     user_temp = Path(config.temp_dir) / user_id
     user_temp.mkdir(parents=True)
@@ -88,7 +104,7 @@ def _reach(config, tmp_path, user_id, withheld):
     ):
         runtime = task_env.build_task_runtime(
             config, task, user_temp_dir=user_temp, control_dir=control, task_attempt=1,
-            selected_skills=["developer"], skill_index=index,
+            selected_skills=list(selected), skill_index=index,
             is_admin=config.is_admin(user_id), user_resources=[], user_config=None,
             withheld_scopes=withheld,
         )
@@ -117,6 +133,48 @@ class TestTheSeamsAgree:
         assert binds.index(str(tree)) > binds.index(str(cache))
         assert str(tree) in write and str(cache) not in write
 
+    def test_the_skill_is_authorized_by_the_scope_and_not_by_a_token(self, config, tmp_path):
+        config.developer.gitlab_token = config.developer.github_token = ""
+        _give_develop(config, "bob")
+        for n, (user, withheld, selected, authorized) in enumerate((
+            ("alice", frozenset(), (), True),
+            ("bob", frozenset(), (), True),
+            ("bob", frozenset({"developer"}), ("developer",), False),
+            ("carla", frozenset(), ("developer",), False),
+        )):
+            config.temp_dir = tmp_path / f"tmp-{n}"
+            (tmp_path / f"run-{n}").mkdir()
+            runtime, _, _ = _reach(config, tmp_path / f"run-{n}", user, withheld, selected)
+            assert ("developer" in runtime.authorized_skills) is authorized, (user, withheld)
+
+    def test_a_user_with_the_permission_gets_that_and_no_more_of_an_admins_reach(
+        self, config, tmp_path,
+    ):
+        _give_develop(config, "bob")
+        repos = Path(config.developer.repos_dir)
+        for user in ("alice", "bob"):
+            (repos / user).mkdir()
+            (tmp_path / "mount" / "Users" / user).mkdir(parents=True)
+        runtime, binds, write = _reach(config, tmp_path, "bob", frozenset())
+        tree, cache = repos / "bob", repos / "bob" / ".package-caches"
+        assert runtime.developer.root == tree
+        assert runtime.env["DEVELOPER_REPOS_DIR"] == str(tree)
+        assert runtime.env["XDG_CACHE_HOME"] == str(cache)
+        assert binds.index(str(tree)) > binds.index(str(cache))
+        assert str(tree) in write and str(cache) not in write
+        # Nobody else's tree, nobody else's workspace, and not the root of either.
+        elsewhere = (repos / "alice", tmp_path / "mount" / "Users" / "alice")
+        roots = (repos, tmp_path / "mount", tmp_path / "mount" / "Users")
+        for path in (*binds, *write):
+            assert Path(path) not in roots
+            assert not any(Path(path).is_relative_to(other) for other in elsewhere)
+        # The registries come with the skill; the operator's forge token does not.
+        assert "developer" in runtime.authorized_skills
+        assert "registry.npmjs.org:443" in executor._build_network_allowlist(
+            config, sorted(runtime.authorized_skills))
+        assert "fixture-token" not in repr((runtime.env, runtime.proxy_ctx.credential_env))
+        assert config.is_admin("bob") is False
+
     @pytest.mark.parametrize("user_id, withheld", [
         ("bob", frozenset()), ("alice", frozenset({"developer"})),
     ])
@@ -137,10 +195,6 @@ def test_only_the_developer_skill_marks_a_variable_admin_only():
     assert {n for n, meta in index.items() if any(s.admin_only for s in meta.env_specs)} == {
         "developer",
     }
-
-
-#: Functions that may test the admin list beside the developer settings.
-ADMIN_BESIDE_DEVELOPER = {"sandbox/developer_scope.py:may_develop"}
 
 
 def _names_development(node: ast.AST) -> bool:
@@ -175,7 +229,7 @@ def test_no_seam_spells_out_the_admin_expression():
         for path in SRC.rglob("*.py")
         for name in _admin_beside_developer(path.read_text(encoding="utf-8"))
     }
-    assert found == ADMIN_BESIDE_DEVELOPER
+    assert found == set()
 
 
 @pytest.mark.parametrize("body", [

@@ -19,15 +19,15 @@ Four things gate a run before a single token is spent, and all four are in
 `cmd_run` rather than spread across the engine:
 
 * `developer.enabled`, a non-empty `repos_dir`, and `developer.review.enabled`.
-* `developer_scope.may_develop`, which asks `config.is_admin(ISTOTA_USER_ID)`.
-  On a single-user config with no admins file this **fails open**, and that is
-  correct here, because it matches the sandbox bind exactly: the same predicate
-  decides the bind of the user's tree. With
-  two or more users an empty file makes nobody admin (#745). The shared-KV gate next door deliberately fails closed; do
-  not collapse the two.
+* `developer_scope.may_develop`, the `develop` permission of `ISTOTA_USER_ID`,
+  which an admin holds without a row. On a single-user config with no admins
+  file this **fails open**, and that is correct here, because it matches the
+  sandbox bind exactly: the same predicate decides the bind of the user's tree.
+  With two or more users an empty file makes nobody admin (#745). The shared-KV
+  gate next door deliberately fails closed; do not collapse the two.
 * `resolve_under_repos`, which is also what `devbox cp-in` and `kv
   set --value-file` use. Containment is necessary and nowhere near sufficient —
-  `repos_dir` is bound read-write into the admin sandbox, so the engine's
+  the user's tree is bound read-write into their sandbox, so the engine's
   hardened git runner is what stands between a contained path and a repository
   whose configuration the model wrote.
 * The per-task call budget in `code_review_calls`, in the framework database
@@ -255,15 +255,15 @@ def cmd_run(args):
     user_id = os.environ.get("ISTOTA_USER_ID", "")
     if not may_develop(config, None, user_id):
         _fail(
-            "not_admin",
-            "code review is admin-only; repos_dir is bound into the sandbox for "
-            "admins only, so a non-admin has no worktree to review",
+            "not_permitted",
+            "code review needs the develop permission, which an admin gives; "
+            "without it a user has no repository tree here, so no worktree to review",
         )
 
     # The guard above reads `repos_dir` off the loaded config; containment below
     # resolves against `DEVELOPER_REPOS_DIR`, which is the *task's own subtree*
     # of it. Those can disagree: the variable comes from the developer skill's
-    # `setup_env`, which does not run for a non-admin and declines a subtree it
+    # `setup_env`, which sets nothing for a user who may not develop and declines a subtree it
     # cannot name safely, and `developer_repos_root` refuses a value that is not
     # this task's own. Reporting any of that through `path_not_allowed` would
     # read as "your path is wrong" and block the push; it is neither. Separate

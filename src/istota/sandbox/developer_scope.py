@@ -36,8 +36,20 @@ class DeveloperScope:
 
 
 def may_develop(config: Config, conn: sqlite3.Connection | None, user_id: str) -> bool:
-    """Whether development is on here and ``user_id`` may do it."""
-    return bool(config.developer.enabled) and config.is_admin(user_id)
+    """Whether development is on here and ``user_id`` holds the ``develop`` permission."""
+    from istota import permissions
+
+    return bool(config.developer.enabled) and permissions.may(conn, config, user_id, "develop")
+
+
+def may_use_operator_account(
+    config: Config, conn: sqlite3.Connection | None, user_id: str,
+) -> bool:
+    """Whether the forge tokens in ``[developer]`` are for ``user_id``: admins alone.
+
+    ``develop`` gives a person their own work, never the operator's account.
+    """
+    return config.is_admin(user_id) and may_develop(config, conn, user_id)
 
 
 def developer_scope(

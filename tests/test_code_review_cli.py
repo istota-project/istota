@@ -528,7 +528,7 @@ class TestGuards:
         assert envelope["status"] == "skipped"
         assert envelope["reason"] == "repos_root_unavailable"
 
-    def test_non_admin_refused(
+    def test_a_user_without_the_permission_is_refused(
         self, capsys, monkeypatch, worktree, review_env, developer_config, no_brain
     ):
         cfg = developer_config()
@@ -536,7 +536,7 @@ class TestGuards:
         monkeypatch.setenv("ISTOTA_USER_ID", "nonadmin")
         code, envelope = drive(capsys, "run", "--worktree", str(worktree))
         assert code == 1
-        assert envelope["reason"] == "not_admin"
+        assert envelope["reason"] == "not_permitted"
 
     def test_admin_check_fails_open_with_no_admins_file(
         self, capsys, worktree, review_env, developer_config, stub_brain

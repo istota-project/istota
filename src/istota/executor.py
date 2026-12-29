@@ -1616,8 +1616,8 @@ def build_daemon_sandbox(
     run contract and does build one, which is why the health extractors run
     there and never in the web process (ISSUE-697, ``health/extract_requests``).
 
-    **The namespace carries the user's own `DeveloperScope`**: for an admin on a
-    `developer.enabled` deployment, `{repos_dir}/{user_id}` read-write and the
+    **The namespace carries the user's own `DeveloperScope`**: for a user who may
+    develop, on a `developer.enabled` deployment, `{repos_dir}/{user_id}` read-write and the
     package cache derived inside it — reached, on this path, by a prompt whose
     input is an uploaded document. `withheld_scopes` is how a caller narrows it.
 
@@ -1784,8 +1784,8 @@ def get_user_repos_dir(config: Config, user_id: str) -> Path | None:
     """The task's own subtree of ``developer.repos_dir``, or None.
 
     ``developer.repos_dir`` is a root of per-user subtrees rather than one
-    shared tree: ``{repos_dir}/{user_id}/{namespace}/{project}.git``. An admin
-    developer task binds only its own, so one admin cannot read or write
+    shared tree: ``{repos_dir}/{user_id}/{namespace}/{project}.git``. A
+    developer task binds only its own, so one user cannot read or write
     another's clones, worktrees, model-written git configs or package caches.
     That is structural — there is no mask to emit and no argv ordering to
     preserve, which is the whole of what ISSUE-319 had to get right.
@@ -4647,9 +4647,9 @@ _PYPI_HOSTS = frozenset({
 # **Authorized, not selected**, and the difference is worth stating because the
 # two read alike. ``authorized_skills`` is the union of the selected skills and
 # the ones ``derive_authorized_skills`` auto-authorizes on credential presence,
-# and ``developer`` auto-authorizes as soon as *either* forge token resolves.
-# So on a deployment where the user has configured a GitLab or GitHub token,
-# these hosts are on the allowlist for every one of that user's tasks — a Talk
+# and ``build_task_runtime`` adds ``developer`` to it for every task with a
+# ``DeveloperScope``. So for a user with the ``develop`` permission
+# these hosts are on the allowlist for every one of their tasks — a Talk
 # reply, a cron job, a briefing — and not only for tasks that chose the skill.
 # That is the same gate the forge hosts have always ridden, deliberately (the
 # symmetry `derive_authorized_skills` exists for), so this adds reach to an
@@ -5330,7 +5330,7 @@ def _sandbox_bind_targets(config: Config) -> list[Path]:
     the derived branch is taken only with a ``DeveloperScope``, while this
     entry is appended on ``repos_dir`` alone. So it fires on exactly one shape:
     a deployment with the path still set and the skill switched off, or a
-    non-admin, either of which takes the fallback branch and reads
+    user who may not develop, either of which takes the fallback branch and reads
     ``security.sandbox_cache_dir`` *and* carries this entry. That is the
     sandbox-without-developer deployment the fallback exists for, and a
     ``sandbox_cache_dir`` at or above ``repos_dir`` there would cover every
@@ -5665,11 +5665,10 @@ def sandbox_cache_is_derived(config: Config, user_id: str) -> bool:
     task's withheld scopes left out, for a caller asking about a user.
 
     Gating on less than that was ISSUE-320. The derived cache's parent,
-    ``{repos_dir}/{user_id}``, is model-writable — through the repos bind for an
-    admin, and through the devbox's read-write mount of the same directory for
-    anyone the operator lists in ``[devbox] users``, which has no admin gate
-    and reaches a task via the exec socket, itself bound on ``"developer" in
-    authorized_skills`` with no admin gate either. So a *non-admin* took a cache
+    ``{repos_dir}/{user_id}``, is model-writable — through the repos bind for a
+    user who may develop, and through the devbox's read-write mount of the same directory for
+    anyone the operator lists in ``[devbox] users``, which has no such gate.
+    So a user who may *not* develop took a cache
     bind inside a directory they could write, with no covering bind over it,
     which is the one shape where a symlink swap between
     :func:`resolve_sandbox_cache_dir`'s check and bwrap's ``mount`` binds the
@@ -5717,14 +5716,14 @@ def resolve_sandbox_cache_dir(
     * otherwise: ``{security.sandbox_cache_dir}/{user_id}``, unchanged. That
       serves a deployment running the sandbox without the developer skill,
       where ISSUE-305 still applies and there is no repos tree to put a cache
-      in — and, since ISSUE-320, a non-admin on a deployment that does have
-      one. Nothing binds an ancestor of it, so it is its own mount and a venv
+      in — and, since ISSUE-320, a user who may not develop on a deployment
+      that does have one. Nothing binds an ancestor of it, so it is its own mount and a venv
       in the task workspace pays the copy — the same cost it paid before, not a
       regression introduced here. The key is blank on a deployed developer
-      install, so in practice a non-admin there gets no disk cache at all and
+      install, so in practice such a user there gets no disk cache at all and
       falls back to the pre-ISSUE-305 tmpfs. That is the intended trade: the
       hardlink win the derivation exists for is between one user's *worktrees*,
-      and a non-admin has none, so the derivation was buying them nothing and
+      and such a user has none, so the derivation was buying them nothing and
       costing them the ISSUE-320 window.
 
     **Per user in both shapes.** A single shared directory would be the first RW
@@ -5937,8 +5936,8 @@ def resolve_sandbox_cache_dir(
             return None
 
         # `parents=True` matters on the derived branch: the developer skill's
-        # `setup_env` creates `{repos_dir}/{user_id}` for an *admin* only,
-        # matching the bind's gate, and a non-admin still gets a cache here —
+        # `setup_env` creates `{repos_dir}/{user_id}` for a user who may develop
+        # only, matching the bind's gate, and any other still gets a cache here —
         # ISSUE-305 applies to any task that runs a package manager.
         #
         # The intermediate directory is mode-set separately and best-effort. A

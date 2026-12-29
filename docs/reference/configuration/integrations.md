@@ -104,7 +104,7 @@ Without a value, an app with exactly one profile or folder uses it, and otherwis
 
 ## `[developer]`
 
-Git repositories, forges and code review. Only admins can use the developer skill.
+Git repositories, forges and code review. For admins, and for users an admin [gives the permission](../../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user) `develop`. The tokens here are used for admins alone.
 
 | Setting | Default | Description |
 |---|---|---|

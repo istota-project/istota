@@ -1159,7 +1159,7 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
     which is derived from it, is deleted (#1196). `removal_archive.remove_user`
     is the whole removal, files included; this is its database half.
 
-    With it go the avatars, the WhatsApp binding, egress grants and refusals,
+    With it go the avatars, the WhatsApp binding, permissions, egress grants and refusals,
     every bell row the user holds, device tokens, quick note keys, secret links and
     their queued deliveries, location ingest tokens (with the legacy
     `overland` secret), the Istota calendar's events and feed token, the shared
@@ -1257,6 +1257,9 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
             # (`auth.retire_sessions_in`): one write that is not the user's row.
             rows_before += 1
         delete_user_credentials(conn, user_id)
+        from istota import permissions  # noqa: PLC0415
+
+        removal_archive.note_counts(archive, "permissions", permissions.forget_user(conn, user_id))
         # After the credentials, whose KV namespaces are deleted, not archived.
         removal_archive.note_counts(
             archive, "memory", removal_archive.archive_memory(conn, archive, user_id),

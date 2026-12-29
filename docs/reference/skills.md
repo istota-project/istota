@@ -10,7 +10,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 
 ## The skills
 
-- **Who**: "Admins" are skills that others are not offered.
+- **Who**: "Admins" are skills that others are not offered. "With `develop`" are for users an admin [lets write code](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user), and for admins.
 - **Loaded at once**: "Always" is with every task. A name in code is a [type of task](files/cron-md.md), or an ending of an attached file. For all others, the bot loads the skill when it needs it.
 - **Needs**: without it, the skill is not offered to anyone. For `contacts`, this is decided for each user.
 
@@ -23,11 +23,11 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 | `briefings_config` | The schedule of your briefings, and those of your groups. Shared content, for admins | Everyone | | |
 | `browse` | Reading and using websites in a browser | Everyone | `group_briefing_research`, `shared_block_research` | The browser |
 | `calendar` | Your calendars | Everyone | `briefing` | |
-| `code_review` | A review of a change to code, by a second model | Admins | | |
+| `code_review` | A review of a change to code, by a second model | With `develop` | | |
 | `commit` | How a commit message is written, and what must not be in one | Everyone | | |
 | `contacts` | [Contacts](contacts.md) in Nextcloud and Google | Everyone | | Nextcloud contacts, or Google with contacts allowed |
 | `devbox` | A Linux container of your own, for programs the sandbox does not have | Everyone | | Devboxes |
-| `developer` | [Work on repositories](#repositories). The repositories are for admins | Everyone | | |
+| `developer` | [Work on repositories](#repositories) | With `develop` | | |
 | `editing` | Changing a text somebody else wrote, and keeping it theirs | Everyone | | |
 | `email` | Reading and sending [mail](messaging/email.md), from the bot's mailbox and your own accounts | Everyone | `email`, `signup` | |
 | `feeds` | Your [feeds](modules/feeds.md) | Everyone | | |
@@ -169,7 +169,7 @@ What a skill can do is in its instructions. Ask the bot: "What can you do with t
 
 ## Repositories
 
-`developer` is for Git repositories on GitLab and GitHub. It needs [`[developer]`](configuration/integrations.md#developer) with `repos_dir` and a token, and repositories and tokens are given to admins only.
+`developer` is for Git repositories on GitLab and GitHub. It needs [`[developer]`](configuration/integrations.md#developer) with `repos_dir`, and the permission `develop`, which admins have and [give to others](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user). Each user has repositories of their own on the server, and no other user's tasks see them. The tokens in `[developer]` are for admins only.
 
 | | |
 |---|---|

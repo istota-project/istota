@@ -6,7 +6,7 @@ model* chose. So the subject of the review is attacker-controllable in the
 ordinary threat-model sense, and two rules follow that shape the whole module.
 
 **Every git invocation is hardened, not just the first.** `DEVELOPER_REPOS_DIR`
-is bound read-write into the admin sandbox, so a worktree that `resolve_under_
+is bound read-write into the user's own sandbox, so a worktree that `resolve_under_
 repos` approves cleanly can still be a repository whose *configuration* the
 model wrote. Four escapes were demonstrated against exactly such a path:
 
