@@ -288,11 +288,16 @@
 >
   <FormStack>
     <Field label="Name" error={identityErrors.name}
-      ><Input bind:value={identityName} autocomplete="name" /></Field
+      ><Input
+        bind:value={identityName}
+        invalid={!!identityErrors.name}
+        autocomplete="name"
+      /></Field
     >
     <Field label="Email" error={identityErrors.email}
       ><Input
         bind:value={identityEmail}
+        invalid={!!identityErrors.email}
         type="email"
         autocomplete="email"
         placeholder="you@example.com"

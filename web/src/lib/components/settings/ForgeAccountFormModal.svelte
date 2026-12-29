@@ -117,6 +117,7 @@
         ><Input
           type="url"
           bind:value={url}
+          invalid={!!errors.url}
           autocomplete="off"
           monospace
           placeholder="https://git.example.com"
@@ -147,14 +148,24 @@
         </p>
       </div>
       <Field label="Username" optional error={errors.username}
-        ><Input bind:value={username} autocomplete="off" autocapitalize="none" /></Field
+        ><Input
+          bind:value={username}
+          invalid={!!errors.username}
+          autocomplete="off"
+          autocapitalize="none"
+        /></Field
       >
       <Field
         label={terms.owner}
         optional
         error={errors.default_owner}
         description="Where Istota looks for a repository you name without its owner."
-        ><Input bind:value={defaultOwner} autocomplete="off" autocapitalize="none" /></Field
+        ><Input
+          bind:value={defaultOwner}
+          invalid={!!errors.default_owner}
+          autocomplete="off"
+          autocapitalize="none"
+        /></Field
       >
       <Field
         label="Reviewer"
@@ -164,7 +175,12 @@
         warning={reviewsOwnWork
           ? "This is the account's own username, so nobody else would be asked to review."
           : undefined}
-        ><Input bind:value={reviewer} autocomplete="off" autocapitalize="none" /></Field
+        ><Input
+          bind:value={reviewer}
+          invalid={!!errors.reviewer}
+          autocomplete="off"
+          autocapitalize="none"
+        /></Field
       >
     </FormStack>
   </div>
