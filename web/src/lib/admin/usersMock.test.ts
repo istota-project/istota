@@ -62,4 +62,12 @@ it('serves users and persists attachment and access actions through the mock mid
   expect(
     (await request('GET')).body.users.find((user: any) => user.user_id === legacy.user_id).identity,
   ).toBeNull();
+
+  const given = await request('PATCH', `/${legacy.user_id}`, { develop: true });
+  expect(given.body.permissions).toEqual(['develop']);
+  expect(given.body.profile).not.toHaveProperty('develop');
+  expect((await request('PATCH', `/${legacy.user_id}`, { develop: 'yes' })).status).toBe(400);
+  expect(
+    (await request('PATCH', `/${legacy.user_id}`, { develop: false })).body.permissions,
+  ).toEqual([]);
 });

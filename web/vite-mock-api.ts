@@ -8204,6 +8204,7 @@ const mockAdminUsers: AdminUsers = {
 // `.../whatsapp/reset`, `PUT .../identity`). Carol's email addresses are
 // managed, so the editor's locked state can be seen.
 const mockAdminUserProfiles: Record<string, AdminUserProfile> = {};
+const mockAdminUserDevelops = new Set(['bob']);
 const mockAdminUserWhatsApp: Record<string, { number: string; enrolled: boolean }> = {
   bob: { number: '+15550100002', enrolled: true },
 };
@@ -8243,6 +8244,8 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
       provider: whatsapp?.enrolled ? 'baileys' : null,
       last_seen_at: whatsapp?.enrolled ? new Date().toISOString() : null,
     },
+    permissions: mockAdminUserDevelops.has(userId) ? ['develop'] : [],
+    holds_every_permission: row.is_admin,
     managed: userId === 'carol' ? ['email_addresses'] : [],
     options: {
       modules: ['briefings', 'feeds', 'health', 'location', 'money'],
@@ -8263,6 +8266,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
       email_login_enabled: true,
       sms_enabled: true,
       whatsapp_enabled: true,
+      developer_enabled: true,
     },
   };
 };
@@ -8337,8 +8341,17 @@ const adminUserDetailHandler: MockHandler = ({ url, method, body }) => {
         detail: 'Must be exact E.164.',
       };
   }
-  const { whatsapp_number: whatsappNumber, ...profileFields } = patch;
+  const { whatsapp_number: whatsappNumber, develop, ...profileFields } = patch;
+  if (develop !== undefined && typeof develop !== 'boolean')
+    return {
+      __status: 400,
+      error: 'invalid_field',
+      fields: ['develop'],
+      detail: 'develop must be true or false',
+    };
   Object.assign(mockAdminUserProfiles[userId], profileFields);
+  if (develop === true) mockAdminUserDevelops.add(userId);
+  if (develop === false) mockAdminUserDevelops.delete(userId);
   if (typeof whatsappNumber === 'string') {
     const current = mockAdminUserWhatsApp[userId];
     if (!whatsappNumber) delete mockAdminUserWhatsApp[userId];

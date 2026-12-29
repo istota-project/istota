@@ -1252,6 +1252,10 @@ export interface AdminUserDetail {
     provider: string | null;
     last_seen_at: string | null;
   };
+  /** What an admin has given this user. Absent on a backend that predates it. */
+  permissions?: AdminUserPermission[];
+  /** An admin, who has every permission with none given. */
+  holds_every_permission?: boolean;
   /** Fields the deployment writes on every converge; the PATCH refuses them. */
   managed: string[];
   options: {
@@ -1280,13 +1284,21 @@ export interface AdminUserDetail {
     email_login_enabled: boolean;
     sms_enabled: boolean;
     whatsapp_enabled: boolean;
+    /** Whether this server has `[developer]` set up. */
+    developer_enabled?: boolean;
   };
   /** On an identity PUT whose address append was skipped. */
   addresses_skipped?: 'managed';
 }
 
-/** A partial update: any profile field, plus the WhatsApp number (`""` clears it). */
-export type AdminUserPatch = Partial<AdminUserProfile> & { whatsapp_number?: string };
+/** A permission an admin gives to a user (`istota.permissions.PERMISSIONS`). */
+export type AdminUserPermission = 'develop';
+
+/** A partial update: any profile field, the WhatsApp number (`""` clears it),
+ *  and each permission as whether the user has it. */
+export type AdminUserPatch = Partial<AdminUserProfile> & { whatsapp_number?: string } & Partial<
+    Record<AdminUserPermission, boolean>
+  >;
 
 /** A refused admin PATCH. `fields` names the inputs it is about (a managed
  *  field, a malformed value, a value another user holds); empty for a refusal
