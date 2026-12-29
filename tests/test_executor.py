@@ -50,7 +50,7 @@ from pathlib import Path
 
 from istota.config import Config, CredentialBrokerConfig, DeveloperConfig, EmailConfig as AppEmailConfig, NextcloudConfig, SecurityConfig, SiteConfig, UserConfig
 from istota import db
-from tests.support.developer import scope_for
+from tests.support.developer import dev_bin, scope_for
 
 pytestmark = pytest.mark.usefixtures("cli_without_tool_server")
 
@@ -625,11 +625,11 @@ class TestDeveloperEnvVars:
 
     def _policy(self, user_temp):
         return json.loads(
-            (user_temp / ".developer" / "forge-policy.json").read_text()
+            (dev_bin(user_temp, 1) / "forge-policy.json").read_text()
         )
 
     def _helper_body(self, user_temp):
-        return (user_temp / ".developer" / "git-credential-helper").read_text()
+        return (dev_bin(user_temp, 1) / "git-credential-helper").read_text()
 
     def test_disabled_developer_returns_nothing(self, tmp_path):
         config = self._make_config(tmp_path, developer_enabled=False)
@@ -639,7 +639,7 @@ class TestDeveloperEnvVars:
     def test_git_credential_helper_written(self, tmp_path):
         config = self._make_config(tmp_path)
         env, user_temp = self._hook_env(config, tmp_path)
-        helper = user_temp / ".developer" / "git-credential-helper"
+        helper = dev_bin(user_temp, 1) / "git-credential-helper"
         assert helper.exists()
         assert env["GIT_CONFIG_COUNT"] == "1"
         assert env["GIT_CONFIG_KEY_0"] == "credential.https://gitlab.example.com.helper"
@@ -647,12 +647,12 @@ class TestDeveloperEnvVars:
     def test_forge_wrappers_installed_under_every_name(self, tmp_path):
         config = self._make_config(tmp_path)
         _, user_temp = self._hook_env(config, tmp_path)
-        dev_bin = user_temp / ".developer"
+        task_dir = dev_bin(user_temp, 1)
         canonical = (
             Path(__file__).resolve().parent.parent / "src/istota/sandbox/forge_cli.py"
         ).read_bytes()
         for name in ("gh", "glab", "tea", "github-api", "gitlab-api"):
-            installed = dev_bin / name
+            installed = task_dir / name
             assert installed.exists(), name
             assert installed.read_bytes() == canonical, name
             assert installed.stat().st_mode & 0o777 == 0o700, name
@@ -664,7 +664,7 @@ class TestDeveloperEnvVars:
         a one-token bypass of the whole rule set."""
         config = self._make_config(tmp_path, github=True)
         env, user_temp = self._hook_env(config, tmp_path)
-        assert env["ISTOTA_PATH_PREPEND"] == str(user_temp / ".developer")
+        assert env["ISTOTA_PATH_PREPEND"] == str(dev_bin(user_temp, 1))
         for retired in (
             "ISTOTA_FORGE_POLICY", "ISTOTA_GH_CONFIG_DIR",
             "ISTOTA_GLAB_CONFIG_DIR", "ISTOTA_GH_URL", "ISTOTA_GITLAB_URL",
@@ -683,13 +683,13 @@ class TestDeveloperEnvVars:
             tmp_path, github=True, gh_bin_path="/opt/gh", glab_bin_path="/opt/glab",
         )
         _, user_temp = self._hook_env(config, tmp_path)
-        dev_bin = user_temp / ".developer"
+        task_dir = dev_bin(user_temp, 1)
         policy = self._policy(user_temp)
         gh = policy["github"]
         assert gh["real_bin"] == "/opt/gh"
         assert gh["url"] == "https://github.com"
-        assert gh["config_dir"] == str(dev_bin / "github-config")
-        assert gh["data_dir"] == str(dev_bin / "github-data")
+        assert gh["config_dir"] == str(task_dir / "github-config")
+        assert gh["data_dir"] == str(task_dir / "github-data")
         assert Path(gh["state_dir"]).is_dir()
         assert policy["gitlab"]["real_bin"] == "/opt/glab"
         assert policy["gitlab"]["url"] == "https://gitlab.example.com"
@@ -767,7 +767,7 @@ class TestDeveloperEnvVars:
         config = self._make_config(tmp_path, **dev_kw)
         _, user_temp = self._hook_env(config, tmp_path)
         policy = load_policy(
-            str(user_temp / ".developer" / "forge-policy.json"), FORGE_GITHUB,
+            str(dev_bin(user_temp, 1) / "forge-policy.json"), FORGE_GITHUB,
         )
         assert denied_reason(FORGE_GITHUB, denied, policy)
         assert denied_reason(FORGE_GITHUB, allowed, policy) is None
@@ -788,13 +788,13 @@ class TestDeveloperEnvVars:
     def test_no_token_means_no_forge_wrappers(self, tmp_path):
         config = self._make_config(tmp_path, gitlab_token="", github_token="")
         env, user_temp = self._hook_env(config, tmp_path)
-        dev_bin = user_temp / ".developer"
+        task_dir = dev_bin(user_temp, 1)
         # `istota-dev` is installed whenever `repos_dir` is set, token or not,
         # so the PATH entry stays; only the wrappers depend on a token.
-        assert env.get("ISTOTA_PATH_PREPEND") == str(dev_bin)
-        assert (dev_bin / "istota-dev").exists()
+        assert env.get("ISTOTA_PATH_PREPEND") == str(task_dir)
+        assert (task_dir / "istota-dev").exists()
         for name in ("gh", "glab", "tea", "forge-policy.json"):
-            assert not (dev_bin / name).exists(), name
+            assert not (task_dir / name).exists(), name
 
     def test_the_git_helper_calls_the_framework_shim(self, tmp_path):
         """The proxy branch of setup_env. With the proxy on, the helper must
@@ -821,23 +821,9 @@ class TestDeveloperEnvVars:
         """
         config = self._make_config(tmp_path, skill_proxy_enabled=True)
         _, user_temp = self._hook_env(config, tmp_path)
-        assert not (user_temp / ".developer" / "credential-fetch").exists()
+        assert not (dev_bin(user_temp, 1) / "credential-fetch").exists()
         source = source_of(developer_skill.setup_env)
         assert "socket.AF_UNIX" not in source
-
-    def test_a_stale_credential_fetch_is_removed(self, tmp_path):
-        """`user_temp_dir` persists across tasks, so a copy written before this
-        change would otherwise stay reachable on the model's PATH for the life
-        of the deployment."""
-        config = self._make_config(tmp_path, skill_proxy_enabled=True)
-        user_temp = tmp_path / "temp" / "alice"
-        (user_temp / ".developer").mkdir(parents=True, exist_ok=True)
-        stale = user_temp / ".developer" / "credential-fetch"
-        stale.write_text("#!/bin/sh\necho leftover\n")
-
-        self._hook_env(config, tmp_path)
-
-        assert not stale.exists()
 
     def test_the_helper_reads_the_variable_directly_when_the_proxy_is_off(
         self, tmp_path,
@@ -852,9 +838,8 @@ class TestDeveloperEnvVars:
 
     @pytest.mark.parametrize("forge, name", [("github", "config.yml"), ("gitea", "tea/config.yml")])
     def test_seeded_config_is_truncated_every_run(self, tmp_path, forge, name):
-        """user_temp_dir persists across tasks. gh expands aliases from
-        config.yml before dispatch, so a file that survived one run would be
-        honoured by every later one."""
+        """gh expands aliases from config.yml before dispatch, so a file left by
+        an attempt the daemon died in would be honoured by its rerun."""
         config = self._make_config(tmp_path)
         _, user_temp = self._hook_env(config, tmp_path)
         cfg = Path(self._policy(user_temp)[forge]["config_dir"]) / name

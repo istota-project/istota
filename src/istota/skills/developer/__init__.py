@@ -20,9 +20,12 @@ temp directory:
 - ``istota-dev`` (a copy of :mod:`istota.skills.developer.istota_dev`) and its
   ``istota-dev.json``, whenever the task has a repos subtree.
 
-Everything lands in ``{user_temp_dir}/.developer``, which ``build_bwrap_cmd``
-re-binds read-only inside the sandbox and which ``native_fs_roots`` excludes
-from the native brain's write roots. Those two together are what stop the
+Everything lands in this attempt's own directory below
+``{user_temp_dir}/.developer`` (:mod:`istota.sandbox.developer_dir`), since the
+user's other tasks run at the same time and may hold other accounts or none.
+``build_bwrap_cmd`` re-binds ``.developer`` read-only inside the sandbox and
+``native_fs_roots`` excludes it from the native brain's write roots. Those two
+together are what stop the
 model's *own file tools* rewriting the wrapper, the policy or gh's alias
 table, which is the level of protection an accident guard needs.
 
@@ -55,6 +58,7 @@ from istota.lib.atomic_write import write_text_atomic
 # Where the framework credential shim lands, from the module that defines the
 # rule. A stdlib-only leaf, so this costs the skill subprocess nothing.
 from istota.sandbox.credential_shim import shim_path as credential_shim_path
+from istota.sandbox.developer_dir import remove_task_developer_dir, task_developer_dir
 
 # The forge-binary resolution rule lives in a stdlib-only leaf so `doctor` can
 # reach it without loading this skill on the `load_config` path. Re-exported
@@ -79,7 +83,7 @@ logger = logging.getLogger("istota.skills.developer")
 #: ``tests/test_sandbox.py::TestPerUserReposDir`` holds the two equal.
 SANDBOX_CACHE_ROOT_NAME = ".package-caches"
 
-# Where the canonical wrapper lives, for copying into the task's .developer.
+# Where the canonical wrapper lives, for copying into the task's directory.
 _FORGE_CLI_SOURCE = Path(__file__).resolve().parents[2] / "sandbox" / "forge_cli.py"
 
 # The exec transport's client and the protocol module it imports. Two files,
@@ -97,13 +101,9 @@ _EXEC_CLIENT_NAME = "devbox-exec"
 # module name.
 _EXEC_PROTOCOL_NAME = "devbox_exec_protocol.py"
 
-# Where the shims live. A directory of their own inside `.developer`, rather
-# than beside the forge wrappers, for two reasons. A shim whose command left
-# `shim_commands` has to be *removed*, and sweeping a directory that also holds
-# the wrapper, the policy and the credential helpers means deciding which files
-# are shims from their contents. And `ISTOTA_PATH_PREPEND` is os.pathsep-
-# separated, so a second entry costs nothing — with `.developer` first, so the
-# forge wrappers win any collision.
+# Where the shims live. A directory of their own, rather than beside the forge
+# wrappers, so that a second entry on `ISTOTA_PATH_PREPEND` lets the wrappers win
+# any collision.
 _SHIM_DIR_NAME = "exec-shims"
 
 # The repository helper, copied out of the package and run by a bare `python3`,
@@ -115,31 +115,7 @@ _ISTOTA_DEV_NAME = "istota-dev"
 
 
 def _atomic_write(dest: Path, data: str, mode: int) -> Path:
-    """Write via a temp file in the same directory, then rename.
-
-    Tasks for one user share ``user_temp_dir`` and the worker pool runs them
-    concurrently, so a plain truncate-then-write can be read half-finished by
-    a wrapper another task is running right now. ``os.replace`` is atomic and
-    leaves an already-open process on its own inode.
-
-    **The temp name has to be unique per call, not per process.** It used to be
-    ``.{name}.tmp{os.getpid()}``, and the worker pool is threads in one process
-    (``scheduler.UserWorker``) — so two concurrent tasks for one user produced
-    the *identical* path in the identical directory, and the interleaving
-    write / write / chmod / replace / chmod ends in ``FileNotFoundError`` for
-    the second. The docstring above claimed the atomicity that the rename does
-    have and the name did not.
-
-    The consequence is worse than a lost file: ``dispatch_setup_env_hooks``
-    keeps only what a hook returned, so the loser's whole ``setup_env`` output
-    is discarded and its task runs with no shims and no credential helper — a
-    host-side ``npm ci`` that 403s at the CONNECT proxy, which reads as a flaky
-    network. The dot prefix is load-bearing too: ``_remove_shims`` skips it, so
-    one writer's sweep cannot delete another's in-flight temp.
-
-    ``atomic_write`` is where all of that now lives; this stays as a named
-    function because the mode is per-call and every caller here passes one.
-    """
+    """``write_text_atomic`` at the mode every caller here states."""
     write_text_atomic(dest, data, mode=mode)
     return dest
 
@@ -166,7 +142,7 @@ def _plain_http_host_entry(forge_url: str) -> str:
     ``GITLAB_API_PROTOCOL`` is not read either; the one lever glab offers is a
     per-host ``api_protocol`` in its own config file.
 
-    That file is the one ``_seed_cli_config_dir`` truncates on every task, so
+    That file is the one ``_seed_cli_config_dir`` writes for every task, so
     the entry has to be written by the same code that empties it — a caller
     cannot seed it and have it survive.
 
@@ -258,10 +234,7 @@ def _seed_cli_config_dir(
     would also buy nothing. The entry exists to reach a forge over plain HTTP,
     and gh refuses a scheme in ``GH_HOST`` outright. The *port* half is a
     different question and is handled — ``forge_cli._gh_host`` keeps a
-    non-default one, ISSUE-279.) This function truncates ``config.yml`` and
-    nothing else, and ``user_temp_dir`` persists across tasks — so that file
-    would survive every later run, in a directory whose whole design is that
-    nothing does.
+    non-default one, ISSUE-279.)
     """
     cfg = dev_bin / name
     cfg.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -269,14 +242,8 @@ def _seed_cli_config_dir(
     if forge == FORGE_GITEA:
         config_yml = cfg / "tea" / "config.yml"
         config_yml.parent.mkdir(exist_ok=True, mode=0o700)
-    # Rewritten on every run, not seeded once, and *replaced* rather than
-    # appended to. user_temp_dir persists across tasks, so a "write it only if
-    # absent" guard would make the seed a one-time act: anything that got an
-    # alias table in there once — a deployment without bwrap, or a host-side
-    # write — would have it honoured by every later task. The wrapper and the
-    # policy are both rewritten unconditionally; this is the file that most
-    # needs to be. Everything written here is derived from config, so a
-    # non-empty body is as reproducible as the empty one it replaced.
+    # Replaced, never "write it only if absent": an alias table somebody else
+    # put there would be honoured.
     entry = _plain_http_host_entry(forge_url) if forge == FORGE_GITLAB else ""
     _atomic_write(config_yml, entry, 0o600)
     return cfg
@@ -404,21 +371,17 @@ def _install_exec_transport(ctx, dev, dev_bin: Path) -> str:
         and istota_config.user_has_devbox(ctx.config, user_id)
     ):
         # Backend off, or no devbox for this user (the heartbeat's task has no
-        # user at all). The temp directory persists, so take away shims an
-        # earlier task left: they route a build into a socket nobody serves.
-        _remove_shims(shim_dir, keep=set())
+        # user at all).
         return ""
 
     socket_path = istota_config.exec_socket_path(ctx.config, user_id)
     if socket_path is None:
         # No `exec_socket_dir`, so there is no socket to name in a shim.
-        _remove_shims(shim_dir, keep=set())
         return ""
 
     container = dev.container
     commands = [c for c in container.shim_commands if c]
     if not commands:
-        _remove_shims(shim_dir, keep=set())
         return ""
 
     try:
@@ -446,7 +409,6 @@ def _install_exec_transport(ctx, dev, dev_bin: Path) -> str:
         logger.error("developer: could not install the exec shims: %s", exc)
         return ""
 
-    _remove_shims(shim_dir, keep=set(commands))
     return str(shim_dir)
 
 
@@ -456,7 +418,7 @@ def _forge_url(dev, forge: Forge) -> str:
 
 
 def _install_istota_dev(config, dev, dev_bin: Path, repos_root: Path) -> None:
-    """Write ``istota-dev`` and its config file into ``.developer``.
+    """Write ``istota-dev`` and its config file into the task's directory.
 
     The config file is the helper's only source for ``repos_dir``, the bot
     directory and the forge URLs, for the forge wrapper's reason: a file this
@@ -494,67 +456,11 @@ def _install_istota_dev(config, dev, dev_bin: Path, repos_root: Path) -> None:
         logger.error("developer: could not install istota-dev: %s", exc)
 
 
-# What the forge-token branch installs, by name. Listed so the no-token branch
-# can take them away: `.developer` is on PATH whenever the task has a repos
-# subtree, so a wrapper left by an earlier token-configured task would
-# otherwise stay reachable by name after the tokens are removed.
+# What the forge-token branch installs, by name.
 #
 # The two retired names are installed so that a cached habit or an old CRON.md
 # job gets the one-line explanation rather than "command not found".
 _FORGE_WRAPPER_NAMES = (*(forge.binary for forge in FORGES), "github-api", "gitlab-api")
-_FORGE_WRAPPER_FILES = (*_FORGE_WRAPPER_NAMES, "forge-policy.json")
-
-
-def _remove_forge_wrappers(dev_bin: Path) -> None:
-    for name in _FORGE_WRAPPER_FILES:
-        try:
-            (dev_bin / name).unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning("developer: could not remove the stale %s: %s", name, exc)
-
-
-def _remove_istota_dev(dev_bin: Path) -> None:
-    """Take the helper away from a task with no repos subtree.
-
-    ``user_temp_dir`` persists, so a user who may no longer develop would
-    otherwise keep a copy naming a subtree no sandbox binds for them.
-    """
-    for name in (_ISTOTA_DEV_NAME, ISTOTA_DEV_CONFIG_NAME):
-        try:
-            (dev_bin / name).unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning("developer: could not remove the stale %s: %s", name, exc)
-
-
-def _remove_shims(shim_dir: Path, keep: set[str]) -> None:
-    """Drop shims for commands this task is not routing.
-
-    ``user_temp_dir`` persists across tasks, so a command taken out of
-    ``shim_commands`` — or a whole deployment flipped back to ``backend =
-    none`` — would otherwise leave a file on the model's PATH that still execs
-    the client. Removing rather than rewriting is the only honest answer: a
-    shim that is not wanted must not be *reachable*, and the model's shell
-    resolves by name.
-
-    **A dotfile is never swept**, and that is the other half of `_atomic_write`'s
-    concurrency fix rather than tidiness: tasks for one user run as threads in
-    one process and share this directory, so a sweep that unlinked everything
-    outside `keep` would delete another writer's in-flight temp file and make
-    its `os.replace` raise — costing that task its whole `setup_env` output.
-
-    Never raises: this runs on the setup path.
-    """
-    try:
-        entries = list(shim_dir.iterdir())
-    except OSError:
-        return
-    for entry in entries:
-        if entry.name in keep or entry.name.startswith("."):
-            continue
-        try:
-            entry.unlink()
-        except OSError as exc:
-            logger.warning("developer: could not remove stale shim %s: %s", entry, exc)
 
 
 def setup_env(ctx) -> dict[str, str]:
@@ -571,7 +477,9 @@ def setup_env(ctx) -> dict[str, str]:
 
     env: dict[str, str] = {}
     user_temp_dir = Path(ctx.user_temp_dir)
-    dev_bin = user_temp_dir / ".developer"
+    dev_bin = task_developer_dir(user_temp_dir, ctx.task)
+    # An attempt the daemon died in is run again under the same number.
+    remove_task_developer_dir(dev_bin)
     dev_bin.mkdir(parents=True, exist_ok=True)
 
     use_proxy = config.security.skill_proxy_enabled
@@ -587,14 +495,6 @@ def setup_env(ctx) -> dict[str, str]:
     # shim, so the file does not exist yet. `credential_shim_path` is the one
     # spelling both sides read.
     cred_fetch_cmd = str(credential_shim_path(user_temp_dir))
-    # A program not wanted must not be reachable — `_remove_shims`' own rule,
-    # here for a file outside the directory it sweeps. `user_temp_dir` persists
-    # across tasks, so a copy written by a task that ran before this change
-    # would otherwise sit on disk for the life of the deployment.
-    try:
-        (dev_bin / "credential-fetch").unlink(missing_ok=True)
-    except OSError as exc:
-        logger.warning("developer: could not remove the stale credential-fetch: %s", exc)
 
     def _token_expr(var_name: str) -> str:
         if use_broker:
@@ -618,8 +518,6 @@ def setup_env(ctx) -> dict[str, str]:
         url = _forge_url(dev, forge)
         # With no address the config key would be git's one for every host.
         if not url or forge.name not in connected:
-            # A disconnected account leaves no program that still answers for it.
-            helper.unlink(missing_ok=True)
             continue
         username = getattr(dev, f"{forge.name}_username") or (
             "oauth2" if forge.name == FORGE_GITLAB else "x-access-token"
@@ -706,27 +604,23 @@ def setup_env(ctx) -> dict[str, str]:
         # See executor.HOOK_PATH_PREPEND_KEY — that ordering is a security
         # property, not housekeeping.
         env["ISTOTA_PATH_PREPEND"] = str(dev_bin)
-    else:
-        _remove_forge_wrappers(dev_bin)
 
     # --- istota-dev ---------------------------------------------------------
     #
     # Installed whenever the task has a repos subtree, not only when a forge
     # token is configured: a deployment cloning public repositories has no
-    # token and still needs the helper. `.developer` keeps its place first on
+    # token and still needs the helper. `dev_bin` keeps its place first on
     # the prepend; the composition below only appends.
     repos_root = _user_repos_dir(ctx)
     if repos_root is not None:
         _install_istota_dev(config, dev, dev_bin, repos_root)
         env.setdefault("ISTOTA_PATH_PREPEND", str(dev_bin))
-    else:
-        _remove_istota_dev(dev_bin)
 
     # --- The exec transport -----------------------------------------------
     #
     # Independent of the forge tokens above: a deployment routing builds into
     # the devbox does so whether or not it has a forge configured. So the PATH
-    # entry is composed rather than assigned, and `.developer` stays first —
+    # entry is composed rather than assigned, and `dev_bin` stays first —
     # the forge wrappers win any name collision with a shim.
     shim_path = _install_exec_transport(ctx, dev, dev_bin)
     if shim_path:

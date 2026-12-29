@@ -345,7 +345,7 @@ class TestForgeCliPathPrepend:
 
     @staticmethod
     def _dev_bin_entries(path_value, temp_dir):
-        """PATH entries under the task's .developer, matched by realpath.
+        """PATH entries that are a task's directory in .developer, by realpath.
 
         /var is a symlink to /private/var on macOS, so comparing the strings
         the hook emitted against a resolved expectation fails for a reason
@@ -354,7 +354,7 @@ class TestForgeCliPathPrepend:
         target = os.path.realpath(temp_dir / "alice" / ".developer")
         return [
             e for e in path_value.split(os.pathsep)
-            if e and os.path.realpath(e) == target
+            if e and os.path.dirname(os.path.realpath(e)) == target
         ]
 
     def test_developer_dir_is_on_the_models_path(self, dev_config):
@@ -366,7 +366,12 @@ class TestForgeCliPathPrepend:
         claude_env, _ = _run_task(dev_config)
         entries = claude_env["PATH"].split(os.pathsep)
         target = os.path.realpath(dev_config.temp_dir / "alice" / ".developer")
-        assert os.path.realpath(entries[0]) == target
+        assert os.path.dirname(os.path.realpath(entries[0])) == target
+
+    def test_the_tasks_own_directory_is_gone_when_it_ends(self, dev_config):
+        claude_env, _ = _run_task(dev_config)
+        [own] = self._dev_bin_entries(claude_env["PATH"], dev_config.temp_dir)
+        assert not os.path.exists(own)
 
     def test_developer_dir_is_absent_from_the_proxy_base_env(self, dev_config):
         """The finding this whole ordering exists to prevent."""

@@ -110,6 +110,7 @@ from .image_attachments import (
 from istota.sandbox.shell_exec import pipefail_env
 from istota.sandbox.attachment_source import copy_fd, open_attachment, write_copy
 from istota.transport.web.room_uploads import ATTACHMENTS_DIR as SHARED_ATTACHMENTS_DIR
+from istota.sandbox.developer_dir import remove_task_developer_dir, task_developer_dir
 from istota.sandbox.developer_scope import DeveloperScope, developer_scope, may_develop
 from istota.sandbox.forge_cli import FORGES
 from istota.sandbox.host_paths import workspace_roots
@@ -10417,6 +10418,7 @@ def execute_task(
     # is inside this try. An exception there returns without the stack ever
     # being entered, leaking the directory until the next daemon start.
     _task_cg = None
+    _developer_dir = task_developer_dir(user_temp_dir, task)
 
     try:
         if event_writer is not None:
@@ -11004,6 +11006,8 @@ def execute_task(
         if _task_cg is not None:
             _release_task_cgroup(task.id, _task_cg)
         return False, f"Execution error: {e}", None, None
+    finally:
+        remove_task_developer_dir(_developer_dir)
 
 
 def execute_task_interactive(

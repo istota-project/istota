@@ -23,6 +23,7 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
+from istota.lib.atomic_write import write_text_atomic
 from istota.lib.egress_log import append_refusal
 from istota.sandbox import net_guard, peer_process
 from istota.sandbox.unix_server import UnixSocketServer, arm_until, drain_queued
@@ -310,9 +311,11 @@ def _sni_matches(server_name: str | None, host: str) -> bool:
 
 
 def write_bridge_script(path: Path) -> None:
-    """Write the TCP-to-Unix bridge script to the given path."""
-    path.write_text(BRIDGE_SCRIPT)
-    path.chmod(0o700)
+    """Write the TCP-to-Unix bridge script to the given path.
+
+    Replaced whole, since the user's other tasks start from the same file.
+    """
+    write_text_atomic(path, BRIDGE_SCRIPT, mode=0o700)
 
 
 class NetworkProxy:

@@ -43,10 +43,11 @@ from istota.config import (
 from istota.credentials.forge_accounts import CommitIdentity
 from istota.sandbox.forge_cli import EXIT_CREDENTIAL, EXIT_MISCONFIGURED
 from istota.skills.developer import istota_dev, setup_env
-from tests.support.developer import scope_for
+from tests.support.developer import dev_bin, scope_for
 from tests.support.host_stubs import write_stub
 
 SHIM_DIR_NAME = "exec-shims"
+TASK_ID = 7
 
 
 class _Ctx:
@@ -57,11 +58,12 @@ class _Ctx:
     skill index.
     """
 
-    def __init__(self, config, user_temp_dir: Path, user_id: str = "alice", commit_identity=None):
+    def __init__(self, config, user_temp_dir: Path, user_id: str = "alice", commit_identity=None,
+                 task_id: int = TASK_ID):
         self.config = config
         self.user_temp_dir = str(user_temp_dir)
         self.task = db.Task(
-            id=7, prompt="work on repo x", user_id=user_id,
+            id=task_id, prompt="work on repo x", user_id=user_id,
             source_type="talk", status="running", conversation_token="room-1",
         )
         self.developer = scope_for(config, user_id)
@@ -94,8 +96,12 @@ def _run_hook(config: Config, tmp_path: Path, user_id: str = "alice") -> tuple[d
     return env, user_temp
 
 
+def dev_bin_of(user_temp: Path) -> Path:
+    return dev_bin(user_temp, TASK_ID)
+
+
 def _shim_dir(user_temp: Path) -> Path:
-    return user_temp / ".developer" / SHIM_DIR_NAME
+    return dev_bin_of(user_temp) / SHIM_DIR_NAME
 
 
 class TestTheCorrectedGate:
@@ -127,21 +133,7 @@ class TestTheCorrectedGate:
         _, user_temp = _run_hook(config, tmp_path)
 
         assert not _shim_dir(user_temp).exists()
-        assert not (user_temp / ".developer" / "devbox-exec").exists()
-
-    def test_a_shim_left_behind_by_a_previous_task_is_removed(self, tmp_path):
-        """`user_temp_dir` persists across tasks. A command taken out of
-        `shim_commands` — or a deployment that turned its devbox off — must
-        not leave a file on the model's PATH that still execs the client, since
-        the shell resolves by name and nothing else would notice."""
-        config = _make_config(tmp_path)
-        _, user_temp = _run_hook(config, tmp_path)
-        assert (_shim_dir(user_temp) / "cargo").is_file()
-
-        config.devbox.enabled = False
-        _run_hook(config, tmp_path)
-
-        assert not (_shim_dir(user_temp) / "cargo").exists()
+        assert not (dev_bin_of(user_temp) / "devbox-exec").exists()
 
     def test_a_user_with_no_devbox_gets_no_shims(self, tmp_path):
         """#1512: on an install where somebody else has a devbox."""
@@ -152,16 +144,6 @@ class TestTheCorrectedGate:
         assert not _shim_dir(user_temp).exists()
         assert SHIM_DIR_NAME not in env.get("ISTOTA_PATH_PREPEND", "")
 
-    def test_a_user_taken_off_the_list_loses_their_shims(self, tmp_path):
-        config = _make_config(tmp_path)
-        _, user_temp = _run_hook(config, tmp_path)
-        assert (_shim_dir(user_temp) / "node").is_file()
-
-        config.devbox.users = ["bob"]
-        _run_hook(config, tmp_path)
-
-        assert not (_shim_dir(user_temp) / "node").exists()
-
     def test_a_listed_user_keeps_the_shims_with_no_socket(self, tmp_path):
         """Configuration, never availability: a stopped devbox has to fail at
         the shim, not move the build out of the container."""
@@ -169,17 +151,6 @@ class TestTheCorrectedGate:
 
         _, user_temp = _run_hook(config, tmp_path)
 
-        assert (_shim_dir(user_temp) / "npm").is_file()
-
-    def test_narrowing_the_list_removes_the_shim_it_dropped(self, tmp_path):
-        config = _make_config(tmp_path)
-        _, user_temp = _run_hook(config, tmp_path)
-        assert (_shim_dir(user_temp) / "yarn").is_file()
-
-        config.developer.container.shim_commands = ["npm"]
-        _run_hook(config, tmp_path)
-
-        assert not (_shim_dir(user_temp) / "yarn").exists()
         assert (_shim_dir(user_temp) / "npm").is_file()
 
 
@@ -241,9 +212,9 @@ class TestWhatIsOnPath:
         env, user_temp = _run_hook(config, tmp_path)
 
         entries = env["ISTOTA_PATH_PREPEND"].split(os.pathsep)
-        assert entries == [str(user_temp / ".developer"), str(_shim_dir(user_temp))]
-        assert (user_temp / ".developer" / "gh").is_file()
-        assert (user_temp / ".developer" / "glab").is_file()
+        assert entries == [str(dev_bin_of(user_temp)), str(_shim_dir(user_temp))]
+        assert (dev_bin_of(user_temp) / "gh").is_file()
+        assert (dev_bin_of(user_temp) / "glab").is_file()
 
     def test_the_path_entry_arrives_with_no_forge_token_configured(self, tmp_path):
         """A deployment routing builds into the devbox does so whether or not it
@@ -255,7 +226,7 @@ class TestWhatIsOnPath:
         env, user_temp = _run_hook(config, tmp_path)
 
         entries = env["ISTOTA_PATH_PREPEND"].split(os.pathsep)
-        assert entries == [str(user_temp / ".developer"), str(_shim_dir(user_temp))]
+        assert entries == [str(dev_bin_of(user_temp)), str(_shim_dir(user_temp))]
 
 
 class TestBothPathsAreBakedIn:
@@ -273,7 +244,7 @@ class TestBothPathsAreBakedIn:
         _, user_temp = _run_hook(config, tmp_path)
 
         body = (_shim_dir(user_temp) / "npm").read_text()
-        client = user_temp / ".developer" / "devbox-exec"
+        client = dev_bin_of(user_temp) / "devbox-exec"
         socket = istota_config.exec_socket_path(config, "alice")
         assert str(client) in body
         assert str(socket) in body
@@ -367,7 +338,7 @@ class TestStdinAndArguments:
 
         # Replace the client with something that reports its own argv, so the
         # shim's branch is what is under test rather than the transport.
-        client = user_temp / ".developer" / "devbox-exec"
+        client = dev_bin_of(user_temp) / "devbox-exec"
         client.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
         client.chmod(0o755)
 
@@ -401,7 +372,7 @@ class TestTheCopiedFiles:
             ("devbox-exec", "devbox/exec_client.py"),
             ("devbox_exec_protocol.py", "devbox/exec_protocol.py"),
         ):
-            copied = (user_temp / ".developer" / name).read_text()
+            copied = (dev_bin_of(user_temp) / name).read_text()
             assert copied == (source_dir / source).read_text(), f"{name} drifted"
 
     def test_the_protocol_module_keeps_its_import_name(self, tmp_path):
@@ -412,77 +383,55 @@ class TestTheCopiedFiles:
 
         _, user_temp = _run_hook(config, tmp_path)
 
-        assert (user_temp / ".developer" / "devbox_exec_protocol.py").is_file()
+        assert (dev_bin_of(user_temp) / "devbox_exec_protocol.py").is_file()
 
     def test_the_client_is_executable(self, tmp_path):
         config = _make_config(tmp_path)
 
         _, user_temp = _run_hook(config, tmp_path)
 
-        mode = (user_temp / ".developer" / "devbox-exec").stat().st_mode
+        mode = (dev_bin_of(user_temp) / "devbox-exec").stat().st_mode
         assert mode & stat.S_IXUSR
 
 
-class TestConcurrentTasksForOneUser:
-    """The worker pool is *threads in one process*, and they share `user_temp_dir`.
+def _files(root: Path) -> dict[str, tuple[int, bytes]]:
+    return {str(path.relative_to(root)): (path.stat().st_mode, path.read_bytes())
+            for path in root.rglob("*") if path.is_file()}
 
-    A temp name keyed on the pid is therefore the same name for both, and a
-    sweep that unlinked everything outside `keep` would take the other writer's
-    in-flight file. Either way `_install_exec_transport` catches the OSError and
-    returns "", so the loser's whole `setup_env` output is discarded by
-    `dispatch_setup_env_hooks` — no shims and no credential helper — and its
-    `npm ci` runs host-side and 403s at the CONNECT proxy. That reads as a flaky
-    network, which is the symptom this feature exists to remove.
-    """
 
-    def test_two_threads_writing_at_once_both_get_their_shims(self, tmp_path):
-        import threading
+class TestTasksOfOneUserAtTheSameTime:
+    """They share `.developer` and run as threads in one process."""
 
+    def test_a_task_with_nothing_of_its_own_leaves_anothers_files(self, tmp_path):
         config = _make_config(tmp_path)
-        user_temp = tmp_path / "temp" / "alice"
-        user_temp.mkdir(parents=True)
+        config.developer.gitlab_token = "t" * 20
+        config.developer.gitlab_url = "https://gitlab.example.com"
+        _, user_temp = _run_hook(config, tmp_path)
+        before = _files(dev_bin_of(user_temp))
+        assert {"git-credential-helper", "glab", "istota-dev", "devbox-exec",
+                f"{SHIM_DIR_NAME}/npm"} <= set(before)
 
-        start = threading.Barrier(6)
-        failures: list[BaseException] = []
+        config.developer.gitlab_token = ""
+        config.devbox.enabled = False
+        other = _Ctx(config, user_temp, task_id=TASK_ID + 1)
+        other.developer = None
+        setup_env(other)
 
-        def _work():
-            try:
-                start.wait(timeout=10)
-                for _ in range(4):
-                    env = setup_env(_Ctx(config, user_temp))
-                    # The shim directory, not just the key: `.developer`
-                    # is on the prepend for every admin task now, so the key
-                    # alone no longer shows the shim install succeeded.
-                    entries = env.get("ISTOTA_PATH_PREPEND", "").split(os.pathsep)
-                    if str(_shim_dir(user_temp)) not in entries:
-                        raise AssertionError("the hook returned no shim PATH entry")
-            except BaseException as exc:  # noqa: BLE001 - reported, not swallowed
-                failures.append(exc)
+        assert _files(dev_bin_of(user_temp)) == before
+        assert not _files(dev_bin(user_temp, TASK_ID + 1))
 
-        threads = [threading.Thread(target=_work) for _ in range(6)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=30)
-
-        assert not failures, failures
-        for command in config.developer.container.shim_commands:
-            assert (_shim_dir(user_temp) / command).is_file(), command
-
-    def test_a_sweep_leaves_another_writers_temp_file_alone(self, tmp_path):
-        """Directly, rather than by winning a race: a dot-prefixed file in the
-        shim directory is somebody's half-written shim."""
-        from istota.skills.developer import _remove_shims
-
+    def test_a_rerun_of_one_attempt_starts_from_nothing(self, tmp_path):
+        """A daemon that dies takes nothing away, and the attempt runs again
+        under its number, maybe after a setting changed."""
         config = _make_config(tmp_path)
         _, user_temp = _run_hook(config, tmp_path)
-        in_flight = _shim_dir(user_temp) / ".npm.abc123"
-        in_flight.write_text("half a shim")
+        assert (_shim_dir(user_temp) / "cargo").is_file()
 
-        _remove_shims(_shim_dir(user_temp), keep={"npm"})
+        config.developer.container.shim_commands = ["npm"]
+        _run_hook(config, tmp_path)
 
-        assert in_flight.is_file()
         assert not (_shim_dir(user_temp) / "cargo").exists()
+        assert (_shim_dir(user_temp) / "npm").is_file()
 
 
 class TestItContactsNothing:
@@ -534,7 +483,7 @@ class TestTheRepositoryHelper:
         user_temp.mkdir(parents=True, exist_ok=True)
         ctx = _Ctx(config, user_temp)
         ctx.developer = scope_for(config, "alice", admin)
-        return setup_env(ctx), user_temp / ".developer"
+        return setup_env(ctx), dev_bin_of(user_temp)
 
     def test_the_helper_and_its_config_are_written_at_their_modes(self, tmp_path):
         _, dev_bin = self._hook(tmp_path)
@@ -599,10 +548,7 @@ class TestTheRepositoryHelper:
             f"no bare clone at {env['DEVELOPER_REPOS_DIR']}/acme/widget.git"
         )
 
-    def test_a_non_admin_gets_no_helper_and_a_stale_one_is_removed(self, tmp_path):
-        _, dev_bin = self._hook(tmp_path)
-        assert (dev_bin / "istota-dev").is_file()
-
+    def test_a_non_admin_gets_no_helper(self, tmp_path):
         env, dev_bin = self._hook(tmp_path, admin=False)
 
         assert not (dev_bin / "istota-dev").exists()
@@ -614,22 +560,6 @@ class TestTheRepositoryHelper:
         _, dev_bin = self._hook(tmp_path, gitlab_url=f"https://bot:{secret}@[::1")
 
         assert secret not in (dev_bin / "istota-dev.json").read_text()
-
-    def test_wrappers_left_by_a_token_configured_task_are_removed(self, tmp_path):
-        """`.developer` is on PATH whenever there is a repos subtree, so a
-        wrapper from an earlier task must not stay reachable once the tokens
-        are gone."""
-        _, dev_bin = self._hook(
-            tmp_path, gitlab_token="t" * 20, gitlab_url="https://gitlab.example.com",
-        )
-        names = ("gh", "glab", "tea", "github-api", "gitlab-api", "forge-policy.json")
-        assert all((dev_bin / name).is_file() for name in names)
-
-        env, dev_bin = self._hook(tmp_path, gitlab_token="")
-
-        assert not [name for name in names if (dev_bin / name).exists()]
-        assert (dev_bin / "istota-dev").is_file()
-        assert env["ISTOTA_PATH_PREPEND"].split(os.pathsep) == [str(dev_bin)]
 
 
 class TestTheGitCredentialHelpers:
@@ -669,7 +599,7 @@ class TestTheGitCredentialHelpers:
         config.developer.gitea_token = "t"
         env, user_temp = _run_hook(config, tmp_path)
         assert "GIT_CONFIG_COUNT" not in env
-        assert not (user_temp / ".developer/git-credential-helper-gitea").exists()
+        assert not (dev_bin_of(user_temp) / "git-credential-helper-gitea").exists()
 
 
 class TestTheInstalledTea:
@@ -692,7 +622,7 @@ echo "$*|$GITEA_INSTANCE_URL|$GITEA_TOKEN|$XDG_CONFIG_HOME"
             env={"PATH": env["ISTOTA_PATH_PREPEND"] + os.pathsep + os.environ["PATH"],
                  "HOME": str(tmp_path), "ISTOTA_SKILL_PROXY_SOCK": str(tmp_path / "no-socket")},
         )
-        return proc, user_temp / ".developer"
+        return proc, dev_bin_of(user_temp)
 
     def test_it_runs_with_the_account_and_the_seeded_config(self, tmp_path):
         proc, dev_bin = self._run(

@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Literal
 
 from . import credential_shim
 from .bind_launcher import FD_PLACEHOLDER
+from .developer_dir import DEVELOPER_DIR_NAME
 from .host_paths import linked_resource_parts
 from .user_scope import ROOM_NOTES_WITHHELD, is_within, scoped_user_dir
 
@@ -633,7 +634,7 @@ def build_mount_plan(
     # native file tools. `always_deny` is what carries it through the
     # projection; `require_dir` is what keeps the argv unchanged, since the
     # render's own skip is `exists()` and this site's used to be `is_dir()`.
-    dev_dir = user_temp_dir.resolve() / ".developer"
+    dev_dir = user_temp_dir.resolve() / DEVELOPER_DIR_NAME
     _ro(dev_dir, "developer_dir", user_data=True, always_deny=True, require_dir=True)
 
     # The framework credential shim's directory, on exactly the rule above.
@@ -1074,7 +1075,7 @@ def render_bwrap_argv(
         # /listen() completes within a few ms of Python startup. On the rare
         # cold-start race the command's own connection retry recovers.
         from .network_proxy import BRIDGE_PORT
-        bridge_path = str(user_temp_dir.resolve() / ".developer" / "net-bridge")
+        bridge_path = str(user_temp_dir.resolve() / DEVELOPER_DIR_NAME / "net-bridge")
         sock_path = str(net_proxy_sock)
         trust_env = "".join(shlex.quote(f"{key}={value}") + " " for key, value in (sandbox_env or {}).items())
         shell_cmd = (
