@@ -1300,9 +1300,9 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # `read:org` for an org repo, and `workflow` only if the bot must touch Actions
 # workflow files).
 #
-# One instance per forge and user. An account has one URL, `gitlab_url` and
-# `github_url` below are what the form starts with and what a user without an
-# account reads public repositories from, and everything a task gets derives from
+# One instance per forge and user. An account has one URL, the forge URLs
+# below are what the form starts with and what a user without an account
+# reads public repositories from, and everything a task gets derives from
 # that one URL: the CONNECT allowlist gets one host per forge, the git credential helpers install under a per-host
 # `credential.{host}.helper` key, and the wrapper points `GITLAB_HOST` /
 # `GH_HOST` at that one host. A repository on a *second* GitLab or GitHub
@@ -1313,13 +1313,13 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # An account on a server with a private address needs a grant from you:
 # `[private_hosts] "git.example.com" = ["developer"]`, unless it is the host here.
 #
-# Neither URL may carry userinfo (`https://user:secret@host`): both reach the
+# No forge URL may carry userinfo (`https://user:secret@host`): each reaches the
 # task's sandbox as written, so the config fails to load rather than hand the
 # credential to every developer task.
 #
-# `git` itself is not wrapped and knows nothing about either forge: public
+# `git` itself is not wrapped and knows nothing about a forge: public
 # reads work against any allowlisted host, authenticated pushes only against
-# the servers of the user's two accounts, and no policy gates git at all. Force-push
+# the servers of the user's own accounts, and no policy gates git at all. Force-push
 # protection belongs to the forge's branch rules, for the same reason
 # `pr merge` is left un-denied here.
 
@@ -1329,6 +1329,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #
 # gitlab_url = "https://gitlab.com"                 # your GitLab, which users connect to unless they name another
 # github_url = "https://github.com"                 # your GitHub, or GitHub Enterprise
+# gitea_url = ""                                    # your Gitea or Forgejo; the account is a user's own
 #
 # # Retired: the account of a user has these now (Settings > Connections). Where a
 # # token is still set and its URL is https, the daemon copies it once, with the
@@ -1345,14 +1346,15 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # github_reviewer = ""
 #
 # # Extend or puncture the forge CLI deny list, which lives in code. Write an
-# # entry as you would type it; one with no binary name applies to both CLIs.
+# # entry as you would type it; one with no binary name applies to every CLI.
 # forge_cli_extra_denied = ["gh pr merge"]           # refuse these too
 # forge_cli_permit = ["gh repo delete"]              # turn a baseline guard off
 #
 # # Where the real binaries live. The Ansible role renders these from what it
-# # installed; set them by hand if gh or glab is somewhere else.
+# # installed; set them by hand if one is somewhere else.
 # gh_bin_path = "/usr/local/bin/gh"
 # glab_bin_path = "/usr/local/bin/glab"
+# tea_bin_path = "/usr/local/bin/tea"
 #
 # # Author credit appended to every commit message the bot writes. This is the
 # # only trailer the `commit` skill permits; nothing else is ever appended.

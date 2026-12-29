@@ -30,7 +30,6 @@ from istota.credentials.forge_accounts import (
 from istota.maintenance import removal_archive
 from istota.sandbox import service_http
 from istota.sandbox.developer_scope import Owner
-from istota.sandbox.forge_cli import FORGES
 
 KEY = "deadbeef" * 8
 OTHER_KEY = "0badcafe" * 8
@@ -72,7 +71,11 @@ def config(tmp_path):
             gitlab_reviewer="operator-lab-reviewer", gitlab_reviewer_id="4242",
             github_url="https://github.com", github_token="operator-github-token",
             github_username="operator-hub", github_default_owner="operator-org",
-            github_reviewer="operator-hub-reviewer", author_credit="Co-Authored-By: Istota",
+            github_reviewer="operator-hub-reviewer",
+            # A file cannot set these four, so only a hand-made config has them.
+            gitea_token="operator-tea-token", gitea_username="operator-tea",
+            gitea_default_owner="operator-team", gitea_reviewer="operator-tea-reviewer",
+            author_credit="Co-Authored-By: Istota",
         ),
     )
     db.init_db(cfg.db_path)
@@ -175,7 +178,7 @@ class TestStorage:
         with db.get_db(config.db_path) as conn:
             conn.execute(
                 "INSERT INTO forge_accounts (owner_kind, owner_id, name, sealed, updated_by) "
-                "VALUES ('user', 'bob', 'gitea', ?, 'bob')", (store.seal(json.dumps(FIELDS)),))
+                "VALUES ('user', 'bob', 'sourcehut', ?, 'bob')", (store.seal(json.dumps(FIELDS)),))
         assert load_accounts(config, BOB) == {}
 
     def test_deleting_takes_one_forge_also_an_unreadable_one(self, config, monkeypatch):
@@ -282,7 +285,9 @@ class TestTheAddress:
         assert self._url(config, "https://git.lan").reason == "private_address"
 
     def test_the_operators_own_forge_needs_no_grant_for_that_forge_alone(self, config):
-        assert self._url(config, "https://forge.internal", forge="github").reason == "private_address"
+        # Gitea has no address of the operator's here, which grants nothing.
+        for forge in ("github", "gitea"):
+            assert self._url(config, "https://forge.internal", forge=forge).reason == "private_address"
         # Any other port would open that one to the task's shell.
         assert self._url(config, "https://forge.internal:5432").reason == "private_address"
         _save(config, url="https://forge.internal:443/git")
@@ -292,14 +297,15 @@ class TestTheAddress:
         _save(config, url="https://down.example.com")
         assert load_accounts(config, BOB)["gitlab"].url == "https://down.example.com"
 
-    def test_two_forges_cannot_share_a_server(self, config):
-        _save(config, url="https://git.example.com/lab")
-        error = _refused(config, forge="github", url="https://git.example.com:443/hub")
+    @pytest.mark.parametrize("first, second", list(itertools.permutations(CONNECTABLE, 2)))
+    def test_two_forges_cannot_share_a_server(self, config, first, second):
+        _save(config, first, url="https://git.example.com/one")
+        error = _refused(config, forge=second, url="https://git.example.com:443/two")
         assert (error.reason, error.field) == ("host_taken", "url")
-        _save(config, "github", url="https://git.example.com:8443")
+        _save(config, second, url="https://git.example.com:8443")
         # One's own row is not another forge, and another owner's is not one's own.
-        _save(config, url="https://git.example.com/other")
-        _save(config, "github", owner=Owner("user", "alice"))
+        _save(config, first, url="https://git.example.com/other")
+        _save(config, second, owner=Owner("user", "alice"))
 
 
 class TestTheOtherFields:
@@ -329,13 +335,10 @@ class TestTheOtherFields:
 
     def test_only_known_fields_and_forges(self, config):
         assert _refused(config, surprise=TOKEN).reason == "unknown_field"
-        for forge in ("gitea", "commit_identity", ""):
+        for forge in ("sourcehut", "commit_identity", ""):
             assert _refused(config, forge=forge).reason == "unknown_forge"
             with db.get_db(config.db_path) as conn, pytest.raises(ForgeAccountError):
                 delete_account(conn, config, BOB, forge, actor="bob")
-
-    def test_what_can_be_connected_is_in_the_forge_table(self):
-        assert set(CONNECTABLE) == {"gitlab", "github"} <= {forge.name for forge in FORGES}
 
 
 class TestTheCommitIdentity:
@@ -374,6 +377,7 @@ class TestTheCommitIdentity:
 OPERATOR_ACCOUNT = (
     "gitlab_token", "gitlab_username", "gitlab_default_namespace", "gitlab_reviewer",
     "gitlab_reviewer_id", "github_token", "github_username", "github_default_owner", "github_reviewer",
+    "gitea_token", "gitea_username", "gitea_default_owner", "gitea_reviewer",
 )
 
 _STATES = {
@@ -389,9 +393,11 @@ _STATES = {
 
 
 class TestTheOverlay:
-    @pytest.mark.parametrize("gitlab, github", list(itertools.product(_STATES, _STATES)))
-    def test_nothing_of_the_operators_account_survives_and_the_addresses_do(self, config, gitlab, github):
-        states = {"gitlab": gitlab, "github": github}
+    @pytest.mark.parametrize("gitlab, github, gitea", list(itertools.product(_STATES, repeat=3)))
+    def test_nothing_of_the_operators_account_survives_and_the_addresses_do(
+        self, config, gitlab, github, gitea,
+    ):
+        states = {"gitlab": gitlab, "github": github, "gitea": gitea}
         accounts = {forge: made for forge, state in states.items() if (made := _STATES[state](forge))}
         before = dataclasses.asdict(config.developer)
         overlaid = with_forge_accounts(config, accounts)
@@ -401,15 +407,16 @@ class TestTheOverlay:
         for key in OPERATOR_ACCOUNT:
             assert after[key] != before[key], key
         for forge, state in states.items():
-            owner_key = {"gitlab": "gitlab_default_namespace", "github": "github_default_owner"}[forge]
+            owner_key = "gitlab_default_namespace" if forge == "gitlab" else f"{forge}_default_owner"
             read = tuple(after[key] for key in (
                 f"{forge}_url", f"{forge}_token", f"{forge}_username", owner_key, f"{forge}_reviewer"))
             assert read == {
                 "whole": (f"https://{forge}.example.com", f"{forge}-mine", "mine-user", "mine-owner", "mine-reviewer"),
                 "token alone": (f"https://{forge}.example.com", f"{forge}-mine", "", "", ""),
             }.get(state, (before[f"{forge}_url"], "", "", "", ""))
+            assert f"{forge}-mine" not in repr(overlaid.developer)
         # The rest is the operator's, and the config passed in is not changed.
-        changed = {*OPERATOR_ACCOUNT, "gitlab_url", "github_url"}
+        changed = {*OPERATOR_ACCOUNT, "gitlab_url", "github_url", "gitea_url"}
         assert {k: v for k, v in after.items() if k not in changed} == {
             k: v for k, v in before.items() if k not in changed}
         assert dataclasses.asdict(config.developer) == before

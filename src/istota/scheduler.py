@@ -138,6 +138,7 @@ from istota.credentials.forge_accounts import (
     load_accounts,
     with_forge_accounts,
 )
+from istota.sandbox.forge_cli import FORGES
 from istota.sandbox.shell_exec import SIGPIPE_EXIT, SIGPIPE_NOTE, is_sigpipe_failure
 from .skills.briefing import (
     get_briefings_for_user,
@@ -3155,7 +3156,7 @@ def _execute_skill_task(
         config, None, task.user_id, reach.withheld if reach.public else frozenset())
     # The env below is built from the whole index, so a skill that asks for no
     # forge token would be handed the user's.
-    wants_token = {"GITLAB_TOKEN", "GITHUB_TOKEN"} & {
+    wants_token = {f"{forge.name.upper()}_TOKEN" for forge in FORGES} & {
         spec.var for spec in skill_index[skill_name].env_specs}
     accounts = load_accounts(config, developer.owner) if developer and wants_token else {}
     ctx = EnvContext(

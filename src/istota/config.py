@@ -55,6 +55,7 @@ from istota.mail.outbound_policy import (
     VALID_POLICIES as OUTBOUND_APPROVAL_POLICIES,
     below_floor as below_outbound_floor,
 )
+from istota.sandbox.forge_cli import FORGES
 from istota.sandbox.net_guard import is_listed, is_wildcard_host, normal_host
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
 from istota.sandbox.vpn_route import ALL_HOSTS, DEFAULT_EXIT, DIRECT_MARK, MAX_EXIT_RELAYS, Place, VpnRoute
@@ -1598,7 +1599,7 @@ class ContainerConfig:
 
 @dataclass
 class DeveloperConfig:
-    """Developer skill configuration for git + GitLab/GitHub workflows."""
+    """Developer skill configuration for git and the forges of `forge_cli.FORGES`."""
     enabled: bool = False
     # Base directory for repo clones/worktrees. **A per-user root**: the daemon
     # derives `{repos_dir}/{user_id}` (`executor.get_user_repos_dir`) and
@@ -1631,17 +1632,24 @@ class DeveloperConfig:
     github_username: str = ""     # GitHub username for HTTPS auth (defaults to x-access-token if empty)
     github_default_owner: str = ""  # Default org/user for resolving short repo names
     github_reviewer: str = ""     # GitHub username to request as PR reviewer
+    # Gitea or Forgejo, which has no public default. An account of the user's own
+    # fills in the four below the address; a file cannot (`_NOT_CONFIGURATION`).
+    gitea_url: str = ""
+    gitea_token: str = field(default="", repr=False)
+    gitea_username: str = ""
+    gitea_default_owner: str = ""
+    gitea_reviewer: str = ""
     # Set by the loader from [private_hosts]: the private addresses a user's own
-    # Git account may name, in Settings > Connections. The two URLs above need no
+    # Git account may name, in Settings > Connections. The forge URLs above need no
     # grant, each on its own port.
     private_hosts: list[str] = field(default_factory=list)
     author_credit: str = ""       # Appended to every commit message (e.g., "Co-Authored-By: Name <email>")
-    # Forge CLI wrapper (src/istota/sandbox/forge_cli.py). The real `gh` and `glab`
-    # run behind a wrapper that injects the token and checks the argv against
-    # a policy. The policy is code-owned rather than config-owned because it
+    # Forge CLI wrapper (src/istota/sandbox/forge_cli.py). The real `gh`, `glab`
+    # and `tea` run behind a wrapper that injects the token and checks the argv
+    # against a policy. The policy is code-owned rather than config-owned because it
     # is a safety default, not a preference; these two knobs extend and
     # puncture it. Entries are written as they would be typed —
-    # "gh repo view" — and an entry with no binary name applies to both.
+    # "gh repo view" — and an entry with no binary name applies to all.
     forge_cli_extra_denied: list[str] = field(default_factory=list)
     # Removes a baseline entry. Documented as turning off an accident guard,
     # because that is what it does. An entry matching no baseline rule and no
@@ -1661,6 +1669,7 @@ class DeveloperConfig:
     # rendered value being relied on.
     gh_bin_path: str = "/usr/local/bin/gh"
     glab_bin_path: str = "/usr/local/bin/glab"
+    tea_bin_path: str = "/usr/local/bin/tea"
     # Devbox credential proxy. See src/istota/devbox/proxy.py + the
     # `devbox-credential-proxy` spec for the design. For a user in
     # [devbox] forge_users it answers two things for the container: a git
@@ -5057,6 +5066,12 @@ _NOT_CONFIGURATION = frozenset({
     # Set by `_settle_private_hosts`. The fold pops an old key before the walk,
     # so the walk's rejection never sees one and the old spelling still grants.
     *(f"{consumer}.private_hosts" for consumer in PRIVATE_HOST_CONSUMERS),
+    # Filled in from the user's own Git account. GitLab's and GitHub's stay
+    # settable only so that an older install's can still be copied to its users.
+    "developer.gitea_token",
+    "developer.gitea_username",
+    "developer.gitea_default_owner",
+    "developer.gitea_reviewer",
     # The resolved providers and the unconfigured brain kinds, built at load.
     "brain.provider_specs",
     "brain.unconfigured",
@@ -8432,13 +8447,12 @@ def _validate_whatsapp(config: Config) -> None:
 
 
 def forge_url_errors(config: "Config") -> list[str]:
-    """Structural errors in `developer.gitlab_url` / `github_url` (ISSUE-620).
+    """Structural errors in the forges' `developer.<forge>_url` (ISSUE-620).
 
-    Both reach the sandbox verbatim, through `forge-policy.json` and the
-    manifest's `GITLAB_URL` / `GITHUB_URL`, so userinfo in either is a
-    credential every admin task with the developer skill can read. Checked
-    whether or not the skill is enabled. Each error names the key, never the
-    value.
+    Each reaches the sandbox verbatim, through `forge-policy.json` and the
+    manifest's `<FORGE>_URL`, so userinfo in one is a credential every task
+    with the developer skill can read. Checked whether or not the skill is
+    enabled. Each error names the key, never the value.
 
     An http(s) scheme and a host are required as well, because without the
     `//` authority `urlsplit` puts `oauth2:<token>@host` in the path, where
@@ -8446,7 +8460,8 @@ def forge_url_errors(config: "Config") -> list[str]:
     refuses nothing that connects today.
     """
     errors: list[str] = []
-    for key, token_key in (("gitlab_url", "gitlab_token"), ("github_url", "github_token")):
+    for forge in FORGES:
+        key, token_key = f"{forge.name}_url", f"developer.{forge.name}_token"
         url = getattr(config.developer, key, "")
         if not url:
             continue
@@ -8458,9 +8473,11 @@ def forge_url_errors(config: "Config") -> list[str]:
             errors.append(f"developer.{key} is not a parseable URL")
             continue
         if "@" in parts.netloc:
+            settable = token_key not in _NOT_CONFIGURATION
+            place = token_key if settable else "a Git account in Settings > Connections"
             errors.append(
                 f"developer.{key} must not carry userinfo; put the credential "
-                f"in developer.{token_key} and rotate it"
+                f"in {place} and rotate it"
             )
         elif parts.scheme not in ("http", "https") or not hostname:
             errors.append(f"developer.{key} must be an http(s) URL with a host")

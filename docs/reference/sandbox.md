@@ -166,7 +166,7 @@ With `[security.network] enabled = true`, the default, the sandbox has no networ
 |---|---|
 | `pypi.org`, `files.pythonhosted.org` | `allow_pypi = true`, the default |
 | Each entry of `extra_hosts`, at the port it names | In every task |
-| The hosts of the user's Git accounts. For a forge without one, the host of `[developer] gitlab_url` or `github_url` | The developer skill is on and authorized |
+| The hosts of the user's Git accounts. For a forge without one, the host of `[developer] gitlab_url`, `github_url` or `gitea_url` | The developer skill is on and authorized |
 | `api.github.com`, `results-receiver.actions.githubusercontent.com` | The same, with GitHub at github.com. The second serves job logs |
 | `registry.npmjs.org`, `index.crates.io`, `static.crates.io` | The developer skill is on and authorized |
 | The host of `[nextcloud] url` | The nextcloud skill is authorized |

@@ -112,11 +112,13 @@ Git repositories, forges and code review. For admins, and for users an admin [gi
 | `repos_dir` | `""` | Root of the repositories. Required for the skill. A clone is `{repos_dir}/{user_id}/{namespace}/{project}.git`, with its worktrees beside it. A task sees only `{repos_dir}/{user_id}`. The root must exist and belong to the daemon's user; the rest is created. A tree from before user directories is moved with [`repos_relocate`](../../how-to/operate/upgrade-from-an-old-release.md#if-you-set-repos_dir-by-hand) |
 | `gitlab_url` | `"https://gitlab.com"` | The GitLab instance that the form suggests, and that a task without an account reads public repositories from. An account on this host needs no [grant](core.md#private_hosts), whatever its address. A user name or password in the URL fails the load |
 | `github_url` | `"https://github.com"` | The same for GitHub |
+| `gitea_url` | `""` | The same for Gitea or Forgejo, which has no public default. A token goes in a user's account, never here |
 | `author_credit` | `""` | Text added at the end of every commit message, such as a `Co-Authored-By:` line |
 | `forge_cli_extra_denied` | `[]` | More commands that `gh` and `glab` refuse, written as typed (`"gh repo delete"`). Without a program's name it applies to both |
 | `forge_cli_permit` | `[]` | Built-in refusals to lift. Each entry removes a protection. A command's other names, such as `gh secret remove` for `gh secret delete`, need an entry of their own. One that matches no refusal gets a warning |
 | `gh_bin_path` | `"/usr/local/bin/gh"` | The real `gh`, which the [wrapper](../stack.md#files) starts. Another path is used as written. With the default, the image's `/usr/local/lib/istota_forge/gh` and then `gh` on the daemon's `PATH` are tried too |
 | `glab_bin_path` | `"/usr/local/bin/glab"` | The same for `glab` |
+| `tea_bin_path` | `"/usr/local/bin/tea"` | The same for `tea`, the Gitea and Forgejo client |
 | `worktree_reap_enabled` | `true` | Remove a worktree when all its commits are upstream, squashed and rebased ones included, it has no changed, untracked or ignored files, it is not locked, and it has been idle for the time below. Upstream is what the last developer task fetched. `git worktree lock` keeps one. Runs every `[scheduler] worktree_reap_interval` |
 | `worktree_retention_hours` | `24.0` | Idle hours before that, at least 1. This is all that protects a worktree a task is using |
 | `devbox_proxy_enabled` | `true` | Run the proxy that gives the devboxes of `[devbox] forge_users` their user's own forge tokens |

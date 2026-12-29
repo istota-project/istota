@@ -1310,7 +1310,7 @@ class TestBrokerTrustSplit:
             task_env.build_task_runtime(config, **runtime_inputs)
 
 
-def _connect_gitlab(config, monkeypatch, user="testuser"):
+def _connect_forge(config, monkeypatch, forge, user="testuser"):
     from istota import db
     from istota.credentials import forge_accounts
     from istota.sandbox import service_http
@@ -1319,14 +1319,16 @@ def _connect_gitlab(config, monkeypatch, user="testuser"):
     monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
     monkeypatch.setattr(service_http, "_resolver", lambda: lambda host, port: [])
     with db.get_db(config.db_path) as conn:
-        forge_accounts.save_account(conn, config, Owner("user", user), "gitlab",
-                                    {"url": "https://gitlab.com", "token": "fixture-forge-password"}, actor=user)
+        forge_accounts.save_account(conn, config, Owner("user", user), forge,
+                                    {"url": "https://git.example.com", "token": "fixture-forge-password"}, actor=user)
 
 
+@pytest.mark.parametrize("forge", ["gitlab", "gitea"])
 @pytest.mark.parametrize("proxy_enabled", [True, False])
 def test_broker_strips_forge_tokens_without_requiring_skill_proxy(
-    tmp_path, runtime_inputs, proxy_enabled, caplog, monkeypatch,
+    tmp_path, runtime_inputs, proxy_enabled, forge, caplog, monkeypatch,
 ):
+    token = f"{forge.upper()}_TOKEN"
     from istota import db
     from istota.credentials.broker.bindings import get_binding
     config = _config(tmp_path, skill_proxy_enabled=proxy_enabled,
@@ -1335,21 +1337,21 @@ def test_broker_strips_forge_tokens_without_requiring_skill_proxy(
     config.developer.enabled = True
     config.developer.repos_dir = str(tmp_path / "repos")
     runtime_inputs["skill_index"] = {"developer": _skill("developer", EnvSpec(
-        var="GITLAB_TOKEN", source="config", config_path="developer.gitlab_token", sensitive=True,
+        var=token, source="config", config_path=f"developer.{forge}_token", sensitive=True,
     ))}
     runtime_inputs["selected_skills"] = ["developer"]
     db.init_db(config.db_path)
-    _connect_gitlab(config, monkeypatch)
+    _connect_forge(config, monkeypatch, forge)
     with db.get_db(config.db_path) as conn:
         task_id = db.create_task(conn, user_id="testuser", prompt="test", source_type="talk", conversation_token="room-a")
         runtime_inputs["task"] = db.get_task(conn, task_id)
     runtime = task_env.build_task_runtime(config, **runtime_inputs)
     with db.get_db(config.db_path) as conn:
-        assert get_binding(conn, "testuser", "forge.gitlab") is not None
+        assert get_binding(conn, "testuser", f"forge.{forge}") is not None
     assert "placeholders cannot authenticate" in caplog.text
-    assert "GITLAB_TOKEN" not in runtime.env
+    assert token not in runtime.env
     if runtime.proxy_ctx:
-        assert "GITLAB_TOKEN" not in runtime.proxy_ctx.base_env
+        assert token not in runtime.proxy_ctx.base_env
 
 
 class TestTheGrantSnapshotJoinsTheCallersTransaction:
@@ -1686,7 +1688,8 @@ class TestAUsersOwnGitAccount:
             assert "GIT_CONFIG_COUNT" not in runtime.env
             assert "@example.com" not in repr((runtime.env, runtime.proxy_ctx.base_env))
 
-    def test_a_private_forge_needs_the_grant_or_the_operators_own_address(self):
+    @pytest.mark.parametrize("forge", ["gitlab", "gitea"])
+    def test_a_private_forge_needs_the_grant_or_the_operators_own_address(self, forge):
         def reaches(runtime, host):
             proxy = runtime.net_proxy_ctx
             assert f"{host}:443" in proxy.allowed_hosts
@@ -1695,15 +1698,16 @@ class TestAUsersOwnGitAccount:
             except network_proxy.UpstreamRefused:
                 return False
 
+        setattr(self.config.developer, f"{forge}_url", "https://forge.internal")
         self.config.developer.private_hosts = ["git.lan"]
-        self._connect("alice", url="https://git.lan")
+        self._connect("alice", forge, url="https://git.lan")
         assert reaches(self._run("alice"), "git.lan")
         # Withdrawing the grant withdraws the reach, whatever was allowed at the save.
         self.config.developer.private_hosts = []
         assert not reaches(self._run("alice"), "git.lan")
-        self._connect("bob", url="https://forge.internal")
+        self._connect("bob", forge, url="https://forge.internal")
         assert reaches(self._run("bob"), "forge.internal")
-        self._connect("alice", url="https://git.alice.example")
+        self._connect("alice", forge, url="https://git.alice.example")
         assert "git.alice.example" not in self._run("alice").net_proxy_ctx.private_hosts
 
     def test_a_limited_job_gets_no_private_host_from_an_account(self):
