@@ -20,7 +20,9 @@ extraction the web process handed to the daemon and its result, and
 (a task that could write one would make the daemon send a user's transactions
 to the model provider), and `_money_convert`, the same for a statement
 conversion, and `_mail_account_test`, a connected mail account's connection test handed over
-the same way, and `_session_log_sweep`, the same shape for the native-brain transcript sweep —
+the same way, and `_mail_probe`, the test of the bot's own mailbox (`mail/probe.py`): its
+request, and the ids of the mails it sent, which the email poll files and answers in no way
+(a task that could write one could hide a mail from the poll), and `_session_log_sweep`, the same shape for the native-brain transcript sweep —
 what the scheduler's cleanup tick reclaimed, so `runtime.session_log_dir` can
 say whether the size ceiling rather than `retention_days` is the retention in
 force — and `_room_backfill`, the scheduler's per-user marker that a minted SMS or
@@ -45,7 +47,7 @@ rows are written by the daemon, by the host-side `memory` skill CLI, by the
 Both KV tables, not only the per-user one: `skills/kv` applies this in `main`
 before it dispatches a verb, so `--shared` — which reads and writes the
 deployment-wide `shared_kv` — is covered by the same line. `_avatar_import`,
-`_session_log_sweep`, `_avatar_upload`, `_mail_account_test`, `_money_classify`, `_money_convert`, `_notification_delivery`, `_operator_persona`, `_vpn_watch` and `_config_writes` are `shared_kv` namespaces and
+`_session_log_sweep`, `_avatar_upload`, `_mail_account_test`, `_mail_probe`, `_money_classify`, `_money_convert`, `_notification_delivery`, `_operator_persona`, `_vpn_watch` and `_config_writes` are `shared_kv` namespaces and
 would otherwise be reachable; `_credential_backup`, `_credential_migration` and `_briefing_digest` are per-user namespaces.
 
 The rule is a name prefix rather than a list, so a further reserved namespace

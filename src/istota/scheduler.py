@@ -7605,6 +7605,27 @@ def poll_mail_account_test_requests(config: Config, inflight: dict) -> None:
         )
 
 
+def poll_mail_probe_requests(config: Config, inflight: dict) -> None:
+    """The `mail-probe-request` gate, the shape of the one above: the test of
+    the bot's own mailbox, which sends mail and waits for it. It also clears up
+    after a probe whose process stopped. Never raises."""
+    from istota.mail import probe
+
+    try:
+        waiting = probe.work_waiting(config)
+    except sqlite3.OperationalError as exc:
+        logger.debug("mail_probe_request_poll_skipped reason=%s", exc)
+        return
+    except Exception:  # noqa: BLE001 - a raise here takes the dispatch loop
+        logger.warning("mail_probe_request_poll_failed", exc_info=True)
+        return
+    if waiting:
+        _spawn_background_check(
+            "mail-probe-request", lambda: probe.answer_pending(config),
+            inflight, overlap_expected=True,
+        )
+
+
 def _publish_is_trusted(conn, task, job) -> bool:
     """Whether a job's published answer goes out marked trusted. Not from an occurrence
     the ceiling let run: nobody read the flag, and with open web a page can write the
@@ -12508,6 +12529,9 @@ def build_interval_gates(
     def _mail_account_test_request(now: float) -> None:
         poll_mail_account_test_requests(config, keeper)
 
+    def _mail_probe_request(now: float) -> None:
+        poll_mail_probe_requests(config, keeper)
+
     def _notification_handoff(now: float) -> None:
         poll_notification_handoffs(config, keeper)
 
@@ -12741,6 +12765,13 @@ def build_interval_gates(
             run=_mail_account_test_request,
             fixed_interval=1,
             on_error="Error polling mail account test requests: %s",
+        ),
+        # The test of the bot's own mailbox, asked for on the admin page.
+        IntervalGate(
+            name="mail-probe-request",
+            run=_mail_probe_request,
+            fixed_interval=1,
+            on_error="Error polling mail probe requests: %s",
         ),
         # Notification pushes the web process left for the daemon to send.
         IntervalGate(

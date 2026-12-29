@@ -73,6 +73,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("money-convert-request", None),
     # A connected mail account's connection test, handed off by Settings.
     ("mail-account-test-request", None),
+    # The test of the bot's own mailbox, handed off by the admin page.
+    ("mail-probe-request", None),
     # Added after the baseline extraction: web-raised pushes (ISSUE-702).
     ("notification-handoff", None),
     ("briefing-triggers", "tasks_file_poll_interval"),
@@ -1367,6 +1369,7 @@ class TestTheOneShotPathTouchesNoDaemonState:
             "money-classify-request",
             "money-convert-request",
             "mail-account-test-request",
+            "mail-probe-request",
             "notification-handoff",
             "host-pressure-sample",
             "backup-stale-alert",

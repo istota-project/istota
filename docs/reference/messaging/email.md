@@ -114,7 +114,7 @@ Who the mail goes to decides, not what it says. One recipient in To, Cc or Bcc w
 | A scheduled job, an assignment, a `TASKS.md` line or a briefing with limited access | Counts as `all`. Only a job can be allowed to follow the user's setting, [with `send_mail`](../files/cron-md.md#mail) |
 | Mail from such a task to Istota's own address | Refused |
 | The user's own question on a thread, with the bot in To or addressed by name | The answer goes to exactly the people on that mail without waiting. This needs `authserv_id` and a passed sender check |
-| Mail that Istota writes itself: sign-in codes, notifications, group briefings, `istota email test` | Never waits |
+| Mail that Istota writes itself: sign-in codes, notifications, group briefings, `istota email test` and `istota email probe` | Never waits |
 | The setting cannot be read, or the draft not stored | Refused, nothing is sent |
 
 ### Forwarded mail

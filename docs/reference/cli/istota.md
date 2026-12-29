@@ -432,9 +432,12 @@ See [TASKS.md](../files/tasks-md.md).
 istota email list [-n N]                     # the newest messages in the bot's folder; 20 without -n
 istota email poll                            # fetch mail now and create tasks from it
 istota email test --to ADDRESS --subject TEXT --body TEXT   # send one message from the bot
+istota email probe [--json]                  # test what the mail server does with other addresses at the bot's domain
 ```
 
 `list` and `poll` exit 1 when email is off.
+
+`probe` sends up to four messages from the bot's mailbox to addresses at its own domain, waits up to two minutes for them, and deletes them. It changes no setting. It says whether mail to an address nobody has reaches the mailbox, which header names the recipient (for [`recipient_headers`](../configuration/messaging.md#emailalias)), and whether the server lets the bot send from another address at the domain. A question it cannot answer reads "Could not tell". The mailbox writes to itself, so the test says nothing about MX, SPF or DKIM. It does not run while the bot's address is at a domain shared with other people, such as gmail.com, and only one runs at a time. The last line is `RESULT: ok` or `RESULT: failed`, and it exits 1 on a failure. The same test is in Admin > Configuration, under `catchall_domain`.
 
 ## Aliases
 

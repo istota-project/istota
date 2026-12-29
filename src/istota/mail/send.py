@@ -87,6 +87,8 @@ class Sender:
     from_addr: str | None
     from_name: str = ""
     sent_folder: str | None = None      # smtp only
+    #: smtp only: the envelope sender, where it is not the From address.
+    envelope_from: str | None = None
     account_id: int | None = None       # kind == "account"
     gmail_token: str | None = field(default=None, repr=False)  # gmail_api only
 
@@ -155,6 +157,7 @@ def _smtp_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent:
     )
     sent_copy = email_skill._send_smtp(
         msg, econf, recipients=recipients, sent_folder=sender.sent_folder or "",
+        envelope_from=sender.envelope_from,
     )
     return Sent(str(msg["Message-ID"]), None, sent_copy)
 

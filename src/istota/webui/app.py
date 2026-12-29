@@ -8094,6 +8094,39 @@ async def admin_config_mail_domain(provider: str = "", address: str = "", _: dic
     ))
 
 
+@api_router.post("/admin/config/mail-probe")
+async def admin_config_mail_probe(admin: dict = Depends(_require_admin), _csrf: None = Depends(_verify_origin)):
+    """Ask the daemon to test the bot's mailbox (`istota.mail.probe`); 202 with
+    the id to poll. The probe sends mail, so it never runs in this process."""
+    from istota.mail import probe
+
+    refused = probe.refusal(_config)
+    if refused is not None:
+        return _no_store({"error": refused["reason"], "detail": refused["message"]}, 400)
+    try:
+        request_id = await asyncio.to_thread(probe.request_probe, _config, admin["username"])
+    except probe.TooManyRequests:
+        return _no_store({
+            "error": "busy", "detail": "Another test of the mailbox is running. Try again in a few minutes.",
+        }, 409)
+    except probe.RateLimited as exc:
+        return _no_store({
+            "error": "rate_limited", "detail": "The mailbox was tested many times in the past hour. Try again later.",
+            "retry_after": exc.retry_after,
+        }, 429)
+    return _no_store({"request_id": request_id}, 202)
+
+
+@api_router.get("/admin/config/mail-probe/{request_id}")
+async def admin_config_mail_probe_state(request_id: str, admin: dict = Depends(_require_admin)):
+    """Where one of this admin's requests stands; an answer is given once."""
+    from istota.mail import probe
+
+    return _no_store(await asyncio.to_thread(
+        probe.read_state, _config, admin["username"], request_id,
+    ))
+
+
 # The web process's start time, for the config editor: after a change is
 # applied the page waits for this to pass the request's `finished_at`, so it
 # never reports the state from before the restart as the result.

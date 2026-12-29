@@ -175,7 +175,7 @@ def _mail_message(raw: bytes):
 def _sent_messages():
     sent = []
 
-    def _capture(msg, config, recipients=None, sent_folder=None):
+    def _capture(msg, config, recipients=None, sent_folder=None, envelope_from=None):
         sent.append(msg)
         return "none"
 

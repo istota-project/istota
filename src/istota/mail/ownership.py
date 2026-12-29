@@ -46,6 +46,7 @@ from email.utils import getaddresses, parseaddr
 from istota import db
 from istota.config import Config, EmailConfig
 from istota.mail.aliases import get_alias_by_address
+from istota.mail.probe import is_probe_message
 
 logger = logging.getLogger("istota.mail.ownership")
 
@@ -70,7 +71,7 @@ TO_CC = "to_cc"
 #: row keeps it private once the alias, or catch-all mode, is gone.
 PRIVATE_ROUTES = frozenset({
     "alias", "alias_unknown", "alias_revoked", "alias_orphaned", "alias_off",
-    "alias_throttled", "reserved", "own_domain",
+    "alias_throttled", "reserved", "own_domain", "probe",
 })
 
 
@@ -652,8 +653,9 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
     for.
 
     Before every rule below: mail to an alias, a reserved address or an unknown
-    one (`classify_recipient`), mail the poll filed as such, and mail that
-    claims a sender at the bot's own domain are private. An alias's is read
+    one (`classify_recipient`), mail the poll filed as such, a probe's
+    (`mail.probe`), and mail that claims a sender at the bot's own domain are
+    private. An alias's is read
     through its store. Then first match wins:
 
     1. Signup tags.
@@ -678,7 +680,7 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
     recipient = classify_recipient(config, conn, email)
     if recipient is not None and recipient.kind in (ALIAS, RESERVED, UNKNOWN):
         return _ALIAS_PRIVATE_OWNER
-    if conn is not None and _filed_private(conn, email):
+    if conn is not None and (_filed_private(conn, email) or is_probe_message(conn, email)):
         return _ALIAS_PRIVATE_OWNER
     if sent_from_own_domain(config, getattr(email, "sender", None)):
         return _OWN_DOMAIN_PRIVATE_OWNER

@@ -1437,7 +1437,7 @@ def _open_smtp(config: EmailConfig, *, timeout: float = _SMTP_TIMEOUT_SECONDS):
 
 def _send_smtp(
     msg: EmailMessage, config: EmailConfig, recipients: list[str] | None = None,
-    sent_folder: str = BOT_SENT_FOLDER,
+    sent_folder: str = BOT_SENT_FOLDER, envelope_from: str | None = None,
 ) -> str:
     """Send an email message via SMTP and save a copy to ``sent_folder``.
 
@@ -1445,7 +1445,8 @@ def _send_smtp(
 
     ``recipients`` is the explicit envelope recipient list (To + Cc + Bcc). The
     Bcc header is stripped before serialization so it is never transmitted while
-    Bcc recipients still receive the mail.
+    Bcc recipients still receive the mail. ``envelope_from`` is the envelope
+    sender; without one it is the From address.
 
     Written as an explicit open/try/close rather than a ``with`` block so that
     the teardown cannot turn a delivered message into a raised exception — see
@@ -1458,7 +1459,10 @@ def _send_smtp(
     server = _open_smtp(config)
     try:
         server.login(config.effective_smtp_user, mail_connect.reveal_password(config.effective_smtp_password))
-        server.send_message(msg, to_addrs=to_addrs)
+        if envelope_from:
+            server.send_message(msg, from_addr=envelope_from, to_addrs=to_addrs)
+        else:
+            server.send_message(msg, to_addrs=to_addrs)
     except BaseException:
         # Nothing was accepted, so the caller must see this. `close()` rather
         # than `quit()`: QUIT expects a live session and would raise over the

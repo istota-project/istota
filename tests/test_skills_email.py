@@ -334,6 +334,7 @@ class TestCmdSend:
         assert econf is mock_config.return_value
         assert mock_send.call_args.kwargs == {
             "recipients": ["alice@example.com"], "sent_folder": "Sent Items",
+            "envelope_from": None,
         }
         assert msg["To"] == "alice@example.com"
         assert msg["From"] == "bot@test.com"

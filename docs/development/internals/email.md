@@ -26,6 +26,7 @@ Tasks are created inside the poll's own transaction, together with the ledger ro
 | `alias_unknown` | Sent to an address at the bot's domain that is nobody's, or to an alias that is not in use yet |
 | `reserved` | Sent to an address the mail server keeps for itself |
 | `own_domain` | From a sender at the bot's domain |
+| `probe` | A message of Istota's own mail server test, which deletes it |
 | `read_error` | Could not be read after repeated attempts |
 
 A first mail answered without the user's yes has `answered_unknown` set, and the log has one line, `answered unknown sender user=<id> task=<id>`, with no address.

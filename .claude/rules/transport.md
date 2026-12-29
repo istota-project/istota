@@ -165,6 +165,8 @@ A user's SMS thread and private WhatsApp chat each own one room, minted on the f
 
 `transport.email.inbound.poll_emails` owns IMAP, routing precedence (plus-address → sender → thread), attachments, prompt assembly and the gate, and ingests in the same transaction as the gate and `mark_email_processed`.
 
+**Istota's own test of the mailbox leaves first**, right after the processed check and with catch-all mode on or off (`mail/probe.py`). `is_probe_message` asks the reserved `_mail_probe` rows: the Message-ID was recorded before the mail was sent, and the subject carries the 128-bit token recorded with that id, or it is a delivery report naming such an id. Never recognise one by a subject or a header anybody could copy, since that would let an outside sender have mail skipped. The row is `probe` (in `PRIVATE_ROUTES`), and a mail that comes in after its probe ended is deleted after the batch (`clear_leftovers`). `ownership.resolve_email_owner` asks the same question, so a task's read never shows one the poll has not filed.
+
 **Mail that is no request leaves before all of that** (catch-all mode; `.claude/rules/skills.md` has `classify_recipient`). Two checks, in this order and ahead of signup tags, mail answers, iTIP, threads, the veto and attachments:
 
 - **A sender at `bot_domain`** (`sent_from_own_domain`) is `own_domain`, from the envelope, before the body is fetched. Nobody has a mailbox there. `mailer-daemon` and `postmaster` pass, on the address alone: the sender writes a report's content type and null return path.

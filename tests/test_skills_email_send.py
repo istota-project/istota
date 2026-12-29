@@ -98,7 +98,7 @@ def smtp_sent():
     """
     sent = []
 
-    def fake(msg, config, recipients=None, sent_folder=""):
+    def fake(msg, config, recipients=None, sent_folder="", envelope_from=None):
         sent.append({"msg": msg, "recipients": recipients, "sent_folder": sent_folder})
         return "saved"
 

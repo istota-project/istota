@@ -1911,6 +1911,22 @@ def cmd_email(args):
             print(f"Error sending email: {e}", file=sys.stderr)
             sys.exit(1)
 
+    elif args.action == "probe":
+        from istota.mail import probe
+
+        def say(stage: str) -> None:
+            print(f"{probe.STAGE_LABELS[stage]}...", file=sys.stderr, flush=True)
+
+        result = probe.run_probe(config, progress=say)
+        if args.json:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            for line in probe.result_lines(result):
+                print(f"  {line}")
+            print(f"RESULT: {'ok' if result['ok'] else 'failed'}")
+        if not result["ok"]:
+            sys.exit(1)
+
 
 def _auth_policy(config):
     from istota.webui.auth import policy_from_config
@@ -6649,11 +6665,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     # email
     email_parser = subparsers.add_parser("email", help="Email management")
-    email_parser.add_argument("action", choices=["poll", "list", "test"], help="Action")
+    email_parser.add_argument("action", choices=["poll", "list", "test", "probe"], help="Action")
     email_parser.add_argument("-n", "--limit", type=int, default=20, help="Max emails to list")
     email_parser.add_argument("--to", help="Recipient for test email")
     email_parser.add_argument("--subject", help="Subject for test email")
     email_parser.add_argument("--body", help="Body for test email")
+    email_parser.add_argument("--json", action="store_true", help="Print the probe's result as JSON")
 
     # user (with subparsers)
     # Disable option abbreviation: --password must never mean --password-stdin.
