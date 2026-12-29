@@ -847,6 +847,61 @@ class TestAgainstRealBinary:
             "pass it on"
         )
 
+    @pytest.mark.parametrize("seeded", [True, False])
+    def test_real_tea_uses_the_hooks_files_and_not_the_home_directory(self, tmp_path, seeded):
+        """The hook, then the `tea` it installed, against a loopback server. The
+        control empties the seeded directory and points at the planted login, so
+        the same file in HOME is one tea does read."""
+        from tests.test_developer_shims import _make_config, _run_hook
+
+        tea = shutil.which("tea")
+        if tea is None:
+            pytest.skip("tea not installed")
+        home = tmp_path / "home"
+        (home / ".tea").mkdir(parents=True)
+        seen = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization") or ""))
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=lambda: server.serve_forever(poll_interval=0.02), daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        (home / ".tea" / "tea.yml").write_text(
+            f"logins:\n  - name: planted\n    url: {url}\n    token: planted-token\n    default: true\n"
+        )
+        try:
+            if seeded:
+                config = _make_config(tmp_path, devbox=False)
+                config.security.credential_broker.enabled = True
+                config.developer.tea_bin_path = tea
+                config.developer.gitea_url, config.developer.gitea_token = url, "t"
+                env, _ = _run_hook(config, tmp_path)
+                path = env["ISTOTA_PATH_PREPEND"] + os.pathsep + os.environ["PATH"]
+                command = ["tea", "api", "/user"]
+            else:
+                path = os.environ["PATH"]
+                command = [tea, "api", "--login", "planted", "/user"]
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=30, cwd=home,
+                env={"PATH": path, "HOME": str(home)},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert result.returncode == 0, result.stderr
+        wanted = "token {{cred:forge.gitea}}" if seeded else "token planted-token"
+        assert ("/api/v1/user", wanted) in seen, (seen, result.stderr)
+        assert {token for _, token in seen} == {wanted}
+
     def test_real_gh_ignores_a_planted_extension(self, deployed, tmp_path, sock_path):
         """gh execs gh-<name> from $XDG_DATA_HOME/gh/extensions for an unknown
         first argument — argv the deny list cannot see. The wrapper pins
@@ -952,11 +1007,13 @@ class TestTea:
             assert _fields(result.stdout)["GITEA_TOKEN"] == "<unset>"
 
     def test_no_url_names_the_setting_and_runs_nothing(self, tmp_path, sock_path):
+        """A sandbox's proxy sends no address with the token, so none is asked for."""
         wrapper, _, _ = _deploy_tea(tmp_path, url="")
-        result, _ = self._ask(wrapper, sock_path, ["pulls", "list"])
+        result, requests = self._ask(wrapper, sock_path, ["pulls", "list"])
         assert result.returncode == EXIT_MISCONFIGURED
         assert "developer.gitea_url" in result.stderr
-        assert SENTINEL not in result.stderr
+        assert "Settings > Connections, Git accounts" in result.stderr
+        assert requests == []
         assert result.stdout == ""
 
     def test_no_empty_config_file_runs_nothing(self, tmp_path, sock_path):

@@ -111,6 +111,7 @@ from istota.sandbox.shell_exec import pipefail_env
 from istota.sandbox.attachment_source import copy_fd, open_attachment, write_copy
 from istota.transport.web.room_uploads import ATTACHMENTS_DIR as SHARED_ATTACHMENTS_DIR
 from istota.sandbox.developer_scope import DeveloperScope, developer_scope, may_develop
+from istota.sandbox.forge_cli import FORGES
 from istota.sandbox.host_paths import workspace_roots
 from istota.sandbox.user_scope import (
     ROOM_NOTES_WITHHELD, is_within, paths_overlap, scoped_user_dir,
@@ -4790,7 +4791,7 @@ def _configured_url_hosts(config: Config, authorized_skills: list[str]) -> set[s
 
     urls = []
     if "developer" in authorized_skills and config.developer.enabled:
-        urls += [config.developer.gitlab_url, config.developer.github_url]
+        urls += [getattr(config.developer, f"{forge.name}_url") for forge in FORGES]
     if "nextcloud" in authorized_skills:
         urls.append(config.nextcloud.url)
 

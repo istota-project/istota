@@ -452,7 +452,7 @@ def _cmd_list() -> int:
 
 def _cmd_placeholder(args: list[str]) -> int:
     """Print inert text; discover binding metadata without fetching a value."""
-    if len(args) != 1 or re.fullmatch(r"[A-Za-z0-9_-]+|forge\.(?:gitlab|github)", args[0]) is None:
+    if len(args) != 1 or re.fullmatch(r"[A-Za-z0-9_-]+|forge\.(?:gitlab|github|gitea)", args[0]) is None:
         print(USAGE, file=sys.stderr)
         return EXIT_REFUSED
     name = args[0]

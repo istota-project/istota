@@ -24,7 +24,7 @@ import logging
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -33,16 +33,16 @@ from istota.credentials.broker.bindings import https_host, sync_forge_binding
 from istota.credentials.broker.grants import grant_if_undecided
 from istota.lib.addresses import addresses_in_text
 from istota.sandbox.developer_scope import Owner
-from istota.sandbox.forge_cli import FORGE_GITHUB, FORGE_GITLAB, FORGES
+from istota.sandbox.forge_cli import FORGE_GITLAB, FORGES
 
 if TYPE_CHECKING:
     from istota.config import Config, DeveloperConfig
 
 logger = logging.getLogger(__name__)
 
-#: The rows of `forge_cli.FORGES` an account can be made for. One needs its
-#: `developer.<forge>_*` fields, which the overlay fills in or blanks.
-CONNECTABLE = (FORGE_GITLAB, FORGE_GITHUB)
+#: The forges an account can be made for. Each needs its `developer.<forge>_*`
+#: fields, which the overlay fills in or blanks.
+CONNECTABLE = tuple(forge.name for forge in FORGES)
 IDENTITY = "commit_identity"
 
 #: `shared_kv` namespace of the import's markers, one per forge. The `_` keeps tasks out of it.
@@ -51,7 +51,8 @@ IMPORT_NAMESPACE = "_forge_accounts"
 #: What a person calls each kind of row.
 LABELS = {forge.name: forge.label for forge in FORGES} | {IDENTITY: "commit identity"}
 #: The `[developer]` fields whose name does not follow from the forge's.
-_OWNER_FIELD = {FORGE_GITLAB: "gitlab_default_namespace", FORGE_GITHUB: "github_default_owner"}
+_OWNER_FIELD = {forge: f"{forge}_default_owner" for forge in CONNECTABLE} | {
+    FORGE_GITLAB: "gitlab_default_namespace"}
 
 _NAME_FIELDS = ("username", "default_owner", "reviewer")
 _FIELDS = ("url", "token", *_NAME_FIELDS)
@@ -150,11 +151,16 @@ def user_developer(conn: sqlite3.Connection, config: Config, user_id: str) -> De
     return with_forge_accounts(config, accounts).developer
 
 
-def count_accounts(conn: sqlite3.Connection) -> int:
-    """How many accounts are saved, whoever owns them. Opens none, so it needs no master key."""
-    marks = ", ".join("?" * len(CONNECTABLE))
-    return conn.execute(
-        f"SELECT COUNT(*) FROM forge_accounts WHERE name IN ({marks})", CONNECTABLE).fetchone()[0]
+def count_accounts(
+    conn: sqlite3.Connection, forges: Sequence[str] = CONNECTABLE, owner: Owner | None = None,
+) -> int:
+    """How many accounts are saved, of one owner or of all. Opens none, so it needs no master key."""
+    marks = ", ".join("?" * len(forges))
+    query, values = f"SELECT COUNT(*) FROM forge_accounts WHERE name IN ({marks})", list(forges)
+    if owner is not None:
+        query += " AND owner_kind = ? AND owner_id = ?"
+        values += [owner.kind, owner.id]
+    return conn.execute(query, values).fetchone()[0]
 
 
 @dataclass(frozen=True)
@@ -497,7 +503,8 @@ def operator_address_usable(config: Config, forge: str) -> bool:
 
 
 def default_address(config: Config, forge: str) -> str:
-    """The address a new account starts with: the operator's where one can be saved, else the public host."""
+    """The address a new account starts with: the operator's where one can be saved, else the
+    forge's public host, and blank for a forge that has none."""
     from istota.config import DeveloperConfig
 
     if operator_address_usable(config, forge):

@@ -36,7 +36,7 @@ This guide shows you how to give a user a devbox, a Linux container of their own
 
 ## Let a build fetch private code
 
-A task's own `git`, `gh` and `glab` work without this. Only a build inside the devbox that fetches a private dependency needs it.
+A task's own `git`, `gh`, `glab` and `tea` work without this. Only a build inside the devbox that fetches a private dependency needs it.
 
 1. Have the user [connect a Git account](../connect/connect-a-git-account.md), with a token that has as few rights as the build needs. Any program in that devbox can read it. A user in `forge_users` can connect one without the permission to have the bot write code, once the restart below is done.
 2. Add the user to `forge_users`, and restart the stack:

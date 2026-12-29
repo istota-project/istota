@@ -28,13 +28,13 @@ directory and socket modes alone.
 which had the proxy make the REST call itself against an endpoint
 allowlist. That allowlist could not describe what a real ``gh``
 invocation does (``gh pr create`` is several calls, ``gh pr checks``
-paginates), so the container now runs the real ``gh`` / ``glab`` behind
+paginates), so the container now runs the real ``gh`` / ``glab`` / ``tea`` behind
 ``forge_cli.py`` and asks here only for the token.
 
 **A devbox gets no forge credential unless ``[devbox] forge_users`` names its
 user** (#887). Both token-bearing actions return the raw value and any process
 in the box can write to this socket, so a build script or a dependency's install
-hook could take the token away. A task's own ``git``, ``gh`` and ``glab`` run in
+hook could take the token away. A task's own ``git`` and forge CLIs run in
 the sandbox behind the credential broker and are unaffected; builds are what
 reach the devbox. Naming a user accepts that their box can read the token, and
 the boundary left for them is its scope.
@@ -89,6 +89,7 @@ from istota.devbox.proxy_protocol import (
 )
 from istota.lib.https_endpoint import https_host_port
 from istota.sandbox.developer_scope import Owner, developer_scope
+from istota.sandbox.forge_cli import FORGES
 
 logger = logging.getLogger("istota.devbox.proxy")
 audit_logger = logging.getLogger("istota.devbox.proxy.audit")
@@ -97,6 +98,8 @@ audit_logger = logging.getLogger("istota.devbox.proxy.audit")
 # so a configured file handler picks lines up.
 audit_logger.propagate = True
 audit_logger.setLevel(logging.INFO)
+
+_PROVIDERS = tuple(sorted(forge.name for forge in FORGES))
 
 
 @dataclass(frozen=True)
@@ -113,18 +116,22 @@ class DevboxProxyContext:
     github_token: str
     gitlab_url: str
     github_url: str
+    gitea_token: str
+    gitea_url: str
     forge_granted: bool = True
     # Read when it is asked for, so that no other action opens the database for it.
     load_identity: Callable[[], Awaitable[CommitIdentity | None]] | None = None
 
     @property
     def providers(self) -> list[str]:
-        names: list[str] = []
-        if self.github_token:
-            names.append("github")
-        if self.gitlab_token:
-            names.append("gitlab")
-        return names
+        return [name for name in _PROVIDERS if self.token(name)]
+
+    def token(self, provider: str) -> str:
+        return getattr(self, f"{provider}_token")
+
+    def url(self, provider: str) -> str:
+        """The forge's address, empty when nobody set one."""
+        return getattr(self, f"{provider}_url")
 
 
 # ---- Audit logging ---------------------------------------------------------
@@ -246,34 +253,36 @@ def _parse_git_credential_input(raw: str) -> dict[str, str]:
 
 
 def _provider_for(protocol: str, host: str, ctx: DevboxProxyContext) -> str | None:
-    """``"github"`` / ``"gitlab"`` for a request to that forge's configured URL.
+    """The forge whose configured URL the request is for, by its `FORGES` name.
 
     The request matches only the configured URL itself: https, the same host,
     the same port (443 when none is given). git asks this helper for every
     host, so a public fallback would hand a self-hosted token to
     ``gitlab.com``, and an ``http`` request would put it on the wire in the
     clear (ISSUE-1148). The defaults of ``gitlab_url`` and ``github_url``
-    already name the public hosts. Host case is ignored.
+    already name the public hosts; ``gitea_url`` has none, and an empty URL
+    names no ``host:port``. Host case is ignored.
+
+    Where two forges share the address, the one with a token is meant: the
+    other can be an operator's address that this user has no account for.
     """
     if protocol != "https" or not host or any(c in host for c in "/?#@\\"):
         return None
     wanted = https_host_port(f"https://{host}")
     if wanted is None:
         return None
-    if wanted == https_host_port(ctx.github_url):
-        return "github"
-    if wanted == https_host_port(ctx.gitlab_url):
-        return "gitlab"
-    return None
+    matching = [name for name in _PROVIDERS if wanted == https_host_port(ctx.url(name))]
+    for provider in matching:
+        if ctx.token(provider):
+            return provider
+    return matching[0] if matching else None
 
 
 def _names_a_configured_forge(host: str, ctx: DevboxProxyContext) -> bool:
     """Whether ``host``'s name, port aside, is a configured forge's host name."""
     try:
         name = urllib.parse.urlsplit(f"//{host}").hostname
-        forges = {
-            urllib.parse.urlsplit(url).hostname for url in (ctx.github_url, ctx.gitlab_url)
-        }
+        forges = {urllib.parse.urlsplit(ctx.url(name)).hostname for name in _PROVIDERS}
     except ValueError:
         return False
     return name is not None and name in forges
@@ -338,11 +347,7 @@ async def handle_git_credential(request: dict, ctx: DevboxProxyContext) -> str:
     protocol = fields.get("protocol", "")
 
     provider = _provider_for(protocol, host, ctx)
-    if provider == "github":
-        token = ctx.github_token
-    elif provider == "gitlab":
-        token = ctx.gitlab_token
-    else:
+    if provider is None:
         # Q2 resolution (2026-05-15): cross-host attempts emit a
         # no_token audit line — it's the only signal we have that the
         # agent reached for a third-party host.
@@ -367,6 +372,7 @@ async def handle_git_credential(request: dict, ctx: DevboxProxyContext) -> str:
             f"no token configured for host {host!r}",
         )
 
+    token = ctx.token(provider)
     if not token:
         _audit(
             user_id=ctx.user_id, action=ACTION_GIT_CREDENTIAL,
@@ -390,10 +396,10 @@ async def handle_git_credential(request: dict, ctx: DevboxProxyContext) -> str:
 
 
 async def handle_forge_token(request: dict, ctx: DevboxProxyContext) -> str:
-    """Hand the in-container ``gh`` / ``glab`` wrapper its forge token.
+    """Hand the in-container forge CLI wrapper its token.
 
     The wrapper (``src/istota/sandbox/forge_cli.py``, vendored into the image)
-    sends ``{"action": "forge_token", "provider": "github"|"gitlab"}`` and
+    sends ``{"action": "forge_token", "provider": <a FORGES name>}`` and
     execs the real binary with the token in its environment. There is no
     policy check here: the policy is the wrapper's, read from a root-owned
     file in the image, and re-deciding it on this side would mean parsing
@@ -410,11 +416,7 @@ async def handle_forge_token(request: dict, ctx: DevboxProxyContext) -> str:
     start = time.perf_counter()
     provider = str(request.get("provider") or "").strip().lower()
 
-    if provider == "github":
-        token, url = ctx.github_token, ctx.github_url
-    elif provider == "gitlab":
-        token, url = ctx.gitlab_token, ctx.gitlab_url
-    else:
+    if provider not in _PROVIDERS:
         _audit(
             user_id=ctx.user_id, action=ACTION_FORGE_TOKEN,
             result="unknown_provider", dur_ms=_elapsed_ms(start),
@@ -422,9 +424,11 @@ async def handle_forge_token(request: dict, ctx: DevboxProxyContext) -> str:
         )
         return encode_error(
             ERR_UNKNOWN_PROVIDER,
-            f"unknown forge provider {provider!r} — expected 'github' or 'gitlab'",
+            f"unknown forge provider {provider!r} — expected "
+            f"{', '.join(map(repr, _PROVIDERS[:-1]))} or {_PROVIDERS[-1]!r}",
         )
 
+    token = ctx.token(provider)
     if not token:
         _audit(
             user_id=ctx.user_id, action=ACTION_FORGE_TOKEN,
@@ -436,7 +440,7 @@ async def handle_forge_token(request: dict, ctx: DevboxProxyContext) -> str:
         user_id=ctx.user_id, action=ACTION_FORGE_TOKEN,
         result="ok", dur_ms=_elapsed_ms(start), provider=provider,
     )
-    return encode_response(ok=True, token=token, url=url)
+    return encode_response(ok=True, token=token, url=ctx.url(provider))
 
 
 async def handle_commit_identity(request: dict, ctx: DevboxProxyContext) -> str:
@@ -593,6 +597,8 @@ def _context(user_id: str, config, accounts) -> DevboxProxyContext:
         forge_granted=_may_have_accounts(user_id, config),
         gitlab_url=dev.gitlab_url,
         github_url=dev.github_url,
+        gitea_token=dev.gitea_token,
+        gitea_url=dev.gitea_url,
     )
 
 

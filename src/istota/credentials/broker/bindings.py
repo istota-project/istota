@@ -5,11 +5,13 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from istota.sandbox.forge_cli import FORGES
+
 DEFAULT_HEADERS = ["authorization", "private-token", "x-api-key", "x-auth-token"]
 _HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9a-z-]+")
 
 #: Credential name to forge. No stored credential can take one: `forge.` is reserved.
-FORGE_CREDENTIALS = {"forge.gitlab": "gitlab", "forge.github": "github"}
+FORGE_CREDENTIALS = {f"forge.{forge.name}": forge.name for forge in FORGES}
 
 
 def effective_source(source: str) -> str:
@@ -201,7 +203,7 @@ def sync_forge_bindings(conn, user_id, developer):
 
 
 def sync_forge_binding(conn, user_id, developer, name):
-    """``sync_forge_bindings`` for one name; the user's other forge is not touched."""
+    """``sync_forge_bindings`` for one name; the user's other forges are not touched."""
     binding = forge_bindings(developer).get(name)
     if binding is None:
         conn.execute("DELETE FROM credential_bindings WHERE user_id=? AND name=? AND source='config'",

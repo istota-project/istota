@@ -100,12 +100,13 @@ def _dockerfile_arg(dockerfile, name: str) -> str:
 
 
 class TestTheForgeBinariesMatchTheMainImage:
-    @pytest.mark.parametrize("binary", ["gh", "glab"])
+    @pytest.mark.parametrize("binary", ["gh", "glab", "tea"])
     def test_the_binary_is_present_and_runs(self, devbox_image_under_test, binary):
         assert_ok(sh(devbox_image_under_test, f"{FORGE_LIB}/{binary} --version"), binary)
 
     @pytest.mark.parametrize(
-        "binary,arg", [("gh", "GH_VERSION"), ("glab", "GLAB_VERSION")]
+        "binary,arg",
+        [("gh", "GH_VERSION"), ("glab", "GLAB_VERSION"), ("tea", "TEA_VERSION")],
     )
     def test_the_installed_version_matches_this_images_pin(
         self, devbox_image_under_test, binary, arg
@@ -116,7 +117,8 @@ class TestTheForgeBinariesMatchTheMainImage:
         assert pinned in out, f"expected {pinned} in {out!r}"
 
     @pytest.mark.parametrize(
-        "binary,arg", [("gh", "GH_VERSION"), ("glab", "GLAB_VERSION")]
+        "binary,arg",
+        [("gh", "GH_VERSION"), ("glab", "GLAB_VERSION"), ("tea", "TEA_VERSION")],
     )
     def test_the_two_images_ship_the_same_version(self, devbox_image_under_test, binary, arg):
         # A drift here means a task behaves differently depending on which
@@ -157,7 +159,7 @@ class TestTheWrapperCopyIsInSync:
 
 
 class TestTheWrapperIsWhatResolvesByName:
-    @pytest.mark.parametrize("binary", ["gh", "glab"])
+    @pytest.mark.parametrize("binary", ["gh", "glab", "tea"])
     def test_the_name_resolves_to_the_wrapper(self, devbox_image_under_test, binary):
         result = sh(devbox_image_under_test, f"command -v {binary}")
         resolved = assert_ok(result, f"command -v {binary}").strip()
@@ -168,7 +170,7 @@ class TestTheWrapperIsWhatResolvesByName:
             "the deny policy and the token injection are both bypassed"
         )
 
-    @pytest.mark.parametrize("binary", ["gh", "glab"])
+    @pytest.mark.parametrize("binary", ["gh", "glab", "tea"])
     def test_what_resolves_is_the_python_wrapper_not_a_real_binary(
         self, devbox_image_under_test, binary
     ):
@@ -179,7 +181,7 @@ class TestTheWrapperIsWhatResolvesByName:
             f"the {binary} on PATH is not the python wrapper:\n{head!r}"
         )
 
-    @pytest.mark.parametrize("binary", ["gh", "glab"])
+    @pytest.mark.parametrize("binary", ["gh", "glab", "tea"])
     def test_the_real_binary_is_off_path(self, devbox_image_under_test, binary):
         # The positive half is the test above; without it this passes on an
         # image that installs nothing.
@@ -190,6 +192,24 @@ class TestTheWrapperIsWhatResolvesByName:
         resolved = assert_ok(result, f"{binary}").strip()
 
         assert resolved != f"{FORGE_LIB}/{binary}"
+
+    @pytest.mark.parametrize("binary", ["gh", "glab", "tea"])
+    def test_the_wrapper_starts_the_real_binary(self, devbox_image_under_test, binary):
+        # Through the image's own policy file, which is what names the binary.
+        real = assert_ok(sh(devbox_image_under_test, f"{FORGE_LIB}/{binary} --version"), binary)
+        assert assert_ok(sh(devbox_image_under_test, f"{binary} --version"), binary) == real
+
+    @pytest.mark.parametrize("config_dir", ["gh", "glab", "tea/tea"])
+    def test_the_cli_config_is_there_and_empty(self, devbox_image_under_test, config_dir):
+        # Without `tea/tea/config.yml` the wrapper refuses every tea command.
+        # `dev` must own the file and not the directory, or a `cp` replaces it.
+        path = f"/etc/istota-forge/{config_dir}"
+        result = sh(devbox_image_under_test, f"id -un; stat -c '%a %U %s' {path}/config.yml {path}/..  {path} | cut -d' ' -f1-3")
+        user, config, parent, directory = assert_ok(result, path).splitlines()
+
+        assert (user, config) == ("dev", "600 dev 0")
+        for mode in (parent, directory):
+            assert mode.split()[:2] == ["755", "root"], mode
 
 
 # ---------------------------------------------------------------------------

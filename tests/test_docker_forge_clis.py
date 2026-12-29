@@ -51,9 +51,12 @@ PINNED = (
     "GLAB_VERSION",
     "GLAB_DEB_SHA256_AMD64",
     "GLAB_DEB_SHA256_ARM64",
+    "TEA_VERSION",
+    "TEA_SHA256_AMD64",
+    "TEA_SHA256_ARM64",
 )
 
-# Both images now pin all six, so the mapping is the identity and every value
+# Both images now pin all of them, so the mapping is the identity and every value
 # is compared. It used to map the amd64 pair onto the devbox's single-arch
 # names, because that image was amd64-only — which left the two arm64 checksums
 # guarded by nothing: a version bump that updated the amd64 pair and forgot the
@@ -109,11 +112,12 @@ def _developer_block() -> dict:
 
 
 class TestTheImageShipsTheForgeBinaries:
-    def test_both_binaries_are_installed(self):
+    def test_every_binary_is_installed(self):
         # The bug in one line: neither name appeared in the Dockerfile at all.
         body = DOCKERFILE.read_text()
         assert f"{FORGE_LIB}/gh" in body
         assert f"{FORGE_LIB}/glab" in body
+        assert f"{FORGE_LIB}/tea" in body
 
     def test_the_downloads_are_version_pinned(self):
         args = _build_args(DOCKERFILE.read_text())
@@ -128,6 +132,9 @@ class TestTheImageShipsTheForgeBinaries:
         run = _forge_run_block(DOCKERFILE.read_text())
         assert '"${gh_sha}  /tmp/gh.deb" | sha256sum -c -' in run
         assert '"${glab_sha}  /tmp/glab.deb" | sha256sum -c -' in run
+        # Checked before it is put where anything runs it.
+        checked = run.index('"${tea_sha}  /tmp/tea" | sha256sum -c -')
+        assert checked < run.index(f"/tmp/tea {FORGE_LIB}/tea")
 
     def test_the_binaries_are_verified_to_actually_exec(self):
         # `dpkg-deb | tar` has no pipefail under dash, so a truncated extract
@@ -135,6 +142,7 @@ class TestTheImageShipsTheForgeBinaries:
         body = DOCKERFILE.read_text()
         assert f"{FORGE_LIB}/gh --version" in body
         assert f"{FORGE_LIB}/glab --version" in body
+        assert f"{FORGE_LIB}/tea --version" in body
 
     @pytest.mark.parametrize(
         "dockerfile", [DOCKERFILE, DEVBOX_DOCKERFILE], ids=["istota", "devbox"]
@@ -148,6 +156,7 @@ class TestTheImageShipsTheForgeBinaries:
         assert 'arch="$(dpkg --print-architecture)"' in run
         assert "_linux_${arch}.deb" in run
         assert "_linux_amd64.deb" not in run
+        assert "/tea-${TEA_VERSION}-linux-${arch}" in run
 
     def test_the_devbox_go_toolchain_is_chosen_per_architecture(self):
         # The third hardcoded string, and the one that gated the devbox build:
@@ -172,7 +181,7 @@ class TestTheImageShipsTheForgeBinaries:
     def test_an_unpinned_architecture_fails_the_build(self, dockerfile):
         # The one thing worse than no binary is an unverified one: a fallback
         # that skipped the checksum on an unexpected arch would do exactly that.
-        assert "no pinned gh/glab checksum for" in dockerfile.read_text()
+        assert "no pinned gh/glab/tea checksum for" in dockerfile.read_text()
 
     def test_an_unpinned_architecture_fails_the_devbox_go_layer_too(self):
         assert "no pinned go checksum for" in DEVBOX_DOCKERFILE.read_text()
@@ -185,8 +194,10 @@ class TestTheImageShipsTheForgeBinaries:
         run = _forge_run_block(DOCKERFILE.read_text())
         assert f"> {FORGE_LIB}/gh" in run
         assert f"> {FORGE_LIB}/glab" in run
+        assert f"install -m 0755 /tmp/tea {FORGE_LIB}/tea" in run
         assert "/usr/local/bin/gh" not in run
         assert "/usr/local/bin/glab" not in run
+        assert "/usr/local/bin/tea" not in run
 
     def test_dpkg_is_not_used_to_install_them(self):
         # `dpkg -i` would drop a second, real `gh` at /usr/bin/gh — resolvable
@@ -198,13 +209,14 @@ class TestTheImageShipsTheForgeBinaries:
 
 
 class TestTheWrittenConfigPointsTheSkillAtThem:
-    def test_the_developer_block_names_both_bin_paths(self):
+    def test_the_developer_block_names_every_bin_path(self):
         # Without these, `_resolve_real_bin` falls back to the daemon's PATH,
         # finds nothing (the binaries are off PATH by design), and returns the
         # /usr/local/bin default that does not exist.
         block = _developer_block()
         assert "gh_bin_path" in block
         assert "glab_bin_path" in block
+        assert "tea_bin_path" in block
 
     def test_the_paths_are_where_the_dockerfile_puts_them(self):
         # The operator may edit them, but what setup writes has to match the
@@ -212,6 +224,7 @@ class TestTheWrittenConfigPointsTheSkillAtThem:
         block = _developer_block()
         assert block["gh_bin_path"] == f"{FORGE_LIB}/gh"
         assert block["glab_bin_path"] == f"{FORGE_LIB}/glab"
+        assert block["tea_bin_path"] == f"{FORGE_LIB}/tea"
 
     def test_every_written_key_is_a_developer_config_field(self):
         # The loader ignores unknown keys with a warning, so a typo here would

@@ -5,7 +5,7 @@ import logging
 import pytest
 
 from istota import db, scheduler
-from istota.config import Config, DevboxConfig, DeveloperConfig, UserConfig
+from istota.config import Config, DevboxConfig, DeveloperConfig, UserConfig, load_config
 from istota.credentials import forge_accounts
 from istota.credentials.broker import grants
 from istota.credentials.broker.bindings import get_binding, sync_forge_bindings
@@ -100,6 +100,14 @@ class TestWhoGetsWhat:
         config.developer.github_token = HUB
         assert _import(config) == ["github"]
         assert _rows(config) == ALL
+
+    def test_there_is_no_gitea_account_to_import(self, config, tmp_path):
+        path = tmp_path / "config.toml"
+        path.write_text('[developer]\nenabled = true\ngitea_url = "https://git.example.com"\n'
+                        f'gitea_token = "{LAB}"\n')
+        config.developer = load_config(path).developer
+        assert config.developer.gitea_url == "https://git.example.com"
+        assert (_import(config), _rows(config), _markers(config)) == ([], set(), set())
 
     def test_a_single_user_install_needs_no_admins_file(self, config):
         config.admin_users = set()

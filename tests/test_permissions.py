@@ -11,6 +11,7 @@ import pytest
 
 from istota import cli, db, permissions, user_profiles
 from istota.config import Config, UserConfig
+from istota.credentials import forge_accounts
 from istota.lib import toml_write
 from istota.maintenance import removal_archive
 from istota.settings_plan import engine
@@ -226,6 +227,65 @@ class TestTheSkills:
         config.admin_users = {"alice"}
         assert not GATED & effective_disabled_skills(config, "", index, include_permissions=False)
         assert GATED <= effective_disabled_skills(config, "", index)
+
+
+class TestTheGiteaSkill:
+    """Offered only where there is a Gitea or Forgejo server to use."""
+
+    @staticmethod
+    def _connect(config, user_id, forge="gitea", kind="user"):
+        """A row that cannot be opened: the menu must not try to."""
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "INSERT INTO forge_accounts (owner_kind, owner_id, name, sealed, updated_by) "
+                "VALUES (?, ?, ?, 'not a sealed value', 'test')", (kind, user_id, forge))
+
+    @staticmethod
+    def _offered(config, index, user_id):
+        disabled = effective_disabled_skills(config, user_id, index)
+        menu = eligible_skill_names(
+            index, set(), is_admin=config.is_admin(user_id), disabled_skills=disabled)
+        picker = user_skill_names(config, user_id, index, count_user_disabled=True)
+        assert ("gitea" in menu) == ("gitea" in picker)
+        return "gitea" in menu
+
+    def test_an_account_of_the_users_own_offers_it(self, config, index, monkeypatch, caplog):
+        monkeypatch.delenv("ISTOTA_SECRET_KEY", raising=False)
+        monkeypatch.setattr(forge_accounts.store, "unseal", lambda *a, **k: pytest.fail("a secret was opened"))
+        _give(config)
+        assert not self._offered(config, index, "alice")
+        # Another forge's account, somebody else's, and a group of the same name.
+        self._connect(config, "alice", "gitlab")
+        self._connect(config, "bob")
+        self._connect(config, "alice", kind="group")
+        assert not self._offered(config, index, "alice")
+        assert self._offered(config, index, "bob")
+        self._connect(config, "alice")
+        assert self._offered(config, index, "alice")
+        assert caplog.text == ""
+
+    def test_the_operators_address_offers_it_to_all_who_may_develop(self, config, index):
+        config.developer.gitea_url = "https://git.example.com"
+        assert self._offered(config, index, "alice")
+        assert not self._offered(config, index, "bob")
+        _give(config)
+        assert self._offered(config, index, "bob")
+
+    def test_neither_shows_it_without_the_permission(self, config, index):
+        config.developer.gitea_url = "https://git.example.com"
+        self._connect(config, "bob")
+        assert not self._offered(config, index, "bob")
+        config.disabled_skills = ["gitea"]
+        assert not self._offered(config, index, "alice")
+
+    def test_a_database_that_cannot_answer_does_not_offer_it(self, config, index, caplog):
+        with db.get_db(config.db_path) as conn:
+            conn.execute("DROP TABLE forge_accounts")
+        assert not self._offered(config, index, "alice")
+        assert "OperationalError" in caplog.text
+        config.db_path = config.db_path.parent / "none.db"
+        assert not self._offered(config, index, "alice")
+        assert not config.db_path.exists()
 
 
 # --- the CLI and the settings plan ------------------------------------------

@@ -7344,6 +7344,29 @@ class TestExecuteSkillTask:
         env = self._captured_env(self._task(skill="developer", skill_args='["list"]'), config)
         assert "GITLAB_TOKEN" not in env
 
+    def test_a_skill_that_asks_for_the_gitea_token_alone_is_given_it(self, db_path, tmp_path, monkeypatch):
+        from istota.credentials import forge_accounts
+        from istota.sandbox import service_http
+        from istota.sandbox.developer_scope import Owner
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+        monkeypatch.setattr(service_http, "_resolver", lambda: lambda host, port: [])
+        config = self._make_config(db_path, tmp_path)
+        config.admin_users = {"alice"}
+        config.developer.enabled, config.developer.repos_dir = True, str(tmp_path / "repos")
+        config.skills_dir = tmp_path / "skills"
+        (config.skills_dir / "mirror").mkdir(parents=True)
+        (config.skills_dir / "mirror" / "skill.md").write_text(
+            "---\nname: mirror\ndescription: x\ncli: true\negress: local\n"
+            'env: [{"var":"GITEA_TOKEN","from":"config","config_path":"developer.gitea_token","sensitive":true}]\n'
+            "---\nbody\n")
+        with db.get_db(db_path) as conn:
+            forge_accounts.save_account(
+                conn, config, Owner("user", "alice"), "gitea",
+                {"url": "https://git.example.com", "token": "alice-token"}, actor="alice")
+        env = self._captured_env(self._task(skill="mirror", skill_args='["list"]'), config)
+        assert env["GITEA_TOKEN"] == "alice-token"
+
     def test_a_skill_job_gets_the_user_s_timezone(self, db_path, tmp_path):
         from istota import user_profiles
 
@@ -7394,8 +7417,8 @@ class TestExecuteSkillTask:
 
         with patch("istota.scheduler._run_capture", side_effect=_fake_run):
             with patch("istota.scheduler.discover_calendars_for_task", return_value=[]):
-                success, _ = _execute_skill_task(task, config)
-        assert success is True
+                success, result = _execute_skill_task(task, config)
+        assert success is True, result
         return captured["env"]
 
     def test_a_job_can_tell_the_workspace_is_mounted(self, db_path, tmp_path, monkeypatch):

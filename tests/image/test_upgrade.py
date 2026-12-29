@@ -551,7 +551,12 @@ class TestTheUpgradeStaysClean:
         result = request.getfixturevalue(f"{shape}_upgrade")
         binaries = result.named("developer.forge_binaries")
         assert binaries, "developer.forge_binaries produced no results"
-        assert result.statuses("developer.forge_binaries") <= {"ok"}, (
+        # No old state has the Gitea/Forgejo account that `tea` is checked for.
+        assert {row["name"]: row["status"] for row in binaries} == {
+            "developer.forge_binaries.gh": "ok",
+            "developer.forge_binaries.glab": "ok",
+            "developer.forge_binaries.tea": "skip",
+        }, (
             f"[{shape}] the wrapper would exec a path that does not exist:\n"
             + "\n".join(
                 f"  {row['name']}: {row['status']} — {row.get('detail', '')}"
@@ -612,6 +617,10 @@ class TestTheRetainedVolumeStillReportsItsDrift:
         for row in warned:
             name = row["name"].rsplit(".", 1)[-1]
             detail = row.get("detail", "")
+            assert name in EXPECTED_DRIFT_PATHS, (
+                f"a config from before {name}_bin_path cannot name it, so its "
+                f"default is not drift: {detail!r}"
+            )
             configured, resolved = EXPECTED_DRIFT_PATHS[name]
             assert configured in detail, (
                 f"{row['name']} does not name the configured path "
@@ -641,10 +650,12 @@ class TestTheRetainedVolumeStillReportsItsDrift:
         asserts the same check reports `ok` on it. Always runs, whatever was
         selected.
         """
+        # `tea` waits for a connected Gitea/Forgejo account, and there is none here.
         statuses = {
             row["status"]
             for row in current_config_doctor
             if row["name"].startswith("developer.forge_config_drift")
+            and row["name"] != "developer.forge_config_drift.tea"
         }
         assert statuses, "developer.forge_config_drift produced no results"
         assert statuses == {"ok"}, (

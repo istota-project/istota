@@ -78,6 +78,7 @@ from istota.lib.workspace_marker import (
     marker_required, undeclared_mount,
 )
 from istota.sandbox import cgroup as task_cgroup
+from istota.sandbox.forge_cli import FORGE_GITEA, FORGES
 from istota.sandbox.user_scope import is_within, paths_overlap
 
 if TYPE_CHECKING:  # pragma: no cover - typing only; a runtime import is a cycle
@@ -193,7 +194,8 @@ def _binary_status(path: str, *, probe: bool) -> tuple[str, str]:
         return FAIL, f"{path} could not be executed"
     if result.returncode != 0:
         return FAIL, f"{path} exited {result.returncode} on --version"
-    banner = (result.stdout or result.stderr or "").strip().splitlines()
+    # `tea` colours its version with no terminal there.
+    banner = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout or result.stderr or "").strip().splitlines()
     return OK, f"{path}: {banner[0] if banner else 'ran, no version output'}"
 
 
@@ -223,12 +225,13 @@ def _looks_like_a_user_id(value: str) -> bool:
     return value.isascii() and value.isdigit()
 
 
-def _forge_token_gate(config: "Config") -> str:
+def _forge_token_gate(config: "Config", only: str = "") -> str:
     """"" when some task has a forge token or is about to, else the reason to SKIP.
 
     That is a user's connected Git account, or a ``[developer]`` token that was
     not copied to the users yet. The second also keeps the ``image`` checks
-    answerable in a container with no database.
+    answerable in a container with no database. With ``only``, a connected
+    account for that one forge.
 
     Runs inside every ``load_config``: it counts rows and opens none.
     """
@@ -236,18 +239,22 @@ def _forge_token_gate(config: "Config") -> str:
 
     from istota.credentials import forge_accounts
 
-    reason = "no Git account is connected"
+    reason = f"no {forge_accounts.LABELS[only]} account is connected" if only else "no Git account is connected"
     try:
         if Path(config.db_path).is_file():
             conn = sqlite_util.connect_read_only(config.db_path)
             try:
                 conn.row_factory = sqlite3.Row
+                if only:
+                    return "" if forge_accounts.count_accounts(conn, [only]) else reason
                 waiting = not all(forge_accounts.operator_tokens(conn, config).values())
                 return "" if waiting or forge_accounts.count_accounts(conn) else reason
             finally:
                 conn.close()
     except Exception as exc:  # noqa: BLE001 - `runtime.framework_db` says what is wrong
         reason = f"the connected Git accounts could not be read ({type(exc).__name__})"
+    if only:
+        return reason
     return "" if forge_accounts.operator_tokens(None, config) else reason
 
 
@@ -4968,7 +4975,7 @@ def check_skill_proxy(config: "Config", probe: bool) -> list[CheckResult]:
                 WARN,
                 (
                     "[security] skill_proxy_enabled = false, so the token of a user's Git "
-                    "account is in the environment of that user's tasks; gh and glab will "
+                    f"account is in the environment of that user's tasks; {_names(_FORGE_BINARIES)} will "
                     "work — the policy grants them the ambient token — but that token is "
                     "readable by anything else the task runs, instead of being injected per call"
                 ),
@@ -6043,7 +6050,20 @@ def check_task_cgroups(config: "Config", probe: bool) -> CheckResult:
 # developer.*
 # ---------------------------------------------------------------------------
 
-_FORGE_BINARIES = ("gh", "glab")
+_FORGE_BINARIES = tuple(forge.binary for forge in FORGES)
+
+
+def _forge_binary_skips(config: "Config") -> dict[str, str]:
+    """Why each forge binary is not judged, "" for one that is.
+
+    ``tea`` waits for a Gitea/Forgejo account of its own: an install from before
+    it was shipped has no copy, and must not fail over a forge nobody uses.
+    """
+    reason = _forge_token_gate(config)
+    return {
+        forge.binary: reason or (_forge_token_gate(config, FORGE_GITEA) if forge.name == FORGE_GITEA else "")
+        for forge in FORGES
+    }
 
 
 def _resolved_forge_bin(dev, name: str) -> str:
@@ -6053,12 +6073,11 @@ def _resolved_forge_bin(dev, name: str) -> str:
     # keep cheap.
     from istota.sandbox.forge_bin import resolve_real_bin
 
-    configured = dev.gh_bin_path if name == "gh" else dev.glab_bin_path
-    return resolve_real_bin(configured, name)
+    return resolve_real_bin(_configured_forge_bin(dev, name), name)
 
 
 def _configured_forge_bin(dev, name: str) -> str:
-    return dev.gh_bin_path if name == "gh" else dev.glab_bin_path
+    return getattr(dev, f"{name}_bin_path")
 
 
 def check_forge_binaries(config: "Config", probe: bool) -> list[CheckResult]:
@@ -6078,15 +6097,12 @@ def check_forge_binaries(config: "Config", probe: bool) -> list[CheckResult]:
             CheckResult(f"developer.forge_binaries.{n}", SKIP, reason, scope=IMAGE)
             for n in _FORGE_BINARIES
         ]
-    token_reason = _forge_token_gate(config)
-    if token_reason:
-        return [
-            CheckResult(f"developer.forge_binaries.{n}", SKIP, token_reason, scope=IMAGE)
-            for n in _FORGE_BINARIES
-        ]
-
+    skips = _forge_binary_skips(config)
     results: list[CheckResult] = []
     for name in _FORGE_BINARIES:
+        if skips[name]:
+            results.append(CheckResult(f"developer.forge_binaries.{name}", SKIP, skips[name], scope=IMAGE))
+            continue
         resolved = _resolved_forge_bin(dev, name)
         status, detail = _binary_status(resolved, probe=probe)
         results.append(
@@ -6119,22 +6135,24 @@ def check_forge_config_drift(config: "Config", probe: bool) -> list[CheckResult]
 
     ``WARN``, never ``FAIL``: the deployment works. What it has lost is the
     property that its config file describes it.
+
+    A default ``tea_bin_path`` that resolves to an installed binary is ``OK``: a
+    config rendered before the key existed names nothing, so nothing in it is stale.
     """
+    from istota.sandbox.forge_bin import FALLBACK_BIN
+
     dev, reason = _dev_gate(config)
     if dev is None:
         return [
             CheckResult(f"developer.forge_config_drift.{n}", SKIP, reason)
             for n in _FORGE_BINARIES
         ]
-    token_reason = _forge_token_gate(config)
-    if token_reason:
-        return [
-            CheckResult(f"developer.forge_config_drift.{n}", SKIP, token_reason)
-            for n in _FORGE_BINARIES
-        ]
-
+    skips = _forge_binary_skips(config)
     results: list[CheckResult] = []
     for name in _FORGE_BINARIES:
+        if skips[name]:
+            results.append(CheckResult(f"developer.forge_config_drift.{name}", SKIP, skips[name]))
+            continue
         configured = _configured_forge_bin(dev, name)
         resolved = _resolved_forge_bin(dev, name)
         exists = Path(configured).exists() if configured else False
@@ -6144,6 +6162,15 @@ def check_forge_config_drift(config: "Config", probe: bool) -> list[CheckResult]
                     f"developer.forge_config_drift.{name}",
                     OK,
                     f"[developer] {name}_bin_path = {configured} is what resolution returns",
+                )
+            )
+            continue
+        if name == "tea" and configured in ("", FALLBACK_BIN[name]) and Path(resolved).exists():
+            results.append(
+                CheckResult(
+                    f"developer.forge_config_drift.{name}",
+                    OK,
+                    f"[developer] {name}_bin_path is at its default, and the wrapper will exec {resolved}",
                 )
             )
             continue
@@ -6214,7 +6241,7 @@ def _looks_like_the_wrapper(path: str) -> bool | None:
 
 
 def check_forge_wrapper_shadowing(config: "Config", probe: bool) -> list[CheckResult]:
-    """Nothing resolves ``gh`` / ``glab`` by name to an *unexpected* binary.
+    """Nothing resolves ``gh`` / ``glab`` / ``tea`` by name to an *unexpected* binary.
 
     The question is not "is a real forge binary on PATH" — that is true by
     design on the Ansible shape, which is what production runs: the role
@@ -6251,15 +6278,12 @@ def check_forge_wrapper_shadowing(config: "Config", probe: bool) -> list[CheckRe
     # being bypassed. Without this gate a tokenless deployment on any host with a
     # real `gh` on PATH (every developer laptop) goes from silent today to
     # alerting, which is the exact regression the gating exists to prevent.
-    token_reason = _forge_token_gate(config)
-    if token_reason:
-        return [
-            CheckResult(f"developer.forge_wrapper_shadowing.{n}", SKIP, token_reason, scope=IMAGE)
-            for n in _FORGE_BINARIES
-        ]
-
+    skips = _forge_binary_skips(config)
     results: list[CheckResult] = []
     for name in _FORGE_BINARIES:
+        if skips[name]:
+            results.append(CheckResult(f"developer.forge_wrapper_shadowing.{name}", SKIP, skips[name], scope=IMAGE))
+            continue
         found = shutil.which(name)
         if found is None:
             results.append(
@@ -6340,10 +6364,10 @@ def check_forge_policy(config: "Config", probe: bool) -> CheckResult:
     if dev is None:
         return CheckResult("developer.forge_policy", SKIP, reason)
     try:
-        from istota.sandbox.forge_cli import FORGE_GITHUB, FORGE_GITLAB, unmatched_permits
+        from istota.sandbox.forge_cli import unmatched_permits
 
         dead = unmatched_permits(
-            [FORGE_GITHUB, FORGE_GITLAB],
+            [forge.name for forge in FORGES],
             list(dev.forge_cli_permit),
             list(dev.forge_cli_extra_denied),
         )
@@ -6579,7 +6603,8 @@ def check_forge_transport(config: "Config", probe: bool) -> CheckResult:
         return CheckResult(name, SKIP, reason)
 
     plaintext, embedded = [], []
-    for label, url in (("gitlab_url", dev.gitlab_url), ("github_url", dev.github_url)):
+    for label in (f"{forge.name}_url" for forge in FORGES):
+        url = getattr(dev, label)
         if not url:
             continue
         try:

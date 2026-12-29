@@ -686,6 +686,23 @@ def permission_withheld_skills(
     return {name for name, permission in wanted.items() if permission not in held}
 
 
+def _has_gitea_account(config, user_id: str) -> bool:
+    import sqlite3
+
+    from istota import db
+    from istota.credentials import forge_accounts
+    from istota.sandbox.developer_scope import Owner
+    from istota.sandbox.forge_cli import FORGE_GITEA
+
+    try:
+        with db.get_db_if_present(config.db_path) as conn:
+            return conn is not None and bool(
+                forge_accounts.count_accounts(conn, [FORGE_GITEA], Owner("user", user_id)))
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning("could not look for a Gitea account: %s", type(exc).__name__)
+        return False
+
+
 def effective_disabled_skills(
     config,
     user_id: str,
@@ -728,6 +745,9 @@ def effective_disabled_skills(
                 contacts_granted = "contacts" in levels_from_scopes(usable_scopes(conn, config, user_id) or [])
         if not contacts_granted:
             disabled.add("contacts")
+    # Most installs have no Gitea or Forgejo, and there the menu line is noise.
+    if "gitea" in skill_index and not config.developer.gitea_url and not _has_gitea_account(config, user_id):
+        disabled.add("gitea")
     if include_permissions:
         disabled |= permission_withheld_skills(config, user_id, skill_index)
     disabled |= set(withheld_scopes) & set(skill_index)

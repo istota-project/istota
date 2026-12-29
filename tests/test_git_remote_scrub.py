@@ -1237,6 +1237,10 @@ class TestTokenPrefixMatching:
         "bbp_someuser",
         "myname",
         "build-runner",
+        # A Gitea token is 40 lowercase hex characters, and these are not.
+        "0123456789abcdef" * 2 + "0123456",
+        "0123456789abcdef" * 2 + "012345678",
+        "0123456789ABCDEF" * 2 + "01234567",
     ])
     def test_does_not_strip_an_ordinary_username(self, username):
         """A false positive here strips a working remote's username and raises
@@ -1247,6 +1251,7 @@ class TestTokenPrefixMatching:
     @pytest.mark.parametrize("username", [
         "ghp_xxxxxxxxxxxxxxxx", "glpat-xxxxxxxxxxxx", "glcbt-xxxxxxxx",
         "ATATT3xFfGF0xxxx", "github_pat_xxxxxxxx",
+        "0123456789abcdef" * 2 + "01234567",
     ])
     def test_strips_a_real_token_prefix(self, username):
         assert url_credential(f"https://{username}@example.com/x.git") == username

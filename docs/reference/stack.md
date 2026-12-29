@@ -67,7 +67,7 @@ Everything the stack reads is under `/srv/app/istota`:
 
 After setup has written `config.toml`, nothing regenerates it. A release that adds or renames a key changes nothing on an existing install until the file is edited. [`host.env` and `.env`](environment-variables.md#hostenv-and-env) lists the keys of both files.
 
-The image has `gh` and `glab` under `/usr/local/lib/istota_forge`, off `PATH`, so that a task that calls either by name gets the policy wrapper. `[developer] gh_bin_path` and `glab_bin_path` name them. A config that names an older path still works, since the install location is tried too. Being off `PATH` is not a boundary: an absolute path reaches the real binary, and the token is kept out of tasks by the skill proxy.
+The image has `gh`, `glab` and `tea` under `/usr/local/lib/istota_forge`, off `PATH`, so that a task that calls one by name gets the policy wrapper. `[developer] gh_bin_path`, `glab_bin_path` and `tea_bin_path` name them. A config that names an older path, or none, still works, since the install location is tried too. Being off `PATH` is not a boundary: an absolute path reaches the real binary, and the token is kept out of tasks by the skill proxy.
 
 ## Storage
 

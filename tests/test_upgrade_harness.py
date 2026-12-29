@@ -153,13 +153,13 @@ class TestTheFloorFile:
         # The control, first. `git grep` exits 1 on no matches, so a broken
         # invocation — a bad pathspec, a tree-ish this git cannot read — is
         # indistinguishable from the clean answer, and this assertion would be
-        # green against every floor ever chosen. At HEAD `istota setup` writes
+        # green against every floor ever chosen. At HEAD `config.py` declares
         # the key; if the same call cannot see it there, the call is what is
         # wrong. (The floor's writer was the entrypoint's render, under
         # docker/istota, which is where the second call looks.)
-        assert _grep_paths("gh_bin_path", "HEAD", "src/istota/setup_wizard.py"), (
+        assert _grep_paths("gh_bin_path", "HEAD", "src/istota/config.py"), (
             "the control failed: `git grep gh_bin_path` finds nothing in "
-            "src/istota/setup_wizard.py at HEAD, which writes it. This test "
+            "src/istota/config.py at HEAD, which declares it. This test "
             "cannot distinguish a good floor from a broken grep."
         )
 

@@ -12,7 +12,7 @@ here writes; `editable` is true when the host applier is there and the file
 was read.
 
 **Redaction is the whole safety story of this module.** Config holds live
-credentials (Nextcloud app password, IMAP/SMTP passwords, GitLab/GitHub tokens,
+credentials (Nextcloud app password, IMAP/SMTP passwords, forge tokens,
 OAuth client secrets, the session signing key, the native-brain API key), and
 an admin reading the page has no need for any of their values — only for
 whether they are set. A credential-named field is therefore emitted with

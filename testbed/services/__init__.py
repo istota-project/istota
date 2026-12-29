@@ -91,7 +91,7 @@ class Service(Protocol):
     """What the stack fixture needs from any external service."""
 
     name: str
-    """Registry key: "gitlab", "gitlab-http", "ntfy", "feeds", "tls", "mail", "model", "nextcloud"."""
+    """Registry key: "gitlab", "gitlab-http", "ntfy", "feeds", "tls", "mail", "forgejo", "model", "nextcloud"."""
 
     @property
     def container_url(self) -> str:
@@ -163,6 +163,12 @@ def _mail_service(*args, **kwargs) -> Service:
     return mail.serve(*args, **kwargs)
 
 
+def _forgejo_service(*args, **kwargs) -> Service:
+    from . import forgejo
+
+    return forgejo.serve(*args, **kwargs)
+
+
 def _ntfy_service(*args, **kwargs) -> Service:
     from . import ntfy
 
@@ -197,6 +203,7 @@ REGISTRY: dict[str, Callable[..., Service]] = {
     "gitlab-http": _gitlab_http_service,
     "nextcloud": _nextcloud_service,
     "mail": _mail_service,
+    "forgejo": _forgejo_service,
     "ntfy": _ntfy_service,
     "feeds": _feeds_service,
     "tls": _tls_service,
@@ -216,18 +223,18 @@ HOST_STUBS = frozenset({"model", "gitlab", "gitlab-http", "ntfy", "feeds", "tls"
 
 #: Registry names that attach to something a compose file already runs.
 #:
-#: Both are real servers we control rather than ones we wrote, which is the
+#: All are real servers we control rather than ones we wrote, which is the
 #: distinction this package draws between a service and a stub. `nextcloud` is
-#: declared by the fixture overlay (`compose/nextcloud.yml`); `mail` is added by the profile's own
-#: overlay. Neither opens a socket in the pytest process, so neither has a
-#: credential to publish and the credential rule does not reach them.
+#: declared by the fixture overlay (`compose/nextcloud.yml`); `mail` and
+#: `forgejo` are added by the profile's own overlay. None of them opens a socket
+#: in the pytest process, so none has a credential to publish and the credential rule does not reach them.
 #: `signaling` is here rather than in `HOST_STUBS` because the compose files
 #: run it: `docker-compose.yml` declares it behind the `signaling` profile, so
 #: on either shape this object configures a container and then attaches to it. It opens no socket of its
 #: own, which is why the credential rule does not reach it — the secrets it
 #: generates are the *server's*, published into the compose env-file rather
 #: than expected by a listener in this process.
-ATTACHED = frozenset({"nextcloud", "mail", "signaling"})
+ATTACHED = frozenset({"nextcloud", "mail", "forgejo", "signaling"})
 
 
 def build(name: str, *, scratch: Path, host: str, credentials=None) -> Service:
@@ -339,6 +346,13 @@ def build(name: str, *, scratch: Path, host: str, credentials=None) -> Service:
         # under test. What this produces is the certificate that overlay binds
         # and the variables that point the shipped generator at the server.
         return mail.serve(scratch / "mail")
+
+    if name == "forgejo":
+        from . import forgejo
+
+        # Starts nothing, like `mail`. The accounts and the project need a
+        # running server, so `bind_stack` makes them.
+        return forgejo.serve(scratch / "forgejo")
 
     if name == "nextcloud":
         from . import nextcloud

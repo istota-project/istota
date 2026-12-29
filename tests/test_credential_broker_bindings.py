@@ -81,6 +81,10 @@ def test_forge_bindings_use_config_without_vault():
     assert forge_bindings(config)["forge.gitlab"]["hosts"] == ["forge.example.com:8443"]
     config.github_token = ""
     assert "forge.github" not in forge_bindings(config)
+    config.gitea_url = "https://git.example.com:3000"
+    assert "forge.gitea" not in forge_bindings(config)
+    config.gitea_token = "fixture-token"
+    assert forge_bindings(config)["forge.gitea"]["hosts"] == ["git.example.com:3000"]
 
 
 def test_binding_write_rolls_back_value_on_failure(tmp_path, monkeypatch):
@@ -300,3 +304,29 @@ def test_upgrade_adds_kind_to_existing_bindings(tmp_path):
     with db.get_db(database) as conn:
         assert get_binding(conn, "alice", "acme")["kind"] == "value"
         assert get_binding(conn, "alice", "acme")["hosts"] == ["acme.example"]
+
+
+def test_the_shim_takes_the_name_of_each_forge_and_no_other(tmp_path, monkeypatch, capsys):
+    """The shim is copied into the sandbox and cannot import the table."""
+    import tempfile
+    from pathlib import Path
+    from istota.config import Config, DeveloperConfig
+    from istota.sandbox import credential_shim
+    from istota.sandbox.forge_cli import FORGES
+    from istota.sandbox.skill_proxy import SkillProxy
+    database = tmp_path / "data.db"
+    db.init_db(database)
+    config = Config(db_path=database, developer=DeveloperConfig(gitea_url="https://git.example.com"))
+    for forge in FORGES:
+        setattr(config.developer, forge.name + "_token", "fixture-token")
+    with tempfile.TemporaryDirectory(prefix="binding_", dir="/tmp") as directory:
+        socket = Path(directory) / "s"
+        monkeypatch.setenv("ISTOTA_SKILL_PROXY_SOCK", str(socket))
+        tokens = {forge.name.upper() + "_TOKEN": "fixture-token" for forge in FORGES}
+        with SkillProxy(socket, tokens, {}, config=config, user_id="alice"):
+            for forge in FORGES:
+                assert credential_shim.main(["placeholder", "forge." + forge.name]) == 0
+                assert capsys.readouterr().out == "{{cred:forge." + forge.name + "}}"
+            for name in ("forge.unknown", "forge.", "forge.giteas"):
+                assert credential_shim.main(["placeholder", name]) == credential_shim.EXIT_REFUSED
+                assert capsys.readouterr().err.strip() == credential_shim.USAGE.strip()

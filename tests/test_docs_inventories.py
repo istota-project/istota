@@ -390,7 +390,10 @@ class TestTheSkillsPage:
         "relics": "Relics", "servarr": "A media app", "web": "The web app", "whatsapp": "WhatsApp",
     }
     #: Decided for each user in `effective_disabled_skills`, so in no metadata.
-    USER_NEEDS = {"contacts": "Nextcloud contacts, or Google with contacts allowed"}
+    USER_NEEDS = {
+        "contacts": "Nextcloud contacts, or Google with contacts allowed",
+        "gitea": "A Gitea or Forgejo account, or `gitea_url`",
+    }
 
     @staticmethod
     def index() -> dict:

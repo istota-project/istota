@@ -1,5 +1,10 @@
 # Skills Changelog
 
+## 2026-12-29
+- New `gitea` skill, for a user with a Gitea or Forgejo account or a server the operator named: pull requests, issues and CI with `tea`. Load it with `istota-skill skills show gitea` when a repository's `origin` is on `$GITEA_URL`, before you use `tea`. Clone with `istota-dev clone gitea:owner/repo`; `forgejo:` means the same
+- `gh`, `glab` and `tea` exit 5 with `no ... account is connected` when the user has no account for that server. Tell them to connect one under Settings > Connections, Git accounts; nothing you run can replace it
+- `gh` and `glab` refuse the short names of a refused command as well, in any order of arguments. Exit 3 still means stop and ask the user
+
 ## 2026-12-27
 - `istota-skill feeds add --url gmail:LABEL --category SLUG` reads the mail under one of the user's Gmail labels as feeds: one for each sender or mailing list, or one for the whole label with `--group-by label`. Use it when a user wants to follow newsletters, bug reports or other mail as feeds. It is read within about five minutes, and what is under the label can then be read by any task that can read feeds, so say so. `feeds mail-feeds list`, `restore`, `merge` and `split` put right what went into the wrong feed
 - New `relics` skill: write one HTML file and `istota-skill relics save` gives it an address where the user opens it, on a phone too. Use it when a report, an itinerary, a dashboard, a tool or a game is better as a page than as a message, instead of handing over source code. Everything has to be inline; `save` lists what will not load. The same `--name` again replaces the page and keeps its address. On WhatsApp, SMS or Talk run `relics link` after saving a new one: the user gets a one-use link that opens it on that device without signing in. `relics share` sends the user a page where they decide whether other people may open it, and `relics unshare` stops that

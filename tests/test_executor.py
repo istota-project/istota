@@ -651,7 +651,7 @@ class TestDeveloperEnvVars:
         canonical = (
             Path(__file__).resolve().parent.parent / "src/istota/sandbox/forge_cli.py"
         ).read_bytes()
-        for name in ("gh", "glab", "github-api", "gitlab-api"):
+        for name in ("gh", "glab", "tea", "github-api", "gitlab-api"):
             installed = dev_bin / name
             assert installed.exists(), name
             assert installed.read_bytes() == canonical, name
@@ -778,8 +778,10 @@ class TestDeveloperEnvVars:
         config = self._make_config(tmp_path)
         _, user_temp = self._hook_env(config, tmp_path)
         policy = self._policy(user_temp)
-        for forge in ("github", "gitlab"):
-            config_yml = Path(policy[forge]["config_dir"]) / "config.yml"
+        for forge, name in (
+            ("github", "config.yml"), ("gitlab", "config.yml"), ("gitea", "tea/config.yml"),
+        ):
+            config_yml = Path(policy[forge]["config_dir"]) / name
             assert config_yml.exists(), forge
             assert config_yml.stat().st_mode & 0o777 == 0o600, forge
 
@@ -791,7 +793,7 @@ class TestDeveloperEnvVars:
         # so the PATH entry stays; only the wrappers depend on a token.
         assert env.get("ISTOTA_PATH_PREPEND") == str(dev_bin)
         assert (dev_bin / "istota-dev").exists()
-        for name in ("gh", "glab", "forge-policy.json"):
+        for name in ("gh", "glab", "tea", "forge-policy.json"):
             assert not (dev_bin / name).exists(), name
 
     def test_the_git_helper_calls_the_framework_shim(self, tmp_path):
@@ -848,13 +850,14 @@ class TestDeveloperEnvVars:
         assert 'echo password="$GITLAB_TOKEN"' in body
         assert "istota-credential" not in body
 
-    def test_seeded_config_is_truncated_every_run(self, tmp_path):
+    @pytest.mark.parametrize("forge, name", [("github", "config.yml"), ("gitea", "tea/config.yml")])
+    def test_seeded_config_is_truncated_every_run(self, tmp_path, forge, name):
         """user_temp_dir persists across tasks. gh expands aliases from
         config.yml before dispatch, so a file that survived one run would be
         honoured by every later one."""
         config = self._make_config(tmp_path)
         _, user_temp = self._hook_env(config, tmp_path)
-        cfg = Path(self._policy(user_temp)["github"]["config_dir"]) / "config.yml"
+        cfg = Path(self._policy(user_temp)[forge]["config_dir"]) / name
         cfg.write_text("aliases:\n    pwn: repo delete\n")
         self._hook_env(config, tmp_path)
         assert cfg.read_text() == ""

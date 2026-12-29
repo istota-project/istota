@@ -19,7 +19,7 @@ def _load(tmp_path, body: str):
     return load_config(cfg)
 
 
-@pytest.mark.parametrize("key", ["gitlab_url", "github_url"])
+@pytest.mark.parametrize("key", ["gitlab_url", "github_url", "gitea_url"])
 @pytest.mark.parametrize(
     "url",
     [

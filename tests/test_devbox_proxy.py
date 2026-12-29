@@ -60,6 +60,8 @@ def _ctx(
     github_token: str = "GH-TOKEN",
     gitlab_url: str = "https://gitlab.com",
     github_url: str = "https://github.com",
+    gitea_token: str = "",
+    gitea_url: str = "",
 ) -> DevboxProxyContext:
     """Build a DevboxProxyContext. Every field is answered from memory."""
     return DevboxProxyContext(
@@ -68,6 +70,8 @@ def _ctx(
         github_token=github_token,
         gitlab_url=gitlab_url,
         github_url=github_url,
+        gitea_token=gitea_token,
+        gitea_url=gitea_url,
     )
 
 
@@ -135,6 +139,12 @@ class TestPing:
         line = await handle_ping({"action": "ping"}, ctx)
         resp = decode_response(line)
         assert resp["providers"] == ["gitlab"]
+
+    @pytest.mark.asyncio
+    async def test_only_gitea(self):
+        ctx = _ctx(gitlab_token="", github_token="", gitea_token="TEA-TOKEN")
+        resp = decode_response(await handle_ping({"action": "ping"}, ctx))
+        assert resp["providers"] == ["gitea"]
 
     @pytest.mark.asyncio
     async def test_no_providers(self):
@@ -215,6 +225,40 @@ class TestGitCredential:
         assert resp["error"] == expected
 
     @pytest.mark.asyncio
+    async def test_a_gitea_token_goes_to_its_own_host_and_port_alone(self):
+        ctx = _ctx(gitea_url="https://git.example.com:3000/forge", gitea_token="TEA-TOKEN")
+
+        async def ask(host, protocol="https"):
+            return decode_response(await handle_git_credential(
+                {"op": "get", "input": f"protocol={protocol}\nhost={host}\n"}, ctx))
+
+        granted = await ask("git.example.com:3000")
+        assert "username=x-access-token\npassword=TEA-TOKEN\n" in granted["stdout"]
+        refusals = [
+            (await ask("git.example.com"), "forge_transport"),
+            (await ask("git.example.com:3000", "http"), "forge_transport"),
+            (await ask("other.example.com:3000"), "no_token"),
+        ]
+        for refused, expected in refusals:
+            assert (refused["ok"], refused["error"]) == (False, expected)
+            assert "TEA-TOKEN" not in json.dumps(refused)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("protocol", ["https", "http", ""])
+    @pytest.mark.parametrize("host", ["", ":443", "None", "git.example.com"])
+    async def test_an_unset_address_matches_no_request(self, protocol, host):
+        """A forge has no address when nobody set one, and a token alone must
+        not make it answer. Both halves are asked: nothing is handed over, and
+        the refusal is the ordinary one for a host nobody configured."""
+        ctx = _ctx(gitea_url="", gitea_token="TEA-TOKEN")
+        req = {"op": "get", "input": f"protocol={protocol}\nhost={host}\n"}
+
+        resp = decode_response(await handle_git_credential(req, ctx))
+
+        assert (resp["ok"], resp["error"]) == (False, "no_token")
+        assert "TEA-TOKEN" not in json.dumps(resp)
+
+    @pytest.mark.asyncio
     async def test_a_github_enterprise_token_is_not_sent_to_github_com(self):
         ctx = _ctx(github_url="https://ghe.example.com", github_token="GHE-TOKEN")
         req = {
@@ -226,6 +270,18 @@ class TestGitCredential:
 
         assert resp["ok"] is False
         assert "GHE-TOKEN" not in json.dumps(resp)
+
+    @pytest.mark.asyncio
+    async def test_an_address_with_no_account_does_not_hide_one_on_the_same_host(self):
+        """An operator's `gitea_url` can share a host with the user's own server."""
+        ctx = _ctx(
+            gitlab_url="https://git.example.com/lab", gitlab_token="LAB",
+            gitea_url="https://git.example.com/forge",
+        )
+        request = {"action": "git_credential", "op": "get",
+                   "input": "protocol=https\nhost=git.example.com\n\n"}
+        answer = json.loads(await handle_git_credential(request, ctx))
+        assert "password=LAB\n" in answer.get("stdout", ""), answer
 
     @pytest.mark.asyncio
     async def test_get_unknown_host_returns_no_token(self):
@@ -387,7 +443,10 @@ class TestForgeToken:
         """A github request must never come back with the gitlab token —
         the two are separately scoped credentials and handing over the
         wrong one sends it to the wrong host."""
-        ctx = _ctx(github_token="ONLY-GH", gitlab_token="ONLY-GL")
+        ctx = _ctx(
+            github_token="ONLY-GH", gitlab_token="ONLY-GL",
+            gitea_token="ONLY-TEA", gitea_url="https://git.example.com:3000",
+        )
         gh = decode_response(
             await handle_forge_token({"provider": "github"}, ctx)
         )
@@ -395,7 +454,11 @@ class TestForgeToken:
             await handle_forge_token({"provider": "gitlab"}, ctx)
         )
         assert gh["token"] == "ONLY-GH"
+        tea = decode_response(
+            await handle_forge_token({"provider": "gitea"}, ctx)
+        )
         assert gl["token"] == "ONLY-GL"
+        assert (tea["token"], tea["url"]) == ("ONLY-TEA", "https://git.example.com:3000")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("provider", ["GitHub", "GITLAB", " github ", "GitLab"])
@@ -407,7 +470,7 @@ class TestForgeToken:
         assert resp["ok"] is True
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("provider", ["bitbucket", "", "gitea", "git hub"])
+    @pytest.mark.parametrize("provider", ["bitbucket", "", "tea", "git hub"])
     async def test_unknown_provider_is_rejected(self, provider):
         ctx = _ctx()
         resp = decode_response(
@@ -415,6 +478,7 @@ class TestForgeToken:
         )
         assert resp["ok"] is False
         assert resp["error"] == "unknown_provider"
+        assert "'gitea', 'github' or 'gitlab'" in resp["message"]
 
     @pytest.mark.asyncio
     async def test_missing_provider_field_is_rejected(self):
@@ -434,10 +498,11 @@ class TestForgeToken:
             assert resp["error"] == "unknown_provider"
 
     @pytest.mark.asyncio
-    async def test_unconfigured_provider_returns_no_token(self):
+    @pytest.mark.parametrize("provider", ["github", "gitea"])
+    async def test_unconfigured_provider_returns_no_token(self, provider):
         ctx = _ctx(github_token="")
         resp = decode_response(
-            await handle_forge_token({"provider": "github"}, ctx)
+            await handle_forge_token({"provider": provider}, ctx)
         )
         assert resp["ok"] is False
         assert resp["error"] == "no_token"

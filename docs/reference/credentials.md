@@ -65,7 +65,7 @@ The account is the user's. The values are encrypted under the master key in the 
 |---|---|---|---|
 | Karakeep | `karakeep`: `base_url`, `api_key` | Connections | `bookmarks` skill |
 | Google Workspace | None: Google's consent page | Connections | `google_workspace` skill, and others that read Google data |
-| Git accounts | None of these: a server address, an access token, and optional names, for GitLab and GitHub each | Connections | `developer` and `code_review` skills, and the user's devbox if `[devbox] forge_users` lists them. For users who may have the bot write code, and those in `forge_users`. The command line cannot set one, and no export or settings plan holds it |
+| Git accounts | None of these: a server address, an access token, and optional names, one account each for GitLab, GitHub and Gitea or Forgejo | Connections | `developer` and `code_review` skills, and the user's devbox if `[devbox] forge_users` lists them. For users who may have the bot write code, and those in `forge_users`. The command line cannot set one, and no export or settings plan holds it |
 | Garmin Connect | None: the address and password of the account, and a code if Garmin asks | Connections | Health and location |
 | ntfy | `ntfy`: `topic`, `server_url`\*, `username`\*, `password`\*, `token`\* | Connections | Notifications |
 | Provider keys | `provider_keys`: the provider's id | Command line only | [The user's own key](models.md#whose-key-a-request-carries) for a model provider |

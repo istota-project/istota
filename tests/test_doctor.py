@@ -102,6 +102,7 @@ def _dev_config(make_config, tmp_path, **developer_overrides):
         "gitlab_token": "t" * 20,
         "gh_bin_path": str(tmp_path / "bin" / "gh"),
         "glab_bin_path": str(tmp_path / "bin" / "glab"),
+        "tea_bin_path": str(tmp_path / "bin" / "tea"),
     }
     fields.update(developer_overrides)
     return make_config(developer=DeveloperConfig(**fields))
@@ -491,6 +492,8 @@ class TestConfigLoadPathStaysCheap:
         # PATH, which is a property of the machine, not of the checks.
         did_work = {"developer.forge_binaries", "developer.forge_policy"}
         for name, status in ran:
+            if name.endswith(".tea"):
+                continue  # waits for a Gitea/Forgejo account
             if name in did_work or name.rsplit(".", 1)[0] in did_work:
                 assert status != SKIP, f"{name} skipped; nothing heavy was reached"
 
@@ -3676,6 +3679,7 @@ class TestSkillProxy:
         assert posture.status == status
         if status == WARN:
             assert "readable by anything else the task runs" in posture.detail
+            assert {"gh", "glab", "tea"} <= set(posture.detail.replace(",", "").split())
 
     def test_forge_posture_is_about_the_users_accounts(self, make_config, tmp_path, monkeypatch):
         from istota.config import SecurityConfig
@@ -4667,8 +4671,9 @@ class TestForgeGating:
 
     GATED = ("developer.forge_binaries", "developer.forge_config_drift", "developer.forge_wrapper_shadowing")
 
-    def _skipped(self, config):
-        return {result.status == SKIP for result in run_checks(config, only=self.GATED, probe=False)}
+    def _skipped(self, config, binaries=("gh", "glab")):
+        return {result.status == SKIP for result in run_checks(config, only=self.GATED, probe=False)
+                if result.name.rsplit(".", 1)[1] in binaries}
 
     def test_a_connected_account_makes_them_run_without_the_key_that_opens_it(
         self, make_config, tmp_path, monkeypatch
@@ -4678,6 +4683,12 @@ class TestForgeGating:
         _connect_forge(config, "bob", "github")
         monkeypatch.delenv("ISTOTA_SECRET_KEY")
         assert self._skipped(config) == {False}
+        # An install from before `tea` was shipped has none, and nobody who would miss it.
+        assert self._skipped(config, ["tea"]) == {True}
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", _FORGE_KEY)
+        _connect_forge(config, "carol", "gitea")
+        monkeypatch.delenv("ISTOTA_SECRET_KEY")
+        assert self._skipped(config, ["tea"]) == {False}
 
     def test_a_token_that_was_copied_and_given_up_by_everybody_does_not(self, make_config, tmp_path):
         """A `[developer]` token still to be copied counts, since its users are about to have it."""
@@ -4710,10 +4721,26 @@ class TestForgeBinaries:
         _fake_bin(tmp_path / "bin" / "gh", "gh version 2.98.0 (2026-01-01)")
         _fake_bin(tmp_path / "bin" / "glab", "glab 1.114.0")
         results = self._run(_dev_config(make_config, tmp_path))
-        assert set(results) == {"developer.forge_binaries.gh", "developer.forge_binaries.glab"}
-        for r in results.values():
-            assert r.status == OK
-            assert r.scope == IMAGE
+        assert {name: r.status for name, r in results.items()} == {
+            "developer.forge_binaries.gh": OK,
+            "developer.forge_binaries.glab": OK,
+            "developer.forge_binaries.tea": SKIP,
+        }
+        assert {r.scope for r in results.values()} == {IMAGE}
+
+    def test_tea_is_checked_for_a_gitea_account_and_its_colours_are_left_out(
+        self, make_config, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", _FORGE_KEY)
+        config = _dev_config(make_config, tmp_path)
+        _connect_forge(config, "bob", "gitea", url="https://git.example.com")
+        tea = self._run(config)["developer.forge_binaries.tea"]
+        assert tea.status == FAIL and "tea_bin_path" in tea.remedy
+        # `tea` prints these with no terminal to print them to.
+        _fake_bin(tmp_path / "bin" / "tea", "Version: \x1b[1m0.14.2\x1b[0m\tgolang: 1.26")
+        tea = self._run(config)["developer.forge_binaries.tea"]
+        assert tea.status == OK
+        assert tea.detail.endswith("Version: 0.14.2\tgolang: 1.26")
 
     def test_missing_binary_fails(self, make_config, tmp_path):
         """The ISSUE-263 shape: `os.execve` onto a path that does not exist."""
@@ -4804,6 +4831,35 @@ class TestForgeConfigDrift:
         assert "but the wrapper will exec" not in drift.detail
 
 
+    @pytest.mark.parametrize("path,shipped,status,said", [
+        # A config from before the key cannot name it, and the image has it.
+        ("/usr/local/bin/tea", True, OK, "is at its default"),
+        ("", True, OK, "is at its default"),
+        ("/usr/local/bin/tea", False, WARN, "nothing exists there"),
+        ("/opt/nowhere/tea", True, WARN, "nothing exists there"),
+    ], ids=["default", "empty", "not-installed", "chosen-and-missing"])
+    def test_tea_on_a_config_that_does_not_name_it(
+        self, make_config, tmp_path, monkeypatch, path, shipped, status, said
+    ):
+        from istota.sandbox import forge_bin
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", _FORGE_KEY)
+        default = tmp_path / "local" / "tea"
+        monkeypatch.setitem(forge_bin.FALLBACK_BIN, "tea", str(default))
+        monkeypatch.setitem(forge_bin.IMAGE_BIN, "tea", str(tmp_path / "image" / "tea"))
+        monkeypatch.setattr(forge_bin.shutil, "which", lambda name: None)
+        if shipped:
+            _fake_bin(tmp_path / "image" / "tea")
+        config = _dev_config(
+            make_config, tmp_path,
+            tea_bin_path=str(default) if path == "/usr/local/bin/tea" else path)
+        _connect_forge(config, "bob", "gitea", url="https://git.example.com")
+        drift = _by_name(run_checks(config, only=("developer.forge_config_drift",)))[
+            "developer.forge_config_drift.tea"]
+        assert drift.status == status
+        assert said in drift.detail
+
+
 class TestWrapperShadowing:
     """The question is "is something *unexpected* reachable by name", not "is a
     real forge binary on PATH" — the latter is true by design on the Ansible
@@ -4885,14 +4941,17 @@ class TestWrapperShadowing:
 class TestForgePolicy:
     @pytest.mark.parametrize(
         "permits,status",
-        [([], OK), (["gh not-a-real-verb-at-all"], WARN), (["gh nonsense"], WARN)],
+        [([], OK), (["gh not-a-real-verb-at-all"], WARN), (["gh nonsense"], WARN),
+         (["tea nonsense"], WARN), (["tea logins"], OK),
+         # Named with no CLI, and a rule for `tea` alone.
+         (["logins"], OK)],
     )
     def test_permits(self, make_config, tmp_path, permits, status):
         config = _dev_config(make_config, tmp_path, forge_cli_permit=permits)
         r = run_checks(config, only=("developer.forge_policy",))[0]
         assert r.status == status
-        for permit in permits:
-            assert permit.split(" ", 1)[1] in r.detail
+        if status == WARN:
+            assert permits[0].split(" ", 1)[1] in r.detail
 
 
 class TestGitlabReviewer:
@@ -4946,7 +5005,7 @@ class TestGitlabReviewer:
 
 
 class TestForgeTransport:
-    """The two addresses in `[developer]`: a token is sent over https alone, so
+    """The addresses in `[developer]`: a token is sent over https alone, so
     nobody can connect an account at a plain-HTTP one. It never fails."""
 
     def _run(self, make_config, tmp_path, **fields):
@@ -4958,14 +5017,18 @@ class TestForgeTransport:
         return r
 
     def test_https_is_ok(self, make_config, tmp_path):
-        assert self._run(make_config, tmp_path, gitlab_url="https://gitlab.com").status == OK
+        r = self._run(make_config, tmp_path, gitlab_url="https://gitlab.com")
+        assert r.status == OK
+        # No address for Gitea or Forgejo is the ordinary state, with nothing to say about it.
+        assert "gitea" not in r.detail
 
     @pytest.mark.parametrize("fields", [
         {"gitlab_url": "http://gitlab.internal:8080"},
         # No carve-out for localhost: a save refuses it as well.
         {"gitlab_url": "http://127.0.0.1:18080"},
         {"github_url": "http://ghe.internal"},
-    ], ids=["gitlab", "loopback", "github"])
+        {"gitea_url": "http://git.internal:3000"},
+    ], ids=["gitlab", "loopback", "github", "gitea"])
     def test_plain_http_warns_naming_the_url(self, make_config, tmp_path, fields):
         r = self._run(make_config, tmp_path, **fields)
         assert r.status == WARN and r.remedy

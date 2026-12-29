@@ -18,6 +18,7 @@ CONFIG_PATH_FIELDS = frozenset({
     ("whatsapp", "baileys", "session_dir"), ("whatsapp", "baileys", "pairing_relay_path"),
     ("devbox", "docker_cli"), ("developer", "repos_dir"),
     ("developer", "gh_bin_path"), ("developer", "glab_bin_path"),
+    ("developer", "tea_bin_path"),
     ("developer", "devbox_proxy_socket_dir"), ("developer", "container", "exec_socket_dir"),
 })
 _PLACEHOLDER = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}(?:/[^\x00]*)?\Z")

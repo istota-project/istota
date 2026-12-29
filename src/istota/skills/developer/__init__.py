@@ -14,8 +14,8 @@ temp directory:
   program existed;
 - in the same ``GIT_CONFIG_*`` vars, the name and email the user set for their
   commits;
-- ``gh`` and ``glab``, copies of :mod:`istota.sandbox.forge_cli` that wrap the real
-  binaries, and the policy file they read;
+- ``gh``, ``glab`` and ``tea``, copies of :mod:`istota.sandbox.forge_cli` that wrap
+  the real binaries, and the policy file they read;
 - a seeded, read-only config directory per CLI;
 - ``istota-dev`` (a copy of :mod:`istota.skills.developer.istota_dev`) and its
   ``istota-dev.json``, whenever the task has a repos subtree.
@@ -32,8 +32,8 @@ has paths to that directory that neither the bind nor the deny root covers.
 Same posture as the policy itself: it stops a mistake, not a decision. The
 boundary that does the real work is the forge token's own scope.
 
-Static env vars (GITLAB_URL, GITHUB_URL, the optional
-namespace/owner/reviewer/credit knobs, GITLAB_TOKEN, GITHUB_TOKEN) come
+Static env vars (GITLAB_URL, GITHUB_URL, GITEA_URL, the optional
+namespace/owner/reviewer/credit knobs, and the three ``*_TOKEN`` names) come
 from the manifest's ``env:`` block — this hook only handles the parts
 that aren't expressible as static EnvSpecs. ``DEVELOPER_REPOS_DIR`` is one
 of those parts now: it is the task's own subtree of ``developer.repos_dir``
@@ -63,7 +63,7 @@ from istota.sandbox.credential_shim import shim_path as credential_shim_path
 from istota.sandbox.forge_bin import FALLBACK_BIN as _FALLBACK_BIN  # noqa: F401 - re-export
 from istota.sandbox.forge_bin import IMAGE_BIN as _IMAGE_BIN  # noqa: F401 - re-export
 from istota.sandbox.forge_bin import resolve_real_bin as _resolve_real_bin
-from istota.sandbox.forge_cli import FORGE_GITHUB, FORGE_GITLAB, build_policy
+from istota.sandbox.forge_cli import FORGE_GITEA, FORGE_GITLAB, FORGES, Forge, build_policy
 from istota.sandbox.git_remote_scrub import scrub_and_report
 from istota.skills.developer.istota_dev import CONFIG_NAME as ISTOTA_DEV_CONFIG_NAME
 from istota.skills.developer.istota_dev import CONFIG_VERSION as ISTOTA_DEV_CONFIG_VERSION
@@ -246,7 +246,9 @@ def _seed_cli_config_dir(
 
     Seeding an empty file rather than leaving the directory bare is
     deliberate. gh expands ``aliases`` from ``config.yml`` *before* command
-    dispatch, so an absent file is one the model could otherwise supply.
+    dispatch, so an absent file is one the model could otherwise supply. tea
+    looks for ``tea/config.yml`` below the directory it is given, and when that
+    is missing it reads ``$HOME/.tea/tea.yml``, which the model can write.
 
     ``forge`` and ``forge_url`` together decide whether anything is written at
     all — see :func:`_plain_http_host_entry`. **Only glab gets an entry**, and
@@ -264,6 +266,9 @@ def _seed_cli_config_dir(
     cfg = dev_bin / name
     cfg.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_yml = cfg / "config.yml"
+    if forge == FORGE_GITEA:
+        config_yml = cfg / "tea" / "config.yml"
+        config_yml.parent.mkdir(exist_ok=True, mode=0o700)
     # Rewritten on every run, not seeded once, and *replaced* rather than
     # appended to. user_temp_dir persists across tasks, so a "write it only if
     # absent" guard would make the seed a one-time act: anything that got an
@@ -445,6 +450,11 @@ def _install_exec_transport(ctx, dev, dev_bin: Path) -> str:
     return str(shim_dir)
 
 
+def _forge_url(dev, forge: Forge) -> str:
+    """The forge's address with no trailing slash, "" when nobody set one."""
+    return (getattr(dev, f"{forge.name}_url", "") or "").rstrip("/")
+
+
 def _install_istota_dev(config, dev, dev_bin: Path, repos_root: Path) -> None:
     """Write ``istota-dev`` and its config file into ``.developer``.
 
@@ -456,14 +466,15 @@ def _install_istota_dev(config, dev, dev_bin: Path, repos_root: Path) -> None:
     returned, so a raise here would discard the credential helper with it.
     """
     forges = {}
-    for name, url in ((FORGE_GITLAB, dev.gitlab_url), (FORGE_GITHUB, dev.github_url)):
+    for forge in FORGES:
+        url = _forge_url(dev, forge)
         if url:
-            # `load_config` refuses userinfo in either URL (ISSUE-620), which
+            # `load_config` refuses userinfo in every forge URL (ISSUE-620), which
             # is what keeps it out of `forge-policy.json` and the manifest's
-            # GITLAB_URL / GITHUB_URL. This mask is a backstop for a `Config`
+            # `*_URL` variables. This mask is a backstop for a `Config`
             # built without the loader; it keeps the `@` so the helper still
             # refuses the URL (exit 3).
-            forges[name] = {"url": istota_dev_redact(url)}
+            forges[forge.name] = {"url": istota_dev_redact(url)}
     helper_config = {
         "version": ISTOTA_DEV_CONFIG_VERSION,
         "repos_dir": str(repos_root),
@@ -487,7 +498,11 @@ def _install_istota_dev(config, dev, dev_bin: Path, repos_root: Path) -> None:
 # can take them away: `.developer` is on PATH whenever the task has a repos
 # subtree, so a wrapper left by an earlier token-configured task would
 # otherwise stay reachable by name after the tokens are removed.
-_FORGE_WRAPPER_FILES = ("gh", "glab", "github-api", "gitlab-api", "forge-policy.json")
+#
+# The two retired names are installed so that a cached habit or an old CRON.md
+# job gets the one-line explanation rather than "command not found".
+_FORGE_WRAPPER_NAMES = (*(forge.binary for forge in FORGES), "github-api", "gitlab-api")
+_FORGE_WRAPPER_FILES = (*_FORGE_WRAPPER_NAMES, "forge-policy.json")
 
 
 def _remove_forge_wrappers(dev_bin: Path) -> None:
@@ -593,28 +608,32 @@ def setup_env(ctx) -> dict[str, str]:
             return f'"$({cred_fetch_cmd} env {var_name})"'
         return f'"${var_name}"'
 
+    connected = {forge.name for forge in FORGES if getattr(dev, f"{forge.name}_token")}
+
     git_config: list[tuple[str, str]] = []
-    for name, url, token, username, token_var in (
-        ("git-credential-helper", dev.gitlab_url, dev.gitlab_token,
-         dev.gitlab_username or "oauth2", "GITLAB_TOKEN"),
-        ("git-credential-helper-github", dev.github_url, dev.github_token,
-         dev.github_username or "x-access-token", "GITHUB_TOKEN"),
-    ):
-        helper = dev_bin / name
-        if not token:
+    for forge in FORGES:
+        # GitLab's has no suffix, from when it was the only one.
+        suffix = "" if forge.name == FORGE_GITLAB else f"-{forge.name}"
+        helper = dev_bin / f"git-credential-helper{suffix}"
+        url = _forge_url(dev, forge)
+        # With no address the config key would be git's one for every host.
+        if not url or forge.name not in connected:
             # A disconnected account leaves no program that still answers for it.
             helper.unlink(missing_ok=True)
             continue
+        username = getattr(dev, f"{forge.name}_username") or (
+            "oauth2" if forge.name == FORGE_GITLAB else "x-access-token"
+        )
         # The username is typed by a user and this is a shell script: quoted, and
         # through printf, since dash's echo expands a backslash.
         helper.write_text(
             "#!/bin/sh\n"
             '[ "$1" = "get" ] || exit 0\n'
             f"printf 'username=%s\\n' {shlex.quote(str(username))}\n"
-            f"echo password={_token_expr(token_var)}\n"
+            f"echo password={_token_expr(f'{forge.name.upper()}_TOKEN')}\n"
         )
         helper.chmod(0o700)
-        git_config.append((f"credential.{url.rstrip('/')}.helper", str(helper)))
+        git_config.append((f"credential.{url}.helper", str(helper)))
 
     # Config and not `GIT_AUTHOR_*`, so `git -c user.email=` still overrides it.
     identity = getattr(ctx, "commit_identity", None)
@@ -629,28 +648,33 @@ def setup_env(ctx) -> dict[str, str]:
 
     # --- Forge CLIs -------------------------------------------------------
     #
-    # Installed whenever either token is configured. Both names go on PATH
-    # regardless: `glab` with no GitLab token exits 5 with the proxy's own
-    # message, which is a clearer failure than "command not found" leading
-    # the model to the real binary and an unauthenticated call.
-    if dev.gitlab_token or dev.github_token:
+    # Installed whenever any token is configured. Every name goes on PATH
+    # regardless: `glab` with no GitLab account exits 5 naming the page where
+    # one is connected, and `tea` with no server at all exits 7. Both are
+    # clearer than "command not found" leading the model to the real binary
+    # and an unauthenticated call.
+    if connected:
         state_dir = user_temp_dir / ".forge-state"
         state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-        def _section(forge: str, url: str, real_bin: str) -> dict:
+        def _section(forge: Forge) -> dict:
+            url = _forge_url(dev, forge)
             section = build_policy(
-                forge,
+                forge.name,
                 extra_denied=list(getattr(dev, "forge_cli_extra_denied", [])),
                 permit=list(getattr(dev, "forge_cli_permit", [])),
             )
             section["url"] = url
-            section["real_bin"] = real_bin
+            section["real_bin"] = _resolve_real_bin(
+                getattr(dev, f"{forge.binary}_bin_path", ""), forge.binary,
+            )
+            section["no_account"] = forge.name not in connected
             section["config_dir"] = str(
                 _seed_cli_config_dir(
-                    dev_bin, f"{forge}-config", forge=forge, forge_url=url
+                    dev_bin, f"{forge.name}-config", forge=forge.name, forge_url=url
                 )
             )
-            section["data_dir"] = str(_pinned_data_dir(dev_bin, f"{forge}-data"))
+            section["data_dir"] = str(_pinned_data_dir(dev_bin, f"{forge.name}-data"))
             section["state_dir"] = str(state_dir)
             # With the skill proxy off there is no socket to ask, and the
             # token is legitimately in the environment rather than having
@@ -661,30 +685,15 @@ def setup_env(ctx) -> dict[str, str]:
             section["direct_token"] = not use_proxy and not use_broker
             return section
 
-        policy = {
-            FORGE_GITHUB: _section(
-                FORGE_GITHUB,
-                dev.github_url,
-                _resolve_real_bin(getattr(dev, "gh_bin_path", ""), "gh"),
-            ),
-            FORGE_GITLAB: _section(
-                FORGE_GITLAB,
-                dev.gitlab_url,
-                _resolve_real_bin(getattr(dev, "glab_bin_path", ""), "glab"),
-            ),
-        }
+        policy = {forge.name: _section(forge) for forge in FORGES}
         _atomic_write(
             dev_bin / "forge-policy.json",
             json.dumps(policy, indent=2, sort_keys=True),
             0o600,
         )
 
-        _write_forge_cli(dev_bin, "gh")
-        _write_forge_cli(dev_bin, "glab")
-        # The retired names, so a cached habit or an old CRON.md job gets the
-        # one-line explanation rather than "command not found".
-        _write_forge_cli(dev_bin, "github-api")
-        _write_forge_cli(dev_bin, "gitlab-api")
+        for name in _FORGE_WRAPPER_NAMES:
+            _write_forge_cli(dev_bin, name)
 
         # The only var the wrapper needs from the environment. Everything else
         # it might have read from there — the policy, the real binary, the

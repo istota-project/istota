@@ -1399,11 +1399,13 @@ class TestNetworkPrivateHosts:
             developer=DeveloperConfig(
                 enabled=True, repos_dir="/tmp/repos",
                 gitlab_url="https://gitlab.lan:8443", github_url="https://github.com",
+                gitea_url="https://git.lan:3000",
             ),
             nextcloud=NextcloudConfig(url="https://cloud.lan"),
         )
         private = _network_private_hosts(config, ["developer", "nextcloud"])
-        assert private == {"gitlab.lan", "github.com", "cloud.lan"}
+        assert private == {"gitlab.lan", "github.com", "git.lan", "cloud.lan"}
+        assert "git.lan:3000" in _build_network_allowlist(config, ["developer"])
 
     def test_built_in_defaults_must_stay_public(self):
         config = Config(
