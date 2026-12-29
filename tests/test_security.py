@@ -682,7 +682,7 @@ class TestDeriveSkillCredentialMap:
     def test_developer_skills_get_developer_credentials(self):
         idx = _bundled_skill_index()
         result = derive_skill_credential_map(["developer"], idx)
-        assert result == {"developer": {"GITLAB_TOKEN", "GITHUB_TOKEN"}}
+        assert result == {"developer": {"GITLAB_TOKEN", "GITHUB_TOKEN", "GITEA_TOKEN"}}
 
     def test_calendar_gets_caldav_password(self):
         idx = _bundled_skill_index()
@@ -825,7 +825,7 @@ class TestDeriveLookupAllowlist:
         idx = _bundled_skill_index()
         assert derive_lookup_allowlist(
             ["email", "developer", "calendar"], idx,
-        ) == {"GITLAB_TOKEN", "GITHUB_TOKEN"}
+        ) == {"GITLAB_TOKEN", "GITHUB_TOKEN", "GITEA_TOKEN"}
 
     def test_skills_with_no_credentials(self):
         idx = _bundled_skill_index()

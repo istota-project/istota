@@ -9,15 +9,16 @@ from istota.sandbox import forge_cli
 from tests.test_developer_shims import _make_config, _run_hook
 
 
-@pytest.mark.parametrize("forge", ["gitlab", "github"])
+@pytest.mark.parametrize("forge", ["gitlab", "github", "gitea"])
 @pytest.mark.parametrize("skill_proxy", [True, False])
 def test_helpers_and_wrapper_use_placeholders(tmp_path, forge, skill_proxy, monkeypatch):
     config = _make_config(tmp_path, devbox=False)
     config.security.credential_broker.enabled = True
     config.security.skill_proxy_enabled = skill_proxy
+    config.developer.gitea_url = "https://git.example.com"
     setattr(config.developer, forge + "_token", "fixture-forge-password")
     env, temp = _run_hook(config, tmp_path)
-    helper = temp / ".developer" / ("git-credential-helper" + ("-github" if forge == "github" else ""))
+    helper = temp / ".developer" / ("git-credential-helper" + ("" if forge == "gitlab" else f"-{forge}"))
     result = subprocess.run([str(helper), "get"], capture_output=True, text=True,
                             env={"PATH": os.environ["PATH"], forge.upper() + "_TOKEN": "ambient-password"})
     assert result.returncode == 0

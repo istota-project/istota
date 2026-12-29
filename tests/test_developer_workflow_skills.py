@@ -245,6 +245,21 @@ class TestReviewerReachesTheTaskEnvironment:
         env = self._env(bundled_index, tmp_path, gitlab_reviewer="")
         assert "GITLAB_REVIEWER" not in env
 
+    def test_a_gitea_account_arrives_and_its_address_only_when_set(self, bundled_index, tmp_path):
+        """The other two addresses have defaults. An empty one here would tell a
+        user with no such server that there is one."""
+        def gitea(**fields):
+            env = self._env(bundled_index, tmp_path, **fields)
+            return {name: value for name, value in env.items() if name.startswith("GITEA_")}
+
+        assert gitea() == {}
+        assert gitea(gitea_url="https://git.example.com") == {"GITEA_URL": "https://git.example.com"}
+        assert gitea(gitea_url="https://git.example.com", gitea_token="t",
+                     gitea_default_owner="acme", gitea_reviewer="bob") == {
+            "GITEA_URL": "https://git.example.com", "GITEA_TOKEN": "t",
+            "GITEA_DEFAULT_OWNER": "acme", "GITEA_REVIEWER": "bob",
+        }
+
     def test_the_retired_id_reaches_nothing(self, bundled_index, tmp_path):
         env = self._env(
             bundled_index, tmp_path, gitlab_reviewer="", gitlab_reviewer_id="1234567"

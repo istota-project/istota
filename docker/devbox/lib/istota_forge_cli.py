@@ -69,6 +69,8 @@ _ARGV0_MAP = {forge.binary: forge.name for forge in FORGES}
 _ARGV0_MAP["github-api"] = RETIRED
 _ARGV0_MAP["gitlab-api"] = RETIRED
 
+_LABEL = {forge.name: forge.label for forge in FORGES}
+
 _TOKEN_VAR = {forge.name: f"{forge.name.upper()}_TOKEN" for forge in FORGES}
 
 # The devbox-proxy action the ISTOTA_CRED_SOCK branch sends. Duplicated from
@@ -455,7 +457,7 @@ def load_policy(path: str | None, forge: str) -> dict:
 
     Beyond the rules, the file carries the settings the wrapper must not take
     from the environment either — ``real_bin``, ``url``, ``config_dir``,
-    ``data_dir``, ``state_dir`` and ``direct_token``. They ride along here
+    ``data_dir``, ``state_dir``, ``direct_token`` and ``no_account``. They ride along here
     because this file's location is trustworthy and the environment is not.
     """
     if not path:
@@ -495,6 +497,7 @@ def load_policy(path: str | None, forge: str) -> dict:
                 loaded[key] = value
         loaded["credential_broker"] = section.get("credential_broker") is True
         loaded["direct_token"] = bool(section.get("direct_token", False))
+        loaded["no_account"] = section.get("no_account") is True
         return loaded
     except Exception as e:
         print(
@@ -911,6 +914,14 @@ def fetch_forge_credentials(
     "direct mode" flag would let it opt itself into reading whatever token it
     had planted.
     """
+    # Said here because a broker placeholder is handed out whether or not
+    # there is a token behind it.
+    if policy and policy.get("no_account") is True:
+        raise CredentialError(
+            f"no {_LABEL[forge]} account is connected. The user connects one "
+            f"under Settings > Connections, Git accounts."
+        )
+
     # The sandbox policy selects this mode. Devbox policies never set it;
     # their separate proxy remains responsible for tokens and destination URLs.
     # Missing interception must fail authentication, never fetch a raw value.
@@ -1315,6 +1326,30 @@ def _forge_url(forge: str, policy: dict) -> str:
     return policy.get("url", "")
 
 
+def _url_is_final(policy: dict, env: dict[str, str]) -> bool:
+    """Whether a policy with no URL gets none from the proxy either.
+
+    Only the devbox's proxy sends one with the token; the order of the tests is
+    ``fetch_forge_credentials``' own.
+    """
+    return bool(
+        policy.get("credential_broker")
+        or policy.get("direct_token")
+        or env.get("ISTOTA_SKILL_PROXY_SOCK")
+    )
+
+
+def _no_url(name: str, forge: str) -> int:
+    print(
+        f"{name}: no forge URL configured. The {_LABEL[forge]} address comes "
+        f"from the account the user connects under Settings > Connections, Git "
+        f"accounts, or from the operator's developer.{forge}_url. Refusing to "
+        f"fall back to a public host with a token that may not belong to it.",
+        file=sys.stderr,
+    )
+    return EXIT_MISCONFIGURED
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     argv0 = argv[0] if argv else "forge-cli"
@@ -1380,6 +1415,8 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return EXIT_DENIED
+        if not forge_url and _url_is_final(policy, env):
+            return _no_url(name, forge)
         try:
             token, url_hint = fetch_forge_credentials(forge, env, policy)
         except NoProxyError as e:
@@ -1393,18 +1430,11 @@ def main(argv: list[str] | None = None) -> int:
         # default is safe here: unset, glab talks to gitlab.com and gh to
         # github.com, and on a self-hosted or Enterprise Server deployment
         # that hands a scoped credential to a vendor that was never meant to
-        # see it. Both supported shapes always have a URL — the sandbox's
-        # policy is written with one, and the devbox proxy sends one with the
-        # token — so this fires only when something upstream is misconfigured,
-        # which is exactly when guessing is worst.
+        # see it. The devbox proxy sends one with the token, so this fires
+        # only when something upstream is misconfigured, which is exactly when
+        # guessing is worst.
         if not (forge_url or url_hint):
-            print(
-                f"{name}: no forge URL configured (developer.{forge}_url), and "
-                f"the credential proxy did not supply one. Refusing to fall back to the public "
-                f"host with a token that may not belong to it.",
-                file=sys.stderr,
-            )
-            return EXIT_MISCONFIGURED
+            return _no_url(name, forge)
 
     # The policy's URL wins; the proxy's fills in where the policy has none.
     # Only the devbox is in that position — see fetch_forge_credentials.

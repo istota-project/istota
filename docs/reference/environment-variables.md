@@ -281,11 +281,12 @@ Skills add these, which are addresses, names and settings and not credentials. E
 | `DEVELOPER_REPOS_DIR` | `developer`, `code_review` | The user's own directory of repositories. Only with the permission `develop` |
 | `GITLAB_URL`, `GITLAB_DEFAULT_NAMESPACE`, `GITLAB_REVIEWER` | `developer` | The user's own Git account. Without one, only `GITLAB_URL`, from `[developer]` |
 | `GITHUB_URL`, `GITHUB_DEFAULT_OWNER`, `GITHUB_REVIEWER` | `developer` | The same, with `GITHUB_URL` |
+| `GITEA_URL`, `GITEA_DEFAULT_OWNER`, `GITEA_REVIEWER` | `developer` | The same for a Gitea or Forgejo server. `GITEA_URL` is absent when neither the user nor `[developer]` names a server |
 | `DEVELOPER_AUTHOR_CREDIT` | `developer` | `[developer] author_credit` |
 
 None of this goes into a devbox: a command there has the container's own environment.
 
-The developer skill also sets `GIT_CONFIG_*`, which give git its credential helpers and, when the user has set a name and email for commits, `user.name` and `user.email`. The `gh` and `glab` wrappers set `GH_HOST` and `GITLAB_HOST` for the program they start.
+The developer skill also sets `GIT_CONFIG_*`, which give git its credential helpers and, when the user has set a name and email for commits, `user.name` and `user.email`. The `gh`, `glab` and `tea` wrappers set `GH_HOST`, `GITLAB_HOST` and `GITEA_INSTANCE_URL` for the program they start.
 
 ### What only skill programs have
 
@@ -326,7 +327,7 @@ Only the program of the named skill gets the variable, and the model gets none. 
 | `CALDAV_PASSWORD` | `calendar`, `location` | `[caldav] password`, else the same |
 | `CARDDAV_PASSWORD` | `contacts` | The same as `NC_PASS` |
 | `SMTP_PASSWORD`, `IMAP_PASSWORD` | `email` | The bot's mailbox |
-| `GITLAB_TOKEN`, `GITHUB_TOKEN` | `developer` | The user's own Git account. A task may also ask the proxy for them by name, which git's credential helper does |
+| `GITLAB_TOKEN`, `GITHUB_TOKEN`, `GITEA_TOKEN` | `developer` | The user's own Git account. A task may also ask the proxy for them by name, which git's credential helper does |
 | `GOOGLE_WORKSPACE_CLI_TOKEN` | `google_workspace` | The user's Google account |
 | `RELICS_SHARE_TOKENS` | `relics` | The links of the relics the user shares, on their own turn alone |
 | `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES` | `contacts` | The user's Google account |

@@ -394,7 +394,7 @@ class TestInstanceCredentialsAreInjectionOnly:
         # The developer skill's git credential helper runs in the sandbox and
         # fetches these with `istota-credential env` when the broker is off.
         allow = derive_lookup_allowlist(["developer"], self._index())
-        assert {"GITLAB_TOKEN", "GITHUB_TOKEN"} <= allow
+        assert {"GITLAB_TOKEN", "GITHUB_TOKEN", "GITEA_TOKEN"} <= allow
 
     def test_by_name_is_an_explicit_opt_in(self):
         idx = {
@@ -410,7 +410,7 @@ class TestInstanceCredentialsAreInjectionOnly:
     def test_the_manifest_field_is_read(self):
         index = self._index()
         by_name = {s.var for s in index["developer"].env_specs if s.by_name}
-        assert by_name == {"GITLAB_TOKEN", "GITHUB_TOKEN"}
+        assert by_name == {"GITLAB_TOKEN", "GITHUB_TOKEN", "GITEA_TOKEN"}
 
     def test_files_keeps_the_spec_that_authorizes_it(self):
         """`files` has no CLI, but its sensitive NC_PASS is what authorizes it

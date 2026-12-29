@@ -1646,19 +1646,44 @@ class TestAUsersOwnGitAccount:
             assert get_binding(conn, "alice", "forge.gitlab") is None
         assert load(self.config, Owner("user", "alice")) == {}
 
+    def _json(self, name):
+        import json
+
+        return json.loads((self.temp / ".developer" / name).read_text())
+
+    def test_a_gitea_account_reaches_git_the_wrapper_and_the_prompt_variables(self):
+        self._connect("alice", "gitea", url="https://git.alice.example/forge")
+        runtime = self._run("alice")
+        assert {name: value for name, value in runtime.env.items() if name.startswith("GITEA_")} == {
+            "GITEA_URL": "https://git.alice.example/forge", "GITEA_DEFAULT_OWNER": "alice-team",
+            "GITEA_REVIEWER": "alice-reviewer",
+        }
+        assert runtime.env["GIT_CONFIG_KEY_0"] == "credential.https://git.alice.example/forge.helper"
+        assert "git.alice.example:443" in runtime.net_proxy_ctx.allowed_hosts
+        assert self._json("forge-policy.json")["gitea"]["url"] == "https://git.alice.example/forge"
+        assert self._json("istota-dev.json")["forges"]["gitea"] == {
+            "url": "https://git.alice.example/forge"}
+
+    def test_without_a_gitea_server_a_task_is_told_of_none(self):
+        self._connect("alice")
+        runtime = self._run("alice")
+        assert not [name for name in runtime.env if name.startswith("GITEA_")]
+        assert set(self._json("istota-dev.json")["forges"]) == {"gitlab", "github"}
+
     def test_a_disconnected_account_leaves_no_helper(self):
         from istota import db
         from istota.credentials import forge_accounts
         from istota.sandbox.developer_scope import Owner
 
-        for forge in ("gitlab", "github"):
+        for forge in ("gitlab", "github", "gitea"):
             self._connect("alice", forge, url=f"https://{forge}.alice.example")
         self._run("alice")
         helpers = [self.temp / ".developer" / name
-                   for name in ("git-credential-helper", "git-credential-helper-github")]
+                   for name in ("git-credential-helper", "git-credential-helper-github",
+                                "git-credential-helper-gitea")]
         assert all(path.is_file() for path in helpers)
         with db.get_db(self.config.db_path) as conn:
-            for forge in ("gitlab", "github"):
+            for forge in ("gitlab", "github", "gitea"):
                 forge_accounts.delete_account(conn, self.config, Owner("user", "alice"), forge, actor="alice")
         runtime = self._run("alice")
         assert not any(path.exists() for path in helpers)
