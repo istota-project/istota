@@ -393,6 +393,79 @@ class TestDeniedReason:
         implicit POST, so waiving on an explicit read method is sound."""
         assert denied_reason(FORGE_GITLAB, args, self._policy(FORGE_GITLAB)) is None
 
+    @pytest.mark.parametrize("forge", [FORGE_GITHUB, FORGE_GITLAB])
+    @pytest.mark.parametrize("args,reason", [
+        # cobra looks the subcommand up before it knows the flag, and takes
+        # the `--` as that flag's value.
+        (["--yes", "--", "repo", "delete", "o/r"], "repo delete"),
+        (["repo", "--yes", "--", "delete", "o/r"], "repo delete"),
+        (["-y", "--", "repo", "delete", "o/r"], "repo delete"),
+        (["--a", "--", "--b", "--", "repo", "delete"], "repo delete"),
+        # pflag then gives `--jq` the value `--` and goes on parsing.
+        (["--jq", "--", "api", "-X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["--hostname", "--", "api", "-X", "DELETE", "/x"], "api -X DELETE"),
+        (["api", "--jq", "--", "-X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["api", "-iq", "--", "--method", "DELETE", "/x"], "api --method DELETE"),
+        (["--jq", "--", "api", "-f", "a=b", "/x"],
+         "api -f (a request body makes this a write)"),
+    ])
+    def test_a_double_dash_straight_after_a_flag_may_be_its_value(
+        self, forge, args, reason,
+    ):
+        assert denied_reason(forge, args, self._policy(forge)) == reason
+
+    @pytest.mark.parametrize("forge", [FORGE_GITHUB, FORGE_GITLAB])
+    @pytest.mark.parametrize("args", [
+        ["--", "repo", "delete", "o/r"],
+        ["repo", "--", "delete", "o/r"],
+        ["repo", "view", "--", "delete"],
+        # The flag already has its value, so this `--` ends the flags.
+        ["--yes=1", "--", "repo", "delete"],
+        ["-R", "o/r", "--", "repo", "delete"],
+        # Only the first `--` can be the value.
+        ["--yes", "--", "--", "repo", "delete"],
+        ["search", "issues", "foo", "--", "-label:bug", "--X"],
+        ["search", "issues", "--web", "--", "-label:bug"],
+        ["api", "/repos/o/r", "--", "-X", "DELETE"],
+        ["api", "--jq", ".x", "--", "-X", "DELETE"],
+        ["api", "--jq=.x", "--", "-X", "DELETE"],
+    ])
+    def test_a_double_dash_anywhere_else_ends_the_flags(self, forge, args):
+        assert denied_reason(forge, args, self._policy(forge)) is None
+
+    @pytest.mark.parametrize("forge", [FORGE_GITHUB, FORGE_GITLAB])
+    @pytest.mark.parametrize("args", [
+        # Each of these sends a POST: the read method is another flag's value,
+        # or an operand.
+        ["api", "-f", "a=b", "-f", "-X=GET", "/x"],
+        ["api", "-f", "a=b", "-f", "--method=GET", "/x"],
+        ["api", "-f", "a=b", "-t", "-XGET", "/x"],
+        ["api", "-f", "a=b", "-tXGET", "/x"],
+        ["api", "-f", "a=b", "-t", "-X", "GET"],
+        ["api", "-f", "a=b", "--input", "-p", "-XGET", "/x"],
+        ["api", "-f", "a=b", "--silent", "--", "-XGET"],
+    ])
+    def test_a_read_method_that_may_be_a_value_does_not_waive_a_body(
+        self, forge, args,
+    ):
+        reason = denied_reason(forge, args, self._policy(forge))
+        assert reason == "api -f (a request body makes this a write)"
+
+    @pytest.mark.parametrize("forge", [FORGE_GITHUB, FORGE_GITLAB])
+    @pytest.mark.parametrize("args", [
+        ["api", "--paginate", "-X", "GET", "-f", "q=x", "/search/issues"],
+        ["api", "/search/issues", "-f", "q=x", "-X", "GET"],
+        ["api", "-f", "q=x", "--method=get", "/search/issues"],
+        ["api", "-f=q=x", "-X=GET", "/search/issues"],
+        ["api", "-XGET", "-f", "q=x", "/search/issues"],
+        ["api", "-iX", "GET", "-f", "q=x", "/search/issues"],
+        ["api", "-i", "--silent", "-XHEAD", "-f", "q=x", "/search/issues"],
+        ["api", "--input", "-", "-X", "GET", "/search/issues"],
+        ["-X", "GET", "api", "-f", "q=x", "/search/issues"],
+    ])
+    def test_a_read_method_in_plain_sight_waives_a_body(self, forge, args):
+        assert denied_reason(forge, args, self._policy(forge)) is None
+
     def test_denied_word_in_flag_value_is_allowed(self):
         """`config` is a path rule; it must not fire on a label value."""
         for args in (

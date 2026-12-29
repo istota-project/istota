@@ -96,6 +96,10 @@ _READ_METHODS = ["get", "head"]
 # shared list costs nothing there and closes the same implicit-POST hole
 # that -f/-F open.
 _BODY_FLAGS = ["f", "F", "field", "raw-field", "input", "form"]
+# The `api` flags that take no value, so the token after one is itself a flag.
+_API_BOOLEAN_FLAGS = frozenset({
+    "i", "include", "paginate", "silent", "slurp", "verbose",
+})
 
 # The baseline policy. Held in code rather than config: it is a safety default,
 # not a preference. Operators extend it (developer.forge_cli_extra_denied) or
@@ -449,6 +453,10 @@ def normalize_args(args: list[str]) -> dict[str, list[str]]:
     (``-iX DELETE``). The cost is a rare read, accepted: an ``X`` inside an
     attached value (``-HX-Api:1``) counts as a declared method and loses a
     GET's body-flag waiver.
+
+    A ``--`` straight after a flag with no value of its own may be that flag's
+    value (``api --jq -- -X DELETE``), so parsing goes on past it. Any other
+    ``--`` ends the flags.
     """
     flags: dict[str, list[str]] = {}
 
@@ -462,10 +470,16 @@ def normalize_args(args: list[str]) -> dict[str, list[str]]:
         return nxt
 
     i = 0
+    after_flag = False
     while i < len(args):
         tok = args[i]
         if tok == "--":
-            break  # everything after is operands
+            if not after_flag:
+                break  # everything after is operands
+            after_flag = False
+            i += 1
+            continue
+        after_flag = False
         if tok.startswith("--"):
             body = tok[2:]
             if "=" in body:
@@ -479,6 +493,7 @@ def normalize_args(args: list[str]) -> dict[str, list[str]]:
                 i += 2
                 continue
             _record(body, "")
+            after_flag = True
             i += 1
             continue
         if tok.startswith("-") and len(tok) > 1:
@@ -500,6 +515,7 @@ def normalize_args(args: list[str]) -> dict[str, list[str]]:
                 continue
             if equals < 0 and names:
                 _record(names[-1], "")
+                after_flag = True
         i += 1
 
     return flags
@@ -521,6 +537,10 @@ def rule_matches(args: list[str], rule: list[str]) -> bool:
     safe direction for a deny list: ``api /x --jq graphql`` is allowed, but
     ``api --paginate /x --jq graphql`` is refused as ``api graphql``.
 
+    A ``--`` straight after a flag is read both ways too: as the end of the
+    flags, where no rule can match, and as the flag's value, which is how
+    cobra's command lookup takes it (``gh --yes -- repo delete o/r`` runs).
+
     Empty entries are dropped, as cobra's own ``stripFlags`` does.
     """
     if not rule:
@@ -529,7 +549,10 @@ def rule_matches(args: list[str], rule: list[str]) -> bool:
     after_flag = False
     for tok in args:
         if tok == "--":
-            return False  # everything after is operands
+            if not after_flag:
+                return False  # everything after is operands
+            after_flag = False
+            continue
         if tok == "":
             after_flag = False
             continue
@@ -544,6 +567,40 @@ def rule_matches(args: list[str], rule: list[str]) -> bool:
         after_flag = False
         if not reached:
             return False
+    return False
+
+
+def _states_read_method(
+    args: list[str], method_flags: list[str], read_methods: list[str],
+) -> bool:
+    """Whether argv gives a read method that no other flag can swallow.
+
+    ``normalize_args`` collects every possible reading, which is right for
+    refusing and wrong for a waiver: ``api -f a=b -f -X=GET`` posts a field
+    named ``-X``. So a method flag counts here only where it cannot be the
+    value of the token before it, and nothing after a ``--`` counts.
+    """
+    may_be_a_value = False
+    for i, tok in enumerate(args):
+        if tok == "--":
+            return False
+        if not tok.startswith("-") or tok == "-":
+            may_be_a_value = False
+            continue
+        if tok.startswith("--"):
+            name, attached, value = tok[2:].partition("=")
+        else:
+            body = tok[1:]
+            while len(body) > 1 and body[0] in _API_BOOLEAN_FLAGS:
+                body = body[1:]
+            name, attached = body[0], body[1:]
+            value = attached.removeprefix("=")
+        if not may_be_a_value and name in method_flags:
+            if not attached:
+                value = args[i + 1] if i + 1 < len(args) else ""
+            if value.lower() in read_methods:
+                return True
+        may_be_a_value = "=" not in tok and name not in _API_BOOLEAN_FLAGS
     return False
 
 
@@ -579,7 +636,10 @@ def denied_reason(forge: str, args: list[str], policy: dict) -> str | None:
             if v
         ]
         waived = [str(v).lower() for v in rule.get("unless_method_in", [])]
-        if declared and all(m in waived for m in declared):
+        if (
+            all(m in waived for m in declared)
+            and _states_read_method(args, rule.get("method_flags", []), waived)
+        ):
             continue
         for name in rule.get("flags", []):
             # Presence, not a non-empty value. `normalize_args` cannot know a
