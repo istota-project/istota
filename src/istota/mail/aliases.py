@@ -27,6 +27,7 @@ import logging
 import re
 import secrets
 import sqlite3
+import unicodedata
 from dataclasses import dataclass, fields
 from email.utils import parseaddr
 
@@ -47,8 +48,9 @@ PURPOSES = ("notify", "signup", "discard")
 MINT_COUNTED_VAR = "ISTOTA_ALIAS_MINT_COUNTED"
 
 _MINT_ATTEMPTS = 8
-_SERVICE = re.compile(r"[a-z0-9_-]{1,64}")
-_LABEL_MAX_CHARS = 200
+_SERVICE_MAX_CHARS = 64
+_SERVICE = re.compile(rf"[a-z0-9_-]{{1,{_SERVICE_MAX_CHARS}}}")
+LABEL_MAX_CHARS = 200
 #: A stored sender or subject.
 _HEADER_MAX_CHARS = 2000
 #: A stored Message-ID, References or Reply-To; a long thread has a long References.
@@ -108,6 +110,18 @@ def generate_local_part(length: int) -> str:
     return "".join(secrets.choice(ALIAS_ALPHABET) for _ in range(length))
 
 
+def service_for_label(label: str) -> str:
+    """The service slug for what a person wrote, for :func:`mint_alias`.
+
+    Nobody has to choose one, so any label gives one. Accents are dropped first;
+    a label with nothing left in it (another script, a symbol) is ``unnamed``,
+    and the label stays what the user reads.
+    """
+    plain = unicodedata.normalize("NFKD", label).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+    return slug[:_SERVICE_MAX_CHARS].rstrip("-") or "unnamed"
+
+
 def require_catchall(config: Config) -> None:
     """Refuse while no mail could reach an alias. Every surface asks this first."""
     if not config.email.catchall_domain or not config.email.bot_domain:
@@ -136,7 +150,7 @@ def mint_alias(
     settings = config.email.alias
     taken = {config.email.bot_local_part, *settings.reserved_local_parts}
     taken.update(user.lower() for user in config.users)
-    label = " ".join((label or "").split())[:_LABEL_MAX_CHARS] or None
+    label = " ".join((label or "").split())[:LABEL_MAX_CHARS] or None
     limit = settings.max_aliases_per_user
     for _ in range(_MINT_ATTEMPTS):
         local = generate_local_part(settings.local_part_length)
@@ -173,6 +187,15 @@ def get_own_alias(conn: sqlite3.Connection, user_id: str, address: str) -> Alias
     """``user_id``'s alias at ``address``; another user's is None, as no alias is."""
     alias = get_alias_by_address(conn, address)
     return alias if alias is not None and alias.user_id == user_id else None
+
+
+def get_own_alias_by_id(conn: sqlite3.Connection, user_id: str, alias_id: int) -> Alias | None:
+    """The same by the row's id."""
+    row = conn.execute(
+        f"SELECT {_ALIAS_COLUMNS} FROM email_aliases WHERE id = ? AND user_id = ?",
+        (alias_id, user_id),
+    ).fetchone()
+    return Alias(*row) if row else None
 
 
 def alias_owners(conn: sqlite3.Connection) -> list[str]:
@@ -298,12 +321,47 @@ def file_message(
 
 def list_messages(
     conn: sqlite3.Connection, user_id: str, alias_id: int, *, limit: int = 50,
+    before: int | None = None,
 ) -> list[AliasMessage]:
-    """The mail filed under ``user_id``'s alias, newest first. Untrusted content."""
+    """The mail filed under ``user_id``'s alias, newest first, or what is older than
+    the row ``before``. Untrusted content."""
     return [AliasMessage(*row) for row in conn.execute(
         f"SELECT {_MESSAGE_COLUMNS} FROM alias_messages WHERE alias_id = ? AND user_id = ? "
-        "ORDER BY id DESC LIMIT ?", (alias_id, user_id, max(0, limit)),
+        "AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
+        (alias_id, user_id, before, before, max(0, limit)),
     )]
+
+
+def without_sign_in_mail(
+    conn: sqlite3.Connection, messages: list[AliasMessage],
+) -> list[AliasMessage]:
+    """``messages`` less the mail that carries or answers Istota's own sign-in mail,
+    which no reader but the operator's terminal shows."""
+    from istota.mail.marks import is_auth_mail
+
+    return [m for m in messages if not is_auth_mail(conn, m)]
+
+
+#: How a page starts, and a mark that it is one: a text mail may open with
+#: `<https://...>` or an address in angle brackets.
+_PAGE_START = re.compile(r"\ufeff?\s*<(?:!doctype\b|!--|\?xml\b|/?[a-z][a-z0-9]*(?=[\s/>]))", re.I)
+_PAGE_MARK = re.compile(r"</[a-z][a-z0-9]*\s*>|<br\b", re.I)
+_LINK = re.compile(r"\[([^\[\]]*)\]\((https?://[^\s()]+)\)", re.I)
+
+
+def message_text(body: str) -> str:
+    """A filed body as text for a person to read, each link's address written out.
+
+    A mail with no text part is filed as its HTML. The result is as untrusted
+    as the body, and is text: whoever shows it escapes it.
+    """
+    if not (_PAGE_START.match(body) and _PAGE_MARK.search(body)):
+        return body
+    from istota.briefings.sources._html import html_to_markdown
+
+    # Under another name, as the converter searches the whole body once for each `<img`.
+    text = html_to_markdown(re.sub(r"<(?=/?img)", "<x-", body, flags=re.I), max_links=0, curate=False)
+    return _LINK.sub(lambda m: f"{m.group(1)} ({m.group(2)})", text)
 
 
 def get_message(conn: sqlite3.Connection, user_id: str, message_id: int) -> AliasMessage | None:

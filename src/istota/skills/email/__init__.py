@@ -3567,7 +3567,7 @@ def _alias_inbox(conn, app_config, user_id, args):
     from ...mail import aliases
     alias = _own_alias(conn, user_id, args.alias)
     found = aliases.list_messages(conn, user_id, alias.id, limit=args.limit)
-    shown = [m for m in found if not is_auth_mail(conn, m)]
+    shown = aliases.without_sign_in_mail(conn, found)
     return {
         "status": "ok", "untrusted": True, "notice": _UNTRUSTED_NOTICE,
         "alias": alias.alias, "service": alias.service, "label": alias.label,

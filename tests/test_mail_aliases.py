@@ -8,6 +8,7 @@ Every case drives the store on a real database; what the poll does with it is in
 import logging
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -441,3 +442,49 @@ def test_catch_all_mode_is_opt_in(make_config):
     cfg = make_config()
     assert cfg.email.catchall_domain is False
     assert cfg.email.alias == EmailAliasConfig()
+
+
+class TestTheServiceOfALabel:
+    @pytest.mark.parametrize("label, service", [
+        ("Shop", "shop"),
+        ("  The New  Yorker! ", "the-new-yorker"),
+        ("Café Zażółć", "cafe-zazoc"),
+        ("a_b", "a-b"),
+        ("Дом книги", "unnamed"),
+        ("書店 24", "24"),
+        ("★", "unnamed"),
+        ("", "unnamed"),
+        ("x" * 200, "x" * 64),
+        ("x" * 63 + " yy", "x" * 63),
+    ])
+    def test_any_label_gives_one(self, conn, config, label, service):
+        assert aliases.service_for_label(label) == service
+        assert aliases.mint_alias(conn, config, "alice", service, label=label).service == service
+
+
+class TestTheTextOfABody:
+    @pytest.mark.parametrize("body", [
+        "", "Hello\r\n  two  spaces *and* [a](b)", "<https://shop.example.com/a> is the link",
+        "<alice@example.com> wrote:\n> hi", "<name> goes here", "1 < 2 and </b> later",
+    ])
+    def test_a_text_mail_stays_as_it_was_written(self, body):
+        assert aliases.message_text(body) == body
+
+    @pytest.mark.parametrize("start", [
+        "<!DOCTYPE html>", "<html>", "\ufeff\n <div class='a'>", "<!-- x -->", "<br>", "<?xml version='1.0'?>",
+    ])
+    def test_an_html_mail_is_its_text(self, start):
+        body = f"{start}<style>p {{}}</style><p>Your <b>code</b> is 1</p><script>alert(1)</script></div>"
+        assert aliases.message_text(body) == "Your code is 1"
+
+    def test_a_link_shows_where_it_goes(self):
+        text = aliases.message_text(
+            '<p><a href="https://evil.example.org/a_(b)?c=1&amp;d=2">https://bank.example.com</a> '
+            '<a href="javascript:alert(1)">run</a> <a href="/settings">here</a> <img src="https://p.example.org/x"></p>')
+        assert text == "https://bank.example.com (https://evil.example.org/a_%28b%29?c=1&d=2) run here"
+
+    def test_a_body_of_images_is_read_in_time(self):
+        # Ten seconds and more when each `<img` was searched for to the end of the body.
+        started = time.monotonic()
+        aliases.message_text("<p></p>" + "<img " * 13000)
+        assert time.monotonic() - started < 3
