@@ -105,7 +105,8 @@ _BODY_FLAGS = ["f", "F", "field", "raw-field", "input", "form"]
 _TEA_BODY_FLAGS = ["d", "data", "f", "field", "F", "Field"]
 # The `api` flags that take no value, so the token after one is itself a flag.
 _API_BOOLEAN_FLAGS = frozenset({
-    "i", "include", "paginate", "silent", "slurp", "verbose",
+    "allow-escape-sequences", "i", "include", "paginate", "silent", "slurp",
+    "verbose",
 })
 
 
@@ -127,10 +128,9 @@ def _alias_rules(*levels: tuple[str, ...]) -> list[list[str]]:
 # operator to skip the real one.
 #
 # Aliases matter: cobra resolves them before dispatch, so a rule naming only the
-# canonical spelling is walked around by typing the alias. `ext`/`extensions`
-# for `extension` are gh's; `project` and `pipeline` are glab's for `repo` and
-# `ci`. Stage 2a confirms these against the installed binaries (`gh extension
-# --help` prints the alias list) — until then they are from documentation.
+# canonical spelling is walked around by typing the alias. These are from the
+# `Aliases:` fields in the sources of gh 2.98 and 2.108 and glab 1.114 and
+# 1.141; glab's help prints none.
 _BASELINE_PATH_RULES = {
     FORGE_GITHUB: [
         # Credential-revealing and persistence-granting. The whole `auth` tree:
@@ -142,9 +142,9 @@ _BASELINE_PATH_RULES = {
         ["gpg-key", "add"],
         ["gpg-key", "delete"],
         ["secret", "set"],
-        ["secret", "delete"],
+        *_alias_rules(("secret",), ("delete", "remove")),
         ["variable", "set"],
-        ["variable", "delete"],
+        *_alias_rules(("variable",), ("delete", "remove")),
         # Destructive.
         ["repo", "delete"],
         ["repo", "archive"],
@@ -162,10 +162,10 @@ _BASELINE_PATH_RULES = {
         # Code execution somewhere else. `codespace ssh` is a remote shell,
         # `codespace cp` moves files in and out, and `skill`/`copilot`/
         # `agent-task`/`preview` install or run code on the bot's behalf.
-        ["codespace"],
-        ["skill"],
+        *_alias_rules(("codespace", "cs")),
+        *_alias_rules(("skill", "skills")),
         ["copilot"],
-        ["agent-task"],
+        *_alias_rules(("agent-task", "agent-tasks", "agent", "agents")),
         ["preview"],
         # Guard-evading: an alias or an extension renames a denied verb, and
         # gh expands both before dispatch, where this check no longer runs.
@@ -192,8 +192,9 @@ _BASELINE_PATH_RULES = {
         ["gpg-key", "delete"],
         ["deploy-key"],
         ["securefile"],
-        ["variable", "set"],
-        ["variable", "delete"],
+        *_alias_rules(
+            ("variable", "var"), ("set", "new", "create", "delete", "remove"),
+        ),
         # Destructive.
         ["repo", "delete"],
         ["repo", "archive"],
@@ -207,16 +208,16 @@ _BASELINE_PATH_RULES = {
         # Publishing and remote execution, as above.
         ["snippet"],
         ["runner"],
-        ["runner-controller"],
+        *_alias_rules(("runner-controller", "rc")),
         ["cluster"],
-        ["opentofu"],
+        *_alias_rules(("opentofu", "terraform", "tf")),
         ["skills"],
         ["mcp"],
         ["alias"],
         ["extension"],
         ["extensions"],
         ["ext"],
-        ["config"],
+        *_alias_rules(("config", "conf")),
         ["api", "graphql"],
     ],
     # tea 0.16.0, each group and verb with every alias `--help` prints.
@@ -684,6 +685,49 @@ def rule_matches(args: list[str], rule: list[str], forge: str) -> bool:
     return False
 
 
+def _command_readings(args: list[str], path: list[str], forge: str) -> list[list[str]]:
+    """argv as given, and with the command's own words taken out.
+
+    cobra removes the command word before the flags are parsed, so in
+    ``-iX api DELETE`` the method is ``DELETE``, not ``api``. Which word it
+    removes depends on the arity of the flags before it, so every one that may
+    be the command gives a reading.
+    """
+    readings = [args]
+    for word in path:
+        readings = [
+            shorter
+            for reading in readings
+            for shorter in _without_command_word(reading, word, forge)
+        ]
+    return [args, *readings]
+
+
+def _without_command_word(args: list[str], word: str, forge: str) -> list[list[str]]:
+    is_tea = forge == FORGE_GITEA
+    readings = []
+    after_flag = False
+    for i, arg in enumerate(args):
+        tok = arg.strip() if is_tea else arg
+        if tok == "--":
+            if is_tea:
+                continue
+            if not after_flag:
+                break
+            after_flag = False
+        elif tok in {"", "-"}:
+            after_flag = False
+        elif tok.startswith("-"):
+            after_flag = "=" not in tok
+        else:
+            if arg == word:
+                readings.append(args[:i] + args[i + 1:])
+            if not after_flag:
+                break
+            after_flag = False
+    return readings
+
+
 def _states_read_method(
     args: list[str], method_flags: list[str], read_methods: list[str], forge: str,
 ) -> bool:
@@ -718,7 +762,7 @@ def _states_read_method(
                 value = args[i + 1] if i + 1 < len(args) else ""
             if value.lower() in read_methods:
                 return True
-        may_be_a_value = "=" not in tok and name not in _API_BOOLEAN_FLAGS
+        may_be_a_value = not attached and name not in _API_BOOLEAN_FLAGS
     return False
 
 
@@ -729,57 +773,70 @@ def _flag_spelling(name: str) -> str:
 
 def denied_reason(forge: str, args: list[str], policy: dict) -> str | None:
     """The human-readable reason this invocation is refused, or None."""
-    flags = normalize_args(args, forge)
-
     for rule in policy.get("path_rules", []):
         if rule_matches(args, rule, forge):
             return " ".join(rule)
 
     for rule in policy.get("flag_value_rules", []):
-        if not rule_matches(args, rule.get("path", []), forge):
+        path = rule.get("path", [])
+        if not rule_matches(args, path, forge):
             continue
         name = rule.get("flag", "")
         wanted = [str(v).lower() for v in rule.get("in", [])]
-        for value in flags.get(name, []):
-            if value.lower() in wanted:
-                return f"{' '.join(rule['path'])} {_flag_spelling(name)} {value}"
+        for reading in _command_readings(args, path, forge):
+            for value in normalize_args(reading, forge).get(name, []):
+                # gh uppercases the method, and some letters only fold that way.
+                if value.upper().lower() in wanted:
+                    return f"{' '.join(path)} {_flag_spelling(name)} {value}"
 
     for rule in policy.get("body_flag_rules", []):
-        if not rule_matches(args, rule.get("path", []), forge):
+        path = rule.get("path", [])
+        if not rule_matches(args, path, forge):
             continue
-        declared = [
-            v.lower()
-            for name in rule.get("method_flags", [])
-            for v in flags.get(name, [])
-            if v
-        ]
-        waived = [str(v).lower() for v in rule.get("unless_method_in", [])]
-        if (
-            all(m in waived for m in declared)
-            and _states_read_method(
-                args, rule.get("method_flags", []), waived, forge,
-            )
-        ):
-            continue
-        for name in rule.get("flags", []):
-            # Presence, not a non-empty value. `normalize_args` cannot know a
-            # flag's arity, so it declines to swallow a next token beginning
-            # with `-` and records an empty value instead. pflag has no such
-            # doubt: `--input -` hands `-` to the flag and reads the body from
-            # stdin. Testing the value therefore missed every body whose value
-            # starts with a dash — including `--input -`, which is the
-            # documented stdin form in both CLIs.
-            if name in flags:
-                return (
-                    f"{' '.join(rule['path'])} {_flag_spelling(name)} "
-                    f"(a request body makes this a write)"
-                )
+        for reading in _command_readings(args, path, forge):
+            reason = _body_flag_reason(reading, rule, forge)
+            if reason is not None:
+                return reason
 
+    flags = normalize_args(args, forge)
     for rule in policy.get("flag_rules", []):
         for name in rule.get("flags", []):
             if name in flags:
                 return _flag_spelling(name)
 
+    return None
+
+
+def _body_flag_reason(args: list[str], rule: dict, forge: str) -> str | None:
+    """Why this reading of argv sends a request body, or None if it does not."""
+    flags = normalize_args(args, forge)
+    declared = [
+        v.lower()
+        for name in rule.get("method_flags", [])
+        for v in flags.get(name, [])
+        if v
+    ]
+    waived = [str(v).lower() for v in rule.get("unless_method_in", [])]
+    if (
+        all(m in waived for m in declared)
+        and _states_read_method(
+            args, rule.get("method_flags", []), waived, forge,
+        )
+    ):
+        return None
+    for name in rule.get("flags", []):
+        # Presence, not a non-empty value. `normalize_args` cannot know a
+        # flag's arity, so it declines to swallow a next token beginning
+        # with `-` and records an empty value instead. pflag has no such
+        # doubt: `--input -` hands `-` to the flag and reads the body from
+        # stdin. Testing the value therefore missed every body whose value
+        # starts with a dash — including `--input -`, which is the
+        # documented stdin form in both CLIs.
+        if name in flags:
+            return (
+                f"{' '.join(rule['path'])} {_flag_spelling(name)} "
+                f"(a request body makes this a write)"
+            )
     return None
 
 

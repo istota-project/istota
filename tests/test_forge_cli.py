@@ -490,8 +490,76 @@ class TestDeniedReason:
         ["api", "-i", "--silent", "-XHEAD", "-f", "q=x", "/search/issues"],
         ["api", "--input", "-", "-X", "GET", "/search/issues"],
         ["-X", "GET", "api", "-f", "q=x", "/search/issues"],
+        # A value attached to the flag before it completes that flag.
+        ["api", "-HAccept: x", "-X", "GET", "-f", "q=x", "/search/issues"],
+        ["api", "-q.items[].title", "--method", "GET", "-f", "q=x", "/x"],
+        ["api", "--allow-escape-sequences", "-X", "GET", "-f", "q=x", "/x"],
+        ["api", "-f", "q=api", "-X", "GET", "/search/issues"],
+        ["api", "/x", "-f", "q=x", "--jq", "api", "-X", "GET"],
     ])
     def test_a_read_method_in_plain_sight_waives_a_body(self, forge, args):
+        assert denied_reason(forge, args, self._policy(forge)) is None
+
+    @pytest.mark.parametrize("forge", [FORGE_GITHUB, FORGE_GITLAB])
+    @pytest.mark.parametrize("args", [
+        ["-iX", "api", "DELETE", "/repos/o/r"],
+        ["-iq", "api", "--", "-X", "DELETE", "/repos/o/r"],
+        ["-iq", "api", "--", "-f", "a=b", "/repos/o/r"],
+        ["-if", "api", "-X=GET", "/x"],
+        ["--jq", "--", "-iX", "api", "DELETE", "/repos/o/r"],
+    ])
+    def test_a_flag_before_api_takes_the_word_after_it(self, forge, args):
+        """The command word is removed before the flags are parsed."""
+        assert denied_reason(forge, args, self._policy(forge)) is not None
+
+    @pytest.mark.parametrize("forge", [FORGE_GITHUB, FORGE_GITLAB])
+    @pytest.mark.parametrize("args", [
+        ["-i", "api", "/repos/o/r"],
+        ["-iX", "api", "GET", "/repos/o/r"],
+        ["-R", "o/r", "api", "/repos/o/r"],
+        ["--hostname", "api", "issue", "list"],
+    ])
+    def test_a_read_with_a_flag_before_api_is_allowed(self, forge, args):
+        assert denied_reason(forge, args, self._policy(forge)) is None
+
+    def test_a_method_that_uppercases_to_a_write_is_refused(self):
+        # gh uppercases the method, which maps the long s to S.
+        args = ["api", "-X", "po\u017ft", "/x"]
+        assert denied_reason(FORGE_GITHUB, args, self._policy()) is not None
+
+    @pytest.mark.parametrize("forge, command", [
+        (FORGE_GITHUB, "secret remove"),
+        (FORGE_GITHUB, "variable remove"),
+        (FORGE_GITHUB, "cs"),
+        (FORGE_GITHUB, "skills"),
+        (FORGE_GITHUB, "agent-tasks"),
+        (FORGE_GITHUB, "agent"),
+        (FORGE_GITHUB, "agents"),
+        (FORGE_GITLAB, "variable new"),
+        (FORGE_GITLAB, "variable create"),
+        (FORGE_GITLAB, "variable remove"),
+        (FORGE_GITLAB, "var set"),
+        (FORGE_GITLAB, "var new"),
+        (FORGE_GITLAB, "var create"),
+        (FORGE_GITLAB, "var delete"),
+        (FORGE_GITLAB, "var remove"),
+        (FORGE_GITLAB, "rc"),
+        (FORGE_GITLAB, "terraform"),
+        (FORGE_GITLAB, "tf"),
+        (FORGE_GITLAB, "conf"),
+    ])
+    def test_an_alias_of_a_refused_verb_is_refused(self, forge, command):
+        args = [*command.split(), "x"]
+        assert denied_reason(forge, args, self._policy(forge)) == command
+
+    @pytest.mark.parametrize("forge, args", [
+        (FORGE_GITHUB, ["secret", "list"]),
+        (FORGE_GITHUB, ["variable", "get", "remove"]),
+        (FORGE_GITLAB, ["variable", "list"]),
+        (FORGE_GITLAB, ["var", "get", "NAME"]),
+        (FORGE_GITLAB, ["ci", "run", "--variables", "conf:x"]),
+    ])
+    def test_the_verbs_beside_those_aliases_are_allowed(self, forge, args):
         assert denied_reason(forge, args, self._policy(forge)) is None
 
     def test_denied_word_in_flag_value_is_allowed(self):
