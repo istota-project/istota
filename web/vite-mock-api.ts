@@ -287,7 +287,7 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
   if (value && method === 'DELETE') {
     const name = decodeURIComponent(value[1]);
     if (name.startsWith('forge.')) {
-      return { __status: 400, detail: 'Deployment credentials are managed in configuration' };
+      return { __status: 400, detail: 'This Git account is managed in Settings, Connections' };
     }
     const at = mockCredentials.findIndex((c) => c.name === name);
     if (at >= 0) mockCredentials.splice(at, 1);
