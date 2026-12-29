@@ -54,7 +54,7 @@ def _argv(config, task, temp, withheld=frozenset()):
     with patch("istota.executor._bwrap_available", return_value=True), \
          patch("istota.executor._bwrap_fd_bind_binary", return_value="/usr/bin/bwrap"):
         return build_bwrap_cmd(
-            ["true"], config, task, False, [], temp,
+            ["true"], config, task, None, [], temp,
             profile=SandboxProfile.NATIVE, withheld_scopes=withheld,
         )
 

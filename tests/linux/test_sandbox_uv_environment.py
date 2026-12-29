@@ -45,6 +45,7 @@ import pytest
 from istota import db
 from istota.config import DeveloperConfig, SecurityConfig
 from istota.executor import SandboxProfile, _bwrap_available, build_bwrap_cmd
+from tests.support.developer import scope_for
 
 pytestmark = pytest.mark.linux
 
@@ -146,7 +147,7 @@ def run_probe(script, config, task, user_temp, *, is_admin=True, **kwargs):
     and quietly pass the assertions that matter least.
     """
     cmd = build_bwrap_cmd(
-        ["/bin/sh", "-c", script], config, task, is_admin, [], user_temp,
+        ["/bin/sh", "-c", script], config, task, scope_for(config, task.user_id, is_admin), [], user_temp,
         profile=SandboxProfile.NATIVE, **kwargs,
     )
     assert cmd[0] == "bwrap", "sandbox unavailable — probe would have run unsandboxed"

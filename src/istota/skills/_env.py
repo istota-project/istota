@@ -28,6 +28,8 @@ class EnvContext:
     # by CalDAV discovery. Empty when no discovery has run or the user has
     # no calendars. Consumed by EnvSpec.gate_has_discovered_calendars.
     discovered_calendars: list = field(default_factory=list)
+    # The task's `DeveloperScope`, or None where it may not do development.
+    developer: object | None = None
 
 
 def needs_discovered_calendars(
@@ -71,7 +73,7 @@ def _resolve_env_spec(
     EnvironmentFile fallback cannot trigger per-user auto-authorization.
     """
     # Ahead of the fallback too, or an operator's environment would hand it on.
-    if spec.admin_only and not ctx.is_admin:
+    if spec.admin_only and ctx.developer is None:
         return None
     val = _resolve_env_spec_primary(spec, ctx)
     if val is not None:

@@ -60,7 +60,7 @@ The body of `skill.md` can use these. They are filled in when the skill is loade
 | Flag | Effect |
 | --- | --- |
 | `sensitive: true` | The value is a credential. The model's environment does not have it, and only this skill's program gets it |
-| `admin_only: true` | Only an admin's task gets a value. For a credential of the install that only admins may use, such as the forge tokens |
+| `admin_only: true` | Only a task that may do development gets a value: an admin's, where `[developer]` is on and has a `repos_dir`. For the forge tokens |
 | `by_name: true` | A task may also ask for the value by name with `istota-credential env`. A sensitive value from `config` is otherwise never served that way, because it belongs to the install. The forge tokens set it, for git inside the sandbox |
 | `proxy_only: true` | The model's environment does not have it, and every skill's program does. For a value that is no secret and that the model must not hold, such as the path of a database. A spec that is also `sensitive` is treated as a credential |
 | `fallback_var: "FOO"` | Reads `FOO` from the daemon's environment when the source gives nothing. A fallback never authorizes the skill |

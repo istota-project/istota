@@ -3168,6 +3168,12 @@ def _control_overlap_findings(
         get_user_temp_dir,
         resolve_sandbox_cache_dir,
     )
+    from .sandbox.developer_scope import developer_scope  # noqa: PLC0415
+
+    def _cache_dir(config: "Config", user_id: str) -> Path | None:
+        return resolve_sandbox_cache_dir(
+            config, user_id, developer=developer_scope(config, None, user_id),
+        )
 
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
@@ -3206,7 +3212,7 @@ def _control_overlap_findings(
     for user_id in users:
         for label, resolver in (
             ("the repos subtree", get_user_repos_dir),
-            ("the package cache", resolve_sandbox_cache_dir),
+            ("the package cache", _cache_dir),
         ):
             try:
                 _check(f"{label} of user {user_id!r}", resolver(config, user_id))
@@ -4002,6 +4008,7 @@ def check_model_execution(config: "Config", probe: bool) -> CheckResult:
         build_model_cli_env,
         effective_sandboxing,
     )
+    from .sandbox.developer_scope import developer_scope
 
     remedy = "Check the model credential and network egress, then retry."
     wrap = None
@@ -4029,11 +4036,11 @@ def check_model_execution(config: "Config", probe: bool) -> CheckResult:
                 conversation_token="",
             )
             user_resources = _read_user_resources(config, user_id)
-            is_admin = config.is_admin(user_id)
+            developer = developer_scope(config, None, user_id)
 
             def wrap(cmd: list[str]) -> list[str]:
                 return build_bwrap_cmd(
-                    cmd, config, fake_task, is_admin, user_resources, user_temp,
+                    cmd, config, fake_task, developer, user_resources, user_temp,
                     extra_ro_binds=[control_dir] if control_dir is not None else [],
                     profile=SandboxProfile.NATIVE,
                 )
@@ -7556,7 +7563,7 @@ def check_sandbox_masks(config: "Config", probe: bool) -> CheckResult:
                 ["/bin/sh", "-c", probe_script],
                 config,
                 task,
-                is_admin=False,
+                developer=None,
                 user_resources=[],
                 user_temp_dir=Path(user_temp),
                 # NATIVE, because this probe execs `/bin/sh` and not the

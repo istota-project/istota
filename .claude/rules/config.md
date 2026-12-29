@@ -165,12 +165,12 @@ No `[ntfy]` block: per-user secrets (`credentials.schema.CONNECTED_SERVICE_SCHEM
 
 ### Package caches
 
-`resolve_sandbox_cache_dir`: under `executor.sandbox_cache_is_derived` (`is_admin` + `developer.enabled` + `repos_dir`), `{repos_dir}/{user_id}/.package-caches` and `sandbox_cache_dir` is ignored; otherwise `{sandbox_cache_dir}/{user_id}`; empty keeps pre-ISSUE-305 behaviour (bwrap tmpfs, lands in `shmem_unaccounted`, discarded at exit).
+`resolve_sandbox_cache_dir`: with a `DeveloperScope` (sandbox.md), `{repos_dir}/{user_id}/.package-caches` and `sandbox_cache_dir` is ignored; otherwise `{sandbox_cache_dir}/{user_id}`; empty keeps pre-ISSUE-305 behaviour (bwrap tmpfs, lands in `shmem_unaccounted`, discarded at exit).
 
 - Per user always: a shared cache would be RW ground between non-admin and admin tasks, and uv runs cached wheels unverified.
 - Derived for the mount: uv hardlinks and `link(2)` compares mounts, so elsewhere means EXDEV and a full copy (ISSUE-319). The repos bind is emitted after the cache bind and covers it. The path is returned as written so a symlinked `repos_dir` does not become two mounts.
 - No masks: the covering exposes only the user's own subtree, so `_sandbox_cache_covering_targets`, `_sandbox_cache_is_covered`, `sandbox_cache_sibling_dirs`, `MAX_SANDBOX_CACHE_SIBLINGS`, `_BWRAP_BIND_VERBS` and the matching `native_fs_roots` denials are deleted. Instead the directory must resolve exactly to the layout path, mode set via an `O_NOFOLLOW` fd (the parent is task-writable). `_mask_dir` keeps its `bool` return.
-- ISSUE-320, closed by the gate: the derived cache is bound only under `sandbox_cache_is_derived`, the repos bind's own condition, and that later repos bind buries a symlink swapped in between check and mount. See executor.md and sandbox.md.
+- ISSUE-320, closed by the gate: the derived cache is bound only with the `DeveloperScope` the repos bind is emitted on, and that later repos bind buries a symlink swapped in between check and mount. See executor.md and sandbox.md.
 - All refusals live in `resolve_sandbox_cache_dir`, so bind, env and `native_fs_roots` drop together. It never raises (task path). Rejections fall open: relative, non-writable, under a DB dir, `_validate_workspace_dir`'s blocklist, or at/above a path the sandbox already mounts (`_sandbox_bind_targets`). That last check is one-directional; over-reading it hid ISSUE-319. Checks run on the parent, so a `repos_dir` overlapping protected paths loses its cache; move `repos_dir`.
 - Planting a cache for another user (the ISSUE-319 residual) is closed by layout.
 - `sandbox.git_remote_scrub.find_git_dirs` and `scheduler.check_worktree_reap` skip the caches, so a git directory the model made there is no reap candidate. Cost: a repo under a cache is not swept.

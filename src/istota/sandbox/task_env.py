@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from .claude_runtime_env import without_claude_runtime_env
+from .developer_scope import DeveloperScope, developer_scope, may_develop
 from .host_paths import ATTACHMENTS_DIR_VAR
 
 if TYPE_CHECKING:
@@ -118,6 +119,9 @@ class TaskRuntime:
     # auto-authorizes — not ``selected_skills``. `build_bwrap_cmd`'s docstring
     # says why the distinction decides what gets bound.
     authorized_skills: frozenset[str]
+    # What the caller hands `build_bwrap_cmd` and `native_fs_roots`, so the bind
+    # covers the cache this runtime's env names.
+    developer: DeveloperScope | None
     # Applied by the sandbox exec wrapper, never by the daemon or skill proxy.
     sandbox_env: dict[str, str] = field(default_factory=dict)
 
@@ -326,6 +330,7 @@ def build_task_runtime(
         strip_model_credentials,
     )
 
+    developer = developer_scope(config, conn, task.user_id, withheld_scopes)
     cli_mode = process_cli_auth(config)
     env = build_clean_env(config)
     env.update({
@@ -416,6 +421,7 @@ def build_task_runtime(
         user_temp_dir=Path(user_temp_dir),
         is_admin=is_admin,
         discovered_calendars=list(discovered_calendars or []),
+        developer=developer,
     )
     # Phase 3: resolve manifest env vars for ``authorized_skills`` —
     # the union of selected skills and skills auto-authorized via
@@ -750,7 +756,7 @@ def build_task_runtime(
     # bwrap there is no root tmpfs and nothing to move off it.
     if native_fs_confinement_active(config):
         _cache_dir = resolve_sandbox_cache_dir(
-            config, task.user_id, withheld_scopes=withheld_scopes,
+            config, task.user_id, developer=developer,
         )
         if _cache_dir is not None:
             env["UV_CACHE_DIR"] = str(_cache_dir / SANDBOX_CACHE_UV)
@@ -791,7 +797,7 @@ def build_task_runtime(
             # the identity gate the settings page uses. A task whose room
             # withholds `developer` is kept out by the snapshot (`_withheld`),
             # not by deleting the rows a concurrent task of this user reads.
-            available: set[str] | None = None if config.is_admin(task.user_id) and config.developer.enabled else set()
+            available: set[str] | None = None if may_develop(config, c, task.user_id) else set()
             sync_forge_bindings(c, task.user_id, config.developer, available_names=available)
             # Grants were never consulted with the broker off, so an install
             # turning it on has none. Granting what exists once, as the
@@ -944,4 +950,5 @@ def build_task_runtime(
         net_proxy_sock=_net_proxy_sock,
         extra_ro_binds=_extra_ro_binds,
         authorized_skills=frozenset(authorized_skills),
+        developer=developer,
     )

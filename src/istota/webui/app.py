@@ -19593,13 +19593,14 @@ def _credential_settings(username: str, action="list", name="", payload=None):
     from istota.credentials import local as local_credentials
     from istota.credentials import names as secrets_vault
     from istota.credentials.broker import bindings, grants
+    from istota.sandbox.developer_scope import may_develop
 
     if _config is None or not _config.db_path:
         raise HTTPException(status_code=503, detail="config not loaded")
-    # Match the developer skill's identity gate. Config tokens are not
-    # per-user vault entries, and must not appear for non-admin users.
-    available = None if _config.is_admin(username) and _config.developer.enabled else set()
     with db.get_db(_config.db_path) as conn:
+        # Config tokens are not per-user vault entries, and must not appear for
+        # a user who may not develop.
+        available = None if may_develop(_config, conn, username) else set()
         # Asked before the transaction: one that began as a read cannot wait for
         # the write lock.
         due = _config.security.credential_broker.enabled and grants.readable_grant_due(conn, username)

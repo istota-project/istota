@@ -19,9 +19,10 @@ Four things gate a run before a single token is spent, and all four are in
 `cmd_run` rather than spread across the engine:
 
 * `developer.enabled`, a non-empty `repos_dir`, and `developer.review.enabled`.
-* `config.is_admin(ISTOTA_USER_ID)`. On a single-user config with no admins
-  file this **fails open**, and that is correct here, because it matches the
-  sandbox bind exactly: the same predicate decides the `repos_dir` bind. With
+* `developer_scope.may_develop`, which asks `config.is_admin(ISTOTA_USER_ID)`.
+  On a single-user config with no admins file this **fails open**, and that is
+  correct here, because it matches the sandbox bind exactly: the same predicate
+  decides the bind of the user's tree. With
   two or more users an empty file makes nobody admin (#745). The shared-KV gate next door deliberately fails closed; do
   not collapse the two.
 * `resolve_under_repos`, which is also what `devbox cp-in` and `kv
@@ -46,6 +47,7 @@ import sys
 from pathlib import Path
 
 from istota.sandbox import skill_proxy
+from istota.sandbox.developer_scope import may_develop
 from istota.sandbox.host_paths import developer_repos_root, resolve_under_repos
 from istota.skills._cli import emit, parse_and_resolve, run_skill_cli
 from istota.skills._hostpath import REPO, host_path
@@ -251,7 +253,7 @@ def cmd_run(args):
         )
 
     user_id = os.environ.get("ISTOTA_USER_ID", "")
-    if not config.is_admin(user_id):
+    if not may_develop(config, None, user_id):
         _fail(
             "not_admin",
             "code review is admin-only; repos_dir is bound into the sandbox for "

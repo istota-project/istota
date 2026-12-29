@@ -76,6 +76,7 @@ from istota.config import (
     SecurityConfig,
 )
 from istota.executor import SandboxProfile, build_bwrap_cmd
+from tests.support.developer import scope_for
 
 GOLDEN_DIR = Path(__file__).parent / "golden" / "sandbox"
 UPDATE_ENV = "ISTOTA_UPDATE_GOLDEN"
@@ -128,8 +129,8 @@ class Case:
     profile: SandboxProfile = SandboxProfile.NATIVE
     is_admin: bool = True
     #: Empty means `Config.is_admin` answers True for everyone, which is what
-    #: `sandbox_cache_is_derived` reads — the `is_admin` argument above does
-    #: not reach it.
+    #: `sandbox_cache_is_derived` reads. `is_admin` above decides whether the
+    #: case is handed a developer scope.
     admin_users: tuple[str, ...] = ()
     user_id: str = "alice"
     conversation_token: str = "room123"
@@ -554,7 +555,7 @@ def build_argv(case: Case, root: Path, monkeypatch, *, raw: bool = False) -> lis
             list(CMD),
             config,
             task,
-            case.is_admin,
+            scope_for(config, task.user_id, case.is_admin),
             resources,
             world["user_temp"],
             proxy_sock=world["sockets"] / "proxy.sock" if case.proxy_sock else None,

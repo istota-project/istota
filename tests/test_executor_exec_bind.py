@@ -37,6 +37,7 @@ from istota.config import (
     SecurityConfig,
 )
 from istota.executor import SandboxProfile, build_bwrap_cmd
+from tests.support.developer import scope_for
 
 
 @pytest.fixture
@@ -75,7 +76,7 @@ def _argv(config, task, authorized, *, is_admin=True):
          patch("istota.executor._bwrap_supports_remount_ro", return_value=False), \
          patch("platform.system", return_value="Linux"):
         return build_bwrap_cmd(
-            ["echo", "hi"], config, task, is_admin, [], user_temp,
+            ["echo", "hi"], config, task, scope_for(config, task.user_id, is_admin), [], user_temp,
             authorized_skills=frozenset(authorized),
             profile=SandboxProfile.NATIVE,
         )
@@ -267,7 +268,7 @@ class TestAWithheldDevbox:
              patch("istota.executor._bwrap_supports_remount_ro", return_value=False), \
              patch("platform.system", return_value="Linux"):
             argv = build_bwrap_cmd(
-                ["echo", "hi"], config, task, True, [], user_temp,
+                ["echo", "hi"], config, task, scope_for(config, task.user_id), [], user_temp,
                 authorized_skills=frozenset({"developer"}),
                 withheld_scopes=frozenset({"devbox"}),
                 profile=SandboxProfile.NATIVE,

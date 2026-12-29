@@ -41,6 +41,7 @@ from istota.config import (
     SecurityConfig,
 )
 from istota.skills.developer import istota_dev, setup_env
+from tests.support.developer import scope_for
 
 SHIM_DIR_NAME = "exec-shims"
 
@@ -60,7 +61,7 @@ class _Ctx:
             id=7, prompt="work on repo x", user_id=user_id,
             source_type="talk", status="running", conversation_token="room-1",
         )
-        self.is_admin = True
+        self.developer = scope_for(config, user_id)
         self.user_resources = []
         self.user_config = None
         self.discovered_calendars = []
@@ -528,7 +529,7 @@ class TestTheRepositoryHelper:
         user_temp = tmp_path / "temp" / "alice"
         user_temp.mkdir(parents=True, exist_ok=True)
         ctx = _Ctx(config, user_temp)
-        ctx.is_admin = admin
+        ctx.developer = scope_for(config, "alice", admin)
         return setup_env(ctx), user_temp / ".developer"
 
     def test_the_helper_and_its_config_are_written_at_their_modes(self, tmp_path):

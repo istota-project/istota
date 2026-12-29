@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from istota.config import Config, DeveloperConfig
 from istota.maintenance import repos_relocate
 from istota.maintenance import sandbox_cache_sweeper as sweeper
 from istota.maintenance import worktree_reaper
@@ -36,6 +37,7 @@ from istota.sandbox import host_paths as skill_host_paths
 from istota.executor import _daemon_dirs, get_task_control_dir
 from istota.skills.developer import _user_repos_dir
 from istota.sandbox.user_scope import is_within, paths_overlap, scoped_user_dir
+from tests.support.developer import scope_for
 
 #: The ids that never name a child of a root. `""` and `"."` are dropped by
 #: `PurePath`, `".."` is a child by name and the parent on disk, `"a/b"` goes
@@ -197,25 +199,24 @@ class TestTheCacheSweeperDerivedLayout:
 class TestTheDeveloperReposSubtree:
     """The `setup_env` hook that creates and chmods `{repos_dir}/{user_id}`."""
 
-    def _ctx(self, user_id):
-        return types.SimpleNamespace(
-            is_admin=True, task=types.SimpleNamespace(user_id=user_id),
+    def _ctx(self, root, user_id):
+        config = Config(
+            admin_users={user_id},
+            developer=DeveloperConfig(enabled=True, repos_dir=str(root)),
         )
-
-    def _dev(self, root):
-        return types.SimpleNamespace(repos_dir=str(root))
+        return types.SimpleNamespace(developer=scope_for(config, user_id))
 
     def test_an_ordinary_id_gets_its_subtree(self, tmp_path):
         root = tmp_path / "repos"
         root.mkdir()
-        assert _user_repos_dir(self._dev(root), self._ctx("alice")) == root / "alice"
+        assert _user_repos_dir(self._ctx(root, "alice")) == root / "alice"
 
     @pytest.mark.parametrize("user_id", BAD_IDS + PADDED_IDS)
     def test_an_id_that_is_not_a_child_creates_nothing(self, tmp_path, user_id):
         root = tmp_path / "repos"
         root.mkdir()
 
-        assert _user_repos_dir(self._dev(root), self._ctx(user_id)) is None
+        assert _user_repos_dir(self._ctx(root, user_id)) is None
         assert list(root.iterdir()) == [], (
             "the hook refused and still created a directory — the refusal has "
             "to happen before the mkdir, not after it"
@@ -231,7 +232,7 @@ class TestTheDeveloperReposSubtree:
         other = _elsewhere(tmp_path)
         (root / "alice").symlink_to(other, target_is_directory=True)
 
-        assert _user_repos_dir(self._dev(root), self._ctx("alice")) is None
+        assert _user_repos_dir(self._ctx(root, "alice")) is None
 
 
 class TestTheDaemonWorkDir:

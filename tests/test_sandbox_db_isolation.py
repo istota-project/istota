@@ -25,6 +25,7 @@ from istota.executor import (
     build_bwrap_cmd,
     native_fs_roots,
 )
+from tests.support.developer import scope_for
 
 
 @pytest.fixture
@@ -72,7 +73,7 @@ def _bwrap(config, task, is_admin):
     user_temp.mkdir(parents=True, exist_ok=True)
     with patch("istota.executor._bwrap_available", return_value=True):
         return build_bwrap_cmd(
-            ["claude", "-p", "test"], config, task, is_admin, [], user_temp,
+            ["claude", "-p", "test"], config, task, scope_for(config, task.user_id, is_admin), [], user_temp,
             profile=SandboxProfile.NATIVE,
         )
 
@@ -979,7 +980,7 @@ class TestNativeFsRootsExcludeDb:
         user_temp = iso_config.temp_dir / "alice"
         user_temp.mkdir(parents=True, exist_ok=True)
         read_roots, write_roots, _ = native_fs_roots(
-            iso_config, iso_task, is_admin, [], user_temp,
+            iso_config, iso_task, scope_for(iso_config, iso_task.user_id, is_admin), [], user_temp,
         )
         assert iso_config.db_path.resolve() not in read_roots
         assert iso_config.db_path.resolve() not in write_roots

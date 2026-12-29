@@ -127,6 +127,7 @@ from istota.maintenance.db_health import CheckReport, check_and_repair
 from .events import EventWriter, PROGRESS_MESSAGES
 from istota.lib.approval_question import approval_question_candidate, asks_for_confirmation
 from istota.sandbox.confined import open_dir
+from istota.sandbox.developer_scope import developer_scope
 from istota.sandbox.shell_exec import SIGPIPE_EXIT, SIGPIPE_NOTE, is_sigpipe_failure
 from .skills.briefing import (
     get_briefings_for_user,
@@ -3107,6 +3108,9 @@ def _execute_skill_task(
         user_temp_dir=user_temp_dir,
         is_admin=config.is_admin(task.user_id),
         discovered_calendars=discovered_calendars,
+        # The user's own, whatever the room withholds: a scheduled code review
+        # reads its worktree through it.
+        developer=developer_scope(config, None, task.user_id),
     )
 
     env = build_clean_env(config)

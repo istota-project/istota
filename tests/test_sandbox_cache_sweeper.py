@@ -57,6 +57,7 @@ from istota.maintenance.sandbox_cache_sweeper import (
     sweep_caches,
 )
 from istota.sandbox.user_scope import is_scopable_user_id
+from tests.support.developer import cache_dir_for
 
 MB = 1024 * 1024
 
@@ -1414,7 +1415,6 @@ class TestTheSweepRootPredicate:
         fails in the direction of the disk leak — a sweep that finds nothing
         looks exactly like a deployment that is inside its ceiling.
         """
-        from istota.executor import resolve_sandbox_cache_dir
         from istota.scheduler import sandbox_cache_sweep_targets
 
         repos = tmp_path / "repos"
@@ -1430,7 +1430,7 @@ class TestTheSweepRootPredicate:
         ]
         for shape in shapes:
             config = self._config(tmp_path, **shape)
-            resolved = resolve_sandbox_cache_dir(config, "alice")
+            resolved = cache_dir_for(config, "alice")
             roots = [root for root, _ in sandbox_cache_sweep_targets(config)]
             assert resolved is not None, shape
             assert any(resolved.is_relative_to(root) for root in roots), (
@@ -1488,7 +1488,6 @@ class TestTheSweepRootPredicate:
     def test_every_users_cache_is_under_a_swept_root_on_a_mixed_deployment(
         self, tmp_path,
     ):
-        from istota.executor import resolve_sandbox_cache_dir
         from istota.scheduler import sandbox_cache_sweep_targets
 
         repos = tmp_path / "repos"
@@ -1502,7 +1501,7 @@ class TestTheSweepRootPredicate:
         roots = [root for root, _ in sandbox_cache_sweep_targets(config)]
 
         for user in ("alice", "bob"):
-            resolved = resolve_sandbox_cache_dir(config, user)
+            resolved = cache_dir_for(config, user)
             assert resolved is not None, user
             assert any(resolved.is_relative_to(r) for r in roots), (
                 f"{user}: the resolver writes to {resolved}, the sweep walks {roots}"
@@ -1811,19 +1810,17 @@ class TestTheSweepRootRefusals:
         returns None on a relative root, so no cache was ever created there —
         while this would resolve it against the daemon's working directory and
         run reclaim verbs in whatever happens to be at that path."""
-        from istota.executor import resolve_sandbox_cache_dir
         from istota.scheduler import sandbox_cache_sweep_targets
 
         config = self._config(tmp_path, repos_dir="relative/repos", enabled=True)
 
-        assert resolve_sandbox_cache_dir(config, "alice") is None
+        assert cache_dir_for(config, "alice") is None
         assert sandbox_cache_sweep_targets(config) == []
 
     def test_a_relative_cache_dir_is_refused(self, tmp_path):
-        from istota.executor import resolve_sandbox_cache_dir
         from istota.scheduler import sandbox_cache_sweep_targets
 
         config = self._config(tmp_path, cache_dir="relative/caches")
 
-        assert resolve_sandbox_cache_dir(config, "alice") is None
+        assert cache_dir_for(config, "alice") is None
         assert sandbox_cache_sweep_targets(config) == []

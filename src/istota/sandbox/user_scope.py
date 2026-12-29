@@ -22,8 +22,8 @@ host-path allowlist since ISSUE-447, which is why ``_indexable_roots`` is no
 longer in this list — it was a second copy and is deleted),
 ``Config.workspace_root``, ``executor._daemon_dirs``,
 ``repos_relocate._contained``, ``sandbox_cache_sweeper``'s two candidate
-scans, the ``developer`` skill's ``_user_repos_dir`` and the ``memory``
-skill's ``_user_id``, plus ``db.create_task`` on the lexical half.
+scans and the ``memory`` skill's ``_user_id``, plus ``db.create_task`` on the
+lexical half.
 
 **Two hand-rolled copies of the same equality deliberately remain**, and each
 keeps a rule this function has no room for.

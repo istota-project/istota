@@ -17,6 +17,7 @@ from istota.executor import (
     derive_lookup_allowlist,
     derive_skill_credential_map,
 )
+from istota.sandbox.developer_scope import DeveloperScope, Owner
 from istota.skills._env import EnvContext, build_skill_env
 from istota.skills._loader import load_skill_index
 from istota.skills._types import EnvSpec, SkillMeta
@@ -540,7 +541,8 @@ class TestTheForgeTokensAreAdminOnly:
             "developer.enabled": True, "developer.repos_dir": "/srv/repos",
             "developer.gitlab_token": "glpat-fixture", "developer.github_token": "ghp-fixture",
         })
-        return replace(ctx, is_admin=is_admin)
+        scope = DeveloperScope(Owner("user", "alice"), Path("/srv/repos/alice"))
+        return replace(ctx, is_admin=is_admin, developer=scope if is_admin else None)
 
     def test_the_manifest_marks_both_tokens(self):
         admin_only = {s.var for s in self._developer().env_specs if s.admin_only}

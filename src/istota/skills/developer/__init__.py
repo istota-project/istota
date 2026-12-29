@@ -63,7 +63,6 @@ from istota.sandbox.forge_bin import IMAGE_BIN as _IMAGE_BIN  # noqa: F401 - re-
 from istota.sandbox.forge_bin import resolve_real_bin as _resolve_real_bin
 from istota.sandbox.forge_cli import FORGE_GITHUB, FORGE_GITLAB, build_policy
 from istota.sandbox.git_remote_scrub import scrub_and_report
-from istota.sandbox.user_scope import scoped_user_dir
 from istota.skills.developer.istota_dev import CONFIG_NAME as ISTOTA_DEV_CONFIG_NAME
 from istota.skills.developer.istota_dev import CONFIG_VERSION as ISTOTA_DEV_CONFIG_VERSION
 from istota.skills.developer.istota_dev import redact as istota_dev_redact
@@ -500,7 +499,7 @@ def _remove_forge_wrappers(dev_bin: Path) -> None:
 def _remove_istota_dev(dev_bin: Path) -> None:
     """Take the helper away from a task with no repos subtree.
 
-    ``user_temp_dir`` persists, so a user who stopped being an admin would
+    ``user_temp_dir`` persists, so a user who may no longer develop would
     otherwise keep a copy naming a subtree no sandbox binds for them.
     """
     for name in (_ISTOTA_DEV_NAME, ISTOTA_DEV_CONFIG_NAME):
@@ -707,7 +706,7 @@ def setup_env(ctx) -> dict[str, str]:
     # token is configured: a deployment cloning public repositories has no
     # token and still needs the helper. `.developer` keeps its place first on
     # the prepend; the composition below only appends.
-    repos_root = _user_repos_dir(dev, ctx)
+    repos_root = _user_repos_dir(ctx)
     if repos_root is not None:
         _install_istota_dev(config, dev, dev_bin, repos_root)
         env.setdefault("ISTOTA_PATH_PREPEND", str(dev_bin))
@@ -788,9 +787,8 @@ def setup_env(ctx) -> dict[str, str]:
         # and this value would be dropped without a word. Measured, not read —
         # `tests/test_developer_repos_env.py::TestManifestOutranksSetupEnv`.
         #
-        # Absent for a non-admin, matching `_user_repos_dir`'s gate and the
-        # bind's: a variable with no bind behind it names a directory on the
-        # root tmpfs, which is the defect this stage closes, one gate out.
+        # Absent without a `DeveloperScope`, as the bind is: a variable with
+        # no bind behind it names a directory on the root tmpfs, which is the defect this stage closes, one gate out.
         #
         # **The authorization gate is gone, and that is deliberate.** The
         # manifest resolved this through `build_skill_env(authorized_skills,
@@ -799,9 +797,8 @@ def setup_env(ctx) -> dict[str, str]:
         # whole skill index whatever the task selected, so every admin task on
         # a developer-enabled deployment now carries it. That widens what the
         # model is *told*, not what it can reach: `build_bwrap_cmd` gates the
-        # bind on `is_admin and config.developer.enabled` alone — never on
-        # skill selection — so the directory is already in the namespace of
-        # exactly this set of tasks, and naming it adds nothing. Two things did
+        # bind on the same scope, never on skill selection, so the directory
+        # is already in the namespace of exactly this set of tasks, and naming it adds nothing. Two things did
         # depend on the old gate and were corrected with this change: the smoke
         # tier's authorization control (`tests/smoke/test_secret_isolation.py`,
         # which now reads `GITLAB_URL`, a var that is still manifest-resolved
@@ -814,24 +811,12 @@ def setup_env(ctx) -> dict[str, str]:
     return env
 
 
-def _user_repos_dir(dev, ctx) -> Path | None:
-    """``{repos_dir}/{user_id}``, created if it is not there, or None.
+def _user_repos_dir(ctx) -> Path | None:
+    """The task's own repository tree, created if it is not there, or None.
 
-    The layout rule is ``executor.get_user_repos_dir``: the same configured
-    root joined with the same id, written a second time because this skill does
-    not import the executor, whose import graph is large.
-    ``tests/test_sandbox.py::TestPerUserReposDir`` holds the two equal, so a
-    change to either without the other goes red.
-
-    The *containment* check is not written twice any more. Both sides call
-    ``user_scope.scoped_user_dir``, which is the stdlib-only leaf that exists
-    for exactly this — a skill subprocess reaches it without pulling in the
-    executor. It is also stricter than the two-term equality that used to sit
-    here: a user id with surrounding whitespace or an embedded NUL, or one that
-    is not a string, is refused rather than joined. All three fail closed, and
-    the first matters because ``skill_host_paths`` reads ``ISTOTA_USER_ID``
-    through ``.strip()``, so ``" alice"`` would have had this hook create and
-    chmod one directory while the host-side allowlist admitted another.
+    ``ctx.developer`` names it, the value the mount plan binds, so no tree is
+    created, re-moded or walked for a task that gets no bind. Its user id is
+    already checked (``executor.get_user_repos_dir``).
 
     Created here, at 0700, because ``build_bwrap_cmd``'s ``_bind`` skips a path
     that does not exist. Without it a user's first developer task binds nothing
@@ -859,35 +844,10 @@ def _user_repos_dir(dev, ctx) -> Path | None:
     returned, so a failure here has to be reported rather than thrown — a task
     that cannot clone is better than one that silently cannot authenticate.
     """
-    # The bind is admin-gated, so a non-admin's subtree would be created, mode
-    # reset and walked on every task and every heartbeat tick for a directory
-    # no sandbox ever binds. The two gates agree instead.
-    if not getattr(ctx, "is_admin", False):
+    scope = getattr(ctx, "developer", None)
+    if scope is None:
         return None
-
-    user_id = getattr(getattr(ctx, "task", None), "user_id", "") or ""
-    if not user_id:
-        # The fallback would be the shared root, which is the cross-user reach
-        # the per-user layout exists to remove. Fail closed and say so.
-        logger.warning(
-            "developer: no user id on the task; not creating or scrubbing a "
-            "repos subtree under %s", dev.repos_dir,
-        )
-        return None
-
-    root = Path(dev.repos_dir)
-    repos_root = root / user_id
-    if scoped_user_dir(root, user_id) is None:
-        # A symlink left in the root by a task from the shared-tree era, or a
-        # user id that is not one path component. Either way this is not that
-        # user's subtree, and `mkdir`, `chmod` and the scrub's rewrites would
-        # all follow it. See `executor.get_user_repos_dir`.
-        logger.warning(
-            "developer: %s is not the subtree named by user id %r; not "
-            "creating, chmodding or scrubbing it", repos_root, user_id,
-        )
-        return None
-
+    repos_root = scope.root
     try:
         repos_root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:

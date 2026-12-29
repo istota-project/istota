@@ -1253,7 +1253,7 @@ class TestBrokerTrustSplit:
             assert "PRIVATE KEY" not in Path(path).read_text()
         for profile in (SandboxProfile.NATIVE,):
             argv = executor.build_bwrap_cmd(
-                ["echo", "ok"], config, runtime_inputs["task"], True, [],
+                ["echo", "ok"], config, runtime_inputs["task"], runtime.developer, [],
                 runtime_inputs["user_temp_dir"], net_proxy_sock=runtime.net_proxy_sock,
                 extra_ro_binds=runtime.extra_ro_binds, profile=profile,
                 sandbox_env=runtime.sandbox_env,
@@ -1516,6 +1516,7 @@ def test_the_forge_token_reaches_only_an_admins_proxy(tmp_path, runtime_inputs, 
     index = load_skill_index(Path("config/skills"), Path("src/istota/skills"))
     runtime_inputs["skill_index"] = {"developer": index["developer"]}
     runtime_inputs["selected_skills"] = ["developer"]
+    config.admin_users = {"testuser" if is_admin else "somebody-else"}
     runtime_inputs["is_admin"] = is_admin
     runtime = task_env.build_task_runtime(config, **runtime_inputs)
     assert "GITLAB_TOKEN" not in runtime.env

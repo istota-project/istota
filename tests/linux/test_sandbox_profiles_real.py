@@ -273,7 +273,7 @@ class TestTheProfileIsRequiredHereToo:
         a `TypeError` at the call site, not a namespace built with a default."""
         with pytest.raises(TypeError):
             build_bwrap_cmd(
-                ["/bin/sh", "-c", "true"], layout, task, False, [], user_temp,
+                ["/bin/sh", "-c", "true"], layout, task, None, [], user_temp,
             )
 
     def test_a_native_namespace_still_runs_the_command(

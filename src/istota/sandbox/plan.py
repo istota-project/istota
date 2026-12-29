@@ -49,6 +49,7 @@ from .user_scope import ROOM_NOTES_WITHHELD, is_within, scoped_user_dir
 if TYPE_CHECKING:
     from istota import db
     from istota.config import Config
+    from .developer_scope import DeveloperScope
 
 logger = logging.getLogger(__name__)
 
@@ -405,7 +406,7 @@ def user_data_mounts(
 def build_mount_plan(
     config: Config,
     task: db.Task,
-    is_admin: bool,
+    developer: DeveloperScope | None,
     user_resources: list[db.UserResource],
     user_temp_dir: Path,
     *,
@@ -420,6 +421,10 @@ def build_mount_plan(
 ) -> MountPlan:
     """Every bind, mask and namespace flag this task's sandbox gets, in order.
 
+    ``developer`` is the task's own repository tree (``developer_scope``), or
+    None for a task that may not do development: no repos bind then, and no
+    cache derived inside the tree.
+
     ``group_ids`` is the task's resolved group set
     (``room_scopes.task_group_ids``); each existing ``{mount}/Groups/<id>`` is
     bound read-write. The planner looks nothing up: it binds what it is
@@ -433,8 +438,8 @@ def build_mount_plan(
     Without ``files`` the user's workspace and their
     per-resource mounts are not bound at all, which is what makes the
     disclosure gate a boundary rather than advice: no skill gate touches a
-    bind. Without ``developer`` the repos subtree goes, and with it the cache
-    derived inside it (``resolve_sandbox_cache_dir``). The exec socket follows
+    bind. A withheld ``developer`` is already in the ``developer`` argument,
+    which is then None. The exec socket follows
     ``authorized_skills``, which the same scope narrowed, and goes when ``devbox``
     is withheld.
 
@@ -747,7 +752,7 @@ def build_mount_plan(
     # on a real kernel
     # (`tests/linux/test_sandbox_cache_dir.py::TestTheCacheBindSymlinkRace`).
     # The window is real, it was reachable, and what closed it is the gate on
-    # `sandbox_cache_is_derived` rather than anything about the flag.
+    # the derived cache rather than anything about the flag.
     #
     # **The window is real.** The render emits `src.resolve()` as the source and
     # the path *as written* as the destination. On a real directory `resolve()`
@@ -760,10 +765,8 @@ def build_mount_plan(
     # resolving, not by the kernel, and it is much narrower.)
     #
     # **What makes it unreachable is that the derived cache and the covering
-    # bind now have one gate.** `sandbox_cache_is_derived` is `is_admin and
-    # developer.enabled and developer.repos_dir` — exactly the condition the
-    # repos bind below is emitted on. So wherever this bind's source sits in a
-    # model-writable parent, the repos bind is emitted after it, is an ancestor
+    # bind now have one gate.** Both read the `developer` argument. So wherever
+    # this bind's source sits in a model-writable parent, the repos bind is emitted after it, is an ancestor
     # of it, and lands on top: the swapped mount is buried and what the sandbox
     # sees at the cache path is the host symlink, dangling. Before that gate
     # matched, a *non-admin* on a devbox deployment derived a cache inside
@@ -797,16 +800,13 @@ def build_mount_plan(
     # `repos_dir` and bound into no sandbox, so there is no writer to race and
     # the entry is the only thing making the cache writable at all.
     #
-    # `sandbox_cache_is_derived` is the gate for both halves, which is why this
-    # is one condition rather than two that could drift apart.
+    # The scope is the gate for both halves, which is why this is one condition
+    # rather than two that could drift apart.
     cache_dir = executor.resolve_sandbox_cache_dir(
-        config, task.user_id, withheld_scopes=withheld_scopes,
+        config, task.user_id, developer=developer,
     )
     if cache_dir is not None:
-        _rw(
-            cache_dir, "package_cache",
-            user_data=not executor.sandbox_cache_is_derived(config, task.user_id),
-        )
+        _rw(cache_dir, "package_cache", user_data=developer is None)
 
     # --- Developer repos (RW) ---
     #
@@ -817,23 +817,18 @@ def build_mount_plan(
     # developer task from having the root stand in, and on this branch it is
     # again not catching anything: `resolve_sandbox_cache_dir` runs a dozen
     # lines above and creates `{repos_dir}/{user_id}` with `parents=True`
-    # whenever `sandbox_cache_is_derived` holds — which is this same condition,
-    # since ISSUE-320 made the two gates one. So wherever this bind is emitted
+    # whenever there is a scope — which is this same condition, since ISSUE-320
+    # made the two gates one. So wherever this bind is emitted
     # the directory has just been created, and `setup_env` had already created
     # it for exactly these tasks besides. Kept because the two call sites are
     # far apart and the coupling is not local; the next person to move that
     # `mkdir` should find this note rather than a comment claiming a check that
     # does something.
-    if (
-        is_admin and config.developer.enabled
-        and "developer" not in withheld_scopes
-    ):
-        repos = executor.get_user_repos_dir(config, task.user_id)
-        if repos is not None and repos.exists():
-            # `user_data`, and safe to realpath in a way the derived cache is
-            # not: its parent is `developer.repos_dir`, which no task and no
-            # devbox can write, so there is no planting a symlink at this name.
-            _rw(repos, "developer_repos", user_data=True)
+    if developer is not None and developer.root.exists():
+        # `user_data`, and safe to realpath in a way the derived cache is not:
+        # its parent is `developer.repos_dir`, which no task and no devbox can
+        # write, so there is no planting a symlink at this name.
+        _rw(developer.root, "developer_repos", user_data=True)
 
     # --- The devbox exec socket (RW) ---
     #
