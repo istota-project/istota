@@ -231,6 +231,12 @@ Du-style tree measurement and the first-level directory scan beneath it, shared 
 
 stdlib-only leaf: `os`, `pathlib`.
 
+## lib/head_tail.py
+
+`head_and_tail(text, limit)` returns `(text, truncated, chars_total)`: the middle dropped, a `… [truncated N chars] …` note where it was, and the result, note included, never longer than `limit`. It came out of `session/session_log.py`, which caps every transcript block with it, when `mail/aliases.py` needed the same for a filed body, whose confirmation link is often at the end. `session.compaction._truncate_middle` stays apart: it writes the summarization window's own note and bounds the halves, not the result.
+
+stdlib-only leaf.
+
 ## browser/document_render.py
 
 The daemon's way to turn a piece of the web UI into an image: a render bundle sent to the browser service as a document. The location share map is the first renderer. A chart or a preview is the same mechanism with a new bundle and a new caller. Only PNG output exists; PDF is the expected second output type and is not built.

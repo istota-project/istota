@@ -1570,25 +1570,26 @@ def _istota_imports(module) -> list[str]:
     return sorted(reached)
 
 
-def test_the_module_reaches_nothing_but_llm_types_and_du():
+def test_the_module_reaches_nothing_but_llm_types_and_two_leaves():
     """A leaf: no config, no brain, no database, roots and policy as parameters.
 
     Stated in the docstring and held here, because an import added later is what
     quietly makes it not one — and this module is imported from the agent loop's
     hot path.
 
-    `istota.lib.du` was added when the du-style walk moved out of here; it is itself
-    a leaf that imports nothing from the package, which the second assertion
-    below requires rather than assumes. Without that, widening this list is how
-    the guard stops meaning anything: a permitted leaf that later grows a
-    `config` import brings the whole graph in through a name this test already
-    approved.
+    `istota.lib.du` was added when the du-style walk moved out of here, and
+    `istota.lib.head_tail` when the text cap did; each is itself a leaf that
+    imports nothing from the package, which the second assertion below requires
+    rather than assumes. Without that, widening this list is how the guard stops
+    meaning anything: a permitted leaf that later grows a `config` import brings
+    the whole graph in through a name this test already approved.
     """
     reached = _istota_imports(session_log)
-    assert reached == ["istota.lib.du", "istota.llm.types"]
+    assert reached == ["istota.lib.du", "istota.lib.head_tail", "istota.llm.types"]
 
-    from istota.lib import du
+    from istota.lib import du, head_tail
 
-    assert _istota_imports(du) == [], (
-        "du is no longer a leaf, so session_log is no longer one either"
-    )
+    for leaf in (du, head_tail):
+        assert _istota_imports(leaf) == [], (
+            f"{leaf.__name__} is no longer a leaf, so session_log is no longer one either"
+        )

@@ -271,6 +271,7 @@ src/istota/
 ├── lib/                  # Dependency-free leaves; nothing here imports from `istota` → leaf-modules.md
 │   ├── sqlite_util.py    # One SQLite open, each caller's pragma set as parameters; no journal_mode, deliberately → leaf-modules.md
 │   ├── du.py             # Du-style tree measurement and the first-level directory scan → leaf-modules.md
+│   ├── head_tail.py      # A text cut to a length by dropping its middle, with a note where: session transcripts and filed alias mail → leaf-modules.md
 │   ├── image_sniff.py    # Which bytes `/chat/files` will serve `inline` on the app's own origin → leaf-modules.md
 │   ├── image_formats.py  # The formats an `Image.open` offers its bytes to, and the one HEIF registration → leaf-modules.md
 │   ├── audio_sniff.py    # Which bytes are audio the transcription pipeline decodes, and `AUDIO_EXTENSIONS` → leaf-modules.md

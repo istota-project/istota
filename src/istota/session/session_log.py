@@ -145,6 +145,7 @@ from pathlib import Path
 from typing import Any
 
 from istota.lib import du
+from istota.lib.head_tail import head_and_tail
 from istota.llm.types import (
     AssistantMessage,
     Content,
@@ -429,34 +430,6 @@ def session_log_path(
 # Serialization
 # --------------------------------------------------------------------------
 
-def _cap_text(text: str, limit: int) -> tuple[str, bool, int]:
-    """Head-and-tail truncation. Returns ``(text, truncated, chars_total)``.
-
-    Head *and* tail: a long tool result's tail is usually where the error is,
-    so a head-only cut discards the one part anybody opens the file for.
-
-    ``limit`` bounds the *result*, note included, rather than the two halves.
-    Charging the note to the caller instead let the "cap" make the text longer
-    than the input: at ``limit=1`` a two-character string came back with every
-    original character plus twenty-five injected ones, flagged ``truncated``
-    and reporting ``[truncated 0 chars]``. Below the width where a head, a tail
-    and the note between them all fit, there is no head-and-tail to write and
-    the text is clipped instead — a degenerate setting, kept honest rather than
-    made to work.
-    """
-    total = len(text)
-    if limit <= 0 or total <= limit:
-        return text, False, total
-    # `total` is the widest the count can print, so this bounds the real note.
-    widest_note = len(f"\n… [truncated {total} chars] …\n")
-    if limit <= 2 * widest_note:
-        return text[:limit], True, total
-    half = (limit - widest_note) // 2
-    dropped = total - 2 * half
-    note = f"\n… [truncated {dropped} chars] …\n"
-    return text[:half] + note + text[-half:], True, total
-
-
 def _image_descriptor(block: ImageContent) -> dict:
     """An image as identity and size, never as bytes.
 
@@ -505,7 +478,7 @@ def _reasoning_detail_descriptor(item: Any, policy: "SessionLogPolicy") -> dict:
     out: dict = {}
     for key, value in item.items():
         if isinstance(value, str):
-            value = _cap_text(value, policy.max_content_chars)[0]
+            value = head_and_tail(value, policy.max_content_chars)[0]
         out[key] = value
     return out
 
@@ -544,7 +517,7 @@ def serialize_content(block: Content, policy: SessionLogPolicy) -> dict | None:
     if isinstance(block, ThinkingContent):
         if not policy.include_thinking:
             return None
-        text, truncated, total = _cap_text(block.thinking, policy.max_content_chars)
+        text, truncated, total = head_and_tail(block.thinking, policy.max_content_chars)
         record: dict = {"type": "thinking", "thinking": text}
         if truncated:
             record["truncated"] = True
@@ -558,7 +531,7 @@ def serialize_content(block: Content, policy: SessionLogPolicy) -> dict | None:
         return record
 
     if isinstance(block, TextContent):
-        text, truncated, total = _cap_text(block.text, policy.max_content_chars)
+        text, truncated, total = head_and_tail(block.text, policy.max_content_chars)
         record = {"type": "text", "text": text}
         if truncated:
             record["truncated"] = True
@@ -581,7 +554,7 @@ def serialize_content(block: Content, policy: SessionLogPolicy) -> dict | None:
     return {
         "type": str(getattr(block, "type", "unknown")),
         "unrecognized": True,
-        "repr": _cap_text(repr(block), policy.max_content_chars)[0],
+        "repr": head_and_tail(repr(block), policy.max_content_chars)[0],
     }
 
 
@@ -639,7 +612,7 @@ def serialize_message(msg: Message, policy: SessionLogPolicy) -> dict:
         "role": str(getattr(msg, "role", "unknown")),
         "unrecognized": True,
         "content": [],
-        "repr": _cap_text(repr(msg), policy.max_content_chars)[0],
+        "repr": head_and_tail(repr(msg), policy.max_content_chars)[0],
     }
 
 
@@ -826,7 +799,7 @@ class SessionLogWriter:
         """
 
         def build() -> dict:
-            text, truncated, total = _cap_text(system_prompt or "", self._policy.max_content_chars)
+            text, truncated, total = head_and_tail(system_prompt or "", self._policy.max_content_chars)
             body: dict = {
                 "system_prompt": text,
                 "tools": list(tools or ()),
@@ -848,7 +821,7 @@ class SessionLogWriter:
 
     def steer(self, text: str) -> None:
         def build() -> dict:
-            capped, truncated, total = _cap_text(str(text), self._policy.max_content_chars)
+            capped, truncated, total = head_and_tail(str(text), self._policy.max_content_chars)
             body: dict = {"text": capped}
             if truncated:
                 body["truncated"] = True
@@ -865,8 +838,8 @@ class SessionLogWriter:
             formatted = "".join(
                 traceback.format_exception(type(exc), exc, exc.__traceback__)
             )
-            message, _, _ = _cap_text(str(exc), self._policy.max_content_chars)
-            tb, _, _ = _cap_text(formatted, self._policy.max_content_chars)
+            message, _, _ = head_and_tail(str(exc), self._policy.max_content_chars)
+            tb, _, _ = head_and_tail(formatted, self._policy.max_content_chars)
             return {"kind": type(exc).__name__, "message": message, "traceback": tb}
 
         self._record("error", build)
@@ -880,7 +853,7 @@ class SessionLogWriter:
         """
 
         def build() -> dict:
-            text, _, _ = _cap_text(str(message), self._policy.max_content_chars)
+            text, _, _ = head_and_tail(str(message), self._policy.max_content_chars)
             return {"kind": str(kind), "message": text}
 
         self._record("error", build)
