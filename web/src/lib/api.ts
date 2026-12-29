@@ -8045,6 +8045,72 @@ export function getMailAccountTest(
   );
 }
 
+/** A user's own account on one Git server. The token never comes back. */
+export interface ForgeAccount {
+  forge: string;
+  label: string;
+  /** `unreadable`: something is stored and cannot be used, so every other field is blank. */
+  state: 'connected' | 'none' | 'unreadable';
+  url: string;
+  username: string;
+  default_owner: string;
+  reviewer: string;
+  /** False only where a missing grant keeps tasks from the account, null where no grant decides. */
+  has_grant: boolean | null;
+  /** The address a new account starts with. */
+  default_url: string;
+}
+/** The name and email on the commits a user's tasks make. */
+export interface CommitIdentity {
+  name: string;
+  email: string;
+}
+export interface ForgeAccountsSettings {
+  forges: ForgeAccount[];
+  identity: CommitIdentity | null;
+  used_in: { tasks: boolean; devbox: boolean };
+  /** Off, a token is an ordinary variable that tasks can read. */
+  broker_enabled: boolean;
+  /** Why writes are refused on this deployment, else ''. */
+  refusal: string;
+}
+/** The whole account. Without a `token` the stored one stays, at the stored address only. */
+export interface ForgeAccountInput {
+  url: string;
+  token?: string;
+  username: string;
+  default_owner: string;
+  reviewer: string;
+}
+
+/** 404 for a user who has no use for a Git account. */
+export function getForgeAccounts(): Promise<ForgeAccountsSettings> {
+  return apiFetch('/settings/forge-accounts');
+}
+export function saveForgeAccount(
+  forge: string,
+  input: ForgeAccountInput,
+): Promise<{ account: ForgeAccount }> {
+  return apiFetch(`/settings/forge-accounts/${encodeURIComponent(forge)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+export function deleteForgeAccount(forge: string): Promise<{ deleted: boolean }> {
+  return apiFetch(`/settings/forge-accounts/${encodeURIComponent(forge)}`, { method: 'DELETE' });
+}
+export function saveCommitIdentity(input: CommitIdentity): Promise<{ identity: CommitIdentity }> {
+  return apiFetch('/settings/forge-accounts/identity', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+export function deleteCommitIdentity(): Promise<{ deleted: boolean }> {
+  return apiFetch('/settings/forge-accounts/identity', { method: 'DELETE' });
+}
+
 /** A calendar the user shared with Istota by its feed address. The address never comes back. */
 export interface SharedFeed {
   id: number;

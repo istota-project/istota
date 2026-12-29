@@ -246,6 +246,8 @@ Settings > Connections, a user's own account per forge (`webui/forge_account_rou
 
 `tests/test_web_forge_accounts.py` searches every answer and log line in the file for any part of a token.
 
+The page's half is `ForgeAccountsCard` and `ForgeAccountFormModal` (`web/src/lib/components/settings/`), and they take their calls as an `api` prop (`$lib/settings/forgeAccounts.ts`), so another owner's page can use the same pair. The card loads itself and reports `shown`: false until the first answer and after a 404, which is no error. The form's rules mirror the server's and do not replace them: a blank token is sent as no `token` key, and the field is required again once the address is another server. `tokenPageUrl` builds the "Create a token" link from the address typed, through a parsed `https` URL only, and never from the token. The commit identity row is left out for a user with only a devbox, since only tasks read it. `VITE_MOCK_FORGE` picks the state on the mock server.
+
 ## The Nextcloud connection card
 
 `webui/nextcloud_sharing.py` lists the user's own calendars and address books over their token and sets the bot's share level on each (`off`, `readonly`, `full`). Every request goes through `nextcloud_files.dav_request`, the one place the user's token is sent to DAV. Nothing is stored in Istota: the level is read back from `oc:invite`.
