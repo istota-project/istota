@@ -1259,7 +1259,8 @@ def task_group_ids(
     audience is ``mixed``, or while any guest or agent is present: the charter
     is "may be said in front of every member", and a guest or another bot is
     not one. Nothing either where the audience cannot be read: a room with no
-    recorded readers, or a surface roster saying "group" over a room the
+    recorded readers, one whose list is known to be out of date
+    (`db.roster_unknown`), or a surface roster saying "group" over a room the
     registry records one person in. A token naming no registered room is the
     first case, so an email thread with no thread room loads nothing.
 
@@ -1328,6 +1329,12 @@ def task_group_ids(
         if _is_own_push_token(task.user_id, task.conversation_token):
             return groups
         room_token = task.conversation_token
+    if db.roster_unknown(conn, room_token):
+        logger.debug(
+            "group_memory_skipped reason=roster_unknown token=%s",
+            task.conversation_token,
+        )
+        return []
     room = room_policy.room_readers(conn, room_token)
     if room.guests or room.others:
         logger.debug(

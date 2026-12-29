@@ -201,7 +201,10 @@ class TestTheRestoreOfEarlierHides:
             _old_hide(conn, token, "bob")
             # A roster read since then took them for a guest.
             _sync_talk_roster(conn, config, token, [ALICE, BOB, BOT])
-            assert policy.audience_class(conn, token) == policy.MIXED
+            assert not is_current_member(conn, token, "bob")
+            assert conn.execute(
+                "SELECT kind FROM room_participants WHERE room_token = ? AND user_id = 'bob' "
+                "AND surface = 'talk' AND left_at IS NULL", (token,)).fetchone()[0] == "guest"
         _rerun(db_path)
         with db.get_db(db_path) as conn:
             assert is_current_member(conn, token, "bob")

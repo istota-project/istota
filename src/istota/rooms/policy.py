@@ -497,21 +497,49 @@ def set_disposition(conn: sqlite3.Connection, room_token: str, value: str) -> Ro
     return _stored_policy(conn, room_token)
 
 
+def _is_silent_user(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Whether a ``guest`` row is an istota user on the app's list who has not
+    written here yet.
+
+    A roster sync records such a user as a guest because they have no member row
+    until their first turn (`db.note_member_turn`), and they read the room all
+    the same. A row keeps the ``user_id`` it was given, so a WhatsApp number is
+    asked again: it may be on hold, or be somebody else's by now. An address on
+    a mail thread is on no list.
+    """
+    if not row["user_id"]:
+        return False
+    if row["surface"] == "talk":
+        # Anything but a Nextcloud account is listed as `<type>/<id>`.
+        return "/" not in row["surface_ref"]
+    if row["surface"] != "whatsapp":
+        return False
+    from istota.transport.whatsapp._types import WhatsAppUserIdentity
+    from istota.transport.whatsapp.identity import acting_member
+
+    return acting_member(
+        conn, WhatsAppUserIdentity(
+            bsuid="", wa_id=None, username=None, jid=row["surface_ref"],
+        ),
+    ) == row["user_id"]
+
+
 def audience_class(
     conn: sqlite3.Connection, room_token: str, *, is_group_chat: bool = False,
 ) -> str:
     """Who reads a turn in this room now. A present guest makes it ``mixed``
-    whatever else holds; ``is_group_chat`` is the surface's own roster, which
+    whatever else holds, a user who has not written yet does not
+    (`_is_silent_user`); ``is_group_chat`` is the surface's own roster, which
     can say "group" before anyone is recorded."""
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
-    guest = conn.execute(
-        "SELECT 1 FROM room_participants WHERE room_token = ? AND kind = 'guest' "
-        "AND left_at IS NULL LIMIT 1",
+    guests = conn.execute(
+        "SELECT user_id, surface, surface_ref FROM room_participants "
+        "WHERE room_token = ? AND kind = 'guest' AND left_at IS NULL",
         (room_token,),
-    ).fetchone()
-    if guest is not None:
+    ).fetchall()
+    if any(not _is_silent_user(conn, row) for row in guests):
         return MIXED
-    if is_group_chat or db.room_is_shared(conn, room_token):
+    if is_group_chat or guests or db.room_is_shared(conn, room_token):
         return PRINCIPALS
     return PRIVATE
 
@@ -537,7 +565,8 @@ def follow_on_audience(conn: sqlite3.Connection, task: "db.Task") -> str | None:
 class RoomReaders:
     """Who reads a shared room now, for the room card (D7). Ids and a count only.
 
-    Members are named by istota user id, which the operator assigns; guests are
+    Members are named by istota user id, which the operator assigns, and include
+    a user on the app's list who has not written yet; guests are
     counted and never named, because a display name is text its owner chose and
     the card is in the system half.
 
@@ -565,6 +594,8 @@ def room_readers(conn: sqlite3.Connection, room_token: str) -> RoomReaders:
     others = set()
     for row in rows:
         if row["kind"] == "principal" and row["user_id"]:
+            members.add(row["user_id"])
+        elif row["kind"] == "guest" and _is_silent_user(conn, row):
             members.add(row["user_id"])
         elif row["kind"] == "guest":
             guests.add((row["surface"], row["surface_ref"]))

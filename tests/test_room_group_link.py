@@ -167,11 +167,88 @@ class TestTheLinkedRoomLoads:
                                    surface_ref="guests/max", kind="guest")
         assert task_group_ids(conn, _task("r2")) == []
 
+    def test_a_list_known_to_be_out_of_date_loads_nothing(self, conn):
+        for token, link in (("r2", "fam"), ("r3", None)):
+            _room(conn, token, "alice", "bob")
+            db.set_room_group(conn, token, link)
+            assert task_group_ids(conn, _task(token))
+            db.mark_roster_unknown(conn, token, "talk")
+            assert task_group_ids(conn, _task(token)) == []
+            db.clear_roster_unknown(conn, token, "talk")
+            assert task_group_ids(conn, _task(token))
+
     def test_a_surface_ref_reads_the_canonical_rooms_link(self, conn):
         _room(conn, "web-r5", "alice", "bob")
         db.add_room_binding(conn, "web-r5", "talk", "talkref5")
         db.set_room_group(conn, "web-r5", "fam")
         assert task_group_ids(conn, _task("talkref5")) == ["fam"]
+
+
+# ---------------------------------------------------------------------------
+# Somebody on the app's list who has not written yet
+# ---------------------------------------------------------------------------
+
+
+BOB_JID = "15550100002@s.whatsapp.net"
+
+
+def _listed(conn, token, surface, ref, user_id):
+    """The row a roster sync writes for a user with no member row."""
+    db.upsert_room_participant(conn, room_token=token, surface=surface,
+                               surface_ref=ref, kind="guest", user_id=user_id)
+
+
+class TestAUserWhoHasNotWrittenYet:
+    def _groups(self, conn, token):
+        audience = room_policy.audience_class(conn, token)
+        return task_group_ids(conn, _task(token, audience=audience))
+
+    def test_a_group_member_added_in_talk_keeps_the_group(self, conn):
+        _room(conn, "r1", "alice")
+        db.set_room_group(conn, "r1", "fam")
+        _listed(conn, "r1", "talk", "bob", "bob")
+        assert room_policy.audience_class(conn, "r1") == room_policy.PRINCIPALS
+        readers = room_policy.room_readers(conn, "r1")
+        assert (readers.members, readers.guests) == (("alice", "bob"), 0)
+        assert self._groups(conn, "r1") == ["fam"]
+
+    def test_a_user_outside_the_group_still_stops_it(self, conn):
+        _room(conn, "r1", "alice")
+        db.set_room_group(conn, "r1", "work")
+        assert self._groups(conn, "r1") == ["work"]
+        _listed(conn, "r1", "talk", "bob", "bob")
+        assert self._groups(conn, "r1") == []
+
+    def test_somebody_with_no_user_is_a_guest(self, conn):
+        _room(conn, "r1", "alice")
+        db.set_room_group(conn, "r1", "fam")
+        _listed(conn, "r1", "talk", "guests/max", None)
+        assert room_policy.audience_class(conn, "r1") == room_policy.MIXED
+        assert self._groups(conn, "r1") == []
+
+    def test_an_address_on_a_mail_thread_is_a_guest(self, conn):
+        _room(conn, "r1", "alice")
+        db.set_room_group(conn, "r1", "fam")
+        _listed(conn, "r1", "email", "bob@example.com", "bob")
+        assert room_policy.audience_class(conn, "r1") == room_policy.MIXED
+        assert self._groups(conn, "r1") == []
+
+    def test_a_whatsapp_number_counts_only_while_it_is_the_users(self, conn):
+        _room(conn, "r1", "alice")
+        db.set_room_group(conn, "r1", "fam")
+        _listed(conn, "r1", "whatsapp", BOB_JID, "bob")
+        # The row remembers Bob; nothing says the number is his.
+        assert self._groups(conn, "r1") == []
+        conn.execute(
+            "INSERT INTO whatsapp_user_bindings (user_id, provider, jid, updated_at) "
+            "VALUES ('bob', 'baileys', ?, datetime('now'))", (BOB_JID,))
+        assert self._groups(conn, "r1") == ["fam"]
+        conn.execute("UPDATE whatsapp_user_bindings SET held_at = datetime('now')")
+        assert self._groups(conn, "r1") == []
+        # Bob moved to another number, and somebody else has this one.
+        conn.execute("UPDATE whatsapp_user_bindings SET held_at = NULL, "
+                     "jid = '15550100009@s.whatsapp.net'")
+        assert self._groups(conn, "r1") == []
 
 
 # ---------------------------------------------------------------------------
