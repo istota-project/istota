@@ -22,7 +22,7 @@ import pytest
 from testbed import profiles, services
 from testbed import stack as stack_support
 from testbed.httpstub import LOOPBACK, HttpStub
-from testbed.services import REGISTRY, ServiceCall, feeds, gitlab, mail, ntfy, signaling, tls_target
+from testbed.services import REGISTRY, ServiceCall, feeds, forgejo, gitlab, mail, ntfy, signaling, tls_target
 from testbed.services.model_endpoint import serve_script
 
 REPO = Path(__file__).resolve().parents[1]
@@ -361,6 +361,16 @@ class TestServiceConfigNamesOnlyRealKeys:
             services, base=stack_support.LEAN_BASE_CONFIG,
         )
 
+        assert _unknown_keys(tmp_path, document, caplog) == ""
+
+    def test_the_other_forges_keys_are_read_too(self, tmp_path, caplog, monkeypatch):
+        """On its own, since it sets the keys `gitlab` sets and two services may not."""
+        monkeypatch.setenv("ISTOTA_ADMINS_FILE", str(tmp_path / "admins"))
+        document = stack_support.assemble_config(
+            {"forgejo": forgejo.serve(tmp_path / "forgejo")}, base=stack_support.LEAN_BASE_CONFIG,
+        )
+
+        assert document["developer"]["gitea_url"]
         assert _unknown_keys(tmp_path, document, caplog) == ""
 
     def test_the_endpoint_points_the_brain_at_its_own_container_url(self, services):

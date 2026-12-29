@@ -442,7 +442,8 @@ class TestNoUnconfinedGrantInAnyComposeFile:
 
     @pytest.mark.parametrize(
         "compose",
-        ["docker/docker-compose.yml", "testbed/compose/testbed.yml", "testbed/compose/nextcloud.yml"],
+        ["docker/docker-compose.yml", "testbed/compose/testbed.yml", "testbed/compose/nextcloud.yml",
+         "testbed/compose/forgejo.yml"],
     )
     @pytest.mark.parametrize(
         "grant",

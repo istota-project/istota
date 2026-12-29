@@ -2282,13 +2282,14 @@ class Stack:
 def _bind_services(stack: "Stack") -> None:
     """Hand the running stack to any service that cannot exist without one.
 
-    Three so far, for the same reason and on both shapes. `NextcloudService`
+    Four so far, for the same reason and on both shapes. `NextcloudService`
     attaches to a container the boot just started and needs a way to run `occ`
     inside it. `MailService` and `SignalingService` need the host ports compose
     published, which are ephemeral and do not exist until `up` returns.
+    `ForgejoService` needs both.
 
-    Duck-typed rather than a protocol member, because four of the seven services
-    have nothing to bind and would carry an empty method apiece.
+    Duck-typed rather than a protocol member, because the stubs have
+    nothing to bind and would carry an empty method apiece.
     """
     for service in stack.services.values():
         binder = getattr(service, "bind_stack", None)

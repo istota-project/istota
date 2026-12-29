@@ -32,6 +32,8 @@ MAIL_WEB_OVERLAY = MAIL_OVERLAY.with_name("web.yml")
 
 #: What makes the daemon trust the certificate of the https forge.
 FORGE_OVERLAY = Path(__file__).resolve().parent / "compose" / "forge.yml"
+#: The Forgejo server itself. It needs the one above for the same certificate.
+FORGEJO_OVERLAY = FORGE_OVERLAY.with_name("forgejo.yml")
 
 
 @dataclass(frozen=True)
@@ -161,6 +163,13 @@ FORGE = Profile(
 FORGE_BROKER = Profile(
     "forge-broker", services=("model", "gitlab"), compose_overlays=(FORGE_OVERLAY,),
     config={"channel_sleep_cycle": {"enabled": False}},
+)
+
+#: A real Forgejo for `tea`, with the defaults and rooms as above. The daemon
+#: starts with the server's address and nobody's account.
+FORGEJO = Profile(
+    "forgejo", services=("model", "forgejo"), compose_overlays=(FORGE_OVERLAY, FORGEJO_OVERLAY),
+    config=FORGE_BROKER.config,
 )
 
 #: Parity rows 2 and 3: the TLS stub is the allowlisted host a tunnel can reach,
@@ -361,6 +370,7 @@ ALL: tuple[Profile, ...] = (
     GROUP_MEMORY,
     FORGE,
     FORGE_BROKER,
+    FORGEJO,
     NO_FORGE,
     NETWORK,
     NOTIFY,

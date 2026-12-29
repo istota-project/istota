@@ -80,6 +80,16 @@ FORGE_PROJECT = "istota-test/smoke-project"
 # by the developer skill.
 CONTAINER_REPOS_DIR = "/data/repos"
 
+#: What `istota setup` writes for the developer skill, whichever forge a stack
+#: has: the repos directory, bound read-write into the sandbox, and the binaries.
+DEVELOPER_CONFIG: dict = {
+    "enabled": True,
+    "repos_dir": CONTAINER_REPOS_DIR,
+    "gh_bin_path": "/usr/local/lib/istota_forge/gh",
+    "glab_bin_path": "/usr/local/lib/istota_forge/glab",
+    "tea_bin_path": "/usr/local/lib/istota_forge/tea",
+}
+
 #: `ServiceCall.account` for the token in `[developer]`, and for a credential
 #: this stub was never told about.
 OPERATOR = "operator"
@@ -257,11 +267,9 @@ class GitLabService(HttpStub):
     def config(self) -> dict:
         """Turn the `[developer]` block on and point it at this stub.
 
-        The same keys the container's `istota setup` writes for the developer
-        skill (the repos directory and the forge binaries' paths), plus the
-        forge this stub is. The token is inline: the lean stack has no secrets
-        directory, and the secret-isolation scenario is about the token never
-        reaching a task, which holds wherever the daemon read it from.
+        `DEVELOPER_CONFIG`, plus the forge this stub is. The token is inline:
+        the lean stack has no secrets directory, and the secret-isolation
+        scenario is about the token never reaching a task, which holds wherever the daemon read it from.
 
         On https the daemon copies this token into an account for the stack's
         admin at its first start, which is how testuser has one. On plain http
@@ -269,13 +277,7 @@ class GitLabService(HttpStub):
         """
         return {
             "developer": {
-                "enabled": True,
-                # On the state volume. The developer skill binds it read-write
-                # into the sandbox, which is where the scenarios clone.
-                "repos_dir": CONTAINER_REPOS_DIR,
-                "gh_bin_path": "/usr/local/lib/istota_forge/gh",
-                "glab_bin_path": "/usr/local/lib/istota_forge/glab",
-                "tea_bin_path": "/usr/local/lib/istota_forge/tea",
+                **DEVELOPER_CONFIG,
                 "gitlab_url": self.container_url,
                 "gitlab_token": self.token,
                 "gitlab_username": STUB_USER["username"],
