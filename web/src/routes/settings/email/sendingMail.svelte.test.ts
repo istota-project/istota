@@ -48,6 +48,10 @@ const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 const current = vi.hoisted(() => ({ profile: null as UserProfile | null }));
 await fillApiDouble(api, {
+  // Catch-all mode off, so there is no Aliases card.
+  getMailAliases: vi.fn(async () => {
+    throw Object.assign(new Error('off'), { status: 409, body: { error: 'catchall_off' } });
+  }),
   getModules: vi.fn(async () => ({ modules: [], skills: [] })),
   getProfile: vi.fn(async () => ({ profile: current.profile })),
   updateProfile: vi.fn(async () => ({ ok: true, fields: [] })),

@@ -327,7 +327,10 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
  * (a mailbox, one connected account, no Google Workspace): `google` turns
  * Google Workspace on, `google-only` also turns mail accounts off, `no-accounts`
  * turns mail accounts off with no Google, `no-mailbox` is an install with email
- * switched off, and `managed` has the operator setting the mail fields.
+ * switched off, and `managed` has the operator setting the mail fields. Catch-all
+ * mode is off in all of those, so there is no Aliases card; it is on in `aliases`
+ * (one of each kind, with the bell's notice of the first one's mail), `no-aliases`
+ * and `aliases-fail`, where the list cannot be read.
  */
 const MOCK_MAIL = process.env.VITE_MOCK_MAIL ?? '';
 
@@ -9267,6 +9270,191 @@ function mockMailAccountRoutes(url: string, method: string, body: any): unknown 
   return undefined;
 }
 
+// Aliases, in catch-all mode. The states are at `MOCK_MAIL`.
+const mockAliasTime = (hours: number) =>
+  new Date(Date.now() - hours * 3600_000).toISOString().replace('T', ' ').slice(0, 19);
+const mockAliasRow = (fields: Record<string, unknown>) => ({
+  purpose: 'notify',
+  status: 'live',
+  created_at: mockAliasTime(900),
+  last_received_at: null as string | null,
+  received_count: 0,
+  sender_domains: [] as string[],
+  sender_domain_count: 0,
+  credential: null as string | null,
+  ...fields,
+});
+const manyMockDomains = Array.from({ length: 20 }, (_, i) => `mail${i + 1}.marketing.example.net`);
+let mockAliases: any[] =
+  MOCK_MAIL === 'aliases'
+    ? [
+        mockAliasRow({
+          id: 6,
+          alias: 'k7mfq2xv9tza@bot.example.com',
+          label: 'Corner shop',
+          service: 'corner-shop',
+          last_received_at: mockAliasTime(2),
+          received_count: 24,
+          sender_domains: ['corner-shop.example.com', 'parcels.example.org'],
+          sender_domain_count: 2,
+        }),
+        mockAliasRow({
+          id: 5,
+          alias: 'w3hbd8ncy4rg@bot.example.com',
+          label:
+            'The monthly letter of the society for the preservation of narrow-gauge railways, water towers and signal boxes',
+          service: 'the-monthly-letter-of-the-society-for-the-preservation-of-narrow',
+          last_received_at: mockAliasTime(70),
+          received_count: 61,
+          sender_domains: manyMockDomains,
+          sender_domain_count: 43,
+        }),
+        mockAliasRow({
+          id: 4,
+          alias: 'p9vxe5ukj6sm@bot.example.com',
+          label: 'Train tickets',
+          service: 'train-tickets',
+          purpose: 'signup',
+          last_received_at: mockAliasTime(200),
+          received_count: 1,
+          sender_domains: ['trains.example.com'],
+          sender_domain_count: 1,
+          credential: 'generated_train_tickets',
+        }),
+        mockAliasRow({
+          id: 3,
+          alias: 'z2dqm7fgt8ba@bot.example.com',
+          label: 'Wi-Fi at the airport',
+          service: 'wi-fi-at-the-airport',
+          purpose: 'discard',
+          last_received_at: mockAliasTime(30),
+          received_count: 12,
+        }),
+        mockAliasRow({
+          id: 2,
+          alias: 'n4cys6hrp3xw@bot.example.com',
+          label: null,
+          service: 'bike-forum',
+        }),
+        mockAliasRow({
+          id: 1,
+          alias: 'e8jtk9vab5mu@bot.example.com',
+          label: 'Old magazine',
+          service: 'old-magazine',
+          status: 'revoked',
+          last_received_at: mockAliasTime(700),
+          received_count: 3,
+          sender_domains: ['magazine.example.com'],
+          sender_domain_count: 1,
+        }),
+      ]
+    : [];
+let nextMockAlias = 7;
+const mockAliasMail = (id: number, hours: number, fields: Record<string, unknown>) => ({
+  id,
+  received_at: mockAliasTime(hours),
+  sender: 'orders@corner-shop.example.com',
+  subject: 'Your order',
+  body: 'Thank you for your order. We tell you when it is on its way.' as string | null,
+  body_expired: false,
+  ...fields,
+});
+const mockAliasPages: Record<number, any> = {
+  6: {
+    sign_in_mail_withheld: 1,
+    before: 40,
+    messages: [
+      mockAliasMail(43, 2, {
+        sender: 'track@parcels.example.org',
+        subject: 'Your parcel is on its way',
+        body: `Hello,
+
+your parcel left the depot this morning.
+
+Track it (https://parcels.example.org/t/8842?lang=en)
+https://corner-shop.example.com (https://click.example.net/r/${'a1b2c3d4'.repeat(16)})
+An address that hides its host: https://corner-shop.example.com@click.example.net/x
+Not a link: javascript:alert(1), /settings/email, <a href="https://click.example.net">Pay</a>
+
+  2 x lamp oil     18.00
+  1 x lantern      42.50
+`,
+      }),
+      mockAliasMail(42, 20, {}),
+      mockAliasMail(41, 21, {
+        sender: 'a-very-long-sender-name-without-any-place-to-break-it@corner-shop.example.com',
+        subject:
+          'Reminder: your basket is still waiting for you, and these seventeen things other people bought are waiting with it',
+        body: 'Come back soon. '.repeat(120),
+      }),
+    ],
+  },
+  5: {
+    messages: [mockAliasMail(50, 70, { subject: 'December letter', body: ' ' })],
+  },
+  4: { __status: 500, error: 'error', detail: 'That could not be done.' },
+  1: { messages: [mockAliasMail(10, 700, { body: null, body_expired: true, subject: null })] },
+};
+function mockAliasRoutes(url: string, method: string, body: any): unknown | undefined {
+  const root = '/istota/api/settings/aliases';
+  if (!url.startsWith(root)) return undefined;
+  if (!['aliases', 'no-aliases', 'aliases-fail'].includes(MOCK_MAIL))
+    return { __status: 409, error: 'catchall_off', detail: 'catch-all mode is off', field: null };
+  if (MOCK_MAIL === 'aliases-fail')
+    return { __status: 500, error: 'error', detail: 'That could not be done.', field: null };
+  if (url === root && method === 'GET') return { aliases: mockAliases };
+  if (url === root && method === 'POST') {
+    const label = String(body?.label ?? '').trim();
+    if (!label)
+      return {
+        __status: 400,
+        error: 'invalid',
+        detail: 'Say what the address is for.',
+        field: 'label',
+      };
+    const alias = mockAliasRow({
+      id: nextMockAlias++,
+      alias: `${Math.random().toString(36).slice(2, 14)}@bot.example.com`,
+      label,
+      service: label.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      purpose: body.notify ? 'notify' : 'discard',
+      created_at: mockAliasTime(0),
+    });
+    mockAliases = [alias, ...mockAliases];
+    return { alias };
+  }
+  const one = url.match(
+    /^\/istota\/api\/settings\/aliases\/(\d+)\/(messages|revoke|restore)(\?.*)?$/,
+  );
+  const alias = one && mockAliases.find((row) => row.id === Number(one[1]));
+  if (!one || !alias)
+    return { __status: 404, error: 'not_found', detail: 'There is no such item.' };
+  if (one[2] === 'messages') {
+    const none = { messages: [], sign_in_mail_withheld: 0, before: null };
+    if (one[3])
+      return {
+        ...none,
+        messages: Array.from({ length: 4 }, (_, i) =>
+          mockAliasMail(39 - i, 40 + i * 24, { subject: `Offer ${4 - i}` }),
+        ),
+      };
+    return { ...none, ...(mockAliasPages[alias.id] ?? {}) };
+  }
+  alias.status = one[2] === 'revoke' ? 'revoked' : 'live';
+  return { alias };
+}
+if (MOCK_MAIL === 'aliases')
+  mockNotifications.unshift({
+    ...(mockNotifications.find((row) => row.source === 'task_alert') as any),
+    id: 96,
+    title: 'Corner shop: new mail to your alias',
+    body: 'From: track@parcels.example.org\nSubject: Your parcel is on its way\nSent to your alias address k7mfq2xv9tza@bot.example.com. It starts no task.',
+    link: '/settings/email/open/6',
+    created_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    updated_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    status_note: 'This notice clears itself once you have seen it.',
+  });
+
 const searchHandler: MockHandler = ({ url }) => {
   if (!url.startsWith('/istota/api/search?')) return;
   const params = new URL(url, 'http://localhost').searchParams;
@@ -13287,6 +13475,7 @@ const handlers: MockHandler[] = [
   ({ url, method, body }) => mockJobRoutes(url, method, body),
   ({ url, method, body }) => mockAssignmentRoutes(url, method, body),
   ({ url, method, body }) => mockMailAccountRoutes(url, method, body),
+  ({ url, method, body }) => mockAliasRoutes(url, method, body),
   ({ url }) => (url === '/istota/api/me' ? user : undefined),
   // The mock has no session to end: both answer, and the sign-in page opens.
   ({ url, method }) =>
@@ -26861,6 +27050,7 @@ function emptyMoneyRead(ctx: MockReq, body: unknown): unknown {
 const mockRedirects: Record<string, string> = {
   '/istota/files/relics': '/istota/files?view=relics',
   '/istota/files/shares': '/istota/files?view=shares',
+  '/istota/settings/email/open/6': '/istota/settings/email?alias=6',
 };
 
 export function mockApi(): Plugin {

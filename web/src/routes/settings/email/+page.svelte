@@ -14,7 +14,7 @@
   } from '@minot/ui';
   import { notifyError } from '@minot/ui/stores/notices';
   import { formatList, parseList } from '@minot/ui/ui/parse';
-  import { MailAccountsCard } from '$lib/components/settings';
+  import { AliasesCard, MailAccountsCard } from '$lib/components/settings';
   import { getCurrentUser } from '$lib/userContext';
   import { getUserSettings } from '$lib/settings/userSettingsContext';
   import { isManaged, managedBadge, MANAGED_BADGE } from '$lib/settings/managed';
@@ -158,6 +158,8 @@
       </p>
     </Card>
   {/if}
+
+  <AliasesCard />
 
   {#if profile}
     <Card

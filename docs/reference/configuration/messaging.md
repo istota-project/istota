@@ -95,7 +95,7 @@ From weakest to strictest. A user may be stricter than the floor and never weake
 
 ### `[email.alias]`
 
-Read when `catchall_domain` is true. An alias is a random address at the bot's domain, made for one user and one service. The operator makes, lists, reads and turns off everybody's with `istota alias`. A user's tasks do so for that user alone, with [`alias_mints_per_task`](security.md#stored-credentials) as the limit on new ones.
+Read when `catchall_domain` is true. An alias is a random address at the bot's domain, made for one user and one service. The operator makes, lists, reads and turns off everybody's with `istota alias`. Users do so for themselves in Settings > Email, and so do their tasks, with [`alias_mints_per_task`](security.md#stored-credentials) as the limit on new ones.
 
 | Setting | Default | Description |
 |---|---|---|

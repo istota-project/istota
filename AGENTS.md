@@ -238,6 +238,7 @@ src/istota/
 │   ├── egress_routes.py  # A subject's network access for the job and assignment pages: a user's own approvals and refusals → sandbox.md
 │   ├── job_routes.py     # Settings, Scheduled jobs: a user's own jobs, the file merged with the table, and the writes → sandbox.md
 │   ├── assignment_routes.py  # Settings, Assignments: a user's own assignments, read and steered → assignments.md
+│   ├── alias_routes.py   # Settings, Email, Aliases: a user's own alias addresses and the mail filed under them, and the bell's link to one → web-ui.md
 │   ├── settings_http.py  # What the per-user settings routers share: the refusal shape, the id parser, the config off the app → sandbox.md
 │   ├── chat_files.py     # Which paths `/chat/files` will serve, and the stored-answer check that rewrites links it would refuse
 │   └── nextcloud_sharing.py  # The user's calendars and address books, and their DAV shares to the bot, over the user's own token through `nextcloud_files.dav_request` → web-ui.md

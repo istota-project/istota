@@ -36,6 +36,34 @@ async function serve(state: string) {
 afterEach(() => vi.unstubAllEnvs());
 
 it.each([
+  ['', 409, undefined],
+  ['google', 409, undefined],
+  ['no-aliases', 200, 0],
+  ['aliases', 200, 6],
+  ['aliases-fail', 500, undefined],
+])('serves the aliases of %s', async (state, status, count) => {
+  const answer = await (await serve(state))('/settings/aliases');
+  expect([answer.status, answer.body.aliases?.length]).toEqual([status, count]);
+});
+
+it('serves an alias of each kind, and mail in each state', async () => {
+  const get = await serve('aliases');
+  const { aliases } = (await get('/settings/aliases')).body;
+  expect(new Set(aliases.map((row: any) => row.purpose))).toEqual(
+    new Set(['notify', 'signup', 'discard']),
+  );
+  const mail = (await get('/settings/aliases/6/messages')).body;
+  expect(mail.messages[0].body).toContain('https://');
+  const older = (await get(`/settings/aliases/6/messages?before=${mail.before}`)).body;
+  expect(older.messages[0].id).toBeLessThan(mail.before);
+  expect((await get('/settings/aliases/1/messages')).body.messages[0].body_expired).toBe(true);
+  expect((await get('/settings/aliases/4/messages')).status).toBe(500);
+  expect((await get('/settings/aliases/99/messages')).status).toBe(404);
+  const notices = (await get('/notifications?filter=all&limit=50')).body.notifications;
+  expect(notices[0].link).toBe('/settings/email/open/6');
+});
+
+it.each([
   ['', { mailbox: true, accounts: 200, google: false, managed: false }],
   ['google', { mailbox: true, accounts: 200, google: true, managed: false }],
   ['google-only', { mailbox: true, accounts: 404, google: true, managed: false }],

@@ -12,6 +12,10 @@ const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 const current = vi.hoisted(() => ({ addresses: [] as string[] }));
 await fillApiDouble(api, {
+  // Catch-all mode off, so there is no Aliases card.
+  getMailAliases: vi.fn(async () => {
+    throw Object.assign(new Error('off'), { status: 409, body: { error: 'catchall_off' } });
+  }),
   getModules: vi.fn(async () => ({ modules: [], skills: [] })),
   getProfile: vi.fn(async () => ({
     profile: {
@@ -146,4 +150,14 @@ describe('Mail accounts', () => {
     mount({ onExpireSession });
     await waitFor(() => expect(onExpireSession).toHaveBeenCalledOnce());
   });
+});
+
+it('puts the aliases between the address and mail from other people', async () => {
+  api.getMailAliases.mockResolvedValueOnce({ aliases: [] });
+  mount({ email: 'istota+alice@bot.example.com' });
+  expect(await screen.findByRole('heading', { name: 'Aliases' })).toBeInTheDocument();
+  const cards = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim());
+  const at = cards.indexOf('Aliases');
+  expect(cards[at - 1]).toBe('Your Istota address');
+  expect(cards[at + 1]).toBe('Mail from other people');
 });
