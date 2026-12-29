@@ -58,6 +58,8 @@ def _ctx(
     github_token: str = "GH-TOKEN",
     gitlab_url: str = "https://gitlab.com",
     github_url: str = "https://github.com",
+    gitea_token: str = "",
+    gitea_url: str = "",
 ) -> DevboxProxyContext:
     return DevboxProxyContext(
         user_id=user_id,
@@ -65,6 +67,8 @@ def _ctx(
         github_token=github_token,
         gitlab_url=gitlab_url,
         github_url=github_url,
+        gitea_token=gitea_token,
+        gitea_url=gitea_url,
     )
 
 
@@ -278,7 +282,7 @@ class TestWrapperAgainstRealDaemon:
     def _install_wrapper(self, tmp_path, name, real_stub, url):
         import json as _json
 
-        from istota.sandbox.forge_cli import FORGE_GITHUB, FORGE_GITLAB, build_policy
+        from istota.sandbox.forge_cli import FORGES, build_policy
 
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
@@ -291,16 +295,17 @@ class TestWrapperAgainstRealDaemon:
         real.chmod(0o700)
 
         cfg = tmp_path / f"{name}-config"
-        cfg.mkdir(exist_ok=True)
+        (cfg / "tea").mkdir(parents=True, exist_ok=True)
+        (cfg / "tea" / "config.yml").touch()
 
         # The devbox shape: no `url` in the policy, so the daemon's answer is
         # the only source for it.
         policy = {}
-        for forge in (FORGE_GITHUB, FORGE_GITLAB):
-            section = build_policy(forge)
+        for forge in FORGES:
+            section = build_policy(forge.name)
             section["real_bin"] = str(real)
             section["config_dir"] = str(cfg)
-            policy[forge] = section
+            policy[forge.name] = section
         (bin_dir / "forge-policy.json").write_text(_json.dumps(policy))
         return wrapper
 
@@ -355,6 +360,27 @@ class TestWrapperAgainstRealDaemon:
         # Port and subpath both survive — a hostname-only value loses them.
         assert fields["GITLAB_HOST"] == "https://git.example.com:8443/gitlab"
 
+    def test_tea_gets_its_token_and_address_from_the_daemon(
+        self, tmp_path, sock_path, daemon_factory,
+    ):
+        daemon_factory(_ctx(gitea_token="TEA-TOKEN", gitea_url="https://git.example.com:3000/forge"))
+        stub = (
+            "#!/bin/sh\n"
+            'echo "GITEA_TOKEN:${GITEA_TOKEN-<unset>}"\n'
+            'echo "GITEA_INSTANCE_URL:${GITEA_INSTANCE_URL-<unset>}"\n'
+        )
+        wrapper = self._install_wrapper(tmp_path, "tea", stub, None)
+        result = subprocess.run(
+            [str(wrapper), "pulls", "list"],
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                 "ISTOTA_CRED_SOCK": str(sock_path)},
+            capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [
+            "GITEA_TOKEN:TEA-TOKEN", "GITEA_INSTANCE_URL:https://git.example.com:3000/forge",
+        ]
+
 
 # ---- Image content smoke checks -------------------------------------------
 
@@ -375,7 +401,7 @@ class TestImageStaticContent:
         """The curated gh/glab shims and the REST wrappers were deleted with
         the proxy's API actions. A file reappearing here would shadow the
         wrapper at /usr/local/bin and route around the policy entirely."""
-        for name in ("gh", "glab", "github-api", "gitlab-api"):
+        for name in ("gh", "glab", "tea", "github-api", "gitlab-api"):
             assert not (SCRIPTS_DIR / name).exists(), (
                 f"docker/devbox/scripts/{name} is back — the container gets "
                 f"the real binary behind forge_cli.py, not a shim"
