@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 from unittest.mock import patch
 
+from istota import db
 from istota.maintenance import worktree_reaper
 from istota.maintenance.worktree_reaper import (
     parse_worktree_list,
@@ -1590,7 +1591,7 @@ class TestSchedulerIntegration:
 
         ctx = _Ctx()
         ctx.config = config
-        ctx.task = None
+        ctx.task = db.Task(id=1, status="running", source_type="cli", user_id="", prompt="")
         ctx.user_temp_dir = tmp_path / "temp"
         ctx.user_temp_dir.mkdir(parents=True, exist_ok=True)
 
