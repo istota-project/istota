@@ -34,6 +34,7 @@ from .lib.date_parse import stored_utc_bound
 from .memory import search as memory_search_mod
 from istota.sandbox.process_group import signal_task_worker
 from .config import Config
+from .confirmations import closed_answers
 # The static room-model table: a stdlib-only leaf importing nothing, so it
 # costs this module — which is imported on the Talk polling path — nothing.
 from istota.rooms.surfaces import is_room_member, is_weak_surface
@@ -3390,6 +3391,10 @@ def _format_history_markdown(
                 f" — {_format_db_timestamp(note.created_at, tz)}"
             )
             lines.append(note.text.strip())
+        for answer, closing in closed_answers(m):
+            lines.append("")
+            lines.append(f"**{bot_name}** ({closing}) — {ts}")
+            lines.append(answer.strip())
         if m.result and m.result.strip():
             lines.append("")
             lines.append(f"**{bot_name}** — {ts}")
@@ -3416,6 +3421,10 @@ def _format_history_text(
                 f" — {_format_db_timestamp(note.created_at, tz)}"
             )
             lines.append(note.text.strip())
+            lines.append("")
+        for answer, closing in closed_answers(m):
+            lines.append(f"{bot_name} ({closing}) — {ts}")
+            lines.append(answer.strip())
             lines.append("")
         if m.result and m.result.strip():
             lines.append(f"{bot_name} — {ts}")

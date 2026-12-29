@@ -91,7 +91,7 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 |---|---|---|
 | `task_timeout_minutes` | `30` | Longest a task may run |
 | `confirmation_timeout_minutes` | `120` | An unanswered confirmation is cancelled after this. `0` cancels each one at the next check |
-| `confirmation_classifier` | `true` | When the end of an answer asks about an action, such as sending or deleting, and the built-in rule does not see a request for approval, ask a model whether it is one, so that the task waits. It sees the last 1,500 characters. Off, or when the call fails, the answer is delivered as usual. Scheduled jobs, briefings and subtasks use the built-in rule alone |
+| `confirmation_classifier` | `true` | When the end of an answer asks about an action, such as sending or deleting, or offers to do something, and the built-in rule does not see a request for approval, ask a model whether it is one, so that the task waits. It sees the last 1,500 characters. Off, or when the call fails, the answer is delivered as usual. Scheduled jobs, briefings and subtasks use the built-in rule alone |
 | `confirmation_model` | `"classifier"` | Alias or model for that call |
 | `confirmation_timeout_seconds` | `20.0` | Seconds it may take |
 | `stale_pending_warn_minutes` | `30` | Log a warning for a task that has waited this long since it could last run |

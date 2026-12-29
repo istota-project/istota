@@ -9,7 +9,7 @@
    * with no actions, which is the case it exists for: a row whose source is no
    * longer registered is one nobody can explain, and the user still has to be
    * able to clear it. On a row that has actions, answering *is* how it closes,
-   * and offering Dismiss beside Confirm and Discard asks the reader to tell
+   * and offering Dismiss beside Approve and Decline asks the reader to tell
    * apart two pairs of buttons that look alike and are not. The exception is a
    * row the server marks `dismissible`: its actions are links, none of which
    * answers it, so without Dismiss nothing here would clear it (ISSUE-1297).
@@ -85,7 +85,7 @@
     {/if}
     {#snippet footer()}
       <!-- Close always; Dismiss only when there is nothing else to do.
-           Four buttons reading Close / Dismiss / Confirm / Discard asks the
+           Four buttons reading Close / Dismiss / Approve / Decline asks the
            user to distinguish two pairs that do not differ in any way they can
            see. The rule instead: **the item's own actions are what close it.**
            Answering the question is what ends a held email; Close just closes

@@ -5182,32 +5182,45 @@ class TestConsumeDeclaredAsk:
         path.parent.mkdir(parents=True)
         return config, task, path
 
+    @pytest.mark.parametrize("flag, extra", [(True, True), (False, False), ("yes", False)])
+    def test_the_extra_flag_is_read(self, tmp_path, flag, extra):
+        from istota.scheduler import DeclaredAsk, consume_declared_ask
+        config, task, path = self._setup(tmp_path)
+        path.write_text(json.dumps([{"action": "File it", "extra": flag}]))
+        assert consume_declared_ask(config, task) == DeclaredAsk("File it", extra=extra)
+
+    def test_an_approval_beside_an_extra_is_an_approval(self, tmp_path):
+        from istota.scheduler import DeclaredAsk, consume_declared_ask
+        config, task, path = self._setup(tmp_path)
+        path.write_text(json.dumps([{"action": "Delete x"}, {"action": "File it", "extra": True}]))
+        assert consume_declared_ask(config, task) == DeclaredAsk("File it", extra=False)
+
     def test_no_marker_is_none(self, tmp_path):
         from istota.scheduler import consume_declared_ask
         config, task, _ = self._setup(tmp_path)
         assert consume_declared_ask(config, task) is None
 
     def test_a_marker_returns_its_action_and_is_removed(self, tmp_path):
-        from istota.scheduler import consume_declared_ask
+        from istota.scheduler import DeclaredAsk, consume_declared_ask
         config, task, path = self._setup(tmp_path)
         path.write_text(json.dumps([{"action": "Delete x"}]))
-        assert consume_declared_ask(config, task) == "Delete x"
+        assert consume_declared_ask(config, task) == DeclaredAsk("Delete x")
         assert not path.exists()
 
     def test_the_last_entry_wins(self, tmp_path):
-        from istota.scheduler import consume_declared_ask
+        from istota.scheduler import DeclaredAsk, consume_declared_ask
         config, task, path = self._setup(tmp_path)
         path.write_text(json.dumps([{"action": "Delete x"}, {"action": "Delete y"}]))
-        assert consume_declared_ask(config, task) == "Delete y"
+        assert consume_declared_ask(config, task) == DeclaredAsk("Delete y")
 
     @pytest.mark.parametrize("raw", [
         "[]", "not json", '{"action": "Delete x"}', '[{"action": ""}]', '["Delete x"]',
     ])
     def test_an_unusable_marker_still_declares(self, tmp_path, raw):
-        from istota.scheduler import consume_declared_ask
+        from istota.scheduler import DeclaredAsk, consume_declared_ask
         config, task, path = self._setup(tmp_path)
         path.write_text(raw)
-        assert consume_declared_ask(config, task) == ""
+        assert consume_declared_ask(config, task) == DeclaredAsk("")
         assert not path.exists()
 
     def test_a_marker_that_is_not_a_file_declares_nothing(self, tmp_path):

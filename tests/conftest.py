@@ -461,12 +461,16 @@ def fake_talk(db_path):
     bot = talk_bot_client(client)
     scheduler_module._channel_name_cache.clear()
     talk_inbound._participant_cache.clear()
+    talk_inbound._roster_changed_at.clear()
+    talk_inbound._roster_applied.clear()
     with patch("istota.transport.talk.get_talk_client", bot), \
          patch("istota.transport.talk.inbound.get_talk_client", bot), \
          patch("istota.async_runtime.get_talk_client", bot):
         yield client
     scheduler_module._channel_name_cache.clear()
     talk_inbound._participant_cache.clear()
+    talk_inbound._roster_changed_at.clear()
+    talk_inbound._roster_applied.clear()
 
 
 @pytest.fixture

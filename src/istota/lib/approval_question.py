@@ -70,6 +70,54 @@ def _placed_paragraphs(text: str) -> list[tuple[int, str]]:
     return placed
 
 
+_LINK_RE = re.compile(r"!?\[[^\]]*\]\([^()\s]*(?:\([^()]*\)[^()\s]*)*\)|<?https?://[^\s<>]+>?")
+_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*+]|\d{1,3}[.)])\s+")
+_SOURCES_LABEL_RE = re.compile(
+    r"^\s*(?:#{1,6}\s+)?[*_]*(?:sources?|references?|links|further reading)[*_]*\s*(:?)[*_]*\s*",
+    re.IGNORECASE,
+)
+
+
+def _is_links_only(line: str) -> bool:
+    """Whether a line is links with nothing said about them."""
+    rest, links = _LINK_RE.subn("", _LIST_MARKER_RE.sub("", line))
+    return links > 0 and not re.search(r"\w", rest)
+
+
+def _is_cited(line: str) -> bool:
+    """Whether a list item under a label opens with its link: "- [Title](url), May"."""
+    item = _LIST_MARKER_RE.sub("", line)
+    return item != line and _LINK_RE.match(item) is not None and "?" not in _LINK_RE.sub("", item)
+
+
+def _drop_source_list(placed: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """``placed`` without the source list an answer ends on.
+
+    The list says where the answer came from, so the paragraph above it is the
+    one the answer closes with (#1544). An answer that is nothing else stays.
+    """
+    end = len(placed)
+    cited_end = None
+    while end:
+        lines = placed[end - 1][1].splitlines()
+        label = _SOURCES_LABEL_RE.match(lines[0])
+        rest = lines[0][label.end():] if label else ""
+        labelled = label is not None and (
+            not rest or (bool(label.group(1)) and _is_links_only(rest)))
+        items = lines[1:] if labelled else lines
+        if labelled and (items or rest or end < len(placed)):
+            if not all(_is_links_only(line) or _is_cited(line) for line in items):
+                break
+            cited_end = end - 1
+            break
+        if all(_is_links_only(line) for line in items):
+            cited_end = end - 1
+        elif not all(_is_links_only(line) or _is_cited(line) for line in items):
+            break
+        end -= 1
+    return placed[:cited_end] if cited_end else placed
+
+
 def prose_paragraphs(text: str) -> list[str]:
     """The paragraphs of ``text`` that are the model's own prose, in order.
 
@@ -142,6 +190,13 @@ _CANDIDATE_ACTION_RE = re.compile(
 # An earlier paragraph introduces what follows only when it points at it.
 _POINTS_AHEAD_RE = re.compile(r"\b(?:this|these|the following|below)\b", re.IGNORECASE)
 _BOLD_LINE_RE = re.compile(r"^\s*(\*\*|__).+\1\s*$", re.DOTALL)
+# An offer, whatever its verb ("Want me to file both?"): where a question
+# starts, so that "How many should I plan for?" is not one (#1544).
+_OFFER_RE = re.compile(
+    r"(?:^|[,;:\u2013\u2014]\s*|\s-\s*)(?:(?:or|and|so|also|then)[,\s]\s*)?"
+    r"(?:(?:shall|should) I|(?:do|would) you (?:want|like) me to|want me to)\b",
+    re.IGNORECASE,
+)
 
 
 def _is_approval_question(sentence: str) -> bool:
@@ -196,7 +251,23 @@ def asks_for_confirmation(result: str, *, approval_questions: bool = True) -> bo
     its own questions and headings. ``approval_questions=False`` is the phrase
     rule alone, for work nobody typed.
     """
-    return _asking_index(prose_paragraphs(result), approval_questions) is not None
+    return _asking_index(_closing_paragraphs(result), approval_questions) is not None
+
+
+def _placed_closing(result: str) -> list[tuple[int, str]]:
+    return _drop_source_list(_placed_paragraphs(result))
+
+
+def _closing_paragraphs(result: str) -> list[str]:
+    return [paragraph for _, paragraph in _placed_closing(result)]
+
+
+def _candidate_question(paragraph: str, offers: bool = True) -> str | None:
+    """The first question of ``paragraph`` the classifier should judge."""
+    for question in _question_sentences(paragraph):
+        if _CANDIDATE_ACTION_RE.search(question) or (offers and _OFFER_RE.search(question)):
+            return question
+    return None
 
 
 def _asking_index(paragraphs: list[str], approval_questions: bool = True) -> int | None:
@@ -216,13 +287,13 @@ def _asking_index(paragraphs: list[str], approval_questions: bool = True) -> int
 
 
 def _placed_asking(result: str) -> tuple[int, str] | None:
-    placed = _placed_paragraphs(result)
+    placed = _placed_closing(result)
     paragraphs = [paragraph for _, paragraph in placed]
     asking = _asking_index(paragraphs)
     if asking is not None:
         return placed[asking]
     for start, paragraph in placed[-2:]:
-        if any(_CANDIDATE_ACTION_RE.search(q) for q in _question_sentences(paragraph)):
+        if _candidate_question(paragraph) is not None:
             return start, paragraph
     return None
 
@@ -237,36 +308,144 @@ def asking_paragraph(result: str) -> str | None:
     return found[1] if found else None
 
 
-def asking_part(result: str) -> str | None:
-    """The end of a parked answer from its `asking_paragraph` on: the request
-    and whatever is put up under it. What comes before is the answer proper.
-    A declared ask can name its action nowhere in the words ("Okay to go
-    ahead with these?"), so any question near the end will do. None for an
-    answer that ends on no question.
-    """
+def _placed_request(result: str) -> tuple[int, str] | None:
+    """The paragraph `asking_part` starts at, with its offset."""
     found = _placed_asking(result)
+    if found is not None:
+        return found
+    return next((p for p in reversed(_placed_closing(result)[-2:])
+                 if _question_sentences(p[1])), None)
+
+
+_CITED_LABEL_RE = re.compile(r"[\s#*_]*sources?\b", re.IGNORECASE)
+_ASKS_ABOUT_A_LIST_RE = re.compile(
+    r"\b(?:sources?|references?|links?|urls?|feeds?|pages?|sites?|below|following)\b",
+    re.IGNORECASE,
+)
+
+
+def source_list_start(result: str, action: str | None = None) -> int | None:
+    """Where the source list directly under the request starts, or None.
+
+    Stricter than `_drop_source_list`: what this names leaves the text a user
+    approves. So the list has a "Sources" label, nothing stands between it and
+    the request or after it (either could be a draft, with a list of its own),
+    and neither the request nor its declared ``action`` is about a list.
+    """
+    found = _placed_request(result)
+    placed = _placed_paragraphs(result)
+    dropped = placed[len(_drop_source_list(placed)):]
+    if found is None or not dropped or not _CITED_LABEL_RE.match(dropped[0][1]):
+        return None
+    start, paragraph = found
+    if (paragraph.rstrip(_TRAILING_CLOSERS).endswith(":")
+            or _ASKS_ABOUT_A_LIST_RE.search(f"{paragraph} {action or ''}")):
+        return None
+    listed = " ".join([paragraph, *(p for _, p in dropped)])
+    return dropped[0][0] if result[start:].split() == listed.split() else None
+
+
+def asking_span(result: str, action: str | None = None) -> tuple[int, int] | None:
+    """Where `asking_part` starts and ends in ``result``."""
+    found = _placed_request(result)
     if found is None:
-        found = next((p for p in reversed(_placed_paragraphs(result)[-2:])
-                      if _question_sentences(p[1])), None)
-    return result[found[0]:] if found else None
+        return None
+    end = source_list_start(result, action)
+    if end is None:
+        return found[0], len(result)
+    return found[0], len(result[:end].rstrip())
 
 
-def approval_question_candidate(result: str) -> str | None:
+def asking_part(result: str, action: str | None = None) -> str | None:
+    """The end of a parked answer from its `asking_paragraph` on: the request
+    and whatever is put up under it, less a `source_list_start` list. What
+    comes before is the answer proper. A declared ask can name its action
+    nowhere in the words ("Okay to go ahead with these?"), so any question near
+    the end will do. None for an answer that ends on no question.
+    """
+    span = asking_span(result, action)
+    return result[span[0]:span[1]] if span else None
+
+
+# What a yes covers here is a text, a list or a command itself, and naming it
+# ("Send the mail to Bob") does not say what is in it.
+_TEXT_IS_APPROVED_RE = re.compile(
+    r"\b(?:send|post|publish|submit|shar|forward|repl(?:y|i)|e-?mail|messag|text|draft|"
+    r"writ|tell|answer|respond|notif(?:y|i)|invit|comment|upload|edit|"
+    r"command|script)(?:e|s|es|ed|ing)?\b|\b(?:changes|wording)\b",
+    re.IGNORECASE,
+)
+_POINTS_BACK_RE = re.compile(
+    r"\b(?:this|these|that|those|it|its|them|they|ones?|both|all|above)\b", re.IGNORECASE)
+_SEVERAL_RE = re.compile(r"\b(?:these|those|them|ones|both|all|each)\b", re.IGNORECASE)
+_NAMES_ACTION_RE = re.compile(
+    _OFFER_RE.pattern + r"\s+(?:go ahead and\s+)?(?!proceed\b|go ahead\b)\w", re.IGNORECASE)
+
+
+def relies_on_text_above(result: str, action: str | None = None) -> bool:
+    """Whether `asking_part` may leave out what a yes would be for.
+
+    "Shall I send this?" under a draft is approved for the draft, so a view that
+    shows only the request would hide it. False only for a request that names
+    its action in words this module knows and points at nothing, and for a
+    declared ``action`` like that where the answer asks nothing in words.
+    Everything else is True, which costs a longer text.
+    """
+    found = _placed_request(result)
+    start, paragraph = found or (len(result), "")
+    if not result[:start].strip():
+        return False
+    if any(_candidate_question(earlier) for earlier in prose_paragraphs(result[:start])):
+        return True
+    said = f"{paragraph} {action or ''}"
+    if (paragraph.rstrip(_TRAILING_CLOSERS).endswith(":") and result[start:].strip() != paragraph
+            and not re.search(r"\babove\b", said, re.IGNORECASE)):
+        return False
+    if _TEXT_IS_APPROVED_RE.search(said) or _POINTS_BACK_RE.search(said):
+        return True
+    if found is None:
+        return action is None
+    questions = _question_sentences(paragraph)
+    return not questions or not all(_NAMES_ACTION_RE.search(q) for q in questions)
+
+
+def may_mean_the_list(result: str, action: str | None = None) -> bool:
+    """Whether the request points at several things ("Shall I save these?"), so
+    that a source list under it can be what it is about."""
+    found = _placed_request(result)
+    return found is not None and _SEVERAL_RE.search(f"{found[1]} {action or ''}") is not None
+
+
+def approval_question_candidate(result: str, *, offers: bool = True) -> str | None:
     """The end of an answer the confirmation classifier should judge, or None.
 
     Only an answer the rule leaves undecided with a question naming an action
     anywhere in its last two paragraphs ("Ready for me to send it?", or "Should
-    I delete all five?" with an aside after it); every other answer is settled
-    with no model call.
+    I delete all five?" with an aside after it), or one that offers to do
+    something whatever the verb ("Want me to file both?", #1544); every other
+    answer is settled with no model call. ``offers=False`` leaves that second
+    kind out, for an answer a park would keep from the people it is for.
     """
-    paragraphs = prose_paragraphs(result)
+    paragraphs = _closing_paragraphs(result)
     if not paragraphs or asks_for_confirmation(result):
         return None
     for paragraph in paragraphs[-2:]:
-        for question in _question_sentences(paragraph):
-            if _CANDIDATE_ACTION_RE.search(question):
-                return _classifier_window(paragraphs, question)
+        question = _candidate_question(paragraph, offers)
+        if question is not None:
+            return _classifier_window(paragraphs, question)
     return None
+
+
+def is_offer(result: str) -> bool:
+    """Whether all an answer asks at its end is an offer ("Want me to email it
+    to Bob too?"), with no verb the rule itself takes for a request to approve.
+    """
+    questions = [question for paragraph in _closing_paragraphs(result)[-2:]
+                 for question in _question_sentences(paragraph)
+                 if _CANDIDATE_ACTION_RE.search(question) or _OFFER_RE.search(question)]
+    return bool(questions) and all(
+        _OFFER_RE.search(question) and not _is_approval_question(question)
+        for question in questions)
 
 
 def _classifier_window(paragraphs: list[str], question: str) -> str:

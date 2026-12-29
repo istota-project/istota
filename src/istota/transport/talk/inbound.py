@@ -51,18 +51,28 @@ _TXN_AWAIT_FLOOR_SECONDS = 0.005
 # Participant cache: token -> (participants list, timestamp)
 _participant_cache: dict[str, tuple[list[dict], float]] = {}
 _PARTICIPANT_CACHE_TTL = 300  # 5 minutes
-# A roster this young was fetched in the pass syncing it, so it cannot predate
-# a join that pass saw.
-_ROSTER_CURRENT_SECONDS = 10.0
-
-
-def _roster_just_fetched(conversation_token: str) -> bool:
-    cached = _participant_cache.get(conversation_token)
-    return cached is not None and time.monotonic() - cached[1] < _ROSTER_CURRENT_SECONDS
-
-# When a membership message last made this process read a room's roster again. A
-# roster requested before that is never cached: it can lack whoever joined.
+# When a room's people last turned out to differ from the roster held: Talk
+# announced a change, or somebody the roster lacks wrote (`_add_unlisted_author`).
+# A roster requested before that is never cached.
 _roster_changed_at: dict[str, float] = {}
+
+# The request time of the last roster whose absences a batch recorded, by room.
+_roster_applied: dict[str, float] = {}
+
+
+def _roster_is_new(conversation_token: str, roster: list[dict]) -> bool:
+    """Whether `roster` is the cached one and has yet to say who left.
+
+    Its age does not matter: whoever wrote since it was requested has been
+    added to it, and an announced change drops it. Once is enough, and a room
+    whose refresh failed keeps the old entry, which has been applied.
+    """
+    cached = _participant_cache.get(conversation_token)
+    return (
+        cached is not None and cached[0] is roster
+        and cached[1] != _roster_applied.get(conversation_token)
+    )
+
 
 # The reconciliation pass reads the roster of a room somebody's deliveries go to
 # unless it is younger than this, which only matters where every poll cycle is
@@ -282,11 +292,11 @@ async def _get_participants(
     Returns cached or fresh participant list from API.
 
     On an API error it answers the last roster it fetched, however old, and
-    leaves that entry's timestamp alone so ``_roster_just_fetched`` stays
-    False. With none it answers ``[]``, which ``_reads_as_group`` reads as a
-    group for any non-DM (ISSUE-1234). A user's own default rooms are type 2
-    with two people, so dropping a known roster on a failed refresh would
-    turn them shared for as long as Nextcloud is slow.
+    leaves that entry's timestamp alone so ``_roster_is_new`` stays False.
+    With none it answers ``[]``, which ``_reads_as_group`` reads as a group for
+    any non-DM (ISSUE-1234). A user's own default rooms are type 2 with two
+    people, so dropping a known roster on a failed refresh would turn them
+    shared for as long as Nextcloud is slow.
     """
     if conv_type == 1:
         return []
@@ -832,11 +842,13 @@ def _apply_changed_roster(
         if db.get_room(conn, room_token) is not None:
             db.mark_roster_unknown(conn, room_token, "talk")
         return
-    # The reconciliation pass may have asked again since.
+    # The reconciliation pass may have asked again since. With none cached, the
+    # answer was overtaken by a later change and cannot say who left.
     cached = _participant_cache.get(conversation_token)
     _sync_talk_roster(
         conn, config, conversation_token,
-        cached[0] if cached and cached[0] else roster, current=True,
+        cached[0] if cached and cached[0] else roster,
+        current=bool(cached and cached[0]),
     )
 
 
@@ -1758,6 +1770,36 @@ def _message_author(msg: dict, config: Config) -> ParticipantRef:
     )
 
 
+def _add_unlisted_author(
+    conversation_token: str, roster: list[dict], msg: dict, author: ParticipantRef,
+) -> list[dict]:
+    """`roster` with the author of `msg` on it, in the cache too.
+
+    Somebody who entered by the link is announced by nothing, so a cached
+    roster lacks them until it is read again. A request already out may lack
+    them as well, and is not to be cached. A bot is on no roster, and an empty
+    one stays empty: it is a failed read.
+    """
+    if author.is_bot:
+        return roster
+    for entry in roster:
+        if _talk_ref(entry.get("actorType") or "users",
+                     entry.get("actorId") or "") == author.surface_ref:
+            return roster
+    _roster_changed_at[conversation_token] = time.monotonic()
+    if not roster:
+        return roster
+    roster = [*roster, {
+        "actorType": msg.get("actorType") or "unknown",
+        "actorId": msg.get("actorId", ""),
+        "displayName": msg.get("actorDisplayName"),
+    }]
+    cached = _participant_cache.get(conversation_token)
+    if cached is not None:
+        _participant_cache[conversation_token] = (roster, cached[1])
+    return roster
+
+
 def _drop_departed_talk_members(
     conn, room_token: str, present: list[str], present_users: set[str],
 ) -> None:
@@ -1798,20 +1840,22 @@ def _sync_talk_roster(
     """Record a group room's live roster as its Talk participants.
 
     Everyone on the roster is upserted as present, classified as any author
-    would be, and every Talk participant not on it is marked as having left —
-    which is what keeps `db.room_is_shared` about who is here now rather than
-    who ever spoke. Called only with a roster that was actually fetched: an
-    empty list means the fetch failed or the room is a DM, never that everyone
-    left. The bot itself is not recorded.
+    would be. Called only with a roster that was actually fetched: an empty
+    list means the fetch failed or the room is a DM, never that everyone left.
+    The bot itself is not recorded.
 
     Anybody new on a roster is recorded as a join (`db.note_audience_join`).
-    `current` says the roster was just
-    fetched rather than served from the participant cache: only then does
-    anyone it lacks leave the room, since a cached one can predate a join. `baseline` records the roster as
-    the room's founders instead, which is what registering a Talk room on
-    first sight passes. A room that already existed when epochs shipped has
-    its first roster taken as its baseline too (`audience_baseline_pending`):
-    nothing recorded anybody joining it before then.
+    `current` says the roster holds everybody known to have come since it was
+    requested. Only then is every Talk participant it lacks marked as having
+    left, which is what keeps `db.room_is_shared` about who is here now rather
+    than who ever spoke. Talk announces nobody who enters by the link, so a
+    cached roster without them must not end their presence (#1547).
+
+    `baseline` records the roster as the room's founders instead, which is what
+    registering a Talk room on first sight passes. A room that already existed
+    when epochs shipped has its first roster taken as its baseline too
+    (`audience_baseline_pending`): nothing recorded anybody joining it before
+    then.
     """
     room_token = (
         db.resolve_room_token(conn, "talk", conversation_token)
@@ -1844,10 +1888,10 @@ def _sync_talk_roster(
         db.clear_roster_unknown(conn, room_token, "talk")
     if baseline:
         db.mark_audience_baseline(conn, room_token, "talk")
-    db.sync_room_roster(
-        conn, room_token=room_token, surface="talk", present=present,
-    )
     if current:
+        db.sync_room_roster(
+            conn, room_token=room_token, surface="talk", present=present,
+        )
         _drop_departed_talk_members(conn, room_token, present, present_users)
 
 
@@ -2101,6 +2145,7 @@ async def _process_poll_results(
         )
         # One roster sync per room per batch; the roster is cached anyway.
         synced_rosters: set[str] = set()
+        applied: dict[str, float] = {}
         for conversation_token, messages in results:
             if not messages:
                 continue
@@ -2191,9 +2236,15 @@ async def _process_poll_results(
                 )
                 if participants and conversation_token not in synced_rosters:
                     synced_rosters.add(conversation_token)
+                    is_new = _roster_is_new(conversation_token, participants)
                     _sync_talk_roster(
-                        conn, config, conversation_token, participants,
-                        current=_roster_just_fetched(conversation_token),
+                        conn, config, conversation_token, participants, current=is_new,
+                    )
+                    if is_new:
+                        applied[conversation_token] = _participant_cache[conversation_token][1]
+                if conv_type != 1:
+                    participants = _add_unlisted_author(
+                        conversation_token, participants, msg, author,
                     )
                 is_multi_user = _reads_as_group(participants, conv_type)
                 addressed = is_addressed(msg, config.talk.bot_username)
@@ -2472,6 +2523,8 @@ async def _process_poll_results(
                 elif result.task_id is not None:
                     created.append(result.task_id)
 
+    # Only now: a batch that was rolled back recorded nobody's absence.
+    _roster_applied.update(applied)
     created.extend(await _react_to_held_acks(config, client, held_acks))
     return created
 

@@ -34,7 +34,7 @@ For an email thread you can also choose "Discuss in private chat" in the menu of
 
 1. Reply to a message about the room and say what to post: "post in the group that Friday works". Or name the room: "post in Family that I'll be late".
 2. The bot shows the exact text. **Read it: everyone in the room will.**
-3. Confirm, or answer no.
+3. Approve it, or answer no.
 
 If the text is your own words and the posting is the first thing the bot does, it is posted without step 2. A text sent by SMS is always shown first.
 

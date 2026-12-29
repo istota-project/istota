@@ -19,8 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Approvals under the bell.** The bell shows the request and what the bot will do, not the end of the whole answer. It shows more where the request is about the text above it, such as a draft. Its buttons are now called Approve and Decline too, and a list of sources stays with the answer instead of in the request.
 - **Group notes in Talk and WhatsApp rooms.** Adding a member of the group to a conversation no longer turns the group's notes and files off until that person writes something. While Talk reports a changed member list that cannot be read, they are left out.
+- **Guests in Talk rooms.** A guest who came in through a link and wrote something now counts as present at once. For up to five minutes, the room could be treated as if they were not there.
 - **Approval cards answered elsewhere.** A question answered under the bell or by typing yes or no no longer keeps its buttons in the chat. A Decline that did not reach the server says so and leaves the question open, and answering a card that had already expired or been answered shows how it really ended.
+- **Answers that asked for approval.** The bot remembers what it wrote when it asked you to approve something, and how you answered. It used to see only what came after the yes, and nothing when you declined or moved on. `!export` and memory search include these answers too.
+- **Buttons on offers.** An offer to change something, such as "Want me to file both as issues?", now gets Approve and Decline, also with a list of sources below it. In shared rooms and scheduled jobs it stays plain text.
 - **Late feeds.** Feeds, the Garmin sync and the daily money run no longer wait while one of your scheduled jobs is running. A long job could hold them up for an hour.
 - **Two Monarch syncs at once.** A second Monarch sync or CSV import now waits for the first to finish. With the older profile setup, both could book the same transactions.
 - **`!steer` notes in the conversation.** A note you send to a running task stays visible in web chat: below the answer until the bot reads it, then in the answer at that point. It used to jump above the question or approval card, out of sight, or show only in the closed list of steps.

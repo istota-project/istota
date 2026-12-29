@@ -6642,7 +6642,7 @@ def _confirmation_card(conn, task) -> dict:
     """What the chat card under ``task``'s parked question offers, read when
     it is served: ``answered_by_text`` (`confirmations.answered_by_text`, the
     bell's and the confirm routes' rule), and ``confirm_digest`` where the
-    Confirm goes to the digest route as the bell's does
+    Approve goes to the digest route as the bell's does
     (`confirmations.preview_confirm_digest`), and ``approval_action``, the
     action a declared ask named (`confirmations.declared_action`, #1345)."""
     from istota import confirmations
@@ -6734,11 +6734,11 @@ def _load_task_events(
         for ev in events:
             if ev["kind"] in ("confirmation", "confirmed"):
                 payload = ev["payload"] or {}
-                question = confirmations.card_question(
+                parts = confirmations.card_parts(
                     str(payload.get("prompt") or ""), action=payload.get("approval_action"),
                     preview=payload.get("preview") is True)
-                if question is not None:
-                    ev["payload"] = {**payload, "question": question}
+                if parts:
+                    ev["payload"] = {**payload, **parts}
         return events
 
 
@@ -12309,14 +12309,13 @@ def _settle_gates(segments: list[dict], status: str) -> None:
 
 
 def _gate_segment(gate: dict, text: str) -> dict:
-    """A trace's gate entry as the segment its card is drawn from. ``question``
-    is the end of ``text`` the card holds, left out where that is all of it."""
+    """A trace's gate entry as the segment its card is drawn from, with the
+    parts of ``text`` the card holds and leaves out where that is not all of it."""
     from istota import confirmations
     record = confirmations.gate_record(gate)
-    question = confirmations.card_question(
+    parts = confirmations.card_parts(
         text, action=record.get("action"), preview=gate.get("preview") is True)
-    return {"kind": "gate", "text": text, **record,
-            **({} if question is None else {"question": question})}
+    return {"kind": "gate", "text": text, **record, **parts}
 
 
 def _trace_segments(
@@ -16751,7 +16750,7 @@ def _chat_confirm_task(
         # A relay question, room post or guest proposal is approved only where
         # its preview is shown: a private room showing it, whose card sends the
         # room it rendered in (#624), or, for an owner with no such room, the
-        # bell, whose Confirm names the digest of the preview it showed (#633).
+        # bell, whose Approve names the digest of the preview it showed (#633).
         if preview_digest is not None:
             if not task.whatsapp_confirmation_request_id or preview_rooms(conn, task):
                 from fastapi import HTTPException

@@ -619,7 +619,7 @@ const mockNotifications = [
     actions: [
       {
         id: 'confirm',
-        label: 'Confirm',
+        label: 'Approve',
         kind: 'primary' as const,
         method: 'POST' as const,
         endpoint: '/chat/tasks/40122/confirm',
@@ -627,7 +627,7 @@ const mockNotifications = [
       },
       {
         id: 'discard',
-        label: 'Discard',
+        label: 'Decline',
         kind: 'danger' as const,
         method: 'POST' as const,
         endpoint: '/chat/tasks/40122/cancel',
@@ -1674,7 +1674,7 @@ function mockGateTaskEvents(task: MockChatTask, gate: MockGate) {
 }
 
 /** The part of the answer its card holds. The server finds the paragraph that
- * asks (`confirmations.card_question`); here it is the last one. */
+ * asks (`confirmations.card_parts`); here it is the last one. */
 function mockCardQuestion(text: string) {
   const cut = text.lastIndexOf('\n\n');
   return cut < 0 ? {} : { question: text.slice(cut + 2) };

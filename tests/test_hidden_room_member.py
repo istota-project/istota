@@ -296,7 +296,7 @@ class TestTheRestoreBringsNobodyBack:
             token = _talk_group(conn, config)
             _old_hide(conn, token, "bob")
             # The departure is recorded; no fresh roster has taken the handle.
-            _sync_talk_roster(conn, config, token, [ALICE, BOT])
+            db.sync_room_roster(conn, room_token=token, surface="talk", present=["alice"])
         self._absent(db_path, token)
 
     def test_someone_who_left_the_talk_conversation_of_a_promoted_room(self, db_path, config):  # noqa: F811
@@ -304,7 +304,8 @@ class TestTheRestoreBringsNobodyBack:
         with db.get_db(db_path) as conn:
             _sync_talk_roster(conn, config, "talkref1", [ALICE, BOB, BOT])
             _old_hide(conn, room.token, "bob")
-            _sync_talk_roster(conn, config, "talkref1", [ALICE, BOT])
+            db.sync_room_roster(conn, room_token=room.token, surface="talk",
+                                present=["alice"])
         self._absent(db_path, room.token)
 
     def test_someone_dropped_from_the_room(self, db_path, config):  # noqa: F811

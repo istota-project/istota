@@ -4829,7 +4829,7 @@ export interface ChatHistoryMessage {
   // `confirmations.answered_by_text`, the rule its confirm routes apply.
   answered_by_text?: string | null;
   // On a relay hold no private room previews: the preview's digest, which
-  // Confirm posts to the digest route the bell uses.
+  // Approve posts to the digest route the bell uses.
   confirm_digest?: string;
   // On a parked question: the action its declared ask named (#1345).
   approval_action?: string;
@@ -4847,9 +4847,10 @@ export interface ChatHistoryMessage {
   segments?: {
     kind: 'text' | 'tool' | 'thinking' | 'gate' | 'steer';
     text: string;
-    // On a `gate`: the end of `text` that asks, where that is not all of it,
-    // the action it declared, how it closed and when.
+    // On a `gate`: the part of `text` that asks, where that is not all of it,
+    // the source list under it, the action it declared, how it closed and when.
     question?: string;
+    sources?: string;
     action?: string;
     outcome?: ApprovalOutcome;
     answered_at?: string;
