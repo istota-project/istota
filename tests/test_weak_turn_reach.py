@@ -323,6 +323,9 @@ class TestAnSmsTurnThroughTheRuntime:
         assert "Per-user email" not in _thread._run(config, _sms_turn)["system"]
         assert "Per-user email: bot+alice@example.com" in _thread._run(
             config, _whatsapp_turn)["system"]
+        config.email.catchall_domain = True
+        assert "Per-user email: alice@example.com" in _thread._run(
+            config, _whatsapp_turn)["system"]
 
     def test_control_a_whatsapp_turn_is(self, config):
         system = _thread._run(config, _whatsapp_turn)["system"]

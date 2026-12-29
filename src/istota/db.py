@@ -257,6 +257,8 @@ class ProcessedEmail:
     user_id: str | None
     task_id: int | None
     processed_at: str
+    # `plus_address` is mail to either spelling of a user's address, the bare
+    # `{user_id}@` of catch-all mode included: the gate and the budget ask for it.
     routing_method: str | None = None  # plus_address, sender_match, thread_room, discarded, quiet, read_error, throttled
     # The namespace `email_id` counts in; the two together are the key
     # (ISSUE-250). 0 means the server never reported a UIDVALIDITY.

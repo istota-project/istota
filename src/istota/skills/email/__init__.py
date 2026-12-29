@@ -2806,16 +2806,36 @@ def _mine_thread_terms(conn, user_id):
     return terms
 
 
+def _mine_bare_terms(app_config, user_id):
+    """IMAP terms for mail to ``{user_id}@{bot_domain}``, in catch-all mode.
+
+    In To, in Cc, and in each header the server may name the recipient in,
+    which is the only trace of it in mail that was Bcc'd. The second spelling
+    is a tagged address, whose tag nobody can list.
+    """
+    from istota.mail.ownership import has_bare_address
+
+    email = app_config.email
+    if not email.catchall_domain or not has_bare_address(app_config, user_id):
+        return []
+    terms = []
+    for address in (f"{user_id}@{email.bot_domain}", f"{user_id}+"):
+        terms += [AND(to=address), AND(cc=address)]
+        terms += [AND(header=H(name, address)) for name in email.alias.recipient_headers]
+    return terms
+
+
 def _mine_criteria(app_config, email_config, user_id, conn=None):
     """Server-side criteria matching the caller's *own* mail (every arm).
 
     ``--scope mine`` is pushed down to the server so a shared box whose newest N
     messages are other users' traffic doesn't truncate the caller's mail out of
     the window before the client-side ownership filter even sees it. Each of the
-    ownership routes gets a term: ``TO bot+<user>@…`` for the plus arm,
-    ``FROM <each of the user's addresses>`` for the sender arm, and a capped set
-    of ``HEADER References/In-Reply-To <id>`` for the thread and thread-room
-    arms (see ``_mine_thread_terms``). Returns None when no arm is expressible.
+    ownership routes gets a term: ``TO bot+<user>@…`` for the plus arm, the
+    bare address in catch-all mode (see ``_mine_bare_terms``), ``FROM <each of
+    the user's addresses>`` for the sender arm, and a capped set of ``HEADER
+    References/In-Reply-To <id>`` for the thread and thread-room arms (see
+    ``_mine_thread_terms``). Returns None when no arm is expressible.
 
     The client-side ownership filter remains authoritative in every case: this
     only decides what is fetched, never what is returned. It is deliberately
@@ -2828,6 +2848,7 @@ def _mine_criteria(app_config, email_config, user_id, conn=None):
     if bot and "@" in bot:
         local, domain = bot.split("@", 1)
         terms.append(AND(to=f"{local}+{user_id}@{domain}"))
+    terms.extend(_mine_bare_terms(app_config, user_id))
     uc = app_config.users.get(user_id)
     for addr in (uc.email_addresses if uc else []):
         terms.append(AND(from_=addr))

@@ -39,12 +39,12 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from email.utils import getaddresses, parseaddr
 
 from istota import db
-from istota.config import Config
+from istota.config import Config, EmailConfig
 from istota.mail.aliases import get_alias_by_address
 
 logger = logging.getLogger("istota.mail.ownership")
@@ -88,6 +88,43 @@ class Recipient:
 _DOT_ATOM = re.compile(r"(?=.{1,64}\Z)[\w!#$%&'*+/=?^`{|}~-]+(?:\.[\w!#$%&'*+/=?^`{|}~-]+)*", re.ASCII)
 
 
+def _bare_address_holder(email: EmailConfig, user_id: str) -> str | None:
+    """Who answers at ``{user_id}@{bot_domain}`` before any user can, or None."""
+    local = user_id.lower()
+    if local == email.bot_local_part:
+        return "the bot's own address"
+    if local in email.alias.reserved_local_parts:
+        return "an address the mail server keeps for itself"
+    return None
+
+
+def user_id_refusal(email: EmailConfig, user_id: str) -> str | None:
+    """Why a user may not be created under ``user_id``, or None.
+
+    Every path that creates a user asks this. One who exists already is never
+    refused: they keep the plus address (`taken_user_ids_warning`).
+    """
+    holder = _bare_address_holder(email, user_id) if email.catchall_domain else None
+    if holder is None:
+        return None
+    return (
+        f"{user_id!r} cannot be a user ID while [email] catchall_domain is on: "
+        f"{user_id.lower()}@{email.bot_domain} is {holder}"
+    )
+
+
+def taken_user_ids_warning(email: EmailConfig, user_ids: Iterable[str]) -> str | None:
+    """Names the users whose id `user_id_refusal` would refuse today, or None."""
+    taken = sorted(user_id for user_id in user_ids if user_id_refusal(email, user_id))
+    if not taken:
+        return None
+    return (
+        f"[email] catchall_domain: {', '.join(map(repr, taken))} cannot have an address of the form "
+        f"user@{email.bot_domain}, since that is the bot's own or one the mail server keeps for "
+        "itself. Such a user keeps the plus address"
+    )
+
+
 def has_bare_address(config: Config, user_id: str) -> bool:
     """Whether ``{user_id}@{bot_domain}`` is this user's in catch-all mode.
 
@@ -97,8 +134,8 @@ def has_bare_address(config: Config, user_id: str) -> bool:
     local, bot = user_id.lower(), config.email.bot_local_part
     return (
         _DOT_ATOM.fullmatch(local) is not None
-        and local != bot and not local.startswith(bot + "+")
-        and local not in config.email.alias.reserved_local_parts
+        and not local.startswith(bot + "+")
+        and _bare_address_holder(config.email, user_id) is None
     )
 
 
@@ -243,19 +280,21 @@ def is_bot_address(config: Config, address: str) -> bool:
 
 
 def extract_user_from_recipient(config: Config, email) -> str | None:
-    """Extract user_id from a plus-addressed recipient.
-
-    Checks To and Cc for the ``bot+{user_id}@domain`` pattern. Returns the
-    user_id when the plus-tag names a known user, else None. An unknown plus
-    tag is logged and names no owner; `resolve_email_owner` keeps such mail out
-    of the shared pool.
+    """The user a message was addressed to, or None: the first of
+    `exact_recipient_users`. An unknown plus tag is logged and names no owner;
+    `resolve_email_owner` keeps such mail out of the shared pool.
     """
     users = exact_recipient_users(config, email)
     return users[0] if users else None
 
 
 def exact_recipient_users(config: Config, email) -> list[str]:
-    """All configured users named by exact bot plus addresses in To or Cc."""
+    """All configured users named by an address of their own in To or Cc:
+    ``bot+{user_id}@``, and in catch-all mode ``{user_id}@`` too.
+
+    A user the server's own header names comes before them, since the mail was
+    delivered for that one whatever To says.
+    """
     if not config.email.bot_email or "@" not in config.email.bot_email:
         return []
 
@@ -267,6 +306,9 @@ def exact_recipient_users(config: Config, email) -> list[str]:
     )
 
     users: list[str] = []
+    delivered = classify_recipient(config, None, email)
+    if delivered is not None and delivered.kind == USER and delivered.user_id:
+        users.append(delivered.user_id)
     for addr in list(getattr(email, "to", ()) or ()) + list(getattr(email, "cc", ()) or ()):
         match = pattern.match(addr)
         if match:
@@ -279,6 +321,10 @@ def exact_recipient_users(config: Config, email) -> list[str]:
                     "Plus-address user '%s' not found in config (from %s)",
                     match.group(1), addr,
                 )
+        elif config.email.catchall_domain:
+            named = _domain_recipient(config, TO_CC, parseaddr(addr)[1].lower())
+            if named is not None and named.user_id and named.user_id not in users:
+                users.append(named.user_id)
     return users
 
 

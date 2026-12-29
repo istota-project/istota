@@ -1512,7 +1512,8 @@ class SkillProxy:
             return
         signup_address = None
         if username is None and config.email.enabled and config.email.bot_email:
-            bot_address = email_support.per_user_address(config, user_id)
+            # Never the bare address: a tag on that one is the user's own mail.
+            bot_address = email_support.plus_address(config, user_id)
             if bot_address:
                 if f"{user_id}+{slug}" in config.users:
                     refuse("vault_write_refused", "Signup address belongs to another user")

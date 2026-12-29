@@ -146,7 +146,7 @@ export interface NextcloudTokenStatus {
 
 /** Ways to reach the bot outside the web UI, as actually deployed. */
 export interface UserContact {
-  // The user's plus-addressed inbound address, or null when email is off.
+  // The user's own address at the bot, or null when email is off.
   email: string | null;
   talk: boolean;
 }

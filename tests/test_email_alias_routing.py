@@ -10,6 +10,7 @@ import contextlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from email import message_from_bytes
 from email.utils import format_datetime
 from unittest.mock import patch
 
@@ -21,10 +22,11 @@ from istota.config import EmailConfig, UserConfig
 from istota.mail import aliases, ownership
 from istota.mail.ownership import (
     ALIAS, BOT, PRIVATE_ROUTES, RESERVED, TO_CC, UNKNOWN, USER, classify_recipient,
-    has_bare_address, resolve_email_owner,
+    exact_recipient_users, has_bare_address, resolve_email_owner,
 )
 from istota.mail.support import get_email_config
 from istota.skills import email as skill
+from istota.transport.email.inbound import poll_emails
 
 DOMAIN = "bot.example.com"
 BOX = f"istota@{DOMAIN}"
@@ -53,11 +55,24 @@ class Mailbox:
         return str(uid)
 
     def uids(self, criteria):
-        return [str(uid) for uid in sorted(self.raw)]
+        return [str(uid) for uid in sorted(self.raw) if self._found(str(criteria), self.raw[uid])]
+
+    @staticmethod
+    def _found(criteria, raw):
+        """The search `--scope mine` sends: any of its terms, each a substring
+        of one header. Everything else asked here matches every message."""
+        terms = [(name, value) for name, value in re.findall(r'\((TO|CC|FROM) "([^"]*)"\)', criteria)]
+        terms += re.findall(r'\(HEADER "([^"]*)" "([^"]*)"\)', criteria)
+        message = message_from_bytes(raw)
+        return not terms or any(
+            value.lower() in found.lower()
+            for name, value in terms for found in message.get_all(name, [])
+        )
 
     def fetch(self, criteria, limit=None, reverse=False, mark_seen=False, **_):
         asked = re.search(r"UID ([\d,]+)", str(criteria))
         uids = [int(u) for u in asked.group(1).split(",")] if asked else sorted(self.raw)
+        uids = [uid for uid in uids if self._found(str(criteria), self.raw[uid])]
         for uid in sorted(uids, reverse=reverse)[:limit]:
             raw = self.raw[uid]
             head = f"{uid} (UID {uid} FLAGS () BODY[] {{{len(raw)}}}".encode()
@@ -152,7 +167,6 @@ def seen(config, monkeypatch, capsys):
         for user in config.users:
             for scope in ("mine", "shared", "all"):
                 one = _reads(config, monkeypatch, capsys, user, scope, uid)
-                # `mine` is narrowed by the server, which this fake one is not.
                 assert one == (subject in _listed(config, monkeypatch, capsys, user, scope))
                 if one:
                     found.add((user, scope))
@@ -426,3 +440,87 @@ class TestTheLedger:
 def test_without_a_connection_an_alias_reads_as_unknown_which_is_private_too(config, box):
     email = skill.read_email(box.put(("To", f"guessed@{DOMAIN}")), config=get_email_config(config))
     assert resolve_email_owner(config, None, email) is not None
+
+
+BARE, PLUS = f"alice@{DOMAIN}", f"istota+alice@{DOMAIN}"
+
+
+class TestUserAddresses:
+    """`{user_id}@` is a second spelling of the plus address, through the poll."""
+
+    @pytest.fixture(autouse=True)
+    def talk_is_off(self, config):
+        config.talk.enabled = False
+
+    @staticmethod
+    def _filed(config, uid):
+        """What the poll made of a mail: its ledger row, and the task it opened."""
+        with db.get_db(config.db_path) as conn:
+            row = conn.execute(
+                "SELECT p.user_id, p.routing_method, t.user_id, t.status, t.source_type "
+                "FROM processed_emails p LEFT JOIN tasks t ON t.id = p.task_id "
+                "WHERE p.uidvalidity = ? AND p.email_id = ?", (NAMESPACE, uid),
+            ).fetchone()
+        return tuple(row)
+
+    HELD = ("alice", "plus_address", "alice", "pending_confirmation", "email")
+
+    @pytest.mark.parametrize("headers", [
+        [("To", PLUS)], [("To", BARE)], [("To", BARE.upper())], [("Cc", BARE), ("To", READER)],
+        [("To", f"alice+news@{DOMAIN}")], [("Delivered-To", BARE), ("To", READER)],
+        [("Delivered-To", BARE), ("To", f"bob@{DOMAIN}")], [("To", BARE), ("Cc", PLUS)],
+        [("To", BARE), ("Cc", f"bob@{DOMAIN}")], [("To", PLUS), ("Cc", f"istota+bob@{DOMAIN}")],
+        [("Delivered-To", BOX), ("To", BARE)],
+    ], ids=[
+        "plus", "bare", "bare in capitals", "bare in cc", "bare with a tag", "bcc", "header over to",
+        "both spellings", "two users", "two users by plus", "a header naming the box",
+    ])
+    def test_a_strangers_mail_is_held_for_the_user_it_names(self, config, box, seen, headers):
+        uid = box.put(*headers, subject="Offer")
+        poll_emails(config)
+        assert self._filed(config, uid) == self.HELD
+        assert seen(uid, "Offer") == {("alice", "mine"), ("alice", "all")}
+
+    @pytest.mark.parametrize("headers", [
+        [("To", BARE)], [("To", f"alice+news@{DOMAIN}")], [("Cc", BARE), ("To", READER)],
+        [("Delivered-To", BARE), ("To", READER)], [("Envelope-To", f"alice+news@{DOMAIN}")],
+    ])
+    def test_it_is_the_users_before_the_poll_files_it_too(self, box, seen, headers):
+        uid = box.put(*headers, subject="Offer")
+        assert seen(uid, "Offer") == {("alice", "mine"), ("alice", "all")}
+
+    def test_both_spellings_name_one_owner(self, config, box):
+        uid = box.put(("Delivered-To", BARE), ("To", f"{PLUS}, {BARE}, bob@{DOMAIN}"))
+        email = skill.read_email(uid, config=get_email_config(config))
+        assert exact_recipient_users(config, email) == ["alice", "bob"]
+
+    def test_both_spellings_spend_one_budget(self, config, box):
+        config.scheduler.email_sender_rate_limit_messages = 1
+        first, second = box.put(("To", PLUS)), box.put(("Delivered-To", BARE))
+        poll_emails(config)
+        assert self._filed(config, first) == self.HELD
+        assert self._filed(config, second) == ("alice", "throttled", None, None, None)
+
+    def test_a_trusted_sender_needs_no_yes(self, config, box):
+        config.users["alice"].trusted_email_senders = [SHOP]
+        uid = box.put(("To", BARE))
+        poll_emails(config)
+        assert self._filed(config, uid)[:4] == ("alice", "plus_address", "alice", "pending")
+
+    def test_an_id_with_a_plus_is_not_its_first_half(self, config, box, seen):
+        config.users["alice+work"] = UserConfig()
+        uid = box.put(("To", f"alice+work@{DOMAIN}"), subject="Offer")
+        poll_emails(config)
+        assert self._filed(config, uid)[:2] == ("alice+work", "plus_address")
+        assert seen(uid, "Offer") == {("alice+work", "mine"), ("alice+work", "all")}
+
+    def test_with_the_mode_off_it_is_nobodys(self, config, box):
+        config.email.catchall_domain = False
+        bare, header, plus = (
+            box.put(("To", BARE)), box.put(("Delivered-To", BARE)), box.put(("To", PLUS)))
+        poll_emails(config)
+        assert self._filed(config, bare) == (None, "discarded", None, None, None)
+        assert self._filed(config, header) == (None, "discarded", None, None, None)
+        assert self._filed(config, plus) == self.HELD
+        with db.get_db(config.db_path) as conn:
+            assert "Delivered-To" not in str(skill._mine_criteria(config, config.email, "alice", conn))

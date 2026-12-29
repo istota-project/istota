@@ -25,7 +25,7 @@ The first line that applies decides:
 1. Mail to a signup address is stored.
 2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../sharing.md), are handled at once. They start no task.
 3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host. The host's own mail to the bot alone goes to [their private email room](#the-private-email-room) and not to the thread.
-4. Mail to a plus address belongs to that user.
+4. Mail to a plus address belongs to that user. With [`catchall_domain`](../configuration/messaging.md) on, so does mail to the user ID at the bot's domain, such as `alice@bot.example.com`, with or without a tag (`alice+news@`). A user the mail server names in a header comes before the addresses in To and Cc.
 5. Mail from an address in a user's settings belongs to that user.
 6. A reply to a mail the bot sent belongs to the user it was sent for.
 7. Anything else is ignored. It stays in the mailbox until it is deleted there.

@@ -84,6 +84,28 @@ def test_create_is_available_in_the_same_task_and_never_returns_password(tmp_pat
         assert _request(sock, {"type": "vault_create", "slug": "other"})["reason"] == "vault_write_limit"
 
 
+def test_in_catch_all_mode_the_username_is_not_the_users_own_address(tmp_path, monkeypatch, sock):
+    """A tag on `alice@` is alice's own mail, which would make the site's a request."""
+    from istota.mail.support import per_user_address
+
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+    config = broker_off(Config(
+        db_path=tmp_path / "daemon" / "test.db", workspace_path=tmp_path / "workspace",
+        users={"alice": UserConfig()},
+    ))
+    config.email.enabled = config.email.catchall_domain = True
+    config.email.bot_email = "bot@example.com"
+    config.db_path.parent.mkdir()
+    db.init_db(config.db_path)
+    monkeypatch.setattr("istota.notifications.store.deliver_pending", lambda *_: None)
+    assert per_user_address(config, "alice") == "alice@example.com"
+    with SkillProxy(sock, {}, {}, config=config, user_id="alice", vault_write_limit=1):
+        reply = _request(sock, {"type": "vault_create", "slug": "acme"})
+    assert reply["username"] == "bot+alice+acme@example.com"
+    with db.get_db(config.db_path) as conn:
+        assert db.signup_tag(conn, "alice+acme")["user_id"] == "alice"
+
+
 def test_zero_budget_disables_writes(sock):
     with SkillProxy(sock, {}, {}, vault_write_limit=0):
         assert _request(sock, {"type": "vault_create", "slug": "acme"})["reason"] == "vault_write_limit"
