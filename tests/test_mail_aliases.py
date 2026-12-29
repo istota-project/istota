@@ -1,7 +1,7 @@
 """The alias store (`mail/aliases.py`): minting, filing, the limits and retention.
 
-Nothing routes mail here yet, so every case drives the store on a real
-database. What the tables look like is compared between the migration and
+Every case drives the store on a real database; what the poll does with it is in
+`test_email_alias_routing.py`. What the tables look like is compared between the migration and
 `schema.sql`, which an upgraded and a fresh install get respectively.
 """
 
@@ -14,6 +14,9 @@ import pytest
 from istota import db
 from istota.config import EmailAliasConfig, EmailConfig, UserConfig
 from istota.mail import aliases
+from istota.notifications import store
+from istota.notifications.resolvers import task_alert
+from istota.scheduler import run_cleanup_checks
 
 DOMAIN = "bot.example.com"
 
@@ -318,6 +321,79 @@ class TestRetention:
         assert messages[old].subject == "Your receipt"
         assert messages[new].body and messages[new].body_blanked_at is None
         assert aliases.prune_bodies(conn, 14) == 0
+
+    @pytest.mark.parametrize("catchall", [True, False])
+    def test_the_cleanup_tick_does_it_with_the_mode_on_or_off(self, config, catchall):
+        with db.get_db(config.db_path) as conn:
+            alias = aliases.mint_alias(conn, config, "alice", "acme")
+            old, new = _file(conn, config, alias), _file(conn, config, alias)
+            _age(conn, old, "-4 days")
+            _age(conn, new, "-2 days")
+        config.email.enabled = False  # no mailbox to clean up
+        config.email.signup_body_retention_days = 3
+        config.email.catchall_domain = catchall
+        run_cleanup_checks(config)
+        with db.get_db(config.db_path) as conn:
+            kept = {m.id: m.body for m in aliases.list_messages(conn, "alice", alias.id)}
+        assert kept == {old: None, new: "Thanks for the order."}
+
+
+class TestTheNotice:
+    """What the bell keeps of a filed mail. The poll's half is in
+    `test_email_alias_routing.py`."""
+
+    def _notice(self, conn, config, alias, *, sign_in=False, **mail):
+        message = aliases.get_message(conn, alias.user_id, _file(conn, config, alias, **mail))
+        result = task_alert.write_alias_mail(conn, alias, message, sign_in=sign_in)
+        [row] = conn.execute(
+            "SELECT * FROM notifications WHERE id = ?", (result.notification_id,)).fetchall()
+        return row, result
+
+    @pytest.mark.parametrize("label, named", [
+        ("Corner shop", "Corner shop"), (None, "acme"), ("[]()", "acme"), ("L" * 200, "L" * 60)])
+    def test_the_title_begins_with_what_the_alias_is_for(self, conn, config, label, named):
+        alias = aliases.mint_alias(conn, config, "alice", "acme", label=label)
+        row, _ = self._notice(conn, config, alias)
+        assert row["title"].startswith(f"{named}: ")
+        assert len(row["title"]) < 160
+
+    def test_long_senders_and_subjects_leave_room_for_the_rest(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        row, _ = self._notice(
+            conn, config, alias, sender="s" * 3000 + "@acme.example", subject="t" * 3000)
+        assert "Subject: ttt" in row["body"]
+        assert alias.alias in row["body"]
+
+    def test_a_mail_without_a_subject_says_so(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        row, _ = self._notice(conn, config, alias, subject=None)
+        assert "Subject: none" in row["body"]
+
+    def test_every_message_is_a_row_of_its_own(self, conn, config):
+        """One that shared a row with an unread one would only raise its count,
+        and no one would be told of it."""
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        results = [self._notice(conn, config, alias)[1] for _ in range(3)]
+        assert len({r.notification_id for r in results}) == 3
+        assert all(r.deliver for r in results)
+
+    def test_its_key_is_bounded_whatever_the_service(self, conn, config):
+        key = task_alert.alias_mail_key("a:b\n" * 100, 7)
+        assert key.startswith("alias-mail:7:") and key.count(":") == 2 and len(key) < 100
+
+    def test_it_closes_when_it_is_seen(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        row, _ = self._notice(conn, config, alias)
+        store.mark_seen(conn, "alice", [(row["id"], row["updated_at"])])
+        assert conn.execute(
+            "SELECT state FROM notifications WHERE id = ?", (row["id"],)).fetchone()[0] == "resolved"
+
+    def test_one_message_is_read_by_its_owner_alone(self, conn, config):
+        alias = aliases.mint_alias(conn, config, "alice", "acme")
+        message_id = _file(conn, config, alias)
+        assert aliases.get_message(conn, "alice", message_id).alias_id == alias.id
+        assert aliases.get_message(conn, "bob", message_id) is None
+        assert aliases.get_message(conn, "alice", message_id + 1) is None
 
 
 class TestTheTables:

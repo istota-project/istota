@@ -493,7 +493,7 @@ smtp_port = 587
 poll_folder = "INBOX"
 bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # signup_task_window_minutes = 30  # first signup message may mint one follow-up task; 0 only files mail
-# signup_body_retention_days = 14  # blank old filed bodies, retain message rows
+# signup_body_retention_days = 14  # blank old filed bodies, alias mail included; retain message rows
 # true = istota receives ALL mail for bot_email's domain, except the mail
 # server's reserved addresses. The domain must have no other users or
 # mailboxes. Not a second mailbox: it describes this account, whose server must

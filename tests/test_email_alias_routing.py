@@ -9,6 +9,8 @@ only the server is faked, so a reader that leaves those headers out fails.
 import contextlib
 import json
 import re
+import sqlite3
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from email import message_from_bytes
 from email.utils import format_datetime
@@ -19,12 +21,13 @@ from imap_tools import MailMessage
 
 from istota import db
 from istota.config import EmailConfig, UserConfig
-from istota.mail import aliases, ownership
+from istota.mail import aliases, marks, ownership
 from istota.mail.ownership import (
     ALIAS, BOT, PRIVATE_ROUTES, RESERVED, TO_CC, UNKNOWN, USER, classify_recipient,
     exact_recipient_users, has_bare_address, is_bot_address, resolve_email_owner,
 )
 from istota.mail.support import get_email_config
+from istota.notifications import store
 from istota.sharing import itip
 from istota.skills import email as skill
 from istota.transport import ParticipantRef
@@ -548,13 +551,22 @@ _WITH_A_FILE = (
 
 
 def _everything_else(config):
+    """Every table the arm has no business with, and the bell apart from its own notices."""
     with db.get_db(config.db_path) as conn:
         tables = [row[0] for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
         return {
-            table: [tuple(row) for row in conn.execute(f'SELECT * FROM "{table}"')]
+            table: [tuple(row) for row in conn.execute(
+                f'SELECT * FROM "{table}"'
+                + (" WHERE dedup_key NOT LIKE 'alias-mail:%'" if table == "notifications" else ""))]
             for table in tables if table not in _ARM_TABLES
         }
+
+
+def _alias_notices(config):
+    with db.get_db(config.db_path) as conn:
+        return conn.execute(
+            "SELECT * FROM notifications WHERE dedup_key LIKE 'alias-mail:%' ORDER BY id").fetchall()
 
 
 def _ledger(config, uid):
@@ -626,6 +638,7 @@ class TestTheArm:
         }
         assert _everything_else(config) == before
         assert len(_filed_under(config, alias)) == (route == "alias")
+        assert len(_alias_notices(config)) == (route == "alias")
         # Only mail a live alias received counts for it.
         assert _alias_row(config, alias).received_count == (route in ("alias", "alias_throttled"))
         assert route in PRIVATE_ROUTES
@@ -653,6 +666,7 @@ class TestTheArm:
         assert _filed_under(config, burner) == []
         assert _alias_row(config, burner).received_count == 1
         assert _alias_row(config, burner).last_received_at
+        assert _alias_notices(config) == []
 
     def test_signup_mail_is_filed_and_starts_no_task_yet(self, config, box, alias):
         _set_alias(config, purpose="signup")
@@ -660,6 +674,7 @@ class TestTheArm:
         box.put(("To", alias))
         assert poll_emails(config) == []
         assert len(_filed_under(config, alias)) == 1
+        assert len(_alias_notices(config)) == 1
         assert _everything_else(config) == before
 
     def test_one_still_reserved_files_nothing_and_is_private(self, config, box, alias, seen):
@@ -677,6 +692,7 @@ class TestTheArm:
         poll_emails(config)
         assert len(_filed_under(config, alias)) == 1
         assert _alias_row(config, alias).received_count == 1
+        assert [row["occurrences"] for row in _alias_notices(config)] == [1]
 
     def test_a_flood_stops_at_the_hourly_cap(self, config, box, alias):
         config.email.alias.max_filed_per_alias_per_hour = 2
@@ -684,7 +700,7 @@ class TestTheArm:
         poll_emails(config)
         assert [_ledger(config, uid)["routing_method"] for uid in uids] == [
             "alias", "alias", "alias_throttled", "alias_throttled"]
-        assert len(_filed_under(config, alias)) == 2
+        assert len(_filed_under(config, alias)) == len(_alias_notices(config)) == 2
         assert _alias_row(config, alias).received_count == 4
 
     def test_an_alias_a_user_id_shadows_is_still_one(self, config, box, alias):
@@ -769,7 +785,7 @@ class TestAnAliasOutranksEveryConsumer:
             return conn.execute("SELECT COALESCE(MAX(id), 0) FROM tasks").fetchone()[0]
 
     @pytest.mark.parametrize("named", ["Cc", "Delivered-To"])
-    def test_with_one_it_is_filed_and_nothing_else_happens(self, config, box, alias, mail, named):
+    def test_with_one_it_is_filed_and_its_owner_told_and_nothing_else_happens(self, config, box, alias, mail, named):
         headers, rest = mail
         if named == "Delivered-To":
             headers = [h for h in headers if h[0] != "Delivered-To"]
@@ -780,6 +796,7 @@ class TestAnAliasOutranksEveryConsumer:
         assert _everything_else(config) == before
         assert _ledger(config, uid)["routing_method"] == "alias"
         assert [m.subject for m in _filed_under(config, alias)] == ["Watched"]
+        assert [row["user_id"] for row in _alias_notices(config)] == ["alice"]
 
     def test_without_one_its_consumer_has_it(self, config, box, mail):
         headers, rest = mail
@@ -841,11 +858,12 @@ class TestTheArmFails:
         assert poll_emails(config) == []
         assert self._row_count(config) == 0
         assert _filed_under(config, alias) == []
+        assert _alias_notices(config) == []
         assert _alias_row(config, alias).received_count == 0
         repair()
         poll_emails(config)
         assert _ledger(config, uid)["routing_method"] == "alias"
-        assert len(_filed_under(config, alias)) == 1
+        assert len(_filed_under(config, alias)) == len(_alias_notices(config)) == 1
         assert _alias_row(config, alias).received_count == 1
 
     def test_it_costs_the_batch_nothing_else(self, config, box, alias, broken):
@@ -867,6 +885,133 @@ class TestTheArmFails:
             assert poll_emails(config) == []
         assert _ledger(config, uid)["routing_method"] == "read_error"
         assert seen(uid, "Reset") == set()
+
+
+class TestTheNotice:
+    """The one thing a filed mail does: its owner is told, through the poll."""
+
+    @pytest.fixture(autouse=True)
+    def sent(self, config, monkeypatch):
+        """What was pushed. Each push opens the database for writing, as a room
+        push does, so one sent inside the poll's transaction fails here."""
+        config.talk.enabled = False
+        pushes = []
+
+        def send(cfg, user_id, message, **kwargs):
+            with sqlite3.connect(cfg.db_path, timeout=0) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.rollback()
+            pushes.append((user_id, message, kwargs["title"]))
+            return True
+
+        monkeypatch.setattr("istota.notifications.delivery.send_notification", send)
+        return pushes
+
+    @pytest.fixture
+    def labelled(self, config):
+        with db.get_db(config.db_path) as conn:
+            return aliases.mint_alias(conn, config, "alice", "acme", label="Corner shop").alias
+
+    def test_the_bell_says_who_wrote_and_the_push_does_not(self, config, box, labelled, sent):
+        box.put(("To", labelled), sender="Shop <no_reply@shop.example>",
+                subject="Your order", body="Pay at the door.")
+        poll_emails(config)
+        [row], [mail] = _alias_notices(config), _filed_under(config, labelled)
+        assert row["user_id"] == "alice"
+        assert row["title"].startswith("Corner shop: ")
+        assert "no_reply@shop.example" in row["body"] and "Your order" in row["body"]
+        assert labelled in row["body"]
+        assert "door" not in row["body"]
+        assert (row["link"], row["actionable"]) == (None, 0)
+        assert json.loads(row["params"]) == {"alias_id": mail.alias_id, "message_id": mail.id}
+        [(user, push, title)] = sent
+        assert (user, title) == ("alice", row["title"])
+        assert push.startswith(row["title"])
+        for words in ("shop.example", "order", "door", labelled):
+            assert words not in push
+
+    @pytest.mark.parametrize("seen_first", [True, False])
+    def test_a_reset_after_a_newsletter_is_told_too(self, config, box, alias, sent, seen_first):
+        box.put(("To", alias), subject="Digest")
+        poll_emails(config)
+        [first] = _alias_notices(config)
+        if seen_first:
+            with db.get_db(config.db_path) as conn:
+                store.mark_seen(conn, "alice", [(first["id"], first["updated_at"])])
+        box.put(("To", alias), subject="Reset your password")
+        poll_emails(config)
+        assert len(sent) == 2
+        rows = _alias_notices(config)
+        assert [row["state"] for row in rows] == ["resolved" if seen_first else "open", "open"]
+        assert "Digest" in rows[0]["body"]
+        assert "Reset your password" in rows[1]["body"]
+
+    def test_each_owner_is_told_of_their_own(self, config, box, alias, sent):
+        with db.get_db(config.db_path) as conn:
+            bobs = aliases.mint_alias(conn, config, "bob", "acme").alias
+        box.put(("To", bobs), subject="For bob")
+        box.put(("To", alias), subject="For alice")
+        poll_emails(config)
+        assert [(row["user_id"], row["body"].count("For bob")) for row in _alias_notices(config)] == [
+            ("bob", 1), ("alice", 0)]
+        assert [user for user, *_ in sent] == ["bob", "alice"]
+
+    def test_a_subject_adds_no_line_link_or_markup(self, config, box, alias):
+        box.put(("To", alias), subject=(
+            "=?utf-8?q?Hello=0AFrom:_bank@bank.example=E2=80=A8From:_two=0D=0AFrom:_three?= "
+            "[click](https://evil.example) <b>`x`"))
+        poll_emails(config)
+        [row] = _alias_notices(config)
+        assert [line for line in row["body"].splitlines() if line.startswith("From:")] == [
+            f"From: {SHOP}"]
+        assert not set("[]()<>`|") & set(row["body"])
+
+    def test_a_subject_no_database_takes_costs_no_notice(self, config, box, alias, monkeypatch):
+        """Malformed MIME can decode to half a character, which SQLite refuses."""
+        real = inbound.read_email
+        monkeypatch.setattr(inbound, "read_email", lambda *a, **k: replace(
+            real(*a, **k), subject="Odd \udcff" + "s" * 5000))
+        box.put(("To", alias))
+        poll_emails(config)
+        [row] = _alias_notices(config)
+        assert "Odd ?" in row["body"]
+        assert alias in row["body"]
+
+    @pytest.mark.parametrize("how", ["header", "reference", "attached"])
+    def test_sign_in_mail_of_istotas_own_is_not_quoted(self, config, box, alias, sent, how):
+        code = f"<code@{DOMAIN}>"
+        with db.get_db(config.db_path) as conn:
+            marks.record_auth_mail(conn, code)
+        headers, rest = {
+            "header": ([(marks.AUTH_HEADER, "1")], {}),
+            "reference": ([("References", code)], {}),
+            "attached": (_BOUNDARY, {"body": (
+                "--x\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n"
+                "--x\r\nContent-Type: message/rfc822\r\n\r\n"
+                f"Message-ID: {code}\r\nSubject: Code 123456\r\n\r\n123456\r\n--x--")}),
+        }[how]
+        box.put(("To", alias), *headers, subject="Code 123456", **rest)
+        poll_emails(config)
+        [row] = _alias_notices(config)
+        assert len(sent) == 1
+        for text in (row["title"], row["body"], sent[0][1]):
+            assert "123456" not in text and SHOP not in text
+
+    @pytest.mark.parametrize("target", [
+        "istota.notifications.resolvers.task_alert.write_alias_mail",
+        "istota.mail.aliases.get_message",
+        "istota.transport.email.inbound.is_auth_mail",
+        "istota.notifications.delivery.send_notification",
+    ])
+    def test_a_notice_that_fails_costs_no_mail(self, config, box, alias, monkeypatch, target):
+        def fails(*args, **kwargs):
+            raise RuntimeError("no bell")
+        monkeypatch.setattr(target, fails)
+        uid, held = box.put(("To", alias)), box.put(("To", PLUS))
+        assert len(poll_emails(config)) == 1
+        assert _ledger(config, uid)["routing_method"] == "alias"
+        assert _ledger(config, held)["routing_method"] == "plus_address"
+        assert len(_filed_under(config, alias)) == 1
 
 
 class TestAddressedMailIsRoutedAsBefore:

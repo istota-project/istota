@@ -306,6 +306,15 @@ def list_messages(
     )]
 
 
+def get_message(conn: sqlite3.Connection, user_id: str, message_id: int) -> AliasMessage | None:
+    """One filed mail of ``user_id``'s; another user's is None, as no mail is. Untrusted content."""
+    row = conn.execute(
+        f"SELECT {_MESSAGE_COLUMNS} FROM alias_messages WHERE id = ? AND user_id = ?",
+        (message_id, user_id),
+    ).fetchone()
+    return AliasMessage(*row) if row else None
+
+
 def sender_domains(conn: sqlite3.Connection, user_id: str) -> dict[int, list[str]]:
     """The domains that wrote to each of ``user_id``'s aliases, by alias id, the
     latest to write first. As untrusted as the mail they come from."""

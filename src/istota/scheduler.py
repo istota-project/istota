@@ -106,7 +106,7 @@ def _warn_once(key: str, message: str) -> None:
     logger.warning("%s", message)
 
 from istota import confirmations, db
-from istota.mail import job_posture, sender_flags, thread_grants
+from istota.mail import aliases as mail_aliases, job_posture, sender_flags, thread_grants
 from istota.mail.support import sender_claims_to_be_user
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
@@ -10453,6 +10453,8 @@ def run_cleanup_checks(config: Config) -> None:
         if email_rows > 0:
             logger.info(f"Pruned {email_rows} processed-email row(s)")
         db.prune_signup_bodies(conn, config.email.signup_body_retention_days)
+        # Whether catch-all mode is on or not: mail filed before it went off ages too.
+        mail_aliases.prune_bodies(conn, config.email.signup_body_retention_days)
 
         flag_rows = sender_flags.prune(conn, sched.email_sender_flag_window_days)
         if flag_rows > 0:

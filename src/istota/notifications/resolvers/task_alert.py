@@ -41,6 +41,8 @@ Each producer writes here under its own key:
 ``whatsapp-group-unlisted:{room}``   a user taken out of a WhatsApp
                                      group's room because the group does
                                      not list them
+``alias-mail:{message}:{service}``   mail filed under one of the user's
+                                     alias addresses, one row for each
 ===================================  ==================================
 
 ``vault-unscoped`` is a fixed key, like ``room-migration:partial`` — one row
@@ -106,6 +108,7 @@ if TYPE_CHECKING:
     import sqlite3
 
     from istota.config import Config
+    from istota.mail.aliases import Alias, AliasMessage
     from istota.notifications.sources import NotificationRow, NotificationView
     from istota.notifications.store import RaiseResult
 
@@ -412,6 +415,14 @@ def whatsapp_group_unlisted_key(room_token: str) -> str:
     return f"whatsapp-group-unlisted:{_slug(room_token, limit=64, fallback='0')}"
 
 
+def alias_mail_key(service: str, message_id: int) -> str:
+    """One per filed mail. A key per alias would only count up an unread row, and
+    nobody would be told of the password reset after the newsletter. The number of
+    rows is bounded by what an alias files (`[email.alias] max_filed_per_alias_per_hour`).
+    """
+    return f"alias-mail:{int(message_id)}:{_slug(service, limit=64)}"
+
+
 # --- the write path ------------------------------------------------------
 
 
@@ -461,6 +472,47 @@ def write(
             room_token=room_token,
         ),
     )
+
+
+ALIAS_MAIL_PUSH = (
+    "It was kept and starts no task. Your notifications in the web app say who wrote."
+)
+_ALIAS_NAME_CHARS = 60
+_ALIAS_QUOTE_CHARS = 200
+
+
+def write_alias_mail(
+    conn: "sqlite3.Connection", alias: "Alias", message: "AliasMessage", *, sign_in: bool,
+) -> "RaiseResult | None":
+    """Tell an alias's owner of a mail filed under it.
+
+    The sender and the subject are a stranger's words, so they go in the row,
+    which the bell and the iPhone app show, and never in the alert, which can land
+    in a room. ``sign_in`` is mail that
+    carries or answers Istota's own sign-in mail: its words go nowhere.
+    """
+    def quoted(text: str | None) -> str:
+        # One line, so that a subject cannot write a second "From:".
+        return " ".join(flatten_body(text).split())[:_ALIAS_QUOTE_CHARS]
+
+    name = (flatten(alias.label) or flatten(alias.service))[:_ALIAS_NAME_CHARS].strip()
+    if sign_in:
+        lines = ["It has to do with a sign-in mail of Istota's own, so it is not quoted here."]
+    else:
+        lines = [
+            f"From: {quoted(message.sender_email) or 'unknown sender'}",
+            f"Subject: {quoted(message.subject) or 'none'}",
+        ]
+    lines.append(f"Sent to your alias address {alias.alias}. It starts no task.")
+    if not sign_in:
+        lines.append(f"To read it, ask your assistant: Show me the mail sent to {alias.alias}.")
+    return _common.pushing_only(write(
+        conn, alias.user_id,
+        dedup_key=alias_mail_key(alias.service, message.id),
+        title=f"{name}: new mail to your alias",
+        body="\n".join(lines), severity="info",
+        params={"alias_id": alias.id, "message_id": message.id},
+    ), ALIAS_MAIL_PUSH)
 
 
 def merge_param_list(

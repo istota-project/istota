@@ -784,17 +784,19 @@ class TestKeysAreBounded:
             task_alert.expired_key(hostile),
             task_alert.dmarc_key(hostile),
             task_alert.undelivered_key(hostile),
+            task_alert.alias_mail_key(hostile, 7),
         ]
         for key in keys:
             prefix, _, rest = key.partition(":")
             assert prefix in (
-                "task", "throttle", "expired", "dmarc", "undelivered",
+                "task", "throttle", "expired", "dmarc", "undelivered", "alias-mail",
             )
             assert len(key) < 100
             assert "\n" not in key and "/" not in key
-            # `task:` legitimately carries a second colon (the alert type); no
-            # other key may, and no *component* may contain one.
-            assert rest.count(":") == (1 if prefix == "task" else 0)
+            # `task:` legitimately carries a second colon (the alert type), and
+            # `alias-mail:` one (the service); no other key may, and no
+            # *component* may contain one.
+            assert rest.count(":") == (1 if prefix in ("task", "alias-mail") else 0)
 
     def test_the_deferred_key_names_the_task_and_the_type(self):
         assert task_alert.deferred_key(12, "action_needed") == "task:12:action_needed"
