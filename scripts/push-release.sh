@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Verify a release tag scripts/release.sh cut, as an install verifies it, and
-# push it with the current branch to every push address of origin.
+# push it with the current branch to every push address of origin. Then wait for
+# the tag to reach the public repository installs read, which origin's forge
+# mirrors to after the push (ISTOTA_PUBLIC_REPO_URL, and ISTOTA_PUBLIC_REPO_WAIT
+# in seconds).
 #
 # Pushing again is safe: what a remote already has is left alone, so a push
 # that reached one remote and not the other is finished by running this again.
@@ -108,4 +111,17 @@ for URL in $(git remote get-url --push --all origin); do
     echo "a push address of origin does not have $TAG as it was signed here (it has ${REMOTE_OBJECT:-no such tag}); run scripts/push-release.sh $TAG again" >&2
     exit 1
   fi
+done
+
+PUBLIC_URL="${ISTOTA_PUBLIC_REPO_URL:-https://github.com/istota-project/istota.git}"
+DEADLINE=$((SECONDS + ${ISTOTA_PUBLIC_REPO_WAIT:-120}))
+while :; do
+  PUBLIC_OBJECT="$(GIT_TERMINAL_PROMPT=0 git ls-remote "$PUBLIC_URL" "refs/tags/$TAG" | cut -f 1)" || PUBLIC_OBJECT=""
+  [ "$PUBLIC_OBJECT" != "$OBJECT" ] || break
+  if [ "$SECONDS" -ge "$DEADLINE" ]; then
+    echo "$TAG is on origin, but $PUBLIC_URL does not have it as it was signed here (it has ${PUBLIC_OBJECT:-no such tag}), so no install can see the release." >&2
+    echo "Look at the push mirror in the settings of origin's repository, then run scripts/push-release.sh $TAG again." >&2
+    exit 1
+  fi
+  sleep 3
 done

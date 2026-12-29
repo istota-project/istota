@@ -162,6 +162,7 @@ class TestReleaseShVerifiesBeforeItPushes:
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
             "LANG": "C.UTF-8",
+            "ISTOTA_PUBLIC_REPO_URL": str(tmp_path / "origin.git"),
         }
         origin = tmp_path / "origin.git"
         work = tmp_path / "work"
@@ -259,6 +260,26 @@ class TestReleaseShVerifiesBeforeItPushes:
             assert result.returncode == 0, result.stdout + result.stderr
         for remote in (origin, mirror):
             assert self._origin(remote, env, "tag", "--list") == ["v9.9.9", ""]
+
+    @needs_ssh_keygen
+    def test_a_release_the_public_repository_does_not_get_is_reported(self, tmp_path):
+        """origin's forge mirrors to the repository installs read, after the push."""
+        key = rotation.keygen(tmp_path / "release_key")
+        result, origin, env = self._cut(tmp_path, sign_with=key, tree_key=key, options=("--no-push",))
+        assert result.returncode == 0, result.stdout + result.stderr
+        public = tmp_path / "public.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(public)], env=env, check=True)
+        env = {**env, "ISTOTA_PUBLIC_REPO_URL": str(public), "ISTOTA_PUBLIC_REPO_WAIT": "0"}
+
+        def push() -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", "scripts/push-release.sh", "v9.9.9"], cwd=tmp_path / "work", env=env,
+                                  capture_output=True, text=True, timeout=120)
+        result = push()
+        assert result.returncode == 1 and str(public) in result.stderr, result.stdout + result.stderr
+        assert self._origin(origin, env, "tag", "--list") == ["v9.9.9", ""]
+        subprocess.run(["git", "--git-dir", str(origin), "push", "-q", str(public), "v9.9.9"], env=env, check=True)
+        result = push()
+        assert result.returncode == 0, result.stdout + result.stderr
 
     @needs_ssh_keygen
     def test_the_tag_carries_the_digest_of_each_file_a_mac_takes(self, tmp_path):

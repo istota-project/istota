@@ -398,4 +398,4 @@ scripts/push-release.sh "$TAG"
 
 echo
 echo "Released ${TITLE#Release } to origin."
-echo "GitHub Release will be created when the mirror picks up the tag."
+echo "The tag is on GitHub, where release.yml creates the GitHub Release from it."
