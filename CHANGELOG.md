@@ -13,12 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Group notes in Talk and WhatsApp rooms.** Adding a member of the group to a conversation no longer turns the group's notes and files off until that person writes something. While Talk reports a changed member list that cannot be read, they are left out.
 - **Approval cards answered elsewhere.** A question answered under the bell or by typing yes or no no longer keeps its buttons in the chat. A Decline that did not reach the server says so and leaves the question open, and answering a card that had already expired or been answered shows how it really ended.
 - **Answers that asked for approval.** The bot remembers what it wrote when it asked you to approve something, and how you answered. It used to see only what came after the yes, and nothing when you declined or moved on. `!export` and memory search include these answers too.
 - **Buttons on offers.** An offer to change something, such as "Want me to file both as issues?", now gets Approve and Decline, also with a list of sources below it. In shared rooms and scheduled jobs it stays plain text.
 - **Late feeds.** Feeds, the Garmin sync and the daily money run no longer wait while one of your scheduled jobs is running. A long job could hold them up for an hour.
 - **Two Monarch syncs at once.** A second Monarch sync or CSV import now waits for the first to finish. With the older profile setup, both could book the same transactions.
 - **`!steer` notes in the conversation.** A note you send to a running task stays visible in web chat: below the answer until the bot reads it, then in the answer at that point. It used to jump above the question or approval card, out of sight, or show only in the closed list of steps.
+- **Refused `gh` and `glab` commands.** The check on what the bot may do with `gh` and `glab` missed some short names and unusual argument orders, so a refused command such as deleting a secret could still run. It now covers them. If you lifted a refusal in the settings, its short names stay refused until you list them too.
 
 ## [0.60.0] - 2026-12-28
 

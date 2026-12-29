@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Thin wrapper around the real ``gh`` / ``glab`` binaries.
+"""Thin wrapper around the real ``gh`` / ``glab`` / ``tea`` binaries.
 
-Installed under both names, ahead of the real binaries on PATH. It checks the
+Installed under each name, ahead of the real binaries on PATH. It checks the
 argv against a policy, obtains a placeholder or a token as that policy directs,
 builds a deliberate child environment, and ``execve``s the real CLI.
 Everything after the exec is the real CLI.
@@ -25,10 +25,13 @@ scope. Do not write code or messages here implying more than that.
 from __future__ import annotations
 
 import errno as _errno
+import itertools
 import json
 import os
 import socket
+import string
 import sys
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 # A deliberate identity marker, near the top of the file so it lands in the
@@ -41,17 +44,32 @@ ISTOTA_FORGE_WRAPPER = True
 
 FORGE_GITHUB = "github"
 FORGE_GITLAB = "gitlab"
+FORGE_GITEA = "gitea"
 RETIRED = "retired"
 
-# argv[0] basename -> what we are being asked to be.
-_ARGV0_MAP = {
-    "gh": FORGE_GITHUB,
-    "glab": FORGE_GITLAB,
-    "github-api": RETIRED,
-    "gitlab-api": RETIRED,
-}
 
-_TOKEN_VAR = {FORGE_GITHUB: "GITHUB_TOKEN", FORGE_GITLAB: "GITLAB_TOKEN"}
+class Forge(NamedTuple):
+    name: str
+    binary: str
+    label: str
+
+
+# Every other spelling follows by rule: `<NAME>_TOKEN`, `developer.<name>_url`,
+# `developer.<binary>_bin_path`, `forge.<name>`.
+FORGES = (
+    Forge(FORGE_GITLAB, "glab", "GitLab"),
+    Forge(FORGE_GITHUB, "gh", "GitHub"),
+    Forge(FORGE_GITEA, "tea", "Gitea/Forgejo"),
+)
+
+_BINARY = {forge.name: forge.binary for forge in FORGES}
+
+# argv[0] basename -> what we are being asked to be.
+_ARGV0_MAP = {forge.binary: forge.name for forge in FORGES}
+_ARGV0_MAP["github-api"] = RETIRED
+_ARGV0_MAP["gitlab-api"] = RETIRED
+
+_TOKEN_VAR = {forge.name: f"{forge.name.upper()}_TOKEN" for forge in FORGES}
 
 # The devbox-proxy action the ISTOTA_CRED_SOCK branch sends. Duplicated from
 # devbox_proxy_protocol.ALL_ACTIONS because this module cannot import istota;
@@ -70,6 +88,7 @@ EXIT_MISCONFIGURED = 7
 # version check is not a forge call, and requiring a socket for one breaks
 # every deployment with the proxy switched off.
 _META_ARGS = frozenset({"--version", "-v", "--help", "-h", "help", "completion"})
+_TEA_META_ARGS = _META_ARGS | {"h"}
 
 # Write methods on the raw REST passthrough. Compared case-folded.
 _WRITE_METHODS = ["post", "put", "patch", "delete"]
@@ -82,6 +101,19 @@ _READ_METHODS = ["get", "head"]
 # shared list costs nothing there and closes the same implicit-POST hole
 # that -f/-F open.
 _BODY_FLAGS = ["f", "F", "field", "raw-field", "input", "form"]
+# tea's own six. Flag names are case sensitive: `--field` and `--Field` differ.
+_TEA_BODY_FLAGS = ["d", "data", "f", "field", "F", "Field"]
+# The `api` flags that take no value, so the token after one is itself a flag.
+_API_BOOLEAN_FLAGS = frozenset({
+    "allow-escape-sequences", "i", "include", "paginate", "silent", "slurp",
+    "verbose",
+})
+
+
+def _alias_rules(*levels: tuple[str, ...]) -> list[list[str]]:
+    """One path rule for every choice of one alias from each level."""
+    return [list(words) for words in itertools.product(*levels)]
+
 
 # The baseline policy. Held in code rather than config: it is a safety default,
 # not a preference. Operators extend it (developer.forge_cli_extra_denied) or
@@ -96,10 +128,9 @@ _BODY_FLAGS = ["f", "F", "field", "raw-field", "input", "form"]
 # operator to skip the real one.
 #
 # Aliases matter: cobra resolves them before dispatch, so a rule naming only the
-# canonical spelling is walked around by typing the alias. `ext`/`extensions`
-# for `extension` are gh's; `project` and `pipeline` are glab's for `repo` and
-# `ci`. Stage 2a confirms these against the installed binaries (`gh extension
-# --help` prints the alias list) — until then they are from documentation.
+# canonical spelling is walked around by typing the alias. These are from the
+# `Aliases:` fields in the sources of gh 2.98 and 2.108 and glab 1.114 and
+# 1.141; glab's help prints none.
 _BASELINE_PATH_RULES = {
     FORGE_GITHUB: [
         # Credential-revealing and persistence-granting. The whole `auth` tree:
@@ -111,9 +142,9 @@ _BASELINE_PATH_RULES = {
         ["gpg-key", "add"],
         ["gpg-key", "delete"],
         ["secret", "set"],
-        ["secret", "delete"],
+        *_alias_rules(("secret",), ("delete", "remove")),
         ["variable", "set"],
-        ["variable", "delete"],
+        *_alias_rules(("variable",), ("delete", "remove")),
         # Destructive.
         ["repo", "delete"],
         ["repo", "archive"],
@@ -131,10 +162,10 @@ _BASELINE_PATH_RULES = {
         # Code execution somewhere else. `codespace ssh` is a remote shell,
         # `codespace cp` moves files in and out, and `skill`/`copilot`/
         # `agent-task`/`preview` install or run code on the bot's behalf.
-        ["codespace"],
-        ["skill"],
+        *_alias_rules(("codespace", "cs")),
+        *_alias_rules(("skill", "skills")),
         ["copilot"],
-        ["agent-task"],
+        *_alias_rules(("agent-task", "agent-tasks", "agent", "agents")),
         ["preview"],
         # Guard-evading: an alias or an extension renames a denied verb, and
         # gh expands both before dispatch, where this check no longer runs.
@@ -161,8 +192,9 @@ _BASELINE_PATH_RULES = {
         ["gpg-key", "delete"],
         ["deploy-key"],
         ["securefile"],
-        ["variable", "set"],
-        ["variable", "delete"],
+        *_alias_rules(
+            ("variable", "var"), ("set", "new", "create", "delete", "remove"),
+        ),
         # Destructive.
         ["repo", "delete"],
         ["repo", "archive"],
@@ -176,17 +208,64 @@ _BASELINE_PATH_RULES = {
         # Publishing and remote execution, as above.
         ["snippet"],
         ["runner"],
-        ["runner-controller"],
+        *_alias_rules(("runner-controller", "rc")),
         ["cluster"],
-        ["opentofu"],
+        *_alias_rules(("opentofu", "terraform", "tf")),
         ["skills"],
         ["mcp"],
         ["alias"],
         ["extension"],
         ["extensions"],
         ["ext"],
-        ["config"],
+        *_alias_rules(("config", "conf")),
         ["api", "graphql"],
+    ],
+    # tea 0.16.0, each group and verb with every alias `--help` prints.
+    FORGE_GITEA: [
+        # Logins: `logins add` stores a credential, `logins helper` prints one.
+        *_alias_rules(("logins", "login", "logout")),
+        *_alias_rules(("admin", "a")),
+        *_alias_rules(("ssh-keys", "ssh-key"), ("add", "delete", "rm")),
+        *_alias_rules(
+            ("actions", "action"), ("secrets", "secret"),
+            ("create", "add", "set", "delete", "remove", "rm"),
+        ),
+        *_alias_rules(
+            ("actions", "action"), ("variables", "variable", "vars", "var"),
+            ("set", "create", "update", "delete", "remove", "rm"),
+        ),
+        # `cancel` is an alias of `delete` here, so it cannot be allowed alone.
+        *_alias_rules(
+            ("actions", "action"), ("runs", "run"),
+            ("delete", "remove", "rm", "cancel"),
+        ),
+        *_alias_rules(
+            ("webhooks", "webhook", "hooks", "hook"),
+            ("create", "c", "delete", "rm", "update", "edit", "u"),
+        ),
+        *_alias_rules(
+            ("repos", "repo"),
+            ("delete", "rm", "edit", "e", "migrate", "m"),
+        ),
+        *_alias_rules(("releases", "release", "r"), ("delete", "rm")),
+        *_alias_rules(
+            ("releases", "release", "r"), ("assets", "asset", "a"),
+            ("delete", "rm"),
+        ),
+        *_alias_rules(
+            ("organizations", "organization", "org"),
+            ("create", "c", "delete", "rm"),
+        ),
+        *_alias_rules(
+            ("branches", "branch", "b"),
+            ("protect", "P", "unprotect", "U", "rename", "rn"),
+        ),
+        # `clean` deletes the local and the remote branch. `review` is
+        # interactive and starts an editor.
+        *_alias_rules(("pulls", "pull", "pr"), ("clean", "review")),
+        # Starts a browser, and prints the manual.
+        *_alias_rules(("open", "o")),
+        *_alias_rules(("man",)),
     ],
 }
 
@@ -209,6 +288,13 @@ _BASELINE_BODY_FLAG_RULES = [
         "method_flags": ["method", "X"],
     },
 ]
+_BASELINE_BODY_FLAGS = {FORGE_GITEA: _TEA_BODY_FLAGS}
+
+# Flags refused by presence, wherever they stand. `--debug` and `--vvv` print
+# tea's login with the token in it, and `--login` picks another login.
+_BASELINE_FLAG_RULES: dict[str, list[dict]] = {
+    FORGE_GITEA: [{"flags": ["debug", "vvv", "login", "l"]}],
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -221,14 +307,18 @@ def baseline_policy(forge: str) -> dict:
     return {
         "path_rules": [list(r) for r in _BASELINE_PATH_RULES.get(forge, [])],
         "flag_value_rules": [dict(r) for r in _BASELINE_FLAG_VALUE_RULES],
-        "body_flag_rules": [dict(r) for r in _BASELINE_BODY_FLAG_RULES],
+        "body_flag_rules": [
+            {**r, "flags": list(_BASELINE_BODY_FLAGS.get(forge, r["flags"]))}
+            for r in _BASELINE_BODY_FLAG_RULES
+        ],
+        "flag_rules": [dict(r) for r in _BASELINE_FLAG_RULES.get(forge, [])],
     }
 
 
 def _parse_entry(entry: str) -> tuple[str | None, list[str]]:
     """Split ``"gh repo delete"`` into ``("github", ["repo", "delete"])``.
 
-    An entry that does not name a binary applies to both forges. An entry
+    An entry that does not name a binary applies to every forge. An entry
     naming a *retired* binary yields no words, so the caller can report it
     rather than silently installing a rule that matches nothing.
     """
@@ -236,10 +326,10 @@ def _parse_entry(entry: str) -> tuple[str | None, list[str]]:
     if not words:
         return None, []
     scoped = _ARGV0_MAP.get(words[0])
-    if scoped in (FORGE_GITHUB, FORGE_GITLAB):
-        return scoped, words[1:]
     if scoped == RETIRED:
         return RETIRED, []
+    if scoped is not None:
+        return scoped, words[1:]
     return None, words
 
 
@@ -329,6 +419,10 @@ def _valid_body_flag_rule(rule: object) -> bool:
     )
 
 
+def _valid_flag_rule(rule: object) -> bool:
+    return isinstance(rule, dict) and _valid_path_rule(rule.get("flags"))
+
+
 def policy_path(argv0: str) -> str:
     """Where the policy lives, computed rather than taken from the caller.
 
@@ -384,10 +478,16 @@ def load_policy(path: str | None, forge: str) -> dict:
         body_flag_rules = section.get("body_flag_rules", [])
         if not all(_valid_body_flag_rule(r) for r in body_flag_rules):
             raise ValueError("malformed body_flag_rules")
+        flag_rules = section.get("flag_rules", _BASELINE_FLAG_RULES.get(forge, []))
+        if not isinstance(flag_rules, list) or not all(
+            _valid_flag_rule(r) for r in flag_rules
+        ):
+            raise ValueError("malformed flag_rules")
         loaded = {
             "path_rules": [list(r) for r in path_rules],
             "flag_value_rules": [dict(r) for r in flag_value_rules],
             "body_flag_rules": [dict(r) for r in body_flag_rules],
+            "flag_rules": [dict(r) for r in flag_rules],
         }
         for key in ("real_bin", "url", "config_dir", "data_dir", "state_dir"):
             value = section.get(key)
@@ -415,51 +515,61 @@ def forge_from_argv0(argv0: str) -> str | None:
     return _ARGV0_MAP.get(os.path.basename(argv0))
 
 
-def is_meta_invocation(args: list[str]) -> bool:
+def is_meta_invocation(args: list[str], forge: str) -> bool:
     """True for invocations that reach no forge and so need no token.
 
     Only ``args[0]`` is considered: ``gh pr --help`` has already picked a
     subcommand and goes through the normal path.
     """
-    return not args or args[0] in _META_ARGS
+    meta = _TEA_META_ARGS if forge == FORGE_GITEA else _META_ARGS
+    return not args or args[0] in meta
 
 
-def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str]]]:
-    """Split argv into candidate subcommand paths and a flag multimap.
+def _tea_args(args: list[str]) -> list[str]:
+    """argv as tea's parser, urfave/cli v3, reads it. Measured on tea 0.16.0.
 
-    Two candidate paths, not one, because whether ``--foo bar`` consumes
-    ``bar`` depends on ``--foo``'s arity and this module has no flag table.
-    Cobra consults one per traversal level; guessing either way is wrong half
-    the time, and each wrong guess is a hole:
+    It trims an argument before looking for a dash, so ``" -X"`` is ``-X``. A
+    ``--`` before the subcommand, or as a flag's value, does not stop a later
+    flag or verb from being read, so every ``--`` is dropped here. After the
+    subcommand it does end the flags: ``api -- /x -X DELETE`` sends a GET and
+    is refused all the same.
+    """
+    read = []
+    for arg in args:
+        token = arg.strip()
+        if token == "--":
+            continue
+        read.append(token if token.startswith("-") else arg)
+    return read
 
-      ``gh -R o/r repo delete``  — guess "no value" and the path starts at
-      ``o/r``, so the ``repo delete`` rule never matches.
-      ``gh api --paginate graphql``  — guess "takes a value" and ``graphql``
-      is swallowed as ``--paginate``'s argument, so the ``api graphql`` rule
-      never matches.
 
-    So both readings are returned and a rule denies if it matches *either*.
-    Over-collecting is the safe direction for a deny list, and anchoring at
-    index 0 (see ``_path_matches``) is what keeps it from firing on flag
-    values: ``gh issue create --label config`` yields ``["issue", "create"]``
-    and ``["issue", "create", "config"]``, and the one-word ``config`` rule
-    matches neither, because neither *starts* with it.
+def _ends_tea_flags(token: str) -> bool:
+    """Whether tea may read every argument after this one as an operand."""
+    if token in {"-", "--", "help", "h"}:
+        return True
+    return token.startswith("-") and token[1] not in "-" + string.ascii_letters
 
-    Flags are a multimap because a short token is ambiguous the same way:
+
+def normalize_args(args: list[str], forge: str) -> dict[str, list[str]]:
+    """Every flag in argv, with every value it may have been given.
+
+    A multimap, because without a flag table a short token is ambiguous:
     ``-XDELETE`` is recorded both as ``X -> "DELETE"`` and as the cluster
     ``X``/``D``/``E``/… with empty values, and each position after the first
     may take the rest too (``-iXDELETE`` gives ``X -> "DELETE"``). ``-X=v`` is
     the value ``v``, and a cluster's last flag may take the next argument
-    (``-iX DELETE``), which is the swallowed reading's to drop. Both cost a
-    rare read, accepted: an ``X`` inside an attached value (``-HX-Api:1``)
-    counts as a declared method and loses a GET's body-flag waiver, and an
-    attached form before the subcommand (``-Rg/p config``) may swallow it.
+    (``-iX DELETE``). The cost is a rare read, accepted: an ``X`` inside an
+    attached value (``-HX-Api:1``) counts as a declared method and loses a
+    GET's body-flag waiver.
 
-    Empty argv entries are dropped, matching cobra's own ``stripFlags``; left
-    in, one shifts every path index by one and unmatches every rule.
+    A ``--`` straight after a flag with no value of its own may be that flag's
+    value (``api --jq -- -X DELETE``), so parsing goes on past it. Any other
+    ``--`` ends the flags.
+
+    tea has no clusters: ``-method DELETE`` is the long flag.
     """
-    swallowed: list[str] = []
-    unswallowed: list[str] = []
+    if forge == FORGE_GITEA:
+        args = _tea_args(args)
     flags: dict[str, list[str]] = {}
 
     def _record(name: str, value: str) -> None:
@@ -472,15 +582,19 @@ def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str
         return nxt
 
     i = 0
+    after_flag = False
     while i < len(args):
         tok = args[i]
         if tok == "--":
-            break  # everything after is operands
-        if tok == "":
+            if not after_flag:
+                break  # everything after is operands
+            after_flag = False
             i += 1
             continue
-        if tok.startswith("--"):
-            body = tok[2:]
+        after_flag = False
+        one_dash_long = forge == FORGE_GITEA and tok.startswith("-") and len(tok) > 2
+        if tok.startswith("--") or one_dash_long:
+            body = tok[2:] if tok.startswith("--") else tok[1:]
             if "=" in body:
                 name, _, value = body.partition("=")
                 _record(name, value)
@@ -489,10 +603,10 @@ def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str
             nxt = _takes_next(i)
             if nxt is not None:
                 _record(body, nxt)
-                unswallowed.append(nxt)  # the reading where the flag is boolean
                 i += 2
                 continue
             _record(body, "")
+            after_flag = True
             i += 1
             continue
         if tok.startswith("-") and len(tok) > 1:
@@ -510,25 +624,146 @@ def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str
             nxt = _takes_next(i) if equals < 0 and names else None
             if nxt is not None:
                 _record(names[-1], nxt)
-                unswallowed.append(nxt)
                 i += 2
                 continue
             if equals < 0 and names:
                 _record(names[-1], "")
-            i += 1
-            continue
-        swallowed.append(tok)
-        unswallowed.append(tok)
+                after_flag = True
         i += 1
 
-    return [swallowed, unswallowed], flags
+    return flags
 
 
-def _path_matches(paths: list[list[str]], rule: list[str]) -> bool:
-    """Anchored at index 0 — a rule names a subcommand, not a substring."""
+def rule_matches(args: list[str], rule: list[str], forge: str) -> bool:
+    """Whether some reading of argv reaches the subcommand ``rule`` names.
+
+    Whether ``--foo bar`` consumes ``bar`` depends on ``--foo``'s arity, and
+    this module has no flag table. So the word after a flag is read both ways,
+    for each flag on its own: ``-R o/r repo delete`` needs the flag to take a
+    value, ``api --paginate graphql`` needs it to take none, and
+    ``repo -O bot --starred delete`` needs one of each.
+
+    ``reached`` holds how many words of the rule each reading has matched so
+    far. A word that does not continue the rule ends that reading, which
+    anchors the rule at the first word: ``issue create --label config`` never
+    matches the one-word ``config`` rule. Reading both ways over-collects, the
+    safe direction for a deny list: ``api /x --jq graphql`` is allowed, but
+    ``api --paginate /x --jq graphql`` is refused as ``api graphql``.
+
+    A ``--`` straight after a flag is read both ways too: as the end of the
+    flags, where no rule can match, and as the flag's value, which is how
+    cobra's command lookup takes it (``gh --yes -- repo delete o/r`` runs).
+
+    An empty entry and a lone ``-`` are skipped, as cobra's own ``stripFlags``
+    skips them: ``glab - api -X DELETE`` runs.
+    """
     if not rule:
         return False
-    return any(path[: len(rule)] == rule for path in paths)
+    if forge == FORGE_GITEA:
+        args = _tea_args(args)
+    reached = {0}
+    after_flag = False
+    for tok in args:
+        if tok == "--":
+            if not after_flag:
+                return False  # everything after is operands
+            after_flag = False
+            continue
+        if tok in {"", "-"}:
+            after_flag = False
+            continue
+        if tok.startswith("-"):
+            after_flag = "=" not in tok
+            continue
+        advanced = {k + 1 for k in reached if rule[k] == tok}
+        if len(rule) in advanced:
+            return True
+        reached = reached | advanced if after_flag else advanced
+        after_flag = False
+        if not reached:
+            return False
+    return False
+
+
+def _command_readings(args: list[str], path: list[str], forge: str) -> list[list[str]]:
+    """argv as given, and with the command's own words taken out.
+
+    cobra removes the command word before the flags are parsed, so in
+    ``-iX api DELETE`` the method is ``DELETE``, not ``api``. Which word it
+    removes depends on the arity of the flags before it, so every one that may
+    be the command gives a reading.
+    """
+    readings = [args]
+    for word in path:
+        readings = [
+            shorter
+            for reading in readings
+            for shorter in _without_command_word(reading, word, forge)
+        ]
+    return [args, *readings]
+
+
+def _without_command_word(args: list[str], word: str, forge: str) -> list[list[str]]:
+    is_tea = forge == FORGE_GITEA
+    readings = []
+    after_flag = False
+    for i, arg in enumerate(args):
+        tok = arg.strip() if is_tea else arg
+        if tok == "--":
+            if is_tea:
+                continue
+            if not after_flag:
+                break
+            after_flag = False
+        elif tok in {"", "-"}:
+            after_flag = False
+        elif tok.startswith("-"):
+            after_flag = "=" not in tok
+        else:
+            if arg == word:
+                readings.append(args[:i] + args[i + 1:])
+            if not after_flag:
+                break
+            after_flag = False
+    return readings
+
+
+def _states_read_method(
+    args: list[str], method_flags: list[str], read_methods: list[str], forge: str,
+) -> bool:
+    """Whether argv gives a read method that no other flag can swallow.
+
+    ``normalize_args`` collects every possible reading, which is right for
+    refusing and wrong for a waiver: ``api -f a=b -f -X=GET`` posts a field
+    named ``-X``. So a method flag counts here only where it cannot be the
+    value of the token before it, and nothing after a ``--`` counts.
+    """
+    is_tea = forge == FORGE_GITEA
+    may_be_a_value = False
+    for i, tok in enumerate(args):
+        if is_tea:
+            tok = tok.strip()
+        if tok == "--" or (is_tea and _ends_tea_flags(tok)):
+            return False
+        if not tok.startswith("-") or tok == "-":
+            may_be_a_value = False
+            continue
+        if is_tea or tok.startswith("--"):
+            body = tok[2:] if tok.startswith("--") else tok[1:]
+            name, attached, value = body.partition("=")
+        else:
+            body = tok[1:]
+            while len(body) > 1 and body[0] in _API_BOOLEAN_FLAGS:
+                body = body[1:]
+            name, attached = body[0], body[1:]
+            value = attached.removeprefix("=")
+        if not may_be_a_value and name in method_flags:
+            if not attached:
+                value = args[i + 1] if i + 1 < len(args) else ""
+            if value.lower() in read_methods:
+                return True
+        may_be_a_value = not attached and name not in _API_BOOLEAN_FLAGS
+    return False
 
 
 def _flag_spelling(name: str) -> str:
@@ -538,47 +773,70 @@ def _flag_spelling(name: str) -> str:
 
 def denied_reason(forge: str, args: list[str], policy: dict) -> str | None:
     """The human-readable reason this invocation is refused, or None."""
-    paths, flags = normalize_args(args)
-
     for rule in policy.get("path_rules", []):
-        if _path_matches(paths, rule):
+        if rule_matches(args, rule, forge):
             return " ".join(rule)
 
     for rule in policy.get("flag_value_rules", []):
-        if not _path_matches(paths, rule.get("path", [])):
+        path = rule.get("path", [])
+        if not rule_matches(args, path, forge):
             continue
         name = rule.get("flag", "")
         wanted = [str(v).lower() for v in rule.get("in", [])]
-        for value in flags.get(name, []):
-            if value.lower() in wanted:
-                return f"{' '.join(rule['path'])} {_flag_spelling(name)} {value}"
+        for reading in _command_readings(args, path, forge):
+            for value in normalize_args(reading, forge).get(name, []):
+                # gh uppercases the method, and some letters only fold that way.
+                if value.upper().lower() in wanted:
+                    return f"{' '.join(path)} {_flag_spelling(name)} {value}"
 
     for rule in policy.get("body_flag_rules", []):
-        if not _path_matches(paths, rule.get("path", [])):
+        path = rule.get("path", [])
+        if not rule_matches(args, path, forge):
             continue
-        declared = [
-            v.lower()
-            for name in rule.get("method_flags", [])
-            for v in flags.get(name, [])
-            if v
-        ]
-        waived = [str(v).lower() for v in rule.get("unless_method_in", [])]
-        if declared and all(m in waived for m in declared):
-            continue
-        for name in rule.get("flags", []):
-            # Presence, not a non-empty value. `normalize_args` cannot know a
-            # flag's arity, so it declines to swallow a next token beginning
-            # with `-` and records an empty value instead. pflag has no such
-            # doubt: `--input -` hands `-` to the flag and reads the body from
-            # stdin. Testing the value therefore missed every body whose value
-            # starts with a dash — including `--input -`, which is the
-            # documented stdin form in both CLIs.
-            if name in flags:
-                return (
-                    f"{' '.join(rule['path'])} {_flag_spelling(name)} "
-                    f"(a request body makes this a write)"
-                )
+        for reading in _command_readings(args, path, forge):
+            reason = _body_flag_reason(reading, rule, forge)
+            if reason is not None:
+                return reason
 
+    flags = normalize_args(args, forge)
+    for rule in policy.get("flag_rules", []):
+        for name in rule.get("flags", []):
+            if name in flags:
+                return _flag_spelling(name)
+
+    return None
+
+
+def _body_flag_reason(args: list[str], rule: dict, forge: str) -> str | None:
+    """Why this reading of argv sends a request body, or None if it does not."""
+    flags = normalize_args(args, forge)
+    declared = [
+        v.lower()
+        for name in rule.get("method_flags", [])
+        for v in flags.get(name, [])
+        if v
+    ]
+    waived = [str(v).lower() for v in rule.get("unless_method_in", [])]
+    if (
+        all(m in waived for m in declared)
+        and _states_read_method(
+            args, rule.get("method_flags", []), waived, forge,
+        )
+    ):
+        return None
+    for name in rule.get("flags", []):
+        # Presence, not a non-empty value. `normalize_args` cannot know a
+        # flag's arity, so it declines to swallow a next token beginning
+        # with `-` and records an empty value instead. pflag has no such
+        # doubt: `--input -` hands `-` to the flag and reads the body from
+        # stdin. Testing the value therefore missed every body whose value
+        # starts with a dash — including `--input -`, which is the
+        # documented stdin form in both CLIs.
+        if name in flags:
+            return (
+                f"{' '.join(rule['path'])} {_flag_spelling(name)} "
+                f"(a request body makes this a write)"
+            )
     return None
 
 
@@ -767,11 +1025,17 @@ _SCRUB = (
     # a DEPRECATION WARNING on every call.
     "NO_PROMPT",
     "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    # `GITEA_INSTANCE_INSECURE` turns certificate checks off, and the
+    # `GITEA_SERVER_*` names feed `tea logins add`.
+    "GITEA_TOKEN", "GITEA_INSTANCE_URL", "GITEA_INSTANCE_SSH_HOST",
+    "GITEA_INSTANCE_INSECURE",
+    "GITEA_SERVER_URL", "GITEA_SERVER_TOKEN", "GITEA_SERVER_USER",
+    "GITEA_SERVER_PASSWORD", "TEA_USE_AGIT",
     # Retired inputs. Read from the environment, each of these let the model
     # redirect the wrapper's own trust anchors; they now come from the policy
     # file, whose location the wrapper computes. Scrubbed so a leftover in a
     # deployed environment cannot quietly resurrect the old behaviour.
-    "ISTOTA_GH_REAL", "ISTOTA_GLAB_REAL",
+    "ISTOTA_GH_REAL", "ISTOTA_GLAB_REAL", "ISTOTA_TEA_REAL",
     "ISTOTA_GH_CONFIG_DIR", "ISTOTA_GLAB_CONFIG_DIR",
     "ISTOTA_GH_URL", "ISTOTA_GITLAB_URL", "ISTOTA_FORGE_STATE_DIR",
 )
@@ -970,7 +1234,7 @@ def build_invocation(
                 env["GH_TOKEN"] = token
             else:
                 env["GH_ENTERPRISE_TOKEN"] = token
-    else:
+    elif forge == FORGE_GITLAB:
         env["GLAB_CONFIG_DIR"] = config_dir
         # glab reads none of the GH_* knobs and ships no `help environment`
         # topic, so these spellings were taken from its documentation. All
@@ -989,6 +1253,14 @@ def build_invocation(
             env["GITLAB_HOST"] = forge_url
         if token:
             env["GITLAB_TOKEN"] = token
+    elif forge == FORGE_GITEA:
+        env["XDG_CONFIG_HOME"] = config_dir
+        if forge_url:
+            env["GITEA_INSTANCE_URL"] = forge_url.rstrip("/")
+        if token:
+            env["GITEA_TOKEN"] = token
+    else:
+        raise ValueError(f"unknown forge: {forge!r}")
 
     return real_bin, [os.path.basename(real_bin), *args], env
 
@@ -1003,8 +1275,7 @@ def build_invocation(
 # the model chooses — see policy_path() for the full reasoning. Defaults apply
 # only when the policy omits a key.
 def _real_bin(forge: str, policy: dict) -> str:
-    default = "/usr/local/bin/gh" if forge == FORGE_GITHUB else "/usr/local/bin/glab"
-    return policy.get("real_bin") or default
+    return policy.get("real_bin") or f"/usr/local/bin/{_BINARY[forge]}"
 
 
 def _config_dir(forge: str, policy: dict) -> str:
@@ -1061,8 +1332,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return EXIT_USAGE
     if forge is None:
+        *others, last = sorted(_BINARY.values())
         print(
-            f"{name}: not a recognised forge CLI name (expected gh or glab)",
+            f"{name}: not a recognised forge CLI name (expected "
+            f"{', '.join(others)} or {last})",
             file=sys.stderr,
         )
         return EXIT_USAGE
@@ -1074,7 +1347,7 @@ def main(argv: list[str] | None = None) -> int:
 
     token: str | None = None
     url_hint = ""
-    if not is_meta_invocation(args):
+    if not is_meta_invocation(args, forge):
         # An empty config dir is not a usable default: gh and glab both read an
         # empty value as unset and fall back to $HOME/.config, which is
         # writable — and gh expands `aliases` from that file before dispatch,
@@ -1083,8 +1356,18 @@ def main(argv: list[str] | None = None) -> int:
         if not config_dir or not os.path.isdir(config_dir):
             print(
                 f"{name}: no CLI config directory configured "
-                f"(ISTOTA_{'GH' if forge == FORGE_GITHUB else 'GLAB'}_CONFIG_DIR), "
+                f"(ISTOTA_{_BINARY[forge].upper()}_CONFIG_DIR), "
                 f"refusing to fall back to a writable one",
+                file=sys.stderr,
+            )
+            return EXIT_MISCONFIGURED
+        # With no file here tea reads `$HOME/.tea/tea.yml`, which is writable.
+        if forge == FORGE_GITEA and not os.path.isfile(
+            os.path.join(config_dir, "tea", "config.yml")
+        ):
+            print(
+                f"{name}: tea/config.yml is missing from the CLI config "
+                f"directory, refusing to fall back to a writable one",
                 file=sys.stderr,
             )
             return EXIT_MISCONFIGURED
@@ -1116,8 +1399,8 @@ def main(argv: list[str] | None = None) -> int:
         # which is exactly when guessing is worst.
         if not (forge_url or url_hint):
             print(
-                f"{name}: no forge URL configured, and the credential proxy "
-                f"did not supply one. Refusing to fall back to the public "
+                f"{name}: no forge URL configured (developer.{forge}_url), and "
+                f"the credential proxy did not supply one. Refusing to fall back to the public "
                 f"host with a token that may not belong to it.",
                 file=sys.stderr,
             )
