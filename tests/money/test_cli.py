@@ -12,6 +12,8 @@ monarch config into the DB.
 """
 
 import json
+import threading
+import time
 from dataclasses import replace
 import tomllib
 from pathlib import Path
@@ -20,7 +22,8 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from istota.money import config_store
+from istota.money import cli as money_cli
+from istota.money import config_store, intake_ops
 from istota.money.cli import Context, UserContext, cli, _resolve
 
 
@@ -2581,6 +2584,94 @@ class TestSyncMonarchLoadsRules:
 
         assert result.exit_code == 0, result.output
         assert "Expenses:Business:Meals" in ledger.read_text()
+
+    def test_a_sync_beside_another_is_skipped(self, runner, tmp_path, monkeypatch):
+        """#1542: both would read a row as not booked yet and book it twice."""
+        ledger = tmp_path / "personal.beancount"
+        ledger.write_text("")
+        obj = _make_context(
+            tmp_path, ledgers=[{"name": "personal", "path": ledger}],
+        )
+        _seed_monarch(obj.db_path, self._TOML_WITH_OTHER_PROFILE)
+        monkeypatch.setattr(money_cli, "IMPORT_LOCK_WAIT_SECONDS", 0.05)
+
+        with intake_ops.import_lock(obj.db_path):
+            result = self._sync(runner, tmp_path, obj, ["--ledger", "personal"])
+            assert json.loads(result.output) == {"status": "skipped", "reason": "busy"}
+            assert ledger.read_text() == ""
+
+        self._sync(runner, tmp_path, obj, ["--ledger", "personal"])
+        assert "Hi Tops" in ledger.read_text()
+
+    def test_the_daily_run_waits_its_turn(self, runner, tmp_path):
+        """A user's own sync job at the same time must not cost the daily run
+        the ledgers that job does not cover."""
+        ledger = tmp_path / "unrelated.beancount"
+        ledger.write_text("")
+        obj = _make_context(
+            tmp_path, ledgers=[{"name": "unrelated", "path": ledger}],
+        )
+        _seed_monarch(obj.db_path, self._TOML_WITH_OTHER_PROFILE)
+        held, tried = threading.Event(), threading.Event()
+        real_lock = intake_ops.import_lock
+
+        def hold():
+            with real_lock(obj.db_path):
+                held.set()
+                tried.wait(10)
+                time.sleep(0.2)
+
+        def lock(*args, **kwargs):
+            tried.set()
+            return real_lock(*args, **kwargs)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        assert held.wait(10)
+        with patch(
+            "istota.money.core.transactions.fetch_monarch_transactions"
+        ) as fetch, patch.object(intake_ops, "import_lock", lock):
+            fetch.return_value = [self._txn()]
+            result = _invoke(
+                runner, ["run-scheduled", "--skip-fx", "--no-match-invoices"],
+                tmp_path=tmp_path, obj=obj,
+            )
+        holder.join(10)
+        assert json.loads(result.output)["monarch"]["status"] == "ok", result.output
+        assert "Hi Tops" in ledger.read_text()
+
+    def test_a_switch_that_finished_while_the_sync_waited_wins(self, tmp_path):
+        obj = _make_context(tmp_path)
+        _seed_monarch(obj.db_path, self._TOML_WITH_OTHER_PROFILE)
+        with (
+            patch.object(config_store, "monarch_intake_mode",
+                         side_effect=["profiles", "store", "store"]),
+            patch.object(money_cli, "_sync_monarch_profiles") as legacy,
+            patch("istota.money.monarch_intake.sync_to_store",
+                  return_value={"status": "ok", "profiles": []}) as store,
+        ):
+            money_cli._sync_monarch_ledgers(obj, False, None)
+        store.assert_called_once()
+        legacy.assert_not_called()
+
+    def test_a_csv_import_beside_a_sync_is_refused(self, runner, tmp_path, monkeypatch):
+        ledger = tmp_path / "personal.beancount"
+        ledger.write_text("")
+        csv = tmp_path / "export.csv"
+        csv.write_text("Date,Merchant,Category,Account,Amount\n")
+        obj = _make_context(tmp_path, ledgers=[{"name": "personal", "path": ledger}])
+        config_store.init_db(obj.db_path)
+        monkeypatch.setattr(money_cli, "IMPORT_LOCK_WAIT_SECONDS", 0.05)
+        with (
+            intake_ops.import_lock(obj.db_path),
+            patch("istota.money.core.transactions.import_csv") as core_import,
+        ):
+            result = _invoke(
+                runner, ["import-csv", str(csv), "--account", "Assets:Bank:Checking"],
+                tmp_path=tmp_path, obj=obj,
+            )
+        assert json.loads(result.output)["busy"] is True
+        core_import.assert_not_called()
 
     def test_an_unmigrated_store_is_reported_rather_than_raised(self, runner, tmp_path):
         """ISSUE-1280: with no v1 fallback the sync refuses, as an answer, so

@@ -119,7 +119,9 @@ Unconsumed files are warned about and left on disk (ISSUE-073). Deferred JSON, i
 - Handler-level guards still protect later ops in the same file; `_process_deferred_user_alerts`'s except recovers by sending directly, so do not remove it.
 
 ## WorkerPool
-`dispatch()` runs the admission gate, then the fg cap, then the bg cap, then the assignment lane (`[assignments] max_workers` / `user_max_workers`, `.claude/rules/assignments.md`); the last two share `_spawn_capped_workers`. `_workers` is locked and keyed `(user_id, queue_type, slot)`; per-user caps via `effective_user_max_fg_workers` / `_bg_`; spawns up to `min(per_user_cap, claimable_pending)`. `shutdown()` = request_stop + join 10s.
+`dispatch()` runs the admission gate, then the fg cap, then the bg cap, then the assignment lane (`[assignments] max_workers` / `user_max_workers`, `.claude/rules/assignments.md`), then the module lane; the last three share `_spawn_capped_workers`. `_workers` is locked and keyed `(user_id, queue_type, slot)`; per-user caps via `effective_user_max_fg_workers` / `_bg_`; spawns up to `min(per_user_cap, claimable_pending)`. `shutdown()` = request_stop + join 10s.
+
+**The module lane** (#1542): `_module.*` jobs are queued as `db.MODULE_QUEUE` by `_create_scheduled_job_task` and the two first-seed hooks (`_queue_initial_poll`, `_queue_initial_backfill`), since a feeds poll used to wait for as long as the user's prompt job ran. `[scheduler] max_module_workers` caps the instance. The per-user cap is a literal 1 with no setting: the feeds poll and prune stay off each other's write lock by it. A module job can now run beside the same user's background job, so a writer that relied on the one background worker needs its own lock; the legacy Monarch sync was one (`money.md`). `_claimable_backlog` and the status file (`pending_module`) count the queue. A module job queued as `background` by an older release is claimed from there.
 
 ### Long-task slot reclassification (foreground only)
 
@@ -210,7 +212,7 @@ After completion with `auto_index_conversations`: one `index_conversation` call,
 | `scheduler_stats_interval` | 60s | `scheduler_stats threads= fds= rss_mb= tasks_running= workers_active= admission_closed_s=`; psutil fields omitted with one WARN |
 | `host_pressure_*` | see below | |
 | `loop_stall_alert_seconds` | 180s | `LoopWatchdog` (ISSUE-143), one alert via `_operator_alert_user`, re-arms. `suspended()` kept as an escape hatch; prefer `_spawn_background_check` |
-| `max_foreground_workers` / `max_background_workers` / `user_max_foreground_workers` / `user_max_background_workers` | 5 / 3 / 2 / 1 | Scans are `ORDER BY MIN(created_at)` (ISSUE-250) because dispatch breaks at the cap and keeps no state |
+| `max_foreground_workers` / `max_background_workers` / `max_module_workers` / `user_max_foreground_workers` / `user_max_background_workers` | 5 / 3 / 3 / 2 / 1 | Scans are `ORDER BY MIN(created_at)` (ISSUE-250) because dispatch breaks at the cap and keeps no state |
 | `worker_idle_timeout` / `worker_idle_poll_interval`; `long_task_threshold_minutes` / `user_max_long_workers` / `max_long_workers` | 10s / 0.5s; 10 / 1 / 2 | |
 | `task_cgroup_enabled` / `task_memory_max_mb` / `task_swap_max_mb` / `task_pids_max` / `task_cpu_max_percent` | true / 2048 / 512 / 512 / 200 | 0 on memory/swap/pids writes `max` |
 | `task_tmp_max_mb` | 512 | bwrap's `--size` on the sandbox's `/tmp`, no cgroup needed; 0 = no cap (`sandbox.md`, "The size of /tmp") |

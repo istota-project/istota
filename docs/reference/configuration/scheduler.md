@@ -75,6 +75,7 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 |---|---|---|
 | `max_foreground_workers` | `5` | Interactive tasks at once |
 | `max_background_workers` | `3` | Background tasks at once |
+| `max_module_workers` | `3` | Module jobs at once, such as the feeds poll and the Garmin sync. One user never has more than one |
 | `user_max_foreground_workers` | `2` | Interactive tasks at once for one user |
 | `user_max_background_workers` | `1` | Background tasks at once for one user |
 | `long_task_threshold_minutes` | `10` | An interactive task older than this stops counting against its user's limit. `0` turns this off |

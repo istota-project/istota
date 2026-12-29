@@ -16,15 +16,14 @@ Nothing here logs a description, payee, amount or account string.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import logging
-import os
 from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from istota.lib.file_lock import exclusive_lock
 from istota.money import config_store
 from istota.money.core import intake, splits, tag_rename
 from istota.money.core.categories import category_label, validate_tag_name, with_field
@@ -45,26 +44,19 @@ class ImportBusy(RuntimeError):
 
 
 @contextmanager
-def import_lock(db_path: Path | str):
-    """A non-blocking lock per money database, held across processes.
+def import_lock(db_path: Path | str, *, wait_seconds: float = 0.0):
+    """A lock per money database, held across processes.
 
     The web process, the operator CLI and the skill each commit, so the lock
     is a `flock` on a file beside the database rather than a thread lock.
-    Raises `ImportBusy` when another holder has it.
+    Raises `ImportBusy` when another holder still has it after
+    ``wait_seconds``, which is at once by default.
     """
-    lock_path = Path(str(db_path) + ".import.lock")
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ImportBusy("another import is running for this user") from None
-        try:
-            yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+    with exclusive_lock(
+        str(db_path) + ".import.lock", timeout_seconds=wait_seconds, nofollow=True,
+        on_timeout=lambda _path: ImportBusy("another import is running for this user"),
+    ):
+        yield
 
 
 def ledger_keys(ctx) -> list[str]:

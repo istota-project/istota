@@ -49,11 +49,10 @@ DEFAULT_JOBS: tuple[ModuleJob, ...] = (
     # five-minute boundary so the two are not *dispatched* on the same tick,
     # which is all a cron offset can buy: the poll's own run is bounded by
     # pacing plus network time and can outlast it. What actually keeps the
-    # two off one another's write lock is that both are queued
-    # ``background``, a pool that defaults to one worker per user — so a
-    # deployment that raises ``user_max_background_workers`` can run them
-    # together, and then a prune holding its transaction longer than
-    # ``busy_timeout`` fails the poll rather than delaying it.
+    # two off one another's write lock is that both run in the scheduler's
+    # module lane, which is always one worker per user. Together, a prune
+    # holding its transaction longer than ``busy_timeout`` would fail the
+    # poll rather than delay it.
     ModuleJob(
         name=f"{MODULE_PREFIX}prune",
         cron="17 3 * * *",

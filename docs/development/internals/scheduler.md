@@ -176,7 +176,9 @@ Without a delegated cgroup, `create()` returns `None` and the task runs without 
 
 `WorkerPool` runs `UserWorker` threads. These limits apply:
 
-**Instance-level caps**: `max_foreground_workers` (default 5) and `max_background_workers` (default 3) limit total concurrent workers by queue type. Dispatch is three-phase: foreground first, then background, then the assignment lane, which has its own caps (`[assignments] max_workers`, default 2, and `user_max_workers`, default 1) so an assignment wake never takes a foreground or background slot.
+**Instance-level caps**: `max_foreground_workers` (default 5) and `max_background_workers` (default 3) limit total concurrent workers by queue type. Dispatch has four phases: foreground, background, the assignment lane and the module lane. The assignment lane has its own caps (`[assignments] max_workers`, default 2, and `user_max_workers`, default 1), so an assignment wake never takes a foreground or background slot.
+
+**The module lane** runs the jobs the modules seed for themselves (`_module.*`: the feeds poll and prune, the Garmin sync and track import, the daily money run), so a user's long prompt job does not hold up their feeds. `max_module_workers` (default 3) caps it for the install. One user never has more than one worker in it, and no setting changes that, because the feeds poll and prune write to one database and must not overlap. Module jobs can run beside the same user's prompt jobs.
 
 **Per-user limits**: `user_max_foreground_workers` (default 2) and `user_max_background_workers` (default 1) cap how many workers a single user can have. Individual users can override these in their config.
 

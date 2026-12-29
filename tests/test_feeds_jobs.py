@@ -238,7 +238,7 @@ class TestSyncFeedsModuleJobs:
         assert rows[0][0] == "feeds"
         assert json.loads(rows[0][1]) == ["run-scheduled"]
         assert rows[0][2] is None
-        assert rows[0][3] == "background"
+        assert rows[0][3] == "module"
         assert rows[0][4] == "scheduled"
         assert rows[0][5] == 1
 

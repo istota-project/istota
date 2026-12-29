@@ -119,7 +119,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- worker-pickup time instead of on the scheduler dispatch thread.
     briefing_name TEXT,
 
-    -- Worker queue (foreground = interactive, background = scheduled/briefing/subtask)
+    -- Worker queue (foreground = interactive, background = scheduled/briefing/subtask,
+    -- assignment = wakes, module = the `_module.*` jobs)
     queue TEXT NOT NULL DEFAULT 'foreground',
 
     -- Skill selection tracking (JSON array of skill names)

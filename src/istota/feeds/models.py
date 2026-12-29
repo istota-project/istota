@@ -149,17 +149,17 @@ MIN_ENTRIES_PER_FEED = 50
 POLL_CLAIM_SECONDS = 300
 
 # Ceiling on how long one run may spend *asleep* pacing itself, in seconds.
-# Bounds a cost the feed cap alone does not: the poll is a background skill
-# task, `user_max_background_workers` defaults to 1, and 50 same-host channels
-# at a 2s gap would hold that one slot for ~98s of every 5-minute tick with
-# every other background job for that user queued behind it. On exhaustion the
+# Bounds a cost the feed cap alone does not: the poll runs in the
+# scheduler's module lane, one worker per user, and 50 same-host channels
+# at a 2s gap would hold that worker for ~98s of every 5-minute tick with
+# every other module job for that user queued behind it. On exhaustion the
 # run stops rather than un-pacing itself — the feeds it did not reach are still
 # due, and the next tick takes them, which is the same draining behaviour the
 # feed cap relies on.
 DEFAULT_MAX_PACING_SECONDS = 60.0
 
 # Past this many seconds a run starts no further fetch and leaves the rest due,
-# so a slow network costs the user's one background slot about one fetch past
+# so a slow network costs the user's one module worker about one fetch past
 # this rather than the whole due list (#971). A fetch already started still
 # runs to its own deadline.
 DEFAULT_MAX_RUN_SECONDS = 180.0

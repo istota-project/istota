@@ -40,7 +40,7 @@ class TestStatusWriter:
         init_status_writer()
 
         with _dav_ok() as mock_request:
-            write_status(cfg, active_workers=2, pending_fg=3, pending_bg=1)
+            write_status(cfg, active_workers=2, pending_fg=3, pending_bg=1, pending_module=4)
 
             # One PUT of the status file, and nothing else: the account root
             # always exists, so there is no directory to create first.
@@ -53,6 +53,8 @@ class TestStatusWriter:
             assert data["worker_pool"]["active"] == 2
             assert data["queue"]["pending_foreground"] == 3
             assert data["queue"]["pending_background"] == 1
+            assert data["queue"]["pending_module"] == 4
+            assert data["worker_pool"]["max_module"] == 3
 
     def test_includes_bot_name_and_version(self):
         cfg = _make_config(bot_name="Istota")

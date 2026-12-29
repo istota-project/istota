@@ -207,11 +207,11 @@ def _dry_run(ctx, config: dict, rows: list, pending: int, unparseable: int, fetc
     }
 
 
-def sync_to_store(ctx, *, dry_run: bool = False) -> dict:
+def sync_to_store(ctx, *, dry_run: bool = False, wait_seconds: float = 0.0) -> dict:
     """Fetch Monarch's lookback window into the store, and book it.
 
-    Under the import lock, taken without waiting: when a file commit or
-    another sync holds it the answer is `{"status": "skipped", "reason":
+    Under the import lock: when a file commit or another sync still holds it
+    after ``wait_seconds`` the answer is `{"status": "skipped", "reason":
     "busy"}`, and the next scheduled run fetches the window again. Config is
     loaded before any write. Pending rows and rows whose date will not parse
     are dropped. New ids are stored and booked (`intake.ingest_rows`), the
@@ -239,7 +239,7 @@ def sync_to_store(ctx, *, dry_run: bool = False) -> dict:
     if dry_run:
         return _sync(ctx, dry_run=True)
     try:
-        with intake_ops.import_lock(ctx.db_path):
+        with intake_ops.import_lock(ctx.db_path, wait_seconds=wait_seconds):
             return _sync(ctx, dry_run=False)
     except intake_ops.ImportBusy:
         logger.info("money_monarch_store_sync_skipped reason=busy")
