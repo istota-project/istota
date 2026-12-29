@@ -1568,6 +1568,125 @@ class TestTheModelList:
         assert catalog.calls == []
 
 
+class TestTheMailProviders:
+    ROUTE = "/istota/api/setup/mail-domain"
+
+    @staticmethod
+    def _dns(monkeypatch, answer=None, *, state="none", mx=()):
+        from istota.mail import domain_dns
+
+        asked = []
+
+        def lookup(name):
+            asked.append(name)
+            return answer() if answer else domain_dns.DomainMail(state, mx)
+
+        monkeypatch.setattr(domain_dns, "lookup_domain_mail", lookup)
+        return asked
+
+    def test_the_page_gets_the_same_list_as_the_terminal(self, server):
+        from istota.mail.providers import as_dicts
+
+        _app, client = server
+        assert client.get("/istota/api/setup/state").json()["mail_providers"] == as_dicts()
+
+    def test_a_lookup_needs_the_session(self, server, monkeypatch):
+        asked = self._dns(monkeypatch)
+        _app, client = server
+        assert client.get(self.ROUTE).status_code == 401
+        assert asked == []
+
+    def test_the_address_screens_answer_names_the_domain(self, unlocked, monkeypatch):
+        self._dns(monkeypatch)
+        _app, client = unlocked
+        _draft(client, bot_name="Zed", hostname="istota.example.com", ingress="direct")
+        body = client.get(self.ROUTE, params={"provider": "purelymail"}).json()
+        assert body["suggestion"]["state"] == "offer"
+        assert body["suggestion"]["address"] == "zed@istota.example.com"
+        assert body["domain"]["state"] == "" and body["ends_catchall"] is False
+
+    def test_a_typed_domain_whose_mail_is_elsewhere(self, unlocked, monkeypatch):
+        self._dns(monkeypatch, state="mx", mx=("mx.example.net",))
+        _app, client = unlocked
+        body = client.get(
+            self.ROUTE, params={"provider": "fastmail", "address": "istota@bot.example.com"}).json()
+        assert body["domain"] == {"state": "elsewhere", "domain": "bot.example.com", "mx": ["mx.example.net"]}
+
+    def test_a_first_run_on_this_computer_is_offered_nothing(self, unlocked, monkeypatch):
+        asked = self._dns(monkeypatch)
+        _app, client = unlocked
+        assert client.get(self.ROUTE).json()["suggestion"]["state"] == "none"
+        assert asked == []
+
+    def test_a_rerun_behind_a_tunnel_offers_the_name_with_mail_in_front(
+        self, dirs, clock, monkeypatch, _every_module,
+    ):
+        asked = self._dns(monkeypatch)
+        _set_up(dirs, **{**_NATIVE_STACK, "hostname": "localhost:8181"},
+                public_hostname="istota.example.com", tunnel="cloudflare")
+        _app, client = _rerun(dirs, clock)
+        _unlock(client)
+        got = client.get(self.ROUTE).json()["suggestion"]
+        assert (got["state"], got["address"]) == ("offer", "istota@mail.istota.example.com")
+        assert asked == []
+
+    def test_a_rerun_with_an_address_is_offered_nothing_and_told_what_ends(
+        self, dirs, clock, monkeypatch, _every_module,
+    ):
+        self._dns(monkeypatch)
+        _set_up(dirs, **{
+            **_EMAIL_STACK, "hostname": "istota.example.com", "ingress": "direct",
+            "imap_user": "istota@bot.example.com", "bot_email": "istota@bot.example.com",
+        }, prior_mail_domain="bot.example.com", email_kept={"catchall_domain": True})
+        _app, client = _rerun(dirs, clock)
+        _unlock(client)
+
+        def ask(address):
+            return client.get(self.ROUTE, params={"address": address}).json()
+
+        assert ask("istota@bot.example.com")["suggestion"]["state"] == "none"
+        assert ask("istota@bot.example.com")["ends_catchall"] is False
+        assert ask("istota@other.example.com")["ends_catchall"] is True
+
+    def test_a_slow_lookup_leaves_the_server_answering(self, unlocked, monkeypatch):
+        """The lookup is off the event loop: another request is answered while it waits."""
+        import threading
+
+        from istota.mail import domain_dns
+
+        waiting, release = threading.Event(), threading.Event()
+
+        def slow():
+            waiting.set()
+            assert release.wait(10)
+            return domain_dns.DomainMail("none")
+
+        self._dns(monkeypatch, slow)
+        _app, client = unlocked
+        _draft(client, hostname="istota.example.com", ingress="direct")
+        answers = []
+        # One loop for both requests, as in the running server.
+        with client:
+            asking = threading.Thread(target=lambda: answers.append(client.get(self.ROUTE)))
+            asking.start()
+            try:
+                assert waiting.wait(10)
+                assert client.get("/istota/api/setup/state").status_code == 200
+                assert answers == []
+            finally:
+                release.set()
+                asking.join(10)
+        assert answers[0].json()["suggestion"]["state"] == "offer"
+
+    def test_a_port_that_is_none_is_said_in_plain_words(self, unlocked):
+        _app, client = unlocked
+        _draft(client, email_enabled=True, imap_port=0, smtp_port=70000)
+        assert _fields(_validate(client, "connections")) == [
+            ("imap_port", "Enter a port number, like 993."),
+            ("smtp_port", "Enter a port number, like 465."),
+        ]
+
+
 class TestTheSubscriptionToken:
     def test_the_web_setup_asks_for_the_token(self, unlocked):
         _app, client = unlocked

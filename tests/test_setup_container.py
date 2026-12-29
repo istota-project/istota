@@ -1742,6 +1742,16 @@ _FIRST_RUNS = [
         smtp_port=465, bot_email="bot@example.test", authserv_id="mx.example.test",
         caldav_url="https://dav.example.test", caldav_username="alice",
         caldav_password="dav-pass")),
+    ("email-provider-and-catchall-kept", dict(
+        hostname="bot.example.test", ingress="direct", claude_code_oauth_token="oauth-token",
+        email_enabled=True, email_provider="purelymail", imap_host="imap.purelymail.com",
+        imap_user="istota@bot.example.test", imap_password="imap-pass",
+        smtp_host="smtp.purelymail.com", smtp_port=465, bot_email="istota@bot.example.test",
+        prior_mail_domain="bot.example.test", email_kept={
+            "catchall_domain": True, "send_as": "header",
+            "alias": {"recipient_headers": ["X-Original-To"], "max_aliases_per_user": 50}})),
+    ("email-off-alias-kept", dict(
+        _LOCAL_TOKEN, email_kept={"alias": {"local_part_length": 16}})),
     ("developer-location-every-module-off", dict(
         hostname="localhost", ingress="local", claude_code_oauth_token="oauth-token",
         developer_enabled=True, gitlab_token="gitlab-token", github_token="github-token",
@@ -1891,6 +1901,212 @@ class TestARerunWritesWhatIsThere:
         written = tomllib.loads((tmp_path / "data" / "config" / "config.toml").read_text())
         assert written["providers"]["native"]["api_key"] == "rotated-key"
         assert _env((tmp_path / "vm" / ".env").read_text())["NGINX_PUBLISH"] == "127.0.0.1:9090:80"
+
+
+class TestTheMailboxQuestions:
+    """The provider, the ports and the address in the terminal, and what a
+    re-run keeps of `[email]`."""
+
+    @pytest.fixture(autouse=True)
+    def _clean(self, monkeypatch, _no_credentials_in_env):
+        monkeypatch.delenv("ISTOTA_SETUP_SHAPE", raising=False)
+
+    @staticmethod
+    def _dns(monkeypatch, **answers):
+        """What DNS says, by domain; any other name is a failed lookup."""
+        from istota.mail import domain_dns
+
+        asked = []
+
+        def lookup(name):
+            asked.append(name)
+            return domain_dns.DomainMail(**answers.get(name.replace(".", "_"), {"state": "failed"}))
+
+        monkeypatch.setattr(domain_dns, "lookup_domain_mail", lookup)
+        return asked
+
+    @staticmethod
+    def _email(tmp_path: Path) -> dict:
+        return tomllib.loads((tmp_path / "data" / "config" / "config.toml").read_text())["email"]
+
+    @staticmethod
+    def _asked(tmp_path: Path, answers: dict[str, str], *, hostname="istota.example.com", **kw):
+        """An interactive first run: `answers` by the start of the prompt, Enter to the rest."""
+        prompts: list[str] = []
+        said: list[str] = []
+
+        def ask(prompt: str) -> str:
+            prompts.append(prompt)
+            return next((value for part, value in answers.items() if prompt.startswith(part)), "")
+
+        code = setup_wizard.run_setup(
+            _bare_args(tmp_path, yes=False, user="alice", hostname=hostname, email=True, **kw),
+            input_fn=ask, getpass_fn=lambda _prompt: "", out=said.append,
+        )
+        assert code == 0
+        return prompts, "\n".join(said)
+
+    def test_a_provider_fills_the_servers_in_and_shows_its_steps(self, tmp_path, monkeypatch):
+        asked = self._dns(monkeypatch, istota_example_com={"state": "none"})
+        prompts, said = self._asked(tmp_path, {"Mail provider": "purelymail"})
+
+        assert "IMAP host [imap.purelymail.com]: " in prompts
+        assert "IMAP port [993]: " in prompts and "SMTP port [465]: " in prompts
+        assert "IMAP user [istota@istota.example.com]: " in prompts
+        assert "The bot's email address [istota@istota.example.com]: " in prompts
+        table = self._email(tmp_path)
+        assert table["provider"] == "purelymail" and table["smtp_port"] == 465
+        assert table["bot_email"] == table["imap_user"] == "istota@istota.example.com"
+        assert "catchall_domain" not in table
+
+        assert "https://purelymail.com/docs/routing" in said and "not documented" in said
+        assert "it has to be set up for Istota's domain first" in said
+        assert "Only for catch-all mode" in said and "Setup leaves catch-all mode off" in said
+        assert "Use it only if nobody else has mail at istota.example.com" in said
+        assert "use mail.istota.example.com in its place" in said
+        assert set(asked) == {"istota.example.com"}
+
+    def test_the_steps_for_catchall_come_after_the_heading_that_says_so(self):
+        from istota.mail.providers import get_provider
+
+        lines = setup_wizard.mail_provider_lines(get_provider("migadu"))
+        heading = next(i for i, line in enumerate(lines) if "Only for catch-all mode" in line)
+        assert any("/guides/catchall/" in line for line in lines[heading:])
+        assert not any("/guides/catchall/" in line for line in lines[:heading])
+        personal = "\n".join(setup_wizard.mail_provider_lines(get_provider("gmail")))
+        assert "Only for catch-all mode" not in personal and "A catch-all for the domain: no" in personal
+
+    def test_the_address_can_be_any_other(self, tmp_path, monkeypatch):
+        self._dns(monkeypatch, istota_example_com={"state": "none"},
+                  bot_example_com={"state": "mx", "mx": ("mx.example.net",)})
+        _prompts, said = self._asked(
+            tmp_path, {"Mail provider": "fastmail", "IMAP user": "istota@bot.example.com"})
+        assert self._email(tmp_path)["bot_email"] == "istota@bot.example.com"
+        assert "Warning: the MX of bot.example.com is mx.example.net" in said
+
+    def test_a_name_in_use_elsewhere_is_not_offered(self, tmp_path, monkeypatch):
+        self._dns(monkeypatch, istota_example_com={"state": "mx", "mx": ("mx.example.net",)})
+        prompts, said = self._asked(tmp_path, {"Mail provider": "fastmail"})
+        assert "IMAP user: " in prompts
+        assert "already has its mail at another server (mx.example.net)" in said
+
+    @pytest.mark.parametrize("answer, offered", [("y", True), ("", False)])
+    def test_an_mx_that_may_be_theirs_is_asked_about(self, tmp_path, monkeypatch, answer, offered):
+        self._dns(monkeypatch, istota_example_com={"state": "mx", "mx": ("mx.example.net",)})
+        prompts, said = self._asked(tmp_path, {"Is that the server the bot will use?": answer})
+        assert "already has a mail server: mx.example.net" in said
+        assert ("IMAP user [istota@istota.example.com]: " in prompts) is offered
+
+    def test_a_failed_lookup_says_so_and_offers_nothing(self, tmp_path):
+        prompts, said = self._asked(tmp_path, {})
+        assert "Could not check whether istota.example.com already has mail" in said
+        assert "IMAP user: " in prompts
+
+    def test_a_local_install_is_asked_as_before(self, tmp_path, monkeypatch):
+        asked = self._dns(monkeypatch)
+        prompts, said = self._asked(tmp_path, {}, hostname="localhost")
+        assert asked == [] and "Suggested address" not in said and "IMAP user: " in prompts
+
+    def test_a_rerun_with_an_address_is_offered_no_other(self, tmp_path, monkeypatch):
+        asked = self._dns(monkeypatch, bot_example_com={"state": "mx", "mx": ("mx.example.net",)})
+        TestARerunWritesWhatIsThere._first_run(tmp_path, dict(
+            hostname="istota.example.com", ingress="direct", claude_code_oauth_token="oauth-token",
+            email_enabled=True, imap_host="mail.example.net", imap_user="istota@bot.example.com",
+            bot_email="istota@bot.example.com"))
+        _prompts, said = self._asked(tmp_path, {})
+        assert "Suggested address" not in said and asked == ["bot.example.com"]
+        assert self._email(tmp_path)["bot_email"] == "istota@bot.example.com"
+
+    @pytest.mark.parametrize("name", ["imap_port", "smtp_port"])
+    @pytest.mark.parametrize("port", [0, 70000])
+    def test_a_port_that_is_none_is_refused(self, name, port):
+        a = ContainerAnswers(user_id="alice", email_enabled=True, **{name: port})
+        assert [e.field for e in setup_wizard.validate_container_answers(a)] == [name]
+        a.email_enabled = False
+        assert setup_wizard.validate_container_answers(a) == []
+
+    _KEPT = {
+        "catchall_domain": True, "send_as": "header",
+        "alias": {"recipient_headers": ["X-Original-To"], "reserved_local_parts": ["postmaster", "sales"]},
+    }
+
+    def _catchall_stack(self, tmp_path: Path) -> dict[str, bytes]:
+        return TestARerunWritesWhatIsThere._first_run(tmp_path, dict(
+            hostname="istota.example.com", ingress="direct", claude_code_oauth_token="oauth-token",
+            email_enabled=True, email_provider="migadu", imap_host="imap.migadu.com",
+            imap_user="istota@bot.example.com", smtp_host="smtp.migadu.com", smtp_port=465,
+            bot_email="istota@bot.example.com", prior_mail_domain="bot.example.com", email_kept=self._KEPT))
+
+    def test_two_reruns_leave_the_mailbox_settings_as_they_are(self, tmp_path):
+        """One pass can hide a value that is lost on the second."""
+        before = self._catchall_stack(tmp_path)
+        for _run in range(2):
+            assert setup_wizard.run_setup(_bare_args(tmp_path, yes=True), out=lambda *_: None) == 0
+            assert TestARerunWritesWhatIsThere._without_backups(_written(tmp_path)) == before
+        table = self._email(tmp_path)
+        assert table["provider"] == "migadu" and {name: table[name] for name in self._KEPT} == self._KEPT
+
+    def test_what_a_rerun_keeps_reaches_the_loader(self, tmp_path, monkeypatch):
+        self._catchall_stack(tmp_path)
+        text = (tmp_path / "data" / "config" / "config.toml").read_text()
+        email = _load(tmp_path, text, monkeypatch).email
+        assert email.catchall_domain is True and email.alias.recipient_headers == ["X-Original-To"]
+
+    @pytest.mark.parametrize("change", [
+        dict(bot_email="istota@other.example.com"), dict(imap_user="bot", bot_email="bot"),
+    ])
+    def test_another_mail_domain_ends_catchall_mode_and_says_so(self, tmp_path, change):
+        """The flag says every address at the domain is Istota's, which nobody
+        has said of the new one."""
+        self._catchall_stack(tmp_path)
+        said: list[str] = []
+        assert setup_wizard.run_setup(_bare_args(tmp_path, yes=True, **change), out=said.append) == 0
+        table = self._email(tmp_path)
+        assert "catchall_domain" not in table and "send_as" not in table
+        assert table["alias"] == self._KEPT["alias"]
+        assert "Catch-all mode is turned off" in "\n".join(said)
+
+    def test_another_address_at_the_same_domain_keeps_it(self, tmp_path):
+        self._catchall_stack(tmp_path)
+        said: list[str] = []
+        setup_wizard.run_setup(
+            _bare_args(tmp_path, yes=True, bot_email="Other@BOT.example.com"), out=said.append)
+        assert self._email(tmp_path)["catchall_domain"] is True
+        assert "Catch-all mode" not in "\n".join(said)
+
+    def test_an_address_the_kept_settings_reserve_is_refused(self, tmp_path):
+        """Written, it would stop the next re-run."""
+        self._catchall_stack(tmp_path)
+        with pytest.raises(setup_wizard.SetupError, match="reserved_local_parts holds 'sales'"):
+            setup_wizard.run_setup(
+                _bare_args(tmp_path, yes=True, bot_email="sales@bot.example.com"), out=lambda *_: None)
+
+    def test_a_provider_from_a_later_release_survives_a_rerun(self, tmp_path):
+        before = TestARerunWritesWhatIsThere._first_run(tmp_path, dict(
+            _LOCAL_TOKEN, email_enabled=True, email_provider="someone_new", imap_host="mail.example.net",
+            smtp_host="mail.example.net", imap_user="istota@bot.example.com", bot_email="istota@bot.example.com"))
+        for yes in (True, False):
+            assert setup_wizard.run_setup(
+                _bare_args(tmp_path, yes=yes), input_fn=lambda _p: "", getpass_fn=lambda _p: "",
+                out=lambda *_: None) == 0
+            assert TestARerunWritesWhatIsThere._without_backups(_written(tmp_path)) == before
+
+    def test_the_parser_has_the_flags(self, monkeypatch, capsys):
+        from istota import cli
+
+        seen = []
+        monkeypatch.setattr(setup_wizard, "run_setup", lambda args, **_kw: seen.append(args) or 0)
+        argv = ["istota", "setup", "--yes", "--email", "--email-provider", "purelymail",
+                "--imap-port", "1993", "--smtp-port", "2465"]
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as done:
+            cli.main()
+        assert done.value.code in (0, None)
+        assert (seen[0].email_provider, seen[0].imap_port, seen[0].smtp_port) == ("purelymail", 1993, 2465)
+        monkeypatch.setattr(sys, "argv", [*argv[:5], "nobody"])
+        with pytest.raises(SystemExit):
+            cli.main()
+        assert "self_hosted" in capsys.readouterr().err and len(seen) == 1
 
 
 #: A re-run's flags for each ingress that serves the install at its own name.

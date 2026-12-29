@@ -6281,9 +6281,17 @@ def build_parser() -> argparse.ArgumentParser:
     setup_parser.add_argument(
         "--no-email-login", action="store_true", help="Leave email sign-in off for the web UI",
     )
+    from .mail.providers import CLI_IDS  # noqa: PLC0415 - keep the import graph lean
+
+    setup_parser.add_argument(
+        "--email-provider", choices=CLI_IDS,
+        help="Who hosts the bot's mailbox (with --email); fills in the servers and ports known for it",
+    )
     setup_parser.add_argument("--imap-host", help="IMAP host (with --email)")
+    setup_parser.add_argument("--imap-port", type=int, help="IMAP port (with --email; default 993)")
     setup_parser.add_argument("--imap-user", help="IMAP user (with --email)")
     setup_parser.add_argument("--smtp-host", help="SMTP host (with --email)")
+    setup_parser.add_argument("--smtp-port", type=int, help="SMTP port (with --email; default 587)")
     setup_parser.add_argument("--bot-email", help="The bot's email address (with --email)")
     setup_parser.add_argument(
         "--authserv-id",

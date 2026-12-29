@@ -1,0 +1,400 @@
+[
+  {
+    "id": "self_hosted",
+    "name": "Self-hosted (Stalwart or another server)",
+    "steps": [
+      {
+        "id": "domain",
+        "text": "Add the domain to your server. In Stalwart: Management, Domains.",
+        "link": "https://stalw.art/docs/email/domains/",
+        "catchall_only": false
+      },
+      {
+        "id": "dns",
+        "text": "Publish its MX, SPF, DKIM and DMARC records. Stalwart lists them in the domain's zone file.",
+        "link": "https://stalw.art/docs/server/dns/records/",
+        "catchall_only": false
+      },
+      {
+        "id": "mailbox",
+        "text": "Create one account for the bot, with a password or an app password for IMAP and SMTP.",
+        "link": "https://stalw.art/docs/auth/accounts/user/",
+        "catchall_only": false
+      },
+      {
+        "id": "spam",
+        "text": "Turn off sorting into a spam folder for this mailbox where you can. Istota reads one folder, so when an expected mail is missing, look in the spam folder first.",
+        "link": "",
+        "catchall_only": false
+      },
+      {
+        "id": "catch_all",
+        "text": "Deliver every other address at the domain to that account. In Stalwart: set the domain's catch-all address to the bot's.",
+        "link": "https://stalw.art/docs/email/addresses/#catch-all-address",
+        "catchall_only": true
+      },
+      {
+        "id": "send_as",
+        "text": "Let that account send as other addresses at the domain. Stalwart's mustMatchSender, on by default, checks the envelope sender only, so another From address should be accepted. Changing the envelope sender too needs that check relaxed for the bot's account.",
+        "link": "https://stalw.art/docs/mta/inbound/auth/",
+        "catchall_only": true
+      }
+    ],
+    "imap_host": null,
+    "imap_port": null,
+    "imap_security": null,
+    "smtp_host": null,
+    "smtp_port": null,
+    "smtp_security": null,
+    "authserv_id": null,
+    "mx_names": [],
+    "recipient_headers": [],
+    "catch_all": "yes",
+    "subdomain": "yes",
+    "send_as": "unknown",
+    "own_domain": true,
+    "caveats": [
+      "You run the server, its DNS records and its deliverability."
+    ],
+    "website": "https://stalw.art/"
+  },
+  {
+    "id": "purelymail",
+    "name": "Purelymail",
+    "steps": [
+      {
+        "id": "domain",
+        "text": "Add the domain with Add New Domain, and publish the ownership TXT record it shows.",
+        "link": "https://purelymail.com/docs/domainDocs",
+        "catchall_only": false
+      },
+      {
+        "id": "dns",
+        "text": "Publish the MX, SPF, DKIM and DMARC records from the same page. For a subdomain, enter the subdomain wherever it says to leave the host empty.",
+        "link": "https://purelymail.com/docs/faq#subdomains",
+        "catchall_only": false
+      },
+      {
+        "id": "mailbox",
+        "text": "Create one user for the bot on the Users page. With two-factor authentication on, create an app password for it.",
+        "link": "https://purelymail.com/docs/users",
+        "catchall_only": false
+      },
+      {
+        "id": "spam",
+        "text": "Turn off sorting into a spam folder for this mailbox where you can. Istota reads one folder, so when an expected mail is missing, look in the spam folder first.",
+        "link": "https://purelymail.com/docs/spamFiltering",
+        "catchall_only": false
+      },
+      {
+        "id": "catch_all",
+        "text": "On the Routing page, add a rule for the domain that matches any address except valid user address and delivers to the bot's user.",
+        "link": "https://purelymail.com/docs/routing",
+        "catchall_only": true
+      },
+      {
+        "id": "send_as",
+        "text": "Purelymail does not document whether a user may send as other addresses.",
+        "link": "",
+        "catchall_only": true
+      }
+    ],
+    "imap_host": "imap.purelymail.com",
+    "imap_port": 993,
+    "imap_security": "tls",
+    "smtp_host": "smtp.purelymail.com",
+    "smtp_port": 465,
+    "smtp_security": "tls",
+    "authserv_id": null,
+    "mx_names": [
+      "mailserver.purelymail.com"
+    ],
+    "recipient_headers": [],
+    "catch_all": "yes",
+    "subdomain": "unknown",
+    "send_as": "unknown",
+    "own_domain": true,
+    "caveats": [
+      "Sends about 3,000 messages a day to addresses outside your account.",
+      "Its FAQ says a subdomain works like any other domain. It does not say whether that holds while the parent domain has its mail elsewhere."
+    ],
+    "website": "https://purelymail.com/pricing"
+  },
+  {
+    "id": "migadu",
+    "name": "Migadu",
+    "steps": [
+      {
+        "id": "domain",
+        "text": "Add the domain in the Migadu admin panel and prove that it is yours.",
+        "link": "https://www.migadu.com/guides/",
+        "catchall_only": false
+      },
+      {
+        "id": "dns",
+        "text": "Publish the MX, SPF, DKIM and DMARC records from the domain's DNS setup instructions in the admin panel.",
+        "link": "https://www.migadu.com/guides/",
+        "catchall_only": false
+      },
+      {
+        "id": "mailbox",
+        "text": "Create one mailbox for the bot. Its password works for IMAP and SMTP.",
+        "link": "https://www.migadu.com/guides/",
+        "catchall_only": false
+      },
+      {
+        "id": "spam",
+        "text": "Turn off sorting into a spam folder for this mailbox where you can. Istota reads one folder, so when an expected mail is missing, look in the spam folder first.",
+        "link": "",
+        "catchall_only": false
+      },
+      {
+        "id": "catch_all",
+        "text": "Open the catchall setting in the domain's submenu and enter the bot's mailbox.",
+        "link": "https://www.migadu.com/guides/catchall/",
+        "catchall_only": true
+      },
+      {
+        "id": "send_as",
+        "text": "Turn on Wildcard Sending for the bot's mailbox.",
+        "link": "https://www.migadu.com/guides/wildcard/",
+        "catchall_only": true
+      }
+    ],
+    "imap_host": "imap.migadu.com",
+    "imap_port": 993,
+    "imap_security": "tls",
+    "smtp_host": "smtp.migadu.com",
+    "smtp_port": 465,
+    "smtp_security": "tls",
+    "authserv_id": null,
+    "mx_names": [
+      "aspmx1.migadu.com",
+      "aspmx2.migadu.com"
+    ],
+    "recipient_headers": [],
+    "catch_all": "yes",
+    "subdomain": "unknown",
+    "send_as": "yes",
+    "own_domain": true,
+    "caveats": [
+      "Daily limits cover the whole account, incoming mail too: 200 in and 20 out on the Micro plan, 1,000 in and 100 out on Mini. Spam to a catch-all uses up the incoming limit."
+    ],
+    "website": "https://www.migadu.com/pricing/"
+  },
+  {
+    "id": "fastmail",
+    "name": "Fastmail",
+    "steps": [
+      {
+        "id": "domain",
+        "text": "Add the domain under Settings, Domains, with Use a domain you already own.",
+        "link": "https://www.fastmail.com/help/articles/360058753394/",
+        "catchall_only": false
+      },
+      {
+        "id": "dns",
+        "text": "Publish the MX, SPF, DKIM and DMARC records it lists.",
+        "link": "https://www.fastmail.com/help/articles/1500000280261/",
+        "catchall_only": false
+      },
+      {
+        "id": "mailbox",
+        "text": "Use one Fastmail user for the bot, with its address at the domain. Create an app password with mail access under Settings, Privacy & Security.",
+        "link": "https://www.fastmail.com/help/articles/360058752854/",
+        "catchall_only": false
+      },
+      {
+        "id": "spam",
+        "text": "Set the protection level to Off under Settings, Filters & rules, Spam protection. Istota reads one folder, so when an expected mail is missing, look in the spam folder first.",
+        "link": "https://www.fastmail.com/help/articles/1500000278142/",
+        "catchall_only": false
+      },
+      {
+        "id": "catch_all",
+        "text": "Create an alias with an asterisk (*) as its name at the domain, delivering to the bot's user.",
+        "link": "https://www.fastmail.com/help/articles/1500000277942/",
+        "catchall_only": true
+      },
+      {
+        "id": "send_as",
+        "text": "Fastmail documents sending from a catch-all alias in its web composer, not over SMTP.",
+        "link": "https://www.fastmail.com/help/articles/1500000277942/",
+        "catchall_only": true
+      }
+    ],
+    "imap_host": "imap.fastmail.com",
+    "imap_port": 993,
+    "imap_security": "tls",
+    "smtp_host": "smtp.fastmail.com",
+    "smtp_port": 465,
+    "smtp_security": "tls",
+    "authserv_id": null,
+    "mx_names": [
+      "in1-smtp.messagingengine.com",
+      "in2-smtp.messagingengine.com"
+    ],
+    "recipient_headers": [],
+    "catch_all": "yes",
+    "subdomain": "unknown",
+    "send_as": "unknown",
+    "own_domain": true,
+    "caveats": [
+      "Needs a plan with custom domains and app access. The Basic plan has neither."
+    ],
+    "website": "https://www.fastmail.com/pricing/"
+  },
+  {
+    "id": "google_workspace",
+    "name": "Google Workspace",
+    "steps": [
+      {
+        "id": "domain",
+        "text": "Add the domain in the Admin console and verify it.",
+        "link": "https://support.google.com/a/answer/60216",
+        "catchall_only": false
+      },
+      {
+        "id": "dns",
+        "text": "Publish the MX record, smtp.google.com, and set up SPF, DKIM and DMARC.",
+        "link": "https://support.google.com/a/answer/174125",
+        "catchall_only": false
+      },
+      {
+        "id": "mailbox",
+        "text": "Add a user for the bot, turn on 2-Step Verification for it, and create an app password.",
+        "link": "https://support.google.com/accounts/answer/185833",
+        "catchall_only": false
+      },
+      {
+        "id": "spam",
+        "text": "Turn off sorting into a spam folder for this mailbox where you can. Istota reads one folder, so when an expected mail is missing, look in the spam folder first.",
+        "link": "",
+        "catchall_only": false
+      },
+      {
+        "id": "catch_all",
+        "text": "In the Admin console, under Apps, Google Workspace, Gmail, Routing, add a routing rule for inactive and unrecognized accounts that replaces the recipient with the bot's address.",
+        "link": "https://support.google.com/a/answer/12943537",
+        "catchall_only": true
+      },
+      {
+        "id": "send_as",
+        "text": "Not checked for this list: whether Gmail keeps another From address sent over SMTP.",
+        "link": "",
+        "catchall_only": true
+      }
+    ],
+    "imap_host": "imap.gmail.com",
+    "imap_port": 993,
+    "imap_security": "tls",
+    "smtp_host": "smtp.gmail.com",
+    "smtp_port": 465,
+    "smtp_security": "tls",
+    "authserv_id": "mx.google.com",
+    "mx_names": [
+      "smtp.google.com"
+    ],
+    "recipient_headers": [],
+    "catch_all": "yes",
+    "subdomain": "unknown",
+    "send_as": "unknown",
+    "own_domain": true,
+    "caveats": [
+      "Istota signs in with an app password, which needs 2-Step Verification on the bot's account. An organization can turn app passwords off."
+    ],
+    "website": "https://workspace.google.com/pricing"
+  },
+  {
+    "id": "gmail",
+    "name": "Gmail (a personal account)",
+    "steps": [
+      {
+        "id": "mailbox",
+        "text": "Create a Google account for the bot alone, turn on 2-Step Verification, and create an app password.",
+        "link": "https://support.google.com/accounts/answer/185833",
+        "catchall_only": false
+      },
+      {
+        "id": "spam",
+        "text": "Turn off sorting into a spam folder for this mailbox where you can. Istota reads one folder, so when an expected mail is missing, look in the spam folder first.",
+        "link": "",
+        "catchall_only": false
+      }
+    ],
+    "imap_host": "imap.gmail.com",
+    "imap_port": 993,
+    "imap_security": "tls",
+    "smtp_host": "smtp.gmail.com",
+    "smtp_port": 465,
+    "smtp_security": "tls",
+    "authserv_id": "mx.google.com",
+    "mx_names": [],
+    "recipient_headers": [],
+    "catch_all": "no",
+    "subdomain": "no",
+    "send_as": "no",
+    "own_domain": false,
+    "caveats": [
+      "The domain is Google's, so catch-all mode is not possible. Users get plus addresses, like bot+name@gmail.com."
+    ],
+    "website": "https://support.google.com/mail/answer/7126229"
+  },
+  {
+    "id": "",
+    "name": "Other",
+    "steps": [
+      {
+        "id": "domain",
+        "text": "Add the domain at your provider and prove that it is yours.",
+        "link": "",
+        "catchall_only": false
+      },
+      {
+        "id": "dns",
+        "text": "Point the domain's MX at the provider, and publish the SPF, DKIM and DMARC records it gives you.",
+        "link": "",
+        "catchall_only": false
+      },
+      {
+        "id": "mailbox",
+        "text": "Create one mailbox for the bot, and a password for it that IMAP and SMTP accept.",
+        "link": "",
+        "catchall_only": false
+      },
+      {
+        "id": "spam",
+        "text": "Turn off sorting into a spam folder for this mailbox where you can. Istota reads one folder, so when an expected mail is missing, look in the spam folder first.",
+        "link": "",
+        "catchall_only": false
+      },
+      {
+        "id": "catch_all",
+        "text": "Send every other address at the domain to that mailbox.",
+        "link": "",
+        "catchall_only": true
+      },
+      {
+        "id": "send_as",
+        "text": "Let that mailbox send as other addresses at the domain, if the provider has a setting for it.",
+        "link": "",
+        "catchall_only": true
+      }
+    ],
+    "imap_host": null,
+    "imap_port": null,
+    "imap_security": null,
+    "smtp_host": null,
+    "smtp_port": null,
+    "smtp_security": null,
+    "authserv_id": null,
+    "mx_names": [],
+    "recipient_headers": [],
+    "catch_all": "unknown",
+    "subdomain": "unknown",
+    "send_as": "unknown",
+    "own_domain": true,
+    "caveats": [],
+    "website": ""
+  }
+]

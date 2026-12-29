@@ -27,6 +27,7 @@ access log is off and the request log names the path without its query.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import hmac
 import json
@@ -45,6 +46,7 @@ from starlette.background import BackgroundTask
 
 from istota import setup_wizard
 from istota.lib import local_models
+from istota.mail import providers as mail_providers
 from istota.setup_wizard import FieldError, PayloadError, SetupError
 
 from . import setup_checks
@@ -108,8 +110,8 @@ SETUP_STEPS: dict[str, tuple[str, ...]] = {
         "nextcloud_app_password", "talk_enabled", "user_id",
     ),
     "connections": (
-        "email_enabled", "imap_host", "imap_user", "imap_password", "smtp_host", "bot_email",
-        "authserv_id", "caldav_url", "caldav_username", "caldav_password",
+        "email_enabled", "email_provider", "imap_host", "imap_port", "imap_user", "imap_password",
+        "smtp_host", "smtp_port", "bot_email", "authserv_id", "caldav_url", "caldav_username", "caldav_password",
     ),
     "features": (*_MODULE_FIELDS, "profiles", "speech_model"),
     "vpn": (
@@ -221,6 +223,7 @@ class SetupState:
     #: that failed.
     model_lists: dict[str, list[dict]] = field(default_factory=dict)
     model_lists_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    mail_domain_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def request_exit(state: SetupState, code: int) -> None:
@@ -446,6 +449,12 @@ _WEB_MESSAGES: dict[str, str] = {
     "native_base_url": "Enter the service's address, starting with https://.",
     "native_model": "Enter a model name.",
     "native_api_key": "Enter your API key.",
+    "email_provider": "Choose who hosts the mailbox.",
+    "imap_port": "Enter a port number, like 993.",
+    "smtp_port": "Enter a port number, like 465.",
+    "bot_email": (
+        "Use another address: the settings this install keeps reserve the name before the @."
+    ),
     "authserv_id": "Enter only the name before the first semicolon, like mx.example.com.",
     "caldav_password": "Enter the calendar's password.",
     "profiles": "Choose from the features listed.",
@@ -747,6 +756,25 @@ async def _run_check(kind: str, a, browser_host: str, seconds: float) -> setup_c
         return setup_checks.CheckResult(False, setup_checks.timed_out_message(host, seconds))
 
 
+def _mail_domain_answer(state: SetupState, provider_id: str, address: str) -> dict:
+    """What the connections screen shows beside the bot's address. Blocking: it asks DNS."""
+    from istota.mail import domain_dns  # noqa: PLC0415
+
+    try:
+        a = _answers_for(state, state.draft)
+    except PayloadError as exc:
+        # An answer another screen refuses is no reason to say nothing here.
+        a = exc.answers or setup_wizard.ContainerAnswers()
+    name, tunnel = setup_wizard.mail_site(a)
+    answer = domain_dns.describe(
+        address=address, bot_email=state.prior.bot_email if state.prior is not None else "",
+        bot_name=a.bot_name, site_name=name, tunnel=tunnel, provider_id=provider_id,
+    )
+    after = dataclasses.replace(a, email_enabled=True, imap_user=address, bot_email=address)
+    answer["ends_catchall"] = setup_wizard.ends_catchall(after)
+    return answer
+
+
 def _prior_for_rerun(data_dir: Path, vm_dir: Path) -> setup_wizard.ContainerAnswers:
     """What a re-run starts from, or the reason it cannot start."""
     import tomli  # noqa: PLC0415
@@ -888,6 +916,7 @@ def create_setup_app(
                 }
                 for model in local_models.SPEECH_MODELS.values()
             ],
+            "mail_providers": mail_providers.as_dicts(),
             "speech_languages": list(local_models.COHERE_LANGUAGES.values()),
             "defaults": {
                 "bot_name": "Istota", "storage": "local", "profiles": ["browser"],
@@ -1027,6 +1056,13 @@ def create_setup_app(
                     provider, timeout=state.check_seconds,
                 )
             return {"models": state.model_lists[provider]}
+
+    @app.get("/istota/api/setup/mail-domain")
+    async def mail_domain(request: Request, provider: str = "", address: str = ""):
+        _require_session(state, request)
+        # One at a time: each holds a thread for as long as DNS takes.
+        async with state.mail_domain_lock:
+            return await asyncio.to_thread(_mail_domain_answer, state, provider[:64], address[:320])
 
     @app.post("/istota/api/setup/check/{kind}")
     async def check(kind: str, request: Request):
