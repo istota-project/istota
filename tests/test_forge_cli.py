@@ -5,6 +5,7 @@ round-trip live in test_forge_cli_exec.py, which drives real subprocesses.
 """
 
 import ast
+import itertools
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ from istota.sandbox.forge_cli import (
     EXIT_MISCONFIGURED,
     EXIT_NO_PROXY,
     EXIT_USAGE,
+    FORGE_GITEA,
     FORGE_GITHUB,
     FORGE_GITLAB,
     FORGES,
@@ -54,6 +56,8 @@ class TestForgeFromArgv0:
         ("glab", FORGE_GITLAB),
         ("/usr/local/bin/gh", FORGE_GITHUB),
         ("/tmp/x/.developer/glab", FORGE_GITLAB),
+        ("tea", FORGE_GITEA),
+        ("/usr/local/bin/tea", FORGE_GITEA),
         ("github-api", RETIRED),
         ("gitlab-api", RETIRED),
         ("/usr/local/bin/github-api", RETIRED),
@@ -69,7 +73,9 @@ class TestForgeTable:
         assert [(f.name, f.binary, f.label) for f in FORGES] == [
             (FORGE_GITLAB, "glab", "GitLab"),
             (FORGE_GITHUB, "gh", "GitHub"),
+            (FORGE_GITEA, "tea", "Gitea/Forgejo"),
         ]
+        assert FORGE_GITEA == "gitea"
 
     def test_every_forge_has_a_policy_and_a_name_it_is_called_by(self):
         """A row with no path rules would be a wrapper that refuses nothing."""
@@ -91,7 +97,7 @@ class TestMetaInvocation:
         [], ["--version"], ["-v"], ["--help"], ["-h"], ["help"], ["completion"],
     ])
     def test_meta(self, args):
-        assert is_meta_invocation(args) is True
+        assert is_meta_invocation(args, FORGE_GITHUB) is True
 
     @pytest.mark.parametrize("args", [
         ["pr", "--help"],       # already picked a subcommand
@@ -100,7 +106,24 @@ class TestMetaInvocation:
         ["repo", "view", "--help"],
     ])
     def test_not_meta(self, args):
-        assert is_meta_invocation(args) is False
+        assert is_meta_invocation(args, FORGE_GITHUB) is False
+
+    def test_h_is_help_for_tea_alone(self):
+        assert is_meta_invocation(["h", "api"], FORGE_GITEA) is True
+        assert is_meta_invocation(["h", "api"], FORGE_GITHUB) is False
+        assert is_meta_invocation(["h", "api"], FORGE_GITLAB) is False
+
+    @pytest.mark.parametrize("args", [
+        [], ["--help"], ["-h"], ["help"], ["--version"], ["-v"],
+    ])
+    def test_meta_for_tea(self, args):
+        assert is_meta_invocation(args, FORGE_GITEA) is True
+
+    @pytest.mark.parametrize("args", [
+        ["repos", "--help"], ["--version=false", "api"], ["-vvv"], ["whoami"],
+    ])
+    def test_not_meta_for_tea(self, args):
+        assert is_meta_invocation(args, FORGE_GITEA) is False
 
 
 # --------------------------------------------------------------------------- #
@@ -110,22 +133,22 @@ class TestMetaInvocation:
 
 class TestNormalizeArgs:
     def test_words_alone_carry_no_flags(self):
-        assert normalize_args(["pr", "create"]) == {}
+        assert normalize_args(["pr", "create"], FORGE_GITHUB) == {}
 
     def test_long_flag_with_separate_value(self):
-        assert normalize_args(["api", "--method", "DELETE", "/x"]) == {"method": ["DELETE"]}
+        assert normalize_args(["api", "--method", "DELETE", "/x"], FORGE_GITHUB) == {"method": ["DELETE"]}
 
     def test_long_flag_with_equals_value(self):
-        assert normalize_args(["api", "--method=DELETE", "/x"]) == {"method": ["DELETE"]}
+        assert normalize_args(["api", "--method=DELETE", "/x"], FORGE_GITHUB) == {"method": ["DELETE"]}
 
     def test_short_flag_with_separate_value(self):
-        assert normalize_args(["api", "-X", "DELETE", "/x"]) == {"X": ["DELETE"]}
+        assert normalize_args(["api", "-X", "DELETE", "/x"], FORGE_GITHUB) == {"X": ["DELETE"]}
 
     def test_short_flag_with_attached_value(self):
-        assert "DELETE" in normalize_args(["api", "-XDELETE", "/x"])["X"]
+        assert "DELETE" in normalize_args(["api", "-XDELETE", "/x"], FORGE_GITHUB)["X"]
 
     def test_clustered_short_flags(self):
-        flags = normalize_args(["pr", "list", "-abc"])
+        flags = normalize_args(["pr", "list", "-abc"], FORGE_GITHUB)
         # Both readings recorded: the attached-value one and the cluster one.
         assert "bc" in flags["a"]
         assert "" in flags["b"]
@@ -133,21 +156,21 @@ class TestNormalizeArgs:
 
     def test_short_flag_with_equals_value(self):
         """pflag reads `-X=DELETE` as the value `DELETE` (ISSUE-1154)."""
-        assert "DELETE" in normalize_args(["api", "-X=DELETE", "/x"])["X"]
+        assert "DELETE" in normalize_args(["api", "-X=DELETE", "/x"], FORGE_GITHUB)["X"]
 
     def test_every_position_in_a_cluster_may_carry_the_rest(self):
-        flags = normalize_args(["api", "-iXDELETE", "/x"])
+        flags = normalize_args(["api", "-iXDELETE", "/x"], FORGE_GITHUB)
         assert "XDELETE" in flags["i"]
         assert "DELETE" in flags["X"]
 
     def test_a_cluster_ending_in_a_valued_flag_takes_the_next_argument(self):
-        assert "DELETE" in normalize_args(["api", "-iX", "DELETE", "/x"])["X"]
+        assert "DELETE" in normalize_args(["api", "-iX", "DELETE", "/x"], FORGE_GITHUB)["X"]
 
     def test_valueless_long_flag(self):
-        assert normalize_args(["pr", "create", "--draft"]) == {"draft": [""]}
+        assert normalize_args(["pr", "create", "--draft"], FORGE_GITHUB) == {"draft": [""]}
 
     def test_double_dash_terminates(self):
-        assert normalize_args(["api", "--", "--method", "DELETE"]) == {}
+        assert normalize_args(["api", "--", "--method", "DELETE"], FORGE_GITHUB) == {}
 
 
 class TestRuleMatches:
@@ -182,9 +205,12 @@ class TestRuleMatches:
         ["--repo", "", "repo", "delete"],
         # `-` is a value, not a flag: `gh -b - secret set NAME` runs.
         ["-b", "-", "repo", "delete"],
+        # cobra's command lookup skips it, and it ends up as an operand.
+        ["-", "repo", "delete"],
+        ["repo", "-", "delete"],
     ])
     def test_reaches_the_verb(self, args):
-        assert rule_matches(args, self.DELETE) is True
+        assert rule_matches(args, self.DELETE, FORGE_GITHUB) is True
 
     @pytest.mark.parametrize("args", [
         [],
@@ -194,7 +220,8 @@ class TestRuleMatches:
         ["issue", "create", "--title", "repo", "--body", "delete"],
         ["search", "repo", "delete"],
         ["api", "/repos/repo/delete"],
-        ["-", "repo", "delete"],
+        ["-", "issue", "repo", "delete"],
+        ["repo", "view", "-", "delete"],
         # An attached value takes no further word, so `o/r` is the subcommand.
         ["--host=h", "o/r", "repo", "delete"],
         # `--` ends the flags, and what follows is operands.
@@ -202,29 +229,29 @@ class TestRuleMatches:
         ["--", "repo", "delete"],
     ])
     def test_does_not_reach_the_verb(self, args):
-        assert rule_matches(args, self.DELETE) is False
+        assert rule_matches(args, self.DELETE, FORGE_GITHUB) is False
 
     def test_a_flag_value_does_not_start_a_rule(self):
-        assert rule_matches(["issue", "create", "--label", "config"], ["config"]) is False
+        assert rule_matches(["issue", "create", "--label", "config"], ["config"], FORGE_GITHUB) is False
 
     def test_an_empty_rule_matches_nothing(self):
-        assert rule_matches(["repo", "delete"], []) is False
+        assert rule_matches(["repo", "delete"], [], FORGE_GITHUB) is False
 
     def test_a_cluster_may_take_the_word_after_it(self):
         """Accepted over-collection: `-Rg/p` may end in a valued flag."""
-        assert rule_matches(["-Rg/p", "ci", "view"], ["view"]) is True
-        assert rule_matches(["-Rg/p", "ci", "view"], ["ci", "view"]) is True
+        assert rule_matches(["-Rg/p", "ci", "view"], ["view"], FORGE_GITHUB) is True
+        assert rule_matches(["-Rg/p", "ci", "view"], ["ci", "view"], FORGE_GITHUB) is True
 
     def test_a_value_after_a_bare_flags_operand_may_complete_a_rule(self):
         """Accepted over-collection: without a flag table, `/x` may be
         `--paginate`'s value, which leaves `graphql` as the next word."""
         rule = ["api", "graphql"]
-        assert rule_matches(["api", "/x", "--jq", "graphql"], rule) is False
-        assert rule_matches(["api", "--paginate", "/x", "--jq", "graphql"], rule) is True
+        assert rule_matches(["api", "/x", "--jq", "graphql"], rule, FORGE_GITHUB) is False
+        assert rule_matches(["api", "--paginate", "/x", "--jq", "graphql"], rule, FORGE_GITHUB) is True
 
     def test_a_long_command_line_costs_nothing(self):
         args = ["repo"] + ["--flag", "repo"] * 5000 + ["delete"]
-        assert rule_matches(args, self.DELETE) is True
+        assert rule_matches(args, self.DELETE, FORGE_GITHUB) is True
 
 
 # --------------------------------------------------------------------------- #
@@ -458,6 +485,7 @@ class TestDeniedReason:
         ["api", "-f", "q=x", "--method=get", "/search/issues"],
         ["api", "-f=q=x", "-X=GET", "/search/issues"],
         ["api", "-XGET", "-f", "q=x", "/search/issues"],
+        ["-", "issue", "create", "--body", "delete"],
         ["api", "-iX", "GET", "-f", "q=x", "/search/issues"],
         ["api", "-i", "--silent", "-XHEAD", "-f", "q=x", "/search/issues"],
         ["api", "--input", "-", "-X", "GET", "/search/issues"],
@@ -479,6 +507,275 @@ class TestDeniedReason:
     def test_denied_reason_names_the_rule(self):
         reason = denied_reason(FORGE_GITHUB, ["repo", "delete", "x"], self._policy())
         assert reason == "repo delete"
+
+
+class TestTeaArguments:
+    """urfave/cli's reading of argv, each case run on tea 0.16.0."""
+
+    @pytest.mark.parametrize("args", [
+        ["api", "-method", "DELETE", "/x"],
+        ["api", "-method=DELETE", "/x"],
+        ["api", "--method", "DELETE", "/x"],
+        ["--", "api", "-method", "DELETE", "/x"],
+        ["api", "-include", "--", "-method", "DELETE", "/x"],
+        # The parser trims a token before it looks for a dash.
+        ["api", " --method", "DELETE", "/x"],
+        ["api", "-method\t", "DELETE", "/x"],
+        ["api", "--method=DELETE ", "/x"],
+    ])
+    def test_a_long_flag_in_every_spelling(self, args):
+        assert normalize_args(args, FORGE_GITEA)["method"] == ["DELETE"]
+
+    @pytest.mark.parametrize("args", [
+        ["api", "-X", "DELETE", "/x"],
+        ["api", "-X=DELETE", "/x"],
+        ["api", "--X", "DELETE", "/x"],
+        ["api", "-i", " -X", "DELETE", "/x"],
+    ])
+    def test_a_short_flag_in_every_spelling(self, args):
+        assert normalize_args(args, FORGE_GITEA)["X"] == ["DELETE"]
+
+    def test_several_letters_after_one_dash_are_not_a_cluster(self):
+        assert normalize_args(["api", "-XDELETE", "/x"], FORGE_GITEA) == {
+            "XDELETE": ["/x"],
+        }
+
+    def test_a_value_keeps_its_spaces(self):
+        flags = normalize_args(["issues", "create", "--title", " x "], FORGE_GITEA)
+        assert flags == {"title": [" x "]}
+
+    @pytest.mark.parametrize("args", [
+        ["--", "repos", "delete"],
+        ["repos", "--", "delete"],
+        ["repos", "--starred", "--", "delete"],
+        ["repos", "-O", "--", "delete"],
+        ["repos", "-O", "bot", "--starred", "delete"],
+        ["repos", "-O=bot", "delete"],
+        ["repos", " -O", "bot", "delete"],
+        ["repos", "-O", "--starred", "delete"],
+    ])
+    def test_reaches_the_verb(self, args):
+        assert rule_matches(args, ["repos", "delete"], FORGE_GITEA) is True
+
+    @pytest.mark.parametrize("args", [
+        ["repos", "list", "delete"],
+        ["repos", "foo", "--", "delete"],
+        ["foo", "repos", "delete"],
+        ["repos", " delete"],
+        ["repos", "del"],
+    ])
+    def test_does_not_reach_the_verb(self, args):
+        assert rule_matches(args, ["repos", "delete"], FORGE_GITEA) is False
+
+
+# The spec's table, written out: every alias of a group, then every alias of a
+# verb. Never derive this from the module's own lists.
+_TEA_REFUSED = [
+    ((("logins", "login", "logout"),), ()),
+    ((("admin", "a"),), ()),
+    ((("open", "o"),), ()),
+    ((("man",),), ()),
+    ((("ssh-keys", "ssh-key"),), ("add", "delete", "rm")),
+    (
+        (("actions", "action"), ("secrets", "secret")),
+        ("create", "add", "set", "delete", "remove", "rm"),
+    ),
+    (
+        (("actions", "action"), ("variables", "variable", "vars", "var")),
+        ("set", "create", "update", "delete", "remove", "rm"),
+    ),
+    (
+        (("actions", "action"), ("runs", "run")),
+        ("delete", "remove", "rm", "cancel"),
+    ),
+    (
+        (("webhooks", "webhook", "hooks", "hook"),),
+        ("create", "c", "delete", "rm", "update", "edit", "u"),
+    ),
+    (
+        (("repos", "repo"),),
+        ("delete", "rm", "edit", "e", "migrate", "m"),
+    ),
+    ((("releases", "release", "r"),), ("delete", "rm")),
+    (
+        (("releases", "release", "r"), ("assets", "asset", "a")),
+        ("delete", "rm"),
+    ),
+    (
+        (("organizations", "organization", "org"),),
+        ("create", "c", "delete", "rm"),
+    ),
+    (
+        (("branches", "branch", "b"),),
+        ("protect", "P", "unprotect", "U", "rename", "rn"),
+    ),
+    ((("pulls", "pull", "pr"),), ("clean", "review")),
+]
+
+
+def _tea_refused_commands():
+    commands = []
+    for groups, verbs in _TEA_REFUSED:
+        levels = [*groups, verbs] if verbs else list(groups)
+        commands += [list(words) for words in itertools.product(*levels)]
+    return commands
+
+
+class TestTeaPolicy:
+    def _reason(self, args):
+        return denied_reason(FORGE_GITEA, args, baseline_policy(FORGE_GITEA))
+
+    def test_the_table_is_the_whole_list(self):
+        listed = baseline_policy(FORGE_GITEA)["path_rules"]
+        assert sorted(listed) == sorted(_tea_refused_commands())
+        assert len(listed) == 202
+
+    @pytest.mark.parametrize("command", _tea_refused_commands(), ids=" ".join)
+    def test_every_alias_is_refused(self, command):
+        assert self._reason([*command, "x"]) == " ".join(command)
+        assert self._reason(["--", *command, "x"]) == " ".join(command)
+        assert self._reason(["-R", "origin", *command, "x"]) == " ".join(command)
+
+    @pytest.mark.parametrize("args", [
+        # Beside each refused group.
+        ["ssh-keys", "list"],
+        ["ssh-key", "ls"],
+        ["actions", "secrets", "list"],
+        ["action", "secret", "ls"],
+        ["actions", "variables", "list"],
+        ["actions", "vars"],
+        ["actions", "runs", "list", "--branch", "delete"],
+        ["actions", "runs", "view", "7"],
+        ["actions", "run", "logs", "7"],
+        ["actions", "workflows", "dispatch", "ci.yml", "--ref", "main"],
+        ["webhooks", "list"],
+        ["hooks", "ls"],
+        ["repos", "list"],
+        ["repos", "search", "delete"],
+        ["repos", "create", "--name", "delete"],
+        ["repo", "fork", "--repo", "acme/widget"],
+        ["repos", "acme/widget"],
+        ["releases", "create", "v1", "--title", "delete"],
+        ["releases", "edit", "v1"],
+        ["r", "assets", "list", "v1"],
+        ["r", "assets", "create", "v1", "a.tgz"],
+        ["organizations", "list"],
+        ["branches", "list"],
+        ["b", "ls"],
+        ["pulls", "create", "--title", "clean"],
+        ["pulls", "create", "--title", "t", "--head", "b", "--base", "main"],
+        ["pulls", "edit", "3", "--add-reviewers", "review"],
+        ["pulls", "merge", "--style", "squash", "3"],
+        ["pr", "review-comments", "3"],
+        ["pr", "approve", "3"],
+        ["pulls", "list", "--output", "json", "--fields", "index,title"],
+        ["issues", "create", "--title", "delete"],
+        ["issues", "close", "3"],
+        ["issues", "open", "3"],
+        ["comments", "add", "3", "admin"],
+        ["clone", "acme/widget"],
+        ["whoami"],
+        ["api", "/repos/search?q=delete"],
+        ["api", "/repos/{owner}/{repo}/commits/abc/status"],
+        ["api", "graphql"],
+        ["api", "-X", "GET", "-f", "q=x", "/repos/search"],
+        ["api", "/repos/search", "-method", "get", "-d", "{}"],
+        ["api", "-i", "-X", "GET", "-F", "q=1", "/repos/search"],
+        ["api", "-o", "out.json", "/repos/search"],
+    ])
+    def test_ordinary_commands_are_allowed(self, args):
+        assert self._reason(args) is None
+
+    @pytest.mark.parametrize("args,reason", [
+        (["api", "-X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["api", "-X=DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["api", "--X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["api", "--method", "PATCH", "/repos/o/r"], "api --method PATCH"),
+        (["api", "-method", "PUT", "/repos/o/r"], "api --method PUT"),
+        (["api", "/repos/o/r", "-method=post"], "api --method post"),
+        (["--", "api", "-X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["api", "-i", "--", "-X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["api", " -X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["api", "--include", "\u2003-X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        (["api", "-X", "GET", "-X", "DELETE", "/repos/o/r"], "api -X DELETE"),
+        # Accepted: `--` does end the flags here, so tea sends a GET.
+        (["api", "--", "/x", "-X", "DELETE"], "api -X DELETE"),
+    ])
+    def test_a_write_method_is_refused_in_every_spelling(self, args, reason):
+        assert self._reason(args) == reason
+
+    @pytest.mark.parametrize("flag,spelled", [
+        ("-d", "-d"), ("--data", "--data"), ("-data", "--data"),
+        ("-f", "-f"), ("--field", "--field"), ("-field", "--field"),
+        ("-F", "-F"), ("--Field", "--Field"), ("-Field", "--Field"),
+    ])
+    def test_a_body_is_a_write(self, flag, spelled):
+        reason = f"api {spelled} (a request body makes this a write)"
+        assert self._reason(["api", flag, "a=b", "/x"]) == reason
+        assert self._reason(["api", f"{flag}=a=b", "/x"]) == reason
+        assert self._reason(["api", f" {flag}", "a=b", "/x"]) == reason
+
+    @pytest.mark.parametrize("args", [
+        ["api", "-f", "a=b", "-f", "-X=GET", "/x"],
+        ["api", "-f", "a=b", "-o", "-X=GET", "/x"],
+        ["api", "-f", "a=b", "-o", " -X=GET", "/x"],
+        ["api", "-f", "a=b", "-o", "-X", "GET"],
+        # tea stops looking for flags at each of these words.
+        ["api", "/x", "-f", "a=b", "--", "-X", "GET"],
+        ["api", "/x", "-f", "a=b", " -- ", "-X", "GET"],
+        ["api", "/x", "-f", "a=b", "-", "-X", "GET"],
+        ["api", "/x", "-f", "a=b", "-1", "-X", "GET"],
+        ["api", "/x", "-f", "a=b", "help", "-X", "GET"],
+        ["api", "/x", "-f", "a=b", " h ", "-X", "GET"],
+    ])
+    def test_a_read_method_tea_does_not_see_waives_nothing(self, args):
+        """Each of these was seen to send a POST, bar the bare `-o -X GET`."""
+        assert self._reason(args) == (
+            "api -f (a request body makes this a write)"
+        )
+
+    @pytest.mark.parametrize("flag,spelled", [
+        ("--debug", "--debug"), ("-debug", "--debug"), ("--debug=false", "--debug"),
+        ("--vvv", "--vvv"), ("-vvv", "--vvv"), (" --debug", "--debug"),
+        ("--login", "--login"), ("-login=x", "--login"), ("-l", "-l"),
+        ("-l=x", "-l"), ("--l", "-l"), ("-l ", "-l"),
+    ])
+    def test_the_refused_flags_anywhere(self, flag, spelled):
+        assert self._reason([flag, "repos", "list"]) == spelled
+        assert self._reason(["repos", flag, "list"]) == spelled
+        assert self._reason(["repos", "list", flag, "x"]) == spelled
+        assert self._reason(["--", "repos", "list", flag]) == spelled
+        assert self._reason([flag, "x"]) == spelled
+
+    @pytest.mark.parametrize("args", [
+        ["repos", "list", "--limit", "5"],
+        ["repos", "list", "-lm", "5"],
+        ["issues", "create", "--labels", "debug"],
+        ["issues", "create", "--title", "login"],
+        ["issues", "list", "-L", "vvv"],
+    ])
+    def test_flags_that_only_look_like_the_refused_ones(self, args):
+        assert self._reason(args) is None
+
+    @pytest.mark.parametrize("forge", [FORGE_GITHUB, FORGE_GITLAB])
+    def test_the_other_two_refuse_no_flag_by_presence(self, forge):
+        policy = baseline_policy(forge)
+        assert policy["flag_rules"] == []
+        assert denied_reason(forge, ["issue", "list", "-l", "bug"], policy) is None
+        assert denied_reason(forge, ["repo", "view", "--debug"], policy) is None
+
+    def test_an_operator_entry_can_name_tea(self):
+        policy = build_policy(
+            FORGE_GITEA, extra_denied=["tea pulls merge"], permit=["tea repos edit"],
+        )
+        assert denied_reason(FORGE_GITEA, ["pulls", "merge", "3"], policy) == "pulls merge"
+        assert denied_reason(FORGE_GITEA, ["repos", "edit"], policy) is None
+        assert denied_reason(FORGE_GITEA, ["repo", "edit"], policy) == "repo edit"
+        other = build_policy(FORGE_GITHUB, extra_denied=["tea pulls merge"])
+        assert other == baseline_policy(FORGE_GITHUB)
+        assert unmatched_permits([FORGE_GITEA], ["tea repos edit", "tea repos nope"]) == [
+            "tea repos nope",
+        ]
 
 
 class TestBuildPolicy:
@@ -546,6 +843,38 @@ class TestLoadPolicy:
         path.write_text(content)
         policy = load_policy(str(path), FORGE_GITHUB)
         assert denied_reason(FORGE_GITHUB, ["repo", "delete", "x"], policy) is not None
+
+    def _load(self, tmp_path, forge, **changes):
+        section = {**build_policy(forge), "real_bin": "/from/the/file", **changes}
+        section = {k: v for k, v in section.items() if v is not None}
+        path = tmp_path / "policy.json"
+        path.write_text(json.dumps({forge: section}))
+        return load_policy(str(path), forge)
+
+    def test_flag_rules_are_read(self, tmp_path):
+        policy = self._load(tmp_path, FORGE_GITHUB, flag_rules=[{"flags": ["web", "w"]}])
+        assert policy["real_bin"] == "/from/the/file"
+        assert denied_reason(FORGE_GITHUB, ["pr", "view", "--web"], policy) == "--web"
+        assert denied_reason(FORGE_GITHUB, ["pr", "view"], policy) is None
+
+    @pytest.mark.parametrize("forge,expected", [
+        (FORGE_GITEA, [{"flags": ["debug", "vvv", "login", "l"]}]),
+        (FORGE_GITHUB, []),
+        (FORGE_GITLAB, []),
+    ])
+    def test_a_file_without_flag_rules_gets_the_baselines(self, tmp_path, forge, expected):
+        policy = self._load(tmp_path, forge, flag_rules=None)
+        assert policy["real_bin"] == "/from/the/file"
+        assert policy["flag_rules"] == expected
+
+    @pytest.mark.parametrize("bad", [
+        {}, "debug", ["debug"], [["debug"]], [{}], [{"flags": "debug"}],
+        [{"flags": []}], [{"flags": ["debug", 3]}], [{"flags": [""]}],
+    ])
+    def test_malformed_flag_rules_fall_back_to_the_baseline(self, tmp_path, bad):
+        policy = self._load(tmp_path, FORGE_GITEA, flag_rules=bad)
+        assert "real_bin" not in policy
+        assert denied_reason(FORGE_GITEA, ["--debug", "whoami"], policy) == "--debug"
 
     def test_missing_file_falls_back_to_baseline(self, tmp_path):
         policy = load_policy(str(tmp_path / "absent.json"), FORGE_GITHUB)
@@ -711,6 +1040,51 @@ class TestBuildInvocation:
         _, _, env = self._call(forge=FORGE_GITLAB)
         assert env["GLAB_CONFIG_DIR"] == "/tmp/cfg"
         assert "GH_CONFIG_DIR" not in env
+
+    def _tea(self, parent=None, token=SENTINEL, url="https://forge.example.com/git/"):
+        parent = {"PATH": "/usr/bin", "HOME": "/home/bot"} if parent is None else parent
+        return build_invocation(
+            FORGE_GITEA, ["pulls", "list"], parent, token,
+            "/usr/local/lib/istota_forge/tea", "/tmp/cfg", url,
+        )
+
+    def test_tea_gets_its_server_token_and_config_dir(self):
+        path, argv, env = self._tea()
+        assert path == "/usr/local/lib/istota_forge/tea"
+        assert argv == ["tea", "pulls", "list"]
+        assert env == {
+            "PATH": "/usr/bin", "HOME": "/home/bot",
+            "PAGER": "cat", "NO_COLOR": "1", "CLICOLOR": "0", "DO_NOT_TRACK": "1",
+            "GITEA_INSTANCE_URL": "https://forge.example.com/git",
+            "GITEA_TOKEN": SENTINEL,
+            "XDG_CONFIG_HOME": "/tmp/cfg",
+        }
+
+    def test_tea_help_carries_no_token(self):
+        _, _, env = self._tea(token=None, url="")
+        assert "GITEA_TOKEN" not in env
+        assert "GITEA_INSTANCE_URL" not in env
+        assert env["XDG_CONFIG_HOME"] == "/tmp/cfg"
+
+    def test_nothing_inherited_steers_tea(self):
+        planted = {
+            name: "planted" for name in (
+                "GITEA_TOKEN", "GITEA_INSTANCE_URL", "GITEA_INSTANCE_SSH_HOST",
+                "GITEA_INSTANCE_INSECURE", "GITEA_SERVER_URL", "GITEA_SERVER_TOKEN",
+                "GITEA_SERVER_USER", "GITEA_SERVER_PASSWORD", "TEA_USE_AGIT",
+                "ISTOTA_TEA_REAL", "GH_TOKEN", "XDG_CONFIG_HOME",
+            )
+        }
+        assert set(planted) <= set(_SCRUB)
+        _, _, env = self._tea(parent={"PATH": "/usr/bin", **planted}, token=None, url="")
+        assert env.pop("XDG_CONFIG_HOME") == "/tmp/cfg"
+        assert set(env) == {"PATH", "PAGER", "NO_COLOR", "CLICOLOR", "DO_NOT_TRACK"}
+
+    @pytest.mark.parametrize("forge", [FORGE_GITHUB, FORGE_GITLAB])
+    def test_the_other_two_get_nothing_of_teas(self, forge):
+        _, _, env = self._call(forge=forge, url="https://forge.example.com")
+        assert "XDG_CONFIG_HOME" not in env
+        assert not [name for name in env if name.startswith("GITEA_")]
 
     def test_returns_absolute_real_bin_and_preserved_args(self):
         path, argv, _ = self._call()
