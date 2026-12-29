@@ -88,12 +88,10 @@ class TestTheRecords:
         assert not mx_matches(get_provider(""), ["mx.example.net"])
 
     def test_the_frontends_copy_is_current(self):
-        """`ISTOTA_UPDATE_GOLDEN=1` writes it again."""
-        wanted = json.dumps(as_dicts(), indent=2, ensure_ascii=False) + "\n"
+        """`ISTOTA_UPDATE_GOLDEN=1` writes it again; run `npm run format` in `web/` after."""
         if os.environ.get("ISTOTA_UPDATE_GOLDEN"):
-            FIXTURE.parent.mkdir(parents=True, exist_ok=True)
-            FIXTURE.write_text(wanted)
-        assert FIXTURE.read_text() == wanted
+            FIXTURE.write_text(json.dumps(as_dicts(), indent=2, ensure_ascii=False) + "\n")
+        assert json.loads(FIXTURE.read_text()) == as_dicts()
 
 
 class TestChoosing:

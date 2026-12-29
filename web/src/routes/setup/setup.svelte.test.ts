@@ -21,9 +21,12 @@ import {
   putSetupDraft,
   validateSetupStep,
   checkSetupConnection,
+  getSetupMailDomain,
   getSetupModels,
   finishSetup,
   SetupApiError,
+  type MailDomainAnswer,
+  type MailProvider,
   type SetupDraft,
   type SetupDraftPatch,
   type SetupState,
@@ -31,6 +34,8 @@ import {
 import Page from './+page.svelte';
 import { browserNavigation } from '$lib/components/setup/finishing';
 import { answerFetch, STALLED } from '$lib/test/fetchAnswers';
+import { pickOption, selectName } from '$lib/test/select';
+import mailProviders from '$lib/mail/mailProviders.fixture.json';
 
 const MODELS = {
   anthropic: { base_url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-6' },
@@ -74,6 +79,17 @@ const SPEECH = {
   },
 };
 
+function mailAnswer(
+  suggestion: Partial<MailDomainAnswer['suggestion']> = {},
+  domain: Partial<MailDomainAnswer['domain']> = {},
+): MailDomainAnswer {
+  return {
+    suggestion: { state: 'none', address: '', domain: '', reason: '', mx: [], ...suggestion },
+    domain: { state: '', domain: '', mx: [], ...domain },
+    ends_catchall: false,
+  };
+}
+
 /** The server's draft, as `PUT /draft` keeps it: merged, credentials redacted. */
 let saved: Record<string, unknown> = {};
 function redacted(): SetupDraft {
@@ -111,6 +127,7 @@ beforeEach(() => {
   vi.mocked(getSetupDraft).mockResolvedValue({ draft: {} });
   vi.mocked(validateSetupStep).mockResolvedValue({ ok: true, fields: [] });
   vi.mocked(getSetupModels).mockResolvedValue([]);
+  vi.mocked(getSetupMailDomain).mockResolvedValue(mailAnswer());
   serveDraft();
 });
 
@@ -1367,6 +1384,162 @@ describe('the Email and calendar screen', () => {
 
     expect(await screen.findByText('Connect an email account')).toBeInTheDocument();
     expect(screen.queryByText('Connect a calendar')).toBeNull();
+  });
+});
+
+describe('who hosts the mailbox', () => {
+  const OFFER = {
+    state: 'offer',
+    reason: 'own_name',
+    domain: 'istota.example.com',
+    address: 'istota@istota.example.com',
+  } as const;
+
+  async function openEmail(draft: SetupDraft = {}, rerun = false) {
+    vi.mocked(getSetupState).mockResolvedValue({
+      ...state('open'),
+      rerun,
+      mail_providers: mailProviders as MailProvider[],
+    });
+    vi.mocked(getSetupDraft).mockResolvedValue({ draft });
+    saved = { ...draft };
+    __history.reset('/setup/?step=connections');
+    render(Page);
+    if (!draft.email_enabled)
+      await fireEvent.click((await screen.findAllByRole('button', { name: 'Add' }))[0]);
+    return screen.findByRole('button', { name: selectName('Who hosts the mailbox') });
+  }
+  const address = () => screen.getByLabelText(/^Email address/) as HTMLInputElement;
+
+  it('fills the servers in and shows what to set up, with links that open outside', async () => {
+    vi.mocked(checkSetupConnection).mockResolvedValue({ ok: true, warning: false, message: 'Ok.' });
+    const select = await openEmail();
+    expect(screen.queryByText(/What to set up/)).toBeNull();
+    await pickOption(select, 'Purelymail');
+
+    expect(screen.getByLabelText(/^Incoming mail server/)).toHaveValue('imap.purelymail.com');
+    expect(screen.getByLabelText(/^Incoming port/)).toHaveValue('993');
+    expect(screen.getByLabelText(/^Outgoing port/)).toHaveValue('465');
+    expect(screen.getByText('What to set up: Purelymail').closest('details')).toHaveProperty(
+      'open',
+      true,
+    );
+    expect(screen.getByText('Only for catch-all mode')).toBeInTheDocument();
+    expect(screen.getByText(/3,000 messages a day/)).toBeInTheDocument();
+    for (const link of screen.getAllByRole('link', { name: 'Instructions' })) {
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    }
+
+    await type(/^Email address/, 'istota@bot.example.com');
+    await type(/^Email password/, 'mail-password-1');
+    await next();
+    await screen.findByRole('heading', { name: 'Features' });
+    expect(saved).toMatchObject({
+      email_provider: 'purelymail',
+      imap_host: 'imap.purelymail.com',
+      smtp_host: 'smtp.purelymail.com',
+      smtp_port: 465,
+    });
+  });
+
+  it('has no catch-all steps for a personal Gmail account', async () => {
+    await pickOption(await openEmail(), /^Gmail/);
+    expect(screen.queryByText('Only for catch-all mode')).toBeNull();
+    expect(screen.getByLabelText(/^Mail server's authserv-id/)).toHaveValue('mx.google.com');
+  });
+
+  it('puts the suggested address in the field, and says what it takes', async () => {
+    vi.mocked(getSetupMailDomain).mockResolvedValue(mailAnswer(OFFER));
+    await openEmail();
+    await waitFor(() => expect(address()).toHaveValue('istota@istota.example.com'));
+    expect(screen.getByText(/only if nobody else has mail at/)).toBeInTheDocument();
+  });
+
+  it('replaces its own suggestion with the next provider, and never a typed address', async () => {
+    vi.mocked(getSetupMailDomain).mockResolvedValue(mailAnswer(OFFER));
+    const select = await openEmail();
+    await waitFor(() => expect(address()).toHaveValue('istota@istota.example.com'));
+    vi.mocked(getSetupMailDomain).mockResolvedValue(
+      mailAnswer({ state: 'elsewhere', domain: 'istota.example.com', mx: ['mx.example.net'] }),
+    );
+    await pickOption(select, 'Fastmail');
+    expect(await screen.findByText(/already has its mail at another server/)).toBeInTheDocument();
+    expect(address()).toHaveValue('');
+
+    await type(/^Email address/, 'istota@bot.example.com');
+    vi.mocked(getSetupMailDomain).mockResolvedValue(mailAnswer(OFFER));
+    await pickOption(select, 'Migadu');
+    await waitFor(() =>
+      expect(getSetupMailDomain).toHaveBeenLastCalledWith('migadu', 'istota@bot.example.com'),
+    );
+    expect(address()).toHaveValue('istota@bot.example.com');
+  });
+
+  it('asks before using a name whose mail server it cannot judge', async () => {
+    vi.mocked(getSetupMailDomain).mockResolvedValue(
+      mailAnswer({ ...OFFER, state: 'ask', reason: '', mx: ['mx.example.net'] }),
+    );
+    await openEmail();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Use this address' }));
+    expect(address()).toHaveValue('istota@istota.example.com');
+  });
+
+  it('warns about a typed domain whose mail goes elsewhere, and lets it be checked again', async () => {
+    const elsewhere = mailAnswer(
+      {},
+      { state: 'elsewhere', domain: 'bot.example.com', mx: ['mx.example.net'] },
+    );
+    await openEmail();
+    vi.mocked(getSetupMailDomain).mockResolvedValue(elsewhere);
+    await type(/^Email address/, 'istota@bot.example.com');
+    await fireEvent.change(address());
+    expect(await screen.findByText(/goes to mx.example.net, which is not/)).toBeInTheDocument();
+
+    vi.mocked(getSetupMailDomain).mockResolvedValue(
+      mailAnswer({}, { state: 'ok', domain: 'bot.example.com', mx: [] }),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    await waitFor(() => expect(screen.queryByText(/which is not/)).toBeNull());
+  });
+
+  it('says so when the check itself fails', async () => {
+    vi.mocked(getSetupMailDomain).mockRejectedValue(new Error('gone'));
+    await openEmail();
+    expect(await screen.findByText('Could not check the mail domain.')).toBeInTheDocument();
+    expect(address()).toHaveValue('');
+  });
+
+  it('does not send a port that is no number', async () => {
+    await openEmail();
+    await type(/^Incoming port/, 'imaps');
+    await next();
+    expect(await screen.findByText('Enter a port number.')).toBeInTheDocument();
+    expect(putSetupDraft).not.toHaveBeenCalled();
+  });
+
+  it('says in a re-run that another domain, or no email, ends catch-all mode', async () => {
+    vi.mocked(getSetupMailDomain).mockImplementation(async (_provider, asked) => ({
+      ...mailAnswer(),
+      ends_catchall: !asked.endsWith('@bot.example.com'),
+    }));
+    const kept = {
+      email_enabled: true,
+      email_provider: 'migadu',
+      imap_user: 'istota@bot.example.com',
+      bot_email: 'istota@bot.example.com',
+      imap_host: 'imap.migadu.com',
+    };
+    await openEmail(kept, true);
+    await waitFor(() => expect(getSetupMailDomain).toHaveBeenCalled());
+    expect(screen.queryByText(/turns catch-all mode off/)).toBeNull();
+    // Folded away in a re-run, since the provider was set up long ago.
+    expect(screen.getByText('What to set up: Migadu').closest('details')).toHaveProperty(
+      'open',
+      false,
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByText(/turns catch-all mode off/)).toBeInTheDocument();
   });
 });
 

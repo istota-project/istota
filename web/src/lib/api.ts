@@ -872,6 +872,7 @@ export interface AdminConfigView {
   secrets: ConfigSecretFile[];
   /** Null when the catalogue could not be read; model fields are then text. */
   model_catalogue?: ConfigModelCatalogue | null;
+  mail_providers?: MailProvider[];
   /** `candidates`: every user with a live sign-in identity, who may be picked. */
   admins: { users: string[]; candidates?: string[]; read_only_reason: string | null };
   /** The server's limit on a backup's configuration, in UTF-8 bytes counting
@@ -8379,6 +8380,68 @@ export function search(
 // page, and report into a connectivity store the setup page never starts.
 
 /** `configured` is the normal web app's answer: there is nothing to set up. */
+export type MailCapability = 'yes' | 'no' | 'unknown';
+
+export interface MailProviderStep {
+  id: string;
+  text: string;
+  link: string;
+  catchall_only: boolean;
+}
+
+/** One record of `src/istota/mail/providers.py`. A server is null where the
+ *  provider is the operator's own or nobody confirmed it. */
+export interface MailProvider {
+  id: string;
+  name: string;
+  steps: MailProviderStep[];
+  imap_host: string | null;
+  imap_port: number | null;
+  imap_security: string | null;
+  smtp_host: string | null;
+  smtp_port: number | null;
+  smtp_security: string | null;
+  authserv_id: string | null;
+  mx_names: string[];
+  recipient_headers: string[];
+  catch_all: MailCapability;
+  subdomain: MailCapability;
+  send_as: MailCapability;
+  own_domain: boolean;
+  caveats: string[];
+  website: string;
+}
+
+export interface MailSuggestion {
+  state: 'offer' | 'ask' | 'elsewhere' | 'failed' | 'none';
+  address: string;
+  domain: string;
+  reason: '' | 'own_name' | 'matches' | 'no_mail' | 'tunnel' | 'cname';
+  mx: string[];
+}
+
+export interface MailDomainCheck {
+  state: '' | 'ok' | 'elsewhere' | 'mx' | 'none' | 'no_mail' | 'cname' | 'failed';
+  domain: string;
+  mx: string[];
+}
+
+/** What DNS says about the bot's mail domain (`mail/domain_dns.describe`). */
+export interface MailDomainAnswer {
+  suggestion: MailSuggestion;
+  domain: MailDomainCheck;
+  /** Setup only: this address turns an install's catch-all mode off. */
+  ends_catchall?: boolean;
+}
+
+function mailDomainQuery(provider: string, address: string): string {
+  return `/mail-domain?${new URLSearchParams({ provider, address })}`;
+}
+
+export function getAdminMailDomain(provider: string, address: string): Promise<MailDomainAnswer> {
+  return apiFetch<MailDomainAnswer>(`/admin/config${mailDomainQuery(provider, address)}`);
+}
+
 export type SetupPhase = 'locked' | 'open' | 'finishing' | 'configured';
 
 export interface SetupSenderCheck {
@@ -8409,6 +8472,7 @@ export interface SetupState {
   memory_total_mib?: number;
   /** The built-in speech models, the default first, and the languages they know. */
   speech_models?: SetupSpeechModel[];
+  mail_providers?: MailProvider[];
   speech_languages?: string[];
   defaults?: {
     bot_name: string;
@@ -8592,6 +8656,11 @@ export async function getSetupModels(
 ): Promise<SetupModelInfo[]> {
   const { models } = await setupFetch<{ models: SetupModelInfo[] }>(`/models?provider=${provider}`);
   return Array.isArray(models) ? models.filter((m) => typeof m?.id === 'string') : [];
+}
+
+/** What DNS says about the bot's address; the install's name is the saved draft's. */
+export function getSetupMailDomain(provider: string, address: string): Promise<MailDomainAnswer> {
+  return setupFetch(mailDomainQuery(provider, address));
 }
 
 /** A live test of what the saved draft would write; it takes no body. */

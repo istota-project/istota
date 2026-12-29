@@ -53,9 +53,7 @@
     "subdomain": "yes",
     "send_as": "unknown",
     "own_domain": true,
-    "caveats": [
-      "You run the server, its DNS records and its deliverability."
-    ],
+    "caveats": ["You run the server, its DNS records and its deliverability."],
     "website": "https://stalw.art/"
   },
   {
@@ -106,9 +104,7 @@
     "smtp_port": 465,
     "smtp_security": "tls",
     "authserv_id": null,
-    "mx_names": [
-      "mailserver.purelymail.com"
-    ],
+    "mx_names": ["mailserver.purelymail.com"],
     "recipient_headers": [],
     "catch_all": "yes",
     "subdomain": "unknown",
@@ -168,10 +164,7 @@
     "smtp_port": 465,
     "smtp_security": "tls",
     "authserv_id": null,
-    "mx_names": [
-      "aspmx1.migadu.com",
-      "aspmx2.migadu.com"
-    ],
+    "mx_names": ["aspmx1.migadu.com", "aspmx2.migadu.com"],
     "recipient_headers": [],
     "catch_all": "yes",
     "subdomain": "unknown",
@@ -230,18 +223,13 @@
     "smtp_port": 465,
     "smtp_security": "tls",
     "authserv_id": null,
-    "mx_names": [
-      "in1-smtp.messagingengine.com",
-      "in2-smtp.messagingengine.com"
-    ],
+    "mx_names": ["in1-smtp.messagingengine.com", "in2-smtp.messagingengine.com"],
     "recipient_headers": [],
     "catch_all": "yes",
     "subdomain": "unknown",
     "send_as": "unknown",
     "own_domain": true,
-    "caveats": [
-      "Needs a plan with custom domains and app access. The Basic plan has neither."
-    ],
+    "caveats": ["Needs a plan with custom domains and app access. The Basic plan has neither."],
     "website": "https://www.fastmail.com/pricing/"
   },
   {
@@ -292,9 +280,7 @@
     "smtp_port": 465,
     "smtp_security": "tls",
     "authserv_id": "mx.google.com",
-    "mx_names": [
-      "smtp.google.com"
-    ],
+    "mx_names": ["smtp.google.com"],
     "recipient_headers": [],
     "catch_all": "yes",
     "subdomain": "unknown",

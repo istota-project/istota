@@ -8063,6 +8063,19 @@ async def admin_config(_: dict = Depends(_require_admin)):
     return _no_store(view)
 
 
+@api_router.get("/admin/config/mail-domain")
+async def admin_config_mail_domain(provider: str = "", address: str = "", _: dict = Depends(_require_admin)):
+    """The address to suggest for a bot without one, and where DNS sends mail
+    for the domain of ``address``, which the editor may not have applied yet."""
+    from istota.mail import domain_dns
+
+    return _no_store(await asyncio.to_thread(
+        domain_dns.describe, address=address[:320], bot_email=_config.email.bot_email,
+        bot_name=_config.bot_name, site_name=_config.site.link_hostname, tunnel=_config.site.tunnel,
+        provider_id=provider[:64],
+    ))
+
+
 # The web process's start time, for the config editor: after a change is
 # applied the page waits for this to pass the request's `finished_at`, so it
 # never reports the state from before the restart as the result.

@@ -6231,6 +6231,24 @@ function mockAdminConfigBase() {
         ],
       },
       {
+        key: 'email',
+        label: '[email]',
+        fields: [
+          f('enabled', false, 'bool'),
+          f('provider', '', 'str'),
+          f('imap_host', '', 'str'),
+          f('imap_port', 993, 'int'),
+          f('imap_security', '', 'str'),
+          f('imap_user', '', 'str'),
+          f('smtp_host', '', 'str'),
+          f('smtp_port', 587, 'int'),
+          f('smtp_security', '', 'str'),
+          f('bot_email', '', 'str'),
+          f('authserv_id', '', 'str'),
+          f('catchall_domain', false, 'bool'),
+        ],
+      },
+      {
         key: 'sms',
         label: '[sms]',
         fields: [
@@ -6477,6 +6495,8 @@ const MOCK_READ_ONLY: Record<string, string> = {
   'web.session_secret_key': 'Rotating it ends every session mid-apply. It stays a host action.',
 };
 const MOCK_CHOICES: Record<string, string[]> = {
+  'email.imap_security': ['', 'tls', 'starttls'],
+  'email.smtp_security': ['', 'tls', 'starttls'],
   'logging.output': ['console', 'file', 'both'],
   'logging.level': ['DEBUG', 'INFO', 'WARNING', 'ERROR'],
   'web.token_storage': ['encrypted', 'plaintext'],
@@ -6542,6 +6562,8 @@ const MOCK_FILE_CREDENTIALS: Record<string, string> = {
   'brain.native.api_key': 'istota_brain_native_api_key',
 };
 const MOCK_DOCS: Record<string, string> = {
+  'email.provider':
+    'Who hosts the mailbox. It decides which setup steps are shown; Istota connects to the servers below.',
   'logging.level': 'Minimum level written to the log.',
   'brain.native.base_url': 'An OpenAI-compatible endpoint the native brain talks to.',
   bot_name: 'The name the bot answers to and signs with.',
@@ -6676,6 +6698,7 @@ function mockAdminConfig() {
     has_comments: state.hasComments,
     raw_toml: mockRawToml(sections),
     model_catalogue: mockConfigCatalogue(),
+    mail_providers: mockMailProviders(),
     secrets: [
       ...Object.entries(MOCK_FILE_CREDENTIALS).map(([key, name]) => {
         const set =
@@ -7598,6 +7621,10 @@ function configEditorHandler({ url, method, body }: MockReq): unknown | undefine
     };
   }
   if (url === '/istota/api/admin/config' && method === 'GET') return mockAdminConfig();
+  if (url.startsWith('/istota/api/admin/config/mail-domain?') && method === 'GET') {
+    const saved = mockConfigEditor.values.get(JSON.stringify(['email', 'bot_email']));
+    return mockMailDomain(url, MOCK_SITE_NAME, String(saved ?? ''));
+  }
   if (url === '/istota/api/admin/config/preview' && method === 'POST') {
     return mockConfigPreview(body);
   }
@@ -9567,6 +9594,73 @@ const MOCK_SPEECH_LANGUAGES =
   'Arabic Chinese Dutch English French German Greek Italian Japanese Korean Polish Portuguese Spanish Vietnamese'.split(
     ' ',
   );
+/**
+ * What DNS says about a mail domain, by the domain's first label, on the setup
+ * page and on Admin, Configuration: `mine.` (the chosen provider's MX),
+ * `elsewhere.` (another's), `nomail.` (a null MX), `cname.`, `failed.` and
+ * `tunnel.` (as the install's name). Any other domain has no MX.
+ *
+ * The install's name is the setup page's Web address answer, or
+ * `VITE_MOCK_SITE_NAME` (`istota.example.com` unset) on the Configuration page
+ * and in a re-run. `VITE_MOCK_SETUP_MAIL=catchall`, with a re-run, is an
+ * install in catch-all mode, which another mail domain ends.
+ */
+const MOCK_SITE_NAME = process.env.VITE_MOCK_SITE_NAME ?? 'istota.example.com';
+const MOCK_SETUP_CATCHALL = MOCK_SETUP_RERUN && process.env.VITE_MOCK_SETUP_MAIL === 'catchall';
+const MOCK_CATCHALL_ADDRESS = 'istota@mine.example.com';
+
+function mockMailProviders(): any[] {
+  const path = resolve(__mockDir, 'src/lib/mail/mailProviders.fixture.json');
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function mockMailDomain(url: string, name: string, savedAddress: string) {
+  const query = new URL(url, 'http://localhost').searchParams;
+  const provider = mockMailProviders().find((p) => p.id === (query.get('provider') ?? ''));
+  const known = (provider?.mx_names ?? []) as string[];
+  const lookup = (domain: string) => {
+    const label = domain.split('.')[0];
+    if (label === 'mine') return { state: 'mx', mx: known.length ? known : ['mx.example.com'] };
+    if (label === 'elsewhere') return { state: 'mx', mx: ['mx1.example.net', 'mx2.example.net'] };
+    if (label === 'nomail') return { state: 'no_mail', mx: [] };
+    if (label === 'cname') return { state: 'cname', mx: [] };
+    if (label === 'failed') return { state: 'failed', mx: [] };
+    return { state: 'none', mx: [] as string[] };
+  };
+  const mine = (mx: string[]) => mx.some((host) => known.includes(host));
+
+  const nothing = { state: 'none', address: '', domain: '', reason: '', mx: [] as string[] };
+  const offer = (domain: string, reason: string, mx: string[] = [], state = 'offer') => ({
+    state,
+    address: `istota@${domain}`,
+    domain,
+    reason,
+    mx,
+  });
+  let suggestion: Record<string, unknown> = nothing;
+  if (!savedAddress && name.includes('.') && provider?.own_domain !== false) {
+    const found = lookup(name);
+    if (name.startsWith('tunnel.')) suggestion = offer(`mail.${name}`, 'tunnel');
+    else if (found.state === 'failed') suggestion = { ...nothing, state: 'failed', domain: name };
+    else if (found.state === 'cname') suggestion = offer(`mail.${name}`, 'cname');
+    else if (found.state === 'no_mail') suggestion = offer(name, 'no_mail');
+    else if (found.state === 'none') suggestion = offer(name, 'own_name');
+    else if (!known.length) suggestion = offer(name, '', found.mx, 'ask');
+    else if (mine(found.mx)) suggestion = offer(name, 'matches', found.mx);
+    else suggestion = { ...nothing, state: 'elsewhere', domain: name, mx: found.mx };
+  }
+
+  const domain = (query.get('address') ?? '').split('@')[1] ?? '';
+  let check = { state: '', domain: '', mx: [] as string[] };
+  if (domain.includes('.') && provider?.own_domain !== false) {
+    const found = lookup(domain);
+    const state =
+      found.state === 'mx' && known.length ? (mine(found.mx) ? 'ok' : 'elsewhere') : found.state;
+    check = { state, domain, mx: found.mx };
+  }
+  return { suggestion, domain: check };
+}
+
 const mockSetup = {
   unlocked: false,
   finished: false,
@@ -9593,6 +9687,20 @@ const mockSetup = {
         vpn_countries: ['Poland'],
         vpn_private_key: '',
         ...mockSpeechDraft,
+        ...(MOCK_SETUP_CATCHALL
+          ? {
+              email_enabled: true,
+              email_provider: 'migadu',
+              imap_host: 'imap.migadu.com',
+              imap_port: 993,
+              imap_user: MOCK_CATCHALL_ADDRESS,
+              imap_password: 'mock',
+              smtp_host: 'smtp.migadu.com',
+              smtp_port: 465,
+              bot_email: MOCK_CATCHALL_ADDRESS,
+              authserv_id: '',
+            }
+          : {}),
       }
     : mockSpeechDraft) as Record<string, unknown>,
 };
@@ -10999,6 +11107,7 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
         { name: 'cohere-nano', download_mb: 528, memory_gb: 1.1 },
       ],
       speech_languages: MOCK_SPEECH_LANGUAGES,
+      mail_providers: mockMailProviders(),
       defaults: {
         bot_name: 'Istota',
         storage: 'local',
@@ -11058,6 +11167,20 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
             { id: 'claude-sonnet-4-6', input_price: 3, output_price: 15 },
           ],
     };
+  if (route === '/mail-domain' && method === 'GET') {
+    const typed = mockSetup.draft.ingress === 'local' ? '' : String(mockSetup.draft.hostname ?? '');
+    const answer = mockMailDomain(
+      url,
+      MOCK_SETUP_RERUN ? MOCK_SITE_NAME : typed,
+      MOCK_SETUP_CATCHALL ? MOCK_CATCHALL_ADDRESS : '',
+    );
+    const address = new URL(url, 'http://localhost').searchParams.get('address') ?? '';
+    return {
+      ...answer,
+      ends_catchall:
+        MOCK_SETUP_CATCHALL && address.split('@')[1] !== MOCK_CATCHALL_ADDRESS.split('@')[1],
+    };
+  }
   if (route === '/validate' && method === 'POST') {
     const fields = mockSetupErrors(String(body?.step ?? ''));
     return { ok: fields.length === 0, fields };

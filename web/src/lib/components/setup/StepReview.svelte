@@ -1,6 +1,7 @@
 <script lang="ts">
-  import type { SetupModelDefaults, SetupSenderCheck } from '$lib/api';
+  import type { MailProvider, SetupModelDefaults, SetupSenderCheck } from '$lib/api';
   import { Button } from '@minot/ui';
+  import { findProvider } from '$lib/mail/mailProviders';
   import {
     VPN_PARTS,
     VPN_PROVIDERS,
@@ -37,6 +38,7 @@
     rerun?: boolean;
     /** A re-run: what the config does with mail from the user's own address. */
     senderCheck?: SetupSenderCheck;
+    mailProviders?: MailProvider[];
   }
 
   let {
@@ -48,6 +50,7 @@
     onEdit,
     rerun = false,
     senderCheck,
+    mailProviders = [],
   }: Props = $props();
 
   // A Finish reached without passing Features keeps its defaults.
@@ -153,7 +156,12 @@
 
     const connections: Row[] = [];
     if (draft.flag('email_enabled', false)) {
+      const provider = draft.text('email_provider');
       connections.push(
+        {
+          label: 'Mail provider',
+          value: findProvider(mailProviders, provider)?.name ?? (provider || 'Other'),
+        },
         { label: 'Email', value: `${draft.text('imap_user')} on ${draft.text('imap_host')}` },
         { label: 'Email password', value: secret('imap_password') },
         {

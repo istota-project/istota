@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { CircleDashed, Lock } from '@lucide/svelte';
   import type {
     AdminConfigField,
@@ -41,8 +42,12 @@
     problem?: string;
     /** The view's model catalogue; without it a model field is plain text. */
     catalogue?: ConfigModelCatalogue | null;
+    /** What a `choice` option reads as, where that is not its value. */
+    choiceLabels?: Record<string, string>;
     onOp: (op: ConfigOp | null, path: string[]) => void;
     onSecret: (name: string, value: string | null) => void;
+    /** Under the control, for a field with more to say than its hint. */
+    children?: Snippet;
   }
 
   let {
@@ -53,8 +58,10 @@
     editable,
     problem,
     catalogue = null,
+    choiceLabels = {},
     onOp,
     onSecret,
+    children,
   }: Props = $props();
 
   // What the admin typed into a number or list input, held while it does not
@@ -91,7 +98,7 @@
   let selectOptions = $derived(
     (field.choices ?? []).map((choice) => ({
       value: choice,
-      label: choice === '' ? '(none)' : choice,
+      label: choiceLabels[choice] ?? (choice === '' ? '(none)' : choice),
     })),
   );
 
@@ -384,6 +391,7 @@
   {#if editable && field.read_only_reason && !shownSecret}
     <p class="caption field-note">{field.read_only_reason}</p>
   {/if}
+  {#if children}<div class="field-extra">{@render children()}</div>{/if}
 </div>
 
 <style>
@@ -418,6 +426,11 @@
     max-width: 60ch;
   }
 
+  .field-extra {
+    margin-top: var(--space-2);
+    max-width: 36rem;
+  }
+
   /* Every control-column item that is not itself a control takes the
      control's height as a floor, centred in it, so it lines up with the
      label and the meta buttons as an input would. */
@@ -437,7 +450,8 @@
     }
 
     /* Under the control, in its column, not under the label. */
-    .field-note {
+    .field-note,
+    .field-extra {
       margin-left: calc(var(--field-label-width) + var(--space-3));
     }
   }
