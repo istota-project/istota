@@ -11,6 +11,13 @@
 # Needs node and npm on the host, uv, and Docker. Refuses anything but an exact
 # version on the 7.x line or later: 6.7.x has no PN to LID mapping, and a range
 # would let npm pick the version (.claude/rules/whatsapp.md, Residuals).
+#
+# A release less than 7 days old fails with npm's ETARGET, "No matching version
+# found", because of min-release-age in docker/whatsapp-baileys/.npmrc. To take
+# an urgent fix sooner, lift the wait for that run (it is lifted for every
+# package the run resolves, not only Baileys):
+#
+#   npm_config_min_release_age=0 scripts/bump-baileys.sh 7.0.1
 set -euo pipefail
 
 PACKAGE="@whiskeysockets/baileys"
