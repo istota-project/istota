@@ -102,7 +102,7 @@ class TestTheQuestionReachesThem:
         (mail,) = sent
         assert mail.to == (ALICE,)
         assert "https://bot.example.com/istota" in mail.body
-        assert "bell" in mail.body and "Confirm" in mail.body
+        assert "bell at the top: Approve runs it, Decline cancels it." in mail.body
         assert "Subject: Dentist" in mail.body
         assert "Book the dentist" not in mail.body, "the held text stays out"
         assert "Reply 'yes'" not in mail.body, "a mailed answer is not accepted here"

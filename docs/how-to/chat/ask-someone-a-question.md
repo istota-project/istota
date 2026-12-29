@@ -22,7 +22,7 @@ To choose how it reaches them, say so: "ask bob on WhatsApp whether he is free".
 
 ## Check the question before it goes out
 
-Most questions wait for you. The bot shows who gets it, where, and the exact words. Press Confirm, or send `!confirm`. If you asked by SMS, approve it under the bell or in another private chat.
+Most questions wait for you. The bot shows who gets it, where, and the exact words. Press Approve, or send `!confirm`. If you asked by SMS, approve it under the bell or in another private chat.
 
 **A simple question can go out without this step.** If you name the person and the bot does nothing else first, it is sent at once. To see the words first, ask the bot to write the question and show it to you, and to send nothing yet.
 

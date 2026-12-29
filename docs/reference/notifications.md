@@ -21,13 +21,15 @@ The bell is at the top right on every page. The number is the count of open item
 
 Choose an item for its full text and all its buttons. Dismiss is there for items without a button, and for some with one, such as those of an assignment. If the same thing happens again, a dismissed item comes back. Titles and texts can hold words from outside, such as a mail's subject. They are shown as plain text, and buttons lead only to pages of Istota.
 
+An approval shows the request and what the bot says it will do. Open leads to the rest of the answer. When the request may be about the text above it, such as "Shall I send this?" under a draft, or no conversation shows the question, the item has the end of the answer too. "…" marks where text was left out.
+
 ## Sources
 
 The category is its name in Settings > Notifications.
 
 | Category | Source | What it is | Buttons | Closes when |
 |---|---|---|---|---|
-| Approvals | `confirmation` | A task that waits for your approval: held mail from an unknown sender, or a question of the bot | Confirm, Discard. For a relay question, a post to a room and a guest's answer, Open and Discard | It is answered, or times out |
+| Approvals | `confirmation` | A task that waits for your approval: held mail from an unknown sender, or a question of the bot | Approve, Decline, Open. For a relay question, a post to a room and a guest's answer, Open and Decline | It is answered, or times out |
 | Draft replies | `outbound_draft` | A mail that is held before it is sent | Send, Discard, Open | It is sent or discarded |
 | Questions from others | `relay_question` | A [question](relay.md) from another user | Open chat, for a question in a room | It is answered, expires, fails or is cancelled |
 | Relayed messages | `message_relay` | News of a question that you asked | | You see it, or the answer reaches you |

@@ -453,6 +453,10 @@ class TestTheBellCardWithoutAPreviewRoom:
         assert confirm.endpoint == f"/chat/tasks/{ident}/confirm/{digest}"
         assert SAFE_PATH_RE.match(confirm.endpoint)
         assert confirm.to_dict()["detail_only"] is True
+        assert (confirm.label, actions["discard"].label) == ("Approve", "Decline")
+        assert actions["discard"].endpoint == f"/chat/tasks/{ident}/cancel"
+        assert "Approve approves exactly the preview below." not in item.body
+        assert "You approve exactly the preview below." in item.body
         assert actions["discard"].detail_only is False
         # The whole approval document, fenced: the post itself is in it.
         assert "UNTRUSTED APPROVAL PREVIEW" in item.body

@@ -147,7 +147,7 @@ def trace_with_gate(
     key of that row (`private_replies.question_key`), which pairs the two.
 
     ``preview`` marks a prompt that is a hold's preview and not the model's
-    answer, for :func:`card_question`.
+    answer, for :func:`card_parts`.
     """
     prior = _trace_entries(prior_trace) or []
     cut = 0
@@ -219,22 +219,32 @@ def gates_of(execution_trace: str | None) -> list[dict]:
             if isinstance(e, dict) and e.get("type") == GATE_TRACE_TYPE]
 
 
-def card_question(text: str, *, action: str | None, preview: bool) -> str | None:
-    """The end of ``text`` that belongs in the approval card, or None for all
-    of it. A park stores the whole answer, and only its request is a question.
+def card_parts(text: str, *, action: str | None, preview: bool) -> dict[str, str]:
+    """What of ``text`` belongs in the approval card, or ``{}`` for all of it.
+    A park stores the whole answer, and only its request is a question.
 
-    ``""`` where the answer asks nothing in words and ``action`` says what was
-    asked for. A ``preview`` is never cut: it holds a message somebody wrote,
-    whose own words must not decide what the card shows of it.
+    ``question`` is the request, ``""`` where the answer asks nothing in words
+    and ``action`` says what was asked for. ``sources`` is the source list
+    under it, where there is one: ``text`` ends in the two of them, and the
+    list is drawn with the answer above the card. A ``preview`` is never cut:
+    it holds a message somebody wrote, whose own words must not decide what the
+    card shows of it.
     """
-    from istota.lib.approval_question import asking_part
+    from istota.lib.approval_question import asking_span
 
     if preview or text == PRIVATE_GATE_TEXT:
-        return None
-    asking = asking_part(text)
-    if asking is None:
-        return "" if action else None
-    return None if asking.strip() == text.strip() else asking
+        return {}
+    span = asking_span(text, action)
+    if span is None:
+        return {"question": ""} if action else {}
+    start, end = span
+    question = text[start:end]
+    if question.strip() == text.strip():
+        return {}
+    parts = {"question": question}
+    if end < len(text):
+        parts["sources"] = text[end:]
+    return parts
 
 
 def gate_record(gate: dict) -> dict:
@@ -585,7 +595,7 @@ def answered_by_text(conn, task: db.Task) -> str | None:
 
 
 def preview_confirm_digest(conn, task: db.Task) -> str | None:
-    """The digest a Confirm for ``task`` carries when no private room shows its
+    """The digest an approval of ``task`` carries when no private room shows its
     preview (#633): a relay hold with a preview to show and no
     `private_replies.preview_rooms`. The bell and the chat card both post it to
     `/chat/tasks/{id}/confirm/{digest}`, which refuses it once the preview has

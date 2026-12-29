@@ -280,6 +280,164 @@ class TestConfirmationResolver:
         _held_task(conn, "Two files match.\n\nShall I delete them?")
         assert _only_item(config, conn).body == "Two files match.\nShall I delete them?"
 
+    def _asked_in_a_room(self, conn, answer, action=None, **gate):
+        """A park its room shows, with the gate entry the scheduler stores."""
+        task_id = _held_task(conn, answer)
+        _room_with_turn(conn, task_id)
+        conn.execute(
+            "UPDATE tasks SET execution_trace = ? WHERE id = ?",
+            (confirmations.trace_with_gate(None, "[]", prompt=answer, action=action, **gate),
+             task_id))
+        return task_id
+
+    LONG = "\n\n".join(f"Finding {n}: the guide moved." for n in range(100))
+    SOURCES = "Sources:\n- [Guide](https://example.com/guide)\n- [Notes](https://example.com/n)"
+    FILE_ASK = "Want me to file the guide move and the two bumps as issues?"
+    FILE_ACTION = "File the guide move and the two bumps as issues"
+
+    @pytest.mark.parametrize("sources", ["", f"\n\n{SOURCES}",
+                                         "\n\n" + SOURCES.replace(":\n", ":\n\n")])
+    def test_the_bell_shows_the_request_and_not_the_answer(self, config, conn, sources):
+        """#1545"""
+        self._asked_in_a_room(
+            conn, f"{self.LONG}\n\n{self.FILE_ASK}{sources}", self.FILE_ACTION)
+        assert _only_item(config, conn).body == (
+            f"…\n{self.FILE_ASK}\n\nApproval asked for: {self.FILE_ACTION}")
+
+    def test_a_request_that_names_its_action_needs_no_declared_one(self, config, conn):
+        self._asked_in_a_room(conn, f"{self.LONG}\n\n{self.FILE_ASK}")
+        assert _only_item(config, conn).body == f"…\n{self.FILE_ASK}"
+
+    def test_an_answer_that_asks_nothing_leaves_the_declared_action(self, config, conn):
+        self._asked_in_a_room(conn, self.LONG, self.FILE_ACTION)
+        assert _only_item(config, conn).body == (
+            f"…\n\nApproval asked for: {self.FILE_ACTION}")
+
+    def test_with_neither_the_text_is_the_answers_end(self, config, conn):
+        self._asked_in_a_room(conn, self.LONG)
+        body = _only_item(config, conn).body
+        assert body.startswith("…\n") and body.endswith("Finding 99: the guide moved.")
+
+    @pytest.mark.parametrize("ask, action", [
+        ("Shall I send this to Bob?", None),
+        ("Shall I send this to Bob?", "Send the email to Bob"),
+        ("Okay to go ahead?", "Publish the notice"),
+        ("Should I proceed?", None),
+        ("Please confirm.", None),
+        ("Would you like me to delete these?", None),
+        ("Shall I send it to Bob? I'd leave the rest as it is.", None),
+        ("Shall I send this?\n\nI'd leave the rest as it is.", None),
+        ("", "Send the email to Bob"),
+        ("Want me to tell Bob?", "Respond to Bob"),
+        ("Shall I run the command?", "Run the clean-up command"),
+        ("Want me to delete them?", "Delete the finished files in Projects/"),
+        ("Shall I clear the folder?", "Delete the files listed above"),
+        ("Soll ich das an Bob schicken?", "Nachricht an Bob schicken"),
+        ("Shall I send this reply to Bob?\n\n> Is the heater fixed?", None),
+        ("Shall I send this with the signature below?\n\nAlice", None),
+        ("I'll send the reply above. Want me to archive the thread?", None),
+    ])
+    def test_what_the_request_leaves_to_the_text_above_is_shown(
+        self, config, conn, ask, action,
+    ):
+        """The user would approve a mail, or a list, that the bell does not show."""
+        draft = "Hi Bob,\n\nThe heater is broken and the bill is 90."
+        self._asked_in_a_room(conn, f"{draft}\n\n{ask}".strip(), action)
+        body = _only_item(config, conn).body
+        assert "The heater is broken and the bill is 90." in body
+        assert ask.splitlines()[0] in body if ask else True
+
+    def test_a_question_above_the_last_one_is_shown_too(self, config, conn):
+        """The yes is not limited to the last of two questions."""
+        self._asked_in_a_room(
+            conn, "Shall I book the hotel for 400?\n\nShall I cancel the flight?")
+        assert "book the hotel for 400" in _only_item(config, conn).body
+
+    @pytest.mark.parametrize("ask, kept", [
+        ("Shall I save these to your reading list?", True),
+        ("Shall I subscribe you to both?", True),
+        ("Shall I send this to Bob?", False),
+    ])
+    def test_a_source_list_the_request_can_mean_stays(self, config, conn, ask, kept):
+        self._asked_in_a_room(conn, f"I read the guide.\n\n{ask}\n\n{self.SOURCES}")
+        body = _only_item(config, conn).body
+        assert "I read the guide." in body and ask in body
+        assert ("example.com/guide" in body) is kept
+
+    @pytest.mark.parametrize("lead, ask", [
+        ("I read the thread.\n\n", "Please confirm this letter to Bob:"),
+        ("", "Shall I send this to Bob?"),
+    ])
+    def test_a_draft_under_the_request_is_cut_at_its_end(self, config, conn, lead, ask):
+        draft = "\n\n".join(f"Line {n} of the letter." for n in range(100))
+        self._asked_in_a_room(conn, f"{lead}{ask}\n\n{draft}")
+        body = _only_item(config, conn).body
+        assert body.startswith(f"…\n{ask}\nLine 0 " if lead else f"{ask}\nLine 0 ")
+        assert body.endswith("\n…") and len(body) < 1600
+        assert "I read the thread." not in body
+
+    @pytest.mark.parametrize("under", ["> A line of the letter.", "A line of the letter."])
+    def test_a_draft_that_can_be_an_aside_is_shown_with_the_text_above(
+        self, config, conn, under,
+    ):
+        self._asked_in_a_room(
+            conn, f"I read the thread.\n\nShall I send this to Bob?\n\n{under}")
+        body = _only_item(config, conn).body
+        assert body.startswith("I read the thread.\nShall I send this to Bob?\n")
+        assert "A line of the letter." in body
+
+    def test_a_short_draft_under_the_request_stays_with_its_source_list(self, config, conn):
+        self._asked_in_a_room(
+            conn, f"Read it.\n\nPlease confirm this post:\n\nIt moved.\n\n{self.SOURCES}")
+        body = _only_item(config, conn).body
+        assert body.startswith("…\nPlease confirm this post:\nIt moved.\nSources:\n")
+        assert "example.com/n" in body
+
+    def test_a_question_closing_a_long_paragraph_survives_the_cap(self, config, conn):
+        self._asked_in_a_room(
+            conn, f"Read it.\n\n{'word ' * 1000}end. {self.FILE_ASK}")
+        assert _only_item(config, conn).body.endswith(self.FILE_ASK)
+
+    def test_a_park_no_room_shows_keeps_the_longer_text(self, config, conn):
+        """The bell is the only place its question is."""
+        _held_task(conn, f"{self.LONG}\n\n{self.FILE_ASK}\n\n{self.SOURCES}")
+        item = _only_item(config, conn)
+        assert "open" not in {a.id for a in item.actions}
+        assert item.body.startswith("…\n") and item.body.endswith(self.FILE_ASK)
+        assert "Finding 99" in item.body
+
+    def test_a_thread_room_that_does_not_show_the_question_keeps_it_too(
+        self, config, conn, monkeypatch,
+    ):
+        """Open leads to the mail there, not to what the bot asked (#665)."""
+        self._asked_in_a_room(conn, f"{self.LONG}\n\n{self.FILE_ASK}")
+        monkeypatch.setattr("istota.rooms.scopes.is_email_thread_room", lambda *a: True)
+        item = _only_item(config, conn)
+        assert "open" in {a.id for a in item.actions}
+        assert "Finding 99" in item.body
+
+    def test_a_preview_is_shown_whole_with_its_source_list(self, config, conn):
+        text = f"Post this in Planning?\n\n{self.LONG}\n\nShall I add it?\n\n{self.SOURCES}"
+        self._asked_in_a_room(conn, text, preview=True)
+        body = _only_item(config, conn).body
+        assert body.startswith("Post this in Planning?\nFinding 0:")
+        assert "Sources:" in body and "example.com/n" in body
+
+    def test_the_buttons_carry_the_cards_names(self, config, conn):
+        task_id = _held_task(conn)
+        assert [(a.id, a.label, a.endpoint) for a in _only_item(config, conn).actions] == [
+            ("confirm", "Approve", f"/chat/tasks/{task_id}/confirm"),
+            ("discard", "Decline", f"/chat/tasks/{task_id}/cancel"),
+        ]
+
+    def test_held_mail_keeps_its_text(self, config, conn):
+        text = f"Email from x@example.invalid\n\nShall I add it?\n\n{self.SOURCES}"
+        task_id = _held_task(conn, text)
+        _room_with_turn(conn, task_id)
+        confirmation_source.write(
+            conn, "alice", task_id=task_id, title="email from x", held_mail=True)
+        assert _only_item(config, conn).body == confirmation_source.body_for(text)
+
     def test_open_leads_to_the_turn_that_asked(self, config, conn):
         """#1526: the approval is read with the conversation it came from."""
         task_id = _held_task(conn)

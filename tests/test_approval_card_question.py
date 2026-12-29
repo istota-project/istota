@@ -31,8 +31,17 @@ ASK = (
 )
 
 
+SOURCES = (
+    "Sources:\n- [Guide](https://example.com/guide)\n- [Notes](https://example.com/notes), May"
+)
+
+
+def _parts(text, action=None, preview=False):
+    return confirmations.card_parts(text, action=action, preview=preview)
+
+
 def _cut(text, action=None, preview=False):
-    return confirmations.card_question(text, action=action, preview=preview)
+    return _parts(text, action, preview).get("question")
 
 
 class TestTheCut:
@@ -83,8 +92,76 @@ class TestTheCut:
         assert prose_paragraphs(part)[0] == ASK
 
 
+class TestTheSourceList:
+    """It says where the answer came from, so it is drawn with the answer."""
+
+    @pytest.mark.parametrize("sources", [
+        SOURCES, SOURCES.replace("Sources:\n", "Sources:\n\n"),
+        SOURCES.replace("Sources:", "## Sources\n"), f"{SOURCES}\n",
+    ])
+    @pytest.mark.parametrize("lead", ["", LEAD])
+    def test_the_list_under_the_request_is_not_in_the_card(self, lead, sources):
+        text = f"{lead}{ASK}\n\n{sources}"
+        parts = _parts(text)
+        assert parts == {"question": ASK, "sources": f"\n\n{sources}"}
+        assert text.endswith(parts["question"] + parts["sources"])
+
+    def test_a_link_titled_as_the_question_does_not_move_the_cut(self):
+        text = "Edits.\n\nShall I send it?\n\nSources:\n- [Shall I send it?](https://example.com/q)"
+        assert _parts(text)["question"] == "Shall I send it?"
+
+    @pytest.mark.parametrize("under", [
+        # A draft put up for approval can end on a list of its own.
+        f"A line of the letter.\n\n{SOURCES}",
+        f"> A line of the letter.\n\n{SOURCES}",
+        f"```\nrm old.log\n```\n\n{SOURCES}",
+        # And one can stand under the list.
+        f"{SOURCES}\n\n> A line of the letter.",
+        f"{SOURCES}\n\n```\nrm old.log\n```",
+        f"{SOURCES}\n\nA closing word.",
+        "Sources:\n- Bob, by phone\n- the Acme file",
+        "Sources disagree on this.",
+        # Links with no such label can be what the request is about.
+        "- [One](https://example.com/1)\n- [Two](https://example.com/2)",
+        "Links:\n- [One](https://example.com/1)",
+    ])
+    def test_anything_else_under_the_request_stays_in_the_card(self, under):
+        parts = _parts(f"Edits.\n\nShall I send this to Bob?\n\n{under}")
+        assert parts == {"question": f"Shall I send this to Bob?\n\n{under}"}
+
+    @pytest.mark.parametrize("ask, action", [
+        ("Shall I delete these links?", None),
+        ("Shall I publish the following?", None),
+        ("Please confirm:", None),
+        ("Okay to go ahead?", "Save the three sources to the reading list"),
+    ])
+    def test_a_list_the_request_is_about_stays_in_the_card(self, ask, action):
+        parts = _parts(f"Edits.\n\n{ask}\n\n{SOURCES}", action)
+        assert parts == {"question": f"{ask}\n\n{SOURCES}"}
+
+    def test_a_list_in_the_middle_of_the_answer_moves_nothing(self):
+        assert _parts(f"Edits.\n\n{SOURCES}\n\n{ASK}") == {"question": ASK}
+
+    def test_a_preview_keeps_its_list(self):
+        assert _parts(f"Post this?\n\n{SOURCES}", preview=True) == {}
+
+
 @_needs_web_deps
 class TestWhereItIsRead:
+    async def test_the_source_list_comes_beside_the_question(self, client):  # noqa: F811
+        cookies = await _login(client, "alice")
+        text = f"{LEAD}{ASK}\n\n{SOURCES}"
+        with db.get_db(_mod()._config.db_path) as conn:
+            room = _private(conn)
+            ident = _park(conn, room.token, text=text)
+            _say(conn, room.token, ident)
+            db.append_task_event(conn, ident, "confirmation", {"prompt": text})
+        segment = (await _messages(client, cookies, room))[-1]["segments"][-1]
+        frame = _mod()._load_task_events(ident, 0, "alice")[-1]["payload"]
+        for carrier in (segment, frame):
+            assert (carrier["question"], carrier["sources"]) == (ASK, f"\n\n{SOURCES}")
+        assert segment["text"] == frame["prompt"] == text
+
     async def test_every_stage_of_a_turn_cuts_it_alike(self, client):  # noqa: F811
         cookies = await _login(client, "alice")
         text = LEAD + ASK

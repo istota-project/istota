@@ -171,7 +171,7 @@ class TestTheSchedulerPark:
         assert rows[0]["last_delivered_at"] is not None, rows[0]
 
         # The bell renders the model's question, rendered by `question_for`, with
-        # Confirm, Discard and Open to the mail's turn in the thread room; not
+        # Approve, Decline and Open to the mail's turn in the thread room; not
         # the note shape `deliver_private` was given.
         result = stack.exec(
             ["uv", "run", "python", "-c", _RESOLVE_ROW, str(rows[0]["id"])],

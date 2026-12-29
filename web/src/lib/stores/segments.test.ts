@@ -327,6 +327,26 @@ describe('applyEvent reducer', () => {
     expect(messageCopyText(m)).toBe('Ready.');
   });
 
+  it('draws the source list under the request with the answer, above the card', () => {
+    const question = 'Shall I send it?';
+    const sources = '\n\nSources:\n- [Shall I send it?](https://example.com/1)';
+    for (const [lead, prose] of [
+      ['Two edits.\n\n', 'Two edits.\n\n' + sources.trim()],
+      ['', sources.trim()],
+    ]) {
+      const prompt = lead + question + sources;
+      for (const kind of ['confirmation', 'confirmed']) {
+        const m = freshAssistant();
+        feed(m, [[kind, { prompt, question, sources }]]);
+        expect(renderGroups(m)).toMatchObject([
+          { kind: 'prose', text: prose },
+          { kind: 'gate', text: question },
+        ]);
+        expect(messageCopyText(m)).toBe(`${prose}\n\n${question}`);
+      }
+    }
+  });
+
   it('a question that is not the end of the text cuts nothing', () => {
     const m = freshAssistant();
     feed(m, [['confirmation', { prompt: 'Ready. Send it?', question: 'Post it?' }]]);
