@@ -810,7 +810,7 @@ def _withheld_from_own_task(
         token = canonical_token(conn, task.conversation_token)
         if token is None or not (
             db.room_is_shared(conn, token) or task.is_group_chat
-            or task.audience == "mixed"
+            or _read_by_others(task)
         ):
             return frozenset()
         if not member_surface and not _members_own_schedule(conn, task, token):
@@ -822,6 +822,16 @@ def _withheld_from_own_task(
         )
         return all_scopes(skill_index)
     return frozenset()
+
+
+def _read_by_others(task: "db.Task") -> bool:
+    """Whether the task was recorded as read by more than one person.
+
+    `db.room_is_shared` counts members and participants apart, so it misses a
+    room of one member and one user who has not written yet, which
+    `policy.audience_class` stores as ``principals``.
+    """
+    return task.audience in ("principals", "mixed")
 
 
 def _members_own_schedule(
@@ -1147,7 +1157,7 @@ def ambient_memory_off(conn: sqlite3.Connection | None, task: "db.Task") -> bool
                 "memory out: %s", task.conversation_token, exc,
             )
             return True
-    if task.audience == "mixed" or task.is_group_chat:
+    if _read_by_others(task) or task.is_group_chat:
         return True
     if not task.conversation_token or conn is None:
         return False

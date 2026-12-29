@@ -484,12 +484,8 @@ def needs_announcement(conn, room_token: str) -> bool:
     policy = room_policy.get_policy(conn, room_token)
     if policy is not None and (policy.announced_at or policy.vetoed_at):
         return False
-    guest = conn.execute(
-        "SELECT 1 FROM room_participants WHERE room_token = ? AND kind = 'guest' "
-        "AND left_at IS NULL LIMIT 1",
-        (room_token,),
-    ).fetchone()
-    return guest is not None and _host(conn, room_token) is not None
+    readers = room_policy.room_readers(conn, room_token)
+    return readers.guests > 0 and readers.host is not None
 
 
 ANNOUNCEMENT_FILE = "room-announcement.md"

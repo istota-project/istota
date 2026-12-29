@@ -17,8 +17,9 @@ import pytest
 
 from istota import commands, db
 from istota.rooms import policy as room_policy
+from istota.rooms import veto as room_veto
 from istota.config import Config, UserConfig
-from istota.rooms.scopes import task_group_ids
+from istota.rooms.scopes import ambient_memory_off, task_group_ids, withheld_for_task
 
 
 @pytest.fixture
@@ -211,6 +212,27 @@ class TestAUserWhoHasNotWrittenYet:
         readers = room_policy.room_readers(conn, "r1")
         assert (readers.members, readers.guests) == (("alice", "bob"), 0)
         assert self._groups(conn, "r1") == ["fam"]
+
+    def test_their_presence_keeps_personal_material_out(self, conn):
+        # Members and participants are counted apart, one of each here.
+        _room(conn, "r1", "alice")
+        assert room_policy.audience_class(conn, "r1") == room_policy.PRIVATE
+        _listed(conn, "r1", "talk", "bob", "bob")
+        assert not db.room_is_shared(conn, "r1")
+        audience = room_policy.audience_class(conn, "r1")
+        assert ambient_memory_off(conn, _task("r1", audience=audience))
+        subtask = _task("r1", audience=audience)
+        subtask.source_type = "subtask"
+        assert "files" in withheld_for_task(conn, subtask, skill_index={})
+        subtask.audience = room_policy.PRIVATE
+        assert "files" not in withheld_for_task(conn, subtask, skill_index={})
+
+    def test_only_a_guest_brings_the_announcement(self, conn):
+        _room(conn, "r1", "alice")
+        _listed(conn, "r1", "talk", "bob", "bob")
+        assert not room_veto.needs_announcement(conn, "r1")
+        _listed(conn, "r1", "talk", "guests/max", None)
+        assert room_veto.needs_announcement(conn, "r1")
 
     def test_a_user_outside_the_group_still_stops_it(self, conn):
         _room(conn, "r1", "alice")
