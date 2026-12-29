@@ -228,6 +228,18 @@ def _no_network_symbol_lookups(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_mx_lookups(monkeypatch):
+    """Setup and the admin page ask the host's resolver about the bot's mail
+    domain, and an example domain has a real answer. A test of the lookup
+    itself holds the function it imported; any other stubs its own answer."""
+    try:
+        from istota.mail import domain_dns
+    except Exception:  # noqa: BLE001 - runs before every test, so it never raises
+        return
+    monkeypatch.setattr(domain_dns, "lookup_domain_mail", lambda _domain: domain_dns.DomainMail("failed"))
+
+
+@pytest.fixture(autouse=True)
 def _no_subscription_usage_lookups(monkeypatch):
     """The plan-utilization poll reads a real credential and makes a real request.
 

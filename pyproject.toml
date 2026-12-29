@@ -72,6 +72,8 @@ contacts = [
 ]
 email = [
     "imap-tools>=1.0.0",
+    # `mail/domain_dns.py` reads MX records, which the standard library cannot.
+    "dnspython>=2.7",
 ]
 markets = [
     "yfinance>=0.2.0",

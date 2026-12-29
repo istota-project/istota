@@ -38,6 +38,7 @@ The bot's own mailbox. [Email](../messaging/email.md) describes how mail is rout
 | Setting | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Read and send mail |
+| `provider` | `""` | Who hosts the mailbox: `self_hosted`, `purelymail`, `migadu`, `fastmail`, `google_workspace` or `gmail`. Empty is any other. It decides which setup steps are shown and nothing else: Istota connects to the servers below. An unknown value is a warning |
 | `imap_host` | `""` | IMAP server |
 | `imap_port` | `993` | IMAP port |
 | `imap_user` | `""` | IMAP user name |

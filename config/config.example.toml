@@ -479,6 +479,10 @@ payload_direct = false
 [email]
 # Enable email functionality (requires himalaya to be installed)
 enabled = true
+# Who hosts the mailbox, so setup and Admin > Configuration can show what to do
+# there: self_hosted, purelymail, migadu, fastmail, google_workspace or gmail.
+# Blank is any other. Nothing connects by it: the hosts and ports below do.
+# provider = ""
 # IMAP settings (for receiving)
 imap_host = "imap.example.com"
 imap_port = 993

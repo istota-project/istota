@@ -56,6 +56,7 @@ from istota.mail.outbound_policy import (
     VALID_POLICIES as OUTBOUND_APPROVAL_POLICIES,
     below_floor as below_outbound_floor,
 )
+from istota.mail.providers import PROVIDER_IDS as MAIL_PROVIDER_IDS
 from istota.sandbox.net_guard import is_listed, is_wildcard_host, normal_host
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
 from istota.sandbox.vpn_route import ALL_HOSTS, DEFAULT_EXIT, DIRECT_MARK, MAX_EXIT_RELAYS, Place, VpnRoute
@@ -220,6 +221,9 @@ class EmailAliasConfig:
 @dataclass
 class EmailConfig:
     enabled: bool = False
+    # An id from `mail.providers`, "" for any other. Shown by setup, the admin
+    # page and doctor; nothing connects by it.
+    provider: str = ""
     # IMAP settings (for receiving)
     imap_host: str = ""
     imap_port: int = 993
@@ -5798,6 +5802,21 @@ def _alias_reserved_local_parts(raw: object, key: str) -> object:
     return names
 
 
+def _known_mail_provider(raw: object, key: str) -> object:
+    """``[email] provider``, kept as written when this release has no such entry:
+    it is only shown, and an older release may read a newer one's config."""
+    if not isinstance(raw, str):
+        report_problem("discarded", key_path(key), "[config] %s=%s must be a string; ignoring it", key, Value(raw))
+        return _KEEP
+    if raw not in MAIL_PROVIDER_IDS:
+        report_problem(
+            "warning", key_path(key),
+            "[config] %s=%s is not in this release's provider list, so its setup steps are not shown. "
+            "Mail works as before", key, Value(raw),
+        )
+    return raw
+
+
 def _settle_catchall(data: dict, config: Config) -> None:
     """The catch-all settings that depend on another ``[email]`` key.
 
@@ -6760,6 +6779,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     # alone.
     "security.sandbox_ro_paths": lambda raw, key: _validate_sandbox_ro_paths(raw),
     "scheduler.email_task_queue": lambda raw, key: _valid_task_queue(raw),
+    "email.provider": lambda raw, key: _known_mail_provider(raw, key),
     # Blank is a value: infer from the port. A typo falls back to it too, and
     # every mode verifies, so the fallback changes the handshake, not the trust.
     "email.imap_security": _one_of(*MAIL_SECURITY_MODES),
