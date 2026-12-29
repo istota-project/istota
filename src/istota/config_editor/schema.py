@@ -156,6 +156,8 @@ RISKY_KEYS: frozenset[tuple[str, ...]] = frozenset({
     ("email", "confirm_sender_match"),
     # Claims every address at the bot's domain; mail to one Istota does not know is dropped.
     ("email", "catchall_domain"),
+    # Lets Istota write from other addresses at the bot's domain, which that domain vouches for.
+    ("email", "send_as"),
     ("security", "sandbox_enabled"),
     ("security", "network", "enabled"),
     ("security", "network", "extra_hosts"),

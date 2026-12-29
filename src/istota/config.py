@@ -241,6 +241,11 @@ class EmailConfig:
     # server keeps for itself, and nobody else has an address there. It says so
     # of this account, and names no second one.
     catchall_domain: bool = False
+    # Whether mail may leave from another address at that domain: "header" puts
+    # it in From and keeps bot_email as the envelope sender, which the recipient
+    # sees in the raw message; "full" sends as it in both. See
+    # `mail.ownership.may_send_as` for whose.
+    send_as: str = "off"
     alias: EmailAliasConfig = field(default_factory=EmailAliasConfig)
     signup_task_window_minutes: int = 30  # 0 files mail without minting a task
     signup_body_retention_days: int = 14
@@ -4742,6 +4747,8 @@ CONFIRM_SENDER_MATCH_POLICIES = ("off", "verify", "gate")
 # `[email] imap_security` / `smtp_security`; blank infers from the port.
 MAIL_SECURITY_MODES = ("", "tls", "starttls")
 
+SEND_AS_LEVELS = ("off", "header", "full")
+
 
 def _validate_confirm_sender_match(raw: object, authserv_id: str) -> str:
     """Validate ``[email] confirm_sender_match``, raising on anything unusable.
@@ -5837,6 +5844,12 @@ def _settle_catchall(data: dict, config: Config) -> None:
             "[email] catchall_domain needs [email] enabled and a bot_email with a domain; "
             "reading it as false",
         )
+    if email.send_as != "off" and not email.catchall_domain:
+        email.send_as = "off"
+        report_problem(
+            "warning", ("email", "send_as"),
+            "[email] send_as needs catchall_domain; reading it as off",
+        )
     if email.bot_local_part not in email.alias.reserved_local_parts:
         return
     email.alias.reserved_local_parts = [
@@ -6786,6 +6799,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "security.sandbox_ro_paths": lambda raw, key: _validate_sandbox_ro_paths(raw),
     "scheduler.email_task_queue": lambda raw, key: _valid_task_queue(raw),
     "email.provider": lambda raw, key: _known_mail_provider(raw, key),
+    "email.send_as": _one_of(*SEND_AS_LEVELS),
     # Blank is a value: infer from the port. A typo falls back to it too, and
     # every mode verifies, so the fallback changes the handshake, not the trust.
     "email.imap_security": _one_of(*MAIL_SECURITY_MODES),
@@ -6914,6 +6928,7 @@ FIELD_CHOICES: dict[tuple[str, ...], tuple[str, ...]] = {
     # Empty is a value here: follow the floor.
     ("email", "outbound_approval_default"): ("",) + OUTBOUND_APPROVAL_POLICIES,
     ("email", "confirm_sender_match"): CONFIRM_SENDER_MATCH_POLICIES,
+    ("email", "send_as"): SEND_AS_LEVELS,
     ("email", "imap_security"): MAIL_SECURITY_MODES,
     ("email", "smtp_security"): MAIL_SECURITY_MODES,
     ("brain", "kind"): BRAIN_KINDS,

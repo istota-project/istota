@@ -150,6 +150,7 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "brain.room_selectable": "native",
     "email.imap_security": "ssl",
     "email.provider": 7,
+    "email.send_as": "always",
     "email.smtp_security": "ssl",
 }
 
