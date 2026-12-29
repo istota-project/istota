@@ -192,6 +192,7 @@ src/istota/
 │   ├── kdbx_import.py, kdbx_export.py  # Selected import and fresh in-memory export
 │   ├── kdbx_worker.py    # An untrusted KeePass file opened in a disposable child, behind one installation-wide decrypt slot whose lock the child holds until it exits → sandbox.md
 │   ├── vault_retire.py   # One-time legacy file import; remove after the next release
+│   ├── forge_accounts.py # A user's or a group's own Git accounts: the `forge_accounts` rows, every check on what is typed, and the overlay that puts them in place of `[developer]`'s → sandbox.md
 │   ├── generated.py      # Credentials Istota generates: stored in the table, exported on request, retired only by the user → sandbox.md
 │   ├── schema.py         # Shared service/key schema for `istota secret` CLI + web UI
 │   ├── google_scopes.py  # The Google service ↔ OAuth scope table, bounded by the operator's configured ceiling

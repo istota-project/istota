@@ -38,7 +38,7 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 
 | Deleted and not archived | |
 |---|---|
-| Credentials | The user's sign-in and sessions, Google and Nextcloud connections, mail accounts, stored credentials with their history, wallet cards and phones |
+| Credentials | The user's sign-in and sessions, Google and Nextcloud connections, mail accounts, Git accounts, stored credentials with their history, wallet cards and phones |
 | Addresses that need no sign-in | Secret links, location tokens, device tokens, the address of their calendar feed, the public links of their relics and the devices that could open one |
 | Access to relics, both ways | Their own open for nobody. They are taken out of those that others shared with them, and a share that names nobody else and has no public link ends |
 | Connections | WhatsApp binding, shared sources, network approvals |

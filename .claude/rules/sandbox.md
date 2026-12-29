@@ -104,7 +104,19 @@ Web notebook saves and the host-side memory CLI lock the same resolved file unde
 
 **The permission** is `istota/permissions.py` over the `permissions` table. `may(conn, config, user_id, name)` answers an admin first, with no read; anybody else needs their own row, and any error reading it is no. A `group` row is about the group and gives its members nothing. With `conn=None` (the sweeper, doctor, a skill CLI, `build_daemon_sandbox`) it opens the framework database read-only. `set_for_user` is the one writer the admin page, `istota user ensure` and the settings plan share: a permission taken away cancels the user's tasks in the caller's transaction (`groups.rooms.stop_user_tasks`), because a running sandbox keeps the binds it started with, and the caller signals `Change.pids` once it has committed. An admin whose row goes keeps their tasks, since nothing was lost.
 
-`Owner` (`user` or `group`, and an id) is defined here for the forge accounts to import.
+`Owner` (`user` or `group`, and an id) is defined here, and `credentials/forge_accounts.py` imports it.
+
+## credentials/forge_accounts.py
+
+**A person's own Git account, whole, or none.** One `forge_accounts` row per (owner, forge) holds the address, token, username, default owner and reviewer in one sealed JSON object, so no reader sees a new address with an old token. `with_forge_accounts(config, accounts)` returns a copy of the config with those values in `developer`. For a forge with no readable account the token, username, default owner and reviewer are blank and `<forge>_url` stays the operator's, since the network allowlist and `istota-dev` read it for public repositories. The operator's account never survives it: `tests/test_forge_accounts.py` runs every combination of states and fails on a new account key of `DeveloperConfig` that is not blanked. No task, broker or devbox applies the overlay yet.
+
+- **`save_account` holds every check**, so a caller cannot leave one out. It takes the operator's config, never an overlaid one: the operator's own `<forge>_url` host needs no grant, and in an overlaid config that would be the address the user typed. The host is resolved before the write transaction opens. A name that does not resolve is accepted, since the web container may not see what the daemon does. The address must also be one `broker.bindings.https_host` takes, or the broker could bind the token to nothing.
+- **A new address needs the token again.** `token` absent or None keeps the stored one only where the address is the stored one, in one spelling. Otherwise correcting an address would send the old token to the new host.
+- **A private address** needs a `developer` grant in `[private_hosts]`, exact names only.
+- **An unreadable row** (another master key, bad JSON, no token) is an account with `readable=False` and nothing in it, and one WARNING. A database error is no accounts and an ERROR.
+- **`ForgeAccountError`** has a fixed `reason` and the `field`, and never a submitted value, except the host in the grant line. `gitlab_token` and `github_token` are out of the config's `repr`, since a task's copy holds the user's.
+- `CONNECTABLE` names rows of `forge_cli.FORGES`. A forge added to it needs its `developer.<forge>_*` fields first.
+- Account removal calls `forget_owner`, which deletes the rows and counts them in the manifest; the archive is plain files, so none is copied there.
 
 ## sandbox/confined.py
 

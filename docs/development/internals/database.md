@@ -149,6 +149,7 @@ See [notifications and the inbox](web.md#notifications).
 
 | Table | Purpose |
 |---|---|
+| `forge_accounts` | The Git account a user or a group connected, one row per forge, and the name and email for their commits (`name = 'commit_identity'`): `owner_kind, owner_id, name, sealed, updated_by, updated_at`. `sealed` is one JSON object under the master key, so the address and its token change together. `credentials/forge_accounts.py` is the only writer |
 | `credential_bindings` | Which hosts and headers a stored credential may be sent to through the credential broker, whether it is revealable, and its source and kind |
 | `credential_grants` / `credential_grant_rooms` | Where a user lets a credential be used: every room or listed rooms, which methods, whether scheduled tasks may use it |
 | `credential_task_grants` | The grants a task was given, snapshotted with their policy revision |

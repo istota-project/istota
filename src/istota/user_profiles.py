@@ -1159,7 +1159,7 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
     which is derived from it, is deleted (#1196). `removal_archive.remove_user`
     is the whole removal, files included; this is its database half.
 
-    With it go the avatars, the WhatsApp binding, permissions, egress grants and refusals,
+    With it go the avatars, the WhatsApp binding, permissions, Git accounts, egress grants and refusals,
     every bell row the user holds, device tokens, quick note keys, secret links and
     their queued deliveries, location ingest tokens (with the legacy
     `overland` secret), the Istota calendar's events and feed token, the shared
@@ -1260,6 +1260,13 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         from istota import permissions  # noqa: PLC0415
 
         removal_archive.note_counts(archive, "permissions", permissions.forget_user(conn, user_id))
+        # Deleted and counted, never archived: the archive is plain files.
+        from istota.credentials import forge_accounts  # noqa: PLC0415
+        from istota.sandbox.developer_scope import Owner  # noqa: PLC0415
+
+        removal_archive.note_counts(
+            archive, "forge_accounts", forge_accounts.forget_owner(conn, Owner("user", user_id)),
+        )
         # After the credentials, whose KV namespaces are deleted, not archived.
         removal_archive.note_counts(
             archive, "memory", removal_archive.archive_memory(conn, archive, user_id),

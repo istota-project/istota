@@ -753,6 +753,19 @@ CREATE TABLE IF NOT EXISTS permissions (
     PRIMARY KEY (holder_kind, holder_id, permission)
 );
 
+-- The Git account a person or a group connected, one row per forge, and the name
+-- and email for their commits. Not in `secrets`, whose user_id is a person to
+-- every reader. `credentials/forge_accounts.py` is the only writer.
+CREATE TABLE IF NOT EXISTS forge_accounts (
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('user', 'group')),
+    owner_id   TEXT NOT NULL,
+    name       TEXT NOT NULL,                        -- a forge's name, or 'commit_identity'
+    sealed     TEXT NOT NULL,                        -- credentials.store.seal of a JSON object
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (owner_kind, owner_id, name)
+);
+
 -- Membership is a history, never a set: removal sets `ended_at`, no row is
 -- deleted, and a re-join inserts a new row, so `(group_id, user_id)` is not
 -- unique. Owner roles govern administration through groups/service.py;

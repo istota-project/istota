@@ -146,13 +146,16 @@ def secret_key_available() -> bool:
 
 
 #: Every framework table holding ciphertext under the master key, with its
-#: ciphertext columns: the store's two and Google's OAuth tokens
-#: (``db.upsert_google_token``). ``tests/test_standalone_import.py`` holds the
+#: ciphertext columns: the store's two, Google's OAuth tokens
+#: (``db.upsert_google_token``) and the Git accounts (``forge_accounts``).
+#: A pending config change request is left out: it is answered or dropped, and
+#: its values are nulled once the host takes it. ``tests/test_standalone_import.py`` holds the
 #: list to the code that takes this module's Fernet.
 MASTER_KEY_COLUMNS = {
     "secrets": ("encrypted_value",),
     "secrets_history": ("encrypted_value",),
     "google_oauth_tokens": ("access_token", "refresh_token"),
+    "forge_accounts": ("sealed",),
 }
 
 # A Fernet token is base64url of version byte 0x80 and a big-endian
