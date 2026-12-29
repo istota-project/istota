@@ -189,11 +189,13 @@ describe('Disconnect', () => {
 
   it('reports a failure as a notice and an ended session to the page', async () => {
     const { api, onSignedOut } = mount(answer());
-    api.deleteAccount.mockRejectedValueOnce(new Error('That could not be done.'));
+    api.deleteAccount.mockRejectedValueOnce(new Error('Something went wrong. Try again.'));
     await choose('GitLab', 'Disconnect');
     await fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }));
     await waitFor(() =>
-      expect(notices.notifyError).toHaveBeenCalledExactlyOnceWith('That could not be done.'),
+      expect(notices.notifyError).toHaveBeenCalledExactlyOnceWith(
+        'Something went wrong. Try again.',
+      ),
     );
     expect(api.load).toHaveBeenCalledOnce();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -264,8 +266,10 @@ describe('the list', () => {
   });
 
   it('that fails at first is said in the card, with a retry', async () => {
-    const { api } = mount(Object.assign(new Error('That could not be done.'), { status: 500 }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('That could not be done.');
+    const { api } = mount(
+      Object.assign(new Error('Something went wrong. Try again.'), { status: 500 }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong. Try again.');
     api.load.mockResolvedValue(answer());
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await item('GitLab')).toBeInTheDocument();

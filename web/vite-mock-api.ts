@@ -6500,6 +6500,7 @@ const MOCK_READ_ONLY: Record<string, string> = {
 const MOCK_CHOICES: Record<string, string[]> = {
   'email.imap_security': ['', 'tls', 'starttls'],
   'email.smtp_security': ['', 'tls', 'starttls'],
+  'email.send_as': ['off', 'header', 'full'],
   'logging.output': ['console', 'file', 'both'],
   'logging.level': ['DEBUG', 'INFO', 'WARNING', 'ERROR'],
   'web.token_storage': ['encrypted', 'plaintext'],
@@ -9583,7 +9584,7 @@ Not a link: javascript:alert(1), /settings/email, <a href="https://click.example
   5: {
     messages: [mockAliasMail(50, 70, { subject: 'December letter', body: ' ' })],
   },
-  4: { __status: 500, error: 'error', detail: 'That could not be done.' },
+  4: { __status: 500, error: 'error', detail: 'Something went wrong. Try again.' },
   1: { messages: [mockAliasMail(10, 700, { body: null, body_expired: true, subject: null })] },
 };
 function mockAliasRoutes(url: string, method: string, body: any): unknown | undefined {
@@ -9592,7 +9593,12 @@ function mockAliasRoutes(url: string, method: string, body: any): unknown | unde
   if (!MOCK_ALIASES && !['no-aliases', 'aliases-fail'].includes(MOCK_MAIL))
     return { __status: 409, error: 'catchall_off', detail: 'catch-all mode is off', field: null };
   if (MOCK_MAIL === 'aliases-fail')
-    return { __status: 500, error: 'error', detail: 'That could not be done.', field: null };
+    return {
+      __status: 500,
+      error: 'error',
+      detail: 'Something went wrong. Try again.',
+      field: null,
+    };
   if (url === root && method === 'GET')
     return {
       aliases: mockAliases,
@@ -9715,7 +9721,7 @@ function mockForgeAccountRoutes(url: string, method: string, body: any): unknown
     reason,
   });
   if (MOCK_FORGE === 'off') return refuse(404, 'not_found', 'There is no such item.');
-  if (MOCK_FORGE === 'failed') return refuse(500, 'error', 'That could not be done.');
+  if (MOCK_FORGE === 'failed') return refuse(500, 'error', 'Something went wrong. Try again.');
   if (url === root) return method === 'GET' ? mockForgeAccounts : undefined;
   if (mockForgeAccounts.refusal) return refuse(403, 'isolation', mockForgeAccounts.refusal);
   if (url === `${root}/identity`) {

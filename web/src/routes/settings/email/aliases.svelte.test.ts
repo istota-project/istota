@@ -109,28 +109,28 @@ describe('the card', () => {
 
   it('says what an alias is for while there is none', async () => {
     mount([]);
-    expect(await screen.findByText(/Make an address for a signup or a subscription/)).toBeTruthy();
+    expect(
+      await screen.findByText(/Make one to give out in place of your own address/),
+    ).toBeTruthy();
     expect(screen.queryByText(/Turned off/)).toBeNull();
   });
 
   it('shows a failed first load with a retry', async () => {
-    mount(new Error('That could not be done.'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('That could not be done.');
+    mount(new Error('Something went wrong. Try again.'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load your aliases.');
     api.getMailAliases.mockResolvedValue({ aliases: [alias()], send_as: 'off' });
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('Corner shop')).toBeInTheDocument();
   });
 
-  it.each<[SendAs, string | null]>([
-    ['off', null],
-    ['header', 'its own address stays visible in the raw message'],
-    ['full', 'Istota can answer mail from the alias it was sent to'],
-  ])('says what sending as an alias hides with send_as %s', async (level, said) => {
+  it.each<[SendAs, boolean]>([
+    ['off', false],
+    ['header', true],
+    ['full', false],
+  ])('says what sending as an alias still shows with send_as %s', async (level, said) => {
     mount([alias()], level);
     await screen.findByText('Corner shop');
-    expect(screen.queryByText(/its own address stays visible/) !== null).toBe(level === 'header');
-    if (said) expect(screen.getByText(new RegExp(said))).toBeInTheDocument();
-    else expect(screen.queryByText(/Istota can answer/)).toBeNull();
+    expect(screen.queryByText(/still shows Istota's own address/) !== null).toBe(said);
   });
 
   it('ends the session on a 401', async () => {
@@ -138,39 +138,36 @@ describe('the card', () => {
     await waitFor(() => expect(expireSession).toHaveBeenCalled());
   });
 
-  it('lists the label, the address to copy, and who has written', async () => {
+  it('lists the name, the address to copy, and when mail last came', async () => {
     mount([
-      alias({
-        sender_domains: ['a.example.com', 'b.example.com', 'c.example.com', 'd.example.com'],
-        sender_domain_count: 25,
-      }),
-      alias({
-        id: 8,
-        label: null,
-        alias: 'new@bot.example.com',
-        last_received_at: null,
-        sender_domains: [],
-        sender_domain_count: 0,
-      }),
+      alias(),
+      alias({ id: 8, label: null, alias: 'new@bot.example.com', last_received_at: null }),
     ]);
-    expect(await screen.findByText('Corner shop')).toBeInTheDocument();
-    expect(
-      screen.getByText(/Mail from a.example.com, b.example.com, c.example.com and 22 more\./),
-    ).toBeInTheDocument();
+    const row = (await screen.findByText('Corner shop')).closest('tr')!;
+    expect(within(row).getByText('k7mfq2xv9tza@bot.example.com')).toBeInTheDocument();
+    expect(row.querySelector('time')).not.toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Copy the address for Corner shop' }));
     expect(clipboard.copyText.mock.lastCall?.[0]).toBe('k7mfq2xv9tza@bot.example.com');
+    expect(screen.queryByRole('dialog')).toBeNull();
     // No label: the service stands in for it.
-    expect(screen.getByText('corner-shop').closest('li')).toHaveTextContent('No mail yet.');
+    expect(screen.getByText('corner-shop').closest('tr')).toHaveTextContent('No mail');
   });
 
-  it('names the credential of a signup alias, which has no Turn off', async () => {
-    mount([alias({ purpose: 'signup', credential: 'generated_corner_shop' })]);
-    expect(await screen.findByText('generated_corner_shop')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Credentials' })).toHaveAttribute(
-      'href',
-      '/istota/settings/credentials',
-    );
-    expect(await openMenu()).toEqual(['Messages', 'Copy address']);
+  it('marks an alias whose mail is not kept, and one that belongs to a credential', async () => {
+    mount([
+      alias({ purpose: 'discard' }),
+      alias({ id: 8, label: 'Tickets', purpose: 'signup', credential: 'generated_tickets' }),
+    ]);
+    const row = async (name: string) => (await screen.findByText(name)).closest('tr');
+    expect(await row('Corner shop')).toHaveTextContent('Not kept');
+    expect(await row('Tickets')).toHaveTextContent('Credential');
+    expect(await openMenu('Tickets')).toEqual(['Messages']);
+  });
+
+  it('opens the mail from the row', async () => {
+    mount();
+    await fireEvent.click(await screen.findByText('Corner shop'));
+    expect(await screen.findByRole('dialog', { name: 'Corner shop' })).toBeInTheDocument();
   });
 });
 
@@ -254,6 +251,7 @@ describe('the messages', () => {
     await choose('Messages');
     const dialog = within(await screen.findByRole('dialog', { name: 'Corner shop' }));
     expect(currentUrl()).toBe(`${PAGE}?alias=7`);
+    expect(dialog.getByText('From shop.example.com')).toBeInTheDocument();
     expect(api.getAliasMessages).toHaveBeenCalledWith(7);
     expect(await dialog.findByRole('heading', { name: 'Your order' })).toBeInTheDocument();
     expect(dialog.getByText('orders@shop.example.com')).toBeInTheDocument();
@@ -267,6 +265,16 @@ describe('the messages', () => {
     mount([alias({ status: 'revoked' })]);
     const dialog = within(await screen.findByRole('dialog', { name: 'Corner shop' }));
     expect(await dialog.findByText('Thanks for the order.')).toBeInTheDocument();
+  });
+
+  it('names the credential an alias goes off with', async () => {
+    start(`${PAGE}?alias=7`);
+    mount([alias({ purpose: 'signup', credential: 'generated_corner_shop' })]);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Corner shop' }));
+    expect(dialog.getByRole('link', { name: 'generated_corner_shop' })).toHaveAttribute(
+      'href',
+      '/istota/settings/credentials',
+    );
   });
 
   it('leaves an id that is not among the user’s own, once', async () => {
@@ -337,7 +345,7 @@ describe('the messages', () => {
     start(`${PAGE}?alias=7`);
     mount();
     const dialog = within(await screen.findByRole('dialog', { name: 'Corner shop' }));
-    expect(await dialog.findByRole('alert')).toHaveTextContent('Cannot be read.');
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Could not load the messages.');
     api.getAliasMessages.mockResolvedValue(mail([]));
     await fireEvent.click(dialog.getByRole('button', { name: 'Retry' }));
     expect(await dialog.findByText('No mail here yet.')).toBeInTheDocument();

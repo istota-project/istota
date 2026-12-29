@@ -1,26 +1,25 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { base } from '$app/paths';
   import { AuthError, getMailAliases, setMailAliasOn, type MailAlias } from '$lib/api';
   import { aliasName, isCatchallOff } from '$lib/mail/aliases';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { getCurrentUser } from '$lib/userContext';
   import {
-    Alert,
     Badge,
     Button,
     Card,
     CopyButton,
     CopyField,
+    DataTable,
     Disclosure,
     EmptyState,
     KebabMenu,
     LoadState,
     Modal,
     Timestamp,
+    type DataTableColumn,
     type KebabItem,
   } from '@minot/ui';
-  import { copyText } from '@minot/ui/clipboard';
   import { notifyError, notifyWarning } from '@minot/ui/stores/notices';
   import { failureMessage } from '@minot/ui/ui/failure';
   import { latest } from '@minot/ui/ui/latest';
@@ -34,8 +33,30 @@
    * With catch-all mode off there are none to have, and nothing is drawn.
    */
 
-  /** Domains a row names; the messages have the rest. */
-  const ROW_DOMAINS = 3;
+  const columns: DataTableColumn<MailAlias>[] = [
+    {
+      key: 'name',
+      label: 'For',
+      value: aliasName,
+      grow: true,
+      primary: true,
+      class: 'alias-cell alias-name-cell',
+    },
+    {
+      key: 'address',
+      label: 'Address',
+      value: (a) => a.alias,
+      class: 'alias-cell alias-address-cell',
+    },
+    {
+      key: 'last',
+      label: 'Last mail',
+      value: (a) => a.last_received_at,
+      align: 'end',
+      class: 'alias-cell alias-last-cell',
+    },
+    { key: 'actions', label: '', value: () => null, class: 'col-actions' },
+  ];
 
   const identity = getCurrentUser();
   let shown = $state(false);
@@ -97,7 +118,7 @@
         list = null;
         adding = false;
       } else {
-        error = failureMessage(e, 'Your aliases could not be loaded.');
+        error = 'Could not load your aliases.';
         shown = true;
       }
     } finally {
@@ -139,13 +160,7 @@
   }
 
   function menu(alias: MailAlias): KebabItem[] {
-    const items: KebabItem[] = [
-      { label: 'Messages', onSelect: () => selection.push({ alias: alias.id }) },
-      {
-        label: 'Copy address',
-        onSelect: () => void copyText(alias.alias, { label: 'Address copied' }),
-      },
-    ];
+    const items: KebabItem[] = [{ label: 'Messages', onSelect: () => open(alias) }];
     // A credential's alias goes off with the credential.
     if (alias.purpose !== 'signup') {
       const next = alias.status === 'revoked';
@@ -158,56 +173,54 @@
     return items;
   }
 
-  function domainText(alias: MailAlias): string {
-    const named = alias.sender_domains.slice(0, ROW_DOMAINS).join(', ');
-    const more = alias.sender_domain_count - Math.min(alias.sender_domains.length, ROW_DOMAINS);
-    return more > 0 ? `${named} and ${more} more` : named;
+  function open(alias: MailAlias) {
+    selection.push({ alias: alias.id });
   }
 </script>
 
-{#snippet rows(aliases: MailAlias[])}
-  <ul class="divided-list">
-    {#each aliases as alias (alias.id)}
-      <li class="alias">
-        <div class="alias-main">
-          <span class="alias-name">
-            <span>{aliasName(alias)}</span>
-            {#if alias.purpose === 'discard'}<Badge size="sm">Mail not kept</Badge>{/if}
-          </span>
-          <span class="alias-address">
-            <span class="mono">{alias.alias}</span>
-            <CopyButton
-              text={alias.alias}
-              label="Copy the address for {aliasName(alias)}"
-              copiedLabel="Address copied"
-            />
-          </span>
-          <span class="caption">
-            {#if alias.last_received_at}
-              Last mail <Timestamp value={alias.last_received_at} format="relative" />.
-              {#if alias.sender_domain_count}Mail from {domainText(alias)}.{/if}
-            {:else}
-              No mail yet.
-            {/if}
-          </span>
-          {#if alias.credential}
-            <span class="caption">
-              Belongs to the credential <span class="mono">{alias.credential}</span>. Remove it in
-              <a href="{base}/settings/credentials">Credentials</a> to turn this address off.
-            </span>
-          {/if}
-        </div>
-        <KebabMenu items={menu(alias)} ariaLabel="Actions for {aliasName(alias)}" />
-      </li>
-    {/each}
-  </ul>
+{#snippet cell(alias: MailAlias, col: DataTableColumn<MailAlias>)}
+  {#if col.key === 'name'}
+    <span class="name">
+      <span class="name-text" title={aliasName(alias)}>{aliasName(alias)}</span>
+      {#if alias.purpose === 'discard'}<Badge size="sm">Not kept</Badge>{/if}
+      {#if alias.credential}<Badge size="sm">Credential</Badge>{/if}
+    </span>
+  {:else if col.key === 'address'}
+    <span class="address">
+      <span class="mono">{alias.alias}</span>
+      <CopyButton
+        text={alias.alias}
+        label="Copy the address for {aliasName(alias)}"
+        copiedLabel="Address copied"
+      />
+    </span>
+  {:else if col.key === 'last'}
+    <span class="muted">
+      {#if alias.last_received_at}<Timestamp
+          value={alias.last_received_at}
+          format="relative"
+        />{:else}No mail{/if}
+    </span>
+  {:else}
+    <KebabMenu items={menu(alias)} ariaLabel="Actions for {aliasName(alias)}" />
+  {/if}
+{/snippet}
+
+{#snippet table(rows: MailAlias[], label: string)}
+  <DataTable
+    {columns}
+    {rows}
+    {cell}
+    {label}
+    rowKey={(alias) => alias.id}
+    onrowclick={open}
+    bleed
+    cards
+  />
 {/snippet}
 
 {#if shown}
-  <Card
-    title="Aliases"
-    description="Addresses to give to a shop or a newsletter instead of your own. Changes here apply at once, without Save."
-  >
+  <Card title="Aliases">
     {#snippet actions()}
       {#if list}
         <Button variant="pill" size="sm" onclick={() => (adding = true)}>+ New alias</Button>
@@ -215,27 +228,23 @@
     {/snippet}
     <LoadState scope="card" {loading} {error} hasData={!!list} onRetry={reload}>
       {#if list}
-        {#if sendAs === 'header'}
-          <Alert appearance="inline" variant="info">
-            Istota can answer from an alias, but its own address stays visible in the raw message.
-          </Alert>
-        {:else if sendAs === 'full' && on.length}
-          <p class="caption">Istota can answer mail from the alias it was sent to.</p>
-        {/if}
         {#if on.length}
-          {@render rows(on)}
+          {@render table(on, 'Aliases')}
         {:else if off.length}
           <EmptyState size="sm">All your aliases are turned off.</EmptyState>
         {:else}
-          <EmptyState size="sm">
-            Make an address for a signup or a subscription. Mail to it reaches you here, and you can
-            turn it off.
-          </EmptyState>
+          <EmptyState size="sm"
+            >No aliases yet. Make one to give out in place of your own address.</EmptyState
+          >
+        {/if}
+        {#if sendAs === 'header' && on.length}
+          <p class="caption">
+            Mail sent as an alias still shows Istota's own address in its source.
+          </p>
         {/if}
         {#if off.length}
           <Disclosure summary="Turned off ({off.length})">
-            <p class="caption">Mail to these is dropped. What came before is still here to read.</p>
-            {@render rows(off)}
+            {@render table(off, 'Turned off aliases')}
           </Disclosure>
         {/if}
       {/if}
@@ -277,30 +286,47 @@
 {/if}
 
 <style>
-  .alias {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
+  p {
+    margin: 0;
   }
-  .alias-main {
+  .name,
+  .address {
     display: flex;
-    flex-direction: column;
-    flex: 1;
+    align-items: center;
+    gap: var(--space-2);
     min-width: 0;
-    overflow-wrap: anywhere;
   }
-  .alias-name {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .alias-address {
-    display: flex;
-    align-items: center;
+  .address {
     gap: var(--space-1);
+    color: var(--text-muted);
+  }
+  .name-text {
     min-width: 0;
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--weight-medium);
+    color: var(--text-primary);
+  }
+  :global(tr:has(> td.alias-cell)) {
+    cursor: pointer;
+  }
+  /* No width of its own, so a long name is cut instead of widening the table. */
+  :global(td.alias-name-cell) {
+    max-width: 0;
+  }
+  /* On a phone the name has the first line, beside the menu, and the address and
+     the date share the second. */
+  @container (max-width: 40rem) {
+    :global(td.alias-cell.alias-name-cell.cell-primary) {
+      flex-basis: calc(100% - 3.25rem);
+      max-width: none;
+    }
+    :global(td.alias-cell.alias-address-cell) {
+      flex: 1 1 60%;
+    }
+    :global(td.alias-cell.alias-last-cell) {
+      flex: 0 0 auto;
+    }
   }
 </style>

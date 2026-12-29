@@ -81,13 +81,13 @@ describe('Your Istota address', () => {
     expect(await screen.findByRole('heading', { name: 'Your Istota address' })).toBeInTheDocument();
     expect(screen.getByDisplayValue('istota+alice@bot.example.com')).toHaveAttribute('readonly');
     expect(screen.getByRole('button', { name: 'Copy Address' })).toBeInTheDocument();
-    const own = screen.getByText(/Your own addresses: alice@example.com, alice@example.org/);
-    expect(within(own).getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/settings');
+    const own = screen.getByText(/Write to it from alice@example.com, alice@example.org/);
+    expect(within(own).getByRole('link', { name: 'Change' })).toHaveAttribute('href', '/settings');
   });
 
   it('says so when no address counts as the user’s own', async () => {
     mount({ email: 'istota+alice@bot.example.com' });
-    expect(await screen.findByText(/You have no addresses of your own here yet/)).toBeTruthy();
+    expect(await screen.findByText(/does not know your own address yet/)).toBeTruthy();
   });
 
   it('is left out on an install with no mailbox, and the rest stays', async () => {

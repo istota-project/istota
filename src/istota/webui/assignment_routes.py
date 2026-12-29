@@ -86,10 +86,10 @@ def _answer(work, config, user_id: str, assignment_id: int, body: dict) -> JSONR
         return _refused(exc.code, exc.message)
     except ValueError as exc:
         logger.warning("assignment action refused: %s", type(exc).__name__)
-        return refusal(400, "invalid", "That could not be done.")
+        return refusal(400, "invalid", "Something went wrong. Try again.")
     except sqlite3.Error as exc:
         logger.error("assignment action failed: %s", type(exc).__name__)
-        return refusal(500, "error", "That could not be done.")
+        return refusal(500, "error", "Something went wrong. Try again.")
     logger.info(
         "assignment_web operation=%s user=%s assignment_id=%s",
         getattr(work, "func", work).__name__.lstrip("_"), user_id, assignment_id,

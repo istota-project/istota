@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { base } from '$app/paths';
   import { onDestroy, onMount } from 'svelte';
   import { AuthError, getAliasMessages, type AliasMessage, type MailAlias } from '$lib/api';
   import { aliasName, mailTextParts } from '$lib/mail/aliases';
@@ -13,13 +14,12 @@
     Timestamp,
   } from '@minot/ui';
   import { notifyError } from '@minot/ui/stores/notices';
-  import { failureMessage } from '@minot/ui/ui/failure';
   import { latest } from '@minot/ui/ui/latest';
 
   /** The mail filed under one alias. A stranger wrote it, so it is drawn as text alone. */
   let { alias, onClose }: { alias: MailAlias; onClose: () => void } = $props();
 
-  const LOAD_FAILED = 'The messages could not be loaded.';
+  const LOAD_FAILED = 'Could not load the messages.';
 
   const identity = getCurrentUser();
   let messages = $state<AliasMessage[] | null>(null);
@@ -44,7 +44,7 @@
     } catch (e) {
       if (!current()) return;
       if (e instanceof AuthError) identity.expireSession();
-      else error = failureMessage(e, LOAD_FAILED);
+      else error = LOAD_FAILED;
     } finally {
       if (current()) loading = false;
     }
@@ -63,7 +63,7 @@
     } catch (e) {
       if (!current()) return;
       if (e instanceof AuthError) identity.expireSession();
-      else notifyError(failureMessage(e, LOAD_FAILED));
+      else notifyError(LOAD_FAILED);
     } finally {
       if (current()) loadingOlder = false;
     }
@@ -84,7 +84,12 @@
         <span class="mono break">{alias.alias}</span>
         <CopyButton text={alias.alias} label="Copy address" copiedLabel="Address copied" />
       </div>
-      {#if domains}<p class="caption break">Mail has come from {domains}.</p>{/if}
+      {#if domains}<p class="caption break">From {domains}</p>{/if}
+      {#if alias.credential}
+        <p class="caption break">
+          Credential: <a href="{base}/settings/credentials">{alias.credential}</a>
+        </p>
+      {/if}
     </div>
     <LoadState scope="card" {loading} {error} hasData={messages !== null} onRetry={load}>
       {#if messages?.length}
@@ -95,7 +100,11 @@
                 <h3 class="subject" dir="auto">{message.subject || 'No subject'}</h3>
                 <p class="caption break">
                   <bdi>{message.sender || 'Unknown sender'}</bdi> ·
-                  <Timestamp value={message.received_at} format="datetime" />
+                  <Timestamp
+                    value={message.received_at}
+                    format="datetime"
+                    options={{ dateStyle: 'medium', timeStyle: 'short' }}
+                  />
                 </p>
               </div>
               {#if message.body_expired}

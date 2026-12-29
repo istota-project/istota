@@ -135,25 +135,16 @@
   {/if}
 {/snippet}
 
-<SettingsLayout
-  description="Your address at Istota, who may write to it, and the mail Istota sends for you."
-  loading={settings.loading}
-  error={settings.error}
-  info={settings.info}
->
+<SettingsLayout loading={settings.loading} error={settings.error} info={settings.info}>
   {#if botAddress && profile}
-    <Card
-      title="Your Istota address"
-      description="Mail you send here from one of your own addresses is a request to Istota."
-    >
+    <Card title="Your Istota address">
       <CopyField label="Address" value={botAddress} />
       <p class="caption own-addresses">
         {#if ownAddresses.length}
-          Your own addresses: {ownAddresses.join(', ')}. Change them in
-          <a href="{base}/settings">Account</a>.
+          Write to it from {ownAddresses.join(', ')}.
+          <a href="{base}/settings">Change</a>
         {:else}
-          You have no addresses of your own here yet. Add them in
-          <a href="{base}/settings">Account</a>.
+          Istota does not know your own address yet. <a href="{base}/settings">Add it</a>
         {/if}
       </p>
     </Card>
@@ -162,16 +153,14 @@
   <AliasesCard />
 
   {#if profile}
-    <Card
-      title="Mail from other people"
-      description="How Istota handles mail other people write to you: to your Istota address, and in accounts a scheduled job answers."
-    >
+    <Card title="Mail from other people">
       <!-- Absent on a server that predates the two settings. -->
       {#if profile.answer_unknown_senders_default !== undefined}
         <Field
           label="Mail from people you don't know"
           badge={managedBadge(profile, 'answer_unknown_senders')}
-          description="Applies to the first mail someone sends to your Istota address. Mail that claims to be from you and mail from flagged senders is still held; mail over your volume limit or from quiet senders is filed without an answer. People added to an existing thread are still asked about. Replies follow your Sending mail setting, and a thread started this way is never treated as one you're part of."
+          description="The first mail someone sends to your Istota address."
+          hint="Mail that claims to be from you and mail from flagged senders is still held. Mail over your volume limit or from quiet senders is filed without an answer. People added to an existing thread are still asked about. Replies follow your Sending mail setting, and a thread started this way is never treated as one you're part of."
         >
           <Select
             value={choiceValue(profile.answer_unknown_senders)}
@@ -186,7 +175,8 @@
         <Field
           label="Your profile on correspondents' turns"
           badge={managedBadge(profile, 'correspondent_user_md')}
-          description="When Istota answers someone else's mail, here or in a scheduled job, it can read your USER.md and skill notes. Threads Istota started by answering someone you don't know always leave them out unless you choose Include."
+          description="Whether Istota reads your USER.md and skill notes to answer someone else."
+          hint="This is for mail here and in scheduled jobs. Threads Istota started by answering someone you don't know always leave them out unless you choose Include."
         >
           <Select
             value={choiceValue(profile.correspondent_user_md)}
@@ -202,7 +192,8 @@
       <Field
         label="Trusted email senders"
         badge={managedBadge(profile, 'trusted_email_senders')}
-        description="Their mail is read without asking you, and mail to them needs no approval unless you approve all outgoing mail. Addresses or patterns such as *@example.com, separated by commas."
+        description="Read without asking you. Separate with commas; *@example.com also works."
+        hint="Mail to them needs no approval either, unless you approve all outgoing mail."
       >
         <Input
           type="text"
@@ -219,7 +210,7 @@
       <Field
         label="Quiet email senders"
         badge={managedBadge(profile, 'quiet_email_senders')}
-        description="Their mail is filed and starts no task. Addresses or patterns, separated by commas."
+        description="Filed, and nothing else happens."
       >
         <Input
           type="text"
@@ -235,10 +226,7 @@
 
     <!-- Absent on a server that predates the user's own setting. -->
     {#if profile.outbound_approval_options}
-      <Card
-        title="Sending mail"
-        description="Whether mail Istota writes for you waits for your approval before it goes out. Mail to your own addresses never waits."
-      >
+      <Card title="Sending mail" description="Mail to your own addresses never waits for approval.">
         {#snippet status()}
           {#if isManaged(profile, 'outbound_approval')}<Badge size="sm">{MANAGED_BADGE}</Badge>{/if}
         {/snippet}

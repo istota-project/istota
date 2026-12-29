@@ -125,11 +125,11 @@ def _answer(work, config, user_id: str, *args) -> JSONResponse:
         with db.get_db(Path(config.db_path)) as conn:
             result = work(conn, config, user_id, *args)
     except aliases.AliasRefused as exc:
-        status, detail = _REFUSED.get(exc.reason, (400, "That could not be done."))
+        status, detail = _REFUSED.get(exc.reason, (400, "Something went wrong. Try again."))
         return refusal(status, exc.reason, detail)
     except sqlite3.Error as exc:
         logger.error("alias request failed: %s", type(exc).__name__)
-        return refusal(500, "error", "That could not be done.")
+        return refusal(500, "error", "Something went wrong. Try again.")
     if result is None:
         return not_found()
     if isinstance(result, JSONResponse):

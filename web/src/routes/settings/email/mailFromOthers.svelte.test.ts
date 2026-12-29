@@ -97,6 +97,7 @@ const person: User = {
   },
 };
 
+// Both fields have a hint, whose "?" is part of the label.
 const ANSWER = "Mail from people you don't know";
 const PROFILE = "Your profile on correspondents' turns";
 
@@ -106,7 +107,7 @@ async function mount() {
 }
 
 function trigger(label: string) {
-  return screen.getByRole('button', { name: selectName(label) });
+  return screen.getByRole('button', { name: selectName(`${label}?`) });
 }
 
 async function pick(label: string, option: string) {
@@ -196,14 +197,14 @@ describe('the Mail from other people card', () => {
     await mount();
     expect(screen.queryByRole('button', { name: selectName(ANSWER) })).toBeNull();
     expect(screen.queryByRole('button', { name: selectName(PROFILE) })).toBeNull();
-    expect(screen.getByRole('textbox', { name: 'Trusted email senders' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /^Trusted email senders/ })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Quiet email senders' })).toBeInTheDocument();
   });
 
   it('puts an edited sender list in the shared Save, alone', async () => {
     await mount();
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
-    await fireEvent.input(screen.getByRole('textbox', { name: 'Trusted email senders' }), {
+    await fireEvent.input(screen.getByRole('textbox', { name: /^Trusted email senders/ }), {
       target: { value: 'max@example.com, *@example.org' },
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
