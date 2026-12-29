@@ -25,6 +25,8 @@
   import BackupDialog from '$lib/admin/config/BackupDialog.svelte';
   import FieldRow from '$lib/admin/config/FieldRow.svelte';
   import FieldControl from '$lib/admin/config/FieldControl.svelte';
+  import CatchallField from '$lib/admin/config/CatchallField.svelte';
+  import MailProviderField from '$lib/admin/config/MailProviderField.svelte';
   import HistoryList from '$lib/admin/config/HistoryList.svelte';
   import RawEditor from '$lib/admin/config/RawEditor.svelte';
   import RequestProgress from '$lib/admin/config/RequestProgress.svelte';
@@ -124,6 +126,14 @@
     const field = generalFields?.find((f) => f.key === 'private_hosts');
     return hostsGrantedTo('servarr', field, field && draft.ops[pathKey(field.path)]);
   });
+
+  let emailFields = $derived(view?.sections.find((s) => s.key === 'email')?.fields ?? []);
+  let botName = $derived(
+    String(
+      view?.sections.find((s) => s.key === 'general')?.fields.find((f) => f.key === 'bot_name')
+        ?.value || 'Istota',
+    ),
+  );
 
   let catalogue = $derived(view?.model_catalogue ?? null);
   let modelsFields = $derived(view?.sections.find((s) => s.key === 'models')?.fields ?? []);
@@ -801,6 +811,25 @@
                 editable={aliasesEditable}
                 readOnlyReason={field.read_only_reason}
                 hint={field.doc}
+              />
+            {:else if field.key === 'email.provider' && view.mail_providers}
+              <MailProviderField
+                {field}
+                fields={emailFields}
+                ops={draft.ops}
+                providers={view.mail_providers}
+                {botName}
+                editable={formEditable}
+                problem={problemByKey.get('email.provider')}
+                onOp={setOp}
+              />
+            {:else if field.key === 'email.catchall_domain'}
+              <CatchallField
+                {field}
+                op={draft.ops[pathKey(field.path)]}
+                editable={formEditable}
+                problem={problemByKey.get(field.key)}
+                onOp={setOp}
               />
             {:else}
               <FieldControl

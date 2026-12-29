@@ -224,6 +224,7 @@ const sidebars: SidebarsConfig = {
                 'how-to/connect/share-a-folder-with-istota',
                 'how-to/connect/connect-contacts',
                 'how-to/connect/connect-your-own-mail-account',
+                'how-to/connect/use-an-email-alias',
                 'how-to/connect/connect-a-git-account',
                 'how-to/connect/connect-garmin',
                 'how-to/connect/connect-wordpress',

@@ -5,6 +5,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 from istota import db, doctor
+from istota.mail import aliases
 from istota.mail.ownership import resolve_email_owner, owner_in_scope
 from istota.config import Config, EmailConfig, UserConfig
 from istota.skills.email import Email, EmailEnvelope
@@ -357,3 +358,27 @@ def test_signup_task_delivers_only_daemon_authored_status(tmp_path):
         assert notice is not None
         assert sensitive not in notice["title"] + notice["body"]
         assert "Signup follow-up finished" in notice["title"]
+
+
+def test_doctor_counts_signup_aliases_with_no_credential(tmp_path):
+    path = tmp_path / "bot.db"
+    db.init_db(path)
+    config = _config(path, tmp_path)
+    config.email.catchall_domain = True
+    with db.get_db(path) as conn:
+        live = aliases.reserve_signup(conn, config, "alice", "acme")
+        conn.commit()
+        assert doctor.check_signup_tags(config, False).status == doctor.OK
+        aliases.activate_signup(conn, live)
+        conn.commit()
+        found = doctor.check_signup_tags(config, False)
+        assert found.status == doctor.WARN
+        assert "1 open signup address(es) have no credential" in found.detail
+        conn.execute("UPDATE email_aliases SET status = 'reserved', "
+                     "created_at = datetime('now', '-6 minutes')")
+        conn.commit()
+        found = doctor.check_signup_tags(config, False)
+        assert found.status == doctor.WARN and "1 pending" in found.detail
+        aliases.drop_stale_reservations(conn)
+        conn.commit()
+        assert doctor.check_signup_tags(config, False).status == doctor.OK

@@ -146,7 +146,7 @@ export interface NextcloudTokenStatus {
 
 /** Ways to reach the bot outside the web UI, as actually deployed. */
 export interface UserContact {
-  // The user's plus-addressed inbound address, or null when email is off.
+  // The user's own address at the bot, or null when email is off.
   email: string | null;
   talk: boolean;
 }
@@ -872,6 +872,7 @@ export interface AdminConfigView {
   secrets: ConfigSecretFile[];
   /** Null when the catalogue could not be read; model fields are then text. */
   model_catalogue?: ConfigModelCatalogue | null;
+  mail_providers?: MailProvider[];
   /** `candidates`: every user with a live sign-in identity, who may be picked. */
   admins: { users: string[]; candidates?: string[]; read_only_reason: string | null };
   /** The server's limit on a backup's configuration, in UTF-8 bytes counting
@@ -6988,8 +6989,8 @@ export function isSafeActionPath(path: string | null | undefined): path is strin
  *  `/chat/r/<room>[/t/<task>]` is the deep-link redirect (#624) and
  *  `/files/assignments/<id>` an assignment's folder (#848), `/files/shares` the
  *  index of shares from other servers (#849), `/files/relics` the relics in Files,
- *  `/settings/jobs/open/<id>` and
- *  `/settings/assignments/open/<id>` a job's or an assignment's page, `/reconnect`
+ *  `/settings/jobs/open/<id>`, `/settings/assignments/open/<id>` and
+ *  `/settings/email/open/<id>` a job's, an assignment's or an alias's page, `/reconnect`
  *  the Nextcloud authorize round trip: the frontend is prerendered with no route
  *  there, so their links must make the client do a full navigation. */
 const SERVER_ACTION_PREFIXES = [
@@ -6999,6 +7000,7 @@ const SERVER_ACTION_PREFIXES = [
   '/files/relics',
   '/settings/jobs/open/',
   '/settings/assignments/open/',
+  '/settings/email/open/',
   '/reconnect',
 ];
 
@@ -8046,6 +8048,70 @@ export function getMailAccountTest(
   );
 }
 
+/** One address of the user's own at the bot's domain, in catch-all mode. */
+export interface MailAlias {
+  id: number;
+  alias: string;
+  /** What it is for, in the user's words; null when made without. */
+  label: string | null;
+  service: string;
+  /** `discard` keeps no mail, and `signup` belongs to a stored credential. */
+  purpose: 'notify' | 'discard' | 'signup';
+  status: 'reserved' | 'live' | 'revoked';
+  created_at: string;
+  last_received_at: string | null;
+  received_count: number;
+  /** Who has written, the latest first: a capped list, with the whole count beside it. */
+  sender_domains: string[];
+  sender_domain_count: number;
+  /** The stored credential a `signup` alias belongs to, else null. */
+  credential: string | null;
+}
+export interface AliasMessage {
+  id: number;
+  received_at: string;
+  /** Sender, subject and body are a stranger's words: text, never markup. */
+  sender: string;
+  subject: string | null;
+  body: string | null;
+  /** The body was removed when its retention ended. */
+  body_expired: boolean;
+}
+export interface AliasMessagePage {
+  messages: AliasMessage[];
+  /** Mail of Istota's own sign-in, counted and not shown. */
+  sign_in_mail_withheld: number;
+  /** Asks for the older mail; null on the last page. */
+  before: number | null;
+}
+
+/** Refused with `catchall_off` when catch-all mode is off, as every call here is. */
+export function getMailAliases(): Promise<{
+  aliases: MailAlias[];
+  /** What Istota may write mail as: `full` alone keeps its own address out of it. */
+  send_as: 'off' | 'header' | 'full';
+}> {
+  return apiFetch('/settings/aliases');
+}
+/** `notify` off makes an address whose mail is counted and not kept. */
+export function createMailAlias(input: {
+  label: string;
+  notify: boolean;
+}): Promise<{ alias: MailAlias }> {
+  return apiFetch('/settings/aliases', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+export function setMailAliasOn(id: number, on: boolean): Promise<{ alias: MailAlias }> {
+  return apiFetch(`/settings/aliases/${id}/${on ? 'restore' : 'revoke'}`, { method: 'POST' });
+}
+export function getAliasMessages(id: number, before?: number): Promise<AliasMessagePage> {
+  const query = before === undefined ? '' : `?before=${before}`;
+  return apiFetch(`/settings/aliases/${id}/messages${query}`);
+}
+
 /** A user's own account on one Git server. The token never comes back. */
 export interface ForgeAccount {
   forge: string;
@@ -8396,6 +8462,109 @@ export function search(
 // page, and report into a connectivity store the setup page never starts.
 
 /** `configured` is the normal web app's answer: there is nothing to set up. */
+export type MailCapability = 'yes' | 'no' | 'unknown';
+
+export interface MailProviderStep {
+  id: string;
+  text: string;
+  link: string;
+  catchall_only: boolean;
+}
+
+/** One record of `src/istota/mail/providers.py`. A server is null where the
+ *  provider is the operator's own or nobody confirmed it. */
+export interface MailProvider {
+  id: string;
+  name: string;
+  steps: MailProviderStep[];
+  imap_host: string | null;
+  imap_port: number | null;
+  imap_security: string | null;
+  smtp_host: string | null;
+  smtp_port: number | null;
+  smtp_security: string | null;
+  authserv_id: string | null;
+  mx_names: string[];
+  recipient_headers: string[];
+  catch_all: MailCapability;
+  subdomain: MailCapability;
+  send_as: MailCapability;
+  own_domain: boolean;
+  caveats: string[];
+  website: string;
+}
+
+export interface MailSuggestion {
+  state: 'offer' | 'ask' | 'elsewhere' | 'failed' | 'none';
+  address: string;
+  domain: string;
+  reason: '' | 'own_name' | 'matches' | 'no_mail' | 'tunnel' | 'cname';
+  mx: string[];
+}
+
+export interface MailDomainCheck {
+  state: '' | 'ok' | 'elsewhere' | 'mx' | 'none' | 'no_mail' | 'cname' | 'failed';
+  domain: string;
+  mx: string[];
+}
+
+/** What DNS says about the bot's mail domain (`mail/domain_dns.describe`). */
+export interface MailDomainAnswer {
+  suggestion: MailSuggestion;
+  domain: MailDomainCheck;
+  /** Setup only: this address turns an install's catch-all mode off. */
+  ends_catchall?: boolean;
+  /** Mail sent as an alias goes on naming the bot's own address. */
+  shows_bot_address?: boolean;
+}
+
+function mailDomainQuery(provider: string, address: string): string {
+  return `/mail-domain?${new URLSearchParams({ provider, address })}`;
+}
+
+export function getAdminMailDomain(provider: string, address: string): Promise<MailDomainAnswer> {
+  return apiFetch<MailDomainAnswer>(`/admin/config${mailDomainQuery(provider, address)}`);
+}
+
+/** One thing the test of the bot's mail server found out (`istota.mail.probe`). */
+export interface MailProbeAnswer<State extends string> {
+  state: State | 'unknown';
+  message: string;
+  /** The header that names the recipient, for that answer alone. */
+  header?: string | null;
+}
+
+export interface MailProbeResult {
+  /** Whether anything could be learned; the three answers are null when not run. */
+  ok: boolean;
+  reason: string;
+  message: string;
+  catchall: MailProbeAnswer<'yes' | 'no'> | null;
+  recipient_header: MailProbeAnswer<'listed' | 'unlisted' | 'none'> | null;
+  send_as: MailProbeAnswer<'off' | 'header' | 'full'> | null;
+  notes: string[];
+}
+
+export type MailProbeStage = 'queued' | 'signing_in' | 'sending' | 'waiting' | 'cleaning_up';
+
+export type MailProbeState =
+  | { status: 'pending'; stage: MailProbeStage }
+  | { status: 'answered'; result: MailProbeResult }
+  | { status: 'unknown' };
+
+/** Leaves the test for the daemon; poll `getMailProbe` with the id. */
+export function requestMailProbe(): Promise<{ request_id: string }> {
+  return apiFetch('/admin/config/mail-probe', { method: 'POST' });
+}
+
+/** An answer is given once, so a second read of it is `unknown`. */
+export function getMailProbe(
+  requestId: string,
+  limits: RequestLimits = {},
+): Promise<MailProbeState> {
+  return limitedRead(`/admin/config/mail-probe/${encodeURIComponent(requestId)}`, limits);
+}
+
 export type SetupPhase = 'locked' | 'open' | 'finishing' | 'configured';
 
 export interface SetupSenderCheck {
@@ -8426,6 +8595,7 @@ export interface SetupState {
   memory_total_mib?: number;
   /** The built-in speech models, the default first, and the languages they know. */
   speech_models?: SetupSpeechModel[];
+  mail_providers?: MailProvider[];
   speech_languages?: string[];
   defaults?: {
     bot_name: string;
@@ -8609,6 +8779,11 @@ export async function getSetupModels(
 ): Promise<SetupModelInfo[]> {
   const { models } = await setupFetch<{ models: SetupModelInfo[] }>(`/models?provider=${provider}`);
   return Array.isArray(models) ? models.filter((m) => typeof m?.id === 'string') : [];
+}
+
+/** What DNS says about the bot's address; the install's name is the saved draft's. */
+export function getSetupMailDomain(provider: string, address: string): Promise<MailDomainAnswer> {
+  return setupFetch(mailDomainQuery(provider, address));
 }
 
 /** A live test of what the saved draft would write; it takes no body. */

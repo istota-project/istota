@@ -21,6 +21,8 @@ import type {
   ConfigProblem,
   ConfigRequest,
   ConfigSecretFile,
+  MailDomainAnswer,
+  MailProvider,
   User,
 } from '$lib/api';
 
@@ -31,7 +33,8 @@ await fillApiDouble(api);
 import Harness from '$lib/currentUserHarness.test.svelte';
 import Page from './+page.svelte';
 import Layout from '../+layout.svelte';
-import { selectName } from '$lib/test/select';
+import mailProviders from '$lib/mail/mailProviders.fixture.json';
+import { pickOption, selectName } from '$lib/test/select';
 
 const user = { username: 'alice', display_name: 'Alice', is_admin: true } as User;
 
@@ -50,6 +53,62 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+describe('the mail provider', () => {
+  const email = [
+    configField({ path: ['email', 'provider'], in_file: false }),
+    imapHost,
+    configField({ path: ['email', 'imap_port'], value: 993, default: 993, editor: 'int' }),
+    configField({
+      path: ['email', 'smtp_port'],
+      value: 587,
+      default: 587,
+      editor: 'int',
+      in_file: true,
+    }),
+    configField({ path: ['email', 'imap_user'] }),
+    configField({ path: ['email', 'bot_email'] }),
+  ];
+  const answer: MailDomainAnswer = {
+    suggestion: {
+      state: 'offer',
+      reason: 'own_name',
+      domain: 'istota.example.com',
+      address: 'istota@istota.example.com',
+      mx: [],
+    },
+    domain: { state: '', domain: '', mx: [] },
+  };
+  const box = (name: string) => screen.getByRole('textbox', { name });
+
+  it('fills in the servers as pending changes, and Undo takes them back', async () => {
+    api.getAdminMailDomain.mockResolvedValue(answer);
+    mount(configView(email, { mail_providers: mailProviders as MailProvider[] }));
+    const select = await screen.findByRole('button', { name: selectName('provider') });
+    // Nothing is asked of DNS by opening the page.
+    expect(api.getAdminMailDomain).not.toHaveBeenCalled();
+    await pickOption(select, 'Purelymail');
+
+    expect(box('imap_host')).toHaveValue('imap.purelymail.com');
+    expect(screen.getByRole('spinbutton', { name: 'smtp_port' })).toHaveValue(465);
+    expect(screen.getByText('What to set up: Purelymail')).toBeInTheDocument();
+    expect(api.getAdminMailDomain).toHaveBeenCalledWith('purelymail', '');
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Use this address' }));
+    expect(box('bot_email')).toHaveValue('istota@istota.example.com');
+    expect(box('imap_user')).toHaveValue('istota@istota.example.com');
+
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Undo' })[0]);
+    expect(box('imap_host')).toHaveValue('old');
+    expect(screen.getByRole('spinbutton', { name: 'smtp_port' })).toHaveValue(587);
+    expect(box('bot_email')).toHaveValue('istota@istota.example.com');
+  });
+
+  it('is an ordinary text field where the server sends no list', async () => {
+    mount(configView(email));
+    expect(await screen.findByRole('textbox', { name: 'provider' })).toBeInTheDocument();
+  });
 });
 
 describe('banners', () => {

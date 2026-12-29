@@ -104,14 +104,14 @@ HOSTILE_TEXT = [
 ]
 
 
-class TestNoLinkEver:
+class TestNoLinkButAnAliassOwn:
     @pytest.mark.parametrize("hostile", HOSTILE_TEXT)
     def test_the_resolver_emits_no_link_and_no_actions(self, config, hostile):
         """Whatever the model wrote, nothing URL-shaped leaves the resolver.
 
         The body of this source is a JSON file written from inside the sandbox.
         `list_open`'s runtime allowlist is the backstop; this is the property in
-        front of it — there is no branch here that can produce a link at all.
+        front of it — no stored text is read as a link.
         """
         sources.register(task_alert.RESOLVER)
         with db.get_db(config.db_path) as conn:
@@ -120,7 +120,7 @@ class TestNoLinkEver:
                 dedup_key=task_alert.deferred_key(1, "security"),
                 title=hostile,
                 body=hostile,
-                params={"messages": [hostile], "link": "https://evil.example"},
+                params={"messages": [hostile], "link": "https://evil.example", "alias_id": 7},
             )
             items, total = store.list_open(config, conn, "alice")
 
@@ -130,18 +130,43 @@ class TestNoLinkEver:
         assert item.actions == ()
         assert item.status_note == task_alert.STATUS_NOTE
 
-    def test_the_resolver_never_declares_a_link_field(self):
-        """A structural check, so a future edit that adds one is caught here.
-
-        The rule is unconditional, so it can be asserted against the source of
-        the resolve method rather than against a sample of inputs.
-        """
+    def test_the_resolver_has_one_place_to_get_a_link_from(self):
+        """A structural check, so a future edit that adds another is caught here."""
         from tests.support.drift import source_of
 
         body = source_of(task_alert.TaskAlertResolver.resolve)
-        assert "link=None" in body
-        assert "LINK" not in body
+        assert body.count("_alias_link(row)") == 1 and "link=link," in body
+        assert "row.link" not in body and "actions=()" in body
         assert "href" not in body
+        built = source_of(task_alert._alias_link)
+        assert "row.link" not in built and "row.body" not in built and "row.title" not in built
+
+    def _shown(self, config, dedup_key, params):
+        sources.register(task_alert.RESOLVER)
+        with db.get_db(config.db_path) as conn:
+            task_alert.write(conn, "alice", dedup_key=dedup_key, title="x", body="x", params=params)
+            [item], _ = store.list_open(config, conn, "alice")
+        return item
+
+    def test_alias_mail_links_to_the_alias_by_its_id(self, config):
+        item = self._shown(config, task_alert.alias_mail_key("shop", 3), {"alias_id": 7, "message_id": 3})
+        assert (item.link, item.actions) == ("/settings/email/open/7", ())
+        assert item.status_note == task_alert.LINKED_STATUS_NOTE
+        assert sources.is_safe_path(item.link)
+
+    @pytest.mark.parametrize("alias_id", [
+        None, "7", "7/../../admin", "//evil.example", 7.0, True, [7], {"id": 7}, 0, -7,
+    ])
+    def test_alias_mail_with_no_whole_id_has_no_link(self, config, alias_id):
+        item = self._shown(config, task_alert.alias_mail_key("shop", 3), {"alias_id": alias_id})
+        assert (item.link, item.status_note) == (None, task_alert.STATUS_NOTE)
+
+    @pytest.mark.parametrize("key", [
+        task_alert.deferred_key("alias-mail:1", "alias-mail:"), task_alert.throttle_key("alias-mail:1"),
+        task_alert.undelivered_key("alias-mail:1"),
+    ])
+    def test_no_other_notice_borrows_the_link(self, config, key):
+        assert self._shown(config, key, {"alias_id": 7}).link is None
 
     @pytest.mark.parametrize("hostile", HOSTILE_TEXT)
     def test_the_stored_row_carries_no_link_column(self, config, hostile):
@@ -784,17 +809,19 @@ class TestKeysAreBounded:
             task_alert.expired_key(hostile),
             task_alert.dmarc_key(hostile),
             task_alert.undelivered_key(hostile),
+            task_alert.alias_mail_key(hostile, 7),
         ]
         for key in keys:
             prefix, _, rest = key.partition(":")
             assert prefix in (
-                "task", "throttle", "expired", "dmarc", "undelivered",
+                "task", "throttle", "expired", "dmarc", "undelivered", "alias-mail",
             )
             assert len(key) < 100
             assert "\n" not in key and "/" not in key
-            # `task:` legitimately carries a second colon (the alert type); no
-            # other key may, and no *component* may contain one.
-            assert rest.count(":") == (1 if prefix == "task" else 0)
+            # `task:` legitimately carries a second colon (the alert type), and
+            # `alias-mail:` one (the service); no other key may, and no
+            # *component* may contain one.
+            assert rest.count(":") == (1 if prefix in ("task", "alias-mail") else 0)
 
     def test_the_deferred_key_names_the_task_and_the_type(self):
         assert task_alert.deferred_key(12, "action_needed") == "task:12:action_needed"

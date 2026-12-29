@@ -20,8 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Your name on the commits.** Set a name and email under Settings > Connections, and the commits your tasks make carry them. That includes a commit made by a command in your devbox, such as a release script.
 - **Code for more than the admins.** An admin can let the bot write code for any user, under Admin > Users or with `istota user ensure --grant develop`. The user gets repositories of their own on the server, the package registries, and the developer and code review skills, and nothing else that an admin has.
 
+- **A mail domain for the bot.** An operator can give the bot a domain of its own, and Istota then receives all mail there. Users get short addresses such as `alice@bot.example.com`. It is off until you turn it on, and nobody else may have mail at the domain. See docs/how-to/connect/set-up-the-bot-mailbox.md.
+- **Email aliases.** On such an install, make a random address for each shop or newsletter in Settings > Email or by asking the bot, read what comes there, and turn it off when you no longer want it. Mail to an alias never starts a task. See docs/how-to/connect/use-an-email-alias.md.
+- **Mail from your own address.** With the new `[email] send_as`, the bot can write as your address at its domain, or as one of your aliases, and not only as itself. It is off by default, because the mail server has to allow it.
+- **Help with the bot's mailbox.** Setup and Admin > Configuration know six mail providers, fill in their servers and list what to do there. Setup also suggests an address for the bot after a look at DNS. "Test the mail server", or `istota email probe`, says whether a server can be used for a domain of the bot's own.
+
 ### Changed
 
+- **Mail settings have a page of their own.** Trusted and quiet senders, mail from strangers, approval of outgoing mail and your mail accounts are now under Settings > Email. They were spread over Preferences and Connections.
 - **Setup no longer asks for Git tokens.** It says at the end where each user connects their own account. A token in a secret file or in the management role's variables is still accepted, for the copy at the first start.
 - **Git commands without an account.** Where no account is connected for a server, `gh`, `glab` and `tea` stop with a message that names Settings > Connections, Git accounts. The bot can pass that on, so you know what to connect.
 - **The developer skill needs a permission.** It is offered to admins and to users with the permission to write code. Everyone else saw it before and had no repositories to use it on.

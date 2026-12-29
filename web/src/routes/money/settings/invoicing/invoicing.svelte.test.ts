@@ -276,7 +276,7 @@ describe('the entity and service cards on Invoicing', () => {
     for (const title of [/^Business defaults$/, /^Entities$/, /^Services$/]) {
       const card = await cardTitled(title);
       const failure = await within(card).findByText('ledger unreadable');
-      expect(failure.closest('.banner.danger')).not.toBeNull();
+      expect(failure.closest('.load-failure')).not.toBeNull();
       expect(within(card).getByRole('button', { name: 'Retry' })).toBeTruthy();
     }
     // One request failed, so a screen reader hears it once, from the first card.

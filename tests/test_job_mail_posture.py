@@ -664,6 +664,7 @@ REFUSED_ON_GMAIL = [
     ["watch", "--account", "gmail"],
     ["output", "--body", "b"],
     ["signup-inbox", "--slug", "x"],
+    ["alias", "list"],
     # Another message, another account, another folder.
     ["read", "m0old"],
     ["read", "m0old", "--account", "gmail"],

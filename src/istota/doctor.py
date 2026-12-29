@@ -4856,10 +4856,16 @@ def check_signup_tags(config: "Config", probe: bool) -> CheckResult:
             pending = conn.execute(
                 "SELECT COUNT(*) FROM signup_tags WHERE opened_at IS NULL"
             ).fetchone()[0]
+            pending += conn.execute(
+                "SELECT COUNT(*) FROM email_aliases WHERE purpose = 'signup' "
+                "AND status = 'reserved' AND created_at <= datetime('now', '-5 minutes')"
+            ).fetchone()[0]
             missing = conn.execute(
-                "SELECT COUNT(*) FROM signup_tags AS t WHERE t.closed_at IS NULL "
-                "AND t.opened_at IS NOT NULL "
-                "AND NOT EXISTS (SELECT 1 FROM secrets AS s WHERE s.user_id = t.user_id "
+                "SELECT COUNT(*) FROM (SELECT user_id, slug FROM signup_tags "
+                "WHERE closed_at IS NULL AND opened_at IS NOT NULL "
+                "UNION ALL SELECT user_id, service FROM email_aliases "
+                "WHERE purpose = 'signup' AND status = 'live') AS t "
+                "WHERE NOT EXISTS (SELECT 1 FROM secrets AS s WHERE s.user_id = t.user_id "
                 "AND s.service = 'vault_entries' AND s.key = 'generated_' || t.slug)"
             ).fetchone()[0]
     except Exception as exc:
@@ -4873,10 +4879,11 @@ def check_signup_tags(config: "Config", probe: bool) -> CheckResult:
     if missing or pending:
         return CheckResult(
             name, WARN,
-            f"{missing} open signup address(es) have no credential; {pending} pending tag(s)",
+            f"{missing} open signup address(es) have no credential; {pending} pending",
             remedy="review generated credentials and retire unused accounts. A "
-                   "pending tag older than five minutes is "
-                   "reconciled on the next create for that name",
+                   "pending plus-tag address older than five minutes is "
+                   "reconciled on the next create for that name, and a pending "
+                   "alias is deleted by the scheduler's cleanup",
             scope=DEPLOYMENT,
         )
     return CheckResult(name, OK, "open signup addresses have credentials", scope=DEPLOYMENT)
@@ -12159,7 +12166,7 @@ def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
     if floor == "off":
         unheld = (
             "A user who wants mail to go out without approval can choose that in "
-            "Settings, Preferences, Sending mail."
+            "Settings, Email, Sending mail."
         )
     else:
         # Settings offers only levels at or above the floor, so unheld mail is
@@ -12169,7 +12176,7 @@ def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
             "unheld mail in Settings. To allow it, set `[email] "
             'outbound_approval_floor = "off"` (and `outbound_approval_default` '
             "to keep everyone else held), then the user can choose it in "
-            "Settings, Preferences, Sending mail."
+            "Settings, Email, Sending mail."
         )
     return CheckResult(
         name, WARN,
@@ -12178,7 +12185,7 @@ def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
         remedy=(
             "A catch-all trusted sender skips the inbound gate and the outbound "
             f"approval for every address. {unheld} A user who wants unknown "
-            "senders answered can choose that in Settings, Preferences, instead "
+            "senders answered can choose that in Settings, Email, instead "
             "of a catch-all trusted sender. Narrow the pattern otherwise."
         ),
         scope=DEPLOYMENT,
@@ -12273,6 +12280,274 @@ def check_email_sender_match(config: "Config", probe: bool) -> CheckResult:
             "the first message that passed."
         ),
         scope=DEPLOYMENT,
+    )
+
+
+#: How many recent mails `email.alias_recipient_header` goes by, so that a server
+#: changed today is judged on today's mail before long.
+_ALIAS_RECENT_MAILS = 50
+#: Discarded mails in a day past which `email.alias_volume` warns.
+_ALIAS_FLOOD_PER_DAY = 1000
+_ALIAS_DB_REMEDY = "Check `runtime.framework_db`, which reports on the database itself."
+
+
+def _catchall_gate(name: str, config: "Config") -> CheckResult | None:
+    if not config.email.enabled:
+        return CheckResult(name, SKIP, "email is disabled", scope=DEPLOYMENT)
+    if not config.email.catchall_domain:
+        return CheckResult(name, SKIP, "catch-all mode is off", scope=DEPLOYMENT)
+    return None
+
+
+def _catchall_settings_read_as_off(config: "Config") -> list[str]:
+    """What the config file asks for and the loader did not take. It corrects
+    both keys towards less, and only the file still says what was meant."""
+    table = _config_document(config).get("email")
+    table = table if isinstance(table, dict) else {}
+    found = []
+    if table.get("catchall_domain") is True and not config.email.catchall_domain:
+        found.append("[email] catchall_domain is read as false, because bot_email has no domain")
+    if table.get("send_as", "off") != "off" and config.email.send_as == "off":
+        found.append(
+            "[email] send_as is read as off, because "
+            + ("its value is not known" if config.email.catchall_domain else "it needs catchall_domain")
+            + ", so all mail leaves from bot_email"
+        )
+    return found
+
+
+def _alias_mx_finding(config: "Config", probe: bool) -> tuple[str, str]:
+    """What DNS says about the bot's domain, as ``(note, problem)`` with one empty."""
+    from istota.mail.domain_dns import check_address_domain
+    from istota.mail.providers import get_provider
+
+    domain = config.email.bot_domain
+    if not probe:
+        return f"the MX of {domain} was not looked up", ""
+    found = check_address_domain(config.email.bot_email, config.email.provider)
+    hosts = ", ".join(found["mx"][:3])
+    provider = get_provider(config.email.provider)
+    chosen = provider.name if provider is not None else ""
+    return {
+        "ok": (f"the MX of {domain} is {chosen}'s ({hosts})", ""),
+        "mx": (f"the MX of {domain} is {hosts}", ""),
+        "elsewhere": ("", f"the MX of {domain} is {hosts}, which is not {chosen}'s, the provider in "
+                          "[email] provider"),
+        "none": ("", f"{domain} has no MX record"),
+        "cname": ("", f"{domain} is a CNAME, beside which DNS allows no MX record"),
+        "no_mail": ("", f"the MX of {domain} says that it takes no mail"),
+        "failed": (f"the MX of {domain} could not be looked up", ""),
+    }.get(found["state"], (f"{domain} is not a public name, so its MX was not looked up", ""))
+
+
+def check_email_alias_config(config: "Config", probe: bool) -> CheckResult:
+    """Whether what catch-all mode needs around it is in place.
+
+    It cannot see that the server delivers every address, or that nobody else
+    has mail at the domain: the first shows in the two checks below and in
+    `istota email probe`, the second is the operator's promise. User ids are
+    named because the operator has to know which; an alias never is.
+    """
+    from contextlib import closing
+
+    from istota.mail import ownership
+
+    name = "email.alias_config"
+    email = config.email
+    if not email.enabled:
+        return CheckResult(name, SKIP, "email is disabled", scope=DEPLOYMENT)
+    problems = _catchall_settings_read_as_off(config)
+    remedies = ["Correct the [email] settings on Admin > Configuration."] if problems else []
+    if not email.catchall_domain:
+        if not problems:
+            return _catchall_gate(name, config)
+        return CheckResult(name, WARN, "; ".join(problems), remedy=remedies[0], scope=DEPLOYMENT)
+
+    note, wrong_mx = _alias_mx_finding(config, probe)
+    if wrong_mx:
+        problems.append(wrong_mx)
+        remedies.append(
+            f"Point the MX of {email.bot_domain} at the server that has the bot's mailbox, or "
+            "correct [email] provider."
+        )
+
+    refused = ownership.taken_user_ids_warning(email, config.users)
+    if refused:
+        problems.append(refused)
+    no_address = sorted(
+        user_id for user_id in config.users
+        if not ownership.has_bare_address(config, user_id)
+        and not ownership.user_id_refusal(email, user_id)
+    )
+    if no_address:
+        problems.append(
+            f"user ID(s) {', '.join(map(repr, no_address))} cannot be the part of an address before "
+            "the @ here, so such a user keeps the plus address"
+        )
+    if refused or no_address:
+        remedies.append("A plus address works as before. For the short form, give the user another ID.")
+
+    own_domain = sorted(
+        user_id for user_id, user in config.users.items()
+        if any(ownership.sent_from_own_domain(config, address) for address in user.email_addresses)
+    )
+    if own_domain:
+        problems.append(
+            f"user(s) {', '.join(map(repr, own_domain))} have an address at {email.bot_domain} among "
+            "their own, and mail from that domain is dropped"
+        )
+        remedies.append(
+            f"Nobody has a mailbox at {email.bot_domain} in catch-all mode: take the address out of "
+            "Settings > Account and use another."
+        )
+
+    if Path(config.db_path).exists():
+        try:
+            with closing(sqlite_util.connect_read_only(config.db_path)) as conn:
+                aliases = {row[0] for row in conn.execute("SELECT alias FROM email_aliases")}
+                reserved = conn.execute(
+                    "SELECT COUNT(*) FROM processed_emails WHERE routing_method = 'reserved' "
+                    "AND processed_at > datetime('now', '-1 day')"
+                ).fetchone()[0]
+        except Exception as exc:  # noqa: BLE001 - a check never raises
+            problems.append(f"the aliases could not be read: {type(exc).__name__}")
+            remedies.append(_ALIAS_DB_REMEDY)
+        else:
+            shadowed = sorted(
+                user_id for user_id in config.users
+                if f"{user_id.lower()}@{email.bot_domain}" in aliases
+            )
+            if shadowed:
+                problems.append(
+                    f"the address of user(s) {', '.join(map(repr, shadowed))} is an alias as well, and "
+                    "mail to it goes to the alias"
+                )
+                remedies.append(
+                    "An alias keeps its address after it is turned off, so give the user another ID. "
+                    "Their plus address works."
+                )
+            if reserved:
+                problems.append(
+                    f"{reserved} mail(s) in the last day were to an address in [email.alias] "
+                    "reserved_local_parts, and Istota discarded them"
+                )
+                remedies.append(
+                    "Have the mail server answer those addresses itself, such as postmaster@ and "
+                    "abuse@, and not deliver them to the bot's mailbox."
+                )
+
+    if problems:
+        return CheckResult(
+            name, WARN, "; ".join([*problems, *([note] if note else [])]),
+            remedy=" ".join(remedies), scope=DEPLOYMENT,
+        )
+    return CheckResult(name, OK, f"catch-all mode is on for {email.bot_domain}; {note}", scope=DEPLOYMENT)
+
+
+def check_email_alias_recipient_header(config: "Config", probe: bool) -> CheckResult:
+    """Which header the mail server names an alias in, going by the mail that came.
+
+    A mail Bcc'd to an alias has it in no other place, so a server that names it
+    in none of `[email.alias] recipient_headers` leaves such a mail unmatched.
+    Header names and counts only, never an address.
+    """
+    from contextlib import closing
+
+    from istota.mail.ownership import TO_CC
+
+    name = "email.alias_recipient_header"
+    gate = _catchall_gate(name, config)
+    if gate is not None:
+        return gate
+    try:
+        with closing(sqlite_util.connect_read_only(config.db_path)) as conn:
+            rows = conn.execute(
+                "SELECT recipient_source, COUNT(*) FROM (SELECT recipient_source FROM processed_emails "
+                "WHERE routing_method IN ('alias', 'alias_unknown', 'alias_revoked', 'alias_orphaned', "
+                "'alias_throttled') AND recipient_source IS NOT NULL "
+                "AND processed_at > datetime('now', '-30 days') "
+                "ORDER BY id DESC LIMIT ?) GROUP BY recipient_source ORDER BY COUNT(*) DESC, recipient_source",
+                (_ALIAS_RECENT_MAILS,),
+            ).fetchall()
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        return CheckResult(
+            name, WARN, f"the mail ledger could not be read: {type(exc).__name__}",
+            remedy=_ALIAS_DB_REMEDY, scope=DEPLOYMENT,
+        )
+    if not rows:
+        return CheckResult(
+            name, SKIP, "no mail to an alias came in the last 30 days; `istota email probe` tests the "
+            "mail server", scope=DEPLOYMENT,
+        )
+    counts = dict(rows)
+    fallback = counts.pop(TO_CC, 0)
+    if counts:
+        named = ", ".join(f"{header} ({count})" for header, count in counts.items())
+        also = f"; {fallback} named it only in To or Cc" if fallback else ""
+        return CheckResult(
+            name, OK, f"the mail server names an alias in {named} on recent mail{also}", scope=DEPLOYMENT,
+        )
+    return CheckResult(
+        name, WARN,
+        f"the last {fallback} mail(s) to an alias named it only in To or Cc, and in no header listed in "
+        "[email.alias] recipient_headers, so a mail Bcc'd to an alias would not be matched to it",
+        remedy=(
+            "Run `istota email probe`. It says which header the mail server writes the address into, to "
+            "add to [email.alias] recipient_headers, or that it writes none."
+        ),
+        scope=DEPLOYMENT,
+    )
+
+
+def check_email_alias_volume(config: "Config", probe: bool) -> CheckResult:
+    """How much mail catch-all mode took in over the last day, and what became of it.
+
+    Mail to addresses nobody has waits in the same queue as everybody's, so a
+    flood shows here before it is noticed as slow mail. Counts only. An unknown
+    address can also be a signup's that is not given out yet.
+    """
+    from contextlib import closing
+
+    name = "email.alias_volume"
+    gate = _catchall_gate(name, config)
+    if gate is not None:
+        return gate
+    try:
+        with closing(sqlite_util.connect_read_only(config.db_path)) as conn:
+            counts = dict(conn.execute(
+                "SELECT routing_method, COUNT(*) FROM processed_emails "
+                "WHERE processed_at > datetime('now', '-1 day') GROUP BY routing_method"
+            ).fetchall())
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        return CheckResult(
+            name, WARN, f"the mail ledger could not be read: {type(exc).__name__}",
+            remedy=_ALIAS_DB_REMEDY, scope=DEPLOYMENT,
+        )
+    taken, unknown, throttled = (
+        counts.get(route, 0) for route in ("alias", "alias_unknown", "alias_throttled"))
+    ended = counts.get("alias_revoked", 0) + counts.get("alias_orphaned", 0)
+    detail = (
+        f"in the last day: {taken} mail(s) to aliases in use, {ended} to aliases turned off, "
+        f"{unknown} to addresses nobody has, {throttled} over an alias's hourly limit"
+    )
+    if not (taken or ended or unknown or throttled):
+        return CheckResult(
+            name, OK, detail + ". If an alias should have had mail, `istota email probe` tests the mail server",
+            scope=DEPLOYMENT,
+        )
+    remedies = []
+    if throttled:
+        remedies.append(
+            "Mail over [email.alias] max_filed_per_alias_per_hour is discarded. The alias's owner can turn "
+            "it off in Settings > Email, or the limit can be raised."
+        )
+    if unknown + ended >= _ALIAS_FLOOD_PER_DAY:
+        remedies.append(
+            "Much of the mail is to addresses not in use, and other mail waits behind it. Have the mail "
+            "server refuse spam for the domain."
+        )
+    return CheckResult(
+        name, WARN if remedies else OK, detail, remedy=" ".join(remedies), scope=DEPLOYMENT,
     )
 
 
@@ -13474,6 +13749,9 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("email.sender_flags", check_email_sender_flags),
     ("email.catch_all_trust", check_email_catch_all_trust),
     ("email.answer_unknown_senders_auth", check_email_answer_unknown_senders_auth),
+    ("email.alias_config", check_email_alias_config),
+    ("email.alias_recipient_header", check_email_alias_recipient_header),
+    ("email.alias_volume", check_email_alias_volume),
     ("mail.connect_verified", check_mail_connect_verified),
     ("mail.account_isolation", check_mail_account_isolation),
     ("sandbox.masks", check_sandbox_masks),
@@ -13693,6 +13971,9 @@ CHECK_SCOPES: dict[str, str] = {
     "email.sender_flags": DEPLOYMENT,
     "email.catch_all_trust": DEPLOYMENT,
     "email.answer_unknown_senders_auth": DEPLOYMENT,
+    "email.alias_config": DEPLOYMENT,
+    "email.alias_recipient_header": DEPLOYMENT,
+    "email.alias_volume": DEPLOYMENT,
     # Image: it builds the TLS context and reads nothing a deployment provides.
     "mail.connect_verified": IMAGE,
     "mail.account_isolation": DEPLOYMENT,

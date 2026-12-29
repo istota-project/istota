@@ -134,7 +134,7 @@ def _answer(work, config, user_id: str, *args) -> JSONResponse:
         return _refused(503, "no_master_key", "The credential store is not configured")
     except Exception as exc:  # noqa: BLE001 - its text can hold what was submitted
         logger.error("forge account request failed: %s", type(exc).__name__)
-        return _refused(500, "error", "That could not be done.")
+        return _refused(500, "error", "Something went wrong. Try again.")
     return JSONResponse(result, headers=NO_STORE)
 
 

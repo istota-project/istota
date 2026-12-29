@@ -38,6 +38,7 @@ The bot's own mailbox. [Email](../messaging/email.md) describes how mail is rout
 | Setting | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Read and send mail |
+| `provider` | `""` | Who hosts the mailbox: `self_hosted`, `purelymail`, `migadu`, `fastmail`, `google_workspace` or `gmail`. Empty is any other. It decides which setup steps are shown and nothing else: Istota connects to the servers below. An unknown value is a warning |
 | `imap_host` | `""` | IMAP server |
 | `imap_port` | `993` | IMAP port |
 | `imap_user` | `""` | IMAP user name |
@@ -51,8 +52,10 @@ The bot's own mailbox. [Email](../messaging/email.md) describes how mail is rout
 | `smtp_security` | `""` | The same for SMTP: TLS on 465, STARTTLS on any other |
 | `poll_folder` | `"INBOX"` | Folder that is read |
 | `bot_email` | `""` | The bot's address |
-| `signup_task_window_minutes` | `30` | How long after its tag opens the first message to a [signup address](../messaging/email.md) may start one follow-up task. Later messages are filed with a notification. `0` files every message and starts no task |
-| `signup_body_retention_days` | `14` | Days before the bodies of filed signup messages are cleared. The rows stay. `0` clears them at the next clean-up |
+| `catchall_domain` | `false` | Istota receives all mail for the domain of `bot_email`, except the addresses the mail server keeps for itself. The domain must have no other users or mailboxes. It names no second mailbox: the server of this account must already deliver every address at the domain into it. Each user's address is then `user@` that domain, and the plus address goes on working. Needs `enabled` and a `bot_email` with a domain, and is read as `false` without them |
+| `send_as` | `"off"` | Whether mail may leave from another address at the domain of `bot_email`: a user's own there, or a live alias for its owner. `off` sends everything as `bot_email`. `header` puts the other address in From and keeps `bot_email` as the envelope sender, so the bot's address **stays visible in the raw message**. `full` changes both, and the mail server has to allow it. `istota email probe` says which one works. Needs `catchall_domain`, and is read as `off` without it and for any other value |
+| `signup_task_window_minutes` | `30` | How long after it opens the first message to a [signup address](../messaging/email.md) may start one follow-up task. Later messages are filed with a notification. `0` files every message and starts no task |
+| `signup_body_retention_days` | `14` | Days before the bodies of filed signup messages and of mail to an alias are cleared. The rows stay. `0` clears them at the next clean-up |
 | `outbound_approval_floor` | `"untrusted"` | The weakest [approval policy](../messaging/email.md#which-outgoing-mail-waits) any user may have, [below](#approval-policies). An invalid value fails the load |
 | `outbound_approval_default` | `""` | The policy of a user who has not chosen one. Empty follows the floor. A value below the floor, or an unknown one, fails the load |
 | `thread_grant_idle_days` | `30` | Under `outside_threads`, how many days the permission to mail one address on one thread lasts with no mail from the bot to it there. Only the bot's sends restart the clock. `0` never lapses. A negative value fails the load. Raising it brings back older permissions that were not revoked ([threads you are part of](../messaging/email.md#people-cleared-for-a-thread)) |
@@ -92,9 +95,27 @@ From weakest to strictest. A user may be stricter than the floor and never weake
 
 `false` and `true` are read as `off` and `gate`. See [`confirm_sender_match`](../../how-to/connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours).
 
+### `[email.alias]`
+
+Read when `catchall_domain` is true. An alias is a random address at the bot's domain, made for one user and one service. The operator makes, lists, reads and turns off everybody's with `istota alias`. Users do so for themselves in Settings > Email, and so do their tasks, with [`alias_mints_per_task`](security.md#stored-credentials) as the limit on new ones.
+
+| Setting | Default | Description |
+|---|---|---|
+| `recipient_headers` | `["X-Original-To", "X-Gm-Original-To", "Envelope-To", "Delivered-To"]` | Headers in which the mail server may name the address a message was delivered to. An empty list is read as the default |
+| `local_part_length` | `12` | Characters before the `@`, 8 to 64. An alias is safe only because nobody can guess it, so another value is read as 12 |
+| `max_aliases_per_user` | `0` | Aliases one user may have, those of saved signups included. Revoked ones are not counted. `0` is unlimited |
+| `max_filed_per_alias` | `200` | Messages kept for each alias. Over it, the oldest is deleted when a new one arrives |
+| `max_filed_per_alias_per_hour` | `30` | Messages filed for each alias in an hour. Over it, mail is counted and not filed. A value above `max_filed_per_alias` has the effect of that one |
+| `max_body_chars` | `65536` | Longest body that is kept. A longer one keeps its start and its end |
+| `reserved_local_parts` | `["postmaster", "abuse", "hostmaster", "webmaster", "mailer-daemon"]` | Names the mail server answers itself, never the address of a user or an alias. The bot's own name in the list is ignored |
+
+While `catchall_domain` is on, no user can be created whose ID is the bot's own name or one in `reserved_local_parts`. A user who has such an ID already keeps the plus address, and so does one whose ID cannot stand before the `@`, such as `DOMAIN\user`. Turning the setting on names the first kind in a warning.
+
+A value of `catchall_domain` or of this table that cannot be used is replaced with a warning when it is in the file already. Admin > Configuration, `istota apply` and `istota setup` refuse it.
+
 ## `[mail_accounts]`
 
-Mail accounts that users connect themselves in Settings > Connections, or an operator with `istota mail-account`. A server on a private address needs a `mail_accounts` grant in [`[private_hosts]`](core.md#private_hosts).
+Mail accounts that users connect themselves in Settings > Email, or an operator with `istota mail-account`. A server on a private address needs a `mail_accounts` grant in [`[private_hosts]`](core.md#private_hosts).
 
 | Setting | Default | Description |
 |---|---|---|

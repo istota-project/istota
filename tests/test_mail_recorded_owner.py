@@ -468,7 +468,7 @@ def test_a_message_read_alone_carries_its_folders_namespace():
     mailbox.fetch.return_value = [message]
     session = MagicMock()
     session.__enter__.return_value = mailbox
-    account = SimpleNamespace(expected_uidvalidity=0, readonly=True)
+    account = SimpleNamespace(expected_uidvalidity=0, readonly=True, recipient_headers=())
     with patch.object(skill, "imap_session", return_value=session):
         read = skill.read_email("5", config=account)
         [full] = skill.fetch_emails_full(config=account)

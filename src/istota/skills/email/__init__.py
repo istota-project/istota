@@ -162,6 +162,10 @@ class EmailEnvelope:
     message_id: str | None = None
     # What `mail.marks` reads off the message; never in JSON output.
     marks: MessageMarks = field(default_factory=MessageMarks)
+    # ``(header, value)`` for each of `EmailConfig.recipient_headers` the message
+    # has: whom the server delivered it to. Read by `mail.ownership` alone, and
+    # empty for Gmail, whose mail is all one user's.
+    delivered_to: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -212,6 +216,10 @@ class Email:
     uidvalidity: int = 0
     # The message as the server sent it, where `read_email` was asked to keep it.
     source: bytes | None = field(default=None, repr=False)
+    # As on `EmailEnvelope`: `mail.ownership` reads either one.
+    delivered_to: tuple[tuple[str, str], ...] = ()
+    # Where the sender asks for answers, when the mail says so; addresses only.
+    reply_to: tuple[str, ...] = ()
 
     @property
     def authentication_results_headers(self) -> tuple[str, ...]:
@@ -226,6 +234,11 @@ class Email:
         if self.authentication_results_all:
             return self.authentication_results_all
         return (self.authentication_results,) if self.authentication_results else ()
+
+
+def _default_recipient_headers() -> tuple[str, ...]:
+    from istota.config import EmailAliasConfig
+    return tuple(EmailAliasConfig().recipient_headers)
 
 
 @dataclass
@@ -254,6 +267,8 @@ class EmailConfig:
     # A folder reporting anything else (0 included) is refused, since the
     # trigger's UID may name another message there now.
     expected_uidvalidity: int = 0
+    # `[email.alias] recipient_headers`, read into `delivered_to`.
+    recipient_headers: tuple[str, ...] = field(default_factory=_default_recipient_headers)
 
     @property
     def effective_smtp_user(self) -> str:
@@ -341,6 +356,20 @@ def _header_str(msg, name: str) -> str | None:
     if isinstance(value, tuple):
         value = value[0] if value else None
     return value
+
+
+def _delivered_to(msg, headers: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """The topmost occurrence of each of ``headers``, as ``(header, value)``.
+
+    A server adds its own above what the message arrived with, so a lower one
+    is an earlier server's or the sender's.
+    """
+    found = []
+    for name in headers:
+        value = _header_str(msg, name.lower())
+        if isinstance(value, str) and value.strip():
+            found.append((name, " ".join(value.split())))
+    return tuple(found)
 
 
 def _header_all(msg, name: str) -> tuple[str, ...]:
@@ -488,7 +517,9 @@ def _folder_uidnext(mailbox, folder: str) -> int:
         return 0
 
 
-def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
+def _msg_to_envelope(
+    msg, uidvalidity: int = 0, recipient_headers: tuple[str, ...] = (),
+) -> EmailEnvelope:
     """Map an imap-tools message to an enriched EmailEnvelope."""
     return EmailEnvelope(
         uidvalidity=uidvalidity,
@@ -505,10 +536,13 @@ def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         in_reply_to=_decoded_header_str(msg, "in-reply-to"),
         message_id=_decoded_header_str(msg, "message-id"),
         marks=marks_of(getattr(msg, "obj", None)),
+        delivered_to=_delivered_to(msg, recipient_headers),
     )
 
 
-def _listed_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
+def _listed_envelope(
+    msg, uidvalidity: int = 0, recipient_headers: tuple[str, ...] = (),
+) -> EmailEnvelope:
     """`_msg_to_envelope`, or a bare envelope when that raises.
 
     One message must not fail a listing: a bare envelope keeps it in the batch,
@@ -516,13 +550,13 @@ def _listed_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
     than the whole listing failing on every run (ISSUE-1068).
     """
     try:
-        return _msg_to_envelope(msg, uidvalidity)
+        return _msg_to_envelope(msg, uidvalidity, recipient_headers)
     except Exception as e:  # noqa: BLE001 — see the docstring
         logger.warning(
             "email: envelope for uid=%s not readable, listing it bare: %s",
             msg.uid, type(e).__name__,
         )
-        return _bare_envelope(msg, uidvalidity)
+        return _bare_envelope(msg, uidvalidity, recipient_headers)
 
 
 def _parse_message(fetch_item):
@@ -592,12 +626,15 @@ def _fetch_each(
     return items
 
 
-def _fetch_listed(mailbox, criteria, *, limit, reverse: bool, uidvalidity: int = 0) -> list[EmailEnvelope]:
+def _fetch_listed(
+    mailbox, criteria, *, limit, reverse: bool, uidvalidity: int = 0,
+    recipient_headers: tuple[str, ...] = (),
+) -> list[EmailEnvelope]:
     """Envelopes for ``criteria``. A UID that cannot be parsed is listed by id
     alone, for the poll's per-message ladder to retry and file."""
     return _fetch_each(
         mailbox, criteria, limit=limit, reverse=reverse,
-        build=lambda msg: _listed_envelope(msg, uidvalidity),
+        build=lambda msg: _listed_envelope(msg, uidvalidity, recipient_headers),
         unparsed=lambda uid: EmailEnvelope(
             uidvalidity=uidvalidity, id=str(uid), subject="(no subject)",
             sender="unknown", date="", is_read=False,
@@ -605,7 +642,9 @@ def _fetch_listed(mailbox, criteria, *, limit, reverse: bool, uidvalidity: int =
     )
 
 
-def _bare_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
+def _bare_envelope(
+    msg, uidvalidity: int = 0, recipient_headers: tuple[str, ...] = (),
+) -> EmailEnvelope:
     """The envelope with each field read on its own, a default for any that raises."""
     def field(read, default):
         try:
@@ -628,6 +667,7 @@ def _bare_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         in_reply_to=field(lambda: _decoded_header_str(msg, "in-reply-to"), None),
         message_id=field(lambda: _decoded_header_str(msg, "message-id"), None),
         marks=marks_of(getattr(msg, "obj", None)),
+        delivered_to=field(lambda: _delivered_to(msg, recipient_headers), ()),
     )
 
 
@@ -683,7 +723,7 @@ def list_emails(
 
         envelopes = _fetch_listed(
             mailbox, fetch_criteria, limit=limit, reverse=not oldest_first,
-            uidvalidity=uidvalidity,
+            uidvalidity=uidvalidity, recipient_headers=config.recipient_headers,
         )
 
         if oldest_first:
@@ -711,7 +751,7 @@ def read_email(
         uidvalidity = _folder_uidvalidity(mailbox, folder)
         # Fetch specific email by UID
         for msg in mailbox.fetch(AND(uid=email_id), mark_seen=False):
-            email = _msg_to_email(msg, uidvalidity)
+            email = _msg_to_email(msg, uidvalidity, config.recipient_headers)
             if keep_source:
                 email.source = msg.source
             return email
@@ -719,7 +759,9 @@ def read_email(
     raise RuntimeError(f"Email {email_id} not found in {folder}")
 
 
-def _msg_to_email(msg, uidvalidity: int = 0) -> Email:
+def _msg_to_email(
+    msg, uidvalidity: int = 0, recipient_headers: tuple[str, ...] = (),
+) -> Email:
     """Map an imap-tools message to a full Email (headers, both body parts, manifest)."""
     manifest = [
         {
@@ -768,6 +810,8 @@ def _msg_to_email(msg, uidvalidity: int = 0) -> Email:
         calendar_parts=_calendar_parts(getattr(msg, "obj", None)),
         marks=marks_of(getattr(msg, "obj", None)),
         uidvalidity=uidvalidity,
+        delivered_to=_delivered_to(msg, recipient_headers),
+        reply_to=tuple(getattr(msg, "reply_to", None) or ()),
     )
 
 
@@ -825,7 +869,8 @@ def fetch_emails_full(
         uidvalidity = _folder_uidvalidity(mailbox, folder)
         return _fetch_each(
             mailbox, fetch_criteria, limit=limit, reverse=True,
-            build=lambda msg: _msg_to_email(msg, uidvalidity), unparsed=lambda uid: None,
+            build=lambda msg: _msg_to_email(msg, uidvalidity, config.recipient_headers),
+            unparsed=lambda uid: None,
         )
 
 
@@ -1392,7 +1437,7 @@ def _open_smtp(config: EmailConfig, *, timeout: float = _SMTP_TIMEOUT_SECONDS):
 
 def _send_smtp(
     msg: EmailMessage, config: EmailConfig, recipients: list[str] | None = None,
-    sent_folder: str = BOT_SENT_FOLDER,
+    sent_folder: str = BOT_SENT_FOLDER, envelope_from: str | None = None,
 ) -> str:
     """Send an email message via SMTP and save a copy to ``sent_folder``.
 
@@ -1400,7 +1445,10 @@ def _send_smtp(
 
     ``recipients`` is the explicit envelope recipient list (To + Cc + Bcc). The
     Bcc header is stripped before serialization so it is never transmitted while
-    Bcc recipients still receive the mail.
+    Bcc recipients still receive the mail. ``envelope_from`` is the envelope
+    sender; without one it is the From address. With one, the client also names
+    itself by that domain, not by the machine, since the server writes the name
+    into the ``Received`` the recipient sees.
 
     Written as an explicit open/try/close rather than a ``with`` block so that
     the teardown cannot turn a delivered message into a raised exception — see
@@ -1412,8 +1460,13 @@ def _send_smtp(
 
     server = _open_smtp(config)
     try:
+        if envelope_from:
+            server.local_hostname = _address_domain(envelope_from)
         server.login(config.effective_smtp_user, mail_connect.reveal_password(config.effective_smtp_password))
-        server.send_message(msg, to_addrs=to_addrs)
+        if envelope_from:
+            server.send_message(msg, from_addr=envelope_from, to_addrs=to_addrs)
+        else:
+            server.send_message(msg, to_addrs=to_addrs)
     except BaseException:
         # Nothing was accepted, so the caller must see this. `close()` rather
         # than `quit()`: QUIT expects a live session and would raise over the
@@ -1474,7 +1527,11 @@ def search_emails(
     with imap_session(config) as mailbox:
         _select(mailbox, folder, config)
 
-        return _fetch_listed(mailbox, criteria, limit=limit, reverse=True)
+        return _fetch_listed(
+            mailbox, criteria, limit=limit, reverse=True,
+            uidvalidity=_folder_uidvalidity(mailbox, folder),
+            recipient_headers=config.recipient_headers,
+        )
 
 
 def get_emails_from_senders(
@@ -1920,10 +1977,27 @@ def _config_from_env() -> EmailConfig:
     )
 
 
+def _bot_box() -> EmailConfig:
+    """The bot mailbox, with the operator's `recipient_headers`, which the
+    environment does not carry: whose a mail is depends on them.
+
+    A config that will not load is refused further on, by the scope check of
+    a read and the gate of a send.
+    """
+    bot = _config_from_env()
+    try:
+        settings = _account_settings()
+    except Exception as e:  # noqa: BLE001 - see above
+        logger.warning("email: the config could not be loaded: %s", type(e).__name__)
+        return bot
+    bot.recipient_headers = tuple(settings.email.alias.recipient_headers)
+    return bot
+
+
 # --- Connected mail accounts ----------------------------------------------
 #
 # `--account <slug>` reads a mailbox the user connected under Settings >
-# Connections. The row is read here, scoped by `ISTOTA_USER_ID`; the password
+# Email. The row is read here, scoped by `ISTOTA_USER_ID`; the password
 # comes over the invocation's private credential channel, which refuses
 # anything but this user's own account, for this skill, on a turn this user
 # wrote. There is no implicit default: a bare verb is the bot box or an error.
@@ -2061,7 +2135,7 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
                 f"accounts with --account. {hint}".strip(),
                 BOT_SLUG,
             )
-        bot = _config_from_env()
+        bot = _bot_box()
         return Account(
             slug=BOT_SLUG, label="Bot mailbox", is_bot=True, permission="read_send",
             default_folder=_DEFAULT_FOLDER, sent_folder=BOT_SENT_FOLDER,
@@ -2092,7 +2166,7 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
         raise AccountError(
             "account_disabled",
             f"The {slug} account is turned off. The user can turn it back on "
-            "under Settings > Connections.", slug,
+            "under Settings > Email.", slug,
         )
     permission = _effective_permission(row, app_config)
     if (purpose == "send" or changes) and permission != "read_send":
@@ -2103,7 +2177,7 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
         raise AccountError(
             "password_missing",
             f"The {slug} account has no password set. The user can set it "
-            "under Settings > Connections.", slug,
+            "under Settings > Email.", slug,
         )
     login = _fetch_login(row.id, slug, purpose)
     config = account_email_config(
@@ -2414,7 +2488,7 @@ _CONNECT_MESSAGES = {
     ),
     "auth_failed": (
         "The {slug} account's server refused the sign-in. The user can check "
-        "the username and password under Settings > Connections."
+        "the username and password under Settings > Email."
     ),
     "timeout": "The {slug} account's server did not answer in time.",
 }
@@ -2752,16 +2826,36 @@ def _mine_thread_terms(conn, user_id):
     return terms
 
 
+def _mine_bare_terms(app_config, user_id):
+    """IMAP terms for mail to ``{user_id}@{bot_domain}``, in catch-all mode.
+
+    In To, in Cc, and in each header the server may name the recipient in,
+    which is the only trace of it in mail that was Bcc'd. The second spelling
+    is a tagged address, whose tag nobody can list.
+    """
+    from istota.mail.ownership import has_bare_address
+
+    email = app_config.email
+    if not email.catchall_domain or not has_bare_address(app_config, user_id):
+        return []
+    terms = []
+    for address in (f"{user_id}@{email.bot_domain}", f"{user_id}+"):
+        terms += [AND(to=address), AND(cc=address)]
+        terms += [AND(header=H(name, address)) for name in email.alias.recipient_headers]
+    return terms
+
+
 def _mine_criteria(app_config, email_config, user_id, conn=None):
     """Server-side criteria matching the caller's *own* mail (every arm).
 
     ``--scope mine`` is pushed down to the server so a shared box whose newest N
     messages are other users' traffic doesn't truncate the caller's mail out of
     the window before the client-side ownership filter even sees it. Each of the
-    ownership routes gets a term: ``TO bot+<user>@…`` for the plus arm,
-    ``FROM <each of the user's addresses>`` for the sender arm, and a capped set
-    of ``HEADER References/In-Reply-To <id>`` for the thread and thread-room
-    arms (see ``_mine_thread_terms``). Returns None when no arm is expressible.
+    ownership routes gets a term: ``TO bot+<user>@…`` for the plus arm, the
+    bare address in catch-all mode (see ``_mine_bare_terms``), ``FROM <each of
+    the user's addresses>`` for the sender arm, and a capped set of ``HEADER
+    References/In-Reply-To <id>`` for the thread and thread-room arms (see
+    ``_mine_thread_terms``). Returns None when no arm is expressible.
 
     The client-side ownership filter remains authoritative in every case: this
     only decides what is fetched, never what is returned. It is deliberately
@@ -2774,6 +2868,7 @@ def _mine_criteria(app_config, email_config, user_id, conn=None):
     if bot and "@" in bot:
         local, domain = bot.split("@", 1)
         terms.append(AND(to=f"{local}+{user_id}@{domain}"))
+    terms.extend(_mine_bare_terms(app_config, user_id))
     uc = app_config.users.get(user_id)
     for addr in (uc.email_addresses if uc else []):
         terms.append(AND(from_=addr))
@@ -3410,25 +3505,178 @@ def cmd_read(args):
     }
 
 
+#: An alias's newest mails that `signup-inbox` shows; a plus tag files no more than this.
+_SIGNUP_MAILS_SHOWN = 100
+
+
 def cmd_signup_inbox(args):
-    """Read only this user's filed signup mail, with untrusted content framed."""
+    """Read only this user's filed signup mail, with untrusted content framed.
+
+    From the plus tag and the alias of that credential, whichever there is: the
+    follow-up task's prompt names this verb and not the address. Oldest first.
+    """
     app_config, user_id = _scope_context()
     if not re.fullmatch(r"[a-z0-9_]+", args.slug):
         return {"status": "error", "error": "Invalid signup slug"}
     from ... import db
+    from ...mail import aliases
+    from ...mail.support import plus_address
     with db.get_db(app_config.db_path) as conn:
-        rows = db.signup_inbox(conn, user_id, args.slug)
-    if rows is None:
+        tagged = db.signup_inbox(conn, user_id, args.slug)
+        alias = aliases.get_signup_alias(conn, user_id, args.slug)
+        filed = aliases.list_messages(
+            conn, user_id, alias.id, limit=_SIGNUP_MAILS_SHOWN + 1) if alias else []
+        older_omitted = len(filed) > _SIGNUP_MAILS_SHOWN
+        filed = filed[:_SIGNUP_MAILS_SHOWN]
+        shown = aliases.without_sign_in_mail(conn, filed)
+    if tagged is None and alias is None:
         return {"status": "not_found"}
+
+    def mail(address, sender, subject, body, received_at, expired):
+        return {
+            "address": address, "sender": _frame_untrusted(sender),
+            "subject": _frame_untrusted(subject), "body": _frame_untrusted(body),
+            "body_expired": expired, "received_at": received_at,
+        }
+
+    local, _, domain = (plus_address(app_config, user_id) or "").rpartition("@")
+    mails = [
+        mail(f"{local}+{args.slug}@{domain}", row["sender"], row["subject"], row["body"],
+             row["received_at"], not row["body"])
+        for row in tagged or []
+    ] + [
+        mail(alias.alias, m.sender_email, m.subject, m.body, m.received_at,
+             m.body_blanked_at is not None)
+        for m in reversed(shown)
+    ]
     return {
         "status": "ok", "untrusted": True, "notice": _UNTRUSTED_NOTICE,
-        "emails": [{
-            "sender": _frame_untrusted(row["sender"]),
-            "subject": _frame_untrusted(row["subject"]),
-            "body": _frame_untrusted(row["body"]),
-            "received_at": row["received_at"],
-        } for row in rows],
+        "emails": sorted(mails, key=lambda m: m["received_at"]),
+        "older_omitted": older_omitted,
+        "sign_in_mail_withheld": len(filed) - len(shown),
     }
+
+
+#: Sender domains a listing names for each alias; anybody can write from another one.
+_ALIAS_DOMAINS_LISTED = 20
+
+
+def _alias_new(conn, app_config, user_id, args):
+    from ...mail import aliases
+    if os.environ.get(aliases.MINT_COUNTED_VAR) != "1":
+        return error_envelope(
+            "nothing counted this call, so no alias was made. In a task, run it as "
+            "`istota-skill email alias new ...` with no other word or option before or "
+            "between those. An operator uses `istota alias new`.",
+            reason="alias_mint_not_counted",
+        )
+    alias = aliases.mint_alias(
+        conn, app_config, user_id, args.service, purpose=args.purpose, label=args.label,
+    )
+    return {"status": "ok", "alias": alias.alias, "service": alias.service,
+            "purpose": alias.purpose, "label": alias.label}
+
+
+def _alias_list(conn, app_config, user_id, args):
+    from ...mail import aliases
+    domains = aliases.sender_domains(conn, user_id)
+    return {
+        "status": "ok", "untrusted": True, "notice": _UNTRUSTED_NOTICE,
+        "aliases": [{
+            "alias": a.alias, "service": a.service, "label": a.label,
+            "purpose": a.purpose, "alias_status": a.status, "created_at": a.created_at,
+            "received_count": a.received_count, "last_received_at": a.last_received_at,
+            "sender_domains": _frame_untrusted(
+                "\n".join(domains.get(a.id, [])[:_ALIAS_DOMAINS_LISTED])),
+            "sender_domain_count": len(domains.get(a.id, [])),
+        } for a in aliases.list_aliases(conn, user_id)],
+    }
+
+
+def _own_alias(conn, user_id, address):
+    from ...mail import aliases
+    alias = aliases.get_own_alias(conn, user_id, address)
+    if alias is None:
+        raise aliases.AliasRefused(
+            "not_found", "you have no alias at that address; `email alias list` has yours")
+    return alias
+
+
+def _alias_inbox(conn, app_config, user_id, args):
+    from ...mail import aliases
+    alias = _own_alias(conn, user_id, args.alias)
+    found = aliases.list_messages(conn, user_id, alias.id, limit=args.limit)
+    shown = aliases.without_sign_in_mail(conn, found)
+    return {
+        "status": "ok", "untrusted": True, "notice": _UNTRUSTED_NOTICE,
+        "alias": alias.alias, "service": alias.service, "label": alias.label,
+        "messages": [{
+            "id": m.id, "received_at": m.received_at,
+            "sender": _frame_untrusted(m.sender_email),
+            "subject": _frame_untrusted(m.subject),
+            "body": _frame_untrusted(m.body),
+            "body_expired": m.body_blanked_at is not None,
+        } for m in shown],
+        "sign_in_mail_withheld": len(found) - len(shown),
+    }
+
+
+def _alias_revoke(conn, app_config, user_id, args):
+    from ...mail import aliases
+    alias = _own_alias(conn, user_id, args.alias)
+    changed = aliases.revoke_alias(conn, user_id, alias.id)
+    return {"status": "ok", "alias": alias.alias, "alias_status": "revoked", "changed": changed}
+
+
+def _alias_reply(app_config, user_id, args):
+    from ... import db
+    from ...mail import aliases
+    body = _read_body(args)
+    with db.get_db(app_config.db_path) as conn:
+        alias, mail = aliases.reply_to(
+            conn, app_config, user_id, args.id, body=body, html=bool(args.html),
+            attachments=[Path(a) for a in args.attach or []],
+        )
+    # Closed by now: the seam opens its own, and the send can take a minute.
+    sender = _sender_for(resolve_account(None, purpose="send"))
+    result = _deliver_user_mail(replace(sender, from_addr=alias.alias), mail)
+    if isinstance(result, dict):
+        return result
+    content_type = "html" if args.html else "plain"
+    _write_deferred_sent_email(
+        result.message_id, mail.to[0], mail.subject, in_reply_to=mail.in_reply_to,
+        references=mail.references, body=plain_part(body, content_type=content_type),
+        markdown=text_part_is_markdown(body, content_type=content_type),
+    )
+    return {
+        "status": "ok", "untrusted": True, "notice": _UNTRUSTED_NOTICE,
+        "message_id": result.message_id, "from": result.from_addr, "to": list(mail.to),
+        "subject": _frame_untrusted(mail.subject),
+    }
+
+
+_ALIAS_COMMANDS = {
+    "new": _alias_new, "list": _alias_list, "inbox": _alias_inbox, "revoke": _alias_revoke,
+}
+
+
+def cmd_alias(args):
+    """The user's own alias addresses and the mail filed under them.
+
+    Not `read`: that is the user's mailbox, and this mail was written to an
+    address given to a service, by anybody who has it since.
+    """
+    from ... import db
+    from ...mail import aliases
+    app_config, user_id = _scope_context()
+    try:
+        aliases.require_catchall(app_config)
+        if args.alias_command == "reply":
+            return _alias_reply(app_config, user_id, args)
+        with db.get_db(app_config.db_path) as conn:
+            return _ALIAS_COMMANDS[args.alias_command](conn, app_config, user_id, args)
+    except aliases.AliasRefused as refused:
+        return error_envelope(str(refused), reason=refused.reason)
 
 
 def cmd_search(args):
@@ -4219,7 +4467,7 @@ def _outbound_gate(result) -> dict:
     different arguments. A refusal returns `status: "error"` and exits
     non-zero, which is the one case where these verbs fail.
     """
-    from istota.mail.send import Held
+    from istota.mail.send import FROM_NOT_ALLOWED, FROM_NOT_RECORDED, Held
 
     if isinstance(result, Held):
         held = list(result.held_recipients)
@@ -4231,8 +4479,8 @@ def _outbound_gate(result) -> dict:
             "held_recipients": held,
             "message": _held_message(result.reason, held),
         }
-    if result.reason == EGRESS_LIMITED_REASON:
-        return error_envelope(result.message, reason=EGRESS_LIMITED_REASON)
+    if result.reason in (EGRESS_LIMITED_REASON, FROM_NOT_ALLOWED, FROM_NOT_RECORDED):
+        return error_envelope(result.message, reason=result.reason)
     return _gate_error(result.message)
 
 
@@ -4355,14 +4603,15 @@ def _sender_for(account: Account):
 
 
 def _sent_fields(account: Account, sent) -> dict:
-    """What a send from a connected account adds to its envelope.
+    """What a send from a connected account adds to its envelope, and the
+    address a bot-box one left from when that is not the bot's own.
 
     A sent-copy failure is a warning beside a delivered message, not an error.
     Gmail names the thread the message went into. The bot box's envelope
     keeps the shape it always had.
     """
     if account.is_bot:
-        return {}
+        return {"from": sent.from_addr} if sent.from_addr else {}
     if sent.sent_copy == "failed":
         logger.warning("email: account %s sent copy failed", account.slug)
     fields = {"account": account.slug, "sent_copy": sent.sent_copy}
@@ -4393,6 +4642,11 @@ def cmd_send(args):
     """Send an email via CLI (with optional cc/bcc/attachments/reply-to)."""
     account = resolve_account(_account_arg(args), purpose="send")
     args.resolved_account = account
+    sender = _sender_for(account)
+    if getattr(args, "send_from", None):
+        if not account.is_bot:
+            raise ArgumentError("--from is for the bot's mailbox; an account sends from its own address")
+        sender = replace(sender, from_addr=args.send_from.strip())
     body = _read_body(args)
     content_type = "html" if args.html else "plain"
     cc = _split_csv(getattr(args, "cc", None))
@@ -4413,7 +4667,7 @@ def cmd_send(args):
         attachments=tuple(Path(a) for a in attachments),
         reply_to=getattr(args, "reply_to", None),
     )
-    result = _deliver_user_mail(_sender_for(account), mail, fresh_send=True)
+    result = _deliver_user_mail(sender, mail, fresh_send=True)
     if isinstance(result, dict):
         return result
     message_id = result.message_id
@@ -4444,37 +4698,46 @@ def _addr_only(addr: str) -> str:
     return parsed[0][1] if parsed else addr
 
 
-def _is_bot_address(addr: str, bot_email: str) -> bool:
-    """True if ``addr`` is the bot's base address or any of its plus-addresses."""
-    if not bot_email or "@" not in bot_email:
-        return addr.lower() == (bot_email or "").lower()
-    addr = addr.lower()
-    if addr == bot_email.lower():
-        return True
-    local, domain = bot_email.lower().split("@", 1)
-    return bool(re.fullmatch(rf"{re.escape(local)}\+[^@]+@{re.escape(domain)}", addr))
+def _own_address_check(account: Account):
+    """Whether an address is the sending mailbox's or Istota's, for a reply-all.
 
-
-def _bot_address_check(account: Account):
-    """Whether an address is the bot's, for a reply-all from a connected account.
-
-    On the bot box `_own_address` is the bot's address already. From another
-    account a copy to the bot would come back as a new turn, and on a limited
-    task the send seam refuses the whole reply for it, so the bot is left out
-    as it is on the bot box. Its address is the config's (`mail.ownership`),
-    the predicate the seam refuses with; a config that will not load leaves
-    nothing out here and fails the send at the gate instead.
+    From a connected account a copy to the bot would come back as a new turn,
+    and on a limited task the send seam refuses the whole reply for it. What is
+    Istota's is the config's to say (`mail.ownership`), as it is for the seam;
+    a config that will not load leaves only the mailbox's own address out here
+    and fails the send at the gate instead.
     """
-    if account.is_bot:
-        return lambda addr: False
+    from ...mail.ownership import is_bot_address, same_mailbox
+
+    own = _own_address(account)
     try:
         from ...config import load_config
-        from ...mail.ownership import is_bot_address
 
         config = load_config()
     except Exception:  # noqa: BLE001 - the gate refuses the send itself
-        return lambda addr: False
-    return lambda addr: is_bot_address(config, addr)
+        return lambda addr: same_mailbox(addr, own)
+    return lambda addr: same_mailbox(addr, own) or is_bot_address(config, addr)
+
+
+def _reply_sender(account: Account, orig: "Email"):
+    """`_sender_for` a reply: from the user's own address at the bot's domain
+    where the mail was sent to that (`ownership.reply_address`)."""
+    sender = _sender_for(account)
+    if not account.is_bot:
+        return sender
+    from ... import db
+    from ...mail.ownership import classify_recipient, reply_address
+
+    app_config, user_id = _scope_context()
+    if app_config.email.send_as == "off":
+        return sender
+    with db.get_db(app_config.db_path) as conn:
+        recipient = classify_recipient(app_config, conn, orig)
+        address = reply_address(
+            app_config, conn, user_id, recipient=recipient.address if recipient else None,
+            listed=[*orig.to, *orig.cc],
+        )
+    return replace(sender, from_addr=address) if address else sender
 
 
 def cmd_reply(args):
@@ -4495,12 +4758,11 @@ def cmd_reply(args):
     to_addr = orig.sender
     cc: list[str] = []
     if reply_all:
-        bot_email = _own_address(account) or ""
-        is_bot = _bot_address_check(account)
+        is_own = _own_address_check(account)
         exclude = {_addr_only(orig.sender).lower()}
         for addr in list(orig.to) + list(orig.cc):
             bare = _addr_only(addr).lower()
-            if not bare or bare in exclude or _is_bot_address(bare, bot_email) or is_bot(bare):
+            if not bare or bare in exclude or is_own(bare):
                 continue
             exclude.add(bare)
             cc.append(addr)
@@ -4529,7 +4791,7 @@ def cmd_reply(args):
     # An IMAP account's reply has no thread key (no server-assigned thread),
     # so only trust clears it under `outside_threads`; Gmail's is its thread.
     result = _deliver_user_mail(
-        _sender_for(account), mail, replying_to=orig if account.is_bot else None,
+        _reply_sender(account, orig), mail, replying_to=orig if account.is_bot else None,
     )
     if isinstance(result, dict):
         return result
@@ -4695,7 +4957,7 @@ def cmd_delete(args):
     if not getattr(args, "confirmed", False):
         return _confirmation_required("delete", args.id, "deleting it")
     app_config, user_id = _scope_context()
-    email_config = _config_from_env()
+    email_config = _bot_box()
     _, err = _read_scoped(app_config, user_id, "all", email_config, args.id, shows_text=False)
     if err is not None:
         return err
@@ -5064,6 +5326,36 @@ def build_parser():
     p_signup = sub.add_parser("signup-inbox", help="Read filed signup mail for your own credential")
     p_signup.add_argument("--slug", required=True)
 
+    # alias: its own store, kept apart from `read`. The proxy counts `alias new`.
+    p_alias = sub.add_parser("alias", help="Your alias addresses and the mail sent to them")
+    alias_sub = p_alias.add_subparsers(dest="alias_command", required=True)
+    p_alias_new = alias_sub.add_parser("new", help="Make an address for one service")
+    p_alias_new.add_argument("--service", required=True, help="What it is for: a-z, 0-9, _ and -")
+    p_alias_new.add_argument(
+        "--purpose", choices=("notify", "discard"), default="notify",
+        help="notify keeps the mail and tells the user; discard only counts it",
+    )
+    p_alias_new.add_argument("--label", help="The name the user sees")
+    alias_sub.add_parser("list", help="Your aliases and the domains that wrote to each")
+    p_alias_inbox = alias_sub.add_parser("inbox", help="The mail sent to one alias, newest first")
+    p_alias_inbox.add_argument("alias", help="The alias address")
+    p_alias_inbox.add_argument("--limit", type=int, default=5, help="Max messages to return")
+    p_alias_reply = alias_sub.add_parser(
+        "reply", help="Answer a mail filed under an alias, from that alias")
+    p_alias_reply.add_argument("id", type=int, help="The message's id, from alias inbox")
+    p_alias_reply.add_argument("--body", help="Reply body text")
+    host_path(
+        p_alias_reply, "--body-file", mode=EGRESS,
+        help="Read the body from a file in your own workspace",
+    )
+    p_alias_reply.add_argument("--html", action="store_true", help="Send as HTML email")
+    host_path(
+        p_alias_reply, "--attach", mode=EGRESS, action="append",
+        help="Attach a file from your own workspace (repeatable)",
+    )
+    p_alias_revoke = alias_sub.add_parser("revoke", help="Turn an alias off; its mail is dropped")
+    p_alias_revoke.add_argument("alias", help="The alias address")
+
     # search
     p_search = sub.add_parser("search", help="Raw IMAP SEARCH, or a Gmail query on --account gmail (scoped)")
     p_search.add_argument("query", help="Raw IMAP SEARCH criteria string, or Gmail query syntax on --account gmail")
@@ -5119,6 +5411,10 @@ def build_parser():
         help="Attach a file from your own workspace (repeatable)",
     )
     p_send.add_argument("--reply-to", dest="reply_to", help="Reply-To header address")
+    p_send.add_argument(
+        "--from", dest="send_from", metavar="ADDRESS",
+        help="Send from your own address at the bot's domain or one of your aliases",
+    )
     _add_account(p_send)
 
     # reply / reply-all
@@ -5298,6 +5594,7 @@ def main(argv=None):
         "list": cmd_list,
         "read": cmd_read,
         "signup-inbox": cmd_signup_inbox,
+        "alias": cmd_alias,
         "search": cmd_search,
         "thread": cmd_thread,
         "attachments": cmd_attachments,

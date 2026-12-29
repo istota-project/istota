@@ -224,6 +224,19 @@ class TestCallbackRoute:
         assert any("istota_session" in c for c in resp.headers.get_list("set-cookie"))
         assert (await client.get("/istota/api/me")).status_code == 200
 
+    @pytest.mark.parametrize("catchall, address", [
+        (False, "istota+alice@bot.example.com"), (True, "alice@bot.example.com"),
+    ])
+    async def test_the_contact_card_has_the_users_address(self, client, app, config, catchall, address):
+        import istota.webui.app as mod
+
+        config.email.enabled = True
+        config.email.bot_email = "istota@bot.example.com"
+        config.email.catchall_domain = catchall
+        mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": "alice"})
+        await client.get("/istota/callback", follow_redirects=False)
+        assert (await client.get("/istota/api/me")).json()["contact"]["email"] == address
+
     async def test_callback_unknown_user_is_sent_to_the_error_page(self, client, app):
         import istota.webui.app as mod
 

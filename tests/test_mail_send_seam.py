@@ -951,6 +951,7 @@ SYSTEM_CALLERS = {
     "notification": "notifications/delivery.py",
     "tasks_file": "tasks_file_poller.py",
     "cli_email_test": "cli.py",
+    "mail_probe": "mail/probe.py",
 }
 
 

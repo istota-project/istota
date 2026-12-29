@@ -94,6 +94,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/health/settings` | Health settings | Health |
 | `/settings` | [Settings](#settings), Account | Everyone |
 | `/settings/preferences` | Preferences | Everyone |
+| `/settings/email` | Email | Everyone |
 | `/settings/notifications` | Notifications | Everyone |
 | `/settings/delivery` | Delivery | Everyone |
 | `/settings/credentials` | Credentials | Everyone |
@@ -189,14 +190,15 @@ On a narrow screen, the sections are behind the button at the top left.
 | Section | Contents |
 |---|---|
 | Account | Profile picture, display name, email addresses, timezone, [language](languages.md), [document languages](languages.md#document-languages). Security: "Sign out everywhere", and for users with an email sign-in the login address and password |
-| Preferences | Theme and text size, unread marks, trusted and quiet senders, modules and skills to turn off, how much of outside mail shows in chat, whether [mail waits for your approval](messaging/email.md#which-outgoing-mail-waits), [mail from people you do not know](../how-to/chat/let-istota-answer-people-you-dont-know.md), text messages, the [quick notes](files/workspace.md#quick-notes) folder |
+| Preferences | Theme and text size, unread marks, modules and skills to turn off, how much of outside mail shows in chat, text messages, the [quick notes](files/workspace.md#quick-notes) folder |
+| Email | Your address at Istota, [mail from people you do not know](../how-to/chat/let-istota-answer-people-you-dont-know.md), trusted and quiet senders, your [aliases](../how-to/connect/use-an-email-alias.md) where the install has them, whether [mail waits for your approval](messaging/email.md#which-outgoing-mail-waits), and your [mail accounts](../how-to/connect/connect-your-own-mail-account.md) |
 | Notifications | [Push to the iPhone app](notifications.md#push-settings) |
 | Delivery | [Where results, questions, alerts and logs go](delivery-routing.md) |
 | Credentials | [What tasks may use](credentials.md), and import and export |
 | Wallet | [Payment cards](wallet.md) |
 | Scheduled jobs | [Your jobs](../how-to/automate/schedule-a-job.md), their runs and what each may reach |
 | Assignments | [Your assignments](assignments.md), where the feature is on |
-| Connections | Nextcloud, with its [calendars and address books](nextcloud.md#the-nextcloud-card), [Google](google-workspace.md), [Garmin](../how-to/connect/connect-garmin.md), Karakeep, ntfy and mail accounts. What you type into a field is stored encrypted and never shown again |
+| Connections | Nextcloud, with its [calendars and address books](nextcloud.md#the-nextcloud-card), [Google](google-workspace.md), [Garmin](../how-to/connect/connect-garmin.md), Karakeep and ntfy. What you type into a field is stored encrypted and never shown again |
 | Plugins | [Installed plugins](../how-to/extend/install-a-plugin.md#give-it-its-credentials) and their credentials |
 | Devices | Add a phone. Phones that can send notes, voice or location, and other trackers, each with a button to take its access away |
 | App settings | In the iPhone app only |

@@ -70,6 +70,7 @@ from istota import db as _db
 from istota import permissions
 from istota import user_profiles
 from istota.mail import correspondence
+from istota.mail.ownership import user_id_refusal
 from istota.webui import auth as web_auth
 from istota.webui import auth_mail as web_auth_mail
 from istota.webui import known_browser
@@ -3715,6 +3716,12 @@ async def callback(request: Request):
         username = _config.resolve_user_id(username) or username
     if not username or (_config and _config.users and username not in _config.users):
         return refused("user_not_configured")
+    # With no users yet, this sign-in creates the first one.
+    if _config and username not in _config.users and (
+        mail_refusal := user_id_refusal(_config.email, username)
+    ):
+        logger.warning("OAuth2 sign-in would create a user: %s", mail_refusal)
+        return refused("user_not_configured")
 
     try:
         identity = await asyncio.to_thread(web_auth.get_identity, _config.db_path, username)
@@ -4544,6 +4551,9 @@ async def admin_create_user(request: Request, _: dict = Depends(_require_admin),
     canonical = config.resolve_user_id(payload["user_id"])
     if canonical is not None and canonical != payload["user_id"]:
         raise HTTPException(status_code=400, detail=f"User ID differs only in case from {canonical!r}")
+    mail_refusal = user_id_refusal(config.email, payload["user_id"]) if canonical is None else None
+    if mail_refusal:
+        raise HTTPException(status_code=400, detail=mail_refusal)
 
     def refuse_taken():
         with _db.get_db(config.db_path) as conn:
@@ -8069,6 +8079,52 @@ async def admin_config(_: dict = Depends(_require_admin)):
         applier=applier.detect(_config), started_at=_started_at,
     )
     return _no_store(view)
+
+
+@api_router.get("/admin/config/mail-domain")
+async def admin_config_mail_domain(provider: str = "", address: str = "", _: dict = Depends(_require_admin)):
+    """The address to suggest for a bot without one, and where DNS sends mail
+    for the domain of ``address``, which the editor may not have applied yet."""
+    from istota.mail import domain_dns
+
+    return _no_store(await asyncio.to_thread(
+        domain_dns.describe, address=address[:320], bot_email=_config.email.bot_email,
+        bot_name=_config.bot_name, site_name=_config.site.link_hostname, tunnel=_config.site.tunnel,
+        provider_id=provider[:64],
+    ))
+
+
+@api_router.post("/admin/config/mail-probe")
+async def admin_config_mail_probe(admin: dict = Depends(_require_admin), _csrf: None = Depends(_verify_origin)):
+    """Ask the daemon to test the bot's mailbox (`istota.mail.probe`); 202 with
+    the id to poll. The probe sends mail, so it never runs in this process."""
+    from istota.mail import probe
+
+    refused = probe.refusal(_config)
+    if refused is not None:
+        return _no_store({"error": refused["reason"], "detail": refused["message"]}, 400)
+    try:
+        request_id = await asyncio.to_thread(probe.request_probe, _config, admin["username"])
+    except probe.TooManyRequests:
+        return _no_store({
+            "error": "busy", "detail": "Another test of the mailbox is running. Try again in a few minutes.",
+        }, 409)
+    except probe.RateLimited as exc:
+        return _no_store({
+            "error": "rate_limited", "detail": "The mailbox was tested many times in the past hour. Try again later.",
+            "retry_after": exc.retry_after,
+        }, 429)
+    return _no_store({"request_id": request_id}, 202)
+
+
+@api_router.get("/admin/config/mail-probe/{request_id}")
+async def admin_config_mail_probe_state(request_id: str, admin: dict = Depends(_require_admin)):
+    """Where one of this admin's requests stands; an answer is given once."""
+    from istota.mail import probe
+
+    return _no_store(await asyncio.to_thread(
+        probe.read_state, _config, admin["username"], request_id,
+    ))
 
 
 # The web process's start time, for the config editor: after a change is
@@ -24083,6 +24139,13 @@ app.include_router(_job_router, prefix="/istota/api", tags=["jobs"])
 from istota.webui.assignment_routes import router as _assignment_router
 
 app.include_router(_assignment_router, prefix="/istota/api", tags=["assignments"])
+
+# Settings > Email's aliases, on the same shared stubs, and the bell's link to one.
+from istota.webui.alias_routes import links as _alias_links
+from istota.webui.alias_routes import router as _alias_router
+
+app.include_router(_alias_router, prefix="/istota/api", tags=["aliases"])
+app.include_router(_alias_links, prefix="/istota")
 
 # Settings > Connections, Git accounts, on the same shared stubs.
 from istota.webui.forge_account_routes import router as _forge_account_router

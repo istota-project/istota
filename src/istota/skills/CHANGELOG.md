@@ -1,6 +1,9 @@
 # Skills Changelog
 
 ## 2026-12-29
+- `istota-skill email alias new --service SLUG` makes a random address for one shop, site or newsletter, on an install whose bot has a mail domain of its own; elsewhere it answers `catchall_off`. `alias list`, `alias inbox`, `alias reply` and `alias revoke` do the rest. Mail to an alias starts no task and is in no `list`, `search` or `read`, so look with `alias inbox` when the user asks what came
+- `istota-skill email send --from ADDRESS` writes as one of the user's aliases, or as their own address at the bot's domain. Use it only when the recipient knows the user by that address. On `from_not_allowed` nothing was sent: say so, and do not send it as the bot instead
+- A user's mail settings (approval of outgoing mail, trusted and quiet senders, answering strangers, mail accounts and aliases) are under Settings > Email now, not under Preferences or Connections
 - `istota-dev clone`, `worktree` and `show` exit 1 when the clone at that path came from another server than the one you name, and `verify-remote` takes the server too: `istota-dev verify-remote gitea:owner/repo`. Always give the prefix. If the user says the repository moved, run `istota-dev clone gitea:owner/repo --moved`
 - New `gitea` skill, for a user with a Gitea or Forgejo account or a server the operator named: pull requests, issues and CI with `tea`. Load it with `istota-skill skills show gitea` when a repository's `origin` is on `$GITEA_URL`, before you use `tea`. Clone with `istota-dev clone gitea:owner/repo`; `forgejo:` means the same
 - `gh`, `glab` and `tea` exit 5 with `no ... account is connected` when the user has no account for that server. Tell them to connect one under Settings > Connections, Git accounts; nothing you run can replace it

@@ -811,3 +811,52 @@ async def test_no_credential_value_in_any_response(alice, setup):
             assert value not in response.text, response.request.url
     trigger = (setup["requests"] / applier.TRIGGER_NAME).read_text()
     assert trigger == f"{request_id}\n"
+
+
+class TestTheMailDomain:
+    ROUTE = f"{BASE}/mail-domain"
+
+    @pytest.fixture
+    def asked(self, monkeypatch):
+        from istota.mail import domain_dns
+
+        names = []
+
+        def lookup(name):
+            names.append(name)
+            return domain_dns.DomainMail("mx", ("mx.example.net",))
+
+        monkeypatch.setattr(domain_dns, "lookup_domain_mail", lookup)
+        return names
+
+    async def test_the_view_lists_the_providers(self, alice):
+        from istota.mail.providers import as_dicts
+
+        assert (await alice.get(BASE)).json()["mail_providers"] == as_dicts()
+
+    async def test_it_is_for_an_admin(self, setup, asked):
+        client = await _client("bob")
+        assert (await client.get(self.ROUTE)).status_code == 403
+        await client.aclose()
+        assert asked == []
+
+    async def test_a_bot_without_an_address_is_offered_the_installs_name(self, alice, asked):
+        response = await alice.get(self.ROUTE, params={"provider": "other-than-known"})
+        assert response.headers["cache-control"] == "no-store"
+        suggestion = response.json()["suggestion"]
+        assert (suggestion["state"], suggestion["address"]) == ("ask", "istota@example.com")
+
+    async def test_the_public_name_and_its_tunnel_decide_first(self, setup, alice, asked):
+        setup["config"].site.public_hostname = "istota.example.org"
+        setup["config"].site.tunnel = "cloudflare"
+        got = (await alice.get(self.ROUTE)).json()["suggestion"]
+        assert (got["state"], got["address"]) == ("offer", "istota@mail.istota.example.org")
+        assert asked == []
+
+    async def test_an_address_not_applied_yet_is_checked(self, setup, alice, asked):
+        setup["config"].email.bot_email = "istota@bot.example.com"
+        got = (await alice.get(
+            self.ROUTE, params={"provider": "purelymail", "address": "istota@new.example.com"})).json()
+        assert got["suggestion"]["state"] == "none"
+        assert got["domain"] == {"state": "elsewhere", "domain": "new.example.com", "mx": ["mx.example.net"]}
+        assert asked == ["new.example.com"]

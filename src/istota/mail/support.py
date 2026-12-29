@@ -17,6 +17,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from istota.config import Config
+from istota.mail.ownership import has_bare_address
 from istota.skills.email import (
     _MAX_DELETES_PER_SWEEP,
     EmailConfig,
@@ -148,17 +149,27 @@ def get_email_config(config: Config) -> EmailConfig:
         imap_timeout=config.email.imap_timeout_seconds,
         imap_security=config.email.imap_security,
         smtp_security=config.email.smtp_security,
+        recipient_headers=tuple(config.email.alias.recipient_headers),
     )
 
 
 def per_user_address(config: Config, user_id: str) -> str | None:
-    """The plus-addressed inbound address for ``user_id``, or None.
+    """The inbound address to show ``user_id`` as theirs, or None.
 
-    ``bot+{user_id}@domain`` — the address ``email_ownership`` routes back to
-    this user, so it is the one to show them. None whenever it would not
-    route: email off, no/unusable ``bot_email``, or a ``bot_email`` that
-    already carries a tag (a second '+' is not a plus-address any MTA
-    delivers to us).
+    ``{user_id}@domain`` in catch-all mode, for an id that has one, and
+    :func:`plus_address` otherwise. `mail.ownership` routes both back to the
+    user, in either mode the plus one.
+    """
+    email = config.email
+    if email.enabled and email.catchall_domain and has_bare_address(config, user_id):
+        return f"{user_id}@{email.bot_domain}"
+    return plus_address(config, user_id)
+
+
+def plus_address(config: Config, user_id: str) -> str | None:
+    """``bot+{user_id}@domain``, or None whenever it would not route: email
+    off, no/unusable ``bot_email``, or a ``bot_email`` that already carries a
+    tag (a second '+' is not a plus-address any MTA delivers to us).
     """
     if not config.email.enabled or not user_id:
         return None

@@ -21,6 +21,7 @@ export { default as CronSchedule } from './CronSchedule.svelte';
 export { default as DeliveryFields } from './DeliveryFields.svelte';
 export { default as JobForm, type JobSaved } from './JobForm.svelte';
 export { default as CardFormModal } from './CardFormModal.svelte';
+export { default as AliasesCard } from './AliasesCard.svelte';
 export { default as MailAccountsCard } from './MailAccountsCard.svelte';
 export { default as MailAccountFormModal } from './MailAccountFormModal.svelte';
 export { default as ForgeAccountsCard } from './ForgeAccountsCard.svelte';

@@ -329,6 +329,9 @@ PERSONAL_TABLES = (
     "wallet_purchases",
     "signup_emails",
     "signup_tags",
+    "alias_messages",
+    "sent_as",
+    "email_aliases",
     "speech_gate_decisions",
     "draft_answer_decisions",
 )
@@ -354,7 +357,7 @@ _OPEN_REQUEST_SQL = "('held', 'queued', 'sending', 'uncertain')"
 def close_open_exchanges(conn: sqlite3.Connection, user_id: str) -> None:
     """End what could still bring the user something, in the removal's transaction.
 
-    Signup tags stop taking mail and location shares stop showing. A relay
+    Signup tags and mail aliases stop taking mail and location shares stop showing. A relay
     question is cancelled whichever side the user is on, through the relay's
     own close, so the other person's notice settles; so is each request of the
     user's still waiting to be sent.
@@ -365,6 +368,10 @@ def close_open_exchanges(conn: sqlite3.Connection, user_id: str) -> None:
     conn.execute(
         "UPDATE signup_tags SET closed_at = datetime('now') WHERE user_id = ? AND closed_at IS NULL",
         (user_id,),
+    )
+    conn.execute(
+        "UPDATE email_aliases SET status = 'revoked', revoked_at = datetime('now') "
+        "WHERE user_id = ? AND status != 'revoked'", (user_id,),
     )
     conn.execute(
         "UPDATE location_share_grants SET closed_at = datetime('now'), close_reason = ?, "

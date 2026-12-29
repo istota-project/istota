@@ -222,6 +222,7 @@ class TestWhoseAccount:
             conn.commit()
         code, out = run(capsys, "list", "--account", "work")
         assert out["reason"] == "account_disabled"
+        assert "Settings > Email" in out["error"]
         assert imap["calls"] == []
 
     def test_a_missing_password_is_named(self, store, channel, imap, capsys):
@@ -230,6 +231,7 @@ class TestWhoseAccount:
             conn.commit()
         code, out = run(capsys, "list", "--account", "work")
         assert out["reason"] == "password_missing"
+        assert "Settings > Email" in out["error"]
         assert imap["calls"] == []
 
     def test_the_feature_off_refuses(self, store, channel, imap, capsys):
@@ -505,6 +507,7 @@ class TestErrors:
         code, out = run(capsys, "list", "--account", "work")
         assert code == 1
         assert out["reason"] == "auth_failed"
+        assert "Settings > Email" in out["error"]
         assert out["account"] == "work"
         assert "alice@work.example" not in json.dumps(out)
         _secrets_absent(json.dumps(out))
@@ -729,6 +732,7 @@ class TestTheGmailAccount:
         with pytest.raises(email_skill.AccountError) as raised:
             email_skill.resolve_account("gmail", purpose="read")
         assert raised.value.reason == "gmail_not_connected"
+        assert "Settings > Connections" in str(raised.value)
         assert google["minted"] == []
 
     def test_a_refused_grant_needs_a_reconnect(self, store, google, channel):

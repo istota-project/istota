@@ -32,6 +32,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from istota.mail import providers as mail_providers
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -1022,6 +1024,7 @@ def build_config_view(
         "has_comments": edits.has_comments(without_own_header(document)) if document is not None else False,
         "secrets": _secret_files(config, ctx, sections),
         "model_catalogue": model_catalogue(config),
+        "mail_providers": mail_providers.as_dicts(),
         "admins": {
             "users": sorted(str(user) for user in (getattr(config, "admin_users", None) or ())),
             "candidates": _admin_candidates(config),

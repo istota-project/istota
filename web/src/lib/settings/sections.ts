@@ -8,6 +8,7 @@ import {
   Wallet,
   CalendarClock,
   Bell,
+  Mail,
   Smartphone,
   Target,
 } from '@lucide/svelte';
@@ -33,6 +34,7 @@ export interface UserSettingsSection {
 export const USER_SETTINGS_SECTIONS: UserSettingsSection[] = [
   { href: '', label: 'Account', icon: UserRound },
   { href: '/preferences', label: 'Preferences', icon: SlidersHorizontal },
+  { href: '/email', label: 'Email', icon: Mail },
   { href: '/notifications', label: 'Notifications', icon: Bell },
   { href: '/delivery', label: 'Delivery', icon: Send },
   { href: '/credentials', label: 'Credentials', icon: KeyRound },

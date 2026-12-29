@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from istota.sandbox import deferred
@@ -199,6 +200,7 @@ def _send_task_mail(
     approved: bool = False,
     room_token: str | None = None,
     thread_key: str | None = None,
+    from_addr: str | None = None,
 ) -> Sent | Held | Refused:
     """One task's mail from the bot box, through the send seam.
 
@@ -209,7 +211,9 @@ def _send_task_mail(
     goes out as ``approved`` and nothing gates it. ``room_token`` names the
     room a held draft shows in when it is not the task's own (an approved post
     into an email thread room). ``thread_key`` is the thread room the mail is
-    sent on, whose grants the seam reads and refreshes. A hold is announced
+    sent on, whose grants the seam reads and refreshes. ``from_addr`` is the
+    user's own address where the mail being answered was sent to it; the
+    task's words never name one. A hold is announced
     before this returns; a backend's exception propagates.
 
     **Why the gate runs here as well as in the CLI verbs.** ``send``,
@@ -234,6 +238,8 @@ def _send_task_mail(
     from ...transport import routing
 
     sender = mail_send.bot_sender(get_email_config(config))
+    if from_addr is not None:
+        sender = replace(sender, from_addr=from_addr)
     if approved:
         return mail_send.deliver(
             config, user_id=task.user_id, sender=sender, mail=mail,
@@ -283,11 +289,13 @@ def _send_task_mail(
             task.id, result.reason,
         )
     elif isinstance(result, Held):
-        _announce_held(config, task, result, mail)
+        _announce_held(config, task, result, mail, from_addr)
     return result
 
 
-def _announce_held(config: "Config", task: db.Task, held: Held, mail: OutboundMail) -> None:
+def _announce_held(
+    config: "Config", task: db.Task, held: Held, mail: OutboundMail, from_addr: str | None = None,
+) -> None:
     """What the delivery leg owes the user once the seam has held a mail."""
     from istota.mail import draft_answers
 
@@ -297,7 +305,7 @@ def _announce_held(config: "Config", task: db.Task, held: Held, mail: OutboundMa
     )
     _announce_hold(
         config, task, to_addr=mail.to[0] if mail.to else "", subject=mail.subject,
-        draft_id=held.draft_id, notification=held.notification,
+        draft_id=held.draft_id, notification=held.notification, from_addr=from_addr,
     )
     # After the alert, as its own note: the alert's body is copied into the
     # bell, its mirrors and ntfy, so it never carries the link.
@@ -308,6 +316,7 @@ def _announce_hold(
     config: "Config", task: db.Task, *,
     to_addr: str, subject: str, draft_id: int,
     notification: "RaiseResult | None" = None,
+    from_addr: str | None = None,
 ) -> None:
     """Tell the user their reply is waiting, at the moment it is held.
 
@@ -349,7 +358,7 @@ def _announce_hold(
             config, task.user_id,
             draft_source.title_for(to_addr) + ". " + draft_source.delivery_body_for(
                 subject, draft_id, draft_source.visible_recipients([to_addr]),
-                config=config,
+                config=config, from_addr=from_addr,
             ),
             purpose="alert",
         )
@@ -568,6 +577,7 @@ async def _send_thread_reply(
         result = _send_task_mail(
             config, task, mail, approved=approved, room_token=room_token,
             thread_key=_thread_key(config, task.user_id, room_token),
+            from_addr=plan.from_addr,
         )
     except Exception as e:
         logger.error("Failed to send the thread reply-all (task %s): %s", task.id, e)
@@ -723,7 +733,8 @@ async def deliver_email_result(
         processed_email = db.get_email_for_task(conn, task.id)
         thread_room = email_threads.thread_room_for_task(conn, task)
         thread_reply = (
-            email_threads.reply_all(conn, config, thread_room, task_id=task.id)
+            email_threads.reply_all(
+                conn, config, thread_room, task_id=task.id, user_id=task.user_id)
             if thread_room else None
         )
         if thread_reply is None and processed_email is not None:
@@ -732,7 +743,8 @@ async def deliver_email_result(
             room_token = email_threads.private_room_for_task(conn, task)
             if room_token is not None:
                 thread_room = room_token
-                thread_reply = email_threads.reply_to_sender(processed_email)
+                thread_reply = email_threads.reply_to_sender(
+                    conn, config, processed_email, user_id=task.user_id)
         # The host asked this, in front of everyone on the thread, from a mail
         # that authenticated: that is their consent for the answer to reach
         # those people, so the outbound gate does not hold it (ISSUE-607).

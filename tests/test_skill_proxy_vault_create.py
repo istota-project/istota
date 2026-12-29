@@ -11,8 +11,10 @@ import pytest
 from tests.support.kdbx import create_database
 
 from istota import db
+from istota.credentials import generated
 from istota.credentials import store as secrets_store
 from istota.credentials import names as secrets_vault
+from istota.mail import aliases
 from istota.sandbox import credential_shim
 from istota.config import Config, UserConfig
 from istota.sandbox.skill_proxy import SkillProxy
@@ -82,6 +84,160 @@ def test_create_is_available_in_the_same_task_and_never_returns_password(tmp_pat
         assert notice["severity"] == "warning"
         assert _request(sock, {"type": "vault_create", "slug": "acme"})["reason"] != "vault_write_limit"
         assert _request(sock, {"type": "vault_create", "slug": "other"})["reason"] == "vault_write_limit"
+
+
+@pytest.fixture
+def catchall(tmp_path, monkeypatch):
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+    config = broker_off(Config(
+        db_path=tmp_path / "daemon" / "test.db", workspace_path=tmp_path / "workspace",
+        users={"alice": UserConfig(email_addresses=["alice@home.example"])},
+    ))
+    config.email.enabled = config.email.catchall_domain = True
+    config.email.bot_email = "bot@example.com"
+    config.db_path.parent.mkdir()
+    db.init_db(config.db_path)
+    monkeypatch.setattr("istota.notifications.store.deliver_pending", lambda *_: None)
+    return config
+
+
+def _create(config, sock, slug="acme", **payload):
+    with SkillProxy(sock, {}, {}, config=config, user_id="alice", vault_write_limit=1):
+        return _request(sock, {"type": "vault_create", "slug": slug, **payload})
+
+
+def _aliases(config):
+    with db.get_db(config.db_path) as conn:
+        return aliases.list_aliases(conn, "alice")
+
+
+def _nothing_was_made(config):
+    with db.get_db(config.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM signup_tags").fetchone()[0] == 0
+    assert secrets_store.get_secret(
+        config.db_path, "alice", "vault_entries", "generated_acme") is None
+
+
+def test_in_catch_all_mode_the_username_is_a_random_alias(catchall, sock):
+    reply = _create(catchall, sock)
+    [alias] = _aliases(catchall)
+    assert reply["username"] == alias.alias and reply["confirmation_readable"] is True
+    assert "alice" not in alias.alias and "acme" not in alias.alias
+    assert (alias.purpose, alias.service, alias.status) == ("signup", "acme", "live")
+    assert alias.window_opened_at
+    assert secrets_store.get_secret(
+        catchall.db_path, "alice", "vault_entries", "generated_acme_username") == alias.alias
+    with db.get_db(catchall.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM signup_tags").fetchone()[0] == 0
+
+
+def test_in_catch_all_mode_a_username_of_the_callers_gets_no_alias(catchall, sock):
+    reply = _create(catchall, sock, username="alice@home.example")
+    assert reply["username"] == "alice@home.example"
+    assert reply["confirmation_readable"] is False
+    assert _aliases(catchall) == []
+
+
+def test_the_mode_follows_the_flag_and_leaves_what_it_made(catchall, sock):
+    catchall.email.catchall_domain = False
+    assert _create(catchall, sock)["username"] == "bot+alice+acme@example.com"
+    catchall.email.catchall_domain = True
+    made = _create(catchall, sock, "other")["username"]
+    assert [a.alias for a in _aliases(catchall)] == [made]
+    catchall.email.catchall_domain = False
+    assert _create(catchall, sock, "third")["username"] == "bot+alice+third@example.com"
+    assert [a.status for a in _aliases(catchall)] == ["live"]
+    with db.get_db(catchall.db_path) as conn:
+        assert db.signup_tag(conn, "alice+acme")["user_id"] == "alice"
+
+
+@pytest.mark.parametrize("reason", ["limit", "no_free_address", "signup_exists"])
+def test_an_alias_that_cannot_be_made_refuses_the_credential(
+    catchall, monkeypatch, sock, reason,
+):
+    """Never the plus form, and never the user's own address, in its place."""
+    with db.get_db(catchall.db_path) as conn:
+        if reason == "limit":
+            catchall.email.alias.max_aliases_per_user = 1
+            aliases.mint_alias(conn, catchall, "alice", "shop")
+        elif reason == "signup_exists":
+            aliases.reserve_signup(conn, catchall, "alice", "acme")
+        else:
+            monkeypatch.setattr(aliases, "generate_local_part", lambda _length: "bot")
+    before = _aliases(catchall)
+    reply = _create(catchall, sock)
+    assert reply["reason"] == reason and reply["error"]
+    assert "username" not in reply
+    assert _aliases(catchall) == before
+    _nothing_was_made(catchall)
+
+
+@pytest.mark.parametrize("payload", [
+    {"length": 100000}, {"url": "https://acme.example/" + "a" * 70000},
+])
+def test_a_request_refused_before_the_write_reserves_nothing(catchall, sock, payload):
+    assert _create(catchall, sock, **payload)["error"]
+    assert _aliases(catchall) == []
+
+
+@pytest.mark.parametrize("failure", [
+    generated.GeneratedCredentialError("VaultWriteRefused", "refused"), OSError("disk"),
+])
+@pytest.mark.parametrize("after_the_write", [False, True])
+def test_a_failed_write_leaves_no_alias(catchall, monkeypatch, sock, failure, after_the_write):
+    real, seen = generated.create, []
+
+    def broken(*args, **kwargs):
+        seen.extend(alias.status for alias in _aliases(catchall))
+        if after_the_write:
+            real(*args, **kwargs)
+        raise failure
+
+    monkeypatch.setattr(generated, "create", broken)
+    if isinstance(failure, OSError):
+        with pytest.raises(AssertionError, match="without a reply"):
+            _create(catchall, sock)
+    else:
+        assert "username" not in _create(catchall, sock)
+    assert seen == ["reserved"]
+    assert _aliases(catchall) == []
+    _nothing_was_made(catchall)
+
+
+def test_a_credential_is_not_stored_with_an_address_that_takes_no_mail(
+    catchall, monkeypatch, sock,
+):
+    """The sweep took the reservation of a request that stalled."""
+    real = generated.create
+
+    def slow(conn, *args, **kwargs):
+        conn.execute("DELETE FROM email_aliases")
+        return real(conn, *args, **kwargs)
+
+    monkeypatch.setattr(generated, "create", slow)
+    assert "username" not in _create(catchall, sock)
+    _nothing_was_made(catchall)
+
+
+def test_a_process_that_died_between_the_two_leaves_a_reservation_that_is_cleaned_up(
+    catchall, monkeypatch, sock,
+):
+    def died(*_args, **_kwargs):
+        raise OSError("gone")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(generated, "create", died)
+        patched.setattr(aliases, "cancel_signup", lambda *_: None)
+        with pytest.raises(AssertionError, match="without a reply"):
+            _create(catchall, sock)
+    [left] = _aliases(catchall)
+    assert left.status == "reserved"
+    assert _create(catchall, sock)["reason"] == "signup_exists"
+    with db.get_db(catchall.db_path) as conn:
+        conn.execute("UPDATE email_aliases SET created_at = datetime('now', '-6 minutes')")
+    reply = _create(catchall, sock)
+    [alias] = _aliases(catchall)
+    assert reply["username"] == alias.alias != left.alias
 
 
 def test_zero_budget_disables_writes(sock):

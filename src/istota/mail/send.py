@@ -13,6 +13,11 @@ it to a backend. Three origins:
   briefings, notifications). No gate, and one INFO line naming the caller, so
   the exceptions are listed in the log rather than implied by who calls what.
 
+Before any of it, a mail from the bot's box that names another From than
+``bot_email`` is asked about (:func:`_settled_sender`), whatever its origin: the
+bot's domain vouches for every address at it, so this is where it is decided
+whom Istota may claim to be.
+
 Recording a sent mail (``sent_emails``, thread rooms) and announcing a hold stay
 with the caller, which has the context this module does not.
 
@@ -24,6 +29,7 @@ the skill only when it sends.
 from __future__ import annotations
 
 import logging
+import smtplib
 from dataclasses import dataclass, field, replace
 from email.utils import getaddresses
 from pathlib import Path
@@ -50,6 +56,13 @@ _ON_HOLD = ("draft", "refuse")
 GATE_UNAVAILABLE = "gate_unavailable"
 ATTACHMENT_NOT_HOLDABLE = "attachment_not_holdable"
 HELD = "held"
+FROM_NOT_ALLOWED = "from_not_allowed"
+FROM_NOT_RECORDED = "from_not_recorded"
+
+#: The one caller that may write from addresses nobody has (`mail.probe`).
+_PROBE_CALLER = "mail_probe"
+#: Answers after which the server has certainly not taken the mail.
+_NOT_TAKEN = (smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError)
 
 
 @dataclass(frozen=True)
@@ -87,6 +100,8 @@ class Sender:
     from_addr: str | None
     from_name: str = ""
     sent_folder: str | None = None      # smtp only
+    #: smtp only: the envelope sender, where it is not the From address.
+    envelope_from: str | None = None
     account_id: int | None = None       # kind == "account"
     gmail_token: str | None = field(default=None, repr=False)  # gmail_api only
 
@@ -101,6 +116,8 @@ class Sent:
     own_send_address: str | None = None
     #: Gmail's id for the sent message; None off the gmail_api backend.
     gmail_message_id: str | None = None
+    #: The From address where it is not the bot box's own.
+    from_addr: str | None = None
 
 
 @dataclass(frozen=True)
@@ -123,8 +140,8 @@ class Refused:
     """Nothing was sent and nothing was held.
 
     For ``gate_unavailable`` and ``attachment_not_holdable`` the message says
-    what could not be done, for the caller to put in its own refusal; for the
-    bot-address refusal it is the whole text.
+    what could not be done, for the caller to put in its own refusal; for every
+    other reason it is the whole text.
     """
 
     reason: str
@@ -142,6 +159,148 @@ def bot_sender(email_config: "EmailConfig", *, from_name: str = "") -> Sender:
     )
 
 
+def _asked_from(
+    config: "Config", user_id: str, address: str, conn: "sqlite3.Connection | None",
+) -> tuple[str | None, str | None]:
+    """What ``address`` is to ``user_id`` (`ownership.may_send_as`), or why not.
+
+    ``bot_email`` is always allowed and asks nothing. Anything else needs
+    ``[email] send_as`` and the database, and is refused when that cannot be
+    read.
+    """
+    from istota import db
+    from istota.mail import aliases, ownership
+
+    if address == config.email.bot_email:
+        return ownership.BOT, None
+    refused = f"Mail cannot be sent from {address[:200]!r}"
+    if config.email.send_as == "off":
+        return None, (
+            f"{refused}: [email] send_as is off, so everything leaves from {config.email.bot_email}"
+        )
+    try:
+        with db.get_db_if_present(config.db_path, conn) as c:
+            if c is None:
+                raise FileNotFoundError("no database")
+            kind = ownership.may_send_as(config, c, user_id, address)
+            own = aliases.get_own_alias(c, user_id, address)
+    except Exception as e:  # noqa: BLE001 — a sender nobody could check is not allowed
+        logger.warning(
+            "mail.send: refusing for user %s: whether the From address is theirs "
+            "could not be read (%s)", user_id, type(e).__name__,
+        )
+        return None, f"{refused}: whether it is yours could not be checked"
+    if kind is not None:
+        return kind, None
+    if own is not None and own.status == "revoked":
+        return None, f"{refused}: that alias is turned off"
+    return None, (
+        f"{refused}: it is not {config.email.bot_email}, your own address at that domain "
+        "or a live alias of yours"
+    )
+
+
+def _is_probe(config: "Config", *, user_id: str, sender: Sender, mail: OutboundMail,
+              origin: str, system_caller: str | None) -> bool:
+    """Whether this is the mail server test, whose every address, sender and
+    recipient, is at the bot's own domain."""
+    from istota.mail.ownership import domain_address
+
+    recipients = [a for _, a in getaddresses([*mail.to, *mail.cc, *mail.bcc])]
+    return (
+        origin == "system" and system_caller == _PROBE_CALLER and not user_id
+        and bool(recipients)
+        and all(domain_address(config.email, a) for a in (sender.from_addr, *recipients))
+        and (not sender.envelope_from
+             or domain_address(config.email, sender.envelope_from) is not None)
+    )
+
+
+@dataclass(frozen=True)
+class _Settled:
+    """The sender a bot-box mail leaves with. ``kind`` is None for the bot's
+    own address and for the probe, else what the From address is to the user."""
+
+    sender: Sender
+    kind: str | None = None
+
+
+def _settled_sender(
+    config: "Config", *, user_id: str, sender: Sender, mail: OutboundMail,
+    origin: str, system_caller: str | None, conn: "sqlite3.Connection | None",
+) -> _Settled | Refused:
+    """The bot-box ``sender`` a mail leaves with, or why it may not.
+
+    From another address than ``bot_email`` the seam writes the rest of what a
+    recipient is told: the address as `ownership.domain_address` reads it, the
+    bot's name beside a user's address and none beside an alias, and the
+    envelope sender ``[email] send_as`` calls for.
+    """
+    from istota.mail import ownership
+
+    email = config.email
+    given = sender.from_addr or (sender.email_config.bot_email if sender.email_config else "")
+    if given == email.bot_email and sender.envelope_from in (None, "", email.bot_email):
+        return _Settled(sender)
+    if _is_probe(config, user_id=user_id, sender=sender, mail=mail, origin=origin,
+                 system_caller=system_caller):
+        return _Settled(sender)
+
+    kind, refusal = _asked_from(config, user_id, given, conn)
+    address = ownership.domain_address(email, given)
+    if refusal is None and (sender.envelope_from or address is None):
+        refusal = "The envelope sender of a mail is not a caller's to choose"
+    others = (mail.reply_to or "").lower().replace(address or "", "")
+    if refusal is None and kind == ownership.ALIAS and f"@{email.bot_domain}" in others:
+        refusal = f"Reply-To names another of the assistant's addresses than {address}, so it was not sent"
+    if refusal is not None:
+        logger.warning("mail.send: refusing for user %s origin=%s: From is not allowed", user_id, origin)
+        return Refused(FROM_NOT_ALLOWED, refusal)
+    return _Settled(replace(
+        sender, from_addr=address, from_name="" if kind == ownership.ALIAS else config.bot_name,
+        envelope_from=address if email.send_as == "full" else email.bot_email,
+    ), kind)
+
+
+def _marked(config: "Config", *, user_id: str, sender: Sender, mail: OutboundMail) -> OutboundMail | Refused:
+    """``mail`` with its Message-ID fixed and marked in ``sent_as``.
+
+    Before the send and committed: an answer can come back at once, and one
+    to a mail nobody marked would find its thread like any other.
+    """
+    from istota import db
+    from istota.mail import aliases
+    from istota.skills import email as email_skill
+
+    address = sender.from_addr or ""
+    message_id = mail.message_id or email_skill._generate_message_id(email_skill._address_domain(address))
+    try:
+        with db.get_db(config.db_path) as conn:
+            aliases.record_sent_as(conn, message_id=message_id, user_id=user_id, from_addr=address)
+    except Exception as e:  # noqa: BLE001 — without the mark it does not go
+        logger.warning(
+            "mail.send: refusing for user %s: the mail could not be marked as sent "
+            "from another address (%s)", user_id, type(e).__name__,
+        )
+        return Refused(
+            FROM_NOT_RECORDED, f"Mail from {address} could not be recorded, so it was not sent. Try again",
+        )
+    return replace(mail, message_id=message_id)
+
+
+def _unmark(config: "Config", message_id: str) -> None:
+    """Take the mark off a mail the server refused, so that `alias show` does
+    not list it. One left behind costs nothing else."""
+    from istota import db
+    from istota.mail import aliases
+
+    try:
+        with db.get_db(config.db_path) as conn:
+            aliases.drop_sent_as(conn, message_id)
+    except Exception as e:  # noqa: BLE001 — the send's own error is the one to raise
+        logger.warning("mail.send: could not unmark a refused mail (%s)", type(e).__name__)
+
+
 def _smtp_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent:
     from istota.skills import email as email_skill
 
@@ -155,6 +314,7 @@ def _smtp_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent:
     )
     sent_copy = email_skill._send_smtp(
         msg, econf, recipients=recipients, sent_folder=sender.sent_folder or "",
+        envelope_from=sender.envelope_from,
     )
     return Sent(str(msg["Message-ID"]), None, sent_copy)
 
@@ -256,6 +416,12 @@ def deliver(
     committed after a hold); otherwise one is opened, and only when the policy
     is not ``off``.
 
+    ``user_id`` also decides which From addresses a bot-box ``sender`` may
+    carry (:func:`_settled_sender`), before anything else is asked, so a mail
+    that may not go out is never put in front of the user as a draft. One that
+    leaves from an address other than ``bot_email`` is marked in ``sent_as``
+    first and not sent without it.
+
     ``thread_key`` names the thread the mail is sent on (a thread room's
     token, or a Gmail thread's `thread_grants.gmail_thread_key`), or None. Under ``outside_threads`` the gate clears a recipient
     holding a live grant on it, and after a send every recipient's live grant
@@ -287,6 +453,16 @@ def deliver(
     if origin == "system" and not system_caller:
         raise ValueError("system mail must name its system_caller")
 
+    kind = None
+    if sender.kind == "bot":
+        settled = _settled_sender(
+            config, user_id=user_id, sender=sender, mail=mail, origin=origin,
+            system_caller=system_caller, conn=conn,
+        )
+        if isinstance(settled, Refused):
+            return settled
+        sender, kind = settled.sender, settled.kind
+
     if forced_all is None:
         forced_all = limited
     own_send = None
@@ -305,7 +481,22 @@ def deliver(
             "mail.send system caller=%s recipients=%d", system_caller, count,
         )
 
-    sent = backend(config, sender, mail)
+    if kind is not None:
+        marked = _marked(config, user_id=user_id, sender=sender, mail=mail)
+        if isinstance(marked, Refused):
+            return marked
+        mail = marked
+    try:
+        sent = backend(config, sender, mail)
+    except _NOT_TAKEN:
+        if kind is not None and mail.message_id:
+            _unmark(config, mail.message_id)
+        raise
+    if kind is not None:
+        sent = replace(sent, from_addr=sender.from_addr)
+    if kind == "alias":
+        # On no thread, so nothing said on one is granted or refreshed by it.
+        return sent
     if sender.backend == "gmail_api":
         _record_job_send(
             config, user_id=user_id, sent=sent,
@@ -584,6 +775,9 @@ def _check_and_hold(
             + ". Copy it into the workspace and attach the copy.",
         )
 
+    from_addr = (
+        sender.from_addr if sender.kind == "bot" and sender.from_addr != config.email.bot_email else None
+    )
     try:
         draft_id = drafts.hold(
             conn,
@@ -603,6 +797,7 @@ def _check_and_hold(
             origin_target=origin_target,
             hold_reason=reason,
             account_id=sender.account_id,
+            from_addr=from_addr,
             account_backend=drafts.GMAIL_BACKEND if sender.backend == "gmail_api" else None,
             gmail_thread_id=mail.gmail_thread_id if sender.backend == "gmail_api" else None,
         )
@@ -618,7 +813,7 @@ def _check_and_hold(
             body=draft_source.delivery_body_for(
                 mail.subject, draft_id,
                 draft_source.visible_recipients(mail.to, mail.cc, mail.bcc),
-                config=config,
+                config=config, from_addr=from_addr,
             ),
             room_token=room_token,
         )

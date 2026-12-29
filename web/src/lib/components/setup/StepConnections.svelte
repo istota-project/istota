@@ -1,6 +1,23 @@
 <script lang="ts">
-  import type { SetupCheckResult, SetupSenderCheck } from '$lib/api';
-  import { Button, Field, Input, SecretField } from '@minot/ui';
+  import { onDestroy } from 'svelte';
+  import {
+    getSetupMailDomain,
+    type MailProvider,
+    type SetupCheckResult,
+    type SetupSenderCheck,
+  } from '$lib/api';
+  import { Alert, Button, Field, FormGrid, Input, SecretField, Select } from '@minot/ui';
+  import MailDomainNotes from '$lib/components/mail/MailDomainNotes.svelte';
+  import MailProviderSteps from '$lib/components/mail/MailProviderSteps.svelte';
+  import { createMailDomain } from '$lib/mail/mailDomain.svelte';
+  import {
+    fieldsAfterChoice,
+    findProvider,
+    OTHER,
+    providerOptions,
+    UNSET,
+    type MailConnection,
+  } from '$lib/mail/mailProviders';
   import ConnectionCard from './ConnectionCard.svelte';
   import SetupCheckResultLine from './SetupCheckResult.svelte';
   import SetupMore from './SetupMore.svelte';
@@ -14,11 +31,22 @@
     botName: string;
     /** A re-run: what the config does with mail from the user's own address. */
     senderCheck?: SetupSenderCheck;
+    /** The mail providers to choose from (`/state`). */
+    providers?: MailProvider[];
+    rerun?: boolean;
     /** Set when a test failed, so the page offers "Continue without testing". */
     offerSkip?: boolean;
   }
 
-  let { draft, errors, botName, senderCheck, offerSkip = $bindable(false) }: Props = $props();
+  let {
+    draft,
+    errors,
+    botName,
+    senderCheck,
+    providers = [],
+    rerun = false,
+    offerSkip = $bindable(false),
+  }: Props = $props();
 
   const ownMail = $derived(senderCheckAnswer(draft.text('authserv_id'), senderCheck));
 
@@ -54,15 +82,102 @@
     forget(kind);
   }
 
+  const provider = $derived(draft.text('email_provider'));
+  // Nobody has answered yet, which is not the same as "Other".
+  const chosen = $derived(draft.has('email_provider'));
+  const record = $derived(findProvider(providers, provider));
+  const options = $derived(providerOptions(providers, provider));
+  let stepsOpen = $state(false);
+
+  const mailDomain = createMailDomain(getSetupMailDomain);
+  onDestroy(() => mailDomain.dispose());
+  /** The address the last answer put in the field: another one replaces it,
+   *  and never something somebody typed. */
+  let suggested = '';
+
+  const botAddress = $derived(draft.text('bot_email').trim() || draft.text('imap_user').trim());
+
+  async function checkDomain() {
+    const answer = await mailDomain.check(provider, email ? botAddress : '');
+    if (!answer || !email) return;
+    const offer = answer.suggestion.state === 'offer' ? answer.suggestion.address : '';
+    const held = draft.text('imap_user').trim();
+    // Back on this screen: the field still holds what it was given.
+    if (offer && held === offer) suggested = offer;
+    if (draft.text('bot_email').trim() || (held && held !== suggested)) return;
+    if (offer !== held) edited('email', 'imap_user', offer);
+    suggested = offer;
+  }
+
+  function checkIfChanged() {
+    if (botAddress !== mailDomain.address) void checkDomain();
+  }
+
+  function useAddress(address: string) {
+    edited('email', 'imap_user', address);
+    void checkDomain();
+  }
+
+  function chooseProvider(value: string) {
+    const next = value === OTHER ? '' : value;
+    const current: MailConnection = {
+      imap_host: draft.text('imap_host'),
+      imap_port: Number(portText('imap_port')) || UNSET.imap_port,
+      smtp_host: draft.text('smtp_host'),
+      smtp_port: Number(portText('smtp_port')) || UNSET.smtp_port,
+      authserv_id: draft.text('authserv_id'),
+    };
+    const fields = fieldsAfterChoice(providers, provider, next, current);
+    for (const [name, now] of Object.entries(fields)) {
+      if (now !== current[name as keyof MailConnection]) draft.set(name, now);
+    }
+    draft.set('email_provider', next);
+    stepsOpen = true;
+    forget('email');
+    void checkDomain();
+  }
+
+  function portText(field: 'imap_port' | 'smtp_port'): string {
+    return draft.has(field) ? draft.text(field) : String(UNSET[field]);
+  }
+
+  function setPort(field: 'imap_port' | 'smtp_port', text: string) {
+    draft.set(field, /^\d+$/.test(text.trim()) ? Number(text) : text);
+    forget('email');
+  }
+
+  function portErrors(): Record<string, string> | null {
+    const found: Record<string, string> = {};
+    for (const field of ['imap_port', 'smtp_port'] as const) {
+      if (email && !/^\d+$/.test(portText(field))) found[field] = 'Enter a port number.';
+    }
+    return Object.keys(found).length ? found : null;
+  }
+
+  /** Before Next: a port that is no number is not sent. */
+  export function precheck(): Record<string, string> | null {
+    return portErrors();
+  }
+
   function addEmail() {
     email = true;
     draft.set('email_enabled', true);
+    void checkDomain();
   }
   function removeEmail() {
+    // Its field goes with the card, so nobody could correct it.
+    for (const field of Object.keys(portErrors() ?? {})) {
+      draft.set(field, UNSET[field as 'imap_port' | 'smtp_port']);
+    }
     email = false;
     draft.set('email_enabled', false);
     forget('email');
+    // A re-run says what turning email off ends.
+    if (rerun) void checkDomain();
+    else mailDomain.clear();
   }
+  if (emailAdded()) void checkDomain();
+
   function addCalendar() {
     calendar = true;
   }
@@ -75,8 +190,13 @@
 
   /** Save what the screen holds and test one connection. True when it worked. */
   async function test(kind: Kind): Promise<boolean> {
-    testing = kind;
     forget(kind);
+    const refused = kind === 'email' ? portErrors() : null;
+    if (refused) {
+      testErrors = refused;
+      return false;
+    }
+    testing = kind;
     try {
       const { result, fields } = await runSetupCheck(draft, kind);
       results[kind] = result;
@@ -116,6 +236,23 @@
     onRemove={removeEmail}
   >
     <Field
+      label="Who hosts the mailbox"
+      description="Fills in the servers below. {botName} needs a mailbox it can reach over IMAP and SMTP with a password."
+      error={shown.email_provider}
+    >
+      <Select
+        fullWidth
+        size="md"
+        value={chosen ? provider || OTHER : ''}
+        {options}
+        placeholder="Choose a provider"
+        onValueChange={chooseProvider}
+      />
+    </Field>
+    {#if chosen && record}
+      <MailProviderSteps provider={record} {botName} bind:open={stepsOpen} />
+    {/if}
+    <Field
       label="Email address"
       hint="The account {botName} reads and sends mail as. A new address just for {botName} works best."
       error={shown.imap_user}
@@ -128,8 +265,17 @@
         spellcheck={false}
         invalid={!!shown.imap_user}
         oninput={(e: Event) => edited('email', 'imap_user', input(e))}
+        onchange={checkIfChanged}
       />
     </Field>
+    <MailDomainNotes
+      domain={mailDomain}
+      address={botAddress}
+      {botName}
+      providerName={record?.name ?? 'the provider'}
+      onUse={useAddress}
+      onCheck={checkDomain}
+    />
     <SecretField
       label="Email password"
       configured={draft.isSet('imap_password')}
@@ -137,17 +283,28 @@
       error={shown.imap_password}
       onValueChange={(v) => edited('email', 'imap_password', v)}
     />
-    <Field label="Incoming mail server" error={shown.imap_host}>
-      <Input
-        value={draft.text('imap_host')}
-        placeholder="imap.example.com"
-        monospace
-        autocapitalize="none"
-        spellcheck={false}
-        invalid={!!shown.imap_host}
-        oninput={(e: Event) => edited('email', 'imap_host', input(e))}
-      />
-    </Field>
+    <FormGrid>
+      <Field label="Incoming mail server" error={shown.imap_host}>
+        <Input
+          value={draft.text('imap_host')}
+          placeholder="imap.example.com"
+          monospace
+          autocapitalize="none"
+          spellcheck={false}
+          invalid={!!shown.imap_host}
+          oninput={(e: Event) => edited('email', 'imap_host', input(e))}
+        />
+      </Field>
+      <Field label="Incoming port" error={shown.imap_port}>
+        <Input
+          value={portText('imap_port')}
+          inputmode="numeric"
+          monospace
+          invalid={!!shown.imap_port}
+          oninput={(e: Event) => setPort('imap_port', input(e))}
+        />
+      </Field>
+    </FormGrid>
     <div class="test-row">
       <Button
         variant="secondary"
@@ -203,22 +360,37 @@
         />
       </Field>
     </div>
-    <SetupMore open={!!(shown.smtp_host || shown.bot_email)}>
-      <Field
-        label="Outgoing mail server"
-        hint="Only when it differs from the incoming one."
-        error={shown.smtp_host}
-      >
-        <Input
-          value={draft.text('smtp_host')}
-          placeholder={draft.text('imap_host') || 'smtp.example.com'}
-          monospace
-          autocapitalize="none"
-          spellcheck={false}
-          invalid={!!shown.smtp_host}
-          oninput={(e: Event) => edited('email', 'smtp_host', input(e))}
-        />
-      </Field>
+    <SetupMore open={!!(shown.smtp_host || shown.smtp_port || shown.bot_email)}>
+      <FormGrid>
+        <Field
+          label="Outgoing mail server"
+          hint="Leave it empty when it is the incoming one."
+          error={shown.smtp_host}
+        >
+          <Input
+            value={draft.text('smtp_host')}
+            placeholder={draft.text('imap_host') || 'smtp.example.com'}
+            monospace
+            autocapitalize="none"
+            spellcheck={false}
+            invalid={!!shown.smtp_host}
+            oninput={(e: Event) => edited('email', 'smtp_host', input(e))}
+          />
+        </Field>
+        <Field
+          label="Outgoing port"
+          hint="465 is encrypted from the start. Any other port, like 587, starts in the clear and is then upgraded."
+          error={shown.smtp_port}
+        >
+          <Input
+            value={portText('smtp_port')}
+            inputmode="numeric"
+            monospace
+            invalid={!!shown.smtp_port}
+            oninput={(e: Event) => setPort('smtp_port', input(e))}
+          />
+        </Field>
+      </FormGrid>
       <Field
         label="Address {botName} sends from"
         hint="Only when it differs from the email address above."
@@ -232,10 +404,21 @@
           spellcheck={false}
           invalid={!!shown.bot_email}
           oninput={(e: Event) => edited('email', 'bot_email', input(e))}
+          onchange={checkIfChanged}
         />
       </Field>
     </SetupMore>
   </ConnectionCard>
+  {#if mailDomain.answer?.ends_catchall}
+    <Alert appearance="inline" variant="warn" role="status">
+      This turns catch-all mode off: it was turned on for the domain {botName}'s mail uses now. Turn
+      it on again in Admin, Configuration, once the new domain's catch-all works.
+    </Alert>
+  {:else if mailDomain.answer?.shows_bot_address}
+    <Alert appearance="inline" variant="info" role="status">
+      Mail that {botName} sends as an alias still has its own address in the raw message.
+    </Alert>
+  {/if}
 
   {#if !nextcloud}
     <ConnectionCard

@@ -156,6 +156,7 @@ IMPORT_TO_DISTRIBUTION = {
     "PIL": "pillow",
     "dotenv": "python-dotenv",
     "dateutil": "python-dateutil",
+    "dns": "dnspython",
     "testmon": "pytest-testmon",
     "xdist": "pytest-xdist",
     # One distribution, two top-level packages: `pywa` ships the synchronous

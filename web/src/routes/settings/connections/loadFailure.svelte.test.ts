@@ -84,7 +84,7 @@ describe('Connections first load', () => {
     expect(screen.queryByText(/No connected services/)).toBeNull();
     expect(get(headerSave)).toBeNull();
 
-    const alert = message.closest('.banner') as HTMLElement;
+    const alert = message.closest('.load-failure') as HTMLElement;
     await fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
     await screen.findByRole('heading', { name: 'Karakeep' });
     expect(screen.queryByText('Services unavailable')).toBeNull();
@@ -114,7 +114,7 @@ describe('Connections first load', () => {
     await get(headerSave)!.save();
 
     await waitFor(() => expect(notices.notifyError).toHaveBeenCalledWith('Refresh failed'));
-    expect(container.querySelector('.banner')).toBeNull();
+    expect(container.querySelector('.load-failure')).toBeNull();
     expect(container.querySelector('.center-msg.error')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Karakeep' })).toBeInTheDocument();
   });

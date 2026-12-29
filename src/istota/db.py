@@ -257,10 +257,19 @@ class ProcessedEmail:
     user_id: str | None
     task_id: int | None
     processed_at: str
-    routing_method: str | None = None  # plus_address, sender_match, thread_room, discarded, quiet, read_error, throttled
+    # `plus_address` is mail to either spelling of a user's address, the bare
+    # `{user_id}@` of catch-all mode included: the gate and the budget ask for it.
+    # The rest: sender_match, thread_room, discarded, quiet, read_error, throttled,
+    # and for no user's mail (`mail.ownership.PRIVATE_ROUTES`) alias, alias_unknown,
+    # alias_revoked, alias_orphaned, alias_off, alias_throttled, reserved, own_domain, probe.
+    routing_method: str | None = None
     # The namespace `email_id` counts in; the two together are the key
     # (ISSUE-250). 0 means the server never reported a UIDVALIDITY.
     uidvalidity: int = 0
+    # In catch-all mode, the address that said whom the mail is for and where it
+    # was: a header's name, or `to_cc` (`mail.ownership.classify_recipient`).
+    recipient: str | None = None
+    recipient_source: str | None = None
 
 
 @dataclass
@@ -748,6 +757,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "processed_emails", {
         "answered_unknown": "INTEGER NOT NULL DEFAULT 0",
     })
+    # Which address decided whom a mail is for, in catch-all mode.
+    _add_columns(conn, "processed_emails", {"recipient": "TEXT", "recipient_source": "TEXT"})
 
     # WhatsApp bindings: the adapter split (whatsapp-baileys-adapter spec).
     # `jid` is the Baileys-native identity and `provider` says which adapter
@@ -1020,6 +1031,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # The Gmail thread a held Gmail draft is sent on; NULL otherwise. Strict
     # for the same reason: `hold` writes it on every draft.
     sqlite_util.add_columns(conn, "outbound_drafts", {"gmail_thread_id": "TEXT"})
+    # The address a bot-box draft leaves from; NULL is bot_email. Strict: a
+    # draft whose From was lost would name the bot to the recipient.
+    sqlite_util.add_columns(conn, "outbound_drafts", {"from_addr": "TEXT"})
     _migrate_reserved_mail_slugs(conn)
 
     # Briefing configs: real `output` delivery column (retire-legacy-briefing-
@@ -1579,6 +1593,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     if "reserved_at" not in {row[1] for row in conn.execute("PRAGMA table_info(signup_tags)")}:
         conn.execute("ALTER TABLE signup_tags ADD COLUMN reserved_at TEXT")
         conn.execute("UPDATE signup_tags SET reserved_at = datetime('now')")
+    _migrate_email_aliases(conn)
     # Pure DDL with no marker — see the docstring. Last because it depends on
     # nothing above it.
     _migrate_notifications(conn)
@@ -9439,6 +9454,8 @@ def _migrate_processed_emails_uidvalidity(conn: sqlite3.Connection) -> None:
                 mail_meta TEXT,
                 attachments_held INTEGER NOT NULL DEFAULT 0,
                 answered_unknown INTEGER NOT NULL DEFAULT 0,
+                recipient TEXT,
+                recipient_source TEXT,
                 UNIQUE (uidvalidity, email_id),
                 FOREIGN KEY (task_id) REFERENCES tasks(id)
             )
@@ -11994,6 +12011,49 @@ def _migrate_notifications_push_pending(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "notifications", {"push_pending": "INTEGER NOT NULL DEFAULT 0"})
 
 
+def _migrate_email_aliases(conn: sqlite3.Connection) -> None:
+    """Create the alias tables on existing DBs: pure DDL, as `_migrate_notifications` is.
+
+    Kept in step with `schema.sql`, which has the column commentary, by
+    `tests/test_mail_aliases.py`.
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS email_aliases (
+            id INTEGER PRIMARY KEY, alias TEXT NOT NULL, user_id TEXT NOT NULL,
+            service TEXT NOT NULL, purpose TEXT NOT NULL DEFAULT 'notify',
+            status TEXT NOT NULL DEFAULT 'live', label TEXT,
+            created_at TEXT DEFAULT (datetime('now')), revoked_at TEXT,
+            window_opened_at TEXT, signup_task_id INTEGER, last_received_at TEXT,
+            received_count INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (alias), FOREIGN KEY (signup_task_id) REFERENCES tasks(id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_email_aliases_user ON email_aliases(user_id)")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_email_aliases_signup ON email_aliases(user_id, service) "
+        "WHERE purpose = 'signup' AND status != 'revoked'"
+    )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS alias_messages (
+            id INTEGER PRIMARY KEY, alias_id INTEGER NOT NULL, user_id TEXT NOT NULL,
+            sender_email TEXT NOT NULL, sender_domain TEXT NOT NULL, subject TEXT,
+            body TEXT, body_blanked_at TEXT, message_id TEXT, "references" TEXT, reply_to TEXT,
+            sign_in INTEGER NOT NULL DEFAULT 0, received_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (alias_id) REFERENCES email_aliases(id)
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_alias_messages_alias ON alias_messages(alias_id, received_at)"
+    )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS sent_as (
+            message_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, from_addr TEXT NOT NULL,
+            sent_at TEXT DEFAULT (datetime('now'))
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sent_as_user ON sent_as(user_id, from_addr)")
+
+
 def _migrate_notifications(conn: sqlite3.Connection) -> None:
     """Create the `notifications` inbox table and its indexes on existing DBs.
 
@@ -12560,6 +12620,27 @@ def signup_inbox(conn: sqlite3.Connection, user_id: str, slug: str) -> list[sqli
     ))
 
 
+def signup_window_open(opened_at: str | None, window_minutes: int) -> bool:
+    """Whether mail to a signup address opened at ``opened_at`` may still start a task."""
+    if not opened_at or window_minutes <= 0:
+        return False
+    age = datetime.now(timezone.utc).replace(tzinfo=None) - datetime.fromisoformat(opened_at)
+    return age < timedelta(minutes=window_minutes)
+
+
+def create_signup_task(conn: sqlite3.Connection, user_id: str, slug: str) -> int:
+    """The task that completes a confirmation, for a plus tag and an alias alike.
+
+    ``slug`` was checked before its address was opened, and the prompt carries no
+    header or body field from the inbound message.
+    """
+    return create_task(
+        conn, user_id=user_id, source_type="signup",
+        prompt=f"A confirmation arrived for signup {slug}. Read it with "
+               f"email signup-inbox --slug {slug} and complete the confirmation.",
+    )
+
+
 def file_signup_email(
     conn: sqlite3.Connection, tail: str, *, sender: str, subject: str,
     body: str, window_minutes: int,
@@ -12583,21 +12664,8 @@ def file_signup_email(
         "VALUES (?, ?, ?, ?, ?)",
         (tail, tag["user_id"], bounded(sender), bounded(subject), bounded(body)),
     )
-    opened = datetime.fromisoformat(tag["opened_at"])
-    inside_window = (
-        window_minutes > 0
-        and datetime.now(timezone.utc).replace(tzinfo=None) - opened
-        < timedelta(minutes=window_minutes)
-    )
-    if inside_window and tag["task_minted_at"] is None:
-        # `slug` was checked before opening the tag. The prompt carries no
-        # header or body field from the inbound message.
-        slug = tag["slug"]
-        task_id = create_task(
-            conn, user_id=tag["user_id"], source_type="signup",
-            prompt=f"A confirmation arrived for signup {slug}. Read it with "
-                   f"email signup-inbox --slug {slug} and complete the confirmation.",
-        )
+    if tag["task_minted_at"] is None and signup_window_open(tag["opened_at"], window_minutes):
+        task_id = create_signup_task(conn, tag["user_id"], tag["slug"])
         conn.execute(
             "UPDATE signup_tags SET task_minted_at = datetime('now') WHERE tag = ?",
             (tail,),
@@ -12642,6 +12710,8 @@ def mark_email_processed(
     mail_meta: dict | None = None,
     attachments_held: bool = False,
     answered_unknown: bool = False,
+    recipient: str | None = None,
+    recipient_source: str | None = None,
 ) -> int:
     """Record a processed email, keyed by (uidvalidity, email_id).
 
@@ -12652,17 +12722,18 @@ def mark_email_processed(
     room row (`mail_card.received_mail_meta`). ``attachments_held`` marks a held
     mail whose attachments were left in the mailbox until it is approved.
     ``answered_unknown`` marks first contact run without asking because the
-    user answers unknown senders.
+    user answers unknown senders. ``recipient`` and ``recipient_source`` are the
+    ``address`` and ``source`` of `mail.ownership.classify_recipient`'s answer.
     """
     cursor = conn.execute(
         """
-        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta, attachments_held, answered_unknown)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta, attachments_held, answered_unknown, recipient, recipient_source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (uidvalidity, email_id, sender_email, subject, thread_id, message_id, references, user_id, task_id, routing_method, recipients, int(bool(host_asked)), in_reply_to,
          json.dumps(mail_meta) if mail_meta is not None else None, int(bool(attachments_held)),
-         int(bool(answered_unknown))),
+         int(bool(answered_unknown)), recipient, recipient_source),
     )
     return cursor.fetchone()[0]
 
@@ -12671,7 +12742,8 @@ def get_email_for_task(conn: sqlite3.Connection, task_id: int) -> ProcessedEmail
     """Get the original email info for a task."""
     cursor = conn.execute(
         """
-        SELECT id, uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, processed_at, routing_method
+        SELECT id, uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, processed_at, routing_method,
+               recipient, recipient_source
         FROM processed_emails
         WHERE task_id = ?
         """,
@@ -12693,6 +12765,8 @@ def get_email_for_task(conn: sqlite3.Connection, task_id: int) -> ProcessedEmail
         processed_at=row["processed_at"],
         routing_method=row["routing_method"],
         uidvalidity=row["uidvalidity"],
+        recipient=row["recipient"],
+        recipient_source=row["recipient_source"],
     )
 
 
@@ -12715,7 +12789,16 @@ def record_sent_email(
     talk_delivery_token: str | None = None,
     origin_target: str | None = None,
 ) -> int:
-    """Record an outbound email for thread matching."""
+    """Record an outbound email for thread matching.
+
+    One sent as an alias (`mail.aliases.sent_as_alias`) is kept without the
+    room it was asked for in: an answer to it has no thread to go back to,
+    whatever the caller, or a file a task wrote, says.
+    """
+    from istota.mail.aliases import sent_as_alias
+
+    if sent_as_alias(conn, [message_id]):
+        conversation_token = talk_delivery_token = origin_target = None
     cursor = conn.execute(
         """
         INSERT INTO sent_emails

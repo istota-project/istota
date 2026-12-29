@@ -17,6 +17,7 @@ functions of the answers.
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import errno
 import getpass
@@ -32,11 +33,16 @@ import tempfile
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from istota.lib import local_models, toml_write
 from istota.lib.rclone_conf import webdav_remote_for
 from istota.lib.timezones import is_valid_timezone
 from istota.sandbox.forge_cli import FORGES
+
+if TYPE_CHECKING:
+    from istota.config import EmailConfig
+    from istota.mail.providers import MailProvider
 
 logger = logging.getLogger("istota.setup")
 
@@ -659,6 +665,8 @@ class ContainerAnswers:
     native_api_key: str = ""
     # Email.
     email_enabled: bool = False
+    #: An id from `mail.providers`, "" for any other. Only shown.
+    email_provider: str = ""
     imap_host: str = ""
     imap_port: int = 993
     imap_user: str = ""
@@ -674,6 +682,11 @@ class ContainerAnswers:
     #: Read, never asked; `sender_match_answer` decides what is written.
     prior_sender_match: str | None = None
     prior_authserv_id: str = ""
+    #: A re-run's `EMAIL_KEPT` settings, the mail domain they were written for,
+    #: and the users the install had. Read, never asked.
+    email_kept: dict = field(default_factory=dict)
+    prior_mail_domain: str = ""
+    prior_users: frozenset[str] = frozenset()
     # Calendar without Nextcloud.
     caldav_url: str = ""
     caldav_username: str = ""
@@ -1037,6 +1050,71 @@ def sender_match_lines(a: ContainerAnswers) -> tuple[str, ...]:
     )
 
 
+#: `[email]`'s settings that nothing here asks for: a re-run writes them back
+#: as they were.
+EMAIL_KEPT = ("catchall_domain", "send_as", "alias")
+#: Those that are about the domain of `bot_email`, so another one drops them.
+EMAIL_DOMAIN_KEPT = ("catchall_domain", "send_as")
+
+
+def _mail_domain(a: ContainerAnswers) -> str:
+    from .config import EmailConfig  # noqa: PLC0415 - keep the import graph lean
+
+    return EmailConfig(bot_email=a.bot_email or a.imap_user).bot_domain if a.email_enabled else ""
+
+
+def kept_email_settings(a: ContainerAnswers) -> dict:
+    """The `EMAIL_KEPT` settings these answers write back."""
+    kept = copy.deepcopy({name: a.email_kept[name] for name in EMAIL_KEPT if name in a.email_kept})
+    domain = _mail_domain(a)
+    if not domain or domain != a.prior_mail_domain:
+        for name in EMAIL_DOMAIN_KEPT:
+            kept.pop(name, None)
+    return kept
+
+
+def ends_catchall(a: ContainerAnswers) -> bool:
+    """Whether these answers turn catch-all mode off, by another mail domain or none."""
+    return a.email_kept.get("catchall_domain") is True and "catchall_domain" not in kept_email_settings(a)
+
+
+def shows_bot_address(a: ContainerAnswers) -> bool:
+    """Whether mail sent as another address will still name the bot's own."""
+    kept = kept_email_settings(a)
+    return kept.get("catchall_domain") is True and kept.get("send_as") == "header"
+
+
+def _load_kept_email(table: dict) -> tuple[EmailConfig, list[str]]:
+    """`[email]` as the loader reads ``table``, and why it replaces an `EMAIL_KEPT` setting."""
+    from .config import config_from_document  # noqa: PLC0415 - keep the import graph lean
+    from .config_mapper import collect_problems  # noqa: PLC0415
+
+    with collect_problems(log=False) as problems:
+        loaded = config_from_document({"email": table}).email
+    return loaded, [
+        problem["message"] for problem in problems
+        if problem["kind"] == "discarded" and problem["path"][0] == "email" and problem["path"][1] in EMAIL_KEPT
+    ]
+
+
+def mail_site(a: ContainerAnswers) -> tuple[str, str]:
+    """The name these answers serve the install at to the public, and its tunnel."""
+    if serves_public_address(a):
+        return a.public_hostname, a.tunnel
+    return ("", "") if a.ingress == "local" else (a.hostname, "")
+
+
+def set_email_provider(a: ContainerAnswers, provider_id: str) -> None:
+    """Name who hosts the mailbox, and fill in the connection settings known for it."""
+    from .mail.providers import UNSET, fields_after_choice  # noqa: PLC0415 - keep the import graph lean
+
+    provider_id = provider_id.strip()
+    current = {name: getattr(a, name) for name in UNSET}
+    for name, value in fields_after_choice(a.email_provider, provider_id, current).items():
+        setattr(a, name, value)
+    a.email_provider = provider_id
+
+
 def serves_public_address(a: ContainerAnswers) -> bool:
     """Whether ``a`` has a public name and is an install that may: the
     entrypoint and nginx take one with `local` ingress alone, and the loader
@@ -1150,6 +1228,8 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
 
     email: dict = {"enabled": a.email_enabled}
     if a.email_enabled:
+        if a.email_provider:
+            email["provider"] = a.email_provider
         email.update({
             "imap_host": a.imap_host,
             "imap_port": a.imap_port,
@@ -1164,6 +1244,7 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
             email["authserv_id"] = a.authserv_id
         if sender_match_answer(a):
             email["confirm_sender_match"] = sender_match_answer(a)
+    email.update(kept_email_settings(a))
     doc["email"] = email
 
     doc["location"] = {"enabled": a.location_enabled}
@@ -1620,6 +1701,7 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
         a.email_login = "email" in auth
 
     email = table("email")
+    a.prior_users = frozenset(table("users"))
     a.email_enabled = email.get("enabled") is True
     if a.email_enabled:
         a.prior_sender_match = ""
@@ -1634,6 +1716,7 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
             raise cannot_write("email.confirm_sender_match", raw)
         a.prior_sender_match = named
     if a.email_enabled:
+        a.email_provider = string(email, "provider")
         a.imap_host = string(email, "imap_host")
         a.imap_user = string(email, "imap_user")
         a.smtp_host = string(email, "smtp_host")
@@ -1644,6 +1727,16 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
             if isinstance(value, int) and not isinstance(value, bool):
                 setattr(a, key, value)
         a.imap_password = credential("istota_email_imap_password", email, "imap_password")
+    a.email_kept = {name: email[name] for name in EMAIL_KEPT if name in email}
+    a.prior_mail_domain = _mail_domain(a)
+    if a.email_kept:
+        written = {name: email[name] for name in ("enabled", "bot_email") if name in email}
+        _loaded, refused = _load_kept_email({**written, **a.email_kept})
+        if refused:
+            raise SetupError(
+                f"{config_path.name}: {refused[0]}. Correct it on the admin Configuration page "
+                "or in config.toml first, then re-run setup."
+            )
 
     vpn = table("vpn")
     for name in ("enabled", *VPN_SETTINGS, *VPN_KEPT):
@@ -1872,8 +1965,18 @@ def validate_container_answers(a: ContainerAnswers) -> list[FieldError]:
     def refuse(field_name: str, message: str) -> None:
         errors.append(FieldError(field_name, message))
 
+    kept = kept_email_settings(a)
+    email, refused = _load_kept_email(
+        {"enabled": a.email_enabled, "bot_email": a.bot_email or a.imap_user, **kept},
+    ) if kept else (None, [])
     if not a.user_id:
         refuse("user_id", "A user id is required for the first admin (--user).")
+    elif email is not None and a.user_id not in a.prior_users:
+        from .mail.ownership import user_id_refusal  # noqa: PLC0415 - keep the import graph lean
+
+        taken = user_id_refusal(email, a.user_id)
+        if taken:
+            refuse("user_id", taken)
     if a.timezone and not is_valid_timezone(a.timezone):
         refuse("timezone", f"'{a.timezone}' is not a valid IANA timezone.")
     if a.ingress not in INGRESS_HOPS:
@@ -1950,6 +2053,14 @@ def validate_container_answers(a: ContainerAnswers) -> list[FieldError]:
             refuse("native_model", needs)
         if not a.native_api_key:
             refuse("native_api_key", needs)
+    if refused:
+        # What the next re-run would refuse to start from.
+        refuse("bot_email", f"The bot's address does not fit the [email] settings this keeps: {refused[0]}.")
+    if a.email_enabled:
+        for name, label in (("imap_port", "IMAP"), ("smtp_port", "SMTP")):
+            port = getattr(a, name)
+            if not 1 <= port <= 65535:
+                refuse(name, f"The {label} port must be between 1 and 65535, not {port}.")
     from .config import authserv_id_is_one_token  # noqa: PLC0415 - keep the import graph lean
 
     if a.email_enabled and a.authserv_id and not authserv_id_is_one_token(a.authserv_id):
@@ -2018,10 +2129,13 @@ WEB_SETUP_FIELDS: dict[str, type] = {
     "claude_code_oauth_token": str,
     "anthropic_listing_key": str,
     "email_enabled": bool,
+    "email_provider": str,
     "imap_host": str,
+    "imap_port": int,
     "imap_user": str,
     "imap_password": str,
     "smtp_host": str,
+    "smtp_port": int,
     "bot_email": str,
     "authserv_id": str,
     "caldav_url": str,
@@ -2171,12 +2285,18 @@ def answers_from_payload(payload: dict, base: ContainerAnswers | None = None) ->
 
     a.email_enabled = flag("email_enabled", False)
     if a.email_enabled:
-        a.imap_host = text("imap_host")
+        # The provider first: it fills the servers in, and what was sent for
+        # them goes on top.
+        if "email_provider" in values:
+            set_email_provider(a, values["email_provider"])
+        a.imap_host = values.get("imap_host", a.imap_host).strip()
         a.imap_user = text("imap_user")
-        a.smtp_host = text("smtp_host", a.imap_host)
+        a.smtp_host = values.get("smtp_host", a.smtp_host).strip() or a.imap_host
         a.bot_email = text("bot_email", a.imap_user)
         a.imap_password = text("imap_password")
-        a.authserv_id = text("authserv_id")
+        a.authserv_id = values.get("authserv_id", a.authserv_id).strip()
+        for key in ("imap_port", "smtp_port"):
+            setattr(a, key, values.get(key, getattr(a, key)))
 
     if not a.uses_nextcloud:
         a.caldav_url = text("caldav_url")
@@ -2267,10 +2387,13 @@ def payload_from_answers(a: ContainerAnswers) -> dict:
         "claude_code_oauth_token": a.claude_code_oauth_token,
         "anthropic_listing_key": a.anthropic_listing_key,
         "email_enabled": a.email_enabled,
+        "email_provider": a.email_provider,
         "imap_host": a.imap_host,
+        "imap_port": a.imap_port,
         "imap_user": a.imap_user,
         "imap_password": a.imap_password,
         "smtp_host": a.smtp_host,
+        "smtp_port": a.smtp_port,
         "bot_email": a.bot_email,
         "authserv_id": a.authserv_id,
         "caldav_url": a.caldav_url,
@@ -2591,6 +2714,121 @@ def _collect_vpn(a, flag, secret, *, input_fn, out, interactive) -> None:  # noq
         out("  With no country chosen, the VPN can leave from any country.")
 
 
+def mail_provider_lines(provider: MailProvider) -> tuple[str, ...]:
+    """What the terminal says about a mail provider: its caveats, and what has
+    to be done there before Istota can use the mailbox."""
+    documented = {"yes": "yes", "no": "no", "unknown": "not documented"}
+    lines = [
+        "",
+        f"  {provider.name}",
+        f"    A catch-all for the domain: {documented[provider.catch_all]}",
+        f"    A subdomain as the mail domain: {documented[provider.subdomain]}",
+        f"    Sending as any address at the domain: {documented[provider.send_as]}",
+        *(f"    {line}" for caveat in provider.caveats for line in textwrap.wrap(caveat, 74)),
+    ]
+    if provider.own_domain:
+        lines += ["", "  An account there is not enough: it has to be set up for Istota's domain first."]
+    if provider.website:
+        lines.append(f"  Plans and prices: {provider.website}")
+    groups = (
+        ("", [step for step in provider.steps if not step.catchall_only]),
+        ("  Only for catch-all mode, which makes every address at the domain Istota's:",
+         [step for step in provider.steps if step.catchall_only]),
+    )
+    number = 0
+    for heading, steps in groups:
+        if heading and steps:
+            lines.append(heading)
+        for step in steps:
+            number += 1
+            lines += textwrap.wrap(step.text, 76, initial_indent=f"  {number}. ", subsequent_indent="     ")
+            if step.link:
+                lines.append(f"     {step.link}")
+    if any(step.catchall_only for step in provider.steps):
+        lines += [
+            "  Setup leaves catch-all mode off. Turn it on under Admin > Configuration once",
+            "  `istota email probe` has seen a message arrive through the rule. The probe also",
+            "  answers what the provider does not document.",
+        ]
+    return tuple(lines)
+
+
+def _collect_email_provider(a, flag, *, input_fn, out, interactive) -> None:  # noqa: ANN001
+    from .mail.providers import CLI_IDS, OTHER, PROVIDERS, get_provider  # noqa: PLC0415 - keep the import graph lean
+
+    chosen = flag("email_provider")
+    if chosen is None and interactive:
+        ids = CLI_IDS
+        out("  Istota needs a mailbox it can reach over IMAP and SMTP with a password. Who hosts it?")
+        for provider, provider_id in zip(PROVIDERS, ids):
+            out(f"    {provider_id:<17} {provider.name}")
+        current = a.email_provider or OTHER
+        if current not in ids:
+            # Written by a later release: Enter keeps it.
+            ids = (*ids, current)
+        chosen = _ask_choice(input_fn, "Mail provider", ids, current, out=out)
+    if chosen is not None:
+        set_email_provider(a, "" if chosen == OTHER else chosen)
+    if interactive:
+        provider = get_provider(a.email_provider)
+        for line in mail_provider_lines(provider) if provider else ():
+            out(line)
+
+
+def _offered_address(a, *, input_fn, out) -> str:  # noqa: ANN001
+    """The address to put in the question for the bot's own, after saying why it is offered."""
+    from .mail import domain_dns  # noqa: PLC0415 - keep the import graph lean
+
+    name, tunnel = mail_site(a)
+    got = domain_dns.suggest_address(
+        bot_email=a.bot_email or a.imap_user, bot_name=a.bot_name, site_name=name, tunnel=tunnel,
+        provider_id=a.email_provider,
+    )
+    state, domain, address = got["state"], got["domain"], got["address"]
+    if state == "none":
+        return ""
+    out("")
+    if state == "failed":
+        out(f"  Could not check whether {domain} already has mail, so no address is suggested.")
+        return ""
+    if state == "elsewhere":
+        out(f"  {domain} already has its mail at another server ({', '.join(got['mx'])}), so it is not")
+        out("  suggested as the bot's mail domain.")
+        return ""
+    if state == "ask":
+        out(f"  {domain} already has a mail server: {', '.join(got['mx'])}.")
+        return address if _ask_yes_no(input_fn, "Is that the server the bot will use?", False, out=out) else ""
+    out(f"  Suggested address for the bot: {address}")
+    if got["reason"] in ("tunnel", "cname"):
+        out(f"  DNS allows no MX record at {domain.removeprefix('mail.')} itself, so this one has mail. in front.")
+    elif got["reason"] == "no_mail":
+        out(f"  DNS says {domain} takes no mail; its MX record has to be replaced.")
+    elif got["reason"] == "own_name":
+        out(f"  Use it only if nobody else has mail at {domain}: its MX record will point at your provider.")
+        out(f"  If your DNS provider refuses an MX for {domain}, use mail.{domain} in its place.")
+    return address
+
+
+def address_domain_lines(a: ContainerAnswers) -> tuple[str, ...]:
+    """A warning when DNS says the bot's domain cannot take its mail as answered."""
+    from .mail import domain_dns  # noqa: PLC0415 - keep the import graph lean
+
+    got = domain_dns.check_address_domain(a.bot_email or a.imap_user, a.email_provider)
+    domain = got["domain"]
+    if got["state"] == "elsewhere":
+        return (
+            f"  Warning: the MX of {domain} is {', '.join(got['mx'])}, which is not this provider's.",
+            "  Mail to the bot goes there until DNS is changed.",
+        )
+    if got["state"] == "cname":
+        return (f"  Warning: {domain} is a CNAME, and DNS allows no MX beside one.",)
+    if got["state"] in ("none", "no_mail"):
+        return (f"  {domain} has no MX record yet, so no mail reaches the bot until you add one.",)
+    if got["state"] == "failed":
+        return (f"  Could not check where mail for {domain} goes.",)
+    return ()
+
+
 def collect_container_answers(
     args, *, input_fn, out, getpass_fn, current_storage: str = "",
     prior: ContainerAnswers | None = None, forwarded_port: int = 0, on_desktop_app: bool = False,
@@ -2893,13 +3131,35 @@ def collect_container_answers(
     elif interactive:
         a.email_enabled = _ask_yes_no(input_fn, "Enable email (IMAP/SMTP)?", a.email_enabled, out=out)
     if a.email_enabled:
+        _collect_email_provider(a, flag, input_fn=input_fn, out=out, interactive=interactive)
+        offered = _offered_address(a, input_fn=input_fn, out=out) if interactive and flag("bot_email") is None else ""
         prior_imap_host, prior_imap_user = a.imap_host, a.imap_user
+
+        def port(name: str, prompt: str) -> int:
+            value = flag(name)
+            if value is None and interactive:
+                value = _ask_port(input_fn, prompt, getattr(a, name), out=out)
+            return value if value is not None else getattr(a, name)
+
         a.imap_host = text("imap_host", "IMAP host", a.imap_host)
-        a.imap_user = text("imap_user", "IMAP user", a.imap_user)
+        a.imap_port = port("imap_port", "IMAP port")
+        a.imap_user = text("imap_user", "IMAP user", a.imap_user or offered)
         a.smtp_host = text("smtp_host", "SMTP host", _follow(a.smtp_host, prior_imap_host, a.imap_host))
+        a.smtp_port = port("smtp_port", "SMTP port")
+        address = _follow(a.bot_email, prior_imap_user, a.imap_user)
         a.bot_email = text(
-            "bot_email", "The bot's email address", _follow(a.bot_email, prior_imap_user, a.imap_user),
+            "bot_email", "The bot's email address", address if "@" in address or not offered else offered,
         )
+        _refuse_on(a, "imap_port", "smtp_port", "bot_email")
+        if interactive:
+            for line in address_domain_lines(a):
+                out(line)
+        if ends_catchall(a):
+            out("  Catch-all mode is turned off, since it was set for the old mail domain. Turn it on")
+            out("  again under Admin > Configuration once the new one delivers every address here.")
+        if shows_bot_address(a):
+            out("  Mail sent as an alias still has the bot's own address in the raw message, because")
+            out("  [email] send_as is \"header\".")
         a.imap_password = secret("istota_email_imap_password", "IMAP password", a.imap_password)
         if interactive and flag("authserv_id") is None:
             for line in AUTHSERV_ID_EXPLANATION:
@@ -2908,6 +3168,8 @@ def collect_container_answers(
         _refuse_on(a, "authserv_id")
         for line in sender_match_lines(a):
             out(line)
+    elif ends_catchall(a):
+        out("  Catch-all mode is turned off too, since email is off.")
 
     # Calendar, where there is no Nextcloud to derive it from.
     if not a.uses_nextcloud:

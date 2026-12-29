@@ -13,6 +13,7 @@ from istota import db, user_profiles
 from istota.config import UserConfig, load_config
 from istota.lib import toml_write
 from istota.lib.sqlite_util import connect_read_only
+from istota.mail.ownership import user_id_refusal
 from istota.settings_plan.engine import ExecutionError, Operation, Unit, state_digest
 from istota.settings_plan.schema import PROFILE_FIELDS
 from istota.transport import make_registry, parse_output_target
@@ -211,6 +212,8 @@ def plan_profile(plan, user, context, options):
             expected = _profile_state(conn, user)
             before = user_profiles.get_profile(config.db_path, user, conn=conn)
             binding = db.get_whatsapp_binding(conn, user)
+            if before is None and user_id_refusal(config.email, user):
+                raise ExecutionError("user_id_is_a_mail_address", ["users", user])
             _validate_profile(conn, config, user, fields, before)
             provision = user_profiles.plan_user_provisioning(conn, user, fields, **arguments)
             _claim_identities(context, user, provision, before, binding)

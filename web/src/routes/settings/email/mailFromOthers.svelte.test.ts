@@ -1,5 +1,5 @@
 /**
- * Preferences → Mail from other people: whether a stranger's first mail is
+ * Settings > Email, Mail from other people: whether a stranger's first mail is
  * answered without asking, and whether USER.md loads on a correspondent's turn
  * (the mail-answer-unknown-senders spec, Stage 4). Each default names what it
  * resolves to; the profile default follows the answering choice in the form.
@@ -53,9 +53,16 @@ const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 const current = vi.hoisted(() => ({ profile: null as UserProfile | null }));
 await fillApiDouble(api, {
+  // Catch-all mode off, so there is no Aliases card.
+  getMailAliases: vi.fn(async () => {
+    throw Object.assign(new Error('off'), { status: 409, body: { error: 'catchall_off' } });
+  }),
   getModules: vi.fn(async () => ({ modules: [], skills: [] })),
   getProfile: vi.fn(async () => ({ profile: current.profile })),
   updateProfile: vi.fn(async () => ({ ok: true, fields: [] })),
+  getMailAccounts: vi.fn(async () => {
+    throw Object.assign(new Error('Not found'), { status: 404 });
+  }),
 });
 
 vi.mock('$lib/platform/native', () => ({
@@ -67,8 +74,8 @@ vi.mock('$lib/platform/native', () => ({
   onKeyboardGeometry: vi.fn(() => () => {}),
 }));
 
-import PreferencesPage from './preferences/+page.svelte';
-import SettingsLayout from './+layout.svelte';
+import EmailPage from './+page.svelte';
+import SettingsLayout from '../+layout.svelte';
 import Harness from '$lib/currentUserHarness.test.svelte';
 import { selectName } from '$lib/test/select';
 
@@ -90,16 +97,17 @@ const person: User = {
   },
 };
 
+// Both fields have a hint, whose "?" is part of the label.
 const ANSWER = "Mail from people you don't know";
 const PROFILE = "Your profile on correspondents' turns";
 
 async function mount() {
-  render(Harness, { component: PreferencesPage, layout: SettingsLayout, user: person });
-  await screen.findByRole('heading', { name: 'Preferences' });
+  render(Harness, { component: EmailPage, layout: SettingsLayout, user: person });
+  await screen.findByRole('heading', { name: 'Mail from other people' });
 }
 
 function trigger(label: string) {
-  return screen.getByRole('button', { name: selectName(label) });
+  return screen.getByRole('button', { name: selectName(`${label}?`) });
 }
 
 async function pick(label: string, option: string) {
@@ -121,7 +129,6 @@ beforeEach(() => {
 describe('the Mail from other people card', () => {
   it('names what each default resolves to', async () => {
     await mount();
-    expect(await screen.findByRole('heading', { name: 'Mail from other people' })).toBeTruthy();
     expect(trigger(ANSWER)).toHaveTextContent(
       'Use the default for this server (Ask me before answering)',
     );
@@ -179,13 +186,40 @@ describe('the Mail from other people card', () => {
       answer_unknown_senders: 'on',
     });
     await mount();
-    expect(trigger(ANSWER)).toBeDisabled();
+    // The badge is part of the label, so the name goes on after it.
+    expect(screen.getByRole('button', { name: new RegExp(`^${ANSWER}`) })).toBeDisabled();
     expect(trigger(PROFILE)).not.toBeDisabled();
+    expect(screen.getAllByText('Set by your administrator')).toHaveLength(1);
   });
 
-  it('is not shown by a server that predates the settings', async () => {
+  it('leaves out the choices a server predates, and keeps the sender lists', async () => {
     current.profile = profile({ answer_unknown_senders_default: undefined });
     await mount();
-    expect(screen.queryByRole('heading', { name: 'Mail from other people' })).toBeNull();
+    expect(screen.queryByRole('button', { name: selectName(ANSWER) })).toBeNull();
+    expect(screen.queryByRole('button', { name: selectName(PROFILE) })).toBeNull();
+    expect(screen.getByRole('textbox', { name: /^Trusted email senders/ })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Quiet email senders' })).toBeInTheDocument();
+  });
+
+  it('puts an edited sender list in the shared Save, alone', async () => {
+    await mount();
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+    await fireEvent.input(screen.getByRole('textbox', { name: /^Trusted email senders/ }), {
+      target: { value: 'max@example.com, *@example.org' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({
+        trusted_email_senders: ['max@example.com', '*@example.org'],
+      }),
+    );
+  });
+
+  it('disables a managed sender list and leaves the other editable', async () => {
+    current.profile = profile({ managed: ['trusted_email_senders'] });
+    await mount();
+    expect(screen.getByRole('textbox', { name: /^Trusted email senders/ })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: 'Quiet email senders' })).not.toBeDisabled();
+    expect(screen.getAllByText('Set by your administrator')).toHaveLength(1);
   });
 });

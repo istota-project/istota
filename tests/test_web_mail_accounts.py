@@ -1,4 +1,4 @@
-"""Settings > Connections mail account routes, over the real store.
+"""Settings > Email mail account routes, over the real store.
 
 The properties that matter: an account id from a URL reaches only the signed-in
 user's row (another user's id is a 404 that changes nothing), no response on

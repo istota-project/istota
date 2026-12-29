@@ -74,6 +74,21 @@ async def test_new_id_validation(client, configured, user_id):
     assert user_profiles.get_profile(configured._config.db_path, user_id) is None
 
 
+@pytest.mark.parametrize("user_id", ["istota", "abuse"])
+async def test_create_refuses_an_id_the_bots_mail_needs(client, configured, user_id):
+    config = configured._config
+    config.email.enabled = config.email.catchall_domain = True
+    config.email.bot_email = "istota@bot.example.com"
+    new = {"user_id": user_id, "email": "new@example.com"}
+    response = await client.post("/istota/api/admin/users", json=new)
+    assert response.status_code == 400
+    assert f"{user_id}@bot.example.com" in response.json()["detail"]
+    assert user_profiles.get_profile(config.db_path, user_id) is None
+    config.email.catchall_domain = False
+    await client.post("/istota/api/admin/users", json=new)
+    assert user_profiles.get_profile(config.db_path, user_id) is not None
+
+
 async def test_create_refuses_case_collision_with_toml_only_user(client, configured):
     from istota.config import UserConfig
     configured._config.users["Carol"] = UserConfig()

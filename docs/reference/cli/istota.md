@@ -64,6 +64,7 @@ STATE: created|updated|noop
 | `istota briefings`, `briefing` | Briefings | [Briefings](#briefings) |
 | `istota tasks-file` | `TASKS.md` files | [TASKS.md](#tasksmd) |
 | `istota email` | The bot's own mail | [Email](#email) |
+| `istota alias` | Alias addresses at the bot's domain | [Aliases](#aliases) |
 | `istota mail-account` | Mail accounts that users connected | [Connected mail accounts](#connected-mail-accounts) |
 | `istota whatsapp` | The WhatsApp session and its spending stop | [WhatsApp](#whatsapp) |
 | `istota push` | iOS push | [Push notifications](#push-notifications) |
@@ -431,9 +432,30 @@ See [TASKS.md](../files/tasks-md.md).
 istota email list [-n N]                     # the newest messages in the bot's folder; 20 without -n
 istota email poll                            # fetch mail now and create tasks from it
 istota email test --to ADDRESS --subject TEXT --body TEXT   # send one message from the bot
+istota email probe [--json]                  # test what the mail server does with other addresses at the bot's domain
 ```
 
 `list` and `poll` exit 1 when email is off.
+
+`probe` sends up to four messages from the bot's mailbox to addresses at its own domain, waits up to two minutes for them, and deletes them. It changes no setting. It says whether mail to an address nobody has reaches the mailbox, which header names the recipient (for [`recipient_headers`](../configuration/messaging.md#emailalias)), and whether the server lets the bot send from another address at the domain. A question it cannot answer reads "Could not tell". The mailbox writes to itself, so the test says nothing about MX, SPF or DKIM. It does not run while the bot's address is at a domain shared with other people, such as gmail.com, and only one runs at a time. The last line is `RESULT: ok` or `RESULT: failed`, and it exits 1 on a failure. The same test is in Admin > Configuration, under `catchall_domain`.
+
+## Aliases
+
+```bash
+istota alias new --service NAME [--user USER] [--purpose notify|discard] [--label TEXT]   # prints the address
+istota alias list [--user USER | --all]
+istota alias show    ADDRESS                 # with every domain that wrote to it
+istota alias inbox   ADDRESS [-n N]          # the mail sent to it, newest first
+istota alias reply   MESSAGE (--body TEXT | --body-file FILE)   # answer one, by its number in inbox
+istota alias revoke  ADDRESS                 # mail to it is dropped from now on
+istota alias restore ADDRESS
+```
+
+An alias is a random address at the bot's domain, made for one service. All of these need [`catchall_domain`](../configuration/messaging.md#emailalias) and refuse without it. `NAME` is lowercase letters, digits, `_` and `-`. `--user` may be left out where there is one user. With `discard`, mail is counted and not kept.
+
+`revoke` ends with `STATE: revoked` or `noop`, and `restore` with `STATE: restored` or `noop`. An alias made for a stored credential is turned off by removing the credential, and both refuse it. `inbox` spells out characters that would act on the terminal.
+
+`reply` writes from the alias to the message's Reply-To address, or to its sender. It needs [`send_as`](../configuration/messaging.md#emailalias) and follows the owner's approval policy. The last line is `STATE: sent`, or `STATE: held` when the mail waits as a draft. `show` lists what was sent as the alias.
 
 ## Connected mail accounts
 
@@ -449,7 +471,7 @@ istota mail-account test   USER SLUG         # sign in to IMAP, and to SMTP when
 istota mail-account remove USER SLUG         # with its passwords and waiting drafts
 ```
 
-The accounts that a user connects under Settings > Connections. `SLUG` is the account's short name. An option you leave out keeps its value, and a renamed account keeps its passwords. A password is read from stdin only. `test` exits 1 when a sign-in fails. The user must be configured.
+The accounts that a user connects under Settings > Email. `SLUG` is the account's short name. An option you leave out keeps its value, and a renamed account keeps its passwords. A password is read from stdin only. `test` exits 1 when a sign-in fails. The user must be configured.
 
 ## WhatsApp
 
@@ -919,7 +941,7 @@ istota setup --restore DIR --vm-dir DIR
 
 **On an install, run [`istota-stack setup`](istota-stack.md#setup) instead.** It runs this command in the image and does what has to follow. Outside the image, `istota setup` refuses and writes nothing.
 
-[Setup questions](../setup-questions.md#in-the-terminal) lists the options that answer a question: `--bot-name`, `--user`, `--display-name`, `--timezone`, `--user-email`, `--hostname`, `--ingress`, `--upstream-proxy`, `--listen-addr`, `--listen-port`, `--tls-cert-source`, `--nextcloud-url`, `--nextcloud-public-url`, `--nextcloud-user`, `--nextcloud-dav-prefix`, `--no-nextcloud-auto-share`, `--no-talk`, `--oauth-client-id`, `--brain`, `--native-provider`, `--native-provider-kind`, `--native-base-url`, `--native-model`, `--native-model-fast`, `--native-model-general`, `--native-model-smart`, `--anthropic-model-listing-key-file`, `--email`, `--imap-host`, `--imap-user`, `--smtp-host`, `--bot-email`, `--authserv-id`, `--caldav-url`, `--caldav-username`, `--location`, `--no-money`, `--no-health`, `--no-feeds`, `--no-briefings`, `--developer`, `--speech-model`, `--profile`, `--vpn-provider`, `--vpn-address`, `--vpn-use`, `--vpn-host`, `--vpn-direct-host`, `--vpn-when-down`, `--vpn-country`, `--vpn-city`, `--vpn-relay`, `--vpn-endpoint`, `--vpn-public-key` and `--no-vpn`. The others:
+[Setup questions](../setup-questions.md#in-the-terminal) lists the options that answer a question: `--bot-name`, `--user`, `--display-name`, `--timezone`, `--user-email`, `--hostname`, `--ingress`, `--upstream-proxy`, `--listen-addr`, `--listen-port`, `--tls-cert-source`, `--nextcloud-url`, `--nextcloud-public-url`, `--nextcloud-user`, `--nextcloud-dav-prefix`, `--no-nextcloud-auto-share`, `--no-talk`, `--oauth-client-id`, `--brain`, `--native-provider`, `--native-provider-kind`, `--native-base-url`, `--native-model`, `--native-model-fast`, `--native-model-general`, `--native-model-smart`, `--anthropic-model-listing-key-file`, `--email`, `--email-provider`, `--imap-host`, `--imap-port`, `--imap-user`, `--smtp-host`, `--smtp-port`, `--bot-email`, `--authserv-id`, `--caldav-url`, `--caldav-username`, `--location`, `--no-money`, `--no-health`, `--no-feeds`, `--no-briefings`, `--developer`, `--speech-model`, `--profile`, `--vpn-provider`, `--vpn-address`, `--vpn-use`, `--vpn-host`, `--vpn-direct-host`, `--vpn-when-down`, `--vpn-country`, `--vpn-city`, `--vpn-relay`, `--vpn-endpoint`, `--vpn-public-key` and `--no-vpn`. The others:
 
 | Option | Effect |
 |---|---|

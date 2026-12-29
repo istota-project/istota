@@ -357,6 +357,8 @@ features = []
 #                                  # make against the user's KDBX. Refusals count.
 #                                  # Set 0 to disable task-requested writes;
 #                                  # unlike the fetch limit, 0 is not unlimited.
+# alias_mints_per_task = 3         # how many alias addresses one task attempt may
+#                                  # ask for ([email.alias]). Refusals count. 0 is none.
 # passthrough_env_vars = ["LANG", "LC_ALL", "LC_CTYPE", "TZ"]
 # sandbox_ro_paths = []            # extra RO bind-mounts in sandbox, for co-located services the
 #                                  # agent needs to read. Keep entries narrow.
@@ -477,6 +479,10 @@ payload_direct = false
 [email]
 # Enable email functionality (requires himalaya to be installed)
 enabled = true
+# Who hosts the mailbox, so setup and Admin > Configuration can show what to do
+# there: self_hosted, purelymail, migadu, fastmail, google_workspace or gmail.
+# Blank is any other. Nothing connects by it: the hosts and ports below do.
+# provider = ""
 # IMAP settings (for receiving)
 imap_host = "imap.example.com"
 imap_port = 993
@@ -491,7 +497,19 @@ smtp_port = 587
 poll_folder = "INBOX"
 bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # signup_task_window_minutes = 30  # first signup message may mint one follow-up task; 0 only files mail
-# signup_body_retention_days = 14  # blank old filed bodies, retain message rows
+# signup_body_retention_days = 14  # blank old filed bodies, alias mail included; retain message rows
+# true = istota receives ALL mail for bot_email's domain, except the mail
+# server's reserved addresses. The domain must have no other users or
+# mailboxes. Not a second mailbox: it describes this account, whose server must
+# already deliver every address at the domain into it. Needs enabled and a
+# bot_email with a domain; without them it is read as false.
+# catchall_domain = false
+# Whether mail may leave from another address at that domain: a user's own
+# (alice@) or one of their aliases. "off" keeps bot_email on everything.
+# "header" puts the address in From, and bot_email stays visible in the raw
+# message as Return-Path. "full" sends as it there too, which the mail server
+# has to allow. Needs catchall_domain. `istota email probe` says what works.
+# send_as = "off"
 # imap_timeout_seconds = 30  # socket timeout for IMAP connections (fail fast on a dead host)
 # "tls" (implicit) or "starttls". Blank infers from the port: 993 and 465 are
 # implicit TLS, anything else STARTTLS. Every mode verifies the certificate; a
@@ -562,6 +580,25 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # negative value fails the load. Raising it brings older grants back unless
 # they were revoked.
 # thread_grant_idle_days = 30
+
+# Tuning of catch-all mode, read when [email] catchall_domain is true. An
+# alias is a random address at bot_email's domain, made for one user and one
+# service.
+# [email.alias]
+# Headers in which the mail server may name the address a message was delivered to.
+# recipient_headers = ["X-Original-To", "X-Gm-Original-To", "Envelope-To", "Delivered-To"]
+# Characters of an alias before the @, 8 to 64. 12 is about 59 bits.
+# local_part_length = 12
+# Aliases one user may have, revoked ones not counted; 0 = unlimited.
+# max_aliases_per_user = 0
+# Messages kept per alias; over it the oldest goes as a new one lands.
+# max_filed_per_alias = 200
+# Messages filed per alias in an hour; over it mail is counted and not filed.
+# max_filed_per_alias_per_hour = 30
+# A longer body keeps its start and its end.
+# max_body_chars = 65536
+# What the mail server answers itself, never a user's address or an alias.
+# reserved_local_parts = ["postmaster", "abuse", "hostmaster", "webmaster", "mailer-daemon"]
 
 # SMS uses one active provider. A complete inactive provider block remains
 # available for signed delivery callbacks after a provider switch.
@@ -1620,7 +1657,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # Connected mail accounts (docs/how-to/connect/connect-your-own-mail-account.md)
 # ============================================================================
 # Users connect their own IMAP (and optionally SMTP) mailboxes in Settings >
-# Connections or with `istota mail-account`. Separate from [email], which is
+# Email or with `istota mail-account`. Separate from [email], which is
 # the bot's own mailbox. A server on a private address needs a mail_accounts
 # grant in [private_hosts]; every other host must resolve to a public one.
 # [mail_accounts]

@@ -106,7 +106,7 @@ def _warn_once(key: str, message: str) -> None:
     logger.warning("%s", message)
 
 from istota import confirmations, db
-from istota.mail import job_posture, sender_flags, thread_grants
+from istota.mail import aliases as mail_aliases, job_posture, sender_flags, thread_grants
 from istota.mail.support import sender_claims_to_be_user
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
@@ -7606,6 +7606,27 @@ def poll_mail_account_test_requests(config: Config, inflight: dict) -> None:
         )
 
 
+def poll_mail_probe_requests(config: Config, inflight: dict) -> None:
+    """The `mail-probe-request` gate, the shape of the one above: the test of
+    the bot's own mailbox, which sends mail and waits for it. It also clears up
+    after a probe whose process stopped. Never raises."""
+    from istota.mail import probe
+
+    try:
+        waiting = probe.work_waiting(config)
+    except sqlite3.OperationalError as exc:
+        logger.debug("mail_probe_request_poll_skipped reason=%s", exc)
+        return
+    except Exception:  # noqa: BLE001 - a raise here takes the dispatch loop
+        logger.warning("mail_probe_request_poll_failed", exc_info=True)
+        return
+    if waiting:
+        _spawn_background_check(
+            "mail-probe-request", lambda: probe.answer_pending(config),
+            inflight, overlap_expected=True,
+        )
+
+
 def _publish_is_trusted(conn, task, job) -> bool:
     """Whether a job's published answer goes out marked trusted. Not from an occurrence
     the ceiling let run: nobody read the flag, and with open web a page can write the
@@ -10481,6 +10502,9 @@ def run_cleanup_checks(config: Config) -> None:
         if email_rows > 0:
             logger.info(f"Pruned {email_rows} processed-email row(s)")
         db.prune_signup_bodies(conn, config.email.signup_body_retention_days)
+        # Whether catch-all mode is on or not: mail filed before it went off ages too.
+        mail_aliases.prune_bodies(conn, config.email.signup_body_retention_days)
+        mail_aliases.drop_stale_reservations(conn)
 
         flag_rows = sender_flags.prune(conn, sched.email_sender_flag_window_days)
         if flag_rows > 0:
@@ -12506,6 +12530,9 @@ def build_interval_gates(
     def _mail_account_test_request(now: float) -> None:
         poll_mail_account_test_requests(config, keeper)
 
+    def _mail_probe_request(now: float) -> None:
+        poll_mail_probe_requests(config, keeper)
+
     def _notification_handoff(now: float) -> None:
         poll_notification_handoffs(config, keeper)
 
@@ -12739,6 +12766,13 @@ def build_interval_gates(
             run=_mail_account_test_request,
             fixed_interval=1,
             on_error="Error polling mail account test requests: %s",
+        ),
+        # The test of the bot's own mailbox, asked for on the admin page.
+        IntervalGate(
+            name="mail-probe-request",
+            run=_mail_probe_request,
+            fixed_interval=1,
+            on_error="Error polling mail probe requests: %s",
         ),
         # Notification pushes the web process left for the daemon to send.
         IntervalGate(

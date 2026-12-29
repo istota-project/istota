@@ -6,11 +6,11 @@ sidebar_label: Let Istota answer people you don't know
 
 This guide shows you how to have the bot read and answer the first mail of a stranger without asking you. That is useful for an address you publish, for enquiries about a flat for example. It is for everyone with an account.
 
-It applies to mail that people send to your own address at Istota: the bot's address with your name in it, such as `istota+alice@example.com`. Mail in a mailbox of yours is another matter, see [how to have a job watch a mailbox](../automate/watch-a-mailbox.md).
+It applies to mail that people send to your own address at Istota: the bot's address with your name in it, such as `istota+alice@example.com`. On some installs it is `alice@bot.example.com` instead. Settings > Email shows yours. Mail in a mailbox of yours is another matter, see [how to have a job watch a mailbox](../automate/watch-a-mailbox.md).
 
 ## Know what a stranger can do
 
-**Anyone who has the address can then make the bot work and ask it questions.** It is in the From line of every mail the bot sends for you.
+**Anyone who has the address can then make the bot work and ask it questions.**
 
 For such a mail the bot has a short list of tools: it can reply, read what was attached, and look up public market prices. It does not have your files, passwords, calendar, memory or web search, unless your operator added something. The operator can tell you, and what they added a stranger can ask for too.
 
@@ -20,7 +20,7 @@ Ask your operator whether [the sender check](../connect/set-up-the-bot-mailbox.m
 
 ## Turn it on
 
-1. Open Settings > Preferences, and find the card Mail from other people.
+1. Open Settings > Email, and find the card Mail from other people.
 2. Under "Mail from people you don't know", choose "Answer without asking".
 3. Under "Your profile on correspondents' turns", decide whether the bot has your profile, `USER.md`, and your additions to skills when it answers mail that other people wrote. **What is in there, a sender can ask for.** "Use the default" leaves it out as long as you answer strangers. The setting applies to people you know as well.
 4. Save.

@@ -77,7 +77,7 @@ def sending_title_for(to_addr: str, *, in_progress: bool) -> str:
 
 
 def body_for(subject: str | None, recipients: str = "", *,
-             nothing_sent: bool = True) -> str:
+             from_addr: str | None = None, nothing_sent: bool = True) -> str:
     """Subject and, where the caller can supply it, the whole recipient set.
 
     Recipients rather than the one address in the title, because the panel's
@@ -87,11 +87,15 @@ def body_for(subject: str | None, recipients: str = "", *,
     shape, as `commands._visible_recipients`: To and Cc by address, Bcc by count
     only, since a `!drafts` listing can be read by everyone in a Talk room and
     printing the blind list there would defeat the one property Bcc has.
+    ``from_addr`` is the address the mail leaves from when that is not the bot's
+    own: which of their addresses goes out is the user's to see.
     """
     from istota.confirmations import flatten
 
     flat = flatten(subject or "")[:_SUBJECT_CHARS]
     parts = []
+    if from_addr:
+        parts.append(f"From: {flatten(from_addr)}.")
     if recipients:
         parts.append(f"To: {recipients}.")
     parts.append(f"Subject: {flat}." if flat else "No subject.")
@@ -113,6 +117,7 @@ def visible_recipients(to_addrs, cc_addrs=(), bcc_addrs=()) -> str:
 
 def delivery_body_for(
     subject: str | None, draft_id: int, recipients: str = "", *, config=None,
+    from_addr: str | None = None,
 ) -> str:
     """The stored body, which is also what the push says.
 
@@ -126,7 +131,7 @@ def delivery_body_for(
     (ISSUE-662), since the push can be a mail. The backfill has no config.
     """
     text = (
-        f"{body_for(subject, recipients)} Review it with `!drafts`, then "
+        f"{body_for(subject, recipients, from_addr=from_addr)} Review it with `!drafts`, then "
         f"`!drafts send {draft_id}` or `!drafts discard {draft_id}`."
     )
     if config is not None and config.email.enabled:
@@ -252,7 +257,7 @@ class OutboundDraftResolver:
             )
             body = body_for(draft.subject, visible_recipients(
                 draft.to_addrs, draft.cc_addrs, draft.bcc_addrs,
-            ), nothing_sent=status != sending)
+            ), from_addr=draft.from_addr, nothing_sent=status != sending)
         elif status == sending:
             # The stored text says nothing was sent and names `!drafts` verbs
             # this state refuses.

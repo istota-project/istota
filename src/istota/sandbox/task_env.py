@@ -735,6 +735,7 @@ def build_task_runtime(
             vault_write_limit=(
                 0 if vault_withheld else config.security.vault_writes_per_task
             ),
+            alias_mint_limit=config.security.alias_mints_per_task,
             config=config,
             user_id=task.user_id,
         )

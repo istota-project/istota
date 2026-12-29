@@ -13,7 +13,6 @@ from istota.config import UserConfig
 from istota.skills.email import (
     Email,
     EmailConfig,
-    _is_bot_address,
     _recipients,
     cmd_delete,
     delete_email,
@@ -24,6 +23,7 @@ from istota.skills.email import (
     mark_email,
     reply_subject,
 )
+from istota.mail.ownership import same_mailbox
 from istota.mail.send import OutboundMail, bot_sender, deliver
 
 from tests.support.skill_cli import run_skill_main
@@ -83,7 +83,7 @@ def skill_env(monkeypatch, tmp_path):
 def _send(econf, **fields) -> str:
     """Send through the seam's SMTP backend; the Message-ID it reports."""
     result = deliver(
-        Config(), user_id="alice", sender=bot_sender(econf),
+        Config(email=AppEmailConfig(bot_email=econf.bot_email)), user_id="alice", sender=bot_sender(econf),
         mail=OutboundMail(**fields), origin="approved", limited=False,
     )
     return result.message_id
@@ -98,7 +98,7 @@ def smtp_sent():
     """
     sent = []
 
-    def fake(msg, config, recipients=None, sent_folder=""):
+    def fake(msg, config, recipients=None, sent_folder="", envelope_from=None):
         sent.append({"msg": msg, "recipients": recipients, "sent_folder": sent_folder})
         return "saved"
 
@@ -239,7 +239,7 @@ class TestSend:
         attachment = skill_env._test_attachment
         args = MagicMock(to="a@out.com", subject="S", body="hi", body_file=None,
                          html=False, cc="c@out.com", bcc="d@out.com",
-                         attach=[attachment], reply_to="r@x.com", account=None)
+                         attach=[attachment], reply_to="r@x.com", account=None, send_from=None)
         with patch("istota.skills.email._write_deferred_sent_email"):
             res = cmd_send(args)
         assert res["status"] == "ok"
@@ -310,7 +310,7 @@ class TestSend:
         a concrete identifier the agent can quote (ISSUE-175)."""
         args = MagicMock(to="a@out.com", subject="S", body="hi", body_file=None,
                          html=False, cc=None, bcc=None, attach=None, reply_to=None,
-                         account=None)
+                         account=None, send_from=None)
         with patch("istota.skills.email._write_deferred_sent_email"):
             res = cmd_send(args)
         [sent] = smtp_sent
@@ -371,10 +371,11 @@ class TestReply:
             res = cmd_reply(args)
         assert res["status"] == "not_found"
 
-    def test_is_bot_address(self):
-        assert _is_bot_address("bot@example.com", BOT)
-        assert _is_bot_address("bot+alice@example.com", BOT)
-        assert not _is_bot_address("someone@example.com", BOT)
+    def test_a_plus_address_is_the_same_mailbox(self):
+        assert same_mailbox("bot@example.com", BOT)
+        assert same_mailbox("bot+alice@example.com", BOT)
+        assert not same_mailbox("someone@example.com", BOT)
+        assert not same_mailbox("bot@example.com", "")
 
 
 # --- gated mark / delete ---------------------------------------------------

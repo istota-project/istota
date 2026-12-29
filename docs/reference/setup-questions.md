@@ -18,7 +18,7 @@ The screens, in order:
 | Models | The main model, and a model for each of `fast`, `general` and `smart`, which use the main model unless you name another. Each shows the price the service lists, where it lists one. With a Claude subscription there is nothing to choose. |
 | Web address | How people reach Istota: only on this computer, at your own web address, or behind a proxy you run. The last asks for the proxy's address, one private address and a port to listen on, and the certificate between the proxy and Istota. A Mac is not asked: the page shows the address on this Mac. |
 | Nextcloud | Keep files on this server, or use your Nextcloud. With a Nextcloud: its address, the bot's username and app password, your own Nextcloud username, whether to chat in Talk, and whether the workspace is in the bot's Nextcloud files or on the server. On a Mac, the workspace is the Mac folder. |
-| Email and calendar | Optional. For email: the bot's address, password and incoming mail server, and optionally the server's authserv-id, the outgoing server and the sending address. For a calendar, when there is no Nextcloud: a CalDAV address, username and password. |
+| Email and calendar | Optional. For email: who hosts the mailbox, with what to set up there, then the bot's address, password and incoming mail server and port, and optionally the server's authserv-id, the outgoing server and port and the sending address. For a calendar, when there is no Nextcloud: a CalDAV address, username and password. |
 | Features | Which of Money, Health, Feeds and Briefings are on, whether the bot can browse the web, and the model for [voice messages](transcription.md): one of the two built-in ones, another file, or off. All are on to begin with. |
 | VPN | Optional, and off to begin with. Your provider, or another WireGuard server; its WireGuard file; what uses the VPN, of the browser, page fetches and feeds; the websites to read through the [VPN](configuration/core.md#vpn), or every website and the ones to leave out; what those reads do if the VPN stays down; and the country it leaves from, or the city with Windscribe. Under more options: a city, and exact servers. Another WireGuard server is asked for its address, port and public key instead of a country. |
 | Review | Every answer. Passwords and keys are shown only as set or not set. |
@@ -60,7 +60,9 @@ The questions, in order. Each has a flag, so that `--yes` can run without a term
 | One model for everything, or a model for each of `fast`, `general` and `smart` | `--native-model-fast`, `--native-model-general`, `--native-model-smart` | `native` |
 | Claude Code token, or an Anthropic API key | none | `claude_code` |
 | Key used only to list Anthropic's models | `--anthropic-model-listing-key-file` | always |
-| Email: IMAP and SMTP hosts, IMAP user and password, the bot's address, authserv-id | `--email`, `--imap-host`, `--imap-user`, `--smtp-host`, `--bot-email`, `--authserv-id` | always |
+| Email | `--email` | always |
+| Who hosts the mailbox: `self_hosted`, `purelymail`, `migadu`, `fastmail`, `google_workspace`, `gmail` or `other`. Fills in the servers it knows and lists what to set up there | `--email-provider` | with email |
+| IMAP and SMTP hosts and ports, IMAP user and password, the bot's address, authserv-id | `--imap-host`, `--imap-port`, `--imap-user`, `--smtp-host`, `--smtp-port`, `--bot-email`, `--authserv-id` | with email |
 | CalDAV URL, username and password | `--caldav-url`, `--caldav-username` | without Nextcloud |
 | GPS location tracking | `--location` | always |
 | Money, Health, Feeds, Briefings | `--no-money`, `--no-health`, `--no-feeds`, `--no-briefings` | first run |
@@ -92,7 +94,24 @@ Credentials have no flag. With `--yes` they are read from the environment under 
 | `direct` ingress, "at my own web address" | Needs the name to point at the machine and ports 80 and 443 open. |
 | `proxied` ingress | Istota accepts connections from the proxy's address only. |
 | A Claude subscription | Claude Code is installed into the image after setup, which takes several minutes. |
+| The mail provider | Fills in the servers, ports and authserv-id known for it. What Istota connects to is what the fields say after that. |
 | Mail server's authserv-id | Mail that claims a user's address runs when the mail server verified it, and is held for confirmation otherwise. Without the authserv-id, all of it is held. On an install that already reads mail, setup changes this only when an authserv-id is entered or removed, and says what applies. |
+
+## The bot's address
+
+On an install with a public name, both setups suggest an address at that name. They ask the machine's own DNS resolver for its MX records first, for at most four seconds.
+
+| What DNS says about the name | What setup does |
+|---|---|
+| No MX record | Suggests `istota@<name>`, with the bot's name before the @. You then add the provider's MX record. |
+| The MX is the chosen provider's | Suggests it. |
+| The MX is another provider's | Suggests nothing, and names the server. |
+| An MX, with `self_hosted` or `other` chosen | Shows the server and asks whether it is the one the bot will use. |
+| A null MX, which says that the name takes no mail | Suggests it, and says that the record has to be replaced. |
+| The name is a CNAME, or the install is behind a Cloudflare tunnel | Suggests `istota@mail.<name>`, because DNS allows no MX beside a CNAME. For a tunnel DNS is not asked. |
+| The lookup failed | Suggests nothing, and says that it could not check. |
+
+Any other address can be entered. Setup then checks where mail for its domain goes, and warns when that is not the chosen provider. It never stops you. An install that has an address is offered no other, `gmail` gets no suggestion, and neither does an install without a public name.
 
 ## What it writes
 
@@ -141,6 +160,7 @@ Without `--force`, both refuse when a `config.toml` exists.
 |---|---|
 | Credentials | One that is not retyped is kept, unless the server it belongs to changes: a new Nextcloud address drops the app password, a new IMAP server the email password, and a new CalDAV address the calendar password. Another VPN provider drops the VPN's keys, address and servers. |
 | The VPN | Its settings and keys are kept, on or off. Setup does not ask about `owned_only`, `exits` and `host_exits` in [`[vpn]`](configuration/core.md#vpn), and keeps them. While `exits` or `host_exits` is set, it takes no provider but `mullvad`. Another provider drops `owned_only`. |
+| Mail | [Catch-all mode](configuration/messaging.md#email), how it sends, and the settings under `[email.alias]` are kept. Setup does not ask about them. A bot address at another domain, or email turned off, turns catch-all mode off, and setup says so. |
 | Signing in with Nextcloud | A new Nextcloud address turns it off. The terminal setup can turn it on again. |
 | Not changed | The user, their name, email, time zone and features. The browser shows them and has no password screen. |
 | Set back to the default | Every setting in `config.toml` that no question covers. A browser run keeps the ones listed under [In the browser](#in-the-browser) that it does not ask about. |

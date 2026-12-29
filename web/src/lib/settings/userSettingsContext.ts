@@ -4,7 +4,7 @@ import type { UserProfile } from '$lib/api';
 const USER_SETTINGS = Symbol('user-settings');
 
 /**
- * The profile record the Account, Preferences, Notifications and Delivery sections edit,
+ * The profile record the Account, Preferences, Email, Notifications and Delivery sections edit,
  * held by `routes/settings/+layout.svelte`.
  *
  * One record and one save across the settings routes: the layout persists across a

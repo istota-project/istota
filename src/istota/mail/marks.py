@@ -61,6 +61,8 @@ class MessageMarks:
     #: The Message-ID of the first message it carries or copies into its text.
     #: Read only of a delivery report, where that is the mail returned.
     reported_id: str | None = None
+    #: A report about delivery itself, not a read receipt.
+    undelivered: bool = False
 
 
 class _Found:
@@ -70,6 +72,7 @@ class _Found:
         self.nested_ids: list[str] = []
         self.report = False
         self.null_path = False
+        self.undelivered = False
         self.reported_id: str | None = None
         self.id_in_text: str | None = None
 
@@ -96,7 +99,7 @@ class _Found:
     def marks(self) -> MessageMarks:
         return MessageMarks(
             self.auth_mail, tuple(dict.fromkeys(self.nested_ids)), self.report,
-            self.null_path, self.reported_id or self.id_in_text,
+            self.null_path, self.reported_id or self.id_in_text, self.undelivered,
         )
 
 
@@ -163,6 +166,8 @@ def _read_message(message, found: _Found, *, nested: bool, depth: int) -> None:
                 found.headers(part.items(), nested=nested or index > 0)
                 if not nested and index == 0 and part.get_content_type() == "multipart/report":
                     found.report = True
+                    found.undelivered = (
+                        str(part.get_param("report-type") or "").lower() == "delivery-status")
                 if not nested and part.get_content_type() == "text/plain":
                     found.text((part.get_payload(decode=True) or b"").decode("latin-1"))
                 raw = _carried_bytes(part)

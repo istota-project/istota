@@ -27,7 +27,7 @@ Four helpers, each replacing a body that was byte-identical bar a noun:
 **There is no ``link`` parameter on :func:`row_kwargs`, deliberately.** No source
 passes one today, and one of them must never be able to: ``task_alert`` carries
 model-authored text out of the sandbox, a ``link`` is rendered into an anchor,
-and its module docstring commits to there being no branch that could emit one.
+and its module docstring commits to never reading one that was stored.
 A helper that offered the field would make that a thing to keep getting right
 rather than a thing that cannot happen.
 

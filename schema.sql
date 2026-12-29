@@ -319,6 +319,62 @@ CREATE TABLE IF NOT EXISTS signup_emails (
 );
 CREATE INDEX IF NOT EXISTS idx_signup_emails_tag ON signup_emails(tag, id);
 
+-- Addresses Istota made at its own domain (`[email] catchall_domain`), each for
+-- one user and one service. `mail/aliases.py` is the writer. Kept in step with
+-- `db._migrate_email_aliases`.
+CREATE TABLE IF NOT EXISTS email_aliases (
+    id INTEGER PRIMARY KEY,
+    alias TEXT NOT NULL,  -- the full address, lowercased
+    user_id TEXT NOT NULL,
+    service TEXT NOT NULL,  -- slug, what this was made for
+    purpose TEXT NOT NULL DEFAULT 'notify',  -- notify | signup | discard
+    status TEXT NOT NULL DEFAULT 'live',  -- reserved | live | revoked; reserved: signup only
+    label TEXT,  -- the user's own words
+    created_at TEXT DEFAULT (datetime('now')),
+    revoked_at TEXT,
+    -- The signup window; NULL for every other purpose.
+    window_opened_at TEXT,
+    signup_task_id INTEGER,  -- the one task a signup alias may start
+    last_received_at TEXT,
+    received_count INTEGER NOT NULL DEFAULT 0,
+    -- Across all users: the address alone says whose mail it is.
+    UNIQUE (alias),
+    FOREIGN KEY (signup_task_id) REFERENCES tasks(id)
+);
+CREATE INDEX IF NOT EXISTS idx_email_aliases_user ON email_aliases(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_email_aliases_signup ON email_aliases(user_id, service)
+    WHERE purpose = 'signup' AND status != 'revoked';
+
+-- Mail filed under an alias. Untrusted content, never a request.
+CREATE TABLE IF NOT EXISTS alias_messages (
+    id INTEGER PRIMARY KEY,
+    alias_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,  -- the alias's owner, for scoping and for account removal
+    sender_email TEXT NOT NULL,
+    sender_domain TEXT NOT NULL,  -- lowercased; who has used the address
+    subject TEXT,
+    body TEXT,  -- blanked by retention, row kept
+    body_blanked_at TEXT,
+    message_id TEXT,
+    "references" TEXT,  -- with message_id, what a reply threads on
+    reply_to TEXT,
+    sign_in INTEGER NOT NULL DEFAULT 0,  -- Istota's own sign-in mail, which no reader but the operator's shows
+    received_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (alias_id) REFERENCES email_aliases(id)  -- decorative: foreign keys are never enabled
+);
+CREATE INDEX IF NOT EXISTS idx_alias_messages_alias ON alias_messages(alias_id, received_at);
+
+-- Mail sent from the bot's mailbox under another address than bot_email. The
+-- send seam (`mail/send.py`) writes a row before the mail goes. An answer to one
+-- sent as an alias reaches no thread, room or grant by its Message-ID.
+CREATE TABLE IF NOT EXISTS sent_as (
+    message_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    from_addr TEXT NOT NULL,  -- lowercased: the user's own address, or an alias
+    sent_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sent_as_user ON sent_as(user_id, from_addr);
+
 -- Processed emails (to avoid duplicate processing)
 CREATE TABLE IF NOT EXISTS processed_emails (
     id INTEGER PRIMARY KEY,
@@ -339,7 +395,11 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     -- `/removed` once the account is removed.
     user_id TEXT,
     task_id INTEGER,
-    routing_method TEXT,  -- plus_address, signup, sender_match, thread_match, thread_room, discarded, quiet, read_error, throttled
+    -- plus_address (a user's own address, either spelling), signup, sender_match, thread_match, thread_room, discarded, quiet, read_error, throttled.
+    -- No user's mailbox mail (`mail.ownership.PRIVATE_ROUTES`): alias (filed or counted), alias_unknown, alias_revoked, alias_orphaned (its user is gone),
+    -- alias_off (catch-all mode is), alias_throttled, reserved (an address the mail server keeps), own_domain (a sender at the bot's domain),
+    -- probe (Istota's own test of the mailbox, mail/probe.py).
+    routing_method TEXT,
     processed_at TEXT DEFAULT (datetime('now')),
     recipients TEXT,  -- the message's To + Cc, JSON; an email thread room's replies are addressed from it
     host_asked INTEGER NOT NULL DEFAULT 0,  -- the host's authenticated, addressed question on a thread room (ISSUE-607)
@@ -353,6 +413,10 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     -- First contact at the plus-address run without asking because the user
     -- answers unknown senders (`mail/correspondence.py`): the audit trail.
     answered_unknown INTEGER NOT NULL DEFAULT 0,
+    -- In catch-all mode, the address that said whom the mail is for, and where
+    -- it was: a header's name, or `to_cc` (`mail/ownership.py`). NULL otherwise.
+    recipient TEXT,
+    recipient_source TEXT,
     UNIQUE (uidvalidity, email_id),
     FOREIGN KEY (task_id) REFERENCES tasks(id)
 );
@@ -999,6 +1063,9 @@ CREATE TABLE IF NOT EXISTS outbound_drafts (
     -- The Gmail thread a held Gmail reply or forward goes out on, so release
     -- files it where a direct send would; NULL for every other draft.
     gmail_thread_id TEXT,
+    -- The address at the bot's domain a bot-box draft leaves from; NULL =
+    -- bot_email. Release asks again whether the user may send as it.
+    from_addr TEXT,
     -- Decorative: `PRAGMA foreign_keys` is never enabled on this database, and
     -- `cleanup_old_tasks` prunes tasks at `task_retention_days` (7) while a
     -- draft is designed to outlive that, so `task_id` is *expected* to dangle.

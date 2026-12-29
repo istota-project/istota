@@ -20,14 +20,14 @@ from istota.skills.email import (
     read_email,
     reply_subject,
 )
-from istota.config import Config
+from istota.config import Config, EmailConfig as AppEmailConfig
 from istota.mail.send import OutboundMail, Sender, bot_sender, deliver
 
 
 def _send(econf, **fields):
     """Send through the seam's SMTP backend."""
     return deliver(
-        Config(), user_id="alice", sender=bot_sender(econf),
+        Config(email=AppEmailConfig(bot_email=econf.bot_email)), user_id="alice", sender=bot_sender(econf),
         mail=OutboundMail(**fields), origin="approved", limited=False,
     )
 
@@ -213,7 +213,7 @@ class TestEmailOperations:
     def test_the_smtp_backend_requires_an_email_config(self):
         sender = Sender(backend="smtp", kind="bot", email_config=None, from_addr="bot@test.com")
         with pytest.raises(ValueError, match="email_config"):
-            deliver(Config(), user_id="alice", sender=sender,
+            deliver(Config(email=AppEmailConfig(bot_email="bot@test.com")), user_id="alice", sender=sender,
                     mail=OutboundMail(to=("x@y.com",)), origin="approved", limited=False)
 
     def test_list_emails_requires_config(self):
@@ -316,7 +316,7 @@ class TestCmdSend:
             imap_host="", imap_port=993, imap_user="", imap_password="",
             smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
         )
-        args = MagicMock(account=None)
+        args = MagicMock(account=None, send_from=None)
         args.to = "alice@example.com"
         args.subject = "Hello"
         args.body = "Test body"
@@ -334,6 +334,7 @@ class TestCmdSend:
         assert econf is mock_config.return_value
         assert mock_send.call_args.kwargs == {
             "recipients": ["alice@example.com"], "sent_folder": "Sent Items",
+            "envelope_from": None,
         }
         assert msg["To"] == "alice@example.com"
         assert msg["From"] == "bot@test.com"
@@ -351,9 +352,9 @@ class TestCmdSend:
     def test_send_html(self, mock_send, mock_config):
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
-            smtp_host="smtp.test.com", smtp_port=587,
+            smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
         )
-        args = MagicMock(account=None)
+        args = MagicMock(account=None, send_from=None)
         args.to = "bob@example.com"
         args.subject = "Report"
         args.body = "<h1>Report</h1>"
@@ -372,12 +373,12 @@ class TestCmdSend:
     def test_send_body_file(self, mock_send, mock_config, tmp_path):
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
-            smtp_host="smtp.test.com", smtp_port=587,
+            smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
         )
         body_file = tmp_path / "body.html"
         body_file.write_text("<p>Hello from file</p>")
 
-        args = MagicMock(account=None)
+        args = MagicMock(account=None, send_from=None)
         args.to = "bob@example.com"
         args.subject = "File body"
         args.body = None
@@ -395,9 +396,9 @@ class TestCmdSend:
     def test_send_no_body_raises(self, mock_config):
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
-            smtp_host="smtp.test.com", smtp_port=587,
+            smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
         )
-        args = MagicMock(account=None)
+        args = MagicMock(account=None, send_from=None)
         args.to = "bob@example.com"
         args.subject = "Empty"
         args.body = None
@@ -423,7 +424,7 @@ class TestEmailCLIMain:
     def test_main_send(self, mock_send, mock_config, capsys):
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
-            smtp_host="smtp.test.com", smtp_port=587,
+            smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
         )
 
         main(["send", "--to", "alice@test.com", "--subject", "Hi", "--body", "Hello"])
@@ -438,7 +439,7 @@ class TestEmailCLIMain:
     def test_main_send_error(self, mock_send, mock_config, capsys):
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
-            smtp_host="smtp.test.com", smtp_port=587,
+            smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
         )
         mock_send.side_effect = smtplib.SMTPAuthenticationError(535, b"Auth failed")
 
@@ -896,6 +897,10 @@ class TestACorrespondentsTurn:
         ["mark", "1", "read", "--confirmed"],
         ["delete", "1", "--confirmed"],
         ["watch", "--account", "gmail"],
+        ["alias", "list"],
+        ["alias", "new", "--service", "x"],
+        ["alias", "inbox", "x@example.com"],
+        ["alias", "revoke", "x@example.com"],
     ]
 
     @pytest.fixture
@@ -910,7 +915,7 @@ class TestACorrespondentsTurn:
         monkeypatch.setenv("ISTOTA_TURN_AUTHOR", "correspondent")
         return deferred_dir
 
-    @pytest.mark.parametrize("argv", REFUSED, ids=lambda argv: argv[0])
+    @pytest.mark.parametrize("argv", REFUSED, ids=lambda argv: "-".join(argv[:2]))
     def test_every_other_verb_is_refused_before_anything_is_opened(
         self, argv, turn, capsys,
     ):
@@ -920,6 +925,7 @@ class TestACorrespondentsTurn:
                 patch("istota.skills.email._config_from_env", side_effect=no_touch) as env_config, \
                 patch("istota.skills.email.resolve_account", side_effect=no_touch) as account, \
                 patch("istota.mail.send.deliver", side_effect=no_touch) as send, \
+                patch("istota.skills.email._scope_context", side_effect=no_touch) as scope, \
                 pytest.raises(SystemExit) as exit_info:
             main(argv)
 
@@ -928,7 +934,7 @@ class TestACorrespondentsTurn:
         assert output["status"] == "error"
         assert output["reason"] == "not_owner_turn"
         assert "alice" in output["error"]
-        for seam in (mailbox, env_config, account, send):
+        for seam in (mailbox, env_config, account, send, scope):
             seam.assert_not_called()
         assert list(turn.iterdir()) == []
 

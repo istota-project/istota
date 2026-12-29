@@ -130,10 +130,11 @@ describe('runNotificationAction', () => {
 });
 
 describe('isServerActionPath', () => {
-  it('takes the job and assignment redirects as server navigations', () => {
+  it('takes the job, assignment and alias redirects as server navigations', () => {
     expect(isServerActionPath('/settings/jobs/open/7')).toBe(true);
     expect(isServerActionPath('/reconnect')).toBe(true);
     expect(isServerActionPath('/settings/assignments/open/7')).toBe(true);
+    expect(isServerActionPath('/settings/email/open/7')).toBe(true);
   });
 
   it('takes the two views of Files that a notification opens as server navigations', () => {
@@ -145,5 +146,6 @@ describe('isServerActionPath', () => {
   it('leaves the pages themselves to the client', () => {
     expect(isServerActionPath('/settings/jobs')).toBe(false);
     expect(isServerActionPath('/settings/assignments')).toBe(false);
+    expect(isServerActionPath('/settings/email')).toBe(false);
   });
 });

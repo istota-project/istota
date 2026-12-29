@@ -385,6 +385,8 @@
         {errors}
         {botName}
         senderCheck={setup?.sender_check}
+        providers={setup?.mail_providers}
+        {rerun}
         bind:offerSkip
       />
     {:else if step === 'features'}
@@ -410,6 +412,7 @@
         speechDefault={setup?.defaults?.speech_model}
         {rerun}
         senderCheck={setup?.sender_check}
+        mailProviders={setup?.mail_providers}
         onEdit={(target) => stepSel.push({ step: target })}
       />
     {/if}

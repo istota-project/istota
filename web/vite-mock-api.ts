@@ -323,6 +323,20 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
 }
 
 /**
+ * `VITE_MOCK_MAIL` picks what Settings > Email has to show, beside the default
+ * (a mailbox, one connected account, no Google Workspace): `google` turns
+ * Google Workspace on, `google-only` also turns mail accounts off, `no-accounts`
+ * turns mail accounts off with no Google, `no-mailbox` is an install with email
+ * switched off, and `managed` has the operator setting the mail fields. Catch-all
+ * mode is off in all of those, so there is no Aliases card; it is on in `aliases`
+ * (one of each kind, with the bell's notice of the first one's mail), `no-aliases`
+ * and `aliases-fail`, where the list cannot be read. `aliases-header` and
+ * `aliases-full` are `aliases` with that value of `[email] send_as`.
+ */
+const MOCK_MAIL = process.env.VITE_MOCK_MAIL ?? '';
+const MOCK_ALIASES = ['aliases', 'aliases-header', 'aliases-full'].includes(MOCK_MAIL);
+
+/**
  * `VITE_MOCK_EMPTY=money` serves every money read as a fresh install would see
  * it, so each empty state can be looked at without editing the mock data:
  * lists come back empty, the portfolio has no snapshot and taxes have no
@@ -497,7 +511,12 @@ const user = {
   // How the bot is reachable outside the web UI. `email` is null on an
   // instance with email switched off, which drops the dashboard's email tip.
   contact: {
-    email: 'istota+carol@bot.example.com',
+    email:
+      MOCK_MAIL === 'no-mailbox'
+        ? null
+        : /aliases/.test(MOCK_MAIL)
+          ? 'carol@bot.example.com'
+          : 'istota+carol@bot.example.com',
     talk: true,
   } as { email: string | null; talk: boolean },
   // Present only when the instance runs [web] token_storage = "encrypted";
@@ -521,7 +540,7 @@ const user = {
     money: true,
     health: true,
     google_workspace: false,
-    google_workspace_enabled: false,
+    google_workspace_enabled: MOCK_MAIL.startsWith('google'),
     admin: true,
     assignments: true,
     sharing: true,
@@ -6214,6 +6233,25 @@ function mockAdminConfigBase() {
         ],
       },
       {
+        key: 'email',
+        label: '[email]',
+        fields: [
+          f('enabled', false, 'bool'),
+          f('provider', '', 'str'),
+          f('imap_host', '', 'str'),
+          f('imap_port', 993, 'int'),
+          f('imap_security', '', 'str'),
+          f('imap_user', '', 'str'),
+          f('smtp_host', '', 'str'),
+          f('smtp_port', 587, 'int'),
+          f('smtp_security', '', 'str'),
+          f('bot_email', '', 'str'),
+          f('authserv_id', '', 'str'),
+          f('catchall_domain', false, 'bool'),
+          f('send_as', 'off', 'str'),
+        ],
+      },
+      {
         key: 'sms',
         label: '[sms]',
         fields: [
@@ -6460,6 +6498,9 @@ const MOCK_READ_ONLY: Record<string, string> = {
   'web.session_secret_key': 'Rotating it ends every session mid-apply. It stays a host action.',
 };
 const MOCK_CHOICES: Record<string, string[]> = {
+  'email.imap_security': ['', 'tls', 'starttls'],
+  'email.smtp_security': ['', 'tls', 'starttls'],
+  'email.send_as': ['off', 'header', 'full'],
   'logging.output': ['console', 'file', 'both'],
   'logging.level': ['DEBUG', 'INFO', 'WARNING', 'ERROR'],
   'web.token_storage': ['encrypted', 'plaintext'],
@@ -6525,6 +6566,8 @@ const MOCK_FILE_CREDENTIALS: Record<string, string> = {
   'brain.native.api_key': 'istota_brain_native_api_key',
 };
 const MOCK_DOCS: Record<string, string> = {
+  'email.provider':
+    'Who hosts the mailbox. It decides which setup steps are shown; Istota connects to the servers below.',
   'logging.level': 'Minimum level written to the log.',
   'brain.native.base_url': 'An OpenAI-compatible endpoint the native brain talks to.',
   bot_name: 'The name the bot answers to and signs with.',
@@ -6659,6 +6702,7 @@ function mockAdminConfig() {
     has_comments: state.hasComments,
     raw_toml: mockRawToml(sections),
     model_catalogue: mockConfigCatalogue(),
+    mail_providers: mockMailProviders(),
     secrets: [
       ...Object.entries(MOCK_FILE_CREDENTIALS).map(([key, name]) => {
         const set =
@@ -7564,6 +7608,149 @@ function adminBrowsersHandler({ url, method, body }: MockReq): unknown | undefin
   return undefined;
 }
 
+/**
+ * The test of the bot's mail server under `email.catchall_domain`. Each press
+ * gives the next of these outcomes; `VITE_MOCK_MAIL_PROBE=<name>` gives that
+ * one every time. `busy`, `limited` and `shared-domain` are refused at once, and
+ * `stuck` stays queued until the page gives up after six minutes.
+ */
+const mockProbeLimits =
+  'The mailbox wrote to itself, so this says nothing about MX, SPF or DKIM. To check those, send a mail to an address elsewhere and look at its headers.';
+const mockProbeUnknown = {
+  catchall: { state: 'unknown', message: 'Could not tell: no test message arrived at all.' },
+  recipient_header: {
+    state: 'unknown',
+    header: null,
+    message: 'Could not tell: this needs mail that arrives through the catch-all rule.',
+  },
+  send_as: {
+    state: 'unknown',
+    message:
+      'Could not tell whether the bot can send from other addresses: the mail server did not take such a mail just now, or no test message arrived.',
+  },
+};
+const mockProbeWorks = {
+  ok: true,
+  reason: '',
+  message: 'The test is finished.',
+  catchall: {
+    state: 'yes',
+    message: 'Mail to an address nobody has at mine.example.com reaches the mailbox.',
+  },
+  recipient_header: {
+    state: 'listed',
+    header: 'X-Original-To',
+    message:
+      'The mail server writes the address into X-Original-To, which is in recipient_headers.',
+  },
+  send_as: {
+    state: 'full',
+    message:
+      'The bot can send from other addresses at the domain, the envelope sender included: [email] send_as = "full" works here.',
+  },
+  notes: [mockProbeLimits],
+};
+const mockProbeNotRun = { catchall: null, recipient_header: null, send_as: null, notes: [] };
+const mockProbeOutcomes: Record<string, any> = {
+  works: mockProbeWorks,
+  'no-catchall': {
+    ...mockProbeWorks,
+    catchall: {
+      state: 'no',
+      message:
+        "Mail to an address nobody has at mine.example.com did not arrive within two minutes, and mail to the bot's address did. The catch-all rule is missing, or it delivers somewhere else.",
+    },
+    recipient_header: mockProbeUnknown.recipient_header,
+    send_as: {
+      state: 'off',
+      message:
+        'The bot can send only from its own address, so leave [email] send_as off: the mail server refuses mail from another address.',
+    },
+  },
+  'unlisted-header': {
+    ...mockProbeWorks,
+    recipient_header: {
+      state: 'unlisted',
+      header: 'X-Envelope-Recipient',
+      message:
+        'The mail server writes the address into X-Envelope-Recipient. Add it to recipient_headers.',
+    },
+    send_as: {
+      state: 'header',
+      message:
+        'The bot can send with another address as From and its own as the envelope sender: [email] send_as = "header" works here. With both changed, the mail server puts the bot\'s address back as the envelope sender.',
+    },
+  },
+  'no-header': {
+    ...mockProbeWorks,
+    recipient_header: {
+      state: 'none',
+      header: null,
+      message:
+        'The mail server writes the address into no header, so an alias is found only where To or Cc names it. Mail sent to one by Bcc cannot be matched to it.',
+    },
+    notes: [
+      'Some test messages may still be in the mailbox. Their subject starts with “Mail server test”.',
+      mockProbeLimits,
+    ],
+  },
+  'nothing-arrived': {
+    ...mockProbeUnknown,
+    ok: false,
+    reason: 'nothing_arrived',
+    message:
+      'The mail server took the test messages and none arrived within two minutes, so little can be said.',
+    notes: [mockProbeLimits],
+  },
+  unreachable: {
+    ...mockProbeNotRun,
+    ok: false,
+    reason: 'unreachable',
+    message: "The mail server didn't accept that username and password.",
+  },
+  busy: {
+    __status: 409,
+    error: 'busy',
+    detail: 'Another test of the mailbox is running. Try again in a few minutes.',
+  },
+  limited: {
+    __status: 429,
+    error: 'rate_limited',
+    detail: 'The mailbox was tested many times in the past hour. Try again later.',
+    retry_after: 1200,
+  },
+  'shared-domain': {
+    __status: 400,
+    error: 'shared_domain',
+    detail:
+      "The other addresses at gmail.com belong to other people, so the test would write to strangers. Catch-all mode needs a domain of the bot's own.",
+  },
+  stuck: null,
+};
+const mockProbes = new Map<string, { asked: number; outcome: string }>();
+let mockProbePresses = 0;
+
+function mockMailProbe(url: string, method: string): unknown | undefined {
+  const root = '/istota/api/admin/config/mail-probe';
+  if (url === root && method === 'POST') {
+    const names = Object.keys(mockProbeOutcomes);
+    const pinned = process.env.VITE_MOCK_MAIL_PROBE ?? '';
+    const outcome = names.includes(pinned) ? pinned : names[mockProbePresses++ % names.length];
+    if (mockProbeOutcomes[outcome]?.__status) return mockProbeOutcomes[outcome];
+    const id = mockProbePresses.toString(16).padStart(16, '0');
+    mockProbes.set(id, { asked: Date.now(), outcome });
+    return { __status: 202, request_id: id };
+  }
+  const probe = mockProbes.get(url.slice(root.length + 1));
+  if (!probe) return { status: 'unknown' };
+  const stages = ['queued', 'signing_in', 'sending', 'waiting', 'waiting', 'cleaning_up'];
+  const step = Math.floor((Date.now() - probe.asked) / 2000);
+  if (probe.outcome === 'stuck') return { status: 'pending', stage: 'queued' };
+  if (step < stages.length) return { status: 'pending', stage: stages[step] };
+  mockProbes.delete(url.slice(root.length + 1));
+  return { status: 'answered', result: mockProbeOutcomes[probe.outcome] };
+}
+
 function configEditorHandler({ url, method, body }: MockReq): unknown | undefined {
   if (url === '/istota/api/settings/step-up' && method === 'POST') {
     const { action, method: asked } = (body ?? {}) as { action?: string; method?: string };
@@ -7581,6 +7768,11 @@ function configEditorHandler({ url, method, body }: MockReq): unknown | undefine
     };
   }
   if (url === '/istota/api/admin/config' && method === 'GET') return mockAdminConfig();
+  if (url.startsWith('/istota/api/admin/config/mail-domain?') && method === 'GET') {
+    const saved = mockConfigEditor.values.get(JSON.stringify(['email', 'bot_email']));
+    return mockMailDomain(url, MOCK_SITE_NAME, String(saved ?? ''));
+  }
+  if (url.startsWith('/istota/api/admin/config/mail-probe')) return mockMailProbe(url, method);
   if (url === '/istota/api/admin/config/preview' && method === 'POST') {
     return mockConfigPreview(body);
   }
@@ -9213,6 +9405,8 @@ const mockMailTests = new Map<string, number>();
 function mockMailAccountRoutes(url: string, method: string, body: any): unknown | undefined {
   const root = '/istota/api/settings/mail-accounts';
   if (!url.startsWith(root)) return undefined;
+  if (['no-accounts', 'google-only'].includes(MOCK_MAIL))
+    return { __status: 404, detail: 'Not found' };
   if (url === root && method === 'GET') return mockMailAccounts;
   const poll = url.match(/^\/istota\/api\/settings\/mail-accounts\/test-requests\/(\w+)$/);
   if (poll && method === 'GET') {
@@ -9268,6 +9462,199 @@ function mockMailAccountRoutes(url: string, method: string, body: any): unknown 
   }
   return undefined;
 }
+
+// Aliases, in catch-all mode. The states are at `MOCK_MAIL`.
+const mockAliasTime = (hours: number) =>
+  new Date(Date.now() - hours * 3600_000).toISOString().replace('T', ' ').slice(0, 19);
+const mockAliasRow = (fields: Record<string, unknown>) => ({
+  purpose: 'notify',
+  status: 'live',
+  created_at: mockAliasTime(900),
+  last_received_at: null as string | null,
+  received_count: 0,
+  sender_domains: [] as string[],
+  sender_domain_count: 0,
+  credential: null as string | null,
+  ...fields,
+});
+const manyMockDomains = Array.from({ length: 20 }, (_, i) => `mail${i + 1}.marketing.example.net`);
+let mockAliases: any[] = MOCK_ALIASES
+  ? [
+      mockAliasRow({
+        id: 6,
+        alias: 'k7mfq2xv9tza@bot.example.com',
+        label: 'Corner shop',
+        service: 'corner-shop',
+        last_received_at: mockAliasTime(2),
+        received_count: 24,
+        sender_domains: ['corner-shop.example.com', 'parcels.example.org'],
+        sender_domain_count: 2,
+      }),
+      mockAliasRow({
+        id: 5,
+        alias: 'w3hbd8ncy4rg@bot.example.com',
+        label:
+          'The monthly letter of the society for the preservation of narrow-gauge railways, water towers and signal boxes',
+        service: 'the-monthly-letter-of-the-society-for-the-preservation-of-narrow',
+        last_received_at: mockAliasTime(70),
+        received_count: 61,
+        sender_domains: manyMockDomains,
+        sender_domain_count: 43,
+      }),
+      mockAliasRow({
+        id: 4,
+        alias: 'p9vxe5ukj6sm@bot.example.com',
+        label: 'Train tickets',
+        service: 'train-tickets',
+        purpose: 'signup',
+        last_received_at: mockAliasTime(200),
+        received_count: 1,
+        sender_domains: ['trains.example.com'],
+        sender_domain_count: 1,
+        credential: 'generated_train_tickets',
+      }),
+      mockAliasRow({
+        id: 3,
+        alias: 'z2dqm7fgt8ba@bot.example.com',
+        label: 'Wi-Fi at the airport',
+        service: 'wi-fi-at-the-airport',
+        purpose: 'discard',
+        last_received_at: mockAliasTime(30),
+        received_count: 12,
+      }),
+      mockAliasRow({
+        id: 2,
+        alias: 'n4cys6hrp3xw@bot.example.com',
+        label: null,
+        service: 'bike-forum',
+      }),
+      mockAliasRow({
+        id: 1,
+        alias: 'e8jtk9vab5mu@bot.example.com',
+        label: 'Old magazine',
+        service: 'old-magazine',
+        status: 'revoked',
+        last_received_at: mockAliasTime(700),
+        received_count: 3,
+        sender_domains: ['magazine.example.com'],
+        sender_domain_count: 1,
+      }),
+    ]
+  : [];
+let nextMockAlias = 7;
+const mockAliasMail = (id: number, hours: number, fields: Record<string, unknown>) => ({
+  id,
+  received_at: mockAliasTime(hours),
+  sender: 'orders@corner-shop.example.com',
+  subject: 'Your order',
+  body: 'Thank you for your order. We tell you when it is on its way.' as string | null,
+  body_expired: false,
+  ...fields,
+});
+const mockAliasPages: Record<number, any> = {
+  6: {
+    sign_in_mail_withheld: 1,
+    before: 40,
+    messages: [
+      mockAliasMail(43, 2, {
+        sender: 'track@parcels.example.org',
+        subject: 'Your parcel is on its way',
+        body: `Hello,
+
+your parcel left the depot this morning.
+
+Track it (https://parcels.example.org/t/8842?lang=en)
+https://corner-shop.example.com (https://click.example.net/r/${'a1b2c3d4'.repeat(16)})
+An address that hides its host: https://corner-shop.example.com@click.example.net/x
+Not a link: javascript:alert(1), /settings/email, <a href="https://click.example.net">Pay</a>
+
+  2 x lamp oil     18.00
+  1 x lantern      42.50
+`,
+      }),
+      mockAliasMail(42, 20, {}),
+      mockAliasMail(41, 21, {
+        sender: 'a-very-long-sender-name-without-any-place-to-break-it@corner-shop.example.com',
+        subject:
+          'Reminder: your basket is still waiting for you, and these seventeen things other people bought are waiting with it',
+        body: 'Come back soon. '.repeat(120),
+      }),
+    ],
+  },
+  5: {
+    messages: [mockAliasMail(50, 70, { subject: 'December letter', body: ' ' })],
+  },
+  4: { __status: 500, error: 'error', detail: 'Something went wrong. Try again.' },
+  1: { messages: [mockAliasMail(10, 700, { body: null, body_expired: true, subject: null })] },
+};
+function mockAliasRoutes(url: string, method: string, body: any): unknown | undefined {
+  const root = '/istota/api/settings/aliases';
+  if (!url.startsWith(root)) return undefined;
+  if (!MOCK_ALIASES && !['no-aliases', 'aliases-fail'].includes(MOCK_MAIL))
+    return { __status: 409, error: 'catchall_off', detail: 'catch-all mode is off', field: null };
+  if (MOCK_MAIL === 'aliases-fail')
+    return {
+      __status: 500,
+      error: 'error',
+      detail: 'Something went wrong. Try again.',
+      field: null,
+    };
+  if (url === root && method === 'GET')
+    return {
+      aliases: mockAliases,
+      send_as: MOCK_MAIL.match(/-(header|full)$/)?.[1] ?? 'off',
+    };
+  if (url === root && method === 'POST') {
+    const label = String(body?.label ?? '').trim();
+    if (!label)
+      return {
+        __status: 400,
+        error: 'invalid',
+        detail: 'Say what the address is for.',
+        field: 'label',
+      };
+    const alias = mockAliasRow({
+      id: nextMockAlias++,
+      alias: `${Math.random().toString(36).slice(2, 14)}@bot.example.com`,
+      label,
+      service: label.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      purpose: body.notify ? 'notify' : 'discard',
+      created_at: mockAliasTime(0),
+    });
+    mockAliases = [alias, ...mockAliases];
+    return { alias };
+  }
+  const one = url.match(
+    /^\/istota\/api\/settings\/aliases\/(\d+)\/(messages|revoke|restore)(\?.*)?$/,
+  );
+  const alias = one && mockAliases.find((row) => row.id === Number(one[1]));
+  if (!one || !alias)
+    return { __status: 404, error: 'not_found', detail: 'There is no such item.' };
+  if (one[2] === 'messages') {
+    const none = { messages: [], sign_in_mail_withheld: 0, before: null };
+    if (one[3])
+      return {
+        ...none,
+        messages: Array.from({ length: 4 }, (_, i) =>
+          mockAliasMail(39 - i, 40 + i * 24, { subject: `Offer ${4 - i}` }),
+        ),
+      };
+    return { ...none, ...(mockAliasPages[alias.id] ?? {}) };
+  }
+  alias.status = one[2] === 'revoke' ? 'revoked' : 'live';
+  return { alias };
+}
+if (MOCK_ALIASES)
+  mockNotifications.unshift({
+    ...(mockNotifications.find((row) => row.source === 'task_alert') as any),
+    id: 96,
+    title: 'Corner shop: new mail to your alias',
+    body: 'From: track@parcels.example.org\nSubject: Your parcel is on its way\nSent to your alias address k7mfq2xv9tza@bot.example.com. It starts no task.',
+    link: '/settings/email/open/6',
+    created_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    updated_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    status_note: 'This notice clears itself once you have seen it.',
+  });
 
 /**
  * `VITE_MOCK_FORGE` picks what the Git accounts card on Settings, Connections
@@ -9344,7 +9731,7 @@ function mockForgeAccountRoutes(url: string, method: string, body: any): unknown
     reason,
   });
   if (MOCK_FORGE === 'off') return refuse(404, 'not_found', 'There is no such item.');
-  if (MOCK_FORGE === 'failed') return refuse(500, 'error', 'That could not be done.');
+  if (MOCK_FORGE === 'failed') return refuse(500, 'error', 'Something went wrong. Try again.');
   if (url === root) return method === 'GET' ? mockForgeAccounts : undefined;
   if (mockForgeAccounts.refusal) return refuse(403, 'isolation', mockForgeAccounts.refusal);
   if (url === `${root}/identity`) {
@@ -9524,6 +9911,73 @@ const MOCK_SPEECH_LANGUAGES =
   'Arabic Chinese Dutch English French German Greek Italian Japanese Korean Polish Portuguese Spanish Vietnamese'.split(
     ' ',
   );
+/**
+ * What DNS says about a mail domain, by the domain's first label, on the setup
+ * page and on Admin, Configuration: `mine.` (the chosen provider's MX),
+ * `elsewhere.` (another's), `nomail.` (a null MX), `cname.`, `failed.` and
+ * `tunnel.` (as the install's name). Any other domain has no MX.
+ *
+ * The install's name is the setup page's Web address answer, or
+ * `VITE_MOCK_SITE_NAME` (`istota.example.com` unset) on the Configuration page
+ * and in a re-run. `VITE_MOCK_SETUP_MAIL=catchall`, with a re-run, is an
+ * install in catch-all mode, which another mail domain ends.
+ */
+const MOCK_SITE_NAME = process.env.VITE_MOCK_SITE_NAME ?? 'istota.example.com';
+const MOCK_SETUP_CATCHALL = MOCK_SETUP_RERUN && process.env.VITE_MOCK_SETUP_MAIL === 'catchall';
+const MOCK_CATCHALL_ADDRESS = 'istota@mine.example.com';
+
+function mockMailProviders(): any[] {
+  const path = resolve(__mockDir, 'src/lib/mail/mailProviders.fixture.json');
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function mockMailDomain(url: string, name: string, savedAddress: string) {
+  const query = new URL(url, 'http://localhost').searchParams;
+  const provider = mockMailProviders().find((p) => p.id === (query.get('provider') ?? ''));
+  const known = (provider?.mx_names ?? []) as string[];
+  const lookup = (domain: string) => {
+    const label = domain.split('.')[0];
+    if (label === 'mine') return { state: 'mx', mx: known.length ? known : ['mx.example.com'] };
+    if (label === 'elsewhere') return { state: 'mx', mx: ['mx1.example.net', 'mx2.example.net'] };
+    if (label === 'nomail') return { state: 'no_mail', mx: [] };
+    if (label === 'cname') return { state: 'cname', mx: [] };
+    if (label === 'failed') return { state: 'failed', mx: [] };
+    return { state: 'none', mx: [] as string[] };
+  };
+  const mine = (mx: string[]) => mx.some((host) => known.includes(host));
+
+  const nothing = { state: 'none', address: '', domain: '', reason: '', mx: [] as string[] };
+  const offer = (domain: string, reason: string, mx: string[] = [], state = 'offer') => ({
+    state,
+    address: `istota@${domain}`,
+    domain,
+    reason,
+    mx,
+  });
+  let suggestion: Record<string, unknown> = nothing;
+  if (!savedAddress && name.includes('.') && provider?.own_domain !== false) {
+    const found = lookup(name);
+    if (name.startsWith('tunnel.')) suggestion = offer(`mail.${name}`, 'tunnel');
+    else if (found.state === 'failed') suggestion = { ...nothing, state: 'failed', domain: name };
+    else if (found.state === 'cname') suggestion = offer(`mail.${name}`, 'cname');
+    else if (found.state === 'no_mail') suggestion = offer(name, 'no_mail');
+    else if (found.state === 'none') suggestion = offer(name, 'own_name');
+    else if (!known.length) suggestion = offer(name, '', found.mx, 'ask');
+    else if (mine(found.mx)) suggestion = offer(name, 'matches', found.mx);
+    else suggestion = { ...nothing, state: 'elsewhere', domain: name, mx: found.mx };
+  }
+
+  const domain = (query.get('address') ?? '').split('@')[1] ?? '';
+  let check = { state: '', domain: '', mx: [] as string[] };
+  if (domain.includes('.') && provider?.own_domain !== false) {
+    const found = lookup(domain);
+    const state =
+      found.state === 'mx' && known.length ? (mine(found.mx) ? 'ok' : 'elsewhere') : found.state;
+    check = { state, domain, mx: found.mx };
+  }
+  return { suggestion, domain: check };
+}
+
 const mockSetup = {
   unlocked: false,
   finished: false,
@@ -9550,6 +10004,20 @@ const mockSetup = {
         vpn_countries: ['Poland'],
         vpn_private_key: '',
         ...mockSpeechDraft,
+        ...(MOCK_SETUP_CATCHALL
+          ? {
+              email_enabled: true,
+              email_provider: 'migadu',
+              imap_host: 'imap.migadu.com',
+              imap_port: 993,
+              imap_user: MOCK_CATCHALL_ADDRESS,
+              imap_password: 'mock',
+              smtp_host: 'smtp.migadu.com',
+              smtp_port: 465,
+              bot_email: MOCK_CATCHALL_ADDRESS,
+              authserv_id: '',
+            }
+          : {}),
       }
     : mockSpeechDraft) as Record<string, unknown>,
 };
@@ -10956,6 +11424,7 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
         { name: 'cohere-nano', download_mb: 528, memory_gb: 1.1 },
       ],
       speech_languages: MOCK_SPEECH_LANGUAGES,
+      mail_providers: mockMailProviders(),
       defaults: {
         bot_name: 'Istota',
         storage: 'local',
@@ -11015,6 +11484,22 @@ const setupHandler: MockHandler = ({ url, method, body }) => {
             { id: 'claude-sonnet-4-6', input_price: 3, output_price: 15 },
           ],
     };
+  if (route === '/mail-domain' && method === 'GET') {
+    const typed = mockSetup.draft.ingress === 'local' ? '' : String(mockSetup.draft.hostname ?? '');
+    const answer = mockMailDomain(
+      url,
+      MOCK_SETUP_RERUN ? MOCK_SITE_NAME : typed,
+      MOCK_SETUP_CATCHALL ? MOCK_CATCHALL_ADDRESS : '',
+    );
+    const address = new URL(url, 'http://localhost').searchParams.get('address') ?? '';
+    return {
+      ...answer,
+      ends_catchall:
+        MOCK_SETUP_CATCHALL && address.split('@')[1] !== MOCK_CATCHALL_ADDRESS.split('@')[1],
+      shows_bot_address:
+        MOCK_SETUP_CATCHALL && address.split('@')[1] === MOCK_CATCHALL_ADDRESS.split('@')[1],
+    };
+  }
   if (route === '/validate' && method === 'POST') {
     const fields = mockSetupErrors(String(body?.step ?? ''));
     return { ok: fields.length === 0, fields };
@@ -13437,6 +13922,7 @@ const handlers: MockHandler[] = [
   ({ url, method, body }) => mockJobRoutes(url, method, body),
   ({ url, method, body }) => mockAssignmentRoutes(url, method, body),
   ({ url, method, body }) => mockMailAccountRoutes(url, method, body),
+  ({ url, method, body }) => mockAliasRoutes(url, method, body),
   ({ url, method, body }) => mockForgeAccountRoutes(url, method, body),
   ({ url }) => (url === '/istota/api/me' ? user : undefined),
   // The mock has no session to end: both answer, and the sign-in page opens.
@@ -13704,6 +14190,15 @@ const handlers: MockHandler[] = [
   // Phase 6 — profile + resources
   (() => {
     const mockProfile: Record<string, unknown> = {
+      managed:
+        MOCK_MAIL === 'managed'
+          ? [
+              'answer_unknown_senders',
+              'trusted_email_senders',
+              'quiet_email_senders',
+              'outbound_approval',
+            ]
+          : [],
       user_id: user.username,
       display_name: user.display_name,
       timezone: 'UTC',
@@ -27003,6 +27498,7 @@ function emptyMoneyRead(ctx: MockReq, body: unknown): unknown {
 const mockRedirects: Record<string, string> = {
   '/istota/files/relics': '/istota/files?view=relics',
   '/istota/files/shares': '/istota/files?view=shares',
+  '/istota/settings/email/open/6': '/istota/settings/email?alias=6',
 };
 
 export function mockApi(): Plugin {

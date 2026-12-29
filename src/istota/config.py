@@ -30,6 +30,7 @@ from .config_mapper import (
     coerce_float,
     coerce_int,
     coerce_str,
+    coerce_str_list,
     key_path,
     report_problem,
     report_unknown,
@@ -55,6 +56,7 @@ from istota.mail.outbound_policy import (
     VALID_POLICIES as OUTBOUND_APPROVAL_POLICIES,
     below_floor as below_outbound_floor,
 )
+from istota.mail.providers import PROVIDER_IDS as MAIL_PROVIDER_IDS
 from istota.sandbox.forge_cli import FORGES
 from istota.sandbox.net_guard import is_listed, is_wildcard_host, normal_host
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
@@ -197,8 +199,32 @@ class TalkConfig:
 
 
 @dataclass
+class EmailAliasConfig:
+    """``[email.alias]``: tuning of catch-all mode, idle while ``catchall_domain`` is off."""
+
+    # Where a mail server writes the address a message was delivered to.
+    recipient_headers: list[str] = field(default_factory=lambda: [
+        "X-Original-To", "X-Gm-Original-To", "Envelope-To", "Delivered-To",
+    ])
+    # Of 31 characters each, so 12 is about 59 bits: all that keeps a guessed
+    # address from being a live one.
+    local_part_length: int = 12
+    max_aliases_per_user: int = 0  # those not revoked; 0 = unlimited
+    max_filed_per_alias: int = 200  # the oldest goes when a new one lands
+    max_filed_per_alias_per_hour: int = 30
+    max_body_chars: int = 65536
+    # What the mail server answers itself, lowercased. Never a user or an alias.
+    reserved_local_parts: list[str] = field(default_factory=lambda: [
+        "postmaster", "abuse", "hostmaster", "webmaster", "mailer-daemon",
+    ])
+
+
+@dataclass
 class EmailConfig:
     enabled: bool = False
+    # An id from `mail.providers`, "" for any other. Shown by setup, the admin
+    # page and doctor; nothing connects by it.
+    provider: str = ""
     # IMAP settings (for receiving)
     imap_host: str = ""
     imap_port: int = 993
@@ -212,6 +238,16 @@ class EmailConfig:
     # Polling settings
     poll_folder: str = "INBOX"
     bot_email: str = ""  # bot's email address (to skip own messages)
+    # Istota receives all mail for bot_email's domain, apart from what the mail
+    # server keeps for itself, and nobody else has an address there. It says so
+    # of this account, and names no second one.
+    catchall_domain: bool = False
+    # Whether mail may leave from another address at that domain: "header" puts
+    # it in From and keeps bot_email as the envelope sender, which the recipient
+    # sees in the raw message; "full" sends as it in both. See
+    # `mail.ownership.may_send_as` for whose.
+    send_as: str = "off"
+    alias: EmailAliasConfig = field(default_factory=EmailAliasConfig)
     signup_task_window_minutes: int = 30  # 0 files mail without minting a task
     signup_body_retention_days: int = 14
     # What an own-address claim buys. SMTP `From:` is unauthenticated, so "this
@@ -322,6 +358,18 @@ class EmailConfig:
     # from Istota to that address on that thread; 0 never lapses.
     # See istota.mail.thread_grants.
     thread_grant_idle_days: int = 30
+
+    @property
+    def bot_local_part(self) -> str:
+        """The local part of ``bot_email``, lowercased; empty unless it is one address."""
+        return self.bot_email.rsplit("@", 1)[0].lower() if self.bot_domain else ""
+
+    @property
+    def bot_domain(self) -> str:
+        """The domain of ``bot_email``, lowercased; empty unless it is one address."""
+        if not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", self.bot_email):
+            return ""
+        return self.bot_email.rsplit("@", 1)[1].lower()
 
     @property
     def effective_smtp_user(self) -> str:
@@ -2343,6 +2391,9 @@ class SecurityConfig:
     # This is a capability gate: 0 disables model-requested vault writes.
     # Unlike the fetch limit above, it never means unlimited.
     vault_writes_per_task: int = 3
+    # Runs of `email alias new` one task attempt may make, refused ones included.
+    # 0 is none, as above.
+    alias_mints_per_task: int = 3
     # The widest `reach` a scheduled job gets with no approval: "limited", "public" or
     # "full". Past it the job runs limited and asks its owner. A typo reads as "limited".
     scheduled_job_max_unapproved: str = "public"
@@ -4705,6 +4756,8 @@ CONFIRM_SENDER_MATCH_POLICIES = ("off", "verify", "gate")
 # `[email] imap_security` / `smtp_security`; blank infers from the port.
 MAIL_SECURITY_MODES = ("", "tls", "starttls")
 
+SEND_AS_LEVELS = ("off", "header", "full")
+
 
 def _validate_confirm_sender_match(raw: object, authserv_id: str) -> str:
     """Validate ``[email] confirm_sender_match``, raising on anything unusable.
@@ -5715,6 +5768,119 @@ def _thread_grant_idle_days(raw: object, key: str) -> object:
     return value
 
 
+#: `[email.alias] local_part_length`. Under 8 an alias can be guessed, and 64 is
+#: the longest local part an address may have (RFC 5321).
+ALIAS_LOCAL_PART_LENGTH_RANGE = (8, 64)
+
+
+def _alias_local_part_length(raw: object, key: str) -> object:
+    """Kept at the default rather than clamped to 8: the default is the safe length."""
+    value = coerce_int(raw, key)
+    if value is _KEEP:
+        return _KEEP
+    low, high = ALIAS_LOCAL_PART_LENGTH_RANGE
+    if not low <= value <= high:
+        report_problem(
+            "discarded", key_path(key),
+            "[config] %s=%s is outside %d..%d; keeping the default", key, Value(raw), low, high,
+        )
+        return _KEEP
+    return value
+
+
+def _alias_recipient_headers(raw: object, key: str) -> object:
+    """Header names, each once whatever its case; the default list when none is left."""
+    entries = coerce_str_list(raw, key)
+    if entries is _KEEP:
+        return _KEEP
+    names: list[str] = []
+    for entry in entries:
+        name = entry.strip()
+        # RFC 5322 field names: printable ASCII without the colon.
+        if not re.fullmatch(r"[!-9;-~]+", name):
+            report_problem(
+                "discarded", key_path(key),
+                "[config] %s entry %s is not a header name; ignoring it", key, Value(entry),
+            )
+        elif name.lower() not in {known.lower() for known in names}:
+            names.append(name)
+    if not names:
+        report_problem(
+            "discarded", key_path(key), "[config] %s names no header; keeping the default", key,
+        )
+        return _KEEP
+    return names
+
+
+def _alias_reserved_local_parts(raw: object, key: str) -> object:
+    entries = coerce_str_list(raw, key)
+    if entries is _KEEP:
+        return _KEEP
+    names: list[str] = []
+    for entry in entries:
+        name = entry.strip().lower()
+        if not re.fullmatch(r"[^\s@]+", name):
+            report_problem(
+                "discarded", key_path(key),
+                "[config] %s entry %s is not the part of an address before the @; ignoring it",
+                key, Value(entry),
+            )
+        elif name not in names:
+            names.append(name)
+    return names
+
+
+def _known_mail_provider(raw: object, key: str) -> object:
+    """``[email] provider``, kept as written when this release has no such entry:
+    it is only shown, and an older release may read a newer one's config."""
+    if not isinstance(raw, str):
+        report_problem("discarded", key_path(key), "[config] %s=%s must be a string; ignoring it", key, Value(raw))
+        return _KEEP
+    if raw not in MAIL_PROVIDER_IDS:
+        report_problem(
+            "warning", key_path(key),
+            "[config] %s=%s is not in this release's provider list, so its setup steps are not shown. "
+            "Mail works as before", key, Value(raw),
+        )
+    return raw
+
+
+def _settle_catchall(data: dict, config: Config) -> None:
+    """The catch-all settings that depend on another ``[email]`` key.
+
+    Replaced and never raised, since every process loads the config: the
+    admin page that would correct the value has to come up on it.
+    """
+    email = config.email
+    if email.catchall_domain and not (email.enabled and email.bot_domain):
+        email.catchall_domain = False
+        report_problem(
+            "discarded", ("email", "catchall_domain"),
+            "[email] catchall_domain needs [email] enabled and a bot_email with a domain; "
+            "reading it as false",
+        )
+    if email.send_as != "off" and not email.catchall_domain:
+        email.send_as = "off"
+        report_problem(
+            "warning", ("email", "send_as"),
+            "[email] send_as needs catchall_domain; reading it as off",
+        )
+    if email.bot_local_part not in email.alias.reserved_local_parts:
+        return
+    email.alias.reserved_local_parts = [
+        name for name in email.alias.reserved_local_parts if name != email.bot_local_part
+    ]
+    table = data.get("email")
+    alias = table.get("alias") if isinstance(table, dict) else None
+    # The default list holds names a bot may have, and nobody wrote that.
+    if isinstance(alias, dict) and "reserved_local_parts" in alias:
+        report_problem(
+            "discarded", ("email", "alias", "reserved_local_parts"),
+            "[email.alias] reserved_local_parts holds %r, the bot's own address; ignoring it",
+            email.bot_local_part,
+        )
+
+
 FX_SOURCES = ("NBP", "ECB")
 
 
@@ -6647,6 +6813,8 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     # alone.
     "security.sandbox_ro_paths": lambda raw, key: _validate_sandbox_ro_paths(raw),
     "scheduler.email_task_queue": lambda raw, key: _valid_task_queue(raw),
+    "email.provider": lambda raw, key: _known_mail_provider(raw, key),
+    "email.send_as": _one_of(*SEND_AS_LEVELS),
     # Blank is a value: infer from the port. A typo falls back to it too, and
     # every mode verifies, so the fallback changes the handshake, not the trust.
     "email.imap_security": _one_of(*MAIL_SECURITY_MODES),
@@ -6700,6 +6868,15 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,
     "email.thread_grant_idle_days": _thread_grant_idle_days,
+    "email.alias.recipient_headers": _alias_recipient_headers,
+    "email.alias.local_part_length": _alias_local_part_length,
+    # 0 is unlimited, so a negative value cannot be clamped to it.
+    "email.alias.max_aliases_per_user": _non_negative_int,
+    # Zero would accept an alias's mail and keep none of it.
+    "email.alias.max_filed_per_alias": _positive_int,
+    "email.alias.max_filed_per_alias_per_hour": _positive_int,
+    "email.alias.max_body_chars": _positive_int,
+    "email.alias.reserved_local_parts": _alias_reserved_local_parts,
     # Strict, so `istota-stack`'s own reader of this table has one rule to copy.
     "vpn.enabled": _only_boolean,
     "vpn.all_sites": _only_boolean,
@@ -6724,6 +6901,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "security.skill_proxy_max_output_mb": _positive_int,
     "security.network_proxy_max_connections": _positive_int,
     "security.vault_writes_per_task": _non_negative_int,
+    "security.alias_mints_per_task": _non_negative_int,
     "security.scheduled_job_max_unapproved": _one_of(*JOB_REACH_LEVELS, fallback="limited"),
     "security.wallet_requests_per_task": _non_negative_int,
     "security.wallet_fills_per_purchase": _non_negative_int,
@@ -6765,6 +6943,7 @@ FIELD_CHOICES: dict[tuple[str, ...], tuple[str, ...]] = {
     # Empty is a value here: follow the floor.
     ("email", "outbound_approval_default"): ("",) + OUTBOUND_APPROVAL_POLICIES,
     ("email", "confirm_sender_match"): CONFIRM_SENDER_MATCH_POLICIES,
+    ("email", "send_as"): SEND_AS_LEVELS,
     ("email", "imap_security"): MAIL_SECURITY_MODES,
     ("email", "smtp_security"): MAIL_SECURITY_MODES,
     ("brain", "kind"): BRAIN_KINDS,
@@ -6939,6 +7118,7 @@ def _map_document(data: dict, config: Config) -> list[str]:
     _apply_legacy_brain_defaults(data, config)
     _default_broker_to_boundary(data, config)
     _default_warn_on_missing_to_authserv_id(data, config)
+    _settle_catchall(data, config)
     # The walk sets fields after construction, so `__post_init__` saw the default.
     config.web.chat.attachment_extensions = admit_weba(config.web.chat.attachment_extensions)
     return unknown
