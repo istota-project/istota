@@ -112,6 +112,7 @@ class AliasMessage:
     message_id: str | None
     references: str | None
     reply_to: str | None
+    sign_in: int
     received_at: str
 
 
@@ -391,13 +392,16 @@ def _reply_header(value: str | None) -> str | None:
 def file_message(
     conn: sqlite3.Connection, config: Config, alias: Alias, *, sender: str,
     subject: str | None, body: str | None, message_id: str | None = None,
-    references: str | None = None, reply_to: str | None = None,
+    references: str | None = None, reply_to: str | None = None, sign_in: bool = False,
 ) -> int | None:
     """Count a mail to ``alias`` and file it; its row id, or None over the hourly cap.
 
     Anybody may write to any address at the domain, so what one alias can
     store is bounded: a rate, a number of messages of which the newest are
     kept, and a length for each body.
+
+    ``sign_in`` is what `marks.is_auth_mail` said of the whole mail. The row keeps
+    too little of it to ask again: a mark in a header or on an attached mail is gone.
     """
     settings = config.email.alias
     count_received(conn, alias.id)
@@ -415,11 +419,12 @@ def file_message(
     domain = address.rsplit("@", 1)[1].lower() if "@" in address else ""
     cursor = conn.execute(
         "INSERT INTO alias_messages (alias_id, user_id, sender_email, sender_domain, subject, body, "
-        'message_id, "references", reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'message_id, "references", reply_to, sign_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         (
             alias.id, alias.user_id, address, domain, _storable(subject)[:_HEADER_MAX_CHARS],
             head_and_tail(_storable(body), settings.max_body_chars)[0],
             _reply_header(message_id), _reply_header(references), _reply_header(reply_to),
+            int(sign_in),
         ),
     )
     conn.execute(
@@ -450,7 +455,7 @@ def without_sign_in_mail(
     which no reader but the operator's terminal shows."""
     from istota.mail.marks import is_auth_mail
 
-    return [m for m in messages if not is_auth_mail(conn, m)]
+    return [m for m in messages if not m.sign_in and not is_auth_mail(conn, m)]
 
 
 #: How a page starts, and a mark that it is one: a text mail may open with

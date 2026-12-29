@@ -12038,7 +12038,7 @@ def _migrate_email_aliases(conn: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY, alias_id INTEGER NOT NULL, user_id TEXT NOT NULL,
             sender_email TEXT NOT NULL, sender_domain TEXT NOT NULL, subject TEXT,
             body TEXT, body_blanked_at TEXT, message_id TEXT, "references" TEXT, reply_to TEXT,
-            received_at TEXT DEFAULT (datetime('now')),
+            sign_in INTEGER NOT NULL DEFAULT 0, received_at TEXT DEFAULT (datetime('now')),
             FOREIGN KEY (alias_id) REFERENCES email_aliases(id)
         )
     """)

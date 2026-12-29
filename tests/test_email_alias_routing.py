@@ -968,14 +968,15 @@ class TestTheNotice:
         assert "Odd ?" in row["body"]
         assert alias in row["body"]
 
-    @pytest.mark.parametrize("how", ["header", "reference", "attached"])
-    def test_sign_in_mail_of_istotas_own_is_not_quoted(self, config, box, alias, sent, how):
+    @pytest.mark.parametrize("how", ["header", "reference", "answer", "attached"])
+    def test_sign_in_mail_of_istotas_own_is_not_quoted_or_read_back(self, config, box, alias, sent, how):
         code = f"<code@{DOMAIN}>"
         with db.get_db(config.db_path) as conn:
             marks.record_auth_mail(conn, code)
         headers, rest = {
             "header": ([(marks.AUTH_HEADER, "1")], {}),
             "reference": ([("References", code)], {}),
+            "answer": ([("In-Reply-To", code)], {}),
             "attached": (_BOUNDARY, {"body": (
                 "--x\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n"
                 "--x\r\nContent-Type: message/rfc822\r\n\r\n"
@@ -987,6 +988,13 @@ class TestTheNotice:
         assert len(sent) == 1
         for text in (row["title"], row["body"], sent[0][1]):
             assert "123456" not in text and SHOP not in text
+        # Every reader goes through this one, and only a filed mail can be answered.
+        with db.get_db(config.db_path) as conn:
+            row = aliases.get_alias_by_address(conn, alias)
+            [filed] = aliases.list_messages(conn, "alice", row.id)
+            assert aliases.without_sign_in_mail(conn, [filed]) == []
+            with pytest.raises(aliases.AliasRefused):
+                aliases.reply_to(conn, config, "alice", filed.id, body="Hi")
 
     @pytest.mark.parametrize("target", [
         "istota.notifications.resolvers.task_alert.write_alias_mail",

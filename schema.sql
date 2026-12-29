@@ -358,6 +358,7 @@ CREATE TABLE IF NOT EXISTS alias_messages (
     message_id TEXT,
     "references" TEXT,  -- with message_id, what a reply threads on
     reply_to TEXT,
+    sign_in INTEGER NOT NULL DEFAULT 0,  -- Istota's own sign-in mail, which no reader but the operator's shows
     received_at TEXT DEFAULT (datetime('now')),
     FOREIGN KEY (alias_id) REFERENCES email_aliases(id)  -- decorative: foreign keys are never enabled
 );

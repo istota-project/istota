@@ -176,7 +176,7 @@ This is optional. With it, users have short addresses, such as `alice@bot.exampl
 
 Tell your users their new address. The one with the plus goes on working.
 
-To go back, turn `catchall_domain` off first and then take away the rule at the provider. The short addresses and all aliases stop working at once. The aliases and their mail are kept, and work again when you turn it on again with the same domain.
+To go back, turn `catchall_domain` off first and then take away the rule at the provider. The short addresses and all aliases stop working at once. The aliases and their mail are kept, and work again when you turn it on again with the same domain. Do take the rule away: until then, mail to an alias of a user you have removed counts as a stranger's mail to the bot, and every user's tasks can find it in the mailbox.
 
 ## Decide what goes out without approval
 

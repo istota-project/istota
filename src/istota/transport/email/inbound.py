@@ -1773,6 +1773,16 @@ def _record_message_failure(
     return True
 
 
+def _is_sign_in_mail(conn: sqlite3.Connection, email) -> bool:
+    """Whether a filed mail is to be withheld from its readers. Never raises, and
+    withholds a mail it cannot ask about."""
+    try:
+        return is_auth_mail(conn, email)
+    except Exception:
+        logger.warning("Could not tell whether a mail to an alias is sign-in mail", exc_info=True)
+        return True
+
+
 def _file_alias_mail(
     conn: sqlite3.Connection, config: Config, email, recipient: Recipient,
 ) -> tuple[str, "aliases.Alias | None", int | None]:
@@ -1801,7 +1811,7 @@ def _file_alias_mail(
     filed = aliases.file_message(
         conn, config, alias, sender=email.sender, subject=email.subject, body=email.body,
         message_id=email.message_id, references=email.references,
-        reply_to=", ".join(email.reply_to),
+        reply_to=", ".join(email.reply_to), sign_in=_is_sign_in_mail(conn, email),
     )
     return ("alias", alias, filed) if filed is not None else ("alias_throttled", None, None)
 
