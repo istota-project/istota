@@ -178,6 +178,10 @@ class TestRiskyAndTables:
         assert ("email", "outbound_approval_default") in schema.RISKY_KEYS
         assert ("email", "answer_unknown_senders_default") in schema.RISKY_KEYS
 
+    def test_claiming_a_whole_mail_domain_is_risky(self):
+        """On, istota takes all mail for the domain and drops what it does not know."""
+        assert ("email", "catchall_domain") in schema.RISKY_KEYS
+
     def test_granting_a_devbox_the_forge_tokens_is_risky(self):
         assert ("devbox", "forge_users") in schema.RISKY_KEYS
 

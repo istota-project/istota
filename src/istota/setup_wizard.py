@@ -1499,6 +1499,26 @@ def _prior_public_address(a: ContainerAnswers, site: dict, config_name: str) -> 
     a.public_hostname, a.tunnel = name, tunnel
 
 
+def _refuse_prior_catchall(email: dict, config_name: str) -> None:
+    """Refuse a re-run over an `[email] catchall_domain` or `[email.alias]` the loader replaces."""
+    from .config import config_from_document  # noqa: PLC0415 - keep the import graph lean
+    from .config_mapper import collect_problems  # noqa: PLC0415
+
+    if not email.keys() & {"catchall_domain", "alias"}:
+        return
+    table = {key: email[key] for key in ("enabled", "bot_email", "catchall_domain", "alias") if key in email}
+    with collect_problems(log=False) as problems:
+        config_from_document({"email": table})
+    for problem in problems:
+        if problem["kind"] == "discarded" and problem["path"][:2] in (
+            ("email", "catchall_domain"), ("email", "alias"),
+        ):
+            raise SetupError(
+                f"{config_name}: {problem['message']}. Correct it on the admin Configuration page "
+                "or in config.toml first, then re-run setup."
+            )
+
+
 def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | None:
     """What the stack's current files say, or None when there is no config.toml.
 
@@ -1620,6 +1640,7 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
         a.email_login = "email" in auth
 
     email = table("email")
+    _refuse_prior_catchall(email, config_path.name)
     a.email_enabled = email.get("enabled") is True
     if a.email_enabled:
         a.prior_sender_match = ""

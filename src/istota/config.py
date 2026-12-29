@@ -30,6 +30,7 @@ from .config_mapper import (
     coerce_float,
     coerce_int,
     coerce_str,
+    coerce_str_list,
     key_path,
     report_problem,
     report_unknown,
@@ -196,6 +197,27 @@ class TalkConfig:
 
 
 @dataclass
+class EmailAliasConfig:
+    """``[email.alias]``: tuning of catch-all mode, idle while ``catchall_domain`` is off."""
+
+    # Where a mail server writes the address a message was delivered to.
+    recipient_headers: list[str] = field(default_factory=lambda: [
+        "X-Original-To", "X-Gm-Original-To", "Envelope-To", "Delivered-To",
+    ])
+    # Of 31 characters each, so 12 is about 59 bits: all that keeps a guessed
+    # address from being a live one.
+    local_part_length: int = 12
+    max_aliases_per_user: int = 0  # those not revoked; 0 = unlimited
+    max_filed_per_alias: int = 200  # the oldest goes when a new one lands
+    max_filed_per_alias_per_hour: int = 30
+    max_body_chars: int = 65536
+    # What the mail server answers itself, lowercased. Never a user or an alias.
+    reserved_local_parts: list[str] = field(default_factory=lambda: [
+        "postmaster", "abuse", "hostmaster", "webmaster", "mailer-daemon",
+    ])
+
+
+@dataclass
 class EmailConfig:
     enabled: bool = False
     # IMAP settings (for receiving)
@@ -211,6 +233,11 @@ class EmailConfig:
     # Polling settings
     poll_folder: str = "INBOX"
     bot_email: str = ""  # bot's email address (to skip own messages)
+    # Istota receives all mail for bot_email's domain, apart from what the mail
+    # server keeps for itself, and nobody else has an address there. It says so
+    # of this account, and names no second one.
+    catchall_domain: bool = False
+    alias: EmailAliasConfig = field(default_factory=EmailAliasConfig)
     signup_task_window_minutes: int = 30  # 0 files mail without minting a task
     signup_body_retention_days: int = 14
     # What an own-address claim buys. SMTP `From:` is unauthenticated, so "this
@@ -321,6 +348,18 @@ class EmailConfig:
     # from Istota to that address on that thread; 0 never lapses.
     # See istota.mail.thread_grants.
     thread_grant_idle_days: int = 30
+
+    @property
+    def bot_local_part(self) -> str:
+        """The local part of ``bot_email``, lowercased; empty unless it is one address."""
+        return self.bot_email.rsplit("@", 1)[0].lower() if self.bot_domain else ""
+
+    @property
+    def bot_domain(self) -> str:
+        """The domain of ``bot_email``, lowercased; empty unless it is one address."""
+        if not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", self.bot_email):
+            return ""
+        return self.bot_email.rsplit("@", 1)[1].lower()
 
     @property
     def effective_smtp_user(self) -> str:
@@ -5694,6 +5733,98 @@ def _thread_grant_idle_days(raw: object, key: str) -> object:
     return value
 
 
+#: `[email.alias] local_part_length`. Under 8 an alias can be guessed, and 64 is
+#: the longest local part an address may have (RFC 5321).
+ALIAS_LOCAL_PART_LENGTH_RANGE = (8, 64)
+
+
+def _alias_local_part_length(raw: object, key: str) -> object:
+    """Kept at the default rather than clamped to 8: the default is the safe length."""
+    value = coerce_int(raw, key)
+    if value is _KEEP:
+        return _KEEP
+    low, high = ALIAS_LOCAL_PART_LENGTH_RANGE
+    if not low <= value <= high:
+        report_problem(
+            "discarded", key_path(key),
+            "[config] %s=%s is outside %d..%d; keeping the default", key, Value(raw), low, high,
+        )
+        return _KEEP
+    return value
+
+
+def _alias_recipient_headers(raw: object, key: str) -> object:
+    """Header names, each once whatever its case; the default list when none is left."""
+    entries = coerce_str_list(raw, key)
+    if entries is _KEEP:
+        return _KEEP
+    names: list[str] = []
+    for entry in entries:
+        name = entry.strip()
+        # RFC 5322 field names: printable ASCII without the colon.
+        if not re.fullmatch(r"[!-9;-~]+", name):
+            report_problem(
+                "discarded", key_path(key),
+                "[config] %s entry %s is not a header name; ignoring it", key, Value(entry),
+            )
+        elif name.lower() not in {known.lower() for known in names}:
+            names.append(name)
+    if not names:
+        report_problem(
+            "discarded", key_path(key), "[config] %s names no header; keeping the default", key,
+        )
+        return _KEEP
+    return names
+
+
+def _alias_reserved_local_parts(raw: object, key: str) -> object:
+    entries = coerce_str_list(raw, key)
+    if entries is _KEEP:
+        return _KEEP
+    names: list[str] = []
+    for entry in entries:
+        name = entry.strip().lower()
+        if not re.fullmatch(r"[^\s@]+", name):
+            report_problem(
+                "discarded", key_path(key),
+                "[config] %s entry %s is not the part of an address before the @; ignoring it",
+                key, Value(entry),
+            )
+        elif name not in names:
+            names.append(name)
+    return names
+
+
+def _settle_catchall(data: dict, config: Config) -> None:
+    """The catch-all settings that depend on another ``[email]`` key.
+
+    Replaced and never raised, since every process loads the config: the
+    admin page that would correct the value has to come up on it.
+    """
+    email = config.email
+    if email.catchall_domain and not (email.enabled and email.bot_domain):
+        email.catchall_domain = False
+        report_problem(
+            "discarded", ("email", "catchall_domain"),
+            "[email] catchall_domain needs [email] enabled and a bot_email with a domain; "
+            "reading it as false",
+        )
+    if email.bot_local_part not in email.alias.reserved_local_parts:
+        return
+    email.alias.reserved_local_parts = [
+        name for name in email.alias.reserved_local_parts if name != email.bot_local_part
+    ]
+    table = data.get("email")
+    alias = table.get("alias") if isinstance(table, dict) else None
+    # The default list holds names a bot may have, and nobody wrote that.
+    if isinstance(alias, dict) and "reserved_local_parts" in alias:
+        report_problem(
+            "discarded", ("email", "alias", "reserved_local_parts"),
+            "[email.alias] reserved_local_parts holds %r, the bot's own address; ignoring it",
+            email.bot_local_part,
+        )
+
+
 FX_SOURCES = ("NBP", "ECB")
 
 
@@ -6679,6 +6810,15 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,
     "email.thread_grant_idle_days": _thread_grant_idle_days,
+    "email.alias.recipient_headers": _alias_recipient_headers,
+    "email.alias.local_part_length": _alias_local_part_length,
+    # 0 is unlimited, so a negative value cannot be clamped to it.
+    "email.alias.max_aliases_per_user": _non_negative_int,
+    # Zero would accept an alias's mail and keep none of it.
+    "email.alias.max_filed_per_alias": _positive_int,
+    "email.alias.max_filed_per_alias_per_hour": _positive_int,
+    "email.alias.max_body_chars": _positive_int,
+    "email.alias.reserved_local_parts": _alias_reserved_local_parts,
     # Strict, so `istota-stack`'s own reader of this table has one rule to copy.
     "vpn.enabled": _only_boolean,
     "vpn.all_sites": _only_boolean,
@@ -6918,6 +7058,7 @@ def _map_document(data: dict, config: Config) -> list[str]:
     _apply_legacy_brain_defaults(data, config)
     _default_broker_to_boundary(data, config)
     _default_warn_on_missing_to_authserv_id(data, config)
+    _settle_catchall(data, config)
     # The walk sets fields after construction, so `__post_init__` saw the default.
     config.web.chat.attachment_extensions = admit_weba(config.web.chat.attachment_extensions)
     return unknown

@@ -51,6 +51,7 @@ The bot's own mailbox. [Email](../messaging/email.md) describes how mail is rout
 | `smtp_security` | `""` | The same for SMTP: TLS on 465, STARTTLS on any other |
 | `poll_folder` | `"INBOX"` | Folder that is read |
 | `bot_email` | `""` | The bot's address |
+| `catchall_domain` | `false` | Istota receives all mail for the domain of `bot_email`, except the addresses the mail server keeps for itself. The domain must have no other users or mailboxes. It names no second mailbox: the server of this account must already deliver every address at the domain into it. Needs `enabled` and a `bot_email` with a domain, and is read as `false` without them |
 | `signup_task_window_minutes` | `30` | How long after its tag opens the first message to a [signup address](../messaging/email.md) may start one follow-up task. Later messages are filed with a notification. `0` files every message and starts no task |
 | `signup_body_retention_days` | `14` | Days before the bodies of filed signup messages are cleared. The rows stay. `0` clears them at the next clean-up |
 | `outbound_approval_floor` | `"untrusted"` | The weakest [approval policy](../messaging/email.md#which-outgoing-mail-waits) any user may have, [below](#approval-policies). An invalid value fails the load |
@@ -91,6 +92,22 @@ From weakest to strictest. A user may be stricter than the floor and never weake
 `off` applies while the key is missing. Where email is turned on without the key, by setup, a settings plan or Admin > Configuration, it is written: `verify` when `authserv_id` is set, otherwise `gate`. After that, a plan that leaves the key out keeps the value in the file, except that a new `authserv_id` gives `verify`, and removing it turns `verify` into `gate`. An install that already reads mail without the key is not changed until an `authserv_id` is added.
 
 `false` and `true` are read as `off` and `gate`. See [`confirm_sender_match`](../../how-to/connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours).
+
+### `[email.alias]`
+
+Read when `catchall_domain` is true. An alias is a random address at the bot's domain, made for one user and one service.
+
+| Setting | Default | Description |
+|---|---|---|
+| `recipient_headers` | `["X-Original-To", "X-Gm-Original-To", "Envelope-To", "Delivered-To"]` | Headers in which the mail server may name the address a message was delivered to. An empty list is read as the default |
+| `local_part_length` | `12` | Characters before the `@`, 8 to 64. An alias is safe only because nobody can guess it, so another value is read as 12 |
+| `max_aliases_per_user` | `0` | Aliases one user may have. Revoked ones are not counted. `0` is unlimited |
+| `max_filed_per_alias` | `200` | Messages kept for each alias. Over it, the oldest is deleted when a new one arrives |
+| `max_filed_per_alias_per_hour` | `30` | Messages filed for each alias in an hour. Over it, mail is counted and not filed. A value above `max_filed_per_alias` has the effect of that one |
+| `max_body_chars` | `65536` | Longest body that is kept. A longer one keeps its start and its end |
+| `reserved_local_parts` | `["postmaster", "abuse", "hostmaster", "webmaster", "mailer-daemon"]` | Names the mail server answers itself, never the address of a user or an alias. The bot's own name in the list is ignored |
+
+A value of `catchall_domain` or of this table that cannot be used is replaced with a warning when it is in the file already. Admin > Configuration, `istota apply` and `istota setup` refuse it.
 
 ## `[mail_accounts]`
 
