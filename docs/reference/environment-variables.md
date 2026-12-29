@@ -285,7 +285,7 @@ Skills add these, which are addresses, names and settings and not credentials. E
 
 None of this goes into a devbox: a command there has the container's own environment.
 
-The developer skill also sets `GIT_CONFIG_*`, which give git its credential helper. The `gh` and `glab` wrappers set `GH_HOST` and `GITLAB_HOST` for the program they start.
+The developer skill also sets `GIT_CONFIG_*`, which give git its credential helpers and, when the user has set a name and email for commits, `user.name` and `user.email`. The `gh` and `glab` wrappers set `GH_HOST` and `GITLAB_HOST` for the program they start.
 
 ### What only skill programs have
 

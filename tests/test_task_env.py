@@ -1662,6 +1662,30 @@ class TestAUsersOwnGitAccount:
         assert not any(path.exists() for path in helpers)
         assert "GIT_CONFIG_COUNT" not in runtime.env
 
+    def _identity(self, runtime):
+        env = runtime.env
+        pairs = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
+                 for i in range(int(env.get("GIT_CONFIG_COUNT", 0)))}
+        return pairs.get("user.name"), pairs.get("user.email")
+
+    def test_commits_carry_the_identity_of_the_tasks_own_user(self):
+        """With or without an account, and only where the task may do development."""
+        from istota import db
+        from istota.credentials import forge_accounts
+        from istota.sandbox.developer_scope import Owner
+
+        with db.get_db(self.config.db_path) as conn:
+            for user in ("alice", "carol"):
+                forge_accounts.save_identity(
+                    conn, Owner("user", user), user.title(), f"{user}@example.com", actor=user)
+        assert self._identity(self._run("alice")) == ("Alice", "alice@example.com")
+        self._connect("alice")
+        assert self._identity(self._run("alice")) == ("Alice", "alice@example.com")
+        assert self._identity(self._run("bob")) == (None, None)
+        for runtime in (self._run("carol"), self._run("alice", withheld=frozenset({"developer"}))):
+            assert "GIT_CONFIG_COUNT" not in runtime.env
+            assert "@example.com" not in repr((runtime.env, runtime.proxy_ctx.base_env))
+
     def test_a_private_forge_needs_the_grant_or_the_operators_own_address(self):
         def reaches(runtime, host):
             proxy = runtime.net_proxy_ctx

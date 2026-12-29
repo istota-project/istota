@@ -7311,11 +7311,14 @@ class TestExecuteSkillTask:
             forge_accounts.save_account(
                 conn, config, Owner("user", "alice"), "gitlab",
                 {"url": "https://git.alice.example", "token": "alice-token"}, actor="alice")
+            forge_accounts.save_identity(conn, Owner("user", "alice"), "Alice", "alice@example.com", actor="alice")
         envs = {user: self._captured_env(self._task(user_id=user, skill="feeds", skill_args='["list"]'), config)
                 for user in ("alice", "bob")}
         assert envs["alice"]["GITLAB_TOKEN"] == "alice-token"
         assert envs["alice"]["GITLAB_URL"] == "https://git.alice.example"
         assert "GITLAB_TOKEN" not in envs["bob"]
+        assert envs["alice"]["GIT_CONFIG_VALUE_2"] == "alice@example.com"
+        assert "GIT_CONFIG_COUNT" not in envs["bob"]
         for env in envs.values():
             assert "GITHUB_TOKEN" not in env
             assert "operator" not in repr(env)

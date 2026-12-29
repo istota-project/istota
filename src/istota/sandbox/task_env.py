@@ -40,7 +40,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..credentials.forge_accounts import load_accounts, user_developer, with_forge_accounts
+from ..credentials.forge_accounts import (
+    commit_identity,
+    load_accounts,
+    user_developer,
+    with_forge_accounts,
+)
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from .claude_runtime_env import without_claude_runtime_env
@@ -335,6 +340,7 @@ def build_task_runtime(
     # From here on `config.developer` holds the user's own Git accounts, for every
     # reader below. Only the private address rule asks what the operator wrote.
     accounts = {} if developer is None else load_accounts(config, developer.owner, connection=conn)
+    identity = None if developer is None else commit_identity(config, developer.owner, connection=conn)
     operator_config, config = config, with_forge_accounts(config, accounts)
     cli_mode = process_cli_auth(config)
     env = build_clean_env(config)
@@ -427,6 +433,7 @@ def build_task_runtime(
         is_admin=is_admin,
         discovered_calendars=list(discovered_calendars or []),
         developer=developer,
+        commit_identity=identity,
     )
     # Phase 3: resolve manifest env vars for ``authorized_skills`` —
     # the union of selected skills and skills auto-authorized via

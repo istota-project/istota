@@ -30,7 +30,7 @@ What does **not** yield is this deployment's mechanics: the forge boundary and i
 | `GITHUB_REVIEWER` | GitHub username to request as PR reviewer |
 | `DEVELOPER_AUTHOR_CREDIT` | Optional text appended to every commit message (e.g., `Co-Authored-By: ...`) |
 
-Git credentials are configured automatically for both platforms: clone and push work without manual authentication.
+Git credentials are configured automatically for both platforms: clone and push work without manual authentication. If the user has set a name and email for commits, `git` already uses them: set no other author unless you are asked to.
 
 **Namespace resolution**: When the user gives a short repo name (e.g., "nebula" instead of "namespace/nebula"), use `$GITLAB_DEFAULT_NAMESPACE` or `$GITHUB_DEFAULT_OWNER` as the default namespace/owner depending on the platform. Always confirm the resolved path exists before cloning: `gh repo view OWNER/REPO` or `glab repo view NAMESPACE/PROJECT`.
 

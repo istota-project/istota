@@ -12,6 +12,8 @@ temp directory:
   to the framework credential shim (:mod:`istota.sandbox.credential_shim`), which
   ``task_env`` writes; this hook generated its own socket client until that
   program existed;
+- in the same ``GIT_CONFIG_*`` vars, the name and email the user set for their
+  commits;
 - ``gh`` and ``glab``, copies of :mod:`istota.sandbox.forge_cli` that wrap the real
   binaries, and the policy file they read;
 - a seeded, read-only config directory per CLI;
@@ -591,7 +593,7 @@ def setup_env(ctx) -> dict[str, str]:
             return f'"$({cred_fetch_cmd} env {var_name})"'
         return f'"${var_name}"'
 
-    git_config_index = 0
+    git_config: list[tuple[str, str]] = []
     for name, url, token, username, token_var in (
         ("git-credential-helper", dev.gitlab_url, dev.gitlab_token,
          dev.gitlab_username or "oauth2", "GITLAB_TOKEN"),
@@ -612,12 +614,18 @@ def setup_env(ctx) -> dict[str, str]:
             f"echo password={_token_expr(token_var)}\n"
         )
         helper.chmod(0o700)
-        env[f"GIT_CONFIG_KEY_{git_config_index}"] = f"credential.{url.rstrip('/')}.helper"
-        env[f"GIT_CONFIG_VALUE_{git_config_index}"] = str(helper)
-        git_config_index += 1
+        git_config.append((f"credential.{url.rstrip('/')}.helper", str(helper)))
 
-    if git_config_index > 0:
-        env["GIT_CONFIG_COUNT"] = str(git_config_index)
+    # Config and not `GIT_AUTHOR_*`, so `git -c user.email=` still overrides it.
+    identity = getattr(ctx, "commit_identity", None)
+    if identity is not None:
+        git_config += [("user.name", identity.name), ("user.email", identity.email)]
+
+    for index, (key, value) in enumerate(git_config):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
+    if git_config:
+        env["GIT_CONFIG_COUNT"] = str(len(git_config))
 
     # --- Forge CLIs -------------------------------------------------------
     #

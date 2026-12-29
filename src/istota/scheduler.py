@@ -128,7 +128,12 @@ from .events import EventWriter, PROGRESS_MESSAGES
 from istota.lib.approval_question import approval_question_candidate, asks_for_confirmation
 from istota.sandbox.confined import open_dir
 from istota.sandbox.developer_scope import developer_scope
-from istota.credentials.forge_accounts import import_operator_accounts, load_accounts, with_forge_accounts
+from istota.credentials.forge_accounts import (
+    commit_identity,
+    import_operator_accounts,
+    load_accounts,
+    with_forge_accounts,
+)
 from istota.sandbox.shell_exec import SIGPIPE_EXIT, SIGPIPE_NOTE, is_sigpipe_failure
 from .skills.briefing import (
     get_briefings_for_user,
@@ -3123,6 +3128,7 @@ def _execute_skill_task(
         is_admin=config.is_admin(task.user_id),
         discovered_calendars=discovered_calendars,
         developer=developer,
+        commit_identity=None if developer is None else commit_identity(config, developer.owner),
     )
 
     env = build_clean_env(config)

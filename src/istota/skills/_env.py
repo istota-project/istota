@@ -30,6 +30,8 @@ class EnvContext:
     discovered_calendars: list = field(default_factory=list)
     # The task's `DeveloperScope`, or None where it may not do development.
     developer: object | None = None
+    # `CommitIdentity` of the task's user, or None. Read only with a `DeveloperScope`.
+    commit_identity: object | None = None
 
 
 def needs_discovered_calendars(
