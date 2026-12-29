@@ -5,8 +5,8 @@ developer skill's hook, the package cache, the mount plan and the native
 brain's roots. They must not each decide it: a package cache derived inside the
 user's repository tree is safe only under the bind that covers it (ISSUE-320).
 
-:func:`may_develop` is the half that is about the user alone, for a caller with
-no task: the broker's bindings, the settings page, the cache sweeper.
+:func:`may_develop` is the half that is about the user alone, for a caller that
+has no scope: the broker's live check, the ``code_review`` CLI, the cache sweeper.
 """
 
 from __future__ import annotations
@@ -40,16 +40,6 @@ def may_develop(config: Config, conn: sqlite3.Connection | None, user_id: str) -
     from istota import permissions
 
     return bool(config.developer.enabled) and permissions.may(conn, config, user_id, "develop")
-
-
-def may_use_operator_account(
-    config: Config, conn: sqlite3.Connection | None, user_id: str,
-) -> bool:
-    """Whether the forge tokens in ``[developer]`` are for ``user_id``: admins alone.
-
-    ``develop`` gives a person their own work, never the operator's account.
-    """
-    return config.is_admin(user_id) and may_develop(config, conn, user_id)
 
 
 def developer_scope(

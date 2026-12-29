@@ -128,6 +128,7 @@ from .events import EventWriter, PROGRESS_MESSAGES
 from istota.lib.approval_question import approval_question_candidate, asks_for_confirmation
 from istota.sandbox.confined import open_dir
 from istota.sandbox.developer_scope import developer_scope
+from istota.credentials.forge_accounts import import_operator_accounts, load_accounts, with_forge_accounts
 from istota.sandbox.shell_exec import SIGPIPE_EXIT, SIGPIPE_NOTE, is_sigpipe_failure
 from .skills.briefing import (
     get_briefings_for_user,
@@ -2748,6 +2749,15 @@ def _purge_obsolete_skill_jobs(
     conn.commit()
 
 
+def _import_forge_accounts(config: Config) -> None:
+    """The one-time copy of ``[developer]``'s Git accounts. The daemon starts whatever happens."""
+    try:
+        with db.get_db(config.db_path) as conn:
+            import_operator_accounts(conn, config)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Git account import failed: %s", type(exc).__name__)
+
+
 def _purge_skill_jobs_at_startup(config: Config) -> None:
     """The boot purge, after one ERROR line per skill plugin that did not load.
 
@@ -3100,17 +3110,19 @@ def _execute_skill_task(
     if not reach.public and needs_discovered_calendars([skill_name], skill_index):
         discovered_calendars = discover_calendars_for_task(task, config)
 
+    # The user's own, whatever the room withholds: a scheduled code review
+    # reads its worktree through it.
+    developer = developer_scope(config, None, task.user_id)
+    accounts = {} if developer is None else load_accounts(config, developer.owner)
     ctx = EnvContext(
-        config=config,
+        config=with_forge_accounts(config, accounts),
         task=task,
         user_resources=user_resources,
         user_config=user_cfg,
         user_temp_dir=user_temp_dir,
         is_admin=config.is_admin(task.user_id),
         discovered_calendars=discovered_calendars,
-        # The user's own, whatever the room withholds: a scheduled code review
-        # reads its worktree through it.
-        developer=developer_scope(config, None, task.user_id),
+        developer=developer,
     )
 
     env = build_clean_env(config)
@@ -13857,6 +13869,10 @@ def run_daemon(
         refresh_all_users(config, provision=True)
     except Exception as e:  # noqa: BLE001
         logger.warning("user_profiles migration skipped: %s", e)
+
+    # After the users are complete, since who is an admin without an admins
+    # file depends on how many there are; before any task or devbox can ask.
+    _import_forge_accounts(config)
 
     # Phase 7b: copy the retired [users.X.briefings] into briefing_configs,
     # once per user (a sentinel per user, so a deleted row is never

@@ -132,7 +132,7 @@ def broker(tmp_path, monkeypatch, request, broker_responder, broker_scheme):
     socket_dir = tempfile.TemporaryDirectory(prefix="broker-", dir="/tmp")
     # The upstream is a loopback listener, which only a private_hosts grant reaches.
     proxy = NetworkProxy(Path(socket_dir.name) / "p.sock", {host}, trusted_roots=[os.getpid()],
-                         broker=Broker(config, task_id, "alice", authority),
+                         broker=Broker(config, task_id, "alice", authority, {}),
                          private_hosts=[upstream_host])
     with proxy:
         yield config, task_id, authority, upstream_ca, proxy, host, received
@@ -788,12 +788,3 @@ class TestAUsersOwnForge:
                 intercept.forge_secret(conn, broker, "forge.gitlab")
             conn.rollback()
             assert intercept.forge_secret(conn, broker, "forge.gitlab") == VALUE.decode()
-
-    def test_with_no_accounts_passed_the_operators_token_is_for_admins(self, broker, forge):
-        config, task_id, authority, *_ = broker
-        with_operators = intercept.Broker(config, task_id, "alice", authority)
-        with db.get_db(config.db_path) as conn:
-            with pytest.raises(intercept.Refused, match="credential_not_granted"):
-                intercept.forge_secret(conn, with_operators, "forge.gitlab")
-            config.admin_users = {"alice"}
-            assert intercept.forge_secret(conn, with_operators, "forge.gitlab") == OPERATOR_TOKEN

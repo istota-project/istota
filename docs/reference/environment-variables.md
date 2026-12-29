@@ -326,7 +326,7 @@ Only the program of the named skill gets the variable, and the model gets none. 
 | `CALDAV_PASSWORD` | `calendar`, `location` | `[caldav] password`, else the same |
 | `CARDDAV_PASSWORD` | `contacts` | The same as `NC_PASS` |
 | `SMTP_PASSWORD`, `IMAP_PASSWORD` | `email` | The bot's mailbox |
-| `GITLAB_TOKEN`, `GITHUB_TOKEN` | `developer` | `[developer]`. Admins only. A task may also ask the proxy for them by name, which git's credential helper does |
+| `GITLAB_TOKEN`, `GITHUB_TOKEN` | `developer` | The user's own Git account. A task may also ask the proxy for them by name, which git's credential helper does |
 | `GOOGLE_WORKSPACE_CLI_TOKEN` | `google_workspace` | The user's Google account |
 | `RELICS_SHARE_TOKENS` | `relics` | The links of the relics the user shares, on their own turn alone |
 | `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES` | `contacts` | The user's Google account |

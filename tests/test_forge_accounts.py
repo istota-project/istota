@@ -1,11 +1,13 @@
 """A user's own Git accounts: what may be saved, what is read back, and the overlay
 that puts them in the place of the operator's `[developer]` account."""
 
+import ast
 import dataclasses
 import itertools
 import json
 import logging
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -502,3 +504,66 @@ def test_removing_the_account_deletes_the_rows_and_archives_none(config):
         if path.is_file():
             content = path.read_bytes()
             assert TOKEN.encode() not in content and b"gAAAAA" not in content, path.name
+
+
+TOKEN_READERS = {
+    # The operator's account, to blank it and to import it.
+    "credentials/forge_accounts.py:_operator_account",
+    # Each is handed a config that `with_forge_accounts` made for the task's user.
+    "credentials/broker/bindings.py:forge_bindings",
+    "skills/developer/__init__.py:setup_env",
+    # Still the operator's, until a devbox has its own user's account (spec stage 7).
+    "devbox/proxy.py:build_context",
+    # What `build_context` put in its own object.
+    "devbox/proxy.py:providers",
+    "devbox/proxy.py:handle_git_credential",
+    "devbox/proxy.py:handle_forge_token",
+    # The checks on `[developer]` itself, which stage 7 rewrites for accounts.
+    "doctor.py:_forge_token_gate",
+    "doctor.py:check_forge_transport",
+    # An operator's answers on their way into the secret files, in setup's process.
+    "setup_wizard.py:collect_container_answers",
+    "setup_wizard.py:container_secret_values",
+}
+
+
+def _token_reads(source):
+    """The functions that read a ``<forge>_token`` off some object, by attribute or by name."""
+    names = {f"{forge}_token" for forge in CONNECTABLE}
+
+    def reads(node):
+        if isinstance(node, ast.Attribute):
+            return isinstance(node.ctx, ast.Load) and node.attr in names
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr"):
+            return False
+        name = node.args[1]
+        if isinstance(name, ast.BinOp):
+            name = name.right
+        if isinstance(name, ast.JoinedStr):
+            name = name.values[-1]
+        return isinstance(name, ast.Constant) and (name.value in names or name.value == "_token")
+
+    def walk(node, function):
+        for child in ast.iter_child_nodes(node):
+            inside = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else function
+            if reads(child):
+                yield inside
+            yield from walk(child, inside)
+
+    return set(walk(ast.parse(source), "<module>"))
+
+
+def test_nothing_new_reads_a_forge_token():
+    """No task, broker or web request may read the operator's token (spec: forge-accounts)."""
+    src = Path(__file__).resolve().parent.parent / "src" / "istota"
+    found = {f"{path.relative_to(src)}:{name}"
+             for path in src.rglob("*.py") for name in _token_reads(path.read_text(encoding="utf-8"))}
+    assert found == TOKEN_READERS
+
+
+@pytest.mark.parametrize("read", [
+    "config.developer.gitlab_token", 'getattr(dev, "github_token", "")',
+    'getattr(dev, forge + "_token")', 'getattr(dev, f"{forge}_token")',
+])
+def test_the_source_test_sees_a_read(read):
+    assert _token_reads(f"def f(config, dev, forge):\n    return {read}\n") == {"f"}

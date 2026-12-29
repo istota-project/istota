@@ -115,25 +115,24 @@ async def test_delete_unbound_credential_requires_csrf(signed_client, config):  
     assert not secrets_store.secret_exists(config.db_path, "alice", "vault_entries", "stale")
 
 
-async def test_delete_cannot_remove_deployment_credentials(signed_client, config):  # noqa: F811
+async def test_delete_cannot_remove_a_git_account(signed_client, config, monkeypatch):  # noqa: F811
     from istota.credentials.broker.bindings import get_binding
-    config.developer.enabled = True
-    config.developer.github_token = "fixture-token"
+    from istota.credentials.forge_accounts import Owner, load_accounts
+    _connect_forges(config, monkeypatch, github="https://github.com")
     base = "/istota/api/settings/credentials"
     await signed_client.get(base)
     response = await signed_client.delete(base + "/forge.github/value",
                                           headers={"Origin": "https://example.com"})
     assert response.status_code == 400
-    assert config.developer.github_token == "fixture-token"
+    assert load_accounts(config, Owner("user", "alice"))["github"].token == "fixture-token"
     with db.get_db(config.db_path) as conn:
         assert get_binding(conn, "alice", "forge.github") is not None
 
 
 async def test_rooms_and_forge_identity_are_checked(signed_client, config):  # noqa: F811 -- imported fixture
     base = "/istota/api/settings/credentials"
-    config.admin_users = {"bob"}
     config.developer.enabled = True
-    config.developer.github_token = "fixture-token"
+    config.developer.github_token = "operator-token"
     with db.get_db(config.db_path) as conn:
         room = db.create_web_chat_room(conn, "alice", "Personal")
     data = (await signed_client.get(base)).json()
@@ -258,15 +257,31 @@ def _import_file(database, user, path):
                           expected_digest=preview.digest, actor="import")
 
 
+def _connect_forges(config, monkeypatch, **forges):  # noqa: F811
+    """alice's own Git accounts, by forge and address; the rest of hers go."""
+    from istota.credentials import forge_accounts
+    from istota.sandbox import service_http
+
+    config.developer.enabled = True
+    monkeypatch.setattr(service_http, "_resolver", lambda: lambda host, port: [])
+    alice = forge_accounts.Owner("user", "alice")
+    with db.get_db(config.db_path) as conn:
+        for forge in ("gitlab", "github"):
+            if forge in forges:
+                forge_accounts.save_account(
+                    conn, config, alice, forge, {"url": forges[forge], "token": "fixture-token"}, actor="alice")
+            else:
+                forge_accounts.delete_account(conn, config, alice, forge, actor="alice")
+
+
 def _forge_hosts(body):
     return {row["name"]: row["hosts"] for row in body["credentials"] if row["name"].startswith("forge.")}
 
 
-async def test_the_list_does_not_wait_for_a_writer(signed_client, config):  # noqa: F811
+async def test_the_list_does_not_wait_for_a_writer(signed_client, config, monkeypatch):  # noqa: F811
     """The page only reads once the forge bindings are stored (#1434)."""
     url = "/istota/api/settings/credentials"
-    config.developer.enabled = True
-    config.developer.gitlab_token = "fixture-token"
+    _connect_forges(config, monkeypatch, gitlab="https://gitlab.com")
     first = (await signed_client.get(url)).json()
     assert _forge_hosts(first) == {"forge.gitlab": ["gitlab.com"]}
 
@@ -305,28 +320,35 @@ async def test_the_list_writes_nothing(signed_client, config):  # noqa: F811
     assert rows["generated_site"]["recovery_remaining"] == 2
 
 
-async def test_the_list_follows_the_forge_configuration(signed_client, config):  # noqa: F811
+async def test_the_list_follows_the_users_accounts(signed_client, config, monkeypatch):  # noqa: F811
     url = "/istota/api/settings/credentials"
 
     async def listed():
         return _forge_hosts((await signed_client.get(url)).json())
 
-    assert await listed() == {}
+    # The operator's own account is nobody's, an admin included.
     config.developer.enabled = True
-    config.developer.gitlab_token = config.developer.github_token = "fixture-token"
+    config.developer.gitlab_token = config.developer.github_token = "operator-token"
+    assert await listed() == {}
+    _connect_forges(config, monkeypatch, gitlab="https://gitlab.com", github="https://github.com")
     assert await listed() == {"forge.gitlab": ["gitlab.com"],
                               "forge.github": ["api.github.com", "github.com"]}
-    config.developer.gitlab_url = "https://git.example.com"
-    config.developer.github_token = ""
+    _connect_forges(config, monkeypatch, gitlab="https://git.example.com")
+    assert await listed() == {"forge.gitlab": ["git.example.com"]}
+    # A binding that is out of step is put right from the account.
+    with db.get_db(config.db_path) as conn:
+        conn.execute("DELETE FROM credential_bindings WHERE source='config'")
     assert await listed() == {"forge.gitlab": ["git.example.com"]}
     config.admin_users = {"bob"}
-    assert await listed() == {}
+    assert await listed() == {"forge.gitlab": ["git.example.com"]}
 
 
-async def test_a_refused_save_keeps_nothing(signed_client, config):  # noqa: F811
+async def test_a_refused_save_keeps_nothing(signed_client, config, monkeypatch):  # noqa: F811
     """The forge rows and the grant are one transaction, so neither is kept."""
-    config.developer.enabled = True
-    config.developer.gitlab_token = "fixture-token"
+    _connect_forges(config, monkeypatch, gitlab="https://gitlab.com")
+    with db.get_db(config.db_path) as conn:
+        conn.execute("DELETE FROM credential_bindings WHERE source='config'")
+        conn.execute("DELETE FROM credential_grants")
     response = await signed_client.put(
         "/istota/api/settings/credentials/forge.gitlab",
         json={"scope_mode": "rooms", "rooms": ["foreign"]}, headers={"Origin": "https://example.com"})

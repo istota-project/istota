@@ -8,7 +8,7 @@ same transaction as the caller's credential lookup before substitution.
 import json
 
 from istota import db
-from istota.sandbox.developer_scope import may_develop, may_use_operator_account
+from istota.sandbox.developer_scope import may_develop
 from .bindings import (
     FORGE_CREDENTIALS, credential_groups, credential_name, forge_bindings, get_binding, get_entry_binding, grantable,
 )
@@ -435,29 +435,24 @@ def check_credential_use(conn, task_id, user_id, name):
     return None
 
 
-def check_credential_grant(conn, task_id, user_id, name, host, header, *, config=None,
-                           own_accounts=False):
+def check_credential_grant(conn, task_id, user_id, name, host, header, *, config=None):
     """Return a refusal reason, or None. Read live policy and binding on every use.
 
-    ``own_accounts`` says that ``config.developer`` holds the Git accounts the task started
-    with, not the operator's. Their hosts come from there: the stored binding goes with a
-    disconnected account, and the refusal is then that it changed.
+    ``config.developer`` holds the Git accounts the task started with. Their hosts come from
+    there: the stored binding goes with a disconnected account, and the refusal is then that
+    it changed.
     """
     reason = check_credential_use(conn, task_id, user_id, name)
     if reason:
         return reason
     grant = get_grant(conn, user_id, name)
     binding = get_binding(conn, user_id, name)
-    if own_accounts and name in FORGE_CREDENTIALS:
+    if name in FORGE_CREDENTIALS:
         if config is None or not may_develop(config, conn, user_id):
             return "credential_not_granted"
         binding = forge_bindings(config.developer).get(name)
         if binding is None:
             return "credential_changed"
-    elif binding and binding["source"] == "config":
-        if config is None or not may_use_operator_account(config, conn, user_id):
-            return "credential_not_granted"
-        binding = forge_bindings(config.developer).get(name)
     elif binding and not conn.execute(
             "SELECT 1 FROM secrets WHERE user_id=? AND service='vault_entries' AND key=?",
             (user_id, name)).fetchone():

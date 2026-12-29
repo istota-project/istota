@@ -7292,6 +7292,37 @@ class TestExecuteSkillTask:
         assert env.get("NC_USER") == "ncuser"
         assert env.get("FEEDS_USER") == "alice"
 
+    def test_a_skill_job_has_its_users_git_account_and_not_the_operators(
+        self, db_path, tmp_path, monkeypatch,
+    ):
+        from istota.credentials import forge_accounts
+        from istota.sandbox import service_http
+        from istota.sandbox.developer_scope import Owner
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+        monkeypatch.setattr(service_http, "_resolver", lambda: lambda host, port: [])
+        config = self._make_config(db_path, tmp_path)
+        config.users["bob"] = UserConfig()
+        config.admin_users = {"alice", "bob"}
+        config.developer.enabled, config.developer.repos_dir = True, str(tmp_path / "repos")
+        config.developer.gitlab_token = config.developer.github_token = "operator-token"
+        config.developer.gitlab_reviewer = "operator-reviewer"
+        with db.get_db(db_path) as conn:
+            forge_accounts.save_account(
+                conn, config, Owner("user", "alice"), "gitlab",
+                {"url": "https://git.alice.example", "token": "alice-token"}, actor="alice")
+        envs = {user: self._captured_env(self._task(user_id=user, skill="feeds", skill_args='["list"]'), config)
+                for user in ("alice", "bob")}
+        assert envs["alice"]["GITLAB_TOKEN"] == "alice-token"
+        assert envs["alice"]["GITLAB_URL"] == "https://git.alice.example"
+        assert "GITLAB_TOKEN" not in envs["bob"]
+        for env in envs.values():
+            assert "GITHUB_TOKEN" not in env
+            assert "operator" not in repr(env)
+        config.admin_users = {"bob"}
+        env = self._captured_env(self._task(skill="feeds", skill_args='["list"]'), config)
+        assert "GITLAB_TOKEN" not in env
+
     def test_a_skill_job_gets_the_user_s_timezone(self, db_path, tmp_path):
         from istota import user_profiles
 

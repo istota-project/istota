@@ -40,10 +40,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..credentials.forge_accounts import load_accounts, user_developer, with_forge_accounts
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from .claude_runtime_env import without_claude_runtime_env
-from .developer_scope import DeveloperScope, developer_scope, may_use_operator_account
+from .developer_scope import DeveloperScope, developer_scope
 from .host_paths import ATTACHMENTS_DIR_VAR
 
 if TYPE_CHECKING:
@@ -331,6 +332,10 @@ def build_task_runtime(
     )
 
     developer = developer_scope(config, conn, task.user_id, withheld_scopes)
+    # From here on `config.developer` holds the user's own Git accounts, for every
+    # reader below. Only the private address rule asks what the operator wrote.
+    accounts = {} if developer is None else load_accounts(config, developer.owner, connection=conn)
+    operator_config, config = config, with_forge_accounts(config, accounts)
     cli_mode = process_cli_auth(config)
     env = build_clean_env(config)
     env.update({
@@ -799,13 +804,11 @@ def build_task_runtime(
             began = not c.in_transaction
             if began:
                 c.execute("BEGIN IMMEDIATE")
-            # Bindings are per user and shared by every task, so they follow
-            # the identity gate the settings page uses. A task whose room
-            # withholds `developer` is kept out by the snapshot (`_withheld`),
+            # Bindings are per user and shared by every task, so they follow the
+            # accounts the user has now and not the ones this task holds. A task
+            # that withholds `developer` is kept out by the snapshot (`_withheld`),
             # not by deleting the rows a concurrent task of this user reads.
-            available: set[str] | None = (
-                None if may_use_operator_account(config, c, task.user_id) else set())
-            sync_forge_bindings(c, task.user_id, config.developer, available_names=available)
+            sync_forge_bindings(c, task.user_id, user_developer(c, operator_config, task.user_id))
             # Grants were never consulted with the broker off, so an install
             # turning it on has none. Granting what exists once, as the
             # settings action does, keeps every bound entry usable on its
@@ -899,8 +902,8 @@ def build_task_runtime(
         _net_proxy_ctx = NetworkProxy(
             _net_proxy_sock, allowed_hosts,
             private_hosts=_network_private_hosts(
-                config, authorized_skills, egress_hosts=egress_hosts,
-                private_grants=private_grants,
+                operator_config, authorized_skills, egress_hosts=egress_hosts,
+                private_grants=private_grants, forge_accounts=accounts,
             ),
             max_connections=config.security.network_proxy_max_connections,
             refusal_log=egress_log if egress_hosts is not None else None,
@@ -942,7 +945,7 @@ def build_task_runtime(
         sandbox_env = write_trust_bundle(authority, control_dir / "trust")
         if _net_proxy_ctx is not None:
             from istota.credentials.broker.intercept import Broker
-            _net_proxy_ctx.broker = Broker(config, task.id, task.user_id, authority)
+            _net_proxy_ctx.broker = Broker(config, task.id, task.user_id, authority, accounts)
         else:
             logger.warning("Credential broker enabled without a network proxy: placeholders cannot authenticate")
         if not effective_sandboxing(config):

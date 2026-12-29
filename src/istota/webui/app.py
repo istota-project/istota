@@ -19602,8 +19602,8 @@ def _validate_grant_payload(conn, username: str, payload) -> dict:
 def _credential_settings(username: str, action="list", name="", payload=None):
     """Read metadata or edit the signed-in user's grants in one transaction.
 
-    The list takes the write lock only when the forge configuration changed
-    since its bindings were stored, or the one-time grant of readable
+    The list takes the write lock only when the user's Git accounts changed
+    since their bindings were stored, or the one-time grant of readable
     credentials has not run.
     """
     from istota import db
@@ -19611,23 +19611,20 @@ def _credential_settings(username: str, action="list", name="", payload=None):
     from istota.credentials import local as local_credentials
     from istota.credentials import names as secrets_vault
     from istota.credentials.broker import bindings, grants
-    from istota.sandbox.developer_scope import may_use_operator_account
+    from istota.credentials.forge_accounts import user_developer
 
     if _config is None or not _config.db_path:
         raise HTTPException(status_code=503, detail="config not loaded")
     with db.get_db(_config.db_path) as conn:
-        # Config tokens are not per-user vault entries, and must not appear for
-        # a user who may not use them.
-        available = None if may_use_operator_account(_config, conn, username) else set()
         # Asked before the transaction: one that began as a read cannot wait for
         # the write lock.
         due = _config.security.credential_broker.enabled and grants.readable_grant_due(conn, username)
         if action == "list" and not due and bindings.forge_bindings_stored(
-                conn, username, _config.developer, available_names=available):
+                conn, username, user_developer(conn, _config, username)):
             conn.execute("BEGIN")
         else:
             conn.execute("BEGIN IMMEDIATE")
-            bindings.sync_forge_bindings(conn, username, _config.developer, available_names=available)
+            bindings.sync_forge_bindings(conn, username, user_developer(conn, _config, username))
         if action == "list" and due:
             # Before the page shows the credential as having no access.
             grants.grant_readable_existing(conn, username)

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .assignments.prompt import WakePrompt as AssignmentWakePrompt
     from .brain import BrainResult
     from .brain._types import HarnessSpec
+    from .credentials.forge_accounts import ForgeAccount
     from .rooms.scopes import Reach
 
 from . import db
@@ -4808,6 +4809,7 @@ def _network_private_hosts(
     authorized_skills: list[str],
     egress_hosts: frozenset[str] | None = None,
     private_grants: frozenset[str] = frozenset(),
+    forge_accounts: "Mapping[str, ForgeAccount] | None" = None,
 ) -> set[str]:
     """The allowlisted names the proxy lets reach a private address.
 
@@ -4818,8 +4820,13 @@ def _network_private_hosts(
     So must a user's grant, unless it names a host the operator also wrote or
     ``private_grants`` holds it (``_egress_grants_in_force``). A limited task
     keeps Nextcloud whatever its skills, as its list does.
+
+    ``config`` is the operator's, never one with a user's Git accounts in it. An
+    address in ``forge_accounts`` is a user's, so it needs the ``developer`` grant
+    in ``[private_hosts]``, now and not only at the save.
     """
-    from .sandbox.net_guard import normal_host
+    from .sandbox.net_guard import is_listed, normal_host
+    from .sandbox.service_http import host_of
 
     url_skills = list(authorized_skills) if egress_hosts is None else [*authorized_skills, "nextcloud"]
     entries = [*config.security.network.extra_hosts,
@@ -4832,6 +4839,10 @@ def _network_private_hosts(
         if host:
             names.add(normal_host(host))
     names.update(private_grants)
+    if egress_hosts is None:
+        for account in (forge_accounts or {}).values():
+            if account.readable and is_listed(host_of(account.url), config.developer.private_hosts):
+                names.add(host_of(account.url))
     return names
 
 
@@ -7754,6 +7765,7 @@ def room_card(
     withheld_scopes: "frozenset[str] | set[str] | None",
     room_cli_available: bool,
     correspondent_line: str = "",
+    development: bool = False,
 ) -> str:
     """The room card (multiplayer D7): who reads this room and whom the bot serves.
 
@@ -7880,6 +7892,8 @@ def room_card(
             )
             if readers.guests > 0 or task.audience == "mixed":
                 lines.append("A guest reads this room.")
+    if development and not guest_turn:
+        lines.append(f"Development work here uses {principal}'s own Git account and copy of the code.")
 
     if ack:
         lines.append(speech_gate.ACK_TASK_LINE)
@@ -8394,6 +8408,9 @@ def build_prompt(
         withheld_scopes=card_withheld,
         room_cli_available=cli_skill_names is None or "room" in cli_skill_names,
         correspondent_line=correspondent_line,
+        # From the task's whole withheld set: a limited job has no development.
+        development=withheld_scopes is not None and developer_scope(
+            config, conn, task.user_id, withheld_scopes) is not None,
     )
 
     # Between emissaries and persona, and skipped with them, so neutral output

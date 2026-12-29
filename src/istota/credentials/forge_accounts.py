@@ -8,6 +8,8 @@ named :data:`IDENTITY` holds the name and email for the owner's commits.
 :func:`load_accounts` the one reader. :func:`with_forge_accounts` puts an
 owner's accounts where the ``[developer]`` account was, so that every reader of
 ``config.developer`` gets theirs or none, and never the operator's.
+:func:`import_operator_accounts` is what is left of that account: one copy of it,
+once, to each person who could use it.
 
 Functions taking a connection write inside the caller's transaction, opening
 one with ``BEGIN IMMEDIATE`` when none is open; the caller commits. No message,
@@ -34,7 +36,7 @@ from istota.sandbox.developer_scope import Owner
 from istota.sandbox.forge_cli import FORGE_GITHUB, FORGE_GITLAB, FORGES
 
 if TYPE_CHECKING:
-    from istota.config import Config
+    from istota.config import Config, DeveloperConfig
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,9 @@ logger = logging.getLogger(__name__)
 #: `developer.<forge>_*` fields, which the overlay fills in or blanks.
 CONNECTABLE = (FORGE_GITLAB, FORGE_GITHUB)
 IDENTITY = "commit_identity"
+
+#: `shared_kv` namespace of the import's markers, one per forge. The `_` keeps tasks out of it.
+IMPORT_NAMESPACE = "_forge_accounts"
 
 _LABELS = {forge.name: forge.label for forge in FORGES}
 #: The `[developer]` fields whose name does not follow from the forge's.
@@ -109,12 +114,14 @@ def _account(owner: Owner, forge: str, sealed: str, level: int = logging.WARNING
     return ForgeAccount(forge=forge, url="", token="", readable=False)
 
 
-def _read_accounts(conn: sqlite3.Connection, owner: Owner) -> dict[str, ForgeAccount]:
+def _read_accounts(
+    conn: sqlite3.Connection, owner: Owner, level: int = logging.WARNING,
+) -> dict[str, ForgeAccount]:
     rows = conn.execute(
         "SELECT name, sealed FROM forge_accounts WHERE owner_kind = ? AND owner_id = ? ORDER BY name",
         (owner.kind, owner.id),
     ).fetchall()
-    return {row[0]: _account(owner, row[0], row[1]) for row in rows if row[0] in CONNECTABLE}
+    return {row[0]: _account(owner, row[0], row[1], level) for row in rows if row[0] in CONNECTABLE}
 
 
 def load_accounts(
@@ -132,13 +139,28 @@ def load_accounts(
         return {}
 
 
-def _live_account(conn: sqlite3.Connection, owner: Owner, forge: str) -> ForgeAccount | None:
-    """One account, for a caller that asks per request: an unreadable row is no WARNING here."""
+def user_developer(conn: sqlite3.Connection, config: Config, user_id: str) -> DeveloperConfig:
+    """``[developer]`` with the user's accounts as they are now, for the binding sync.
+
+    For the user and not for one task: bindings are shared by all of theirs. A database
+    error is raised, since a sync that read no accounts would delete the rows.
+    """
+    accounts = _read_accounts(conn, Owner("user", user_id), logging.DEBUG)
+    return with_forge_accounts(config, accounts).developer
+
+
+def _live_row(conn: sqlite3.Connection, owner: Owner, name: str) -> str | None:
     row = conn.execute(
         "SELECT sealed FROM forge_accounts WHERE owner_kind = ? AND owner_id = ? AND name = ?",
-        (owner.kind, owner.id, forge),
+        (owner.kind, owner.id, name),
     ).fetchone()
-    return None if row is None else _account(owner, forge, row[0], logging.DEBUG)
+    return None if row is None else row[0]
+
+
+def _live_account(conn: sqlite3.Connection, owner: Owner, forge: str) -> ForgeAccount | None:
+    """One account, for a caller that asks per request: an unreadable row is no WARNING here."""
+    sealed = _live_row(conn, owner, forge)
+    return None if sealed is None else _account(owner, forge, sealed, logging.DEBUG)
 
 
 def live_token(conn: sqlite3.Connection, owner: Owner, started: ForgeAccount | None) -> str | None:
@@ -162,15 +184,12 @@ def commit_identity(
 
     try:
         with db.get_db_if_present(config.db_path, connection) as conn:
-            row = None if conn is None else conn.execute(
-                "SELECT sealed FROM forge_accounts WHERE owner_kind = ? AND owner_id = ? AND name = ?",
-                (owner.kind, owner.id, IDENTITY),
-            ).fetchone()
+            sealed = None if conn is None else _live_row(conn, owner, IDENTITY)
     except (sqlite3.Error, OSError) as exc:
         logger.error("commit identity could not be read, none used owner=%s:%s error=%s",
                      owner.kind, owner.id, type(exc).__name__)
         return None
-    value = _unsealed(owner, IDENTITY, row[0]) if row is not None else None
+    value = _unsealed(owner, IDENTITY, sealed) if sealed is not None else None
     if value is None or not (value.get("name") and value.get("email")):
         return None
     return CommitIdentity(str(value["name"]), str(value["email"]))
@@ -279,19 +298,24 @@ def _delete(conn: sqlite3.Connection, owner: Owner, name: str) -> bool:
     ).rowcount > 0
 
 
-def _account_changed(
-    conn: sqlite3.Connection, config: Config, owner: Owner, forge: str, *, change: str, actor: str,
-) -> None:
+def _bind_and_grant(conn: sqlite3.Connection, config: Config, owner: Owner, forge: str) -> None:
     """What follows a written or deleted account, in the same transaction.
 
     Grants are to a user's rooms, so a group's account has none. A deleted
     account keeps its grant, for when the user connects again.
     """
-    if owner.kind == "user":
-        account = _live_account(conn, owner, forge)
-        overlaid = with_forge_accounts(config, {forge: account} if account else {})
-        sync_forge_binding(conn, owner.id, overlaid.developer, f"forge.{forge}")
-        grant_if_undecided(conn, owner.id, f"forge.{forge}")
+    if owner.kind != "user":
+        return
+    account = _live_account(conn, owner, forge)
+    overlaid = with_forge_accounts(config, {forge: account} if account else {})
+    sync_forge_binding(conn, owner.id, overlaid.developer, f"forge.{forge}")
+    grant_if_undecided(conn, owner.id, f"forge.{forge}")
+
+
+def _account_changed(
+    conn: sqlite3.Connection, config: Config, owner: Owner, forge: str, *, change: str, actor: str,
+) -> None:
+    _bind_and_grant(conn, config, owner, forge)
     logger.info("forge_account_%s owner=%s:%s forge=%s by=%s", change, owner.kind, owner.id, forge, actor)
 
 
@@ -396,3 +420,71 @@ def forget_owner(conn: sqlite3.Connection, owner: Owner) -> dict[str, int]:
         (owner.kind, owner.id),
     ).fetchall()]
     return dict.fromkeys(names, 1)
+
+
+# --- the operator's account, once ---------------------------------------------
+
+
+def _import_recipients(config: Config) -> list[str]:
+    """Who could use the token in ``[developer]``: admins in tasks, forge users in their devbox."""
+    return [user for user in config.users
+            if config.is_admin(user) or user in config.devbox.forge_users]
+
+
+def _operator_account(config: Config, forge: str) -> dict[str, str]:
+    """The account in ``[developer]`` as a row holds one. TOML can give a number for a name."""
+    developer = config.developer
+    return {
+        "url": _spelling(getattr(developer, f"{forge}_url")),
+        "token": str(getattr(developer, f"{forge}_token") or ""),
+        "username": str(getattr(developer, f"{forge}_username") or ""),
+        "default_owner": str(getattr(developer, _OWNER_FIELD[forge]) or ""),
+        "reviewer": str(getattr(developer, f"{forge}_reviewer") or ""),
+    }
+
+
+def import_operator_accounts(conn: sqlite3.Connection, config: Config) -> list[str]:
+    """Copy each ``[developer]`` account once to the people who could use it. Returns the forges done.
+
+    ``config`` is the operator's, with every user known. One transaction and one
+    marker per forge. The marker is permanent, so an account somebody disconnects
+    does not come back. Without one the next start tries again: no master key, no
+    recipient, development off, an address the broker cannot bind, or a failure,
+    which is logged here and leaves nothing of that forge behind.
+    """
+    from istota import db
+
+    if not config.developer.enabled or not store.secret_key_available():
+        return []
+    recipients = _import_recipients(config)
+    if not recipients:
+        return []
+    done = []
+    for forge in CONNECTABLE:
+        account = _operator_account(config, forge)
+        marker = f"imported:{forge}"
+        if not account["token"] or db.shared_kv_get(conn, IMPORT_NAMESPACE, marker):
+            continue
+        if _authority(account["url"]) is None:
+            logger.warning("forge_account_not_imported forge=%s: developer.%s_url is not an https address "
+                           "with a valid host, so its token is used by nobody", forge, forge)
+            continue
+        written = []
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for user in recipients:
+                owner = Owner("user", user)
+                if _live_row(conn, owner, forge) is not None:
+                    continue
+                _write(conn, owner, forge, account, "import")
+                _bind_and_grant(conn, config, owner, forge)
+                written.append(user)
+            db.shared_kv_set(conn, IMPORT_NAMESPACE, marker, ",".join(written), "daemon")
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001 - the daemon starts without it
+            conn.rollback()
+            logger.error("forge_account_import_failed forge=%s error=%s", forge, type(exc).__name__)
+            continue
+        logger.info("forge_accounts_imported forge=%s users=%s", forge, ",".join(written) or "-")
+        done.append(forge)
+    return done

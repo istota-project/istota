@@ -99,7 +99,7 @@ A skill may use a credential when that credential exists for this user, whether 
 
 `istota-credential env <VAR>` asks the proxy for one value. While the credential broker enforces reveal, which is the default, every such request is refused. The reason is `credential_brokered` for a value the task could otherwise have, and `not_authorized_credential` or `credential_not_present` for the others.
 
-With `[security.credential_broker] enforce_reveal = false`, a task can ask by name for the Karakeep, Tumblr, ntfy, Monarch and Google values above when they exist for its user, and an admin's task for the forge tokens. These are refused either way:
+With `[security.credential_broker] enforce_reveal = false`, a task can ask by name for the Karakeep, Tumblr, ntfy, Monarch and Google values above when they exist for its user, and the forge tokens of that user's own Git accounts. These are refused either way:
 
 - the bot's own mailbox, calendar, contacts and Nextcloud passwords
 - `ISTOTA_SECRET_KEY`, the master key, which no skill command's environment holds either

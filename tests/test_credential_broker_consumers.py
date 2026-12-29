@@ -113,14 +113,17 @@ broker = tls_broker
 
 
 @pytest.fixture
-def forge_clients(broker, tmp_path):
+def forge_clients(broker, tmp_path, monkeypatch, request):
+    """git and the CLIs of a task whose user has one account, at the broker's server."""
     import shutil
     import socket
     import sys
     import time
     from istota import db
     from istota.credentials.broker import ca, grants
-    from istota.credentials.broker.bindings import sync_forge_bindings
+    from istota.credentials.broker.intercept import Broker
+    from istota.credentials.forge_accounts import Owner, load_accounts, save_account, with_forge_accounts
+    from istota.sandbox import service_http
     from istota.sandbox.network_proxy import write_bridge_script
     from tests.test_developer_shims import _Ctx
     from istota.skills.developer import setup_env
@@ -128,22 +131,22 @@ def forge_clients(broker, tmp_path):
     config.developer.enabled = True
     config.developer.repos_dir = str(tmp_path / "repos")
     config.devbox.enabled = False
-    config.developer.gitlab_username = "oauth2"
-    for forge, binary in (("gitlab", "glab"), ("github", "gh")):
-        setattr(config.developer, forge + "_url", "https://" + host)
-        setattr(config.developer, forge + "_token", "fixture-forge-password")
+    for binary in ("glab", "gh"):
         setattr(config.developer, binary + "_bin_path", shutil.which(binary) or "/missing")
+    monkeypatch.setattr(service_http, "_resolver", lambda: lambda name, port: [])
+    alice = Owner("user", "alice")
+    forge = "github" if request.node.callspec.params.get("binary") == "gh" else "gitlab"
     with db.get_db(config.db_path) as conn:
-        sync_forge_bindings(conn, "alice", config.developer)
-        for forge in ("gitlab", "github"):
-            grants.put_grant(conn, "alice", "forge." + forge)
+        save_account(conn, config, alice, forge,
+                     {"url": "https://" + host, "token": "fixture-forge-password"}, actor="alice")
         task_id = db.create_task(conn, user_id="alice", prompt="test", source_type="talk", conversation_token="room-a")
     with db.get_db(config.db_path) as conn:
         grants.ensure_credential_grants(conn, task_id, "alice")
-    proxy.broker.task_id = task_id
+    accounts = load_accounts(config, alice)
+    proxy.broker = Broker(config, task_id, "alice", authority, accounts)
     temp = tmp_path / "client"
     temp.mkdir()
-    env = setup_env(_Ctx(config, temp))
+    env = setup_env(_Ctx(with_forge_accounts(config, accounts), temp))
     env.pop("ISTOTA_PATH_PREPEND", None)
     env.update(PATH=os.environ["PATH"], HOME=str(temp), GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     env.update(ca.write_trust_bundle(authority, tmp_path / "trust"))

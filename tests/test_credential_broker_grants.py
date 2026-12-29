@@ -162,23 +162,6 @@ def test_task_retention_explicitly_removes_snapshots(database):
         assert conn.execute("SELECT count(*) FROM credential_task_grants").fetchone()[0] == 0
 
 
-def test_forge_uses_live_config_on_every_check(database):
-    from istota.config import Config, DeveloperConfig
-    from istota.credentials.broker.bindings import sync_forge_bindings
-    developer = DeveloperConfig(enabled=True, github_token="fixture-token")
-    config = Config(developer=developer)
-    with db.get_db(database) as conn:
-        sync_forge_bindings(conn, "alice", developer)
-        grants.put_grant(conn, "alice", "forge.github")
-        identifier = task(conn)
-    with db.get_db(database) as conn:
-        grants.ensure_credential_grants(conn, identifier, "alice")
-        args = (conn, identifier, "alice", "forge.github", "api.github.com", "authorization")
-        assert grants.check_credential_grant(*args, config=config) is None
-        developer.github_token = ""
-        assert grants.check_credential_grant(*args, config=config) == "credential_not_bound"
-
-
 def test_deleted_credential_cannot_inherit_a_previous_grant(database):
     with db.get_db(database) as conn:
         grants.put_grant(conn, "alice", "portal")
@@ -400,10 +383,10 @@ class TestTheCheckOfAUsersOwnForge:
             grants.ensure_credential_grants(conn, identifier, "bob")
         started = with_forge_accounts(forge_config, load_accounts(forge_config, Owner("user", "bob")))
 
-        def check_own(conn, *, config=started, own_accounts=True, host="gitlab.example"):
+        def check_own(conn, *, config=started, host="gitlab.example"):
             return grants.check_credential_grant(
                 conn, identifier, "bob", "forge.gitlab", host, "authorization",
-                config=config, own_accounts=own_accounts)
+                config=config)
         return check_own
 
     def test_the_permission_is_asked_live(self, database, check_own):
@@ -419,10 +402,6 @@ class TestTheCheckOfAUsersOwnForge:
         with db.get_db(database) as conn:
             assert check_own(conn, config=with_forge_accounts(forge_config, {})) == "credential_changed"
             assert check_own(conn, config=None) == "credential_not_granted"
-
-    def test_the_operators_account_stays_with_admins(self, database, forge_config, check_own):
-        with db.get_db(database) as conn:
-            assert check_own(conn, config=forge_config, own_accounts=False) == "credential_not_granted"
 
 
 def test_the_brokers_forge_names_are_the_forges_one_can_connect():

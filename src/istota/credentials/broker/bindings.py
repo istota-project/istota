@@ -157,7 +157,10 @@ def daemon_only_refusal(conn, user_id, name):
 
 
 def forge_bindings(developer):
-    """Deployment tokens retain their config values and have a separate namespace."""
+    """The bindings of the accounts in ``developer``, which is never the operator's own section.
+
+    ``credentials.forge_accounts`` puts a user's accounts in its place.
+    """
     result = {}
     for name, forge in FORGE_CREDENTIALS.items():
         if not getattr(developer, forge + "_token"):
@@ -169,19 +172,12 @@ def forge_bindings(developer):
     return result
 
 
-def _wanted_forge_bindings(developer, available_names):
-    bindings = forge_bindings(developer)
-    if available_names is not None:
-        bindings = {name: binding for name, binding in bindings.items() if name in available_names}
-    return bindings
-
-
-def forge_bindings_stored(conn, user_id, developer, *, available_names=None):
+def forge_bindings_stored(conn, user_id, developer):
     """Whether ``sync_forge_bindings`` would change nothing. Only reads."""
     wanted = {
         name: (json.dumps(binding["hosts"]), json.dumps(binding["headers"]), int(binding["revealable"]),
                binding.get("kind", "value"), name)
-        for name, binding in _wanted_forge_bindings(developer, available_names).items()
+        for name, binding in forge_bindings(developer).items()
     }
     # Compared as stored, so a row that is no longer JSON differs and is replaced.
     stored = {
@@ -192,10 +188,10 @@ def forge_bindings_stored(conn, user_id, developer, *, available_names=None):
     return stored == wanted
 
 
-def sync_forge_bindings(conn, user_id, developer, *, available_names=None):
+def sync_forge_bindings(conn, user_id, developer):
     """Caller owns the transaction."""
-    bindings = _wanted_forge_bindings(developer, available_names)
-    if forge_bindings_stored(conn, user_id, developer, available_names=available_names):
+    bindings = forge_bindings(developer)
+    if forge_bindings_stored(conn, user_id, developer):
         return bindings
     conn.execute("DELETE FROM credential_bindings WHERE user_id=? AND source='config'",
                  (user_id,))

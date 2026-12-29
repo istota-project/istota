@@ -129,7 +129,8 @@ class TestTheSeamsAgree:
         assert runtime.developer.root == tree
         assert runtime.env["DEVELOPER_REPOS_DIR"] == str(tree)
         assert runtime.env["XDG_CACHE_HOME"] == str(cache)
-        assert runtime.proxy_ctx.credential_env["GITLAB_TOKEN"] == "fixture-token"
+        # The token in `[developer]` is nobody's, an admin included.
+        assert "fixture-token" not in repr((runtime.env, runtime.proxy_ctx.credential_env))
         assert binds.index(str(tree)) > binds.index(str(cache))
         assert str(tree) in write and str(cache) not in write
 
@@ -189,12 +190,10 @@ class TestTheSeamsAgree:
         assert list(Path(repos).iterdir()) == []
 
 
-def test_only_the_developer_skill_marks_a_variable_admin_only():
-    """`admin_only` on a variable reads the developer scope, not the admin list."""
+def test_no_bundled_skill_marks_a_variable_admin_only():
+    """It reads the developer scope besides the admin list, which only a skill about code wants."""
     index = load_skill_index(Path("config/skills"), SRC / "skills")
-    assert {n for n, meta in index.items() if any(s.admin_only for s in meta.env_specs)} == {
-        "developer",
-    }
+    assert not [n for n, meta in index.items() if any(s.admin_only for s in meta.env_specs)]
 
 
 def _names_development(node: ast.AST) -> bool:

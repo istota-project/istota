@@ -29,7 +29,7 @@ import h11
 from istota import db
 from istota.credentials import store as secrets_store
 from istota.credentials.forge_accounts import ForgeAccount, live_token, with_forge_accounts
-from istota.sandbox.developer_scope import Owner, may_develop, may_use_operator_account
+from istota.sandbox.developer_scope import Owner, may_develop
 from istota.sandbox.network_proxy import (
     REQUEST_DEADLINE_SECONDS, UpstreamRefused, checked_connection,
 )
@@ -59,24 +59,22 @@ class Broker:
     task_id: int
     user_id: str
     authority: ca.Authority
-    #: The user's Git accounts as the task started, by forge. Given, they are the only ones:
-    #: a forge missing here is refused. None is the operator's ``[developer]`` account.
-    forge_accounts: Mapping[str, ForgeAccount] | None = None
+    #: The user's Git accounts as the task started, by forge. A forge missing here is refused.
+    forge_accounts: Mapping[str, ForgeAccount]
 
     def __post_init__(self):
-        if self.forge_accounts is not None:
-            self.config = with_forge_accounts(self.config, self.forge_accounts)
+        self.config = with_forge_accounts(self.config, self.forge_accounts)
 
     def covers(self, host):
         # The stored binding follows an account that is moved or disconnected. The host the task
         # started with stays intercepted, so that its requests are refused and not sent on.
-        started = None if self.forge_accounts is None else forge_bindings(self.config.developer)
+        started = forge_bindings(self.config.developer)
         with db.get_db(self.config.db_path) as conn:
             for row in conn.execute(
                 "SELECT name FROM credential_task_grants WHERE task_id=? AND user_id=?",
                 (self.task_id, self.user_id),
             ):
-                if started is not None and row[0] in FORGE_CREDENTIALS:
+                if row[0] in FORGE_CREDENTIALS:
                     binding = started.get(row[0])
                 else:
                     binding = get_entry_binding(conn, self.user_id, row[0])
@@ -215,10 +213,6 @@ def forge_secret(conn, broker, name):
     address is not the one the task started with.
     """
     forge = FORGE_CREDENTIALS[name]
-    if broker.forge_accounts is None:
-        if not may_use_operator_account(broker.config, conn, broker.user_id):
-            raise Refused("credential_not_granted")
-        return getattr(broker.config.developer, forge + "_token")
     if not may_develop(broker.config, conn, broker.user_id):
         raise Refused("credential_not_granted")
     token = live_token(conn, Owner("user", broker.user_id), broker.forge_accounts.get(forge))
@@ -252,7 +246,6 @@ def _headers(broker, request, host):
                 reason = check_credential_grant(
                     conn, broker.task_id, broker.user_id, name, host,
                     header.decode("ascii"), config=broker.config,
-                    own_accounts=broker.forge_accounts is not None,
                 )
                 if reason:
                     raise Refused(reason)
