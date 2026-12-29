@@ -555,6 +555,7 @@ _KNOWN = {
     # The poller moves its cursor over every mail and skips the bot's own.
     "transport/email/inbound.py": None,
     "transport/email/held_attachments.py": None,  # a mail the user approved
+    "mail/aliases.py": {"reply_to"},              # asks through `without_sign_in_mail`
     "mail/watch.py": {"_gmail_seen"},             # headers; `read_full` asks
     "mail/gmail_api.py": {"message_id_header"},   # one header of a sent mail
     "cli.py": None,                               # the operator's terminal

@@ -32,7 +32,7 @@ import json
 import logging
 import os
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.utils import getaddresses
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -151,10 +151,13 @@ class OutboundDraft:
     account_backend: str | None = None
     # The Gmail thread a Gmail reply or forward goes out on; None otherwise.
     gmail_thread_id: str | None = None
+    # The address at the bot's domain this leaves from; None for `bot_email`.
+    from_addr: str | None = None
 
     @property
     def from_line(self) -> str | None:
-        """``Label (address)`` for an account draft, ``None`` for the bot box.
+        """``Label (address)`` for an account draft, the address for one that
+        leaves the bot box under another, ``None`` for the bot box as itself.
 
         Deleting an account discards its pending drafts, so an account draft
         with no account is one whose account went while it was being sent.
@@ -162,7 +165,7 @@ class OutboundDraft:
         if self.account_backend == GMAIL_BACKEND:
             return "your Gmail account"
         if self.account_id is None:
-            return None
+            return self.from_addr
         # Both columns are NOT NULL, so NULL from the join means no row.
         if self.account_label is None:
             return "a mail account that has been removed"
@@ -298,6 +301,7 @@ def _row(row: sqlite3.Row) -> OutboundDraft:
         account_address=row["account_address"],
         account_backend=row["account_backend"],
         gmail_thread_id=row["gmail_thread_id"],
+        from_addr=row["from_addr"],
     )
 
 
@@ -322,6 +326,7 @@ def hold(
     account_id: int | None = None,
     account_backend: str | None = None,
     gmail_thread_id: str | None = None,
+    from_addr: str | None = None,
 ) -> int:
     """Record a held draft and return its id.
 
@@ -329,6 +334,8 @@ def hold(
     ``None`` for the bot box. :func:`release` re-checks it. ``account_backend``
     is ``"gmail_api"`` for the Gmail account, which has no ``account_id``;
     ``gmail_thread_id`` is the Gmail thread such a draft is released on.
+    ``from_addr`` is the address a bot-box draft leaves from, ``None`` for
+    ``bot_email``; the send seam settled it, and release asks again.
 
     Everything needed to send later is stored now. See the module docstring for
     why the threading headers in particular are snapshotted rather than
@@ -348,6 +355,8 @@ def hold(
         raise DraftError(f"unknown account backend {account_backend!r}")
     if account_backend is not None and account_id is not None:
         raise DraftError("a Gmail draft names no connected account row")
+    if from_addr is not None and (account_id is not None or account_backend is not None):
+        raise DraftError("an account's draft leaves from the account's own address")
     if gmail_thread_id is not None:
         from istota.mail.gmail_api import GMAIL_ID
         if account_backend != GMAIL_BACKEND:
@@ -362,8 +371,8 @@ def hold(
             to_addrs, cc_addrs, bcc_addrs,
             subject, body, html, in_reply_to, "references", reply_to,
             attachments, origin_target, hold_reason, account_id, account_backend,
-            gmail_thread_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            gmail_thread_id, from_addr
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (
@@ -375,7 +384,7 @@ def hold(
             in_reply_to, references, reply_to,
             json.dumps(list(attachments or [])),
             origin_target, hold_reason or "", account_id, account_backend,
-            gmail_thread_id,
+            gmail_thread_id, from_addr,
         ),
     )
     return cursor.fetchone()[0]
@@ -403,6 +412,8 @@ def review_digest(draft: OutboundDraft) -> str:
         shown["account_backend"] = draft.account_backend
     if draft.gmail_thread_id is not None:
         shown["gmail_thread_id"] = draft.gmail_thread_id
+    if draft.from_addr is not None:
+        shown["from_addr"] = draft.from_addr
     encoded = json.dumps(shown, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -840,6 +851,9 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     account deleted, turned off, downgraded to read or missing its password is
     a `DraftError` and the draft stays pending. It writes no `sent_emails` row
     and registers no thread, since nothing polls that mailbox for the reply.
+    A bot-box draft with a ``from_addr`` is re-checked by `mail.send.deliver`,
+    since the alias may have been turned off while the draft waited: a refusal
+    there puts the draft back to pending and is a `DraftError` with its reason.
     **A draft whose ``account_backend`` is ``gmail_api``** goes out through
     Gmail the same way, re-checked by `_gmail_sender`, and its To and Cc are
     granted on the Gmail thread Gmail sent it on.
@@ -859,7 +873,7 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
 
     with db.get_db(config.db_path) as conn:
         current = conn.execute(
-            "SELECT user_id, account_id, account_backend, status FROM outbound_drafts "
+            "SELECT user_id, account_id, account_backend, from_addr, status FROM outbound_drafts "
             "WHERE id = ?",
             (draft_id,),
         ).fetchone()
@@ -884,6 +898,10 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
             # Reads as a config error, not a transient send failure.
             raise DraftError("email sending is not configured on this instance")
         sender = mail_send.bot_sender(email_config)
+        if current is not None and current["from_addr"]:
+            # The send seam asks again whether it may be: an alias can be
+            # turned off while the draft waits.
+            sender = replace(sender, from_addr=current["from_addr"])
     elif current["status"] == STATUS_PENDING:
         # The account may have been turned off, downgraded to read or lost
         # its password since the hold.
@@ -1022,6 +1040,8 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
             config, user_id=draft.user_id, sender=sender, mail=mail,
             origin="approved", limited=False, task_id=draft.task_id,
         )
+        if isinstance(sent, mail_send.Refused):
+            raise DraftError(sent.message)
     except Exception:
         _revert("send failed")
         raise

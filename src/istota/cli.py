@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import smtplib
 import sqlite3
 import sys
 from pathlib import Path
@@ -1791,6 +1792,7 @@ def cmd_alias_show(args):
     with db.get_db(config.db_path) as conn:
         a = _alias_at(conn, args.alias)
         domains = aliases.sender_domains(conn, a.user_id).get(a.id, [])
+        sent_count, sent = aliases.list_sent(conn, a)
     for name, value in (
         ("alias", a.alias), ("user", a.user_id), ("service", a.service), ("label", a.label),
         ("purpose", a.purpose), ("status", a.status), ("created", a.created_at),
@@ -1802,6 +1804,49 @@ def cmd_alias_show(args):
     print("sender domains:" if domains else "sender domains: none")
     for domain in domains:
         print(visible_line(f"  {domain}"))
+    print(f"sent as it: {sent_count or 'none'}")
+    for row in sent:
+        print(visible_line(f"  {row['sent_at']} UTC  to {row['to_addr'] or 'unknown'}  {row['subject'] or ''}"))
+    if sent_count > len(sent):
+        print(f"  and {sent_count - len(sent)} earlier")
+
+
+def cmd_alias_reply(args):
+    """Answer a filed mail as its alias, under its owner's approval policy."""
+    from dataclasses import replace
+
+    from istota.mail import aliases, send as mail_send
+    from istota.mail.support import get_email_config
+
+    config = _alias_config(args)
+    body = args.body if args.body is not None else Path(args.body_file).read_text()
+    if not body.strip():
+        _alias_fail("the reply has no text")
+    try:
+        with db.get_db(config.db_path) as conn:
+            user_id = aliases.message_owner(conn, args.message)
+            alias, mail = aliases.reply_to(conn, config, user_id or "", args.message, body=body)
+        result = mail_send.deliver(
+            config, user_id=alias.user_id, mail=mail, origin="user", limited=False,
+            sender=replace(mail_send.bot_sender(get_email_config(config)), from_addr=alias.alias),
+        )
+    except aliases.AliasRefused as refused:
+        _alias_fail(refused)
+    except (OSError, smtplib.SMTPException) as e:
+        _alias_fail(f"the mail could not be sent: {e}")
+    if isinstance(result, mail_send.Refused):
+        _alias_fail(f"nothing was sent: {result.message}")
+    if isinstance(result, mail_send.Held):
+        print(f"Held as draft {result.draft_id} for {alias.user_id} to approve.")
+        print("STATE: held")
+        return
+    with db.get_db(config.db_path) as conn:
+        db.record_sent_email(
+            conn, user_id=alias.user_id, message_id=result.message_id, to_addr=", ".join(mail.to),
+            subject=mail.subject, in_reply_to=mail.in_reply_to, references=mail.references,
+        )
+    print(f"Sent from {alias.alias} to {', '.join(mail.to)}.")
+    print("STATE: sent")
 
 
 def cmd_alias_revoke(args):
@@ -6662,6 +6707,12 @@ def build_parser() -> argparse.ArgumentParser:
         alias_verb.add_argument("alias", help="The alias address")
         if verb == "inbox":
             alias_verb.add_argument("-n", "--limit", type=int, default=10, help="Max messages to print")
+    alias_reply = alias_subparsers.add_parser(
+        "reply", help="Answer a mail sent to an alias, from that alias", allow_abbrev=False)
+    alias_reply.add_argument("message", type=int, help="The number `istota alias inbox` prints before it")
+    alias_text = alias_reply.add_mutually_exclusive_group(required=True)
+    alias_text.add_argument("--body", help="The reply")
+    alias_text.add_argument("--body-file", help="Read the reply from a file")
 
     # email
     email_parser = subparsers.add_parser("email", help="Email management")
@@ -7476,6 +7527,7 @@ def _main():
             "revoke": cmd_alias_revoke,
             "restore": cmd_alias_restore,
             "inbox": cmd_alias_inbox,
+            "reply": cmd_alias_reply,
         }
         alias_commands[args.alias_action](args)
     elif args.command == "experimental":

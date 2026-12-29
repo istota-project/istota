@@ -363,6 +363,17 @@ CREATE TABLE IF NOT EXISTS alias_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_alias_messages_alias ON alias_messages(alias_id, received_at);
 
+-- Mail sent from the bot's mailbox under another address than bot_email. The
+-- send seam (`mail/send.py`) writes a row before the mail goes. An answer to one
+-- sent as an alias reaches no thread, room or grant by its Message-ID.
+CREATE TABLE IF NOT EXISTS sent_as (
+    message_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    from_addr TEXT NOT NULL,  -- lowercased: the user's own address, or an alias
+    sent_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sent_as_user ON sent_as(user_id, from_addr);
+
 -- Processed emails (to avoid duplicate processing)
 CREATE TABLE IF NOT EXISTS processed_emails (
     id INTEGER PRIMARY KEY,
@@ -1051,6 +1062,9 @@ CREATE TABLE IF NOT EXISTS outbound_drafts (
     -- The Gmail thread a held Gmail reply or forward goes out on, so release
     -- files it where a direct send would; NULL for every other draft.
     gmail_thread_id TEXT,
+    -- The address at the bot's domain a bot-box draft leaves from; NULL =
+    -- bot_email. Release asks again whether the user may send as it.
+    from_addr TEXT,
     -- Decorative: `PRAGMA foreign_keys` is never enabled on this database, and
     -- `cleanup_old_tasks` prunes tasks at `task_retention_days` (7) while a
     -- draft is designed to outlive that, so `task_id` is *expected* to dangle.

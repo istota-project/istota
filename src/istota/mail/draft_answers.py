@@ -228,11 +228,19 @@ def _subject(draft, r) -> str:
     return flatten(draft.subject or "")[:NOTICE_SUBJECT_CHARS] or r("draft.subject.none")
 
 
+def _from_note(draft, r) -> str:
+    """A line naming the address a bot-box draft leaves from when it is not the
+    bot's own; nothing for any other draft."""
+    from istota.confirmations import flatten
+
+    return "\n" + r("draft.notice.from", address=flatten(draft.from_addr)) if draft.from_addr else ""
+
+
 def single_notice_body(draft, link: str, until: str, *, conn=None, language: str = "en") -> str:
     """The notice for a task that held one draft, which a reply can answer."""
     r = _renderer(conn, language)
     return r("draft.notice.single", recipients=_recipients(draft, r),
-             subject=_subject(draft, r), link=link, until=until)
+             subject=_subject(draft, r), link=link, until=until) + _from_note(draft, r)
 
 
 def multi_notice_body(linked: list[tuple[object, str]], until: str, *, conn=None,
@@ -242,7 +250,7 @@ def multi_notice_body(linked: list[tuple[object, str]], until: str, *, conn=None
     lines = [r("draft.notice.multi_header", count=len(linked))]
     for draft, link in linked:
         lines.append(r("draft.notice.multi_line", id=draft.id, recipients=_recipients(draft, r),
-                       subject=_subject(draft, r), link=link))
+                       subject=_subject(draft, r), link=link) + _from_note(draft, r))
     lines.append(r("draft.notice.multi_footer", until=until))
     return "\n".join(lines)
 
@@ -375,7 +383,7 @@ def link_only_body(draft, link: str, until: str, *, conn=None, language: str = "
     """A link note posted away from the draft's room, which no reply answers."""
     r = _renderer(conn, language)
     return r("draft.notice.link_only", recipients=_recipients(draft, r),
-             subject=_subject(draft, r), link=link, until=until)
+             subject=_subject(draft, r), link=link, until=until) + _from_note(draft, r)
 
 
 def link_note_reference(draft, *, origin: str, answerable: bool) -> str:

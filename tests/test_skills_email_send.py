@@ -83,7 +83,7 @@ def skill_env(monkeypatch, tmp_path):
 def _send(econf, **fields) -> str:
     """Send through the seam's SMTP backend; the Message-ID it reports."""
     result = deliver(
-        Config(), user_id="alice", sender=bot_sender(econf),
+        Config(email=AppEmailConfig(bot_email=econf.bot_email)), user_id="alice", sender=bot_sender(econf),
         mail=OutboundMail(**fields), origin="approved", limited=False,
     )
     return result.message_id
@@ -239,7 +239,7 @@ class TestSend:
         attachment = skill_env._test_attachment
         args = MagicMock(to="a@out.com", subject="S", body="hi", body_file=None,
                          html=False, cc="c@out.com", bcc="d@out.com",
-                         attach=[attachment], reply_to="r@x.com", account=None)
+                         attach=[attachment], reply_to="r@x.com", account=None, send_from=None)
         with patch("istota.skills.email._write_deferred_sent_email"):
             res = cmd_send(args)
         assert res["status"] == "ok"
@@ -310,7 +310,7 @@ class TestSend:
         a concrete identifier the agent can quote (ISSUE-175)."""
         args = MagicMock(to="a@out.com", subject="S", body="hi", body_file=None,
                          html=False, cc=None, bcc=None, attach=None, reply_to=None,
-                         account=None)
+                         account=None, send_from=None)
         with patch("istota.skills.email._write_deferred_sent_email"):
             res = cmd_send(args)
         [sent] = smtp_sent

@@ -286,7 +286,7 @@ def _legs(config: "Config") -> list[_Leg]:
 def _send(config: "Config", econf, legs: list[_Leg], token: str) -> None:
     """Hand each mail to the server, the control first; without it no other
     result would mean anything, so nothing follows when it fails."""
-    from istota.mail.send import OutboundMail, bot_sender, deliver
+    from istota.mail.send import OutboundMail, Refused, bot_sender, deliver
 
     for leg in legs:
         sender = replace(
@@ -294,7 +294,7 @@ def _send(config: "Config", econf, legs: list[_Leg], token: str) -> None:
             from_addr=leg.mail_from or econf.bot_email, envelope_from=leg.envelope_from,
         )
         try:
-            deliver(
+            answer = deliver(
                 config, user_id="", sender=sender,
                 mail=OutboundMail(
                     to=(leg.rcpt,), subject=f"{SUBJECT} {token}", body=_BODY,
@@ -302,7 +302,8 @@ def _send(config: "Config", econf, legs: list[_Leg], token: str) -> None:
                 ),
                 origin="system", limited=False, system_caller="mail_probe",
             )
-            leg.sent = "accepted"
+            # The seam's refusal is Istota's and says nothing about the server.
+            leg.sent = "unsure" if isinstance(answer, Refused) else "accepted"
         except Exception as exc:  # noqa: BLE001 - a refusal is an answer; its text goes nowhere
             leg.sent = "refused" if _refused_for_good(exc) else "unsure"
             leg.refused_recipient = isinstance(exc, smtplib.SMTPRecipientsRefused)
@@ -629,16 +630,19 @@ def _send_as_answer(control: _Leg, header: _Leg, full: _Leg) -> dict:
         said = " It does not say which envelope sender it kept." if (
             "return-path" not in full.seen.headers) else ""
         return {"state": "full", "message": (
-            f"The bot can send from other addresses at the domain, the envelope sender included.{said}"
+            "The bot can send from other addresses at the domain, the envelope sender included: "
+            f'[email] send_as = "full" works here.{said}'
         )}
     if header_ok == "yes":
         return {"state": "header", "message": (
-            "The bot can send with another address as From and its own as the envelope sender. "
+            "The bot can send with another address as From and its own as the envelope sender: "
+            '[email] send_as = "header" works here. '
             + (f"With both changed, {full_why}." if full_ok == "no"
                else f"With both changed it could not be told: {full_why}.")
         )}
     if header_ok == full_ok == "no":
-        return {"state": "off", "message": f"The bot can send only from its own address: {header_why}."}
+        return {"state": "off", "message": (
+            f"The bot can send only from its own address, so leave [email] send_as off: {header_why}.")}
     return {"state": UNKNOWN, "message": (
         "Could not tell whether the bot can send from other addresses: "
         f"{header_why if header_ok == UNKNOWN else full_why}."

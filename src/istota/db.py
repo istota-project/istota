@@ -1031,6 +1031,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # The Gmail thread a held Gmail draft is sent on; NULL otherwise. Strict
     # for the same reason: `hold` writes it on every draft.
     sqlite_util.add_columns(conn, "outbound_drafts", {"gmail_thread_id": "TEXT"})
+    # The address a bot-box draft leaves from; NULL is bot_email. Strict: a
+    # draft whose From was lost would name the bot to the recipient.
+    sqlite_util.add_columns(conn, "outbound_drafts", {"from_addr": "TEXT"})
     _migrate_reserved_mail_slugs(conn)
 
     # Briefing configs: real `output` delivery column (retire-legacy-briefing-
@@ -12042,6 +12045,13 @@ def _migrate_email_aliases(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_alias_messages_alias ON alias_messages(alias_id, received_at)"
     )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS sent_as (
+            message_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, from_addr TEXT NOT NULL,
+            sent_at TEXT DEFAULT (datetime('now'))
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sent_as_user ON sent_as(user_id, from_addr)")
 
 
 def _migrate_notifications(conn: sqlite3.Connection) -> None:
@@ -12779,7 +12789,16 @@ def record_sent_email(
     talk_delivery_token: str | None = None,
     origin_target: str | None = None,
 ) -> int:
-    """Record an outbound email for thread matching."""
+    """Record an outbound email for thread matching.
+
+    One sent as an alias (`mail.aliases.sent_as_alias`) is kept without the
+    room it was asked for in: an answer to it has no thread to go back to,
+    whatever the caller, or a file a task wrote, says.
+    """
+    from istota.mail.aliases import sent_as_alias
+
+    if sent_as_alias(conn, [message_id]):
+        conversation_token = talk_delivery_token = origin_target = None
     cursor = conn.execute(
         """
         INSERT INTO sent_emails

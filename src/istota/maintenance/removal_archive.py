@@ -330,6 +330,7 @@ PERSONAL_TABLES = (
     "signup_emails",
     "signup_tags",
     "alias_messages",
+    "sent_as",
     "email_aliases",
     "speech_gate_decisions",
     "draft_answer_decisions",

@@ -32,12 +32,19 @@ import re
 import secrets
 import sqlite3
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, fields
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
+from typing import TYPE_CHECKING
 
 from istota.config import Config
 from istota.lib.head_tail import head_and_tail
 from istota.sandbox.user_scope import is_scopable_user_id
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from istota.mail.send import OutboundMail
 
 logger = logging.getLogger(__name__)
 
@@ -475,6 +482,91 @@ def get_message(conn: sqlite3.Connection, user_id: str, message_id: int) -> Alia
         (message_id, user_id),
     ).fetchone()
     return AliasMessage(*row) if row else None
+
+
+def record_sent_as(conn: sqlite3.Connection, *, message_id: str, user_id: str, from_addr: str) -> None:
+    """Mark a mail about to leave from ``from_addr``, an address other than the bot's."""
+    conn.execute(
+        "INSERT OR REPLACE INTO sent_as (message_id, user_id, from_addr) VALUES (?, ?, ?)",
+        (message_id, user_id, from_addr),
+    )
+
+
+def drop_sent_as(conn: sqlite3.Connection, message_id: str) -> None:
+    """Take the mark off a mail the server refused."""
+    conn.execute("DELETE FROM sent_as WHERE message_id = ?", (message_id,))
+
+
+def sent_as_alias(conn: sqlite3.Connection, message_ids: Iterable[str]) -> dict[str, int]:
+    """Which of ``message_ids`` left from an alias, whatever its status, each
+    with the alias's id.
+
+    Such a mail starts no thread: its Message-ID is in the hands of a service
+    that knows the alias and nothing else, so an answer naming it places no
+    mail, joins no room and is no reply to the bot or the user.
+    """
+    ids = list(dict.fromkeys(message_ids))
+    found: dict[str, int] = {}
+    for start in range(0, len(ids), 500):
+        some = ids[start:start + 500]
+        found.update(conn.execute(
+            "SELECT s.message_id, a.id FROM sent_as s JOIN email_aliases a ON a.alias = s.from_addr "
+            f"WHERE s.message_id IN ({','.join('?' * len(some))})", some,
+        ).fetchall())
+    return found
+
+
+def list_sent(conn: sqlite3.Connection, alias: Alias, *, limit: int = 50) -> tuple[int, list[sqlite3.Row]]:
+    """How many mails left from ``alias``, and the newest: ``sent_at``,
+    ``message_id``, ``to_addr`` and ``subject``, the last two None where the
+    send left no record."""
+    mine = (alias.user_id, alias.alias)
+    total = conn.execute(
+        "SELECT COUNT(*) FROM sent_as WHERE user_id = ? AND from_addr = ?", mine).fetchone()[0]
+    return total, conn.execute(
+        "SELECT s.sent_at, s.message_id, MAX(e.to_addr) AS to_addr, MAX(e.subject) AS subject "
+        "FROM sent_as s LEFT JOIN sent_emails e ON e.message_id = s.message_id AND e.user_id = s.user_id "
+        "WHERE s.user_id = ? AND s.from_addr = ? GROUP BY s.message_id "
+        "ORDER BY s.sent_at DESC, s.rowid DESC LIMIT ?", (*mine, limit),
+    ).fetchall()
+
+
+def reply_to(
+    conn: sqlite3.Connection, config: Config, user_id: str, message_id: int, *,
+    body: str, html: bool = False, attachments: Iterable[Path] = (),
+) -> tuple[Alias, OutboundMail]:
+    """A reply to one of ``user_id``'s filed mails, and the alias it leaves from.
+
+    It goes where the mail asked for replies, else to its sender, and never to
+    an address of Istota's own, which a stranger can put in Reply-To. Nothing
+    of the mail but its subject and ids is in it. Whether the alias may still
+    be sent as is the send seam's to say.
+    """
+    from istota.mail.ownership import is_bot_address
+    from istota.mail.send import OutboundMail
+    from istota.skills.email import reply_subject
+
+    message = get_message(conn, user_id, message_id)
+    alias = get_own_alias_by_id(conn, user_id, message.alias_id) if message else None
+    if message is None or alias is None or not without_sign_in_mail(conn, [message]):
+        raise AliasRefused("not_found", "none of your aliases has a mail with that id")
+    to = next((
+        address for _, address in getaddresses([message.reply_to or "", message.sender_email])
+        if re.fullmatch(r"[^\s@<>,;]+@[^\s@<>,;]+", address) and not is_bot_address(config, address)
+    ), None)
+    if to is None:
+        raise AliasRefused("no_address", "that mail names no address a reply could go to")
+    return alias, OutboundMail(
+        to=(to,), subject=reply_subject(message.subject or ""), body=body, html=html,
+        attachments=tuple(attachments), in_reply_to=message.message_id,
+        references=" ".join(filter(None, (message.references, message.message_id))) or None,
+    )
+
+
+def message_owner(conn: sqlite3.Connection, message_id: int) -> str | None:
+    """Whose filed mail this is, for the operator's command alone."""
+    row = conn.execute("SELECT user_id FROM alias_messages WHERE id = ?", (message_id,)).fetchone()
+    return row[0] if row else None
 
 
 def sender_domains(conn: sqlite3.Connection, user_id: str) -> dict[int, list[str]]:

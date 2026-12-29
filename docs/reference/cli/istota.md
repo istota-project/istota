@@ -446,6 +446,7 @@ istota alias new --service NAME [--user USER] [--purpose notify|discard] [--labe
 istota alias list [--user USER | --all]
 istota alias show    ADDRESS                 # with every domain that wrote to it
 istota alias inbox   ADDRESS [-n N]          # the mail sent to it, newest first
+istota alias reply   MESSAGE (--body TEXT | --body-file FILE)   # answer one, by its number in inbox
 istota alias revoke  ADDRESS                 # mail to it is dropped from now on
 istota alias restore ADDRESS
 ```
@@ -453,6 +454,8 @@ istota alias restore ADDRESS
 An alias is a random address at the bot's domain, made for one service. All of these need [`catchall_domain`](../configuration/messaging.md#emailalias) and refuse without it. `NAME` is lowercase letters, digits, `_` and `-`. `--user` may be left out where there is one user. With `discard`, mail is counted and not kept.
 
 `revoke` ends with `STATE: revoked` or `noop`, and `restore` with `STATE: restored` or `noop`. An alias made for a stored credential is turned off by removing the credential, and both refuse it. `inbox` spells out characters that would act on the terminal.
+
+`reply` writes from the alias to the message's Reply-To address, or to its sender. It needs [`send_as`](../configuration/messaging.md#emailalias) and follows the owner's approval policy. The last line is `STATE: sent`, or `STATE: held` when the mail waits as a draft. `show` lists what was sent as the alias.
 
 ## Connected mail accounts
 

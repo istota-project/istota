@@ -610,7 +610,8 @@ def outbound_gate_off(monkeypatch, tmp_path):
     db.init_db(db_path)
     cfg = Config(
         db_path=db_path,
-        email=EmailConfig(enabled=True, outbound_approval_floor="off"),
+        email=EmailConfig(
+            enabled=True, bot_email="bot@test.com", outbound_approval_floor="off"),
         users={"alice": UserConfig(display_name="Alice")},
     )
     monkeypatch.setattr("istota.config.load_config", lambda *a, **k: cfg)

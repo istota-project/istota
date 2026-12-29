@@ -190,7 +190,7 @@ class TestTheOperatorsGroup:
 
 ALL_VERBS = [
     ("new", "--service", "acme"), ("list",), ("show", "{a}"), ("revoke", "{a}"),
-    ("restore", "{a}"), ("inbox", "{a}"),
+    ("restore", "{a}"), ("inbox", "{a}"), ("reply", "1", "--body", "Thanks"),
 ]
 
 

@@ -484,12 +484,17 @@ def write(
 ALIAS_MAIL_PUSH = (
     "It was kept and starts no task. Your notifications in the web app say who wrote."
 )
+ALIAS_BOUNCE_PUSH = (
+    "A mail server reports on a mail sent from that address. The report was kept, and your "
+    "notifications in the web app show it."
+)
 _ALIAS_NAME_CHARS = 60
 _ALIAS_QUOTE_CHARS = 200
 
 
 def write_alias_mail(
     conn: "sqlite3.Connection", alias: "Alias", message: "AliasMessage", *, sign_in: bool,
+    undelivered: bool = False,
 ) -> "RaiseResult | None":
     """Tell an alias's owner of a mail filed under it.
 
@@ -497,6 +502,8 @@ def write_alias_mail(
     which the bell and the iPhone app show, and never in the alert, which can land
     in a room. ``sign_in`` is mail that
     carries or answers Istota's own sign-in mail: its words go nowhere.
+    ``undelivered`` is a mail server's report on a mail the owner sent as the
+    alias, which says so instead of announcing new mail.
     """
     def quoted(text: str | None) -> str:
         # One line, so that a subject cannot write a second "From:".
@@ -510,14 +517,18 @@ def write_alias_mail(
             f"From: {quoted(message.sender_email) or 'unknown sender'}",
             f"Subject: {quoted(message.subject) or 'none'}",
         ]
-    lines.append(f"Sent to your alias address {alias.alias}. It starts no task.")
+    if undelivered:
+        lines.insert(0, f"A mail sent from your alias address {alias.alias} was not delivered, or not yet.")
+    else:
+        lines.append(f"Sent to your alias address {alias.alias}. It starts no task.")
     return _common.pushing_only(write(
         conn, alias.user_id,
         dedup_key=alias_mail_key(alias.service, message.id),
-        title=f"{name}: new mail to your alias",
+        title=(f"{name}: a mail from your alias could not be delivered" if undelivered
+               else f"{name}: new mail to your alias"),
         body="\n".join(lines), severity="info",
         params={"alias_id": alias.id, "message_id": message.id},
-    ), ALIAS_MAIL_PUSH)
+    ), ALIAS_BOUNCE_PUSH if undelivered else ALIAS_MAIL_PUSH)
 
 
 def merge_param_list(

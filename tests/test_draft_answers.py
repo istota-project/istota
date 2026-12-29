@@ -362,7 +362,7 @@ class TestOpenOffer:
 
 def _draft(**fields):
     base = dict(id=41, to_addrs=["bob@example.com"], cc_addrs=["carol@example.com"],
-                bcc_addrs=["x@example.com"], subject="Dinner", from_line=None)
+                bcc_addrs=["x@example.com"], subject="Dinner", from_line=None, from_addr=None)
     return SimpleNamespace(**{**base, **fields})
 
 

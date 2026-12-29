@@ -45,7 +45,7 @@ from email.utils import getaddresses, parseaddr
 
 from istota import db
 from istota.config import Config, EmailConfig
-from istota.mail.aliases import get_alias_by_address
+from istota.mail.aliases import get_alias_by_address, sent_as_alias
 from istota.mail.probe import is_probe_message
 
 logger = logging.getLogger("istota.mail.ownership")
@@ -148,6 +148,59 @@ def _user_at(config: Config, local: str) -> str | None:
         if user_id is not None and has_bare_address(config, user_id):
             return user_id
     return None
+
+
+def domain_address(email: EmailConfig, address: str | None) -> str | None:
+    """``address`` lowercased when it is a plain address at the bot's domain, else None.
+
+    What a caller sends as is this value and never the one it was given, so
+    nothing a header would read as more than one address gets through.
+    """
+    address = (address or "").strip()
+    local, _, domain = address.lower().rpartition("@")
+    if not address.isascii() or not email.bot_domain or domain != email.bot_domain:
+        return None
+    return f"{local}@{domain}" if _DOT_ATOM.fullmatch(local) else None
+
+
+def may_send_as(config: Config, conn, user_id: str, address: str) -> str | None:
+    """What ``address`` is to ``user_id`` when their mail may leave from it:
+    `USER` for their own address at the bot's domain, `ALIAS` for a live alias
+    of theirs, else None. The bot's own address is not asked about here.
+
+    The domain vouches for whatever stands in From, so all else is nobody's:
+    a revoked alias, another user's, a reserved name, one nobody has. An alias
+    comes first, as in `classify_recipient`: the address is its owner's even
+    when a user of that id is made later.
+    """
+    canonical = domain_address(config.email, address)
+    if not config.email.catchall_domain or canonical is None or user_id not in config.users:
+        return None
+    alias = get_alias_by_address(conn, canonical)
+    if alias is not None:
+        return ALIAS if alias.user_id == user_id and alias.status == "live" else None
+    local = canonical.partition("@")[0]
+    return USER if local == user_id.lower() and _user_at(config, local) == user_id else None
+
+
+def reply_address(
+    config: Config, conn, user_id: str, *, recipient: str | None, listed: Iterable[str],
+) -> str | None:
+    """The address a reply leaves from when it is not the bot's: ``user_id``'s
+    own, where the mail named that one and no other of Istota's.
+
+    ``recipient`` is what decided whose mail it was (`classify_recipient`),
+    ``listed`` its To and Cc. Never an alias: answering as one is asked for.
+    """
+    if config.email.send_as == "off" or not recipient or user_id not in config.users:
+        return None
+    named = {
+        found.user_id if found.kind == USER else found.address
+        for _, address in getaddresses([recipient, *listed])
+        if (found := _domain_recipient(config, TO_CC, address.lower())) is not None
+    }
+    own = f"{user_id.lower()}@{config.email.bot_domain}"
+    return own if named == {user_id} and may_send_as(config, conn, user_id, own) == USER else None
 
 
 def _domain_recipient(config: Config, source: str, address: str) -> Recipient | None:
@@ -398,8 +451,15 @@ def match_thread(conn, email) -> "db.SentEmail | None":
     guards the thread route still applies — the caller drops a matched row whose
     ``user_id`` isn't the resolved user, and an untrusted sender still meets the
     confirmation gate.
+
+    A mail sent as an alias is left out (`aliases.sent_as_alias`): an answer to
+    one is a stranger's mail, wherever it is sent.
     """
-    ref_ids = parse_message_ids(getattr(email, "references", None))
+    ref_ids, irt_ids = (
+        parse_message_ids(getattr(email, name, None)) for name in ("references", "in_reply_to")
+    )
+    as_alias = sent_as_alias(conn, [*ref_ids, *irt_ids])
+    ref_ids, irt_ids = ([i for i in ids if i not in as_alias] for ids in (ref_ids, irt_ids))
     if ref_ids:
         match = db.find_sent_email_by_message_id(conn, ref_ids[-1])
         if match:
@@ -413,7 +473,6 @@ def match_thread(conn, email) -> "db.SentEmail | None":
     # therefore tie-break differently on duplicate `sent_emails.message_id` rows
     # (this one by most recent, the arm above arbitrarily) — deliberate, and
     # noted because it is the kind of asymmetry a later refactor flattens.
-    irt_ids = parse_message_ids(getattr(email, "in_reply_to", None))
     if irt_ids:
         match = db.find_sent_email_by_references(conn, irt_ids)
         if match:
@@ -599,6 +658,14 @@ def _referenced_record(conn, email) -> str | None:
     return None
 
 
+def _answers_alias(conn, email) -> bool:
+    """Whether a mail names one that was sent as an alias."""
+    return bool(sent_as_alias(conn, [
+        message_id for name in ("references", "in_reply_to")
+        for message_id in parse_message_ids(getattr(email, name, None))
+    ]))
+
+
 def _hostless_thread(conn, config: Config, email) -> str | None:
     """Who to file mail under on a thread room whose host is no user: the
     host's id, `db.REMOVED_MAIL_OWNER` where none is left, None off a room."""
@@ -629,9 +696,11 @@ def recorded_owner(config: Config, conn, email) -> str | None:
     next reply on the thread finds a record even when it names only this mail.
     """
     sent = match_thread(conn, email)
+    found = _own_record(conn, email, filing=True) or (sent.user_id if sent else None)
+    if found or _answers_alias(conn, email):
+        return found
     return (
-        _own_record(conn, email, filing=True) or (sent.user_id if sent else None)
-        or _referenced_record(conn, email) or _hostless_thread(conn, config, email)
+        _referenced_record(conn, email) or _hostless_thread(conn, config, email)
     )
 
 
@@ -665,8 +734,9 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
     3. The poll's rules, for mail it has not filed: thread room, plus-address,
        delivery report (by the mail it returns), sender-match, thread-match on
        the bot's own sends.
-    4. The user an earlier mail it names was filed under. Last of the rules
-       that name somebody, since the sender writes those ids.
+    4. Private: an answer to a mail sent as an alias. Else the user an earlier
+       mail it names was filed under. Last of the rules that name somebody,
+       since the sender writes those ids.
     5. Private: a thread room whose host is no user, a plus tag that names none,
        and in catch-all mode all that does not name the bot in To or Cc.
 
@@ -735,6 +805,8 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
         match = match_thread(conn, email)
         if match:
             return match.user_id
+        if _answers_alias(conn, email):
+            return _ALIAS_PRIVATE_OWNER
         recorded = _referenced_record(conn, email) or _hostless_thread(conn, config, email)
         if recorded:
             return still_a_user(recorded)

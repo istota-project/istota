@@ -69,8 +69,9 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from istota import db
 from istota.rooms import policy as room_policy
+from istota.mail.aliases import sent_as_alias
 from istota.mail.ownership import (
-    bot_addressed_in_to, is_bot_address, match_thread, parse_message_ids,
+    bot_addressed_in_to, is_bot_address, match_thread, parse_message_ids, reply_address,
 )
 from .. import participants
 from .._types import ParticipantRef
@@ -128,6 +129,9 @@ class ReplyAll:
     in_reply_to: str | None
     references: str | None
     subject: str
+    #: The user's own address at the bot's domain, where the mail was sent to
+    #: that; None to answer from `bot_email` (`ownership.reply_address`).
+    from_addr: str | None = None
 
 
 def fold(address: str | None) -> str:
@@ -147,6 +151,13 @@ def thread_message_ids(email) -> list[str]:
             if mid not in ids:
                 ids.append(mid)
     return ids
+
+
+def _thread_ids(conn, email) -> list[str]:
+    """`thread_message_ids` less the mail sent as an alias, which is on no thread."""
+    ids = thread_message_ids(email)
+    as_alias = sent_as_alias(conn, ids)
+    return [mid for mid in ids if mid not in as_alias]
 
 
 def thread_room_token(root: str) -> str:
@@ -213,12 +224,13 @@ def find_thread_room(conn, config: "Config", email) -> ThreadRoom | None:
     A thread whose room was deleted while the bot was switched off in it is
     found too, marked ``deleted``: the switch outlives the room (#1381).
     """
+    ids = _thread_ids(conn, email)
     named = {
         mid for value in (getattr(email, "references", None),
                           getattr(email, "in_reply_to", None))
-        for mid in parse_message_ids(value)
+        for mid in parse_message_ids(value) if mid in ids
     }
-    for mid in thread_message_ids(email):
+    for mid in ids:
         token = db.resolve_room_token(conn, SURFACE, mid) or _token_by_stored_mail(
             conn, mid, by_reply=mid in named,
         )
@@ -521,7 +533,7 @@ def resolve_thread(
     if existing is not None:
         _sync(conn, config, existing.token, people, acknowledged=False)
         return existing
-    ids = thread_message_ids(email)
+    ids = _thread_ids(conn, email)
     if not ids or len(people) < (1 if (ours or plus_address) else MIN_HUMANS):
         return None
     owner = config.users.get(owner_user_id)
@@ -619,7 +631,8 @@ def register_sent_thread(
     mail as its first row; mail to the user's own addresses is no part of a
     thread, one it names included, and lands in their private email room, when
     they have one.
-    Bcc is never passed in and never becomes a person.
+    Bcc is never passed in and never becomes a person. A mail sent as an alias
+    gets no room, whatever the caller says of it.
 
     Best-effort and never raises: its writes go in a savepoint, so a failure
     rolls back only this and leaves the send recorded. A reply then mints at
@@ -716,9 +729,9 @@ def _register_sent_thread(
     subject: str | None, body: str | None, task_id: int | None = None,
     markdown: bool = False,
 ) -> ThreadRoom | None:
-    root_ids = thread_message_ids(ids)
+    root_ids = _thread_ids(conn, ids)
     owner = config.users.get(user_id)
-    if not root_ids or owner is None:
+    if not root_ids or owner is None or sent_as_alias(conn, parse_message_ids(ids.message_id)):
         return None
     people = [(address, name) for address, name in _addresses([*to, *cc])
               if not is_bot_address(config, address)]
@@ -1113,7 +1126,18 @@ def private_room_for_task(conn, task) -> str | None:
     return token
 
 
-def reply_to_sender(processed) -> ReplyAll | None:
+def _answers_from(conn, config: "Config", user_id: str | None, recipient, recipients) -> str | None:
+    """The From of a reply to a stored mail, from the two columns that say
+    whom it was sent to."""
+    try:
+        listed = [str(a) for a in json.loads(recipients or "[]") if a]
+    except (TypeError, ValueError):
+        listed = []
+    return reply_address(
+        config, conn, user_id, recipient=recipient, listed=listed) if user_id else None
+
+
+def reply_to_sender(conn, config: "Config", processed, *, user_id: str) -> ReplyAll | None:
     """A reply to ``processed`` (a `db.ProcessedEmail`) with its sender as the
     only recipient, threaded as `reply_all` threads: the private email room's
     answer, which goes to the user alone."""
@@ -1126,8 +1150,12 @@ def reply_to_sender(processed) -> ReplyAll | None:
         references = f"{references} {message_id}"
     elif message_id:
         references = message_id
+    row = conn.execute(
+        "SELECT recipient, recipients FROM processed_emails WHERE id = ?", (processed.id,),
+    ).fetchone()
     return ReplyAll(to=to, cc=[], in_reply_to=message_id, references=references,
-                    subject=processed.subject or "")
+                    subject=processed.subject or "",
+                    from_addr=_answers_from(conn, config, user_id, *row) if row else None)
 
 
 def thread_room_for_task(conn, task) -> str | None:
@@ -1223,7 +1251,7 @@ def find_host(conn, room_token: str) -> str | None:
 
 #: Stands for the host in `_still_on_thread`; not an address.
 _HOST = "host"
-_MAIL_COLUMNS = 'id, sender_email, recipients, message_id, "references", subject'
+_MAIL_COLUMNS = 'id, sender_email, recipient, recipients, message_id, "references", subject'
 
 
 def _trigger_mail(conn, room_token: str, task_id: int):
@@ -1280,8 +1308,12 @@ def _still_on_thread(
 
 def reply_all(
     conn, config: "Config", room_token: str, *, task_id: int | None = None,
+    user_id: str | None = None,
 ) -> ReplyAll | None:
     """Reply-all on the thread, or None with no message stored for it.
+
+    ``user_id`` is whom the answer is sent for, who may have an address of
+    their own that the mail was sent to (`ReplyAll.from_addr`).
 
     A task answers the mail that started it (`_trigger_mail`): To is that
     mail's sender, Cc its other recipients less anyone dropped from the thread
@@ -1315,6 +1347,7 @@ def reply_all(
     return ReplyAll(
         to=to, cc=cc, in_reply_to=message_id, references=references,
         subject=subject,
+        from_addr=_answers_from(conn, config, user_id, row["recipient"], row["recipients"]),
     )
 
 

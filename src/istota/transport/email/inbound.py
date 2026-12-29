@@ -1822,6 +1822,16 @@ def _signup_followup(
         return None
 
 
+def _alias_bounce(conn: sqlite3.Connection, alias: "aliases.Alias", email) -> bool:
+    """Whether a mail server reports on a mail that was sent as ``alias``. A
+    stranger can write such a report, and only about an id they were sent."""
+    marks = email.marks
+    return bool(
+        marks.undelivered and marks.reported_id
+        and aliases.sent_as_alias(conn, [marks.reported_id]).get(marks.reported_id) == alias.id
+    )
+
+
 def _alias_mail_notice(
     conn: sqlite3.Connection, alias: "aliases.Alias", message_id: int, email,
 ) -> RaiseResult | None:
@@ -1831,7 +1841,8 @@ def _alias_mail_notice(
         # As stored, since what SQLite cannot take was replaced there.
         message = aliases.get_message(conn, alias.user_id, message_id)
         return task_alert_source.write_alias_mail(
-            conn, alias, message, sign_in=is_auth_mail(conn, email))
+            conn, alias, message, sign_in=is_auth_mail(conn, email),
+            undelivered=_alias_bounce(conn, alias, email))
     except Exception:
         logger.warning("No notice for mail filed under alias %s", alias.alias, exc_info=True)
         return None

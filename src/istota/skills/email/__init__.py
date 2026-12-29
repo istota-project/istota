@@ -1446,7 +1446,9 @@ def _send_smtp(
     ``recipients`` is the explicit envelope recipient list (To + Cc + Bcc). The
     Bcc header is stripped before serialization so it is never transmitted while
     Bcc recipients still receive the mail. ``envelope_from`` is the envelope
-    sender; without one it is the From address.
+    sender; without one it is the From address. With one, the client also names
+    itself by that domain, not by the machine, since the server writes the name
+    into the ``Received`` the recipient sees.
 
     Written as an explicit open/try/close rather than a ``with`` block so that
     the teardown cannot turn a delivered message into a raised exception — see
@@ -1458,6 +1460,8 @@ def _send_smtp(
 
     server = _open_smtp(config)
     try:
+        if envelope_from:
+            server.local_hostname = _address_domain(envelope_from)
         server.login(config.effective_smtp_user, mail_connect.reveal_password(config.effective_smtp_password))
         if envelope_from:
             server.send_message(msg, from_addr=envelope_from, to_addrs=to_addrs)
@@ -3624,6 +3628,33 @@ def _alias_revoke(conn, app_config, user_id, args):
     return {"status": "ok", "alias": alias.alias, "alias_status": "revoked", "changed": changed}
 
 
+def _alias_reply(app_config, user_id, args):
+    from ... import db
+    from ...mail import aliases
+    body = _read_body(args)
+    with db.get_db(app_config.db_path) as conn:
+        alias, mail = aliases.reply_to(
+            conn, app_config, user_id, args.id, body=body, html=bool(args.html),
+            attachments=[Path(a) for a in args.attach or []],
+        )
+    # Closed by now: the seam opens its own, and the send can take a minute.
+    sender = _sender_for(resolve_account(None, purpose="send"))
+    result = _deliver_user_mail(replace(sender, from_addr=alias.alias), mail)
+    if isinstance(result, dict):
+        return result
+    content_type = "html" if args.html else "plain"
+    _write_deferred_sent_email(
+        result.message_id, mail.to[0], mail.subject, in_reply_to=mail.in_reply_to,
+        references=mail.references, body=plain_part(body, content_type=content_type),
+        markdown=text_part_is_markdown(body, content_type=content_type),
+    )
+    return {
+        "status": "ok", "untrusted": True, "notice": _UNTRUSTED_NOTICE,
+        "message_id": result.message_id, "from": result.from_addr, "to": list(mail.to),
+        "subject": _frame_untrusted(mail.subject),
+    }
+
+
 _ALIAS_COMMANDS = {
     "new": _alias_new, "list": _alias_list, "inbox": _alias_inbox, "revoke": _alias_revoke,
 }
@@ -3640,6 +3671,8 @@ def cmd_alias(args):
     app_config, user_id = _scope_context()
     try:
         aliases.require_catchall(app_config)
+        if args.alias_command == "reply":
+            return _alias_reply(app_config, user_id, args)
         with db.get_db(app_config.db_path) as conn:
             return _ALIAS_COMMANDS[args.alias_command](conn, app_config, user_id, args)
     except aliases.AliasRefused as refused:
@@ -4434,7 +4467,7 @@ def _outbound_gate(result) -> dict:
     different arguments. A refusal returns `status: "error"` and exits
     non-zero, which is the one case where these verbs fail.
     """
-    from istota.mail.send import Held
+    from istota.mail.send import FROM_NOT_ALLOWED, FROM_NOT_RECORDED, Held
 
     if isinstance(result, Held):
         held = list(result.held_recipients)
@@ -4446,8 +4479,8 @@ def _outbound_gate(result) -> dict:
             "held_recipients": held,
             "message": _held_message(result.reason, held),
         }
-    if result.reason == EGRESS_LIMITED_REASON:
-        return error_envelope(result.message, reason=EGRESS_LIMITED_REASON)
+    if result.reason in (EGRESS_LIMITED_REASON, FROM_NOT_ALLOWED, FROM_NOT_RECORDED):
+        return error_envelope(result.message, reason=result.reason)
     return _gate_error(result.message)
 
 
@@ -4570,14 +4603,15 @@ def _sender_for(account: Account):
 
 
 def _sent_fields(account: Account, sent) -> dict:
-    """What a send from a connected account adds to its envelope.
+    """What a send from a connected account adds to its envelope, and the
+    address a bot-box one left from when that is not the bot's own.
 
     A sent-copy failure is a warning beside a delivered message, not an error.
     Gmail names the thread the message went into. The bot box's envelope
     keeps the shape it always had.
     """
     if account.is_bot:
-        return {}
+        return {"from": sent.from_addr} if sent.from_addr else {}
     if sent.sent_copy == "failed":
         logger.warning("email: account %s sent copy failed", account.slug)
     fields = {"account": account.slug, "sent_copy": sent.sent_copy}
@@ -4608,6 +4642,11 @@ def cmd_send(args):
     """Send an email via CLI (with optional cc/bcc/attachments/reply-to)."""
     account = resolve_account(_account_arg(args), purpose="send")
     args.resolved_account = account
+    sender = _sender_for(account)
+    if getattr(args, "send_from", None):
+        if not account.is_bot:
+            raise ArgumentError("--from is for the bot's mailbox; an account sends from its own address")
+        sender = replace(sender, from_addr=args.send_from.strip())
     body = _read_body(args)
     content_type = "html" if args.html else "plain"
     cc = _split_csv(getattr(args, "cc", None))
@@ -4628,7 +4667,7 @@ def cmd_send(args):
         attachments=tuple(Path(a) for a in attachments),
         reply_to=getattr(args, "reply_to", None),
     )
-    result = _deliver_user_mail(_sender_for(account), mail, fresh_send=True)
+    result = _deliver_user_mail(sender, mail, fresh_send=True)
     if isinstance(result, dict):
         return result
     message_id = result.message_id
@@ -4678,6 +4717,27 @@ def _own_address_check(account: Account):
     except Exception:  # noqa: BLE001 - the gate refuses the send itself
         return lambda addr: same_mailbox(addr, own)
     return lambda addr: same_mailbox(addr, own) or is_bot_address(config, addr)
+
+
+def _reply_sender(account: Account, orig: "Email"):
+    """`_sender_for` a reply: from the user's own address at the bot's domain
+    where the mail was sent to that (`ownership.reply_address`)."""
+    sender = _sender_for(account)
+    if not account.is_bot:
+        return sender
+    from ... import db
+    from ...mail.ownership import classify_recipient, reply_address
+
+    app_config, user_id = _scope_context()
+    if app_config.email.send_as == "off":
+        return sender
+    with db.get_db(app_config.db_path) as conn:
+        recipient = classify_recipient(app_config, conn, orig)
+        address = reply_address(
+            app_config, conn, user_id, recipient=recipient.address if recipient else None,
+            listed=[*orig.to, *orig.cc],
+        )
+    return replace(sender, from_addr=address) if address else sender
 
 
 def cmd_reply(args):
@@ -4731,7 +4791,7 @@ def cmd_reply(args):
     # An IMAP account's reply has no thread key (no server-assigned thread),
     # so only trust clears it under `outside_threads`; Gmail's is its thread.
     result = _deliver_user_mail(
-        _sender_for(account), mail, replying_to=orig if account.is_bot else None,
+        _reply_sender(account, orig), mail, replying_to=orig if account.is_bot else None,
     )
     if isinstance(result, dict):
         return result
@@ -5280,6 +5340,19 @@ def build_parser():
     p_alias_inbox = alias_sub.add_parser("inbox", help="The mail sent to one alias, newest first")
     p_alias_inbox.add_argument("alias", help="The alias address")
     p_alias_inbox.add_argument("--limit", type=int, default=5, help="Max messages to return")
+    p_alias_reply = alias_sub.add_parser(
+        "reply", help="Answer a mail filed under an alias, from that alias")
+    p_alias_reply.add_argument("id", type=int, help="The message's id, from alias inbox")
+    p_alias_reply.add_argument("--body", help="Reply body text")
+    host_path(
+        p_alias_reply, "--body-file", mode=EGRESS,
+        help="Read the body from a file in your own workspace",
+    )
+    p_alias_reply.add_argument("--html", action="store_true", help="Send as HTML email")
+    host_path(
+        p_alias_reply, "--attach", mode=EGRESS, action="append",
+        help="Attach a file from your own workspace (repeatable)",
+    )
     p_alias_revoke = alias_sub.add_parser("revoke", help="Turn an alias off; its mail is dropped")
     p_alias_revoke.add_argument("alias", help="The alias address")
 
@@ -5338,6 +5411,10 @@ def build_parser():
         help="Attach a file from your own workspace (repeatable)",
     )
     p_send.add_argument("--reply-to", dest="reply_to", help="Reply-To header address")
+    p_send.add_argument(
+        "--from", dest="send_from", metavar="ADDRESS",
+        help="Send from your own address at the bot's domain or one of your aliases",
+    )
     _add_account(p_send)
 
     # reply / reply-all
