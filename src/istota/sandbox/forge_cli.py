@@ -438,42 +438,18 @@ def is_meta_invocation(args: list[str]) -> bool:
     return not args or args[0] in _META_ARGS
 
 
-def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str]]]:
-    """Split argv into candidate subcommand paths and a flag multimap.
+def normalize_args(args: list[str]) -> dict[str, list[str]]:
+    """Every flag in argv, with every value it may have been given.
 
-    Two candidate paths, not one, because whether ``--foo bar`` consumes
-    ``bar`` depends on ``--foo``'s arity and this module has no flag table.
-    Cobra consults one per traversal level; guessing either way is wrong half
-    the time, and each wrong guess is a hole:
-
-      ``gh -R o/r repo delete``  — guess "no value" and the path starts at
-      ``o/r``, so the ``repo delete`` rule never matches.
-      ``gh api --paginate graphql``  — guess "takes a value" and ``graphql``
-      is swallowed as ``--paginate``'s argument, so the ``api graphql`` rule
-      never matches.
-
-    So both readings are returned and a rule denies if it matches *either*.
-    Over-collecting is the safe direction for a deny list, and anchoring at
-    index 0 (see ``_path_matches``) is what keeps it from firing on flag
-    values: ``gh issue create --label config`` yields ``["issue", "create"]``
-    and ``["issue", "create", "config"]``, and the one-word ``config`` rule
-    matches neither, because neither *starts* with it.
-
-    Flags are a multimap because a short token is ambiguous the same way:
+    A multimap, because without a flag table a short token is ambiguous:
     ``-XDELETE`` is recorded both as ``X -> "DELETE"`` and as the cluster
     ``X``/``D``/``E``/… with empty values, and each position after the first
     may take the rest too (``-iXDELETE`` gives ``X -> "DELETE"``). ``-X=v`` is
     the value ``v``, and a cluster's last flag may take the next argument
-    (``-iX DELETE``), which is the swallowed reading's to drop. Both cost a
-    rare read, accepted: an ``X`` inside an attached value (``-HX-Api:1``)
-    counts as a declared method and loses a GET's body-flag waiver, and an
-    attached form before the subcommand (``-Rg/p config``) may swallow it.
-
-    Empty argv entries are dropped, matching cobra's own ``stripFlags``; left
-    in, one shifts every path index by one and unmatches every rule.
+    (``-iX DELETE``). The cost is a rare read, accepted: an ``X`` inside an
+    attached value (``-HX-Api:1``) counts as a declared method and loses a
+    GET's body-flag waiver.
     """
-    swallowed: list[str] = []
-    unswallowed: list[str] = []
     flags: dict[str, list[str]] = {}
 
     def _record(name: str, value: str) -> None:
@@ -490,9 +466,6 @@ def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str
         tok = args[i]
         if tok == "--":
             break  # everything after is operands
-        if tok == "":
-            i += 1
-            continue
         if tok.startswith("--"):
             body = tok[2:]
             if "=" in body:
@@ -503,7 +476,6 @@ def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str
             nxt = _takes_next(i)
             if nxt is not None:
                 _record(body, nxt)
-                unswallowed.append(nxt)  # the reading where the flag is boolean
                 i += 2
                 continue
             _record(body, "")
@@ -524,25 +496,55 @@ def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str
             nxt = _takes_next(i) if equals < 0 and names else None
             if nxt is not None:
                 _record(names[-1], nxt)
-                unswallowed.append(nxt)
                 i += 2
                 continue
             if equals < 0 and names:
                 _record(names[-1], "")
-            i += 1
-            continue
-        swallowed.append(tok)
-        unswallowed.append(tok)
         i += 1
 
-    return [swallowed, unswallowed], flags
+    return flags
 
 
-def _path_matches(paths: list[list[str]], rule: list[str]) -> bool:
-    """Anchored at index 0 — a rule names a subcommand, not a substring."""
+def rule_matches(args: list[str], rule: list[str]) -> bool:
+    """Whether some reading of argv reaches the subcommand ``rule`` names.
+
+    Whether ``--foo bar`` consumes ``bar`` depends on ``--foo``'s arity, and
+    this module has no flag table. So the word after a flag is read both ways,
+    for each flag on its own: ``-R o/r repo delete`` needs the flag to take a
+    value, ``api --paginate graphql`` needs it to take none, and
+    ``repo -O bot --starred delete`` needs one of each.
+
+    ``reached`` holds how many words of the rule each reading has matched so
+    far. A word that does not continue the rule ends that reading, which
+    anchors the rule at the first word: ``issue create --label config`` never
+    matches the one-word ``config`` rule. Reading both ways over-collects, the
+    safe direction for a deny list: ``api /x --jq graphql`` is allowed, but
+    ``api --paginate /x --jq graphql`` is refused as ``api graphql``.
+
+    Empty entries are dropped, as cobra's own ``stripFlags`` does.
+    """
     if not rule:
         return False
-    return any(path[: len(rule)] == rule for path in paths)
+    reached = {0}
+    after_flag = False
+    for tok in args:
+        if tok == "--":
+            return False  # everything after is operands
+        if tok == "":
+            after_flag = False
+            continue
+        # A lone `-` is a value (`--body -`), never a flag.
+        if tok.startswith("-") and tok != "-":
+            after_flag = "=" not in tok
+            continue
+        advanced = {k + 1 for k in reached if rule[k] == tok}
+        if len(rule) in advanced:
+            return True
+        reached = reached | advanced if after_flag else advanced
+        after_flag = False
+        if not reached:
+            return False
+    return False
 
 
 def _flag_spelling(name: str) -> str:
@@ -552,14 +554,14 @@ def _flag_spelling(name: str) -> str:
 
 def denied_reason(forge: str, args: list[str], policy: dict) -> str | None:
     """The human-readable reason this invocation is refused, or None."""
-    paths, flags = normalize_args(args)
+    flags = normalize_args(args)
 
     for rule in policy.get("path_rules", []):
-        if _path_matches(paths, rule):
+        if rule_matches(args, rule):
             return " ".join(rule)
 
     for rule in policy.get("flag_value_rules", []):
-        if not _path_matches(paths, rule.get("path", [])):
+        if not rule_matches(args, rule.get("path", [])):
             continue
         name = rule.get("flag", "")
         wanted = [str(v).lower() for v in rule.get("in", [])]
@@ -568,7 +570,7 @@ def denied_reason(forge: str, args: list[str], policy: dict) -> str | None:
                 return f"{' '.join(rule['path'])} {_flag_spelling(name)} {value}"
 
     for rule in policy.get("body_flag_rules", []):
-        if not _path_matches(paths, rule.get("path", [])):
+        if not rule_matches(args, rule.get("path", [])):
             continue
         declared = [
             v.lower()

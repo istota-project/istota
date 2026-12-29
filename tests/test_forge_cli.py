@@ -36,6 +36,7 @@ from istota.sandbox.forge_cli import (
     is_meta_invocation,
     load_policy,
     normalize_args,
+    rule_matches,
     unmatched_permits,
 )
 
@@ -107,42 +108,24 @@ class TestMetaInvocation:
 # --------------------------------------------------------------------------- #
 
 
-def _paths(args):
-    """Both candidate readings, as a list of lists."""
-    return normalize_args(args)[0]
-
-
-def _flags(args):
-    return normalize_args(args)[1]
-
-
 class TestNormalizeArgs:
-    def test_plain_subcommand_path(self):
-        paths, flags = normalize_args(["pr", "create"])
-        assert paths == [["pr", "create"], ["pr", "create"]]
-        assert flags == {}
+    def test_words_alone_carry_no_flags(self):
+        assert normalize_args(["pr", "create"]) == {}
 
     def test_long_flag_with_separate_value(self):
-        paths, flags = normalize_args(["api", "--method", "DELETE", "/x"])
-        # Swallowed reading drops the value; unswallowed keeps it as a path
-        # candidate, because --method's arity is not knowable here.
-        assert paths == [["api", "/x"], ["api", "DELETE", "/x"]]
-        assert flags["method"] == ["DELETE"]
+        assert normalize_args(["api", "--method", "DELETE", "/x"]) == {"method": ["DELETE"]}
 
     def test_long_flag_with_equals_value(self):
-        flags = _flags(["api", "--method=DELETE", "/x"])
-        assert flags["method"] == ["DELETE"]
+        assert normalize_args(["api", "--method=DELETE", "/x"]) == {"method": ["DELETE"]}
 
     def test_short_flag_with_separate_value(self):
-        flags = _flags(["api", "-X", "DELETE", "/x"])
-        assert flags["X"] == ["DELETE"]
+        assert normalize_args(["api", "-X", "DELETE", "/x"]) == {"X": ["DELETE"]}
 
     def test_short_flag_with_attached_value(self):
-        flags = _flags(["api", "-XDELETE", "/x"])
-        assert "DELETE" in flags["X"]
+        assert "DELETE" in normalize_args(["api", "-XDELETE", "/x"])["X"]
 
     def test_clustered_short_flags(self):
-        flags = _flags(["pr", "list", "-abc"])
+        flags = normalize_args(["pr", "list", "-abc"])
         # Both readings recorded: the attached-value one and the cluster one.
         assert "bc" in flags["a"]
         assert "" in flags["b"]
@@ -150,51 +133,98 @@ class TestNormalizeArgs:
 
     def test_short_flag_with_equals_value(self):
         """pflag reads `-X=DELETE` as the value `DELETE` (ISSUE-1154)."""
-        assert "DELETE" in _flags(["api", "-X=DELETE", "/x"])["X"]
+        assert "DELETE" in normalize_args(["api", "-X=DELETE", "/x"])["X"]
 
     def test_every_position_in_a_cluster_may_carry_the_rest(self):
-        flags = _flags(["api", "-iXDELETE", "/x"])
+        flags = normalize_args(["api", "-iXDELETE", "/x"])
         assert "XDELETE" in flags["i"]
         assert "DELETE" in flags["X"]
 
     def test_a_cluster_ending_in_a_valued_flag_takes_the_next_argument(self):
-        paths, flags = normalize_args(["api", "-iX", "DELETE", "/x"])
-        assert "DELETE" in flags["X"]
-        assert paths == [["api", "/x"], ["api", "DELETE", "/x"]]
-
-    def test_an_attached_cluster_may_swallow_the_subcommand(self):
-        """Accepted over-collection: `-Rg/p` may be a cluster ending in a
-        valued flag, so `ci` is dropped from the swallowed reading."""
-        assert _paths(["-Rg/p", "ci", "view"]) == [["view"], ["ci", "view"]]
+        assert "DELETE" in normalize_args(["api", "-iX", "DELETE", "/x"])["X"]
 
     def test_valueless_long_flag(self):
-        flags = _flags(["pr", "create", "--draft"])
-        assert flags["draft"] == [""]
+        assert normalize_args(["pr", "create", "--draft"]) == {"draft": [""]}
 
     def test_double_dash_terminates(self):
-        paths, flags = normalize_args(["api", "--", "--method", "DELETE"])
-        assert paths == [["api"], ["api"]]
-        assert flags == {}
+        assert normalize_args(["api", "--", "--method", "DELETE"]) == {}
 
-    def test_flag_value_stays_out_of_the_swallowed_reading(self):
-        assert _paths(["issue", "create", "--label", "config"]) == [
-            ["issue", "create"], ["issue", "create", "config"],
-        ]
 
-    def test_flag_before_subcommand_keeps_the_subcommand(self):
-        """`gh -R o/r repo delete` must still resolve to `repo delete`.
+class TestRuleMatches:
+    """Each flag is read both ways on its own: it took the next word, or not."""
 
-        The swallowed reading is the one that gets there; the unswallowed one
-        carries the repo slug at index 0 and matches nothing."""
-        assert _paths(["-R", "o/r", "repo", "delete"]) == [
-            ["repo", "delete"], ["o/r", "repo", "delete"],
-        ]
+    DELETE = ["repo", "delete"]
 
-    def test_empty_argv_entries_dropped(self):
-        """cobra's stripFlags drops them; left in, one shifts every rule index."""
-        assert _paths(["", "repo", "delete"]) == [
-            ["repo", "delete"], ["repo", "delete"],
-        ]
+    @pytest.mark.parametrize("args", [
+        ["repo", "delete"],
+        ["repo", "delete", "o/r"],
+        # The flag took a value; the flag took none.
+        ["-R", "o/r", "repo", "delete"],
+        ["--paginate", "repo", "delete"],
+        ["repo", "--yes", "delete"],
+        ["repo", "--limit", "5", "delete"],
+        # One of each, in both orders. No single reading of every flag at once
+        # reaches the verb here.
+        ["repo", "-O", "bot", "--starred", "delete"],
+        ["repo", "--starred", "-O", "bot", "delete"],
+        ["-R", "o/r", "--starred", "repo", "--limit", "5", "--web", "delete"],
+        # A value that is itself the next word of the rule.
+        ["-O", "repo", "repo", "delete"],
+        ["repo", "--topic", "delete", "delete"],
+        # A value attached with `=`, and a cluster.
+        ["--repo=o/r", "repo", "delete"],
+        ["-R=o/r", "repo", "delete"],
+        ["-iR", "o/r", "repo", "delete"],
+        # A flag followed by a flag took nothing.
+        ["--web", "--yes", "repo", "delete"],
+        # Empty arguments, which cobra's stripFlags drops.
+        ["", "repo", "", "delete"],
+        ["--repo", "", "repo", "delete"],
+        # `-` is a value, not a flag: `gh -b - secret set NAME` runs.
+        ["-b", "-", "repo", "delete"],
+    ])
+    def test_reaches_the_verb(self, args):
+        assert rule_matches(args, self.DELETE) is True
+
+    @pytest.mark.parametrize("args", [
+        [],
+        ["repo"],
+        ["repo", "view", "delete"],
+        ["repo", "list", "--topic", "delete"],
+        ["issue", "create", "--title", "repo", "--body", "delete"],
+        ["search", "repo", "delete"],
+        ["api", "/repos/repo/delete"],
+        ["-", "repo", "delete"],
+        # An attached value takes no further word, so `o/r` is the subcommand.
+        ["--host=h", "o/r", "repo", "delete"],
+        # `--` ends the flags, and what follows is operands.
+        ["repo", "--", "delete"],
+        ["--", "repo", "delete"],
+    ])
+    def test_does_not_reach_the_verb(self, args):
+        assert rule_matches(args, self.DELETE) is False
+
+    def test_a_flag_value_does_not_start_a_rule(self):
+        assert rule_matches(["issue", "create", "--label", "config"], ["config"]) is False
+
+    def test_an_empty_rule_matches_nothing(self):
+        assert rule_matches(["repo", "delete"], []) is False
+
+    def test_a_cluster_may_take_the_word_after_it(self):
+        """Accepted over-collection: `-Rg/p` may end in a valued flag."""
+        assert rule_matches(["-Rg/p", "ci", "view"], ["view"]) is True
+        assert rule_matches(["-Rg/p", "ci", "view"], ["ci", "view"]) is True
+
+    def test_a_value_after_a_bare_flags_operand_may_complete_a_rule(self):
+        """Accepted over-collection: without a flag table, `/x` may be
+        `--paginate`'s value, which leaves `graphql` as the next word."""
+        rule = ["api", "graphql"]
+        assert rule_matches(["api", "/x", "--jq", "graphql"], rule) is False
+        assert rule_matches(["api", "--paginate", "/x", "--jq", "graphql"], rule) is True
+
+    def test_a_long_command_line_costs_nothing(self):
+        args = ["repo"] + ["--flag", "repo"] * 5000 + ["delete"]
+        assert rule_matches(args, self.DELETE) is True
 
 
 # --------------------------------------------------------------------------- #
@@ -253,8 +283,24 @@ class TestDeniedReason:
             args = [*rule, "some-operand"]
             assert denied_reason(forge, args, policy) == " ".join(rule), rule
 
+    @pytest.mark.parametrize("args,reason", [
+        (["repo", "-O", "bot", "--starred", "delete", "x"], "repo delete"),
+        (["repo", "--starred", "-O", "bot", "delete", "x"], "repo delete"),
+        (["-R", "o/r", "--web", "auth", "token"], "auth"),
+        (["-b", "-", "secret", "set", "NAME"], "secret set"),
+        # The path half of the flag rules goes through the same matcher.
+        (["--hostname", "h", "--paginate", "api", "-X", "DELETE", "/x"], "api -X DELETE"),
+        (["--hostname", "h", "--paginate", "api", "-f", "a=b", "/x"],
+         "api -f (a request body makes this a write)"),
+    ])
+    def test_mixed_flags_before_the_verb_are_denied(self, args, reason):
+        assert denied_reason(FORGE_GITHUB, args, self._policy()) == reason
+
     @pytest.mark.parametrize("args", [
         ["pr", "create", "--title", "t", "--head", "b"],
+        ["pr", "create", "--title", "repo", "--body", "delete"],
+        ["issue", "create", "--title", "delete"],
+        ["api", "-X", "GET", "-f", "q=x", "/search/repositories"],
         ["pr", "checks"],
         ["pr", "diff"],
         ["pr", "list", "--state", "open"],
@@ -415,8 +461,8 @@ class TestLoadPolicy:
         '{"github": {"path_rules": [["repo", "delete"], "auth"]}}',
         '{"github": {"path_rules": [[]]}}',
         '{"github": {"path_rules": [["repo", 3]]}}',
-        # A flag rule whose path is a string never matches: _path_matches
-        # compares a list slice against it.
+        # A flag rule whose path is a string never matches: `rule_matches`
+        # would walk its letters.
         '{"github": {"path_rules": [["repo", "delete"]],'
         ' "flag_value_rules": [{"path": "api", "flag": "X", "in": ["delete"]}]}}',
         '{"github": {"path_rules": [["repo", "delete"]],'
