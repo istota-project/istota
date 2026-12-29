@@ -169,6 +169,7 @@ def _run(
         "prompt": req.prompt,
         "vault": kwargs["vault_credentials"],
         "vault_writes": kwargs["vault_write_limit"],
+        "alias_mints": kwargs["alias_mint_limit"],
     }
 
 
@@ -244,6 +245,22 @@ class TestAMembersOwnCronJobInASharedRoom:
         assert "calendar" not in seen["allowed_skills"]
         assert _user_dir(config) not in _binds(seen["argv"])
         assert seen["vault"] == {}
+
+
+class TestTheHostsAliasesInASharedRoom:
+    """Which services the host has an address at is the host's private data. The
+    `email` skill, which holds the alias verbs, is what a turn has or has not."""
+
+    def test_a_members_own_turn_has_them(self, config):
+        seen = _run(config, _room(config, shared=True))
+        assert "email" in seen["allowed_skills"]
+        assert seen["alias_mints"] == config.security.alias_mints_per_task == 3
+
+    @pytest.mark.parametrize("turn", [{"guest": True}, {"scheduled_by": "bob"}],
+                             ids=["guest", "unasked"])
+    def test_a_guests_and_an_unasked_tasks_turn_do_not(self, config, turn):
+        seen = _run(config, _room(config, shared=True), **turn)
+        assert "email" not in seen["allowed_skills"]
 
 
 class TestAmbientMemoryStaysOut:

@@ -23,6 +23,7 @@ SECURITY_NOT_RISKY = frozenset({
     "credential_backup_retention", "credential_broker.scan_max_bytes",
     "credential_broker.leaf_validity_hours", "skill_proxy_timeout", "skill_proxy_timeouts",
     "skill_client_wait_seconds", "vault_fetch_limit_per_task", "vault_writes_per_task",
+    "alias_mints_per_task",
     "skill_proxy_max_connections", "skill_proxy_max_concurrent", "skill_proxy_max_output_mb",
     "network_proxy_max_connections", "wallet_requests_per_task", "wallet_fills_per_purchase",
     "wallet_authorization_minutes", "sandbox_cache_dir", "sandbox_cache_sweep_enabled",

@@ -10,6 +10,7 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 from . import db
 from . import user_profiles
@@ -1699,6 +1700,157 @@ def _cmd_secret_retire(config, args) -> None:
         print(f"Error: no credential named {args.name}", file=sys.stderr)
         sys.exit(1)
     print(f"Retired credential: {args.name}")
+
+
+def _alias_config(args):
+    """The config, or an error exit where no mail could reach an alias."""
+    from istota.mail import aliases
+
+    config = load_config(Path(args.config) if args.config else None)
+    try:
+        aliases.require_catchall(config)
+    except aliases.AliasRefused as refused:
+        _alias_fail(refused)
+    return config
+
+
+def _alias_fail(problem) -> NoReturn:
+    print(f"Error: {problem}", file=sys.stderr)
+    sys.exit(1)
+
+
+def _alias_user(config, name: str | None, hint: str) -> str:
+    """The user an option named, or the only one there is."""
+    if name is not None:
+        return _configured_user_or_exit(config, name)
+    if len(config.users) != 1:
+        _alias_fail(f"which user? Pass {hint}")
+    return next(iter(config.users))
+
+
+def _alias_at(conn, address: str):
+    from istota.mail import aliases
+
+    alias = aliases.get_alias_by_address(conn, address)
+    if alias is None:
+        _alias_fail(f"there is no alias {address!r}")
+    return alias
+
+
+def cmd_alias_new(args):
+    """Make an alias and print its address."""
+    from istota.mail import aliases
+
+    config = _alias_config(args)
+    user_id = _alias_user(config, args.user, "--user")
+    try:
+        with db.get_db(config.db_path) as conn:
+            alias = aliases.mint_alias(
+                conn, config, user_id, args.service, purpose=args.purpose, label=args.label,
+            )
+    except aliases.AliasRefused as refused:
+        _alias_fail(refused)
+    print(alias.alias)
+
+
+#: Sender domains a line of the list names; `show` has them all.
+_ALIAS_DOMAINS_LISTED = 5
+
+
+def cmd_alias_list(args):
+    """One user's aliases, or everybody's."""
+    from istota.lib.visible_text import visible_line
+    from istota.mail import aliases
+
+    config = _alias_config(args)
+    user_id = None if args.all else _alias_user(config, args.user, "--user or --all")
+    with db.get_db(config.db_path) as conn:
+        owners = aliases.alias_owners(conn) if user_id is None else [user_id]
+        found = [(aliases.list_aliases(conn, owner), aliases.sender_domains(conn, owner))
+                 for owner in owners]
+    if not any(rows for rows, _ in found):
+        print("No aliases.")
+    for rows, domains in found:
+        for a in rows:
+            names = domains.get(a.id, [])
+            more = len(names) - _ALIAS_DOMAINS_LISTED
+            listed = ", ".join(names[:_ALIAS_DOMAINS_LISTED]) + (f" and {more} more" if more > 0 else "")
+            print(visible_line(
+                f"{a.alias}  {f'{a.user_id}  ' if args.all else ''}{a.service}  {a.purpose}  {a.status}  "
+                f"{a.received_count} received  last {a.last_received_at or 'never'}  "
+                f"from {listed or 'nobody'}{f'  ({a.label})' if a.label else ''}"
+            ))
+
+
+def cmd_alias_show(args):
+    from istota.lib.visible_text import visible_line
+    from istota.mail import aliases
+
+    config = _alias_config(args)
+    with db.get_db(config.db_path) as conn:
+        a = _alias_at(conn, args.alias)
+        domains = aliases.sender_domains(conn, a.user_id).get(a.id, [])
+    for name, value in (
+        ("alias", a.alias), ("user", a.user_id), ("service", a.service), ("label", a.label),
+        ("purpose", a.purpose), ("status", a.status), ("created", a.created_at),
+        ("revoked", a.revoked_at), ("received", a.received_count),
+        ("last received", a.last_received_at),
+    ):
+        if value is not None:
+            print(visible_line(f"{name}: {value}"))
+    print("sender domains:" if domains else "sender domains: none")
+    for domain in domains:
+        print(visible_line(f"  {domain}"))
+
+
+def cmd_alias_revoke(args):
+    from istota.mail import aliases
+
+    config = _alias_config(args)
+    try:
+        with db.get_db(config.db_path) as conn:
+            alias = _alias_at(conn, args.alias)
+            changed = aliases.revoke_alias(conn, alias.user_id, alias.id)
+    except aliases.AliasRefused as refused:
+        _alias_fail(refused)
+    print(f"{alias.alias} is turned off. Mail to it is dropped.")
+    print(f"STATE: {'revoked' if changed else 'noop'}")
+
+
+def cmd_alias_restore(args):
+    from istota.mail import aliases
+
+    config = _alias_config(args)
+    try:
+        with db.get_db(config.db_path) as conn:
+            alias = _alias_at(conn, args.alias)
+            changed = aliases.restore_alias(conn, config, alias.user_id, alias.id)
+    except aliases.AliasRefused as refused:
+        _alias_fail(refused)
+    print(f"{alias.alias} takes mail.")
+    print(f"STATE: {'restored' if changed else 'noop'}")
+
+
+def cmd_alias_inbox(args):
+    """The mail filed under one alias, for a person to read."""
+    from istota.lib.visible_text import visible_line, visible_text
+    from istota.mail import aliases
+
+    config = _alias_config(args)
+    with db.get_db(config.db_path) as conn:
+        alias = _alias_at(conn, args.alias)
+        messages = aliases.list_messages(conn, alias.user_id, alias.id, limit=args.limit)
+    if not messages:
+        print("No messages.")
+    for m in messages:
+        print(visible_line(f"[{m.id}] {m.received_at} UTC  {m.sender_email}"))
+        print(visible_line(f"Subject: {m.subject or ''}"))
+        print()
+        if m.body_blanked_at is not None:
+            print("(The text was removed when its retention ended.)")
+        else:
+            print(visible_text((m.body or "").replace("\r\n", "\n")))
+        print()
 
 
 def cmd_email(args):
@@ -6412,6 +6564,35 @@ def build_parser() -> argparse.ArgumentParser:
     ma_test.add_argument("user")
     ma_test.add_argument("slug")
 
+    # alias
+    alias_parser = subparsers.add_parser(
+        "alias", allow_abbrev=False,
+        help="Alias addresses at the bot's domain (needs [email] catchall_domain)",
+    )
+    alias_subparsers = alias_parser.add_subparsers(dest="alias_action", required=True)
+    alias_new = alias_subparsers.add_parser("new", help="Make an alias and print it", allow_abbrev=False)
+    alias_new.add_argument("--service", required=True, help="What it is for: a-z, 0-9, _ and -")
+    alias_new.add_argument("--user", help="Whose it is; default the only user there is")
+    alias_new.add_argument(
+        "--purpose", choices=["notify", "discard"], default="notify",
+        help="notify keeps the mail and tells the user; discard only counts it",
+    )
+    alias_new.add_argument("--label", help="The name the user sees")
+    alias_list = alias_subparsers.add_parser("list", help="List aliases", allow_abbrev=False)
+    alias_whose = alias_list.add_mutually_exclusive_group()
+    alias_whose.add_argument("--user", help="Whose; default the only user there is")
+    alias_whose.add_argument("--all", action="store_true", help="Everybody's")
+    for verb, help_text in (
+        ("show", "One alias and every domain that wrote to it"),
+        ("revoke", "Turn an alias off; mail to it is dropped"),
+        ("restore", "Turn a revoked alias on again"),
+        ("inbox", "The mail sent to an alias, newest first"),
+    ):
+        alias_verb = alias_subparsers.add_parser(verb, help=help_text, allow_abbrev=False)
+        alias_verb.add_argument("alias", help="The alias address")
+        if verb == "inbox":
+            alias_verb.add_argument("-n", "--limit", type=int, default=10, help="Max messages to print")
+
     # email
     email_parser = subparsers.add_parser("email", help="Email management")
     email_parser.add_argument("action", choices=["poll", "list", "test"], help="Action")
@@ -7216,6 +7397,16 @@ def _main():
             "test": cmd_mail_account_test,
         }
         mail_account_commands[args.mail_account_action](args)
+    elif args.command == "alias":
+        alias_commands = {
+            "new": cmd_alias_new,
+            "list": cmd_alias_list,
+            "show": cmd_alias_show,
+            "revoke": cmd_alias_revoke,
+            "restore": cmd_alias_restore,
+            "inbox": cmd_alias_inbox,
+        }
+        alias_commands[args.alias_action](args)
     elif args.command == "experimental":
         experimental_commands = {
             "list": cmd_experimental_list,

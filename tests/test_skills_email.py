@@ -896,6 +896,10 @@ class TestACorrespondentsTurn:
         ["mark", "1", "read", "--confirmed"],
         ["delete", "1", "--confirmed"],
         ["watch", "--account", "gmail"],
+        ["alias", "list"],
+        ["alias", "new", "--service", "x"],
+        ["alias", "inbox", "x@example.com"],
+        ["alias", "revoke", "x@example.com"],
     ]
 
     @pytest.fixture
@@ -910,7 +914,7 @@ class TestACorrespondentsTurn:
         monkeypatch.setenv("ISTOTA_TURN_AUTHOR", "correspondent")
         return deferred_dir
 
-    @pytest.mark.parametrize("argv", REFUSED, ids=lambda argv: argv[0])
+    @pytest.mark.parametrize("argv", REFUSED, ids=lambda argv: "-".join(argv[:2]))
     def test_every_other_verb_is_refused_before_anything_is_opened(
         self, argv, turn, capsys,
     ):
@@ -920,6 +924,7 @@ class TestACorrespondentsTurn:
                 patch("istota.skills.email._config_from_env", side_effect=no_touch) as env_config, \
                 patch("istota.skills.email.resolve_account", side_effect=no_touch) as account, \
                 patch("istota.mail.send.deliver", side_effect=no_touch) as send, \
+                patch("istota.skills.email._scope_context", side_effect=no_touch) as scope, \
                 pytest.raises(SystemExit) as exit_info:
             main(argv)
 
@@ -928,7 +933,7 @@ class TestACorrespondentsTurn:
         assert output["status"] == "error"
         assert output["reason"] == "not_owner_turn"
         assert "alice" in output["error"]
-        for seam in (mailbox, env_config, account, send):
+        for seam in (mailbox, env_config, account, send, scope):
             seam.assert_not_called()
         assert list(turn.iterdir()) == []
 

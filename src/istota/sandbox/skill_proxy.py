@@ -22,6 +22,7 @@ from istota.lib.skill_module import bundled_skill_module, skill_argv
 from istota.sandbox import peer_process
 from istota.sandbox.host_paths import skill_file_env
 from istota.credentials.names import VAULT_NAME_RE, label_for_display
+from istota.mail.aliases import MINT_COUNTED_VAR
 from istota.rooms.scopes import WEAK_REQUEST_REFUSAL
 from istota.sandbox import cgroup as task_cgroup
 from istota.sandbox.process_group import OutputLimitExceeded, kill_group_if_live, run_capture
@@ -456,6 +457,7 @@ class SkillProxy:
         vault_credentials: dict[str, str] | None = None,
         vault_fetch_limit: int = 0,
         vault_write_limit: int = 0,
+        alias_mint_limit: int = 0,
         config=None,
         user_id: str | None = None,
         trusted_roots: Iterable[int] | None = None,
@@ -525,6 +527,10 @@ class SkillProxy:
         self.user_id = user_id
         self._vault_writes = 0
         self._vault_write_lock = threading.Lock()
+        # `security.alias_mints_per_task`; 0 is none.
+        self.alias_mint_limit = alias_mint_limit
+        self._alias_mints = 0
+        self._alias_mint_lock = threading.Lock()
         # Per task attempt, and that is the whole lifetime: `build_task_runtime`
         # constructs one proxy per attempt, so the counter starts at zero with
         # the attempt and is gone with it. A retry gets a fresh budget, which is
@@ -961,6 +967,7 @@ class SkillProxy:
             else:
                 module = bundled_skill_module(skill)
             cmd = skill_argv(module, args)
+            asks_for_alias = skill == "email" and list(args)[:2] == ["alias", "new"]
 
             # Merge envs: base gets only the credentials this skill needs
             merged_env = dict(self.base_env)
@@ -986,6 +993,15 @@ class SkillProxy:
                     "proxy_call_abandoned task_id=%s skill=%s", self.task_id, skill,
                 )
                 return
+
+            # argparse takes other spellings (`-- alias new`). They run without
+            # the mark, and the skill then makes no alias.
+            merged_env.pop(MINT_COUNTED_VAR, None)
+            if asks_for_alias:
+                if not self._spend_alias_mint(conn):
+                    self._skill_slots.release()
+                    return
+                merged_env[MINT_COUNTED_VAR] = "1"
 
             try:
                 # Legacy skill callers can still connect back for other proxy
@@ -1463,6 +1479,32 @@ class SkillProxy:
             })
             return False
         return True
+
+    def _spend_alias_mint(self, conn: socket.socket) -> bool:
+        """Charge one run of `email alias new`; refuse past the budget. Refusals count."""
+        with self._alias_mint_lock:
+            self._alias_mints += 1
+            count = self._alias_mints
+        if count <= self.alias_mint_limit:
+            return True
+        logger.warning(
+            "proxy_rejected task_id=%s type=skill skill=email count=%d limit=%d "
+            "reason=alias_mint_limit", self.task_id, count, self.alias_mint_limit,
+        )
+        message = (
+            f"Limit reached: one task may ask for {self.alias_mint_limit} alias addresses. "
+            "Do not retry."
+        )
+        # On stdout too: a caller of a skill parses its JSON `status` there.
+        self._send_response(conn, {
+            "stdout": json.dumps({
+                "status": "error", "reason": "alias_mint_limit", "error": message,
+            }) + "\n",
+            "stderr": message,
+            "returncode": 1,
+            "reason": "alias_mint_limit",
+        })
+        return False
 
     def _serve_vault_create(self, conn: socket.socket, request: dict) -> None:
         """Generate and store one credential host-side; return names only (ISSUE-686).

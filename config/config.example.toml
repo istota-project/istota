@@ -357,6 +357,8 @@ features = []
 #                                  # make against the user's KDBX. Refusals count.
 #                                  # Set 0 to disable task-requested writes;
 #                                  # unlike the fetch limit, 0 is not unlimited.
+# alias_mints_per_task = 3         # how many alias addresses one task attempt may
+#                                  # ask for ([email.alias]). Refusals count. 0 is none.
 # passthrough_env_vars = ["LANG", "LC_ALL", "LC_CTYPE", "TZ"]
 # sandbox_ro_paths = []            # extra RO bind-mounts in sandbox, for co-located services the
 #                                  # agent needs to read. Keep entries narrow.

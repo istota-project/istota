@@ -64,6 +64,7 @@ STATE: created|updated|noop
 | `istota briefings`, `briefing` | Briefings | [Briefings](#briefings) |
 | `istota tasks-file` | `TASKS.md` files | [TASKS.md](#tasksmd) |
 | `istota email` | The bot's own mail | [Email](#email) |
+| `istota alias` | Alias addresses at the bot's domain | [Aliases](#aliases) |
 | `istota mail-account` | Mail accounts that users connected | [Connected mail accounts](#connected-mail-accounts) |
 | `istota whatsapp` | The WhatsApp session and its spending stop | [WhatsApp](#whatsapp) |
 | `istota push` | iOS push | [Push notifications](#push-notifications) |
@@ -433,6 +434,21 @@ istota email test --to ADDRESS --subject TEXT --body TEXT   # send one message f
 ```
 
 `list` and `poll` exit 1 when email is off.
+
+## Aliases
+
+```bash
+istota alias new --service NAME [--user USER] [--purpose notify|discard] [--label TEXT]   # prints the address
+istota alias list [--user USER | --all]
+istota alias show    ADDRESS                 # with every domain that wrote to it
+istota alias inbox   ADDRESS [-n N]          # the mail sent to it, newest first
+istota alias revoke  ADDRESS                 # mail to it is dropped from now on
+istota alias restore ADDRESS
+```
+
+An alias is a random address at the bot's domain, made for one service. All of these need [`catchall_domain`](../configuration/messaging.md#emailalias) and refuse without it. `NAME` is lowercase letters, digits, `_` and `-`. `--user` may be left out where there is one user. With `discard`, mail is counted and not kept.
+
+`revoke` ends with `STATE: revoked` or `noop`, and `restore` with `STATE: restored` or `noop`. An alias made for a stored credential is turned off by removing the credential, and both refuse it. `inbox` spells out characters that would act on the terminal.
 
 ## Connected mail accounts
 

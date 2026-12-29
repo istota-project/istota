@@ -2367,6 +2367,9 @@ class SecurityConfig:
     # This is a capability gate: 0 disables model-requested vault writes.
     # Unlike the fetch limit above, it never means unlimited.
     vault_writes_per_task: int = 3
+    # Runs of `email alias new` one task attempt may make, refused ones included.
+    # 0 is none, as above.
+    alias_mints_per_task: int = 3
     # The widest `reach` a scheduled job gets with no approval: "limited", "public" or
     # "full". Past it the job runs limited and asks its owner. A typo reads as "limited".
     scheduled_job_max_unapproved: str = "public"
@@ -6843,6 +6846,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "security.skill_proxy_max_output_mb": _positive_int,
     "security.network_proxy_max_connections": _positive_int,
     "security.vault_writes_per_task": _non_negative_int,
+    "security.alias_mints_per_task": _non_negative_int,
     "security.scheduled_job_max_unapproved": _one_of(*JOB_REACH_LEVELS, fallback="limited"),
     "security.wallet_requests_per_task": _non_negative_int,
     "security.wallet_fills_per_purchase": _non_negative_int,

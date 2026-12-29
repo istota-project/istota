@@ -72,6 +72,17 @@ Where somebody switched you off on an email thread with `!<name> off`, its mail 
 
 The sign-in codes, invitations and password links Istota mails the user are not shown to you, in any mailbox. Listings leave them out, and a verb on one message is refused with `reason: "sign_in_mail_withheld"`. Do not look for the text another way. If the user asks for a code or a link, tell them to open it in their own mail program. `mark` and `delete` still work on such a message. `reason: "mail_check_unavailable"`, on a connected account, means the check could not be made and nothing was read.
 
+### Alias addresses (`alias`)
+
+An alias is a random address made for one service. It names neither the user nor the service, and it can be turned off without touching any other. Make one when the user asks for an address to give to a site, a shop or a mailing list. Not every install has them: where the bot's mailbox does not take every address at its domain, each of these verbs fails with `reason: "catchall_off"`. Tell the user so and do not retry.
+
+- `alias new --service SLUG [--label TEXT] [--purpose notify|discard]`: makes one and returns the address in `alias`. `--service` is lowercase letters, digits, `_` and `-`; `--label` is the name the user sees. `notify` (default) keeps the mail and tells the user that it came. `discard` keeps none and only counts it. One task may make only a few (`reason: "alias_mint_limit"`), so do not make one to try it out.
+- `alias list`: the user's aliases, how much mail each got, and the domains that wrote to it. A domain that has nothing to do with the service may mean that the service passed the address on, but many services also send through other companies.
+- `alias inbox <alias> [--limit N]`: the mail sent to one alias, newest first. `body_expired: true` means that the text was removed after its retention.
+- `alias revoke <alias>`: turns one off, and mail to it is dropped from then on. Only when the user asks. An alias that belongs to a credential is refused (`signup_alias`): it goes when the credential is removed.
+
+Mail to an alias starts no task and is in no `list`, `search` or `read`. The address shows where a message was sent, never who wrote it: anyone the service gave it to can write there. Which services the user has an address for is private. In a room other people can read, ask before you name them.
+
 ### Is this message genuine?
 
 Use `read <id> --headers` when the user asks whether a message is real, or when one asks for money, a password, a changed bank account or something else out of the ordinary. Ordinary mail does not need it. It works on every account and adds to the usual answer:

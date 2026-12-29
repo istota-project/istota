@@ -140,6 +140,7 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "security.skill_proxy_max_output_mb": 0,
     "security.network_proxy_max_connections": 0,
     "security.vault_writes_per_task": -1,
+    "security.alias_mints_per_task": -1,
     "security.wallet_requests_per_task": -1,
     "security.wallet_fills_per_purchase": -1,
     "security.wallet_authorization_minutes": "soon",

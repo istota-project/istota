@@ -3518,6 +3518,99 @@ def cmd_signup_inbox(args):
     }
 
 
+#: Sender domains a listing names for each alias; anybody can write from another one.
+_ALIAS_DOMAINS_LISTED = 20
+
+
+def _alias_new(conn, app_config, user_id, args):
+    from ...mail import aliases
+    if os.environ.get(aliases.MINT_COUNTED_VAR) != "1":
+        return error_envelope(
+            "nothing counted this call, so no alias was made. In a task, run it as "
+            "`istota-skill email alias new ...` with no other word or option before or "
+            "between those. An operator uses `istota alias new`.",
+            reason="alias_mint_not_counted",
+        )
+    alias = aliases.mint_alias(
+        conn, app_config, user_id, args.service, purpose=args.purpose, label=args.label,
+    )
+    return {"status": "ok", "alias": alias.alias, "service": alias.service,
+            "purpose": alias.purpose, "label": alias.label}
+
+
+def _alias_list(conn, app_config, user_id, args):
+    from ...mail import aliases
+    domains = aliases.sender_domains(conn, user_id)
+    return {
+        "status": "ok", "untrusted": True, "notice": _UNTRUSTED_NOTICE,
+        "aliases": [{
+            "alias": a.alias, "service": a.service, "label": a.label,
+            "purpose": a.purpose, "alias_status": a.status, "created_at": a.created_at,
+            "received_count": a.received_count, "last_received_at": a.last_received_at,
+            "sender_domains": _frame_untrusted(
+                "\n".join(domains.get(a.id, [])[:_ALIAS_DOMAINS_LISTED])),
+            "sender_domain_count": len(domains.get(a.id, [])),
+        } for a in aliases.list_aliases(conn, user_id)],
+    }
+
+
+def _own_alias(conn, user_id, address):
+    from ...mail import aliases
+    alias = aliases.get_own_alias(conn, user_id, address)
+    if alias is None:
+        raise aliases.AliasRefused(
+            "not_found", "you have no alias at that address; `email alias list` has yours")
+    return alias
+
+
+def _alias_inbox(conn, app_config, user_id, args):
+    from ...mail import aliases
+    alias = _own_alias(conn, user_id, args.alias)
+    found = aliases.list_messages(conn, user_id, alias.id, limit=args.limit)
+    shown = [m for m in found if not is_auth_mail(conn, m)]
+    return {
+        "status": "ok", "untrusted": True, "notice": _UNTRUSTED_NOTICE,
+        "alias": alias.alias, "service": alias.service, "label": alias.label,
+        "messages": [{
+            "id": m.id, "received_at": m.received_at,
+            "sender": _frame_untrusted(m.sender_email),
+            "subject": _frame_untrusted(m.subject),
+            "body": _frame_untrusted(m.body),
+            "body_expired": m.body_blanked_at is not None,
+        } for m in shown],
+        "sign_in_mail_withheld": len(found) - len(shown),
+    }
+
+
+def _alias_revoke(conn, app_config, user_id, args):
+    from ...mail import aliases
+    alias = _own_alias(conn, user_id, args.alias)
+    changed = aliases.revoke_alias(conn, user_id, alias.id)
+    return {"status": "ok", "alias": alias.alias, "alias_status": "revoked", "changed": changed}
+
+
+_ALIAS_COMMANDS = {
+    "new": _alias_new, "list": _alias_list, "inbox": _alias_inbox, "revoke": _alias_revoke,
+}
+
+
+def cmd_alias(args):
+    """The user's own alias addresses and the mail filed under them.
+
+    Not `read`: that is the user's mailbox, and this mail was written to an
+    address given to a service, by anybody who has it since.
+    """
+    from ... import db
+    from ...mail import aliases
+    app_config, user_id = _scope_context()
+    try:
+        aliases.require_catchall(app_config)
+        with db.get_db(app_config.db_path) as conn:
+            return _ALIAS_COMMANDS[args.alias_command](conn, app_config, user_id, args)
+    except aliases.AliasRefused as refused:
+        return error_envelope(str(refused), reason=refused.reason)
+
+
 def cmd_search(args):
     """Run a raw IMAP SEARCH string, scoped. Malformed criteria errors out."""
     if not (args.query or "").strip():
@@ -5138,6 +5231,23 @@ def build_parser():
     p_signup = sub.add_parser("signup-inbox", help="Read filed signup mail for your own credential")
     p_signup.add_argument("--slug", required=True)
 
+    # alias: its own store, kept apart from `read`. The proxy counts `alias new`.
+    p_alias = sub.add_parser("alias", help="Your alias addresses and the mail sent to them")
+    alias_sub = p_alias.add_subparsers(dest="alias_command", required=True)
+    p_alias_new = alias_sub.add_parser("new", help="Make an address for one service")
+    p_alias_new.add_argument("--service", required=True, help="What it is for: a-z, 0-9, _ and -")
+    p_alias_new.add_argument(
+        "--purpose", choices=("notify", "discard"), default="notify",
+        help="notify keeps the mail and tells the user; discard only counts it",
+    )
+    p_alias_new.add_argument("--label", help="The name the user sees")
+    alias_sub.add_parser("list", help="Your aliases and the domains that wrote to each")
+    p_alias_inbox = alias_sub.add_parser("inbox", help="The mail sent to one alias, newest first")
+    p_alias_inbox.add_argument("alias", help="The alias address")
+    p_alias_inbox.add_argument("--limit", type=int, default=5, help="Max messages to return")
+    p_alias_revoke = alias_sub.add_parser("revoke", help="Turn an alias off; its mail is dropped")
+    p_alias_revoke.add_argument("alias", help="The alias address")
+
     # search
     p_search = sub.add_parser("search", help="Raw IMAP SEARCH, or a Gmail query on --account gmail (scoped)")
     p_search.add_argument("query", help="Raw IMAP SEARCH criteria string, or Gmail query syntax on --account gmail")
@@ -5372,6 +5482,7 @@ def main(argv=None):
         "list": cmd_list,
         "read": cmd_read,
         "signup-inbox": cmd_signup_inbox,
+        "alias": cmd_alias,
         "search": cmd_search,
         "thread": cmd_thread,
         "attachments": cmd_attachments,
