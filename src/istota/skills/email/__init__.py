@@ -1968,9 +1968,18 @@ def _config_from_env() -> EmailConfig:
 
 def _bot_box() -> EmailConfig:
     """The bot mailbox, with the operator's `recipient_headers`, which the
-    environment does not carry: whose a mail is depends on them."""
+    environment does not carry: whose a mail is depends on them.
+
+    A config that will not load is refused further on, by the scope check of
+    a read and the gate of a send.
+    """
     bot = _config_from_env()
-    bot.recipient_headers = tuple(_account_settings().email.alias.recipient_headers)
+    try:
+        settings = _account_settings()
+    except Exception as e:  # noqa: BLE001 - see above
+        logger.warning("email: the config could not be loaded: %s", type(e).__name__)
+        return bot
+    bot.recipient_headers = tuple(settings.email.alias.recipient_headers)
     return bot
 
 
