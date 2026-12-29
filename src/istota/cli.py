@@ -17,6 +17,7 @@ from .build_info import version_label
 from istota.sandbox.user_scope import is_scopable_user_id
 from .config import load_config
 from .lib.sqlite_util import is_locked_error
+from .mail.ownership import user_id_refusal
 from .logging_setup import setup_logging
 from .storage import (
     ensure_user_directories_v2,
@@ -2002,6 +2003,9 @@ def cmd_auth(args):
                     raise ValueError("No user profile; use `istota user ensure` or --create-user")
                 if not web_auth.valid_new_user_id(user_id):
                     raise ValueError("New user id must match [a-z0-9][a-z0-9._-]{0,31}")
+                refusal = user_id_refusal(config.email, user_id)
+                if refusal and user_id not in config.users:
+                    raise ValueError(refusal)
             owner = web_auth.get_identity_by_email(db_path, email)
             if owner and owner.user_id != user_id:
                 raise ValueError(f"That address is already a login for {owner.user_id}")
@@ -2322,6 +2326,10 @@ def cmd_user_ensure(args):
     canonical = config.resolve_user_id(user_id)
     if canonical is not None and canonical != user_id:
         print(f"Error: User ID differs only in case from {canonical!r}", file=sys.stderr)
+        sys.exit(1)
+    refusal = user_id_refusal(config.email, user_id) if canonical is None else None
+    if refusal:
+        print(f"Error: {refusal}", file=sys.stderr)
         sys.exit(1)
 
     if not Path(db_path).exists():

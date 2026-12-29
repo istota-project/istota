@@ -32,10 +32,14 @@ import tempfile
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from istota.lib import local_models, toml_write
 from istota.lib.rclone_conf import webdav_remote_for
 from istota.lib.timezones import is_valid_timezone
+
+if TYPE_CHECKING:
+    from istota.config import EmailConfig
 
 logger = logging.getLogger("istota.setup")
 
@@ -673,6 +677,10 @@ class ContainerAnswers:
     #: Read, never asked; `sender_match_answer` decides what is written.
     prior_sender_match: str | None = None
     prior_authserv_id: str = ""
+    #: A re-run's `[email]`, whose catch-all settings keep some user ids from a
+    #: new user, and the users the install had. Read, never asked.
+    prior_email: EmailConfig | None = None
+    prior_users: frozenset[str] = frozenset()
     # Calendar without Nextcloud.
     caldav_url: str = ""
     caldav_username: str = ""
@@ -1499,16 +1507,19 @@ def _prior_public_address(a: ContainerAnswers, site: dict, config_name: str) -> 
     a.public_hostname, a.tunnel = name, tunnel
 
 
-def _refuse_prior_catchall(email: dict, config_name: str) -> None:
-    """Refuse a re-run over an `[email] catchall_domain` or `[email.alias]` the loader replaces."""
+def _prior_catchall(email: dict, config_name: str) -> EmailConfig | None:
+    """A re-run's `[email]` as the loader reads it, or None without catch-all settings.
+
+    Refuses an `[email] catchall_domain` or `[email.alias]` the loader replaces.
+    """
     from .config import config_from_document  # noqa: PLC0415 - keep the import graph lean
     from .config_mapper import collect_problems  # noqa: PLC0415
 
     if not email.keys() & {"catchall_domain", "alias"}:
-        return
+        return None
     table = {key: email[key] for key in ("enabled", "bot_email", "catchall_domain", "alias") if key in email}
     with collect_problems(log=False) as problems:
-        config_from_document({"email": table})
+        loaded = config_from_document({"email": table}).email
     for problem in problems:
         if problem["kind"] == "discarded" and problem["path"][:2] in (
             ("email", "catchall_domain"), ("email", "alias"),
@@ -1517,6 +1528,7 @@ def _refuse_prior_catchall(email: dict, config_name: str) -> None:
                 f"{config_name}: {problem['message']}. Correct it on the admin Configuration page "
                 "or in config.toml first, then re-run setup."
             )
+    return loaded
 
 
 def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | None:
@@ -1640,7 +1652,8 @@ def prior_answers(data_dir: Path, vm_dir: Path | None) -> ContainerAnswers | Non
         a.email_login = "email" in auth
 
     email = table("email")
-    _refuse_prior_catchall(email, config_path.name)
+    a.prior_email = _prior_catchall(email, config_path.name)
+    a.prior_users = frozenset(table("users"))
     a.email_enabled = email.get("enabled") is True
     if a.email_enabled:
         a.prior_sender_match = ""
@@ -1895,6 +1908,12 @@ def validate_container_answers(a: ContainerAnswers) -> list[FieldError]:
 
     if not a.user_id:
         refuse("user_id", "A user id is required for the first admin (--user).")
+    elif a.prior_email is not None and a.user_id not in a.prior_users:
+        from .mail.ownership import user_id_refusal  # noqa: PLC0415 - keep the import graph lean
+
+        taken = user_id_refusal(a.prior_email, a.user_id)
+        if taken:
+            refuse("user_id", taken)
     if a.timezone and not is_valid_timezone(a.timezone):
         refuse("timezone", f"'{a.timezone}' is not a valid IANA timezone.")
     if a.ingress not in INGRESS_HOPS:

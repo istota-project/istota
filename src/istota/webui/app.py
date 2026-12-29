@@ -69,6 +69,7 @@ from starlette.routing import compile_path
 from istota import db as _db
 from istota import user_profiles
 from istota.mail import correspondence
+from istota.mail.ownership import user_id_refusal
 from istota.webui import auth as web_auth
 from istota.webui import auth_mail as web_auth_mail
 from istota.webui import known_browser
@@ -3714,6 +3715,12 @@ async def callback(request: Request):
         username = _config.resolve_user_id(username) or username
     if not username or (_config and _config.users and username not in _config.users):
         return refused("user_not_configured")
+    # With no users yet, this sign-in creates the first one.
+    if _config and username not in _config.users and (
+        mail_refusal := user_id_refusal(_config.email, username)
+    ):
+        logger.warning("OAuth2 sign-in would create a user: %s", mail_refusal)
+        return refused("user_not_configured")
 
     try:
         identity = await asyncio.to_thread(web_auth.get_identity, _config.db_path, username)
@@ -4543,6 +4550,9 @@ async def admin_create_user(request: Request, _: dict = Depends(_require_admin),
     canonical = config.resolve_user_id(payload["user_id"])
     if canonical is not None and canonical != payload["user_id"]:
         raise HTTPException(status_code=400, detail=f"User ID differs only in case from {canonical!r}")
+    mail_refusal = user_id_refusal(config.email, payload["user_id"]) if canonical is None else None
+    if mail_refusal:
+        raise HTTPException(status_code=400, detail=mail_refusal)
 
     def refuse_taken():
         with _db.get_db(config.db_path) as conn:

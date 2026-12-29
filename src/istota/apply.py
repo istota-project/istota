@@ -45,18 +45,21 @@ import json
 import math
 import os
 import re
+import sqlite3
 import sys
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 import tomli
 
 from istota.config_editor.edits import diff_documents
 from istota.lib import toml_write
 from istota.lib.atomic_write import write_bytes_atomic
+from istota.lib.sqlite_util import connect_read_only
 
 EXIT_UNCHANGED = 0
 EXIT_ERROR = 1
@@ -147,8 +150,10 @@ class SectionPlan:
 #: Problem kinds that refuse a plan, here and in the web's config editor. A
 #: loader exception refuses too; `config_editor.check` reports it as `error`.
 #: `model` is a model field naming a provider no config has; an unresolvable
-#: model of any other shape is `model_unknown`, a warning.
-BLOCKING_KINDS = frozenset({"discarded", "error", "model"})
+#: model of any other shape is `model_unknown`, a warning. `user_id` is a user
+#: the document would create under a name catch-all mail needs; one who exists
+#: already is `user_address`, a warning.
+BLOCKING_KINDS = frozenset({"discarded", "error", "model", "user_id"})
 
 
 @dataclass
@@ -297,11 +302,48 @@ def _find_null(value: object, where: str) -> str | None:
     return None
 
 
-def collect(document: object) -> CheckResult:
+def _stored_user_ids(db_path: Path) -> set[str] | None:
+    """The users in the database, or None when it cannot be read from here."""
+    try:
+        with closing(connect_read_only(db_path)) as conn:
+            return {row[0] for row in conn.execute("SELECT user_id FROM user_profiles")}
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def _user_address_problems(config, declared: Iterable[str]) -> list[dict]:
+    """Users whose own address catch-all mode cannot give them.
+
+    `declared` are the plan's own. One the database does not hold would be
+    created by it; without the database, nobody can be told from a new user,
+    and naming them is all there is to do.
+    """
+    from istota.mail.ownership import taken_user_ids_warning, user_id_refusal
+
+    if not config.email.catchall_domain:
+        return []
+    declared = {*config.users, *declared}
+    stored = _stored_user_ids(config.db_path)
+    created = set() if stored is None else declared - stored
+    problems = [
+        {"kind": "user_id", "path": ["users", user_id], "message": refusal}
+        for user_id in sorted(created)
+        if (refusal := user_id_refusal(config.email, user_id))
+    ]
+    warning = taken_user_ids_warning(config.email, (declared | (stored or set())) - created)
+    if warning:
+        problems.append({
+            "kind": "user_address", "path": ["email", "catchall_domain"], "message": warning,
+        })
+    return problems
+
+
+def collect(document: object, users: Iterable[str] = ()) -> CheckResult:
     """Load `document` as `config.toml` and return what the loader reported.
 
     The scratch TOML retains the proposed paths. Database overlays, imports
-    and seeding are disabled while a plan is only being considered.
+    and seeding are disabled while a plan is only being considered. `users` are
+    those the rest of the plan declares.
     """
     from istota.config import load_config
     from istota.config_mapper import collect_problems
@@ -337,6 +379,7 @@ def collect(document: object) -> CheckResult:
         from istota.config_editor.models import model_problems
 
         reported += model_problems(document, config)
+        reported += _user_address_problems(config, users)
     if error is not None:
         error = error.replace(scratch_name, "the plan's [config]")
     return CheckResult(problems=reported, error=error)
@@ -356,9 +399,9 @@ def validate_config(document: dict) -> list[str]:
         # The loader's messages quote the value; the JSON message names the keys instead.
         keys = ", ".join(".".join(str(part) for part in problem["path"]) for problem in result.blocking)
         raise PlanError(
-            "[config] has values the loader would discard or cannot resolve: "
+            "[config] has values the loader would discard or cannot use: "
             + "; ".join(problem["message"] for problem in result.blocking),
-            message=f"[config] has values the loader would discard or cannot resolve at {keys}",
+            message=f"[config] has values the loader would discard or cannot use at {keys}",
         )
     return [problem["message"] for problem in result.problems]
 
@@ -684,7 +727,7 @@ def check(plan_path: Path | str, *, as_json: bool, out, err, stdin=None, patches
             error = exc.message if exc.message is not None else "the plan is refused"
         result = CheckResult(error=error)
     else:
-        result = collect(plan.config) if plan.config is not None else CheckResult()
+        result = collect(plan.config, plan.users or ()) if plan.config is not None else CheckResult()
         for warning in patch_warnings:
             err(f"istota apply: warning: {warning}")
     if as_json:

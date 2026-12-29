@@ -51,7 +51,7 @@ The bot's own mailbox. [Email](../messaging/email.md) describes how mail is rout
 | `smtp_security` | `""` | The same for SMTP: TLS on 465, STARTTLS on any other |
 | `poll_folder` | `"INBOX"` | Folder that is read |
 | `bot_email` | `""` | The bot's address |
-| `catchall_domain` | `false` | Istota receives all mail for the domain of `bot_email`, except the addresses the mail server keeps for itself. The domain must have no other users or mailboxes. It names no second mailbox: the server of this account must already deliver every address at the domain into it. Needs `enabled` and a `bot_email` with a domain, and is read as `false` without them |
+| `catchall_domain` | `false` | Istota receives all mail for the domain of `bot_email`, except the addresses the mail server keeps for itself. The domain must have no other users or mailboxes. It names no second mailbox: the server of this account must already deliver every address at the domain into it. Each user's address is then `user@` that domain, and the plus address goes on working. Needs `enabled` and a `bot_email` with a domain, and is read as `false` without them |
 | `signup_task_window_minutes` | `30` | How long after its tag opens the first message to a [signup address](../messaging/email.md) may start one follow-up task. Later messages are filed with a notification. `0` files every message and starts no task |
 | `signup_body_retention_days` | `14` | Days before the bodies of filed signup messages are cleared. The rows stay. `0` clears them at the next clean-up |
 | `outbound_approval_floor` | `"untrusted"` | The weakest [approval policy](../messaging/email.md#which-outgoing-mail-waits) any user may have, [below](#approval-policies). An invalid value fails the load |
@@ -106,6 +106,8 @@ Read when `catchall_domain` is true. An alias is a random address at the bot's d
 | `max_filed_per_alias_per_hour` | `30` | Messages filed for each alias in an hour. Over it, mail is counted and not filed. A value above `max_filed_per_alias` has the effect of that one |
 | `max_body_chars` | `65536` | Longest body that is kept. A longer one keeps its start and its end |
 | `reserved_local_parts` | `["postmaster", "abuse", "hostmaster", "webmaster", "mailer-daemon"]` | Names the mail server answers itself, never the address of a user or an alias. The bot's own name in the list is ignored |
+
+While `catchall_domain` is on, no user can be created whose ID is the bot's own name or one in `reserved_local_parts`. A user who has such an ID already keeps the plus address, and so does one whose ID cannot stand before the `@`, such as `DOMAIN\user`. Turning the setting on names the first kind in a warning.
 
 A value of `catchall_domain` or of this table that cannot be used is replaced with a warning when it is in the file already. Admin > Configuration, `istota apply` and `istota setup` refuse it.
 
