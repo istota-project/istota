@@ -2048,23 +2048,22 @@ class TestTheToolOutputInDiagnostics:
 
 
 class TestTheForgeScenarioFailureMarkers:
-    """`_assert_every_command_succeeded`'s predicate, in the default suite.
+    """`assert_every_command_succeeded`'s predicate, in the default suite.
 
-    The helper lives in a Docker-gated file, but what it does is match strings,
+    Only Docker-gated scenarios call the helper, but what it does is match strings,
     and two of its branches are ones no scenario exercises today: the SIGPIPE
     exit that must *not* count as a failure, and the spawn-failure body that
     carries no bracketed marker at all. A branch nothing runs is a branch that
-    is wrong whenever somebody finally reaches it — and the way they reach it is
-    by copying this helper into the next scenario.
+    is wrong whenever somebody finally reaches it.
     """
 
     @staticmethod
     def _failed(text: str) -> bool:
-        from tests.smoke.test_forge_e2e import _FAILURE_MARKERS, _is_sigpipe_only
+        from tests.support.forge_flow import FAILURE_MARKERS, is_sigpipe_only
 
         return (
-            any(marker in text for marker in _FAILURE_MARKERS)
-            and not _is_sigpipe_only(text)
+            any(marker in text for marker in FAILURE_MARKERS)
+            and not is_sigpipe_only(text)
         )
 
     def test_a_clean_command_is_not_a_failure(self):
@@ -2110,11 +2109,11 @@ class TestTheForgeScenarioFailureMarkers:
         literals have drifted reports every scenario clean, which is the exact
         shape of failure this tier keeps producing.
         """
-        from tests.smoke.test_forge_e2e import _FAILURE_MARKERS
+        from tests.support.forge_flow import FAILURE_MARKERS
 
         source = (REPO / "src" / "istota" / "session" / "tools" / "bash.py").read_text()
 
-        for marker in _FAILURE_MARKERS:
+        for marker in FAILURE_MARKERS:
             assert marker in source, (
                 f"{marker!r} is no longer a string the Bash tool emits, so "
                 "the scenario checker is looking for something that never "

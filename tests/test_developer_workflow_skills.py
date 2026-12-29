@@ -23,6 +23,7 @@ from istota.skills._loader import (
     load_skill_index,
 )
 from istota.storage import WORKFLOW_EXAMPLE
+from tests.support.fences import fenced_block as _fenced_block, fenced_blocks as _fenced_blocks
 
 
 @pytest.fixture(scope="module")
@@ -137,31 +138,6 @@ class TestCliFlagMatchesReality:
             "a `from: setup_env` spec resolves to None by design; a config_path "
             "on it reads as a value that is never used"
         )
-
-
-def _fenced_blocks(body: str):
-    """Each ``` block, as its own string. The one fence parser in this file.
-
-    Toggling on `line.startswith` misses an indented fence, which is the normal
-    way to put a recipe inside a list item; `developer` has two, in the Error
-    Handling bullets. Miss those and every following line is classified
-    inversely, so a guard that only inspects runnable lines silently starts
-    inspecting prose instead.
-
-    The toggle assumes fences nest nowhere and come in pairs — true of this
-    document, and it would break on a heredoc that printed three backticks.
-    Kept in one place so that assumption has one home rather than three.
-    """
-    current, in_fence = [], False
-    for line in body.splitlines():
-        if line.lstrip().startswith("```"):
-            if in_fence:
-                yield "\n".join(current)
-                current = []
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            current.append(line)
 
 
 def _fenced_lines(body: str):
@@ -1163,21 +1139,6 @@ class TestLoadBudget:
             "behind by an earlier raise is the same defect as a missing one: the "
             "file then contradicts itself about what the contract is"
         )
-
-
-def _fenced_block(body: str, marker: str) -> str:
-    """The whole ``` block containing `marker`.
-
-    `_extract` takes a start line and a stop line, which needs a stop token
-    appearing nowhere earlier in the block. The GitLab recipe has none worth
-    relying on — `fi` is a substring of `confirm`, `exit 1` occurs twice — so
-    the fence is the safer unit to lift.
-    """
-    hits = [b for b in _fenced_blocks(body) if marker in b]
-    assert len(hits) == 1, (
-        f"expected exactly one fenced block containing {marker!r}, got {len(hits)}"
-    )
-    return hits[0]
 
 
 def _stanza_through(block: str, marker: str, closer: str) -> str:
