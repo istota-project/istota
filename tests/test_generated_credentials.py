@@ -16,6 +16,7 @@ from istota.credentials import generated
 from istota.credentials import store
 from istota.credentials.broker import bindings, grants
 from istota.lib import totp
+from istota.mail import aliases
 from istota.sandbox.skill_proxy import SkillProxy
 from tests import test_skill_proxy_vault_create as _vault_create
 from tests.support.kdbx import create_database
@@ -120,3 +121,21 @@ def test_deleting_a_member_row_retires_the_whole_credential(tmp_path, monkeypatc
     assert generated.retire(config, "alice", "generated_acme_url") is True
     assert store.get_secret(config.db_path, "alice", "vault_entries", "generated_acme") is None
     assert "generated_acme" not in _file_entries(path)
+
+
+@pytest.mark.parametrize("catchall", [True, False])
+def test_retiring_ends_the_address_made_for_it(tmp_path, monkeypatch, catchall):
+    """With the mode off since, too: the next time it is on, the address is a stranger's to write to."""
+    config, _ = _config(tmp_path, monkeypatch, with_vault=False)
+    config.email.bot_email, config.email.catchall_domain = "istota@bot.example.com", True
+    with db.get_db(config.db_path) as conn:
+        reserved = aliases.reserve_signup(conn, config, "alice", "acme")
+        generated.create(conn, "alice", name="generated_acme", username=reserved.alias,
+                         password="pw", url="https://acme.example")
+        assert aliases.activate_signup(conn, reserved)
+        other = aliases.mint_alias(conn, config, "alice", "acme")
+    config.email.catchall_domain = catchall
+    assert generated.retire(config, "alice", "generated_acme") is True
+    with db.get_db(config.db_path) as conn:
+        assert aliases.get_alias_by_address(conn, reserved.alias).status == "revoked"
+        assert aliases.get_alias_by_address(conn, other.alias) == other

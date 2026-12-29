@@ -1805,6 +1805,22 @@ def _file_alias_mail(
     return ("alias", alias, filed) if filed is not None else ("alias_throttled", None, None)
 
 
+def _signup_followup(
+    conn: sqlite3.Connection, config: Config, alias: "aliases.Alias", email,
+) -> int | None:
+    """The task a signup alias's mail starts, or None. Never raises: the mail stays
+    filed, and the next one inside the window tries again."""
+    if alias.purpose != "signup":
+        return None
+    try:
+        if is_auth_mail(conn, email):
+            return None  # `signup-inbox` withholds it, so a task would find nothing
+        return aliases.start_signup_followup(conn, config, alias)
+    except Exception:
+        logger.warning("No follow-up task for mail filed under alias %s", alias.alias, exc_info=True)
+        return None
+
+
 def _alias_mail_notice(
     conn: sqlite3.Connection, alias: "aliases.Alias", message_id: int, email,
 ) -> RaiseResult | None:
@@ -2080,19 +2096,25 @@ def poll_emails(config: Config) -> list[int]:
                     }
                     if recipient is not None and recipient.kind not in (USER, BOT):
                         route, alias, filed_id = _file_alias_mail(conn, config, email, recipient)
+                        # What a filed mail starts, by its alias's purpose: a task here,
+                        # or the notice below.
+                        followup = _signup_followup(conn, config, alias, email) if alias else None
                         db.mark_email_processed(
                             conn, email_id=envelope.id, sender_email=envelope.sender,
                             subject=envelope.subject, message_id=ledger_id,
-                            routing_method=route, uidvalidity=uidvalidity, **sent_to,
+                            routing_method=route, uidvalidity=uidvalidity, task_id=followup,
+                            **sent_to,
                         )
                         if alias is not None:
-                            # The one place for what a filed mail starts, by `alias.purpose`.
                             logger.info(
                                 "Filed mail %r from %r under alias %s of user %s",
                                 envelope.subject, envelope.sender, alias.alias, alias.user_id,
                             )
-                            pending_filed_notices.append(
-                                _alias_mail_notice(conn, alias, filed_id, email))
+                            if followup is not None:
+                                created_tasks.append(followup)
+                            else:
+                                pending_filed_notices.append(
+                                    _alias_mail_notice(conn, alias, filed_id, email))
                         continue
 
                     # A matching signup tag takes precedence over an exact user

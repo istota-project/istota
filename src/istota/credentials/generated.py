@@ -9,6 +9,7 @@ from istota import db
 from istota.credentials import store as secrets_store
 from istota.credentials.broker import bindings as _bindings
 from istota.lib import totp
+from istota.mail import aliases
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +250,7 @@ def retire(config, user_id: str, name: str, *, actor: str = "system") -> bool:
         secrets_store.delete_secret(None, user_id, _SERVICE, name, all_fields=True, connection=conn, actor=actor)
         conn.execute("DELETE FROM recovery_code_state WHERE user_id=? AND name=?", (user_id, name))
         db.close_signup_tag(conn, user_id, name[len(PREFIX):])
+        aliases.end_signup(conn, user_id, name[len(PREFIX):])
         from istota.credentials import audit
         audit.record(conn, user_id, action="retire", actor=actor, name=name)
     logger.info("generated: %s: retired %s", _label(user_id), _label(name))

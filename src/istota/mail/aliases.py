@@ -17,6 +17,10 @@ first two, and neither ``revoke_alias`` nor ``restore_alias`` touches a signup
 alias: its credential does, or Istota would go on using an address that takes
 no mail.
 
+A signup alias is ``reserved`` before its credential is written and ``live`` in
+the transaction that writes it, so a reserved row nobody is working on has no
+credential and may be deleted.
+
 Functions work on the caller's connection and commit nothing. Those a user
 reaches take that user's id and answer for no other, whatever the row's id.
 """
@@ -48,6 +52,8 @@ PURPOSES = ("notify", "signup", "discard")
 MINT_COUNTED_VAR = "ISTOTA_ALIAS_MINT_COUNTED"
 
 _MINT_ATTEMPTS = 8
+#: Longer than writing a credential takes.
+_RESERVATION_MAX_AGE = "-5 minutes"
 _SERVICE_MAX_CHARS = 64
 _SERVICE = re.compile(rf"[a-z0-9_-]{{1,{_SERVICE_MAX_CHARS}}}")
 LABEL_MAX_CHARS = 200
@@ -137,6 +143,105 @@ def mint_alias(
     *, purpose: str = "notify", label: str | None = None,
 ) -> Alias:
     """Make a live alias of ``user_id``'s for ``service``. Raises :class:`AliasRefused`."""
+    if purpose not in PURPOSES or purpose == "signup":
+        raise AliasRefused("bad_purpose", f"an alias cannot be made for {purpose!r}")
+    return _insert_alias(conn, config, user_id, service, purpose=purpose, status="live", label=label)
+
+
+def reserve_signup(
+    conn: sqlite3.Connection, config: Config, user_id: str, service: str,
+) -> Alias:
+    """The address a new credential named ``service`` will have as its username.
+
+    It files nothing until :func:`activate_signup`. Raises :class:`AliasRefused`.
+    """
+    drop_stale_reservations(conn)
+    if conn.execute(
+        "SELECT 1 FROM email_aliases WHERE user_id = ? AND service = ? "
+        "AND purpose = 'signup' AND status != 'revoked'", (user_id, service),
+    ).fetchone():
+        raise AliasRefused("signup_exists", f"a signup address for {service} exists already")
+    return _insert_alias(conn, config, user_id, service, purpose="signup", status="reserved")
+
+
+def activate_signup(conn: sqlite3.Connection, alias: Alias) -> bool:
+    """Let a reserved alias take mail, and open its window for one follow-up task.
+    For the transaction that stores the credential. False when nothing was reserved."""
+    return conn.execute(
+        "UPDATE email_aliases SET status = 'live', window_opened_at = datetime('now') "
+        "WHERE id = ? AND purpose = 'signup' AND status = 'reserved'", (alias.id,),
+    ).rowcount == 1
+
+
+def cancel_signup(conn: sqlite3.Connection, alias: Alias) -> None:
+    conn.execute(
+        "DELETE FROM email_aliases WHERE id = ? AND purpose = 'signup' AND status = 'reserved'",
+        (alias.id,))
+
+
+def drop_stale_reservations(conn: sqlite3.Connection) -> int:
+    """Delete what a process that died before storing its credential left reserved."""
+    return conn.execute(
+        "DELETE FROM email_aliases WHERE purpose = 'signup' AND status = 'reserved' "
+        "AND created_at <= datetime('now', ?)", (_RESERVATION_MAX_AGE,),
+    ).rowcount
+
+
+def end_signup(conn: sqlite3.Connection, user_id: str, service: str) -> bool:
+    """Revoke the alias of a credential that is going away, whether or not the mode is on."""
+    return conn.execute(
+        "UPDATE email_aliases SET status = 'revoked', revoked_at = datetime('now') "
+        "WHERE user_id = ? AND service = ? AND purpose = 'signup' AND status != 'revoked'",
+        (user_id, service),
+    ).rowcount > 0
+
+
+def get_signup_alias(conn: sqlite3.Connection, user_id: str, service: str) -> Alias | None:
+    """The newest alias a credential named ``service`` was stored with. A credential
+    made again has an address of its own, and the old one's mail is not its."""
+    row = conn.execute(
+        f"SELECT {_ALIAS_COLUMNS} FROM email_aliases WHERE user_id = ? AND service = ? "
+        "AND purpose = 'signup' AND status != 'reserved' ORDER BY id DESC LIMIT 1",
+        (user_id, service),
+    ).fetchone()
+    return Alias(*row) if row else None
+
+
+def start_signup_followup(
+    conn: sqlite3.Connection, config: Config, alias: Alias,
+) -> int | None:
+    """The task that reads a signup alias's first mail, or None when none is due.
+
+    One for the life of the alias and only inside its window, since anybody may
+    write to the address. The prompt holds nothing the mail said. A failure is
+    raised with nothing written, so the next mail can try again.
+    """
+    from istota import db
+
+    if alias.purpose != "signup" or alias.signup_task_id is not None or not db.signup_window_open(
+            alias.window_opened_at, config.email.signup_task_window_minutes):
+        return None
+    conn.execute("SAVEPOINT signup_followup")
+    try:
+        task_id = db.create_signup_task(conn, alias.user_id, alias.service)
+        claimed = conn.execute(
+            "UPDATE email_aliases SET signup_task_id = ? WHERE id = ? AND signup_task_id IS NULL",
+            (task_id, alias.id),
+        ).rowcount == 1
+        if not claimed:
+            conn.execute("ROLLBACK TO signup_followup")
+    except BaseException:
+        conn.execute("ROLLBACK TO signup_followup")
+        raise
+    finally:
+        conn.execute("RELEASE signup_followup")
+    return task_id if claimed else None
+
+
+def _insert_alias(
+    conn: sqlite3.Connection, config: Config, user_id: str, service: str,
+    *, purpose: str, status: str, label: str | None = None,
+) -> Alias:
     require_catchall(config)
     domain = config.email.bot_domain
     if not is_scopable_user_id(user_id):
@@ -144,8 +249,6 @@ def mint_alias(
     if not _SERVICE.fullmatch(service or ""):
         raise AliasRefused(
             "bad_service", "a service is 1 to 64 lowercase letters, digits, underscores and hyphens")
-    if purpose not in PURPOSES or purpose == "signup":
-        raise AliasRefused("bad_purpose", f"an alias cannot be made for {purpose!r}")
 
     settings = config.email.alias
     taken = {config.email.bot_local_part, *settings.reserved_local_parts}
@@ -160,10 +263,11 @@ def mint_alias(
             # Counted inside the insert, so that two connections cannot both
             # find the last free place.
             cursor = conn.execute(
-                "INSERT INTO email_aliases (alias, user_id, service, purpose, label) "
-                "SELECT ?, ?, ?, ?, ? WHERE ? = 0 OR "
+                "INSERT INTO email_aliases (alias, user_id, service, purpose, status, label) "
+                "SELECT ?, ?, ?, ?, ?, ? WHERE ? = 0 OR "
                 "(SELECT COUNT(*) FROM email_aliases WHERE user_id = ? AND status != 'revoked') < ?",
-                (f"{local}@{domain}", user_id, service, purpose, label, limit, user_id, limit),
+                (f"{local}@{domain}", user_id, service, purpose, status, label,
+                 limit, user_id, limit),
             )
         except sqlite3.IntegrityError:
             continue

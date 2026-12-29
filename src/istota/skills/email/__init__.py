@@ -3497,24 +3497,55 @@ def cmd_read(args):
     }
 
 
+#: An alias's newest mails that `signup-inbox` shows; a plus tag files no more than this.
+_SIGNUP_MAILS_SHOWN = 100
+
+
 def cmd_signup_inbox(args):
-    """Read only this user's filed signup mail, with untrusted content framed."""
+    """Read only this user's filed signup mail, with untrusted content framed.
+
+    From the plus tag and the alias of that credential, whichever there is: the
+    follow-up task's prompt names this verb and not the address. Oldest first.
+    """
     app_config, user_id = _scope_context()
     if not re.fullmatch(r"[a-z0-9_]+", args.slug):
         return {"status": "error", "error": "Invalid signup slug"}
     from ... import db
+    from ...mail import aliases
+    from ...mail.support import plus_address
     with db.get_db(app_config.db_path) as conn:
-        rows = db.signup_inbox(conn, user_id, args.slug)
-    if rows is None:
+        tagged = db.signup_inbox(conn, user_id, args.slug)
+        alias = aliases.get_signup_alias(conn, user_id, args.slug)
+        filed = aliases.list_messages(
+            conn, user_id, alias.id, limit=_SIGNUP_MAILS_SHOWN + 1) if alias else []
+        older_omitted = len(filed) > _SIGNUP_MAILS_SHOWN
+        filed = filed[:_SIGNUP_MAILS_SHOWN]
+        shown = aliases.without_sign_in_mail(conn, filed)
+    if tagged is None and alias is None:
         return {"status": "not_found"}
+
+    def mail(address, sender, subject, body, received_at, expired):
+        return {
+            "address": address, "sender": _frame_untrusted(sender),
+            "subject": _frame_untrusted(subject), "body": _frame_untrusted(body),
+            "body_expired": expired, "received_at": received_at,
+        }
+
+    local, _, domain = (plus_address(app_config, user_id) or "").rpartition("@")
+    mails = [
+        mail(f"{local}+{args.slug}@{domain}", row["sender"], row["subject"], row["body"],
+             row["received_at"], not row["body"])
+        for row in tagged or []
+    ] + [
+        mail(alias.alias, m.sender_email, m.subject, m.body, m.received_at,
+             m.body_blanked_at is not None)
+        for m in reversed(shown)
+    ]
     return {
         "status": "ok", "untrusted": True, "notice": _UNTRUSTED_NOTICE,
-        "emails": [{
-            "sender": _frame_untrusted(row["sender"]),
-            "subject": _frame_untrusted(row["subject"]),
-            "body": _frame_untrusted(row["body"]),
-            "received_at": row["received_at"],
-        } for row in rows],
+        "emails": sorted(mails, key=lambda m: m["received_at"]),
+        "older_omitted": older_omitted,
+        "sign_in_mail_withheld": len(filed) - len(shown),
     }
 
 

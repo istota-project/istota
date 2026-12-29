@@ -20,7 +20,7 @@ Every source ends in `db.create_task()`, which inserts a row with `status='pendi
 | Briefing | `scheduler.check_briefings` | `briefing` |
 | Subtask | the deferred file of a parent task | `subtask` |
 | Assignment wake | `assignments/wakes.py` | `assignment` |
-| Mail to a signup address | `db.py`, when the mail is filed | `signup` |
+| Mail to a signup address | `db.create_signup_task`, when the mail is filed | `signup` |
 | Group briefing | `briefings/group_runs.py`, `briefings/group_delivery.py` | `group_briefing_research`, `group_briefing_generation`, `group_briefing_delivery` |
 | Shared block written by a model | `briefings/shared_block_agent.py` | `shared_block_research` |
 

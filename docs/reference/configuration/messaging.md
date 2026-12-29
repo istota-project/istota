@@ -52,7 +52,7 @@ The bot's own mailbox. [Email](../messaging/email.md) describes how mail is rout
 | `poll_folder` | `"INBOX"` | Folder that is read |
 | `bot_email` | `""` | The bot's address |
 | `catchall_domain` | `false` | Istota receives all mail for the domain of `bot_email`, except the addresses the mail server keeps for itself. The domain must have no other users or mailboxes. It names no second mailbox: the server of this account must already deliver every address at the domain into it. Each user's address is then `user@` that domain, and the plus address goes on working. Needs `enabled` and a `bot_email` with a domain, and is read as `false` without them |
-| `signup_task_window_minutes` | `30` | How long after its tag opens the first message to a [signup address](../messaging/email.md) may start one follow-up task. Later messages are filed with a notification. `0` files every message and starts no task |
+| `signup_task_window_minutes` | `30` | How long after it opens the first message to a [signup address](../messaging/email.md) may start one follow-up task. Later messages are filed with a notification. `0` files every message and starts no task |
 | `signup_body_retention_days` | `14` | Days before the bodies of filed signup messages and of mail to an alias are cleared. The rows stay. `0` clears them at the next clean-up |
 | `outbound_approval_floor` | `"untrusted"` | The weakest [approval policy](../messaging/email.md#which-outgoing-mail-waits) any user may have, [below](#approval-policies). An invalid value fails the load |
 | `outbound_approval_default` | `""` | The policy of a user who has not chosen one. Empty follows the floor. A value below the floor, or an unknown one, fails the load |
@@ -101,7 +101,7 @@ Read when `catchall_domain` is true. An alias is a random address at the bot's d
 |---|---|---|
 | `recipient_headers` | `["X-Original-To", "X-Gm-Original-To", "Envelope-To", "Delivered-To"]` | Headers in which the mail server may name the address a message was delivered to. An empty list is read as the default |
 | `local_part_length` | `12` | Characters before the `@`, 8 to 64. An alias is safe only because nobody can guess it, so another value is read as 12 |
-| `max_aliases_per_user` | `0` | Aliases one user may have. Revoked ones are not counted. `0` is unlimited |
+| `max_aliases_per_user` | `0` | Aliases one user may have, those of saved signups included. Revoked ones are not counted. `0` is unlimited |
 | `max_filed_per_alias` | `200` | Messages kept for each alias. Over it, the oldest is deleted when a new one arrives |
 | `max_filed_per_alias_per_hour` | `30` | Messages filed for each alias in an hour. Over it, mail is counted and not filed. A value above `max_filed_per_alias` has the effect of that one |
 | `max_body_chars` | `65536` | Longest body that is kept. A longer one keeps its start and its end |

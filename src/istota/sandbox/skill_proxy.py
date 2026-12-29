@@ -1513,6 +1513,7 @@ class SkillProxy:
         no shared file is written.
         """
         from istota import db
+        from istota.mail import aliases
         from istota.mail import support as email_support
         from istota.credentials import generated
         from istota.credentials import names as secrets_vault
@@ -1553,7 +1554,11 @@ class SkillProxy:
             refuse("vault_write_refused", "Credential fields cannot have surrounding whitespace")
             return
         signup_address = None
-        if username is None and config.email.enabled and config.email.bot_email:
+        by_alias = bool(username is None and config.email.enabled and config.email.bot_email
+                        and config.email.catchall_domain)
+        if by_alias:
+            username = ""  # drawn below, once nothing else can refuse the request
+        elif username is None and config.email.enabled and config.email.bot_email:
             # Never the bare address: a tag on that one is the user's own mail.
             bot_address = email_support.plus_address(config, user_id)
             if bot_address:
@@ -1567,7 +1572,7 @@ class SkillProxy:
             user = config.users.get(user_id)
             addresses = getattr(user, "email_addresses", ()) if user else ()
             username = next((address for address in addresses if address), None)
-        if not isinstance(username, str) or not username:
+        if not isinstance(username, str) or not (username or by_alias):
             refuse("username_required", "Give a username or configure the user's email address")
             return
         if isinstance(length, bool) or not isinstance(length, int) or not isinstance(symbols, bool):
@@ -1586,8 +1591,22 @@ class SkillProxy:
                 return
 
         reserved_tag = False
+        reserved_alias: aliases.Alias | None = None
+
+        def cancel_signup() -> None:
+            with db.get_db(config.db_path) as db_conn:
+                if reserved_tag:
+                    db.cancel_signup_tag(db_conn, user_id, slug)
+                if reserved_alias is not None:
+                    aliases.cancel_signup(db_conn, reserved_alias)
+
         try:
-            if signup_address:
+            if by_alias:
+                with db.get_db(config.db_path) as db_conn:
+                    db_conn.execute("BEGIN IMMEDIATE")
+                    reserved_alias = aliases.reserve_signup(db_conn, config, user_id, slug)
+                username = reserved_alias.alias
+            elif signup_address:
                 with db.get_db(config.db_path) as db_conn:
                     reserved_tag = db.reserve_signup_tag(db_conn, user_id, slug)
                 if not reserved_tag:
@@ -1608,16 +1627,21 @@ class SkillProxy:
                 db_conn.execute("BEGIN IMMEDIATE")
                 generated.create(db_conn, user_id, name=name, username=username,
                                  password=password, url=url, actor=f"task:{self.task_id}")
+                # In the credential's own transaction, so that one left reserved
+                # never belongs to a stored credential.
+                if reserved_alias is not None and not aliases.activate_signup(
+                        db_conn, reserved_alias):
+                    raise generated.GeneratedCredentialError(
+                        "VaultWriteRefused", "the signup address was not kept, try again")
+        except aliases.AliasRefused as exc:
+            refuse(exc.reason, str(exc))
+            return
         except generated.GeneratedCredentialError as exc:
-            if reserved_tag:
-                with db.get_db(config.db_path) as db_conn:
-                    db.cancel_signup_tag(db_conn, user_id, slug)
+            cancel_signup()
             refuse("VaultWriteRefused", str(exc))
             return
         except Exception:
-            if reserved_tag:
-                with db.get_db(config.db_path) as db_conn:
-                    db.cancel_signup_tag(db_conn, user_id, slug)
+            cancel_signup()
             raise
 
         # Stored. Nothing below may turn this into a refusal inviting a retry.
@@ -1639,7 +1663,7 @@ class SkillProxy:
                 by_approval = self._needs_approval(db_conn)
         except Exception:
             logger.exception("vault_create task_id=%s: approval check failed", self.task_id)
-        confirmation_readable = False
+        confirmation_readable = reserved_alias is not None
         if signup_address:
             try:
                 with db.get_db(config.db_path) as db_conn:

@@ -18,9 +18,11 @@ For a bot with the address `istota@example.com`:
 
 A **signup address** takes mail only while the credential it was made for exists. Such mail is stored and never read as a request. The first one starts one follow-up task, with a text that Istota wrote, if it comes within `signup_task_window_minutes` (30) of the address being opened. Others raise a notification. Mail to an unknown or closed signup address is ignored.
 
+With [`catchall_domain`](../configuration/messaging.md) on, a new signup address is a random alias, which names neither the user nor the service. The same rules hold for it. It counts against `max_aliases_per_user`, and when no alias can be made the bot stores no credential. An address made before the setting changed goes on as it was, but an alias takes mail only while the setting is on.
+
 ## Which user a mail belongs to
 
-With [`catchall_domain`](../configuration/messaging.md) on, two kinds of mail are taken out first and never start a task. Mail from a sender at the bot's own domain is ignored, apart from the mail server's delivery reports. Mail to an address at that domain that is neither the bot's nor a user's is stored when the address is an alias in use, and ignored otherwise. The alias's owner gets a [notification](../notifications.md) for each stored mail, which opens it in Settings > Email. The bell has the sender and the subject, and so does the iPhone app's alert with previews on. An alert sent anywhere else names only the alias.
+With [`catchall_domain`](../configuration/messaging.md) on, two kinds of mail are taken out first and are never read as a request. Mail from a sender at the bot's own domain is ignored, apart from the mail server's delivery reports. Mail to an address at that domain that is neither the bot's nor a user's is stored when the address is an alias in use, and ignored otherwise. The alias's owner gets a [notification](../notifications.md) for each stored mail, which opens it in Settings > Email, unless the mail started a signup's follow-up task. The bell has the sender and the subject, and so does the iPhone app's alert with previews on. An alert sent anywhere else names only the alias.
 
 The first line that applies decides:
 

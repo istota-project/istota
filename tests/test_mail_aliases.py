@@ -339,6 +339,91 @@ class TestRetention:
         assert kept == {old: None, new: "Thanks for the order."}
 
 
+class TestTheSignupAlias:
+    """The credential path's own: reserved, then live or gone with the credential."""
+
+    def test_it_is_reserved_until_its_credential_is_stored(self, conn, config):
+        reserved = aliases.reserve_signup(conn, config, "alice", "acme")
+        assert (reserved.purpose, reserved.service, reserved.status, reserved.window_opened_at) == (
+            "signup", "acme", "reserved", None)
+        assert "alice" not in reserved.alias and "acme" not in reserved.alias
+        assert aliases.activate_signup(conn, reserved) is True
+        live = aliases.get_alias_by_address(conn, reserved.alias)
+        assert live.status == "live" and live.window_opened_at
+        assert aliases.activate_signup(conn, reserved) is False
+
+    def test_cancelling_takes_a_reservation_and_never_a_live_alias(self, conn, config):
+        reserved = aliases.reserve_signup(conn, config, "alice", "acme")
+        aliases.cancel_signup(conn, reserved)
+        assert aliases.list_aliases(conn, "alice") == []
+        reserved = aliases.reserve_signup(conn, config, "alice", "acme")
+        aliases.activate_signup(conn, reserved)
+        aliases.cancel_signup(conn, reserved)
+        assert aliases.get_alias_by_address(conn, reserved.alias).status == "live"
+
+    @pytest.mark.parametrize("live", [True, False])
+    def test_a_second_for_the_same_service_is_refused_by_name(self, conn, config, live):
+        first = aliases.reserve_signup(conn, config, "alice", "acme")
+        if live:
+            aliases.activate_signup(conn, first)
+        with pytest.raises(aliases.AliasRefused) as refused:
+            aliases.reserve_signup(conn, config, "alice", "acme")
+        assert refused.value.reason == "signup_exists"
+        assert aliases.reserve_signup(conn, config, "alice", "other").service == "other"
+        assert aliases.reserve_signup(conn, config, "bob", "acme").user_id == "bob"
+
+    def test_it_counts_against_the_users_limit(self, conn, config):
+        config.email.alias.max_aliases_per_user = 1
+        aliases.mint_alias(conn, config, "alice", "shop")
+        with pytest.raises(aliases.AliasRefused) as refused:
+            aliases.reserve_signup(conn, config, "alice", "acme")
+        assert refused.value.reason == "limit"
+        assert len(aliases.list_aliases(conn, "alice")) == 1
+
+    def test_the_mode_off_makes_none(self, conn, config):
+        config.email.catchall_domain = False
+        with pytest.raises(aliases.AliasRefused) as refused:
+            aliases.reserve_signup(conn, config, "alice", "acme")
+        assert refused.value.reason == "catchall_off"
+
+    def test_ending_one_leaves_the_users_other_aliases(self, conn, config):
+        signup = aliases.reserve_signup(conn, config, "alice", "acme")
+        aliases.activate_signup(conn, signup)
+        kept = [aliases.mint_alias(conn, config, "alice", "acme"),
+                aliases.reserve_signup(conn, config, "alice", "other"),
+                aliases.reserve_signup(conn, config, "bob", "acme")]
+        assert aliases.end_signup(conn, "alice", "acme") is True
+        ended = aliases.get_alias_by_address(conn, signup.alias)
+        assert ended.status == "revoked" and ended.revoked_at
+        assert [aliases.get_alias_by_address(conn, a.alias) for a in kept] == kept
+        assert aliases.end_signup(conn, "alice", "acme") is False
+
+    def _left_behind(self, conn, config, service, minutes):
+        alias = aliases.reserve_signup(conn, config, "alice", service)
+        conn.execute("UPDATE email_aliases SET created_at = datetime('now', ?) WHERE id = ?",
+                     (f"-{minutes} minutes", alias.id))
+        return alias
+
+    def test_a_reservation_a_dead_process_left_gives_way_to_the_next(self, conn, config):
+        old = self._left_behind(conn, config, "acme", 6)
+        new = aliases.reserve_signup(conn, config, "alice", "acme")
+        assert aliases.list_aliases(conn, "alice") == [new] and new.alias != old.alias
+
+    @pytest.mark.parametrize("catchall", [True, False])
+    def test_the_cleanup_tick_drops_only_old_reservations(self, config, catchall):
+        with db.get_db(config.db_path) as conn:
+            self._left_behind(conn, config, "old", 6)
+            recent = self._left_behind(conn, config, "recent", 4)
+            live = self._left_behind(conn, config, "live", 6)
+            aliases.activate_signup(conn, live)
+        config.email.enabled = False  # no mailbox to clean up
+        config.email.catchall_domain = catchall
+        run_cleanup_checks(config)
+        with db.get_db(config.db_path) as conn:
+            kept = {a.alias for a in aliases.list_aliases(conn, "alice")}
+        assert kept == {recent.alias, live.alias}
+
+
 class TestTheNotice:
     """What the bell keeps of a filed mail. The poll's half is in
     `test_email_alias_routing.py`."""

@@ -12610,6 +12610,27 @@ def signup_inbox(conn: sqlite3.Connection, user_id: str, slug: str) -> list[sqli
     ))
 
 
+def signup_window_open(opened_at: str | None, window_minutes: int) -> bool:
+    """Whether mail to a signup address opened at ``opened_at`` may still start a task."""
+    if not opened_at or window_minutes <= 0:
+        return False
+    age = datetime.now(timezone.utc).replace(tzinfo=None) - datetime.fromisoformat(opened_at)
+    return age < timedelta(minutes=window_minutes)
+
+
+def create_signup_task(conn: sqlite3.Connection, user_id: str, slug: str) -> int:
+    """The task that completes a confirmation, for a plus tag and an alias alike.
+
+    ``slug`` was checked before its address was opened, and the prompt carries no
+    header or body field from the inbound message.
+    """
+    return create_task(
+        conn, user_id=user_id, source_type="signup",
+        prompt=f"A confirmation arrived for signup {slug}. Read it with "
+               f"email signup-inbox --slug {slug} and complete the confirmation.",
+    )
+
+
 def file_signup_email(
     conn: sqlite3.Connection, tail: str, *, sender: str, subject: str,
     body: str, window_minutes: int,
@@ -12633,21 +12654,8 @@ def file_signup_email(
         "VALUES (?, ?, ?, ?, ?)",
         (tail, tag["user_id"], bounded(sender), bounded(subject), bounded(body)),
     )
-    opened = datetime.fromisoformat(tag["opened_at"])
-    inside_window = (
-        window_minutes > 0
-        and datetime.now(timezone.utc).replace(tzinfo=None) - opened
-        < timedelta(minutes=window_minutes)
-    )
-    if inside_window and tag["task_minted_at"] is None:
-        # `slug` was checked before opening the tag. The prompt carries no
-        # header or body field from the inbound message.
-        slug = tag["slug"]
-        task_id = create_task(
-            conn, user_id=tag["user_id"], source_type="signup",
-            prompt=f"A confirmation arrived for signup {slug}. Read it with "
-                   f"email signup-inbox --slug {slug} and complete the confirmation.",
-        )
+    if tag["task_minted_at"] is None and signup_window_open(tag["opened_at"], window_minutes):
+        task_id = create_signup_task(conn, tag["user_id"], tag["slug"])
         conn.execute(
             "UPDATE signup_tags SET task_minted_at = datetime('now') WHERE tag = ?",
             (tail,),

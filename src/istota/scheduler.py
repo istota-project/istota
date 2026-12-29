@@ -10455,6 +10455,7 @@ def run_cleanup_checks(config: Config) -> None:
         db.prune_signup_bodies(conn, config.email.signup_body_retention_days)
         # Whether catch-all mode is on or not: mail filed before it went off ages too.
         mail_aliases.prune_bodies(conn, config.email.signup_body_retention_days)
+        mail_aliases.drop_stale_reservations(conn)
 
         flag_rows = sender_flags.prune(conn, sched.email_sender_flag_window_days)
         if flag_rows > 0:
