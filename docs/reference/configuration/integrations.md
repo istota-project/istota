@@ -114,7 +114,7 @@ Git repositories, forges and code review. For admins, and for users an admin [gi
 | `github_url` | `"https://github.com"` | The same for GitHub |
 | `gitea_url` | `""` | The same for Gitea or Forgejo, which has no public default. A token goes in a user's account, never here |
 | `author_credit` | `""` | Text added at the end of every commit message, such as a `Co-Authored-By:` line |
-| `forge_cli_extra_denied` | `[]` | More commands that `gh` and `glab` refuse, written as typed (`"gh repo delete"`). Without a program's name it applies to both |
+| `forge_cli_extra_denied` | `[]` | More commands that `gh`, `glab` and `tea` refuse, written as typed (`"gh repo delete"`). Without a program's name it applies to all three |
 | `forge_cli_permit` | `[]` | Built-in refusals to lift. Each entry removes a protection. A command's other names, such as `gh secret remove` for `gh secret delete`, need an entry of their own. One that matches no refusal gets a warning |
 | `gh_bin_path` | `"/usr/local/bin/gh"` | The real `gh`, which the [wrapper](../stack.md#files) starts. Another path is used as written. With the default, the image's `/usr/local/lib/istota_forge/gh` and then `gh` on the daemon's `PATH` are tried too |
 | `glab_bin_path` | `"/usr/local/bin/glab"` | The same for `glab` |
@@ -127,7 +127,7 @@ Git repositories, forges and code review. For admins, and for users an admin [gi
 
 A task keeps large throwaway files in `<repos_dir>/<user>/scratch-<task id>/`. Every half hour the daemon removes the ones whose task has completed, failed or been cancelled, or is no longer in the database. A task that waits for a confirmation keeps its directory.
 
-`gh` and `glab` take their refusals, forge addresses and program paths from a file the daemon writes, in the sandbox and in a devbox alike, and not from the environment. Without a usable forge address they refuse to run and do not fall back to a public host.
+`gh`, `glab` and `tea` take their refusals, forge addresses and program paths from a file the daemon writes, in the sandbox and in a devbox alike, and not from the environment. Without a usable forge address they refuse to run and do not fall back to a public host.
 
 ### Retired account settings
 
@@ -180,7 +180,7 @@ The connection that runs builds in a user's [devbox](#devbox). A user's builds g
 | `shim_commands` | `["npm", "npx", "pnpm", "yarn", "node", "uv", "uvx", "pip", "pip3", "cargo", "rustc", "rustup", "go", "bundle", "gem"]` | Commands that run in the container instead of the sandbox |
 
 - A listed command need not be installed in the container. `cargo`, `rustc` and `rustup` are not in the image; they are installed when needed, and a `devbox reset` removes them. A command that is missing says so and exits with 120.
-- `python`, `python3`, the shells, `env`, `git`, `gh`, `glab` and `istota-skill` are refused here, because the sandbox needs its own.
+- `python`, `python3`, the shells, `env`, `git`, `gh`, `glab`, `tea` and `istota-skill` are refused here, because the sandbox needs its own.
 - `make` is not in the list. With it, every command a Makefile starts runs in the container, `git`, `gh` and `python3` included. Without it, a recipe that calls a program by its path, such as `./node_modules/.bin/<tool>`, runs it in the sandbox.
 - The container's user must have the daemon's uid, 10001 on the stack. With another one the container cannot write to the worktrees, or the daemon cannot delete what it wrote there, and no error message names the cause.
 - `backend` is retired and ignored with a warning. To keep builds out of the container, set `[devbox] enabled = false`.
@@ -195,7 +195,7 @@ A Linux container for each listed user, in which the bot installs packages and b
 |---|---|---|
 | `enabled` | `false` | Turn on the devbox skill for the listed users, and with `[developer]` set up, their builds in the container |
 | `users` | `[]` | The users who get one. Everyone else is not offered the skill, and their builds run in the task's sandbox. An empty list is nobody |
-| `forge_users` | `[]` | The users whose devbox may fetch the tokens of their own Git accounts, whether or not they have the `develop` permission. Any code in that devbox can read and copy them, so a token should allow as little as possible. A task's own `git`, `gh` and `glab` do not need this. A build that clones a private dependency does |
+| `forge_users` | `[]` | The users whose devbox may fetch the tokens of their own Git accounts, whether or not they have the `develop` permission. Any code in that devbox can read and copy them, so a token should allow as little as possible. A task's own `git`, `gh`, `glab` and `tea` do not need this. A build that clones a private dependency does |
 | `container_prefix` | `"devbox-"` | A container is named `{prefix}{user_id}` |
 | `max_output_bytes` | `102400` | Most output returned from each stream of a command |
 | `mem_limit` | `"4g"` | Memory of one container |
