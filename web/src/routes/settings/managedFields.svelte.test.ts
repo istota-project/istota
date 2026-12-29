@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
-import { render, cleanup, screen, waitFor, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, screen, waitFor, within, fireEvent } from '@testing-library/svelte';
 import type { User, UserProfile } from '$lib/api';
 
 function profile(managed: string[]): UserProfile {
@@ -106,15 +106,19 @@ describe('managed fields on /settings', () => {
     expect(screen.queryByText(BADGE)).not.toBeInTheDocument();
   });
 
-  it('disables managed lists and module toggles on Preferences', async () => {
-    currentProfile.value = profile(['trusted_email_senders', 'disabled_modules']);
+  it('disables managed module toggles on Preferences', async () => {
+    currentProfile.value = profile(['disabled_modules']);
     render(Harness, { component: PreferencesPage, layout: SettingsLayout, user: person });
     await waitFor(() => expect(screen.getByRole('button', { name: 'feeds' })).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'feeds' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'money' })).toBeDisabled();
-    expect(screen.getAllByText(BADGE)).toHaveLength(2);
-    const quiet = screen.getByRole('textbox', { name: /Quiet email senders/ });
-    expect(quiet).not.toBeDisabled();
+    expect(screen.getAllByText(BADGE)).toHaveLength(1);
+    expect(screen.queryByRole('textbox', { name: /email senders/ })).toBeNull();
+    const pointer = screen.getByText(/sending mail are now in/);
+    expect(within(pointer).getByRole('link', { name: 'Email' })).toHaveAttribute(
+      'href',
+      '/settings/email',
+    );
   });
 });
 

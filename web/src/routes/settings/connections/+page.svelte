@@ -3,10 +3,8 @@
   import { base } from '$app/paths';
   import {
     AuthError,
-    getMailAccounts,
     getSettingsServices,
     getSharing,
-    type MailAccountsSettings,
     type SharingSettings,
     type ServiceCard as ServiceCardData,
     type NextcloudTokenStatus,
@@ -18,7 +16,6 @@
     ServiceCard,
     GarminCard,
     GoogleWorkspaceCard,
-    MailAccountsCard,
     NextcloudCard,
     SharingCard,
   } from '$lib/components/settings';
@@ -53,45 +50,9 @@
     }
   }
 
-  // Connected mail accounts have their own switch, `[mail_accounts] enabled`,
-  // independent of the services list: off, the listing is a 404 and there is
-  // no card. `mailShown` keeps a card that loaded once on screen through a
-  // later failed reload.
-  let mail: MailAccountsSettings | null = $state(null);
-  let mailError = $state('');
-  let mailShown = $state(false);
-
-  async function loadMail() {
-    try {
-      mail = await getMailAccounts();
-      mailError = '';
-      mailShown = true;
-    } catch (e) {
-      if ((e as { status?: number }).status === 404) {
-        mail = null;
-        mailShown = false;
-      } else {
-        mailFailed(e);
-      }
-    }
-  }
-
-  // A refresh after a change that fails leaves the list on screen and says so
-  // out of band; a first load that fails has only the card to say it in.
-  function mailFailed(e: unknown) {
-    if (e instanceof AuthError) {
-      identity.expireSession();
-      return;
-    }
-    const message = (e as Error).message || 'The mail accounts could not be loaded.';
-    if (mail) notifyError(message);
-    else mailError = message;
-    mailShown = true;
-  }
-
   // "Shared with Istota": the calendars the user subscribed Istota to. Shown
   // whenever the server says it has the card; a failed reload keeps the list
-  // on screen and says so out of band, as the mail card does.
+  // on screen and says so out of band.
   const sharingShown = $derived(identity.user.features.sharing === true);
   let sharing: SharingSettings | null = $state(null);
   let sharingError = $state('');
@@ -119,7 +80,6 @@
 
   onMount(() => {
     void loadServices();
-    void loadMail();
     void loadSharing();
   });
 
@@ -154,7 +114,8 @@
     never sent back to the browser — secret fields are write-only. Module-specific credentials live
     on their own settings pages (<a href="{base}/feeds/settings">feeds</a>,
     <a href="{base}/money/settings">money</a>,
-    <a href="{base}/location/settings">location</a>).
+    <a href="{base}/location/settings">location</a>). Mail accounts are now in
+    <a href="{base}/settings/email">Email</a>.
   </p>
 
   {#if ncToken}
@@ -182,20 +143,10 @@
       {/if}
     {/each}
 
-    {#if loaded && !ncToken && activeServices.length === 0 && !mailShown && !sharingShown}
+    {#if loaded && !ncToken && activeServices.length === 0 && !sharingShown}
       <EmptyState>No connected services are available on this deployment.</EmptyState>
     {/if}
   </LoadState>
-
-  {#if mailShown}
-    <MailAccountsCard
-      settings={mail}
-      loadError={mailError}
-      onReload={loadMail}
-      onSaved={loadMail}
-      onError={mailFailed}
-    />
-  {/if}
 
   {#if sharingShown}
     <SharingCard

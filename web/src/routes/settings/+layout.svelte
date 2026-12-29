@@ -35,8 +35,8 @@
   );
   onDestroy(drawer.cancel);
 
-  // The profile is held here so Account, Preferences, Notifications and
-  // Delivery share one draft and one save.
+  // The profile is held here so Account, Preferences, Email, Notifications
+  // and Delivery share one draft and one save.
   // This layout persists across a section switch, so an unsaved edit survives
   // a visit to another section and the app-bar Save still knows about it.
   const profileDraft = createDraft<UserProfile | null>(null);

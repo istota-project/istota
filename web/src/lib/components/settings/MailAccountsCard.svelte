@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, type Snippet } from 'svelte';
   import {
     AuthError,
     deleteMailAccount,
@@ -29,6 +29,7 @@
     onReload,
     onSaved,
     onError,
+    note,
   }: {
     /** Null until loaded, and after a load that failed. */
     settings: MailAccountsSettings | null;
@@ -36,6 +37,8 @@
     onReload: () => void;
     onSaved: () => void;
     onError: (e: unknown) => void;
+    /** A last line in the card, for a mailbox it does not hold. */
+    note?: Snippet;
   } = $props();
 
   type TestState =
@@ -216,6 +219,7 @@
       </p>
     {/if}
   {/if}
+  {@render note?.()}
 </Card>
 {#if form && settings}<MailAccountFormModal
     account={form.account}

@@ -1,5 +1,5 @@
 /**
- * Preferences → Sending mail: the user's own outbound approval level (the
+ * Settings > Email, Sending mail: the user's own outbound approval level (the
  * mail-outbound-setting spec, Stage 2). The levels on offer come from the
  * payload, which leaves out anything below the server's floor; the choice is
  * saved as `outbound_approval` through the profile PUT, alone in the patch.
@@ -51,6 +51,9 @@ await fillApiDouble(api, {
   getModules: vi.fn(async () => ({ modules: [], skills: [] })),
   getProfile: vi.fn(async () => ({ profile: current.profile })),
   updateProfile: vi.fn(async () => ({ ok: true, fields: [] })),
+  getMailAccounts: vi.fn(async () => {
+    throw Object.assign(new Error('Not found'), { status: 404 });
+  }),
 });
 
 vi.mock('$lib/platform/native', () => ({
@@ -62,8 +65,8 @@ vi.mock('$lib/platform/native', () => ({
   onKeyboardGeometry: vi.fn(() => () => {}),
 }));
 
-import PreferencesPage from './preferences/+page.svelte';
-import SettingsLayout from './+layout.svelte';
+import EmailPage from './+page.svelte';
+import SettingsLayout from '../+layout.svelte';
 import Harness from '$lib/currentUserHarness.test.svelte';
 import { selectName } from '$lib/test/select';
 
@@ -89,8 +92,8 @@ const DEFAULT_LABEL = 'Use the default for this server (Approve mail to untruste
 const THREADS_LABEL = "Approve mail to untrusted recipients, except on threads I'm part of";
 
 async function mount() {
-  render(Harness, { component: PreferencesPage, layout: SettingsLayout, user: person });
-  await screen.findByRole('heading', { name: 'Preferences' });
+  render(Harness, { component: EmailPage, layout: SettingsLayout, user: person });
+  await screen.findByRole('heading', { name: 'Mail from other people' });
 }
 
 function trigger() {

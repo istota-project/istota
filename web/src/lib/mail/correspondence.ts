@@ -1,6 +1,6 @@
 /**
  * The two per-user correspondence settings, `answer_unknown_senders` and
- * `correspondent_user_md`, with the words the Preferences page and the admin
+ * `correspondent_user_md`, with the words Settings > Email and the admin
  * user editor both show, and the resolution `mail/correspondence.py` applies.
  * One table, so the two pages never word a choice apart.
  */

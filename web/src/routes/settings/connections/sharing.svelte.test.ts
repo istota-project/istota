@@ -12,9 +12,6 @@ vi.mock('$lib/api', () => api);
 
 await fillApiDouble(api, {
   getSettingsServices: vi.fn(async () => ({ services: [] })),
-  getMailAccounts: vi.fn(async () => {
-    throw Object.assign(new Error('not found'), { status: 404 });
-  }),
   getSharing: vi.fn(async () => ({
     feeds: [
       {
@@ -75,5 +72,12 @@ describe('Shared with Istota on Connections', () => {
     expect(await screen.findByText(/No connected services/)).toBeInTheDocument();
     expect(api.getSharing).not.toHaveBeenCalled();
     expect(screen.queryByRole('heading', { name: 'Shared with Istota' })).toBeNull();
+  });
+
+  it('has no mail accounts, and says where they are', async () => {
+    render(Harness, { component: Page, user: person(undefined) });
+    expect(await screen.findByText(/No connected services/)).toBeInTheDocument();
+    expect(api.getMailAccounts).not.toHaveBeenCalled();
+    expect(screen.getByRole('link', { name: 'Email' })).toHaveAttribute('href', '/settings/email');
   });
 });

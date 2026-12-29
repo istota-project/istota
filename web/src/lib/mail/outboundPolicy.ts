@@ -1,7 +1,7 @@
 /**
  * The outbound approval levels, weakest first, as `mail/outbound_policy.py`
  * orders them, with the words the admin user editor and the user's own
- * Preferences card both show. One table, so the two never word a level apart.
+ * Settings > Email both show. One table, so the two never word a level apart.
  */
 export const OUTBOUND_POLICIES = ['off', 'outside_threads', 'untrusted', 'all'] as const;
 

@@ -323,6 +323,15 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
 }
 
 /**
+ * `VITE_MOCK_MAIL` picks what Settings > Email has to show, beside the default
+ * (a mailbox, one connected account, no Google Workspace): `google` turns
+ * Google Workspace on, `google-only` also turns mail accounts off, `no-accounts`
+ * turns mail accounts off with no Google, `no-mailbox` is an install with email
+ * switched off, and `managed` has the operator setting the mail fields.
+ */
+const MOCK_MAIL = process.env.VITE_MOCK_MAIL ?? '';
+
+/**
  * `VITE_MOCK_EMPTY=money` serves every money read as a fresh install would see
  * it, so each empty state can be looked at without editing the mock data:
  * lists come back empty, the portfolio has no snapshot and taxes have no
@@ -497,7 +506,7 @@ const user = {
   // How the bot is reachable outside the web UI. `email` is null on an
   // instance with email switched off, which drops the dashboard's email tip.
   contact: {
-    email: 'istota+carol@bot.example.com',
+    email: MOCK_MAIL === 'no-mailbox' ? null : 'istota+carol@bot.example.com',
     talk: true,
   } as { email: string | null; talk: boolean },
   // Present only when the instance runs [web] token_storage = "encrypted";
@@ -521,7 +530,7 @@ const user = {
     money: true,
     health: true,
     google_workspace: false,
-    google_workspace_enabled: false,
+    google_workspace_enabled: MOCK_MAIL.startsWith('google'),
     admin: true,
     assignments: true,
     sharing: true,
@@ -9200,6 +9209,8 @@ const mockMailTests = new Map<string, number>();
 function mockMailAccountRoutes(url: string, method: string, body: any): unknown | undefined {
   const root = '/istota/api/settings/mail-accounts';
   if (!url.startsWith(root)) return undefined;
+  if (['no-accounts', 'google-only'].includes(MOCK_MAIL))
+    return { __status: 404, detail: 'Not found' };
   if (url === root && method === 'GET') return mockMailAccounts;
   const poll = url.match(/^\/istota\/api\/settings\/mail-accounts\/test-requests\/(\w+)$/);
   if (poll && method === 'GET') {
@@ -13542,6 +13553,15 @@ const handlers: MockHandler[] = [
   // Phase 6 — profile + resources
   (() => {
     const mockProfile: Record<string, unknown> = {
+      managed:
+        MOCK_MAIL === 'managed'
+          ? [
+              'answer_unknown_senders',
+              'trusted_email_senders',
+              'quiet_email_senders',
+              'outbound_approval',
+            ]
+          : [],
       user_id: user.username,
       display_name: user.display_name,
       timezone: 'UTC',
