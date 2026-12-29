@@ -1093,7 +1093,7 @@ def approve_credential(
 def offered_credentials(conn: sqlite3.Connection, user_id: str) -> dict[str, list[str]]:
     """The stored credentials this user could approve, with the sites each is bound to:
     none for one that a task may only read.
-    Not a deployment's forge token, nor a folder share's secret, which are no entry a
+    Not a Git account's token, nor a folder share's secret, which are no entry a
     person stored."""
     from istota.credentials.broker import bindings
 

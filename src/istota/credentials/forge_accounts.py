@@ -494,6 +494,15 @@ def operator_address_usable(config: Config, forge: str) -> bool:
     return _authority(getattr(config.developer, f"{forge}_url")) is not None
 
 
+def default_address(config: Config, forge: str) -> str:
+    """The address a new account starts with: the operator's where one can be saved, else the public host."""
+    from istota.config import DeveloperConfig
+
+    if operator_address_usable(config, forge):
+        return _spelling(getattr(config.developer, f"{forge}_url"))
+    return getattr(DeveloperConfig(), f"{forge}_url")
+
+
 def import_operator_accounts(conn: sqlite3.Connection, config: Config) -> list[str]:
     """Copy each ``[developer]`` account once to the people who could use it. Returns the forges done.
 

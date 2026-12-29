@@ -21376,7 +21376,7 @@ async def settings_credential_delete(
     if _config is None or not _config.db_path:
         raise HTTPException(status_code=503, detail="config not loaded")
     if name.startswith("forge."):
-        raise HTTPException(status_code=400, detail="Deployment credentials are managed in configuration")
+        raise HTTPException(status_code=400, detail="This Git account is managed in Settings, Connections")
     refusal = await asyncio.to_thread(_web_vault_refusal, user["username"])
     if refusal:
         raise HTTPException(status_code=403, detail=refusal)
@@ -24084,6 +24084,11 @@ app.include_router(_job_router, prefix="/istota/api", tags=["jobs"])
 from istota.webui.assignment_routes import router as _assignment_router
 
 app.include_router(_assignment_router, prefix="/istota/api", tags=["assignments"])
+
+# Settings > Connections, Git accounts, on the same shared stubs.
+from istota.webui.forge_account_routes import router as _forge_account_router
+
+app.include_router(_forge_account_router, prefix="/istota/api", tags=["forge-accounts"])
 
 # Workspace is a core page, independent of per-user module switches.
 from istota.webui.workspace_routes import require_auth as _workspace_require_auth

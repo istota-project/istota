@@ -343,7 +343,7 @@ def _approved(conn, task_id):
 def _withheld(binding, withheld_scopes):
     # A guest's turn withholds every scope, which keeps the host's credentials
     # out of the task (multiplayer D2): a vault entry whenever anything is withheld,
-    # as the skill proxy's vault map is emptied, and a deployment forge token
+    # as the skill proxy's vault map is emptied, and the user's own forge token
     # when the developer skill that declares it is.
     if not withheld_scopes:
         return False
