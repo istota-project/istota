@@ -6920,7 +6920,7 @@ export interface NotificationAction {
  *
  * Every text field here is either bot-composed or lifted off a stranger's mail —
  * a gated email's sender and subject reach `title` and `body`. Render them as
- * text nodes; none of the five components touching this type uses `{@html}`. */
+ * text nodes. `approval` is the exception, drawn by chat's `ApprovalText.svelte`. */
 export interface ResolvedNotification {
   id: number;
   source: string;
@@ -6940,6 +6940,15 @@ export interface ResolvedNotification {
   /** True: Dismiss beside the actions, on a row whose actions are all links
    *  (ISSUE-1297). False: no Dismiss on a row with no actions (#1379). */
   dismissible?: boolean | null;
+  /** What a parked answer asks for, drawn in place of `body`. */
+  approval?: NotificationApproval | null;
+}
+
+/** What the chat's approval card holds for a parked answer. */
+export interface NotificationApproval {
+  /** Markdown; empty where only `action` says what was asked for. */
+  question: string;
+  action: string | null;
 }
 
 export interface NotificationCounts {

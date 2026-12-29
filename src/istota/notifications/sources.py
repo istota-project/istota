@@ -121,6 +121,20 @@ class NotificationAction:
 
 
 @dataclass(frozen=True)
+class ApprovalRequest:
+    """What the chat's approval card holds: the request in the bot's own
+    markdown, empty where the answer asks nothing in words, and the action it
+    declared.
+    """
+
+    question: str
+    action: str | None = None
+
+    def to_dict(self) -> dict:
+        return {"question": self.question, "action": self.action}
+
+
+@dataclass(frozen=True)
 class NotificationView:
     """What a resolver says the row currently looks like.
 
@@ -140,6 +154,8 @@ class NotificationView:
     # are all links, and so answer nothing, sets this (ISSUE-1297). False
     # withholds it from a row with no actions (#1379).
     dismissible: bool | None = None
+    # Drawn in place of `body`, as the approval card draws it.
+    approval: ApprovalRequest | None = None
 
 
 @dataclass(frozen=True)

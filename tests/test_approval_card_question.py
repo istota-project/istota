@@ -10,7 +10,7 @@ import json
 import pytest
 
 from istota import confirmations, db
-from istota.lib.approval_question import asking_part, asking_paragraph, prose_paragraphs
+from istota.lib.approval_question import asking_part, prose_paragraphs
 
 from .test_approval_record import _answer, _expire, _messages, _say
 from .test_confirmation_outcome import ACTION, _park
@@ -88,7 +88,6 @@ class TestTheCut:
     def test_the_part_is_the_end_of_the_text_from_that_paragraph(self, text):
         part = asking_part(text)
         assert text.endswith(part)
-        assert part.startswith(asking_paragraph(text))
         assert prose_paragraphs(part)[0] == ASK
 
 

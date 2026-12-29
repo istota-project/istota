@@ -415,7 +415,7 @@ class TestTheBellItem:
         assert view.actions[0].href.endswith(f"/t/{task_id}")
         # A link answers nothing, so the row keeps its Dismiss.
         assert view.dismissible is True
-        assert "Reply by SMS" in view.body
+        assert "Reply by SMS" in view.status_note
         # Where the text did not arrive, the owed push sends the user here (#638).
         assert "Delete the archive?" in view.body
 
@@ -810,7 +810,7 @@ class TestTheBugInThePrivateEmailRoom:
             view = _bell(config, conn, task_id)
         assert view is not None
         assert "WhatsApp" not in view.body
-        assert "Reply by" not in view.body
+        assert "Reply by" not in (view.status_note or "")
         actions = {a.id: a for a in view.actions}
         assert set(actions) == {"confirm", "discard", "open"}
         assert actions["confirm"].endpoint == f"/chat/tasks/{task_id}/confirm"
@@ -949,7 +949,7 @@ class TestTheBellForAParkTheWebAnswers:
     def _confirm_action(self, config, conn, ident):
         view = _bell(config, conn, ident)
         assert view is not None
-        assert "Reply by" not in view.body
+        assert "Reply by" not in (view.status_note or "")
         actions = {a.id: a for a in view.actions}
         assert "open" not in actions
         assert actions["confirm"].endpoint == f"/chat/tasks/{ident}/confirm/{_digest(conn, ident)}"
@@ -982,7 +982,7 @@ class TestTheBellForAParkTheWebAnswers:
             for ident in (minted.task_id, held):
                 view = _bell(config, conn, ident)
                 assert {a.id for a in view.actions} <= {"open"}
-                assert "Reply by WhatsApp" in view.body
+                assert "Reply by WhatsApp" in view.status_note
 
 
 @web_only

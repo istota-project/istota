@@ -811,13 +811,9 @@
     approvalAction={record?.action ?? (open ? message.approvalAction : null)}
     outcome={open ? null : record?.outcome}
     answeredAt={record?.answeredAt}
-    children={gate?.text.trim() ? questionText : undefined}
+    text={gate?.text}
+    {mentions}
   />
-  {#snippet questionText()}
-    <div class="body markdown">
-      {@html renderMarkdown(gate!.text, mentions)}
-    </div>
-  {/snippet}
 {/snippet}
 
 {#snippet unreadDot()}

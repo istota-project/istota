@@ -14,7 +14,6 @@ import pytest
 
 from istota.lib.approval_question import (
     approval_question_candidate,
-    asking_paragraph,
     asking_part,
     asks_for_confirmation,
     is_offer,
@@ -142,7 +141,6 @@ class TestASourceListIsNotTheEnd:
         assert asks_for_confirmation(cited) == asks_for_confirmation(plain)
         assert (approval_question_candidate(cited) is None) == (
             approval_question_candidate(plain) is None)
-        assert asking_paragraph(cited) == question
         # Only a list under the word itself is known to say where it came from.
         shown = question if "Sources" in sources else f"{question}\n\n{sources}"
         assert asking_part(cited) == shown

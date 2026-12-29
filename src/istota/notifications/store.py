@@ -157,6 +157,7 @@ class ResolvedNotification:
     actions: tuple[NotificationAction, ...] = ()
     status_note: str | None = None
     dismissible: bool | None = None
+    approval: "sources.ApprovalRequest | None" = None
 
     def to_dict(self) -> dict:
         return {
@@ -176,6 +177,7 @@ class ResolvedNotification:
             "actions": [a.to_dict() for a in self.actions],
             "status_note": self.status_note,
             "dismissible": self.dismissible,
+            "approval": self.approval.to_dict() if self.approval else None,
         }
 
 
@@ -1143,6 +1145,7 @@ def _rendered(row: NotificationRow, view: NotificationView) -> ResolvedNotificat
         actions=tuple(view.actions or ()),
         status_note=view.status_note,
         dismissible=view.dismissible,
+        approval=view.approval,
     )
 
 

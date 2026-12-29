@@ -14,6 +14,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 import type { NotificationAction, ResolvedNotification } from '$lib/api';
+import ConfirmationCard from '$lib/components/chat/ConfirmationCard.svelte';
 import NotificationDetail from './NotificationDetail.svelte';
 
 afterEach(cleanup);
@@ -297,6 +298,32 @@ describe('actions', () => {
     });
     const anchor = container.ownerDocument.querySelector('a[href$="/files/assignments/7"]');
     expect(anchor?.hasAttribute('data-sveltekit-reload')).toBe(true);
+  });
+});
+
+describe('a question of the bot', () => {
+  const approval = {
+    question: 'It is **worth** fixing.\n\nShould I file an issue in `tracker`?',
+    action: 'File an issue in <b>tracker</b>',
+  };
+  const contents = () =>
+    [...document.querySelectorAll('.body.markdown, .confirm-label')].map((el) => el.outerHTML);
+
+  it('is exactly what the approval card in the chat holds', () => {
+    render(ConfirmationCard, { text: approval.question, approvalAction: approval.action });
+    const card = contents();
+    cleanup();
+    open({ approval, body: 'The plain body.' });
+    expect(contents()).toEqual(card);
+    expect(card).toHaveLength(2);
+    expect(screen.queryByText('The plain body.')).toBeNull();
+    expect(document.querySelectorAll('.body.markdown p')).toHaveLength(2);
+    expect(document.querySelector('.confirm-action')?.textContent).toBe(approval.action);
+  });
+
+  it('draws no raw markup out of the text', () => {
+    open({ approval: { question: '<img src=x onerror="alert(1)">', action: null } });
+    expect(document.querySelector('.detail-approval img')).toBeNull();
   });
 });
 

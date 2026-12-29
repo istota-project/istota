@@ -622,6 +622,55 @@ function mockWorkspacePath(stored: string): string | null {
 }
 const mockNotifications = [
   {
+    id: 90,
+    source: 'confirmation',
+    severity: 'warning' as const,
+    actionable: true,
+    title: 'Task #40130 is waiting for your approval',
+    body: 'Should I file an issue in `carol/garden` for the valve?',
+    link: null,
+    occurrences: 1,
+    created_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+    updated_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+    seen_at: null,
+    object_type: 'task',
+    object_id: '40130',
+    actions: [
+      {
+        id: 'confirm',
+        label: 'Approve',
+        kind: 'primary' as const,
+        method: 'POST' as const,
+        endpoint: '/chat/tasks/40130/confirm',
+        href: null,
+      },
+      {
+        id: 'discard',
+        label: 'Decline',
+        kind: 'danger' as const,
+        method: 'POST' as const,
+        endpoint: '/chat/tasks/40130/cancel',
+        href: null,
+      },
+      {
+        id: 'open',
+        label: 'Open',
+        kind: 'default' as const,
+        method: 'LINK' as const,
+        endpoint: null,
+        href: '/chat/r/1/t/40130',
+      },
+    ],
+    status_note: null,
+    approval: {
+      question:
+        'The valve gap is worth fixing for everyone. Should I file an issue in `carol/garden`, saying that a closed valve (**V2** or **V3**) should switch to the backup line and tell you?',
+      action:
+        'File an issue in carol/garden: a closed valve should switch to the backup line and tell the user',
+    },
+    dismissed: false,
+  },
+  {
     id: 91,
     source: 'confirmation',
     severity: 'warning' as const,

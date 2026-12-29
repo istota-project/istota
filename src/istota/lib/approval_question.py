@@ -298,16 +298,6 @@ def _placed_asking(result: str) -> tuple[int, str] | None:
     return None
 
 
-def asking_paragraph(result: str) -> str | None:
-    """The paragraph of a parked answer that asks, for a view that cannot show
-    the whole answer (#1526): the one the rule parks on, else the one holding
-    the question the classifier was given. None for an answer that parked on a
-    declared ask and asks nothing in words.
-    """
-    found = _placed_asking(result)
-    return found[1] if found else None
-
-
 def _placed_request(result: str) -> tuple[int, str] | None:
     """The paragraph `asking_part` starts at, with its offset."""
     found = _placed_asking(result)
@@ -357,7 +347,7 @@ def asking_span(result: str, action: str | None = None) -> tuple[int, int] | Non
 
 
 def asking_part(result: str, action: str | None = None) -> str | None:
-    """The end of a parked answer from its `asking_paragraph` on: the request
+    """The end of a parked answer from the paragraph that asks: the request
     and whatever is put up under it, less a `source_list_start` list. What
     comes before is the answer proper. A declared ask can name its action
     nowhere in the words ("Okay to go ahead with these?"), so any question near
@@ -365,55 +355,6 @@ def asking_part(result: str, action: str | None = None) -> str | None:
     """
     span = asking_span(result, action)
     return result[span[0]:span[1]] if span else None
-
-
-# What a yes covers here is a text, a list or a command itself, and naming it
-# ("Send the mail to Bob") does not say what is in it.
-_TEXT_IS_APPROVED_RE = re.compile(
-    r"\b(?:send|post|publish|submit|shar|forward|repl(?:y|i)|e-?mail|messag|text|draft|"
-    r"writ|tell|answer|respond|notif(?:y|i)|invit|comment|upload|edit|"
-    r"command|script)(?:e|s|es|ed|ing)?\b|\b(?:changes|wording)\b",
-    re.IGNORECASE,
-)
-_POINTS_BACK_RE = re.compile(
-    r"\b(?:this|these|that|those|it|its|them|they|ones?|both|all|above)\b", re.IGNORECASE)
-_SEVERAL_RE = re.compile(r"\b(?:these|those|them|ones|both|all|each)\b", re.IGNORECASE)
-_NAMES_ACTION_RE = re.compile(
-    _OFFER_RE.pattern + r"\s+(?:go ahead and\s+)?(?!proceed\b|go ahead\b)\w", re.IGNORECASE)
-
-
-def relies_on_text_above(result: str, action: str | None = None) -> bool:
-    """Whether `asking_part` may leave out what a yes would be for.
-
-    "Shall I send this?" under a draft is approved for the draft, so a view that
-    shows only the request would hide it. False only for a request that names
-    its action in words this module knows and points at nothing, and for a
-    declared ``action`` like that where the answer asks nothing in words.
-    Everything else is True, which costs a longer text.
-    """
-    found = _placed_request(result)
-    start, paragraph = found or (len(result), "")
-    if not result[:start].strip():
-        return False
-    if any(_candidate_question(earlier) for earlier in prose_paragraphs(result[:start])):
-        return True
-    said = f"{paragraph} {action or ''}"
-    if (paragraph.rstrip(_TRAILING_CLOSERS).endswith(":") and result[start:].strip() != paragraph
-            and not re.search(r"\babove\b", said, re.IGNORECASE)):
-        return False
-    if _TEXT_IS_APPROVED_RE.search(said) or _POINTS_BACK_RE.search(said):
-        return True
-    if found is None:
-        return action is None
-    questions = _question_sentences(paragraph)
-    return not questions or not all(_NAMES_ACTION_RE.search(q) for q in questions)
-
-
-def may_mean_the_list(result: str, action: str | None = None) -> bool:
-    """Whether the request points at several things ("Shall I save these?"), so
-    that a source list under it can be what it is about."""
-    found = _placed_request(result)
-    return found is not None and _SEVERAL_RE.search(f"{found[1]} {action or ''}") is not None
 
 
 def approval_question_candidate(result: str, *, offers: bool = True) -> str | None:

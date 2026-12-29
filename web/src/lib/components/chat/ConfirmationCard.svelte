@@ -6,10 +6,12 @@
    * what its last line says and nothing else: the buttons give way to the choice
    * and its time, at the same height, and the card stays where it was asked.
    */
-  import type { Component, Snippet } from 'svelte';
+  import type { Component } from 'svelte';
   import { Ban, Check, Clock, CornerDownRight, ShieldQuestionMark, X } from '@lucide/svelte';
   import type { ApprovalOutcome } from '$lib/api';
+  import type { MentionTarget } from '$lib/mentions';
   import { Button, Icon, Timestamp } from '@minot/ui';
+  import ApprovalText from './ApprovalText.svelte';
 
   const TEXT_SURFACE_LABELS: Record<string, string> = { sms: 'SMS', whatsapp: 'WhatsApp' };
 
@@ -34,7 +36,8 @@
     approvalAction = null,
     outcome = null,
     answeredAt = null,
-    children,
+    text = '',
+    mentions,
   }: {
     onConfirm?: () => void;
     onReject?: () => void;
@@ -46,13 +49,12 @@
     // task from the server: a sentence in place of the buttons. Null when the
     // buttons answer it, whatever room the card is in.
     answeredByText?: string | null;
-    // The one action the park declared (#1345). Model-written, so it is a
-    // text node and is introduced as what was asked for, not as a summary.
     approvalAction?: string | null;
     outcome?: ApprovalOutcome | null;
     answeredAt?: string | null;
     // The question itself, where nothing above the card already shows it.
-    children?: Snippet;
+    text?: string;
+    mentions?: readonly MentionTarget[];
   } = $props();
 
   const settled = $derived(outcome ? OUTCOMES[outcome] : null);
@@ -63,16 +65,11 @@
 
 <article
   class="confirm-card {outcome ?? 'waiting'}"
-  class:bare={!children && !approvalAction}
+  class:bare={!text.trim() && !approvalAction}
   aria-label="Approval request"
 >
   <span class="micro-label"><Icon icon={ShieldQuestionMark} size="xs" /> Approval request</span>
-  {@render children?.()}
-  {#if approvalAction}
-    <p class="confirm-label">
-      Approval asked for: <span class="confirm-action">{approvalAction}</span>
-    </p>
-  {/if}
+  <ApprovalText {text} action={approvalAction} {mentions} />
   <div class="confirm-foot" role="status">
     {#if settled}
       <span class="confirm-outcome">
@@ -123,14 +120,6 @@
     display: inline-flex;
     align-items: center;
     gap: 0.3em;
-  }
-  .confirm-label {
-    margin: 0;
-    color: var(--text-secondary);
-  }
-  .confirm-action {
-    color: var(--text-primary);
-    overflow-wrap: anywhere;
   }
   .confirm-foot {
     display: flex;

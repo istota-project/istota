@@ -30,7 +30,7 @@ fixed `park_title` and `PARK_BELL_BODY` and `in_room=False`, and pushed at once
 on the whole alert route.
 
 **What the bell shows for that row** is the model's question, not the note
-shape. `ConfirmationResolver.resolve` renders `question_for(task.confirmation_prompt)`,
+shape. `ConfirmationResolver.resolve` renders the whole of `task.confirmation_prompt`, since no chat shows it,
 and `process_one_task` stores the model's answer there
 (`db.set_task_confirmation(conn, task_id, result, ...)`). The note-shaped body
 (`email_note(..., outcome="parked")`, `Question for you.`) is built only for
@@ -55,7 +55,6 @@ import pytest
 from istota.notifications.resolvers.confirmation import (
     PARK_BELL_BODY,
     park_title,
-    question_for,
 )
 from istota.rooms.private_replies import NOTE_OUTCOMES
 from testbed.services import mail
@@ -170,7 +169,7 @@ class TestTheSchedulerPark:
         ), rows[0]
         assert rows[0]["last_delivered_at"] is not None, rows[0]
 
-        # The bell renders the model's question, rendered by `question_for`, with
+        # The bell renders the model's question, whole, with
         # Approve, Decline and Open to the mail's turn in the thread room; not
         # the note shape `deliver_private` was given.
         result = stack.exec(
@@ -180,7 +179,7 @@ class TestTheSchedulerPark:
         assert result.returncode == 0, result.stderr
         view = json.loads(result.stdout.strip().splitlines()[-1])
         assert view is not None, "the resolver called a live park's row stale"
-        assert view["body"] == question_for(question), view
+        assert view["body"] == question, view
         assert view["title"] == title, view
         assert NOTE_OUTCOMES["parked"] not in view["body"], view
         assert view["actions"] == ["confirm", "discard", "open"], view

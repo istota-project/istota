@@ -21,7 +21,7 @@ The bell is at the top right on every page. The number is the count of open item
 
 Choose an item for its full text and all its buttons. Dismiss is there for items without a button, and for some with one, such as those of an assignment. If the same thing happens again, a dismissed item comes back. Titles and texts can hold words from outside, such as a mail's subject. They are shown as plain text, and buttons lead only to pages of Istota.
 
-An approval shows the request and what the bot says it will do. Open leads to the rest of the answer. When the request may be about the text above it, such as "Shall I send this?" under a draft, or no conversation shows the question, the item has the end of the answer too. "…" marks where text was left out.
+An approval shows what its card in the chat shows: the request and what the bot says it will do. Open leads to the conversation, with the text that came before it. Read that first when the request is about it, such as "Shall I send this?" under a draft. If no conversation shows the question, the item has the whole answer.
 
 ## Sources
 

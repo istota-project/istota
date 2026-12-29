@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
     from istota.config import Config
     from istota.notifications.sources import (
+        ApprovalRequest,
         NotificationAction,
         NotificationRow,
         NotificationView,
@@ -58,10 +59,6 @@ HELD_STATUS = "pending_confirmation"
 # How much of the gate's own message survives into the notification body. The
 # title already carries the one-line label; this is the rest of what was asked.
 _BODY_CHARS = 400
-# How much of a parked answer, or of its request, the bell shows.
-_QUESTION_CHARS = 1500
-# How much of a question asked above that end is put in front of it.
-_LEAD_CHARS = 300
 # A flagged hold's body is fixed words plus one address and the answer line, and
 # its command has to arrive whole, so it takes neither that cap nor the label rule.
 _FLAGGED_BODY_CHARS = 1000
@@ -125,122 +122,47 @@ def body_for(confirmation_prompt: str | None) -> str:
     message for a hold, the model's answer for a park. `source_type` is not a
     way to tell them apart, being `email` on both, because an email-origin task
     whose answer asks a question parks like any other; the gate marks its row
-    (`held_mail`), and :func:`question_for` renders the rest.
+    (`held_mail`), and :func:`approval_for` reads the rest.
     """
     from istota.confirmations import flatten
 
     return flatten(confirmation_prompt or "")[:_BODY_CHARS]
 
 
-def question_for(
-    answer: str | None, *, action: str | None = None, shown_in_room: bool = False,
-) -> str:
-    """What the bell shows of the answer a task parked on (#1526).
+def approval_for(
+    conn: "sqlite3.Connection", row: "NotificationRow", task,
+) -> "ApprovalRequest":
+    """What the approval card in the chat holds for ``task``, by the card's own
+    rule (``confirmations.card_parts``).
 
-    The request alone, as the approval card has it, with "…" for the answer
-    above it, or only that where the declared ``action`` alone says what was
-    asked for (#1545). The end of the answer instead where the request is not
-    enough to approve on: it may be about the text above it, or no room shows
-    that text (``shown_in_room``).
+    A question no chat draws a card for (an email thread's, #665) is whole: the
+    answer above it is nowhere else to read.
     """
-    from istota.lib import approval_question
+    from istota.confirmations import card_parts, declared_action, gates_of
+    from istota.notifications.sources import ApprovalRequest
 
-    answer = answer or ""
-    span = approval_question.asking_span(answer, action)
-    if (shown_in_room and (span or action)
-            and not approval_question.relies_on_text_above(answer, action)):
-        start, end = span or (len(answer), len(answer))
-        text = _request_text(answer[start:end])
-        if text is not None:
-            return f"…\n{text}".rstrip() if answer[:start].strip() else text
-    listed = (None if approval_question.may_mean_the_list(answer, action)
-              else approval_question.source_list_start(answer, action))
-    return _end_of_answer(answer[:listed])
+    text = task.confirmation_prompt or ""
+    action = declared_action(task)
+    preview = any(gate.get("preview") is True for gate in gates_of(task.execution_trace)[-1:])
+    parts = (card_parts(text, action=action, preview=preview)
+             if _open_room_shows_question(conn, row, task) else {})
+    return ApprovalRequest(question=parts.get("question", text), action=action)
 
 
-def _request_text(request: str) -> str | None:
-    """The request, cut at its end, or None where that would cut the question."""
-    from istota.lib.approval_question import prose_paragraphs
-
-    from .task_alert import flatten_body
-
-    text = flatten_body(request)
-    if len(text) <= _QUESTION_CHARS:
-        return text
-    # The paragraph that asks comes first, and its question can close it.
-    asking = flatten_body(prose_paragraphs(request)[0])
-    if len(asking) > _QUESTION_CHARS:
-        return None
-    return f"{text[:max(len(asking), _cut_after(text))]}\n…"
-
-
-def _cut_after(text: str) -> int:
-    """Where to end a text cut at its end: a line break near the cap, else a space."""
-    for separator in ("\n", " "):
-        found = text.rfind(separator, _QUESTION_CHARS * 3 // 4, _QUESTION_CHARS)
-        if found != -1:
-            return found
-    return _QUESTION_CHARS
-
-
-def _end_of_answer(answer: str) -> str:
-    """An answer's end, since its question usually closes it. One that asks
-    first and puts a draft under the question has the paragraph that asks in
-    front. Lines and `* _ ~` are kept, as in any body: the text can name a path
-    or a command.
-    """
-    from istota.lib.approval_question import asking_paragraph
-
-    from .task_alert import flatten_body
-
-    text = flatten_body(answer)
-    if len(text) <= _QUESTION_CHARS:
-        return text
-    cut = len(text) - _QUESTION_CHARS
-    # A line break near the cut, else a space: one long last paragraph must
-    # not be dropped for the short line under it.
-    for separator in ("\n", " "):
-        found = text.find(separator, cut, cut + _QUESTION_CHARS // 4)
-        if found != -1:
-            cut = found + 1
-            break
-    tail = text[cut:]
-    asking = flatten_body(asking_paragraph(answer))[-_LEAD_CHARS:].lstrip()
-    if asking and asking not in tail:
-        return f"{asking}\n…\n{tail}"
-    return f"…\n{tail}"
-
-
-def _question_body(conn: "sqlite3.Connection", row: "NotificationRow", task) -> str:
-    from istota.confirmations import declared_action, gates_of
-
-    from .task_alert import flatten_body
+def _asked(
+    conn: "sqlite3.Connection", row: "NotificationRow", task,
+) -> "tuple[str, ApprovalRequest | None]":
+    """The body of a held question's view, and what its card holds. Mail held at
+    the door has no card: its text quotes a stranger's headers."""
+    from istota.confirmations import approval_line
 
     if row.params.get(_HELD_MAIL_PARAM):
-        text = body_for(task.confirmation_prompt)
-    elif task.whatsapp_confirmation_request_id or any(
-        gate.get("preview") is True for gate in gates_of(task.execution_trace)[-1:]
-    ):
-        # Somebody's exact words, which are what the user approves.
-        text = flatten_body(task.confirmation_prompt)
-    else:
-        text = question_for(
-            task.confirmation_prompt, action=declared_action(task),
-            shown_in_room=_open_room_shows_question(conn, row, task),
-        )
-    return _with_declared_action(text, task)
-
-
-def _with_declared_action(question: str, task) -> str:
-    """``question`` with the line naming the action its park declared (#1345),
-    for the authenticated view only: a push carries the stored fixed text."""
-    from istota.confirmations import approval_line, declared_action
-
-    action = declared_action(task)
-    if action is None:
-        return question
-    line = approval_line(action)
-    return f"{question}\n\n{line}" if question else line
+        return body_for(task.confirmation_prompt), None
+    approval = approval_for(conn, row, task)
+    # The line naming the declared action (#1345) is for this authenticated
+    # view only: a push carries the stored fixed text.
+    lines = [approval.question, approval_line(approval.action) if approval.action else ""]
+    return "\n\n".join(line for line in lines if line), approval
 
 
 def flagged_body(text: str | None) -> str:
@@ -517,11 +439,12 @@ class ConfirmationResolver:
             label = _TEXT_SURFACE_LABELS.get(by_text, by_text)
             # The question too: when its text did not arrive, the bell is
             # where the owed push sends the user to read it (#638).
-            question = _question_body(conn, row, task)
-            reply = f"Reply by {label} to answer this question."
+            body, approval = _asked(conn, row, task)
             return NotificationView(
                 title=_title(conn, row, task),
-                body=f"{question}\n\n{reply}" if question else reply,
+                body=body,
+                approval=approval,
+                status_note=f"Reply by {label} to answer this question.",
                 severity=row.severity,
                 actions=_open_action(conn, row, task),
                 # Open answers nothing, so Dismiss stays beside it.
@@ -531,12 +454,14 @@ class ConfirmationResolver:
         if task.whatsapp_confirmation_request_id:
             return _relay_held_view(conn, row, task)
 
+        body, approval = (
+            (flagged_body(row.body), None) if row.params.get(_FLAGGED_HOLD_PARAM)
+            else _asked(conn, row, task)
+        )
         return NotificationView(
             title=_title(conn, row, task),
-            body=(
-                flagged_body(row.body) if row.params.get(_FLAGGED_HOLD_PARAM)
-                else _question_body(conn, row, task)
-            ),
+            body=body,
+            approval=approval,
             severity=row.severity,
             actions=(
                 NotificationAction(

@@ -16,10 +16,11 @@
    * The server says `false` for a held mail that is being sent: the row has no
    * actions, and clearing it would lose the question if the send fails (#1379).
    *
-   * **No `{@html}`, here or anywhere in this feature.** `title` and `body` carry
+   * **No `{@html}` here.** `title` and `body` carry
    * a stranger's subject line and a bot-composed question built from it, so both
    * are text nodes. The body additionally sets `white-space: pre-wrap`, which
-   * renders its line breaks without turning any of it into markup.
+   * renders its line breaks without turning any of it into markup. A question of
+   * the bot's own comes as `approval` instead, drawn by the chat card's `ApprovalText`.
    */
   import { base } from '$app/paths';
   import {
@@ -29,6 +30,7 @@
     type ResolvedNotification,
   } from '$lib/api';
   import { Alert, Button, Modal } from '@minot/ui';
+  import ApprovalText from '$lib/components/chat/ApprovalText.svelte';
 
   interface Props {
     item: ResolvedNotification | null;
@@ -63,7 +65,11 @@
 
 {#if item}
   <Modal {open} {onOpenChange} title={item.title} width="30rem">
-    {#if item.body}
+    {#if item.approval}
+      <div class="detail-approval">
+        <ApprovalText text={item.approval.question} action={item.approval.action} />
+      </div>
+    {:else if item.body}
       <p class="detail-body">{item.body}</p>
     {/if}
     {#if item.status_note}
@@ -135,6 +141,12 @@
     color: var(--text-secondary);
     font-size: var(--text-sm);
     line-height: var(--leading-normal);
+  }
+
+  .detail-approval {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
   }
 
   .detail-note {
