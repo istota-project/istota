@@ -6,7 +6,7 @@ import copy
 import json
 import logging
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -780,21 +780,38 @@ def edit_transaction(
 @pass_ctx
 def import_csv(ctx, file, account, tag, exclude_tag, ledger):
     """Import transactions from Monarch Money CSV export."""
+    from istota.money import intake_ops
     from istota.money.core.transactions import import_csv as core_import
     db_conn = _get_db_conn(ctx)
+    # A Monarch sync reads what is booked before it appends, so it must not
+    # run at the same time.
+    lock = (
+        intake_ops.import_lock(ctx.db_path, wait_seconds=IMPORT_LOCK_WAIT_SECONDS)
+        if ctx.db_path else nullcontext()
+    )
     try:
-        _output(core_import(
-            ledger_path=resolve_ledger(ledger, ctx.ledgers),
-            file_path=Path(file), account=account, db_conn=db_conn,
-            include_tags=list(tag) if tag else None,
-            exclude_tags=list(exclude_tag) if exclude_tag else None,
-            db_path=ctx.db_path,
-            ledger_name=_ledger_scope_name(ledger, ctx.ledgers),
-        ))
+        with lock:
+            result = core_import(
+                ledger_path=resolve_ledger(ledger, ctx.ledgers),
+                file_path=Path(file), account=account, db_conn=db_conn,
+                include_tags=list(tag) if tag else None,
+                exclude_tags=list(exclude_tag) if exclude_tag else None,
+                db_path=ctx.db_path,
+                ledger_name=_ledger_scope_name(ledger, ctx.ledgers),
+            )
+            if db_conn:
+                db_conn.commit()
+        _output(result)
+    except intake_ops.ImportBusy as exc:
+        _output({"status": "error", "error": str(exc), "busy": True})
     finally:
         if db_conn:
             db_conn.commit()
             db_conn.close()
+
+
+# Longer than one Monarch fetch.
+IMPORT_LOCK_WAIT_SECONDS = 120.0
 
 
 def _run_monarch_sync(
@@ -852,8 +869,14 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
     A user switched to `intake_mode = 'store'` syncs into the transaction
     store instead (`monarch_intake.sync_to_store`), whose answer has the
     same `{"profiles": [...]}` envelope, one element per ledger.
+
+    Either way a real run holds the import lock, and waits for it up to
+    `IMPORT_LOCK_WAIT_SECONDS`: the daily run and a user's own sync job often
+    start in the same minute, and giving up at once would skip the ledgers
+    the other does not cover. A lock still held then answers
+    `{"status": "skipped", "reason": "busy"}`.
     """
-    from istota.money import config_store
+    from istota.money import config_store, intake_ops
     if ctx.db_path is not None and config_store.monarch_intake_mode(ctx.db_path) == "store":
         from istota.money import monarch_intake
 
@@ -863,7 +886,34 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
                 "error": "Monarch syncs into the transaction store for this user, which "
                          "books every ledger from one sync; --ledger does not apply.",
             }
-        return monarch_intake.sync_to_store(ctx, dry_run=dry_run)
+        return monarch_intake.sync_to_store(
+            ctx, dry_run=dry_run, wait_seconds=IMPORT_LOCK_WAIT_SECONDS,
+        )
+    if ctx.db_path is None or not config_store.has_monarch_data(ctx.db_path):
+        return {
+            "status": "error",
+            "error": "No monarch config in the DB for this user. Seed it via "
+                     "`istota money monarch …` or `istota money config import`.",
+        }
+    if dry_run:
+        return _sync_monarch_profiles(ctx, True, ledger)
+    try:
+        with intake_ops.import_lock(ctx.db_path, wait_seconds=IMPORT_LOCK_WAIT_SECONDS):
+            if config_store.monarch_intake_mode(ctx.db_path) != "store":
+                return _sync_monarch_profiles(ctx, False, ledger)
+    except intake_ops.ImportBusy:
+        return {"status": "skipped", "reason": "busy"}
+    # A switch to the store held the lock and finished while this waited.
+    return _sync_monarch_ledgers(ctx, dry_run, ledger)
+
+
+def _sync_monarch_profiles(ctx, dry_run: bool, ledger: str | None) -> dict:
+    """The legacy sync, across profiles or a single ledger.
+
+    A real run is called under the import lock: which rows are already booked
+    is read before the ledger is written, so two at once would book them twice.
+    """
+    from istota.money import config_store
     from istota.money.core.transactions import (
         annotate_rule_drops,
         load_import_rules,
@@ -872,12 +922,6 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
         sync_all_profiles,
         sync_monarch as core_sync,
     )
-    if ctx.db_path is None or not config_store.has_monarch_data(ctx.db_path):
-        return {
-            "status": "error",
-            "error": "No monarch config in the DB for this user. Seed it via "
-                     "`istota money monarch …` or `istota money config import`.",
-        }
     config = config_store.load_monarch(ctx.db_path, secrets=ctx.secrets)
     db_conn = _get_db_conn(ctx)
     try:
