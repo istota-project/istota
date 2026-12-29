@@ -56,12 +56,15 @@ service name, so the two would collide and each bump the other. See
 Three rules hold across all of them, and each exists because of a specific way this
 class can go wrong.
 
-**No ``link``, and no ``LINK`` action. Unconditionally.** The deferred-alert
-producer reads a JSON file the model wrote *from inside the sandbox*. A `link`
-is rendered into an anchor, where a text-node rule buys nothing and a
-``javascript:`` or off-origin URL sails through. There is no branch here that
-could emit one, so there is nothing for a future edit to get wrong: `resolve`
-returns ``link=None`` and an empty action tuple for every row of this source.
+**No stored ``link``, no ``LINK`` action, and one built link.** The
+deferred-alert producer reads a JSON file the model wrote *from inside the
+sandbox*. A `link` is rendered into an anchor, where a text-node rule buys
+nothing and a ``javascript:`` or off-origin URL sails through. So nothing stored
+is ever read as one, and `resolve` returns an empty action tuple for every row
+of this source. The exception is an ``alias-mail:`` row: :func:`_alias_link`
+makes its link on read, a fixed path and the integer ``alias_id`` out of
+``params``, and no link for any other value. The daemon writes both the key and
+the id; a deferred alert's key always begins with ``task:``.
 
 **Every stored title and body is flattened**, on the way in *and* on the way
 out — the render path has no way to know which version of a producer wrote a
@@ -202,6 +205,7 @@ STATUS_NOTE = (
     "This notice has no in-app action. It clears itself once you have seen it."
 )
 KEPT_STATUS_NOTE = "This notice stays until you dismiss it."
+LINKED_STATUS_NOTE = "This notice clears itself once you have seen it."
 
 
 def flatten(text: str | None) -> str:
@@ -415,12 +419,15 @@ def whatsapp_group_unlisted_key(room_token: str) -> str:
     return f"whatsapp-group-unlisted:{_slug(room_token, limit=64, fallback='0')}"
 
 
+_ALIAS_MAIL = "alias-mail:"
+
+
 def alias_mail_key(service: str, message_id: int) -> str:
     """One per filed mail. A key per alias would only count up an unread row, and
     nobody would be told of the password reset after the newsletter. The number of
     rows is bounded by what an alias files (`[email.alias] max_filed_per_alias_per_hour`).
     """
-    return f"alias-mail:{int(message_id)}:{_slug(service, limit=64)}"
+    return f"{_ALIAS_MAIL}{int(message_id)}:{_slug(service, limit=64)}"
 
 
 # --- the write path ------------------------------------------------------
@@ -504,8 +511,6 @@ def write_alias_mail(
             f"Subject: {quoted(message.subject) or 'none'}",
         ]
     lines.append(f"Sent to your alias address {alias.alias}. It starts no task.")
-    if not sign_in:
-        lines.append(f"To read it, ask your assistant: Show me the mail sent to {alias.alias}.")
     return _common.pushing_only(write(
         conn, alias.user_id,
         dedup_key=alias_mail_key(alias.service, message.id),
@@ -606,6 +611,17 @@ def body_for(row: "NotificationRow") -> str:
     return flatten_body(row.body)[:_body_cap(row.dedup_key)]
 
 
+def _alias_link(row: "NotificationRow") -> str | None:
+    """Where a filed mail is read: a redirect, as a link here can hold no query.
+
+    The one link of this source, so it takes nothing from the row but an integer.
+    """
+    alias_id = row.params.get("alias_id") if isinstance(row.params, dict) else None
+    if not (row.dedup_key or "").startswith(_ALIAS_MAIL) or type(alias_id) is not int or alias_id < 1:
+        return None
+    return f"/settings/email/open/{alias_id}"
+
+
 class TaskAlertResolver:
     source = SOURCE
     # The whole point of this source. Nothing outside the table will ever close
@@ -623,18 +639,23 @@ class TaskAlertResolver:
         `None` on any path would close a notice the user has not read — silently,
         and for good, since nothing raises it a second time.
 
-        No `link` and no actions, on every path. See the module docstring.
+        No actions on any path, and no link but `_alias_link`'s. See the module
+        docstring.
         """
         from istota.notifications.sources import NotificationView
 
+        link = _alias_link(row)
+        if (row.dedup_key or "").startswith(KEPT_UNTIL_DISMISSED):
+            note = KEPT_STATUS_NOTE
+        else:
+            note = LINKED_STATUS_NOTE if link else STATUS_NOTE
         return NotificationView(
             title=flatten(row.title)[:MAX_ALERT_TITLE_CHARS] or "Notice",
             body=body_for(row),
             severity=row.severity,
             actions=(),
-            link=None,
-            status_note=(KEPT_STATUS_NOTE if (row.dedup_key or "").startswith(KEPT_UNTIL_DISMISSED)
-                         else STATUS_NOTE),
+            link=link,
+            status_note=note,
         )
 
 

@@ -357,7 +357,7 @@ def test_every_link_is_a_page_or_a_server_redirect():
     prefix = web_app.auth_router.prefix
     redirects = [
         re.compile(re.sub(r"\{[^}]+\}", "[^/]+", route.path.removeprefix(prefix)))
-        for route in web_app.auth_router.routes if getattr(route, "path", None)
+        for route in web_app.app.routes if getattr(route, "path", "").startswith(prefix)
     ]
     block = re.search(
         r"SERVER_ACTION_PREFIXES = \[(.*?)\]", (REPO / "web/src/lib/api.ts").read_text(), re.S,

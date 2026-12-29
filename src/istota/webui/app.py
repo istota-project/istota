@@ -24078,6 +24078,13 @@ from istota.webui.assignment_routes import router as _assignment_router
 
 app.include_router(_assignment_router, prefix="/istota/api", tags=["assignments"])
 
+# Settings > Email's aliases, on the same shared stubs, and the bell's link to one.
+from istota.webui.alias_routes import links as _alias_links
+from istota.webui.alias_routes import router as _alias_router
+
+app.include_router(_alias_router, prefix="/istota/api", tags=["aliases"])
+app.include_router(_alias_links, prefix="/istota")
+
 # Workspace is a core page, independent of per-user module switches.
 from istota.webui.workspace_routes import require_auth as _workspace_require_auth
 from istota.webui.workspace_routes import router as _workspace_router

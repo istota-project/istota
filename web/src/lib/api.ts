@@ -6976,8 +6976,8 @@ export function isSafeActionPath(path: string | null | undefined): path is strin
  *  `/chat/r/<room>[/t/<task>]` is the deep-link redirect (#624) and
  *  `/files/assignments/<id>` an assignment's folder (#848), `/files/shares` the
  *  index of shares from other servers (#849), `/files/relics` the relics in Files,
- *  `/settings/jobs/open/<id>` and
- *  `/settings/assignments/open/<id>` a job's or an assignment's page, `/reconnect`
+ *  `/settings/jobs/open/<id>`, `/settings/assignments/open/<id>` and
+ *  `/settings/email/open/<id>` a job's, an assignment's or an alias's page, `/reconnect`
  *  the Nextcloud authorize round trip: the frontend is prerendered with no route
  *  there, so their links must make the client do a full navigation. */
 const SERVER_ACTION_PREFIXES = [
@@ -6987,6 +6987,7 @@ const SERVER_ACTION_PREFIXES = [
   '/files/relics',
   '/settings/jobs/open/',
   '/settings/assignments/open/',
+  '/settings/email/open/',
   '/reconnect',
 ];
 
@@ -8032,6 +8033,66 @@ export function getMailAccountTest(
     `/settings/mail-accounts/test-requests/${encodeURIComponent(requestId)}`,
     limits,
   );
+}
+
+/** One address of the user's own at the bot's domain, in catch-all mode. */
+export interface MailAlias {
+  id: number;
+  alias: string;
+  /** What it is for, in the user's words; null when made without. */
+  label: string | null;
+  service: string;
+  /** `discard` keeps no mail, and `signup` belongs to a stored credential. */
+  purpose: 'notify' | 'discard' | 'signup';
+  status: 'reserved' | 'live' | 'revoked';
+  created_at: string;
+  last_received_at: string | null;
+  received_count: number;
+  /** Who has written, the latest first: a capped list, with the whole count beside it. */
+  sender_domains: string[];
+  sender_domain_count: number;
+  /** The stored credential a `signup` alias belongs to, else null. */
+  credential: string | null;
+}
+export interface AliasMessage {
+  id: number;
+  received_at: string;
+  /** Sender, subject and body are a stranger's words: text, never markup. */
+  sender: string;
+  subject: string | null;
+  body: string | null;
+  /** The body was removed when its retention ended. */
+  body_expired: boolean;
+}
+export interface AliasMessagePage {
+  messages: AliasMessage[];
+  /** Mail of Istota's own sign-in, counted and not shown. */
+  sign_in_mail_withheld: number;
+  /** Asks for the older mail; null on the last page. */
+  before: number | null;
+}
+
+/** Refused with `catchall_off` when catch-all mode is off, as every call here is. */
+export function getMailAliases(): Promise<{ aliases: MailAlias[] }> {
+  return apiFetch('/settings/aliases');
+}
+/** `notify` off makes an address whose mail is counted and not kept. */
+export function createMailAlias(input: {
+  label: string;
+  notify: boolean;
+}): Promise<{ alias: MailAlias }> {
+  return apiFetch('/settings/aliases', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+export function setMailAliasOn(id: number, on: boolean): Promise<{ alias: MailAlias }> {
+  return apiFetch(`/settings/aliases/${id}/${on ? 'restore' : 'revoke'}`, { method: 'POST' });
+}
+export function getAliasMessages(id: number, before?: number): Promise<AliasMessagePage> {
+  const query = before === undefined ? '' : `?before=${before}`;
+  return apiFetch(`/settings/aliases/${id}/messages${query}`);
 }
 
 /** A calendar the user shared with Istota by its feed address. The address never comes back. */
