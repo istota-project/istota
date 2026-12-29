@@ -478,7 +478,7 @@ def setup_env(ctx) -> dict[str, str]:
     env: dict[str, str] = {}
     user_temp_dir = Path(ctx.user_temp_dir)
     dev_bin = task_developer_dir(user_temp_dir, ctx.task)
-    # An attempt the daemon died in is run again under the same number.
+    # A heartbeat check's id starts over with each daemon, so the name can recur.
     remove_task_developer_dir(dev_bin)
     dev_bin.mkdir(parents=True, exist_ok=True)
 

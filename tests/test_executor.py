@@ -838,8 +838,8 @@ class TestDeveloperEnvVars:
 
     @pytest.mark.parametrize("forge, name", [("github", "config.yml"), ("gitea", "tea/config.yml")])
     def test_seeded_config_is_truncated_every_run(self, tmp_path, forge, name):
-        """gh expands aliases from config.yml before dispatch, so a file left by
-        an attempt the daemon died in would be honoured by its rerun."""
+        """gh expands aliases from config.yml before dispatch, so a file left in
+        a directory whose name comes back would be honoured by the next run."""
         config = self._make_config(tmp_path)
         _, user_temp = self._hook_env(config, tmp_path)
         cfg = Path(self._policy(user_temp)[forge]["config_dir"]) / name

@@ -420,9 +420,9 @@ class TestTasksOfOneUserAtTheSameTime:
         assert _files(dev_bin_of(user_temp)) == before
         assert not _files(dev_bin(user_temp, TASK_ID + 1))
 
-    def test_a_rerun_of_one_attempt_starts_from_nothing(self, tmp_path):
-        """A daemon that dies takes nothing away, and the attempt runs again
-        under its number, maybe after a setting changed."""
+    def test_a_directory_whose_name_comes_back_starts_from_nothing(self, tmp_path):
+        """A heartbeat check's id starts over with each daemon, and one that
+        died took nothing away. A setting may have changed since."""
         config = _make_config(tmp_path)
         _, user_temp = _run_hook(config, tmp_path)
         assert (_shim_dir(user_temp) / "cargo").is_file()
