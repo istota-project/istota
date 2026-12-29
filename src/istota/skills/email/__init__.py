@@ -218,6 +218,8 @@ class Email:
     source: bytes | None = field(default=None, repr=False)
     # As on `EmailEnvelope`: `mail.ownership` reads either one.
     delivered_to: tuple[tuple[str, str], ...] = ()
+    # Where the sender asks for answers, when the mail says so; addresses only.
+    reply_to: tuple[str, ...] = ()
 
     @property
     def authentication_results_headers(self) -> tuple[str, ...]:
@@ -809,6 +811,7 @@ def _msg_to_email(
         marks=marks_of(getattr(msg, "obj", None)),
         uidvalidity=uidvalidity,
         delivered_to=_delivered_to(msg, recipient_headers),
+        reply_to=tuple(getattr(msg, "reply_to", None) or ()),
     )
 
 
@@ -4528,37 +4531,25 @@ def _addr_only(addr: str) -> str:
     return parsed[0][1] if parsed else addr
 
 
-def _is_bot_address(addr: str, bot_email: str) -> bool:
-    """True if ``addr`` is the bot's base address or any of its plus-addresses."""
-    if not bot_email or "@" not in bot_email:
-        return addr.lower() == (bot_email or "").lower()
-    addr = addr.lower()
-    if addr == bot_email.lower():
-        return True
-    local, domain = bot_email.lower().split("@", 1)
-    return bool(re.fullmatch(rf"{re.escape(local)}\+[^@]+@{re.escape(domain)}", addr))
+def _own_address_check(account: Account):
+    """Whether an address is the sending mailbox's or Istota's, for a reply-all.
 
-
-def _bot_address_check(account: Account):
-    """Whether an address is the bot's, for a reply-all from a connected account.
-
-    On the bot box `_own_address` is the bot's address already. From another
-    account a copy to the bot would come back as a new turn, and on a limited
-    task the send seam refuses the whole reply for it, so the bot is left out
-    as it is on the bot box. Its address is the config's (`mail.ownership`),
-    the predicate the seam refuses with; a config that will not load leaves
-    nothing out here and fails the send at the gate instead.
+    From a connected account a copy to the bot would come back as a new turn,
+    and on a limited task the send seam refuses the whole reply for it. What is
+    Istota's is the config's to say (`mail.ownership`), as it is for the seam;
+    a config that will not load leaves only the mailbox's own address out here
+    and fails the send at the gate instead.
     """
-    if account.is_bot:
-        return lambda addr: False
+    from ...mail.ownership import is_bot_address, same_mailbox
+
+    own = _own_address(account)
     try:
         from ...config import load_config
-        from ...mail.ownership import is_bot_address
 
         config = load_config()
     except Exception:  # noqa: BLE001 - the gate refuses the send itself
-        return lambda addr: False
-    return lambda addr: is_bot_address(config, addr)
+        return lambda addr: same_mailbox(addr, own)
+    return lambda addr: same_mailbox(addr, own) or is_bot_address(config, addr)
 
 
 def cmd_reply(args):
@@ -4579,12 +4570,11 @@ def cmd_reply(args):
     to_addr = orig.sender
     cc: list[str] = []
     if reply_all:
-        bot_email = _own_address(account) or ""
-        is_bot = _bot_address_check(account)
+        is_own = _own_address_check(account)
         exclude = {_addr_only(orig.sender).lower()}
         for addr in list(orig.to) + list(orig.cc):
             bare = _addr_only(addr).lower()
-            if not bare or bare in exclude or _is_bot_address(bare, bot_email) or is_bot(bare):
+            if not bare or bare in exclude or is_own(bare):
                 continue
             exclude.add(bare)
             cc.append(addr)

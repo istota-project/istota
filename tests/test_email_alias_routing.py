@@ -22,11 +22,15 @@ from istota.config import EmailConfig, UserConfig
 from istota.mail import aliases, ownership
 from istota.mail.ownership import (
     ALIAS, BOT, PRIVATE_ROUTES, RESERVED, TO_CC, UNKNOWN, USER, classify_recipient,
-    exact_recipient_users, has_bare_address, resolve_email_owner,
+    exact_recipient_users, has_bare_address, is_bot_address, resolve_email_owner,
 )
 from istota.mail.support import get_email_config
+from istota.sharing import itip
 from istota.skills import email as skill
+from istota.transport import ParticipantRef
+from istota.transport.email import answers, inbound, threads
 from istota.transport.email.inbound import poll_emails
+from istota.transport.participants import is_the_bot
 
 DOMAIN = "bot.example.com"
 BOX = f"istota@{DOMAIN}"
@@ -43,7 +47,7 @@ class Mailbox:
         self.email_message_class = MailMessage
         self.folder = type("Folder", (), {"set": lambda *a, **k: None})()
 
-    def put(self, *headers, sender=SHOP, subject="Hello", mid=None):
+    def put(self, *headers, sender=SHOP, subject="Hello", mid=None, body=None):
         uid = 101 + len(self.raw)
         lines = [
             ("From", sender), ("Subject", subject),
@@ -51,7 +55,7 @@ class Mailbox:
             ("Message-ID", mid or f"<m{uid}@shop.example>"),
         ]
         text = "\r\n".join(f"{name}: {value}" for name, value in [*headers, *lines])
-        self.raw[uid] = f"{text}\r\n\r\nThe body of {subject}.\r\n".encode()
+        self.raw[uid] = f"{text}\r\n\r\n{body or f'The body of {subject}.'}\r\n".encode()
         return str(uid)
 
     def uids(self, criteria):
@@ -77,6 +81,11 @@ class Mailbox:
             raw = self.raw[uid]
             head = f"{uid} (UID {uid} FLAGS () BODY[] {{{len(raw)}}}".encode()
             yield self.email_message_class([(head, raw), b")"])
+
+
+@pytest.fixture(autouse=True)
+def no_failures_counted():
+    inbound._reset_message_failures()
 
 
 @pytest.fixture
@@ -524,3 +533,481 @@ class TestUserAddresses:
         assert self._filed(config, plus) == self.HELD
         with db.get_db(config.db_path) as conn:
             assert "Delivered-To" not in str(skill._mine_criteria(config, config.email, "alice", conn))
+
+
+#: What the arm for mail that is no request writes. Every other table belongs to
+#: something it must not reach.
+_ARM_TABLES = {"processed_emails", "email_aliases", "alias_messages", "email_poll_state"}
+
+_BOUNDARY = [("MIME-Version", "1.0"), ("Content-Type", "multipart/mixed; boundary=x")]
+_WITH_A_FILE = (
+    "--x\r\nContent-Type: text/plain\r\n\r\nSee the file.\r\n"
+    "--x\r\nContent-Type: application/pdf\r\n"
+    'Content-Disposition: attachment; filename="a.pdf"\r\n\r\n%PDF\r\n--x--'
+)
+
+
+def _everything_else(config):
+    with db.get_db(config.db_path) as conn:
+        tables = [row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+        return {
+            table: [tuple(row) for row in conn.execute(f'SELECT * FROM "{table}"')]
+            for table in tables if table not in _ARM_TABLES
+        }
+
+
+def _ledger(config, uid):
+    with db.get_db(config.db_path) as conn:
+        [row] = conn.execute(
+            "SELECT routing_method, user_id, task_id, recipient, recipient_source, message_id, "
+            "sender_email FROM processed_emails WHERE uidvalidity = ? AND email_id = ?",
+            (NAMESPACE, uid),
+        ).fetchall()
+    return dict(row)
+
+
+def _alias_row(config, address):
+    with db.get_db(config.db_path) as conn:
+        return aliases.get_alias_by_address(conn, address)
+
+
+def _filed_under(config, address):
+    row = _alias_row(config, address)
+    with db.get_db(config.db_path) as conn:
+        return aliases.list_messages(conn, row.user_id, row.id)
+
+
+def _set_alias(config, **columns):
+    with db.get_db(config.db_path) as conn:
+        for name, value in columns.items():
+            conn.execute(f"UPDATE email_aliases SET {name} = ?", (value,))
+
+
+def _outcomes(config, alias):
+    """Every way mail that is no request can end: the address, and a change to
+    the alias or the configuration that comes first."""
+    return {
+        "alias": (alias, lambda: None),
+        "alias_throttled": (alias, lambda: setattr(
+            config.email.alias, "max_filed_per_alias_per_hour", 0)),
+        "alias_revoked": (alias, lambda: _set_alias(config, status="revoked")),
+        "alias_orphaned": (alias, lambda: config.users.pop("alice")),
+        "alias_off": (alias, lambda: setattr(config.email, "catchall_domain", False)),
+        "alias_unknown": (f"guessed@{DOMAIN}", lambda: None),
+        "reserved": (f"postmaster@{DOMAIN}", lambda: None),
+    }
+
+
+_OUTCOMES = ["alias", "alias_throttled", "alias_revoked", "alias_orphaned", "alias_off",
+             "alias_unknown", "reserved"]
+
+
+class TestTheArm:
+    """Mail that is no request, through the poll."""
+
+    @pytest.fixture(autouse=True)
+    def talk_is_off(self, config):
+        config.talk.enabled = False
+
+    @pytest.mark.parametrize("header", ["To", "Delivered-To"])
+    @pytest.mark.parametrize("route", _OUTCOMES)
+    def test_each_kind_has_a_route_of_its_own(self, config, box, alias, seen, route, header):
+        address, change = _outcomes(config, alias)[route]
+        change()
+        before = _everything_else(config)
+        headers = [(header, address)] if header == "To" else [(header, address), ("To", READER)]
+        uid = box.put(*headers, subject="Reset", mid="<reset@shop.example>")
+        assert poll_emails(config) == []
+        assert _ledger(config, uid) == {
+            "routing_method": route, "user_id": None, "task_id": None, "recipient": address,
+            "recipient_source": TO_CC if header == "To" else header,
+            "message_id": "<reset@shop.example>", "sender_email": SHOP,
+        }
+        assert _everything_else(config) == before
+        assert len(_filed_under(config, alias)) == (route == "alias")
+        # Only mail a live alias received counts for it.
+        assert _alias_row(config, alias).received_count == (route in ("alias", "alias_throttled"))
+        assert route in PRIVATE_ROUTES
+        assert seen(uid, "Reset") == set()
+
+    def test_what_is_filed(self, config, box, alias):
+        box.put(("To", alias), ("Reply-To", "Help <help@shop.example>"),
+                ("References", "<a@shop.example>\r\n <b@shop.example>"),
+                sender="Shop <NoReply@Mail.Shop.example>", subject="Your order",
+                mid="<o@shop.example>", body="Ship it.")
+        poll_emails(config)
+        [mail] = _filed_under(config, alias)
+        assert (mail.user_id, mail.sender_domain, mail.subject, mail.body.strip()) == (
+            "alice", "mail.shop.example", "Your order", "Ship it.")
+        assert mail.sender_email.lower() == "noreply@mail.shop.example"
+        assert (mail.message_id, mail.references, mail.reply_to) == (
+            "<o@shop.example>", "<a@shop.example> <b@shop.example>", "help@shop.example")
+
+    def test_an_alias_whose_mail_nobody_wants_only_counts_it(self, config, box):
+        with db.get_db(config.db_path) as conn:
+            burner = aliases.mint_alias(conn, config, "alice", "acme", purpose="discard").alias
+        uid = box.put(("To", burner))
+        poll_emails(config)
+        assert _ledger(config, uid)["routing_method"] == "alias"
+        assert _filed_under(config, burner) == []
+        assert _alias_row(config, burner).received_count == 1
+        assert _alias_row(config, burner).last_received_at
+
+    def test_signup_mail_is_filed_and_starts_no_task_yet(self, config, box, alias):
+        _set_alias(config, purpose="signup")
+        before = _everything_else(config)
+        box.put(("To", alias))
+        assert poll_emails(config) == []
+        assert len(_filed_under(config, alias)) == 1
+        assert _everything_else(config) == before
+
+    def test_one_still_reserved_files_nothing_and_is_private(self, config, box, alias, seen):
+        _set_alias(config, purpose="signup", status="reserved")
+        uid = box.put(("To", alias), subject="Early")
+        poll_emails(config)
+        assert _ledger(config, uid)["routing_method"] == "alias_unknown"
+        assert _filed_under(config, alias) == []
+        assert _alias_row(config, alias).received_count == 0
+        assert seen(uid, "Early") == set()
+
+    def test_a_second_poll_files_nothing_twice(self, config, box, alias):
+        box.put(("To", alias))
+        poll_emails(config)
+        poll_emails(config)
+        assert len(_filed_under(config, alias)) == 1
+        assert _alias_row(config, alias).received_count == 1
+
+    def test_a_flood_stops_at_the_hourly_cap(self, config, box, alias):
+        config.email.alias.max_filed_per_alias_per_hour = 2
+        uids = [box.put(("To", alias)) for _ in range(4)]
+        poll_emails(config)
+        assert [_ledger(config, uid)["routing_method"] for uid in uids] == [
+            "alias", "alias", "alias_throttled", "alias_throttled"]
+        assert len(_filed_under(config, alias)) == 2
+        assert _alias_row(config, alias).received_count == 4
+
+    def test_an_alias_a_user_id_shadows_is_still_one(self, config, box, alias):
+        config.users[alias.split("@")[0]] = UserConfig(trusted_email_senders=[SHOP])
+        uid = box.put(("To", alias))
+        assert poll_emails(config) == []
+        assert _ledger(config, uid)["routing_method"] == "alias"
+
+    def test_a_delivery_report_to_an_alias_is_filed(self, config, box, alias):
+        uid = box.put(("To", alias), ("Return-Path", "<>"), sender=f"MAILER-DAEMON@{DOMAIN}")
+        assert poll_emails(config) == []
+        assert _ledger(config, uid)["routing_method"] == "alias"
+        assert len(_filed_under(config, alias)) == 1
+
+    def test_mail_filed_before_the_mode_went_off_stays_private(self, config, box, alias, seen):
+        filed = box.put(("To", alias), subject="Filed")
+        guessed = box.put(("To", f"guessed@{DOMAIN}"), subject="Guessed")
+        poll_emails(config)
+        config.email.catchall_domain = False
+        assert seen(filed, "Filed") == seen(guessed, "Guessed") == set()
+
+
+def _thread_room(config, box):
+    config.users["alice"].trusted_email_senders = [SHOP]
+    box.put(("To", PLUS), mid="<root@shop.example>")
+    poll_emails(config)
+
+
+def _sent_mail(config, box):
+    with db.get_db(config.db_path) as conn:
+        db.record_sent_email(conn, "alice", f"<sent@{DOMAIN}>", SHOP, subject="Question")
+
+
+def _signup_tag(config, box):
+    with db.get_db(config.db_path) as conn:
+        assert db.reserve_signup_tag(conn, "alice", "acme")
+        assert db.activate_signup_tag(conn, "alice", "acme")
+
+
+#: A mail something in the poll takes today: what comes first, its headers and the rest.
+_ADDRESSED = {
+    "the user's own request": (None, [("To", BOX)], {"sender": ALICE}),
+    "a trusted sender's": (
+        lambda config, box: setattr(config.users["alice"], "trusted_email_senders", [SHOP]),
+        [("To", PLUS)], {}),
+    "a stranger's, held": (None, [("To", PLUS)], {}),
+    "a stranger's to the bare address": (None, [("Delivered-To", BARE), ("To", BARE)], {}),
+    "an answer to a mail Istota sent": (
+        _sent_mail, [("To", BOX), ("In-Reply-To", f"<sent@{DOMAIN}>")], {}),
+    "an answer to a held task": (None, [("To", BOX)], {"sender": ALICE, "body": "!confirm 1"}),
+    "a command on a thread": (
+        _thread_room, [("To", PLUS), ("In-Reply-To", "<root@shop.example>")],
+        {"body": "!istota off"}),
+    "a signup confirmation": (_signup_tag, [("To", f"istota+alice+acme@{DOMAIN}")], {}),
+}
+
+
+class TestAnAliasOutranksEveryConsumer:
+    """One mail with everything a consumer looks for, with and without an alias."""
+
+    @pytest.fixture(autouse=True)
+    def talk_is_off(self, config):
+        config.talk.enabled = False
+
+    @pytest.fixture(params=sorted(_ADDRESSED))
+    def mail(self, request, config, box):
+        setup, headers, rest = _ADDRESSED[request.param]
+        if setup is not None:
+            setup(config, box)
+        return headers, {"subject": "Watched", **rest}
+
+    @staticmethod
+    def _tasks_above(config, mark):
+        with db.get_db(config.db_path) as conn:
+            return [tuple(row) for row in conn.execute(
+                "SELECT source_type, status FROM tasks WHERE id > ? AND "
+                "(source_type = 'signup' OR prompt LIKE '%Watched%')", (mark,))]
+
+    @staticmethod
+    def _mark(config):
+        with db.get_db(config.db_path) as conn:
+            return conn.execute("SELECT COALESCE(MAX(id), 0) FROM tasks").fetchone()[0]
+
+    @pytest.mark.parametrize("named", ["Cc", "Delivered-To"])
+    def test_with_one_it_is_filed_and_nothing_else_happens(self, config, box, alias, mail, named):
+        headers, rest = mail
+        if named == "Delivered-To":
+            headers = [h for h in headers if h[0] != "Delivered-To"]
+        mark, before = self._mark(config), _everything_else(config)
+        uid = box.put(*headers, (named, alias), **rest)
+        assert poll_emails(config) == []
+        assert self._tasks_above(config, mark) == []
+        assert _everything_else(config) == before
+        assert _ledger(config, uid)["routing_method"] == "alias"
+        assert [m.subject for m in _filed_under(config, alias)] == ["Watched"]
+
+    def test_without_one_its_consumer_has_it(self, config, box, mail):
+        headers, rest = mail
+        before = _everything_else(config)
+        uid = box.put(*headers, **rest)
+        poll_emails(config)
+        assert _everything_else(config) != before
+        assert _ledger(config, uid)["routing_method"] not in PRIVATE_ROUTES
+
+    @pytest.mark.parametrize("route", _OUTCOMES)
+    def test_no_consumer_is_even_asked(self, config, box, alias, monkeypatch, route):
+        address, change = _outcomes(config, alias)[route]
+        change()
+
+        def unreachable(name):
+            def called(*args, **kwargs):
+                pytest.fail(f"{name} was asked about mail to {address}")
+            return called
+
+        for owner, names in {
+            inbound: ("exact_recipient_users", "signup_recipient_tails", "download_attachments",
+                      "ingest_message", "record_phone_turn", "classify_ahead", "recorded_owner",
+                      "_authentication_verdict", "_answer_refusal", "_budget_exceeded",
+                      "_match_thread", "received_mail_meta"),
+            answers: ("read_answer",), itip: ("find_reply", "record_invitations"),
+            threads: ("routed_thread_room", "resolve_thread"),
+        }.items():
+            for name in names:
+                monkeypatch.setattr(owner, name, unreachable(name))
+        uid = box.put(("To", address), *_BOUNDARY, sender=ALICE, body=_WITH_A_FILE)
+        assert poll_emails(config) == []
+        assert _ledger(config, uid)["routing_method"] == route
+
+
+class TestTheArmFails:
+    @pytest.fixture
+    def broken(self, monkeypatch):
+        """``broken(owner, name)``: a function that does its work, then fails."""
+        def breaks(owner, name):
+            real = getattr(owner, name)
+
+            def then_fails(*args, **kwargs):
+                real(*args, **kwargs)
+                raise RuntimeError("disk full")
+            monkeypatch.setattr(owner, name, then_fails)
+            return lambda: monkeypatch.setattr(owner, name, real)
+        return breaks
+
+    def _row_count(self, config):
+        with db.get_db(config.db_path) as conn:
+            return conn.execute("SELECT COUNT(*) FROM processed_emails").fetchone()[0]
+
+    @pytest.mark.parametrize("owner, name", [(aliases, "file_message"), (db, "mark_email_processed")])
+    def test_the_message_rolls_back_whole_and_the_next_tick_files_it(
+        self, config, box, alias, broken, owner, name,
+    ):
+        uid = box.put(("To", alias))
+        repair = broken(owner, name)
+        assert poll_emails(config) == []
+        assert self._row_count(config) == 0
+        assert _filed_under(config, alias) == []
+        assert _alias_row(config, alias).received_count == 0
+        repair()
+        poll_emails(config)
+        assert _ledger(config, uid)["routing_method"] == "alias"
+        assert len(_filed_under(config, alias)) == 1
+        assert _alias_row(config, alias).received_count == 1
+
+    def test_it_costs_the_batch_nothing_else(self, config, box, alias, broken):
+        config.talk.enabled = False
+        broken(aliases, "file_message")
+        failing, held = box.put(("To", alias)), box.put(("To", PLUS))
+        assert len(poll_emails(config)) == 1
+        assert _ledger(config, held)["routing_method"] == "plus_address"
+        assert self._row_count(config) == 1
+        with db.get_db(config.db_path) as conn:
+            assert db.get_email_poll_cursor(conn, "INBOX")[1] < int(failing)
+
+    def test_after_the_usual_tries_it_is_a_read_error_and_still_private(
+        self, config, box, alias, broken, seen,
+    ):
+        broken(aliases, "file_message")
+        uid = box.put(("To", alias), subject="Reset", sender=ALICE)
+        for _ in range(inbound._MAX_MESSAGE_ATTEMPTS):
+            assert poll_emails(config) == []
+        assert _ledger(config, uid)["routing_method"] == "read_error"
+        assert seen(uid, "Reset") == set()
+
+
+class TestAddressedMailIsRoutedAsBefore:
+    @pytest.fixture(autouse=True)
+    def talk_is_off(self, config):
+        config.talk.enabled = False
+
+    @pytest.mark.parametrize("header", [(), (("Delivered-To", BOX),),
+                                        (("Delivered-To", f"typo@{DOMAIN}"),)])
+    def test_a_mistyped_address_in_cc_swallows_nothing(self, config, box, seen, header):
+        mine = box.put(*header, ("To", BOX), ("Cc", f"typo@{DOMAIN}"), sender=ALICE)
+        news = box.put(*header, ("To", BOX), ("Cc", f"typo@{DOMAIN}"), subject="Digest")
+        assert len(poll_emails(config)) == 1
+        assert _ledger(config, mine)["routing_method"] == "sender_match"
+        assert _ledger(config, news)["routing_method"] == "discarded"
+        assert seen(news, "Digest") == SHARED
+
+    def test_mail_that_names_nobody_is_a_users_or_nobodys(self, config, box, seen):
+        stranger = box.put(("Delivered-To", BOX), ("To", READER), subject="Offer")
+        mine = box.put(("Delivered-To", BOX), sender=ALICE)
+        [task] = poll_emails(config)
+        assert (_ledger(config, mine)["user_id"], _ledger(config, mine)["task_id"]) == ("alice", task)
+        row = _ledger(config, stranger)
+        assert (row["routing_method"], row["user_id"], row["task_id"]) == ("discarded", None, None)
+        assert seen(stranger, "Offer") == set()
+
+    def test_the_users_own_mail_opens_one_task_at_either_address(self, config, box):
+        """The bare address is Istota's too, so nobody else is on the mail."""
+        rows = []
+        for to in (PLUS, BARE, f"alice+todo@{DOMAIN}"):
+            uid = box.put(("To", to), sender=ALICE)
+            [task] = poll_emails(config)
+            with db.get_db(config.db_path) as conn:
+                rows.append(tuple(conn.execute(
+                    "SELECT p.routing_method, p.thread_id, t.user_id, t.status, "
+                    "t.conversation_token FROM processed_emails p JOIN tasks t ON t.id = p.task_id "
+                    "WHERE t.id = ? AND p.email_id = ?", (task, uid)).fetchone()))
+        assert rows[0] == rows[1] == rows[2]
+        assert rows[0][:4] == ("plus_address", rows[0][1], "alice", "pending")
+        assert rows[0][1]
+
+    def test_every_row_says_which_address_decided(self, config, box):
+        _signup_tag(config, box)
+        config.users["alice"].quiet_email_senders = ["quiet@shop.example"]
+        signup, unknown = f"istota+alice+acme@{DOMAIN}", f"istota+bob+acme@{DOMAIN}"
+        expected = {
+            box.put(("Delivered-To", BARE), ("To", READER)):
+                ("plus_address", BARE, "Delivered-To"),
+            box.put(("To", BARE), sender="quiet@shop.example"): ("quiet", BARE, TO_CC),
+            box.put(("To", BOX)): ("discarded", BOX, TO_CC),
+            box.put(("To", READER)): ("discarded", None, None),
+            box.put(("To", signup)): ("signup", signup, TO_CC),
+            box.put(("To", unknown)): ("discarded", unknown, TO_CC),
+            box.put(("To", BOX), sender=ALICE, body="!confirm 1"):
+                ("answer_refused:unverified", BOX, TO_CC),
+            box.put(("To", BARE), sender=BOX): ("own_domain", BARE, TO_CC),
+        }
+        poll_emails(config)
+        found = {uid: _ledger(config, uid) for uid in expected}
+        for uid, (route, *named) in expected.items():
+            row = found[uid]
+            assert row["routing_method"].partition(":")[0] == route.partition(":")[0]
+            assert [row["recipient"], row["recipient_source"]] == named
+
+    def test_with_the_mode_off_nothing_but_an_alias_leaves_todays_path(self, config, box, alias):
+        config.email.catchall_domain = False
+        uids = [box.put(("To", to), sender=sender) for to, sender in (
+            (f"guessed@{DOMAIN}", SHOP), (f"postmaster@{DOMAIN}", SHOP), (BARE, SHOP), (PLUS, SHOP),
+            (BOX, BOX), (PLUS, f"alice@{DOMAIN}"), (BOX, ALICE))]
+        uids.append(box.put(("To", f"{alias}, {PLUS}")))
+        assert len(poll_emails(config)) == 3
+        found = [_ledger(config, uid) for uid in uids]
+        assert [row["routing_method"] for row in found] == [
+            "discarded", "discarded", "discarded", "plus_address", None, "plus_address",
+            "sender_match", "alias_off"]
+        assert [row["recipient"] for row in found] == [None] * 7 + [alias]
+
+
+class TestTheDomainsOwnSenders:
+    @pytest.fixture(autouse=True)
+    def talk_is_off(self, config):
+        config.talk.enabled = False
+
+    REPORT = [("Return-Path", "<>"), ("MIME-Version", "1.0"),
+              ("Content-Type", "multipart/report; boundary=x")]
+
+    @pytest.mark.parametrize("sender", [
+        BOX, BARE, f"Alice <ALICE@{DOMAIN.upper()}>", f"guessed@{DOMAIN}", f"istota+alice@{DOMAIN}"])
+    @pytest.mark.parametrize("report", [False, True])
+    def test_a_mail_from_one_is_dropped(self, config, box, alias, seen, sender, report):
+        config.users["alice"].trusted_email_senders = [f"*@{DOMAIN}"]
+        before = _everything_else(config)
+        uids = [box.put(*(self.REPORT if report else []), ("To", to), sender=sender, subject=to)
+                for to in (PLUS, BARE, BOX, alias)]
+        with patch.object(inbound, "read_email", side_effect=AssertionError("fetched")):
+            assert poll_emails(config) == []
+        for uid, to in zip(uids, (PLUS, BARE, BOX, alias)):
+            row = _ledger(config, uid)
+            assert (row["routing_method"], row["user_id"], row["recipient"]) == ("own_domain", None, to)
+            assert row["message_id"]
+            assert seen(uid, to) == set()
+        assert _filed_under(config, alias) == []
+        assert _everything_else(config) == before
+
+    @pytest.mark.parametrize("local", ["MAILER-DAEMON", "postmaster"])
+    def test_a_delivery_report_takes_todays_route(self, config, box, local):
+        report = box.put(("To", PLUS), sender=f"{local}@{DOMAIN}")
+        assert len(poll_emails(config)) == 1
+        assert _ledger(config, report)["routing_method"] == "plus_address"
+
+
+class TestWhichAddressesAreTheBots:
+    AT_THE_DOMAIN = [BARE, f"guessed@{DOMAIN}", f"postmaster@{DOMAIN}", f"Guessed@{DOMAIN.upper()}"]
+    ITS_OWN = [BOX, PLUS, BOX.upper()]
+    NEVER = [ALICE, f"istota@sub.{DOMAIN}", f"x@not{DOMAIN}", f"@{DOMAIN}", "istota", ""]
+
+    def _asked(self, config, address):
+        answers = {is_bot_address(config, address),
+                   is_the_bot(config, ParticipantRef(surface="email", surface_ref=address))}
+        assert len(answers) == 1
+        return answers.pop()
+
+    def test_all_of_them_in_catch_all_mode_and_its_own_without(self, config):
+        for mode in (True, False):
+            config.email.catchall_domain = mode
+            assert [self._asked(config, a) for a in self.AT_THE_DOMAIN] == [mode] * 4
+            assert all(self._asked(config, a) for a in self.ITS_OWN)
+            assert not any(self._asked(config, a) for a in self.NEVER)
+
+    @pytest.mark.parametrize("mode", [True, False])
+    def test_a_reply_all_leaves_them_out(self, config, box, monkeypatch, capsys, mode):
+        config.email.catchall_domain = mode
+        config.email.outbound_approval_floor = "off"
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+        sent = []
+        monkeypatch.setattr(skill, "_write_deferred_sent_email", lambda *a, **k: None)
+        monkeypatch.setattr(skill, "_send_smtp", lambda *a, **k: sent.append(a) or "none")
+        uid = box.put(("To", f"{PLUS}, bob@{DOMAIN}, carol@out.example"))
+        with contextlib.suppress(SystemExit):
+            skill.main(["reply-all", uid, "--body", "Thanks"])
+        answer = json.loads(capsys.readouterr().out)
+        assert answer["status"] == "ok" and sent
+        assert answer["cc"] == (["carol@out.example"] if mode
+                                else [f"bob@{DOMAIN}", "carol@out.example"])

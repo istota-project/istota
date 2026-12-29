@@ -20,6 +20,8 @@ A **signup address** takes mail only while the credential it was made for exists
 
 ## Which user a mail belongs to
 
+With [`catchall_domain`](../configuration/messaging.md) on, two kinds of mail are taken out first and never start a task. Mail from a sender at the bot's own domain is ignored, apart from the mail server's delivery reports. Mail to an address at that domain that is neither the bot's nor a user's is stored when the address is an alias in use, and ignored otherwise.
+
 The first line that applies decides:
 
 1. Mail to a signup address is stored.

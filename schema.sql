@@ -383,7 +383,10 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     -- `/removed` once the account is removed.
     user_id TEXT,
     task_id INTEGER,
-    routing_method TEXT,  -- plus_address (a user's own address, either spelling), signup, sender_match, thread_match, thread_room, discarded, quiet, read_error, throttled
+    -- plus_address (a user's own address, either spelling), signup, sender_match, thread_match, thread_room, discarded, quiet, read_error, throttled.
+    -- No user's mailbox mail (`mail.ownership.PRIVATE_ROUTES`): alias (filed or counted), alias_unknown, alias_revoked, alias_orphaned (its user is gone),
+    -- alias_off (catch-all mode is), alias_throttled, reserved (an address the mail server keeps), own_domain (a sender at the bot's domain).
+    routing_method TEXT,
     processed_at TEXT DEFAULT (datetime('now')),
     recipients TEXT,  -- the message's To + Cc, JSON; an email thread room's replies are addressed from it
     host_asked INTEGER NOT NULL DEFAULT 0,  -- the host's authenticated, addressed question on a thread room (ISSUE-607)

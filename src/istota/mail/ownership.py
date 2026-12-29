@@ -254,7 +254,7 @@ def signup_recipient_tails(config: Config, email) -> list[str]:
 
 
 def bot_addressed_in_to(config: Config, email) -> bool:
-    """Whether the bot's address, or a plus address of it, is in the To line.
+    """Whether an address of the bot's (`is_bot_address`) is in the To line.
 
     Email's explicit address for the speech gate: in To the bot is being asked,
     in Cc it is only listening. A display-name form is parsed, and local part
@@ -266,17 +266,22 @@ def bot_addressed_in_to(config: Config, email) -> bool:
     )
 
 
+def same_mailbox(address: str | None, own: str | None) -> bool:
+    """Whether an addr-spec is ``own`` or a plus address of it."""
+    if "@" not in (own or "") or "@" not in (address or ""):
+        return False
+    own_local, own_domain = own.lower().rsplit("@", 1)
+    local, domain = address.lower().rsplit("@", 1)
+    return domain == own_domain and (local == own_local or local.startswith(own_local + "+"))
+
+
 def is_bot_address(config: Config, address: str) -> bool:
-    """Whether an addr-spec is the bot's address or a plus address of it."""
-    bot = config.email.bot_email
-    if not bot or "@" not in bot or "@" not in (address or ""):
-        return False
-    bot_local, bot_domain = bot.rsplit("@", 1)
-    local, domain = address.rsplit("@", 1)
-    if domain.lower() != bot_domain.lower():
-        return False
-    local, bot_local = local.lower(), bot_local.lower()
-    return local == bot_local or local.startswith(bot_local + "+")
+    """Whether an addr-spec is Istota's: the bot's address or a plus address of
+    it, and in catch-all mode any address at its domain."""
+    if config.email.catchall_domain:
+        local, _, domain = (address or "").lower().rpartition("@")
+        return bool(local) and domain == config.email.bot_domain
+    return same_mailbox(address, config.email.bot_email)
 
 
 def extract_user_from_recipient(config: Config, email) -> str | None:
@@ -633,7 +638,7 @@ def _has_plus_tag(config: Config, email) -> bool:
     bot = _ascii_fold(config.email.bot_email or "")
     addresses = list(getattr(email, "to", ()) or ()) + list(getattr(email, "cc", ()) or ())
     return any(
-        is_bot_address(config, address) and _ascii_fold(address) != bot
+        same_mailbox(address, bot) and _ascii_fold(address) != bot
         for _, address in getaddresses(addresses)
     )
 

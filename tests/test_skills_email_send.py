@@ -13,7 +13,6 @@ from istota.config import UserConfig
 from istota.skills.email import (
     Email,
     EmailConfig,
-    _is_bot_address,
     _recipients,
     cmd_delete,
     delete_email,
@@ -24,6 +23,7 @@ from istota.skills.email import (
     mark_email,
     reply_subject,
 )
+from istota.mail.ownership import same_mailbox
 from istota.mail.send import OutboundMail, bot_sender, deliver
 
 from tests.support.skill_cli import run_skill_main
@@ -371,10 +371,11 @@ class TestReply:
             res = cmd_reply(args)
         assert res["status"] == "not_found"
 
-    def test_is_bot_address(self):
-        assert _is_bot_address("bot@example.com", BOT)
-        assert _is_bot_address("bot+alice@example.com", BOT)
-        assert not _is_bot_address("someone@example.com", BOT)
+    def test_a_plus_address_is_the_same_mailbox(self):
+        assert same_mailbox("bot@example.com", BOT)
+        assert same_mailbox("bot+alice@example.com", BOT)
+        assert not same_mailbox("someone@example.com", BOT)
+        assert not same_mailbox("bot@example.com", "")
 
 
 # --- gated mark / delete ---------------------------------------------------

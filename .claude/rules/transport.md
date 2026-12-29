@@ -165,6 +165,16 @@ A user's SMS thread and private WhatsApp chat each own one room, minted on the f
 
 `transport.email.inbound.poll_emails` owns IMAP, routing precedence (plus-address → sender → thread), attachments, prompt assembly and the gate, and ingests in the same transaction as the gate and `mark_email_processed`.
 
+**Mail that is no request leaves before all of that** (catch-all mode; `.claude/rules/skills.md` has `classify_recipient`). Two checks, in this order and ahead of signup tags, mail answers, iTIP, threads, the veto and attachments:
+
+- **A sender at `bot_domain`** (`sent_from_own_domain`) is `own_domain`, from the envelope, before the body is fetched. Nobody has a mailbox there. `mailer-daemon` and `postmaster` pass, on the address alone: the sender writes a report's content type and null return path.
+- **A recipient that is neither the bot nor a user** takes the arm, whose branch always ends in `continue`. It is tested as `kind not in (USER, BOT)`, so a kind added later is no request until somebody says so. `_file_alias_mail` answers the route and files (`notify`, `signup`) or counts (`discard`) a live alias's mail; every other route writes the ledger row alone. A signup alias still `reserved` is `alias_unknown`: nobody has been given that address. What a filed mail starts, by purpose, has one place, after the ledger row. The row has no `user_id`, and its `routing_method` is in `mail.ownership.PRIVATE_ROUTES`, which keeps the mail out of every scope with the mode off too.
+- **An alias proves where a mail was sent, never who wrote it.** It makes no sender trusted, its mail is never put in front of the gate, and the filed body stays untrusted.
+- With the mode off only an existing alias's mail takes the arm (`alias_off`).
+- `is_bot_address` is true for the whole domain in this mode, and `participants.is_the_bot` and the email skill's reply-all ask it. `same_mailbox` is the plain comparison, for a mailbox's own address and its plus addresses.
+
+Guard: `tests/test_email_alias_routing.py` (`TestAnAliasOutranksEveryConsumer` sends each kind of mail the poll acts on with and without an alias, and compares every table but the arm's own).
+
 **Email confirmation gate.** One decision per email, before `ingest_message`, because it also sets `IncomingMessage.suppress_transcript_mirror` (the mirror commits in the task's transaction and `db.cancel_task` touches only `tasks`).
 
 - `plus_address` (either spelling of a user's address, the bare `{user_id}@` of catch-all mode included, so that the gate and the budget need no second value) / `sender_match`: gated unless `is_trusted_email_sender(..., include_own_addresses=_own_address_claim_counts(config, auth_result))`. One rule for both, since `From: <user>` + `Cc: bot+<user>@` resolves as `plus_address` (ISSUE-227).

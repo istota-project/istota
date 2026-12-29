@@ -20,6 +20,7 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 from .. import db
+from istota.mail.ownership import is_bot_address
 from istota.rooms.surfaces import is_room_member_for
 from ._types import ParticipantRef
 
@@ -44,8 +45,7 @@ def is_the_bot(config: "Config", ref: ParticipantRef) -> bool:
     if ref.surface == "talk":
         return bool(config.talk.bot_username) and ref_id == config.talk.bot_username
     if ref.surface == "email":
-        bot_email = (config.email.bot_email or "").strip().lower()
-        return bool(bot_email) and ref_id.lower() == bot_email
+        return is_bot_address(config, ref_id)
     return False
 
 
