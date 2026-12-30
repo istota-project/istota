@@ -46,6 +46,19 @@ _ANSWERS = re.compile(
     r"\A/chat/(?:tasks/[0-9]+/(?:confirm|cancel)|drafts/[0-9]+/(?:approve|discard|dismiss))\Z"
 )
 
+#: What a keeper's push says after its title. A kept account's notices are about
+#: mail from strangers, and a push can land in a room or on a lock screen, so it
+#: carries nothing of the row but a title.
+PUSH_POINTER = "Open your notifications in Istota to read it."
+
+# The sources that make a row's title out of a mail's sender or subject.
+_PUSH_TITLES = {
+    "confirmation": "A question is waiting",
+    "outbound_draft": "A reply is waiting for approval",
+}
+
+_LABEL_CHARS = 80
+
 # Warn once per (account, value): the bell asks on every poll.
 _warned: set[tuple[str, str]] = set()
 
@@ -192,6 +205,19 @@ def accounts_kept_by(conn: sqlite3.Connection, config: Config, user_id: str) -> 
         row[0] for row in rows
         if row[1] in named and row[0] != user_id and may_answer_for(conn, config, user_id, row[0])
     ]
+
+
+def account_label(config: Config, account_id: str) -> str:
+    """The account's name for a push title or a note, on one line."""
+    from istota.confirmations import flatten
+    from istota.groups.policy import user_label
+
+    return flatten(user_label(config, account_id)["display_name"])[:_LABEL_CHARS] or account_id
+
+
+def push_title(source: str, title: str) -> str:
+    """What a keeper's push calls a row of ``source``, without its account's name."""
+    return _PUSH_TITLES.get(source, title)
 
 
 def may_answer_for(conn: sqlite3.Connection, config: Config, actor_id: str, account_id: str) -> bool:

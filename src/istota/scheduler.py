@@ -10660,6 +10660,7 @@ def run_cleanup_checks(config: Config) -> None:
             delivered = send_notification(
                 config, user_id, message,
                 purpose="alert", conversation_token=token,
+                keeper_title="A request timed out",
             )
         except Exception as e:
             logger.error(f"Failed to notify user about expired confirmation: {e}")
@@ -10868,6 +10869,7 @@ def nag_stale_outbound_drafts(config: Config) -> int:
         try:
             sent = send_notification(
                 config, draft.user_id, message, purpose="alert",
+                keeper_title="A reply is still waiting for approval",
             )
         except Exception as e:
             logger.error(

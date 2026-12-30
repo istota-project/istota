@@ -1,7 +1,8 @@
-"""What an account nobody reads would tell its owner, read by its keepers.
+"""What an account nobody reads would tell its owner, told to its keepers.
 
 One row on the account and many readers: who sees it and who does not, which
-numbers it moves, and what closes it. Who the keepers are is
+numbers it moves, and what closes it. Then the pushes, which go to each keeper
+by that keeper's own routes. Who the keepers are is
 `test_unmonitored_keepers.py`'s, and answering for the account
 `test_unmonitored_answers.py`'s.
 """
@@ -14,10 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from istota import db, user_profiles
-from istota.config import UserConfig
+from istota.config import SmsConfig, UserConfig
 from istota.groups import service
 from istota.mail import drafts
 from istota.notifications import keepers, sources, store
+from istota.notifications.delivery import send_confirmation_prompt, send_notification
 from istota.notifications.resolvers import outbound_draft, task_alert
 from istota.notifications.resolvers import confirmation as confirmation_source
 
@@ -511,3 +513,198 @@ class TestASilentWrite:
             conn.execute("UPDATE notifications SET state = 'dismissed'")
             self._write(conn, push=False)
             assert self._pending(conn) == []
+
+
+@pytest.fixture
+def pushes(desk, monkeypatch):
+    """Every ntfy push, as ``(user, title, text)``; everybody's alerts go there."""
+    seen = []
+
+    def send(config, user_id, message, *, title=None, **kwargs):
+        seen.append((user_id, title, message))
+        return True
+
+    monkeypatch.setattr("istota.notifications.delivery._send_ntfy", send)
+    for user in desk.users.values():
+        user.routing = {"alert": "ntfy", "notification": "ntfy"}
+    return seen
+
+
+def _route(config, descriptor, *users):
+    for user in users:
+        config.users[user].routing = {"alert": descriptor, "notification": descriptor}
+
+
+class TestARoutedPushReachesTheKeepers:
+    def test_each_member_and_not_the_account(self, desk, pushes):
+        assert send_notification(desk, DESK, "Something happened\n\nIn full.",
+                                 title="Something happened", purpose="alert")
+        assert pushes == [
+            ("alice", "Front desk: Something happened", "In full."),
+            ("bob", "Front desk: Something happened", "In full."),
+        ]
+
+    @pytest.mark.parametrize(("message", "title", "text"), [
+        ("**Two words**\n\nBody", "Two words", "**Front desk: Two words**\n\nBody"),
+        ("Two words\n\nBody", "Two words", "Front desk: Two words\n\nBody"),
+        ("Just a line", None, "Front desk: Just a line"),
+    ])
+    def test_a_surface_without_a_title_says_whose_it_is(self, desk, monkeypatch, message, title, text):
+        """SMS and Talk show the message alone."""
+        seen = []
+        monkeypatch.setattr("istota.notifications.delivery._send_sms",
+                            lambda config, user, message, ref: seen.append(message) or True)
+        _answers_to("user:carol")
+        _route(desk, "sms", "carol")
+        assert send_notification(desk, DESK, message, title=title, purpose="alert")
+        assert seen == [text]
+
+    def test_the_accounts_own_rooms_are_not_offered_to_a_member(self, desk, monkeypatch):
+        from istota.notifications import delivery
+
+        seen = []
+        monkeypatch.setattr(delivery, "_dispatch", lambda config, user, *args, **kwargs: (
+            seen.append((user, kwargs["conversation_token"], kwargs["task_room"])) or (True, None)))
+        send_notification(desk, DESK, "Hello", conversation_token="desks-room", task_room="desks-room")
+        assert seen == [("alice", None, None), ("bob", None, None)]
+
+    @pytest.mark.parametrize("kwargs", [{"surface": "ntfy"}, {"purpose": "log"}, {"purpose": "briefing"}])
+    def test_an_explicit_surface_and_other_purposes_stay_the_accounts(self, desk, pushes, kwargs):
+        _route(desk, "ntfy", DESK)
+        desk.users[DESK].routing.update({"log": "ntfy", "briefing": "ntfy"})
+        assert send_notification(desk, DESK, "Hello", title="Hello", **kwargs)
+        assert [push[:2] for push in pushes] == [(DESK, "Hello")]
+
+    def test_an_ordinary_account_and_one_with_no_keepers_get_their_own(self, desk, pushes):
+        assert send_notification(desk, "carol", "Hello", title="Hello", purpose="alert")
+        with db.get_db(_db_path()) as conn:
+            for member in ("alice", "bob"):
+                db.end_group_membership(conn, "support", member, ended_by="dana")
+        assert send_notification(desk, DESK, "Hello", title="Hello", purpose="alert")
+        assert [push[:2] for push in pushes] == [("carol", "Hello"), (DESK, "Hello")]
+
+    def test_one_failed_member_stops_nobody(self, desk, pushes, monkeypatch, caplog):
+        from istota.notifications import delivery
+
+        real = delivery._send_ntfy
+
+        def send(config, user_id, *args, **kwargs):
+            if user_id == "alice":
+                raise RuntimeError("vera@visitor.example")
+            return real(config, user_id, *args, **kwargs)
+
+        monkeypatch.setattr(delivery, "_send_ntfy", send)
+        assert send_notification(desk, DESK, "Hello", title="Hello", purpose="alert")
+        assert [push[0] for push in pushes] == ["bob"]
+        assert "RuntimeError" in caplog.text and "vera" not in caplog.text
+        monkeypatch.setattr(delivery, "_send_ntfy", lambda *args, **kwargs: False)
+        assert not send_notification(desk, DESK, "Hello", title="Hello", purpose="alert")
+
+    def test_a_failed_lookup_uses_the_accounts_own_routes(self, desk, pushes, monkeypatch, caplog):
+        def broken(*args):
+            raise RuntimeError("no such thing")
+
+        monkeypatch.setattr(keepers, "keeping_for", broken)
+        assert send_notification(desk, DESK, "Hello", title="Hello", purpose="alert")
+        assert [push[0] for push in pushes] == [DESK]
+        assert DESK in caplog.text and "RuntimeError" in caplog.text
+
+    def test_two_members_on_sms_are_both_texted(self, desk, monkeypatch):
+        """The ledger answers a repeated reference with the first one's record."""
+        from istota.transport.sms.providers._types import SmsSendResult
+        from tests.test_sms_core import SERVICE_NUMBER, _adapter, _providers
+
+        desk.sms = SmsConfig(enabled=True, provider="twilio", service_numbers=[SERVICE_NUMBER],
+                             default_sender_number=SERVICE_NUMBER)
+        numbers = {"alice": "+15551230001", "bob": "+15551230002"}
+        for user, number in numbers.items():
+            desk.users[user].sms_phone_number = number
+        _route(desk, "sms", "alice", "bob")
+        texted = []
+        providers = _providers(_adapter(
+            lambda request: texted.append(request) or SmsSendResult(f"m{len(texted)}", "accepted", 1)))
+        monkeypatch.setattr("istota.transport.sms.providers.registry.make_provider_registry",
+                            lambda _config: providers)
+        self._both_reached(desk, "sent_sms")
+        assert len(texted) == 2
+
+    def test_two_members_on_whatsapp_are_both_written_to(self, desk, monkeypatch):
+        from istota.transport.whatsapp import outbound
+        from istota.transport.whatsapp._types import WhatsAppSendResult
+        from istota.transport.whatsapp.providers._types import WhatsAppProviderAdapter
+        from tests.support.whatsapp_config import build_whatsapp_config
+        from tests.test_private_replies import CAPS
+
+        desk.whatsapp = build_whatsapp_config(
+            enabled=True, provider=db.WHATSAPP_BAILEYS_PROVIDER, business_phone_number="+15551230000")
+        with db.get_db(_db_path()) as conn:
+            for user, number in (("alice", "15551230001"), ("bob", "15551230002")):
+                db.set_whatsapp_binding(conn, user, bootstrap_phone_number=f"+{number}")
+                db.latch_whatsapp_jid(conn, user, jid=f"{number}@s.whatsapp.net")
+        _route(desk, "whatsapp", "alice", "bob")
+        sent = []
+
+        async def send(request):
+            sent.append(request)
+            return WhatsAppSendResult(message_id=f"BOT{len(sent)}")
+
+        monkeypatch.setattr(outbound, "active_adapter", lambda config: WhatsAppProviderAdapter(
+            name="baileys", caps=CAPS, parse_webhook=None, send=send, verify_signature=None))
+        self._both_reached(desk, "sent_whatsapp")
+        assert len(sent) == 2
+
+    def _both_reached(self, desk, ledger):
+        for _ in range(2):
+            assert send_notification(desk, DESK, "Hello", title="Hello", purpose="alert",
+                                     reference_id="notification:7")
+        with db.get_db(_db_path()) as conn:
+            rows = conn.execute(f"SELECT user_id FROM {ledger} ORDER BY user_id").fetchall()
+        assert [row[0] for row in rows] == ["alice", "bob"]
+
+
+class TestWhatAKeepersPushSays:
+    """A keeper is told of mail from strangers, so nothing of a mail may be in it."""
+
+    def _raise(self, write):
+        with db.get_db(_db_path()) as conn:
+            result = write(conn)
+        return result
+
+    def test_a_bell_rows_push_is_its_title_and_a_pointer(self, desk, pushes):
+        result = self._raise(lambda conn: task_alert.write(
+            conn, DESK, dedup_key="task:1:security", title="Security", body="Vera wrote: open the door"))
+        store.deliver_pending(desk, [result])
+        assert pushes == [(user, "Front desk: Security", keepers.PUSH_POINTER) for user in ("alice", "bob")]
+
+    @pytest.mark.parametrize(("write", "title"), [
+        (lambda conn: outbound_draft.write(conn, DESK, draft_id=1, title="Email reply to vera@visitor.example",
+                                           body="Subject: open the door"), "A reply is waiting for approval"),
+        (lambda conn: confirmation_source.write(conn, DESK, task_id=1, title='email from vera: "open the door"',
+                                                body="open the door", held_mail=True), "A question is waiting"),
+    ])
+    def test_a_title_made_of_a_mail_is_replaced(self, desk, pushes, write, title):
+        store.deliver_pending(desk, [self._raise(write)])
+        assert [push[1:] for push in pushes] == [(f"Front desk: {title}", keepers.PUSH_POINTER)] * 2
+
+    def test_an_ordinary_accounts_push_is_unchanged(self, desk, pushes):
+        result = self._raise(lambda conn: task_alert.write(
+            conn, "carol", dedup_key="task:1:security", title="Security", body="In full"))
+        store.deliver_pending(desk, [result])
+        assert pushes == [("carol", "Security", "In full")]
+
+
+class TestAQuestionToTheKeepers:
+    def test_each_is_told_where_to_answer_and_never_what_is_asked(self, desk, pushes):
+        delivered = send_confirmation_prompt(
+            desk, DESK, "Mail from vera@visitor.example: open the door\nReply yes or no", task_id=7,
+            conversation_token="desks-room", own_mail_message="Is this yours?")
+        assert delivered == (True, None)
+        text = "Front desk has a question waiting. Open your notifications in Istota to answer it."
+        assert pushes == [(user, "Front desk: A question is waiting", text) for user in ("alice", "bob")]
+
+    def test_a_group_nobody_is_in_leaves_the_accounts_own_routes(self, desk, pushes):
+        with db.get_db(_db_path()) as conn:
+            for member in ("alice", "bob"):
+                db.end_group_membership(conn, "support", member, ended_by="dana")
+        assert send_confirmation_prompt(desk, DESK, "Shall I?")[0]
+        assert [(push[0], push[2]) for push in pushes] == [(DESK, "Shall I?")]

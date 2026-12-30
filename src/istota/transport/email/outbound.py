@@ -339,6 +339,7 @@ def _announce_hold(
     — the notice predates the inbox (ISSUE-246) and must not be lost with it.
     """
     from istota.notifications.delivery import send_notification
+    from istota.notifications.keepers import push_title
 
     if notification is not None:
         deliver_pending(config, [notification])
@@ -355,7 +356,7 @@ def _announce_hold(
                 subject, draft_id, draft_source.visible_recipients([to_addr]),
                 config=config, from_line=from_line,
             ),
-            purpose="alert",
+            purpose="alert", keeper_title=push_title(draft_source.SOURCE, ""),
         )
     except Exception as e:  # noqa: BLE001 — the draft is already safely stored
         logger.warning(

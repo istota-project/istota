@@ -476,6 +476,9 @@ def deliver_pending(config: "Config", results: Iterable[RaiseResult | None]) -> 
     Takes an iterable that may contain `None`, so a producer can hand over its
     buffer without filtering the refused writes out of it first.
 
+    For an account with keepers, `send_notification` sends each of them the title
+    and a pointer, and none of the text.
+
     A `room_free` result goes to ntfy and email only (`ROOM_FREE_SURFACES`).
     SMS and WhatsApp are left out too, since each mirrors the push into its
     phone room. A user routing alerts to neither gets no push; the row stands.
@@ -488,6 +491,7 @@ def deliver_pending(config: "Config", results: Iterable[RaiseResult | None]) -> 
     buffer, on the connection the stamp needs anyway.
     """
     try:
+        from istota.notifications import keepers
         from istota.notifications.delivery import send_notification
 
         pending = [r for r in (results or []) if r is not None and r.deliver]
@@ -495,13 +499,13 @@ def deliver_pending(config: "Config", results: Iterable[RaiseResult | None]) -> 
             return
 
         with db.get_db(config.db_path) as conn:
-            live: set[int] = set()
+            live: dict[int, str] = {}
             for chunk in _chunks([r.notification_id for r in pending]):
                 placeholders = ",".join("?" for _ in chunk)
                 live.update(
-                    row[0]
+                    (row[0], row[1])
                     for row in conn.execute(
-                        f"SELECT id FROM notifications WHERE id IN ({placeholders}) "
+                        f"SELECT id, source FROM notifications WHERE id IN ({placeholders}) "
                         "AND state = 'open'",
                         chunk,
                     ).fetchall()
@@ -527,6 +531,7 @@ def deliver_pending(config: "Config", results: Iterable[RaiseResult | None]) -> 
                         reference_id=delivery_reference(result),
                         only_surfaces=ROOM_FREE_SURFACES if result.room_free else None,
                         skip_surfaces=result.skip_surfaces,
+                        keeper_title=keepers.push_title(live[result.notification_id], result.title),
                     )
                 except Exception:
                     logger.warning(

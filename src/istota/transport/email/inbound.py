@@ -1147,7 +1147,7 @@ def _deliver_dmarc_alerts(config: Config, alerts: "dict[tuple[str, str, str], _D
             delivered = send_notification(
                 config, alert.user_id,
                 task_alert_source.flatten_body(alert.message),
-                purpose="alert",
+                purpose="alert", keeper_title="Inbound mail authentication check failed",
             )
         except Exception as e:
             # Best-effort monitoring: an unreachable alert surface must not cost
@@ -1617,7 +1617,10 @@ def _deliver_throttle_notices(
             where = "\n\n" + email_answers.own_mail_answer_line(config) if own else ""
             if own and alert_route_is_email_only(config, notice.user_id):
                 text += where
-            delivered = send_notification(config, notice.user_id, text, purpose="alert")
+            delivered = send_notification(
+                config, notice.user_id, text, purpose="alert",
+                keeper_title=_THROTTLE_TITLES.get(kind, "Inbound mail notice"),
+            )
             if not delivered and own:
                 # As the question itself is mailed (`send_confirmation_prompt`).
                 delivered = send_notification(
