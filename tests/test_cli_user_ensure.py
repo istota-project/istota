@@ -258,6 +258,15 @@ class TestUserEnsureOutboundApproval:
         # lets an operator raise it and reach everyone.
         assert profile.outbound_approval == ""
 
+    def test_a_full_name_persists_and_an_omitted_flag_keeps_it(self, cfg_with_db, capsys):
+        from istota.cli import cmd_user_ensure
+
+        cfg, db_path = cfg_with_db
+        cmd_user_ensure(_FakeArgs(config=str(cfg), name="alice", full_name="Alice Example"))
+        assert "full_name: Alice Example" in capsys.readouterr().out
+        cmd_user_ensure(_FakeArgs(config=str(cfg), name="alice", display_name="Al"))
+        assert user_profiles.get_profile(db_path, "alice").full_name == "Alice Example"
+
     @pytest.mark.parametrize("policy", ["off", "outside_threads", "untrusted", "all"])
     def test_each_policy_persists(self, cfg_with_db, policy):
         from istota.cli import cmd_user_ensure

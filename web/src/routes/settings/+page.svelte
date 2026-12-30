@@ -197,6 +197,18 @@
         />
       </Field>
       <Field
+        label="Full name"
+        badge={managedBadge(profile, 'full_name')}
+        hint="The name on email the bot sends as you. With none, your display name is used."
+      >
+        <Input
+          type="text"
+          autocomplete="name"
+          bind:value={profile.full_name}
+          disabled={isManaged(profile, 'full_name')}
+        />
+      </Field>
+      <Field
         label="Email addresses (comma-separated)"
         badge={managedBadge(profile, 'email_addresses')}
       >

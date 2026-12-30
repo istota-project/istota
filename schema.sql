@@ -1247,6 +1247,7 @@ CREATE INDEX IF NOT EXISTS idx_secrets_user_service ON secrets(user_id, service)
 CREATE TABLE IF NOT EXISTS user_profiles (
     user_id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL DEFAULT '',
+    full_name TEXT NOT NULL DEFAULT '',                  -- on mail written as the user, and nowhere else; '' = display_name
     email_addresses TEXT NOT NULL DEFAULT '[]',          -- JSON array
     sms_phone_number TEXT NOT NULL DEFAULT '',            -- unique operator-bound E.164 identity; empty means unbound
     timezone TEXT NOT NULL DEFAULT 'UTC',

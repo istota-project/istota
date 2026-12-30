@@ -73,6 +73,7 @@ A user, by id. `istota setup` writes one for the first admin. The table seeds a 
 | Setting | Default | Description |
 |---|---|---|
 | `display_name` | the user id | Name used in prompts |
+| `full_name` | `""` | The name on [mail written as the user](../messaging/email.md#what-a-recipient-sees), and used nowhere else. Empty is `display_name` |
 | `email_addresses` | `[]` | The user's own addresses. Mail from them is the user's. If empty, the address of the user's Nextcloud account [may be saved](../messaging/email.md#which-user-a-mail-belongs-to) when the user is added to the database |
 | `sms_phone_number` | `""` | The user's phone, in E.164 form. A message from it can start tasks as this user |
 | `timezone` | `""` | Time zone name. Empty is read as UTC |

@@ -148,7 +148,7 @@ sudo istota-stack logs --since 30m
 - **"Error listing emails"** once a minute: the bot cannot read the mailbox. The rest of the line says why.
 - **No error, and no answer**: look for your mail with `sudo istota email list`. If it is there, the address you wrote from is probably in nobody's account. Istota ignores such mail, unless it went to a plus address. If it is not there, the mail server did not deliver it.
 - **You are asked about your own mail**: it did not pass the check. An alert says what was wrong. "No Authentication-Results header from" your `authserv_id` means that this is not the name your server writes.
-- **The plus address bounces**: the mail server does not deliver plus addresses. Turn that on there.
+- **The plus address bounces**: the mail server does not deliver plus addresses. Turn that on there. Answers to mail the bot sends to other people go to those addresses too.
 
 ## Give the bot a domain of its own
 

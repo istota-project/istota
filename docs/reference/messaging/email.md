@@ -69,21 +69,24 @@ An alias is a random address, made for one user and one service. It says neither
 | `header` | The other address | **The bot's address stays in the source of the mail**, as the envelope sender (`Return-Path`). Some mail programs show it beside the sender |
 | `full` | The other address, as envelope sender too | A mail server can still write the login name into a `Received` line. The domain is the bot's in any case |
 
-Mail from the bot's address carries the bot's name.
+### What a recipient sees
 
-With `header` or `full`, the address depends on who gets the mail:
+The sender says who wrote the mail:
 
-| Mail | Leaves from |
-|---|---|
-| Istota's own mail: briefings, notifications, sign-in codes, invitations | The bot's address |
-| Any mail to the user alone, at one or more of their own addresses | The bot's address |
-| A new mail or a forward with anyone else on it, in Cc or Bcc too | The user's address |
-| A reply with anyone else on it | The user's address, when the mail was sent to that one and to no other address of Istota's. Otherwise the bot's |
+| Mail | From | Reply-To |
+|---|---|---|
+| Istota's own mail: briefings, notifications, sign-in codes, invitations | `Istota <istota@example.com>` | None |
+| Written by the bot, to the user alone, at one or more of their own addresses | `Istota <istota@example.com>` | None |
+| Written by the bot, with anyone else on it, in Cc or Bcc too | `Istota <istota@example.com>` | The user's incoming address |
+| Written as the user, when they ask for that | `Alice Example <alice@example.com>` | None |
+| Written as the user, who has no address to send from | `Alice Example via Istota <istota@example.com>` | The user's incoming address |
+| From an alias | The address alone | None |
 
-- The user can ask for another address on a mail: their own, an alias or the bot's.
-- The name beside the user's address is the bot's. When the user asks for a mail written as them, their own display name stands there. This does not work with an alias.
-- A user with no address to send from, `send_as = "off"` included, can ask for a mail written as them too. It leaves from the bot's address as `Alice via Istota`, since every user shares that address. Its `Reply-To` is the user's own incoming address, `istota+alice@example.com` or `alice@example.com`, so that an answer is theirs. A `Reply-To` given for the mail stays as it is.
-- A user whose ID cannot be a short address, such as one with the name of the bot's mailbox, sends everything from the bot's address.
+- The incoming address is `alice@example.com` where the bot has a domain of its own, and `istota+alice@example.com` elsewhere. An answer sent there is the user's, also when it does not name the mail it answers. This does not depend on `send_as`. A `Reply-To` given for the mail stays as it is.
+- Somebody who writes a new mail to the bot's address, and not an answer, reaches no user in particular.
+- The bot's name never stands beside the user's address. Only a mail written as the user leaves from there, and `--from` with that address is refused without `--as-user`.
+- The user's name is the full name from their settings, or their display name when that is empty. A mail cannot be written as the user from an alias.
+- A user has no address to send from with `send_as = "off"`, or when their ID cannot be a short address, such as one with the name of the bot's mailbox.
 - The approval card and `!drafts` show the name and the address when a mail leaves from another address than the bot's, and when it is written as the user.
 - A user's mail can leave only from that user's address or from one of their aliases in use.
 - Mail from an alias carries no name beside the address. The answer to it is stored with the alias and starts nothing.

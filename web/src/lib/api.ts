@@ -1201,6 +1201,9 @@ export type CorrespondenceSetting = '' | 'on' | 'off';
 /** The profile fields an admin may set (`user_profiles.ADMIN_EDITABLE_FIELDS`). */
 export interface AdminUserProfile {
   display_name: string;
+  /** The name on mail sent as the user; `''` is the display name. Absent on a
+   *  backend that predates it. */
+  full_name?: string;
   timezone: string;
   email_addresses: string[];
   trusted_email_senders: string[];
@@ -3257,6 +3260,9 @@ export interface UserProfile {
   managed?: string[];
   user_id: string;
   display_name: string;
+  // The name on mail sent as the user, '' for the display name. Absent on a
+  // server that predates it.
+  full_name?: string;
   timezone: string;
   // The language of istota's own messages: a BCP 47 tag, '' when never chosen
   // (English). Absent on a server that predates it.

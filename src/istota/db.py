@@ -394,6 +394,31 @@ class SharedBlockConfigRow:
     updated_at: str | None = None
 
 
+def _migrate_drafts_the_bot_wrote_as_the_user(conn: sqlite3.Connection) -> None:
+    """Give a waiting draft the bot wrote from its user's address back to the bot.
+
+    The bot wrote from that address by default for a while, and the send seam
+    refuses it now on a mail not written as the user (#1629). With no address
+    the draft leaves from ``bot_email``, which the card then shows, and release
+    adds the Reply-To. An alias spelled like the user's id is left alone. The
+    seam holds no new such row, so a second run finds nothing.
+    """
+    alias = ""
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_aliases'"
+    ).fetchone():
+        alias = ("AND NOT EXISTS (SELECT 1 FROM email_aliases a "
+                 "WHERE a.alias = lower(outbound_drafts.from_addr))")
+    changed = conn.execute(
+        "UPDATE outbound_drafts SET from_addr = NULL, from_name = NULL "
+        "WHERE status = 'pending' AND as_user = 0 "
+        "AND account_id IS NULL AND account_backend IS NULL "
+        "AND substr(lower(from_addr), 1, instr(from_addr, '@') - 1) = lower(user_id) " + alias
+    ).rowcount
+    if changed:
+        logger.info("outbound drafts: %d now leave from the bot's own address", changed)
+
+
 def _migrate_reserved_mail_slugs(conn: sqlite3.Connection) -> None:
     """Rename a connected mail account slugged ``gmail`` to ``gmail-imap[-N]``.
 
@@ -928,6 +953,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # inferred, and an existing row must not start following on upgrade.
         "timezone_follow_location": "INTEGER NOT NULL DEFAULT 0",
         "show_nav_unread_badges": "INTEGER NOT NULL DEFAULT 0",
+        # The name on mail written as the user; '' is their display name, as
+        # before the column existed.
+        "full_name": "TEXT NOT NULL DEFAULT ''",
         # On for existing rows too: the behaviour is the default after upgrade.
         "chat_read_on_view": "INTEGER NOT NULL DEFAULT 1",
         "push_chat_alerts": "TEXT NOT NULL DEFAULT 'alerts'",
@@ -1037,6 +1065,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # Whose name stands beside it, and whether that is the user's own.
     sqlite_util.add_columns(conn, "outbound_drafts", {
         "from_name": "TEXT", "as_user": "INTEGER NOT NULL DEFAULT 0"})
+    _migrate_drafts_the_bot_wrote_as_the_user(conn)
     _migrate_reserved_mail_slugs(conn)
 
     # Briefing configs: real `output` delivery column (retire-legacy-briefing-

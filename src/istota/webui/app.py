@@ -21901,6 +21901,7 @@ async def settings_delete_secret(
 # `user_profiles.SELF_EDITABLE_FIELDS` / `ADMIN_EDITABLE_FIELDS`.
 _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "display_name":           {"type": "str"},
+    "full_name":              {"type": "str"},
     "timezone":               {"type": "str"},
     # A tag the operator lists under `[i18n] languages`, or '' for English.
     "language":               {"type": "language"},
@@ -22685,6 +22686,7 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "managed": managed,
         "user_id": profile.user_id,
         "display_name": profile.display_name,
+        "full_name": profile.full_name,
         "timezone": profile.timezone,
         "language": profile.language,
         # Empty when `[i18n]` is off, which hides the field.
