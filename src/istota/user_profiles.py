@@ -1343,8 +1343,9 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         sync_account_membership(conn, user_id, enabled=False)
         # After the profile row, so neither admin alert is written to the
         # account being removed (#1250), and before its memberships end.
-        from .notifications.keepers import alert_without_keepers  # noqa: PLC0415
+        from .notifications.keepers import alert_without_keepers, forget_person  # noqa: PLC0415
         alert_without_keepers(conn, None, person=user_id)
+        forget_person(conn, user_id)
         from .groups.service import end_memberships_of_removed_account  # noqa: PLC0415
         from .rooms.account_removal import leave_every_room  # noqa: PLC0415
 

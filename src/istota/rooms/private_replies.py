@@ -1382,6 +1382,7 @@ NOTE_OUTCOMES = {
     "failed": "The reply could not be sent.",
     "none": "No reply sent.",
     "own_address": "No reply was sent: the mail came from this mailbox's own address.",
+    "no_thread": "No reply was sent: the mail has no thread to answer on.",
 }
 
 
@@ -1509,7 +1510,8 @@ def keepers_note(conn, config, task, *, outcome: str, remark: str) -> str:
     from istota.notifications.keepers import account_label
 
     row = _mail_row(conn, task)
-    header = f"{_mail_sender(row)} wrote to {account_label(config, task.user_id)}."
+    sender = _mail_sender(row) if row else _one_line(mail_parties(conn, task)[0]) or "Someone"
+    header = f"{sender} wrote to {account_label(config, task.user_id)}."
     parts = [header, NOTE_OUTCOMES[outcome], remark, _quoted_mail(row, task, KEEPERS_QUOTE_CHARS)]
     return "\n\n".join(part for part in parts if part)
 

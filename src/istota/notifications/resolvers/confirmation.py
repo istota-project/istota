@@ -169,7 +169,7 @@ def _asked(
 def naming_the_question(
     conn: "sqlite3.Connection", row: "NotificationRow", actions: "tuple[NotificationAction, ...]",
 ) -> "tuple[NotificationAction, ...]":
-    """``actions`` with an Approve that answers this question and no later one."""
+    """``actions`` with an Approve and a Decline that answer this question and no later one."""
     from dataclasses import replace
 
     from istota import confirmations, db
@@ -178,8 +178,10 @@ def naming_the_question(
     task = db.get_task(conn, task_id) if task_id is not None else None
     if task is None:
         return actions
-    endpoint = bell_confirm_endpoint(task.id, confirmations.question_digest(task))
-    return tuple(replace(action, endpoint=endpoint) if action.id == "confirm" else action
+    digest = confirmations.question_digest(task)
+    endpoints = {"confirm": bell_confirm_endpoint(task.id, digest),
+                 "discard": f"/chat/tasks/{task.id}/cancel/{digest}"}
+    return tuple(replace(action, endpoint=endpoints[action.id]) if action.id in endpoints else action
                  for action in actions)
 
 

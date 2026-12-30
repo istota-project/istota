@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     import sqlite3
 
     from istota.config import Config
+    from istota.mail.drafts import OutboundDraft
     from istota.notifications.sources import NotificationRow, NotificationView
     from istota.notifications.store import RaiseResult
 
@@ -206,14 +207,15 @@ def _open_href(conn: "sqlite3.Connection", draft, user_id: str) -> str | None:
     return deep_link(room, draft.task_id) if room else None
 
 
-def held_text(conn: "sqlite3.Connection", row: "NotificationRow", label: str) -> str:
-    """The held reply itself, as a plain-text reader of the mail sees it, for
-    somebody who answers for the account and cannot open its card
-    (`notifications.keepers`). Empty for a draft that cannot be read."""
-    from pathlib import PurePath
+def naming_the_reply(
+    conn: "sqlite3.Connection", row: "NotificationRow", view: "NotificationView", label: str,
+) -> "NotificationView":
+    """``view`` with the held reply itself, for somebody who answers for the
+    account and cannot open its card (`notifications.keepers`), and a Send that
+    sends this text and no later one. As it was for a draft that cannot be read."""
+    from dataclasses import replace
 
     from istota.mail import drafts
-    from istota.skills.email import plain_part
 
     draft_id = _draft_id(row)
     try:
@@ -221,7 +223,19 @@ def held_text(conn: "sqlite3.Connection", row: "NotificationRow", label: str) ->
     except drafts.DraftCorrupt:
         draft = None
     if draft is None:
-        return ""
+        return view
+    endpoint = f"/chat/drafts/{draft_id}/approve/{drafts.review_digest(draft)}"
+    actions = tuple(replace(action, endpoint=endpoint) if action.id == "approve" else action
+                    for action in view.actions)
+    return replace(view, actions=actions, body=f"{view.body}\n\n{held_text(draft, label)}")
+
+
+def held_text(draft: "OutboundDraft", label: str) -> str:
+    """The held reply as a plain-text reader of the mail sees it."""
+    from pathlib import PurePath
+
+    from istota.skills.email import plain_part
+
     text = plain_part(draft.body, content_type="html" if draft.html else "plain")
     parts = ["\n".join(f"> {line}" if line else ">" for line in text[:_HELD_TEXT_CHARS].splitlines())]
     if draft.attachments:

@@ -218,7 +218,7 @@ An account that nobody signs in to can answer to a user or a group ([email inter
 - Each account is scanned by itself and renders at most 20 rows (`KEPT_RENDER_MAX`), questions first, so a flood there costs the reader's own rows nothing.
 - Being seen closes no row that has other readers. Dismiss closes it for all of them.
 - `keepers.view_for_keeper` takes out every link and every action whose route does not accept a keeper. What is left, an answer to a question or a held reply, shows the whole text it approves.
-- Approve carries a digest of the question (`confirmations.question_digest`), and the route answers 409 when the question changed.
+- Approve and Decline carry a digest of the question (`confirmations.question_digest`) and Send one of the reply (`drafts.review_digest`), and the route answers 409 when it changed.
 - A row whose key starts `mail-quiet:` is listed and left out of every count and push.
 
 `send_notification` sends an alert of such an account to each keeper by their own routes, and `push/dispatch.py` does the same on phones. Both carry a title and a pointer to the bell, since the row can hold a stranger's mail.

@@ -376,6 +376,17 @@ def alert_without_keepers(
         logger.warning("could not check for accounts nobody receives notices of (%s)", type(exc).__name__)
 
 
+def forget_person(conn: sqlite3.Connection, person: str) -> None:
+    """Take a removed user off the accounts that answered to them, so somebody
+    given the same id later is not appointed with it.
+
+    The value stays set, since an empty one would make the account an ordinary
+    one, and names what no user id can be (`user_scope.is_scopable_user_id`).
+    """
+    conn.execute("UPDATE user_profiles SET answers_to = ? WHERE answers_to = ?",
+                 (f"user:removed/{person}", f"user:{person}"))
+
+
 def _is_relay_hold(conn: sqlite3.Connection, row: NotificationRow) -> bool:
     """A question bound to a preview that was shown to its owner."""
     if row.object_type != "task":
@@ -399,8 +410,7 @@ def _with_the_whole_text(
     if row.source == confirmation.SOURCE:
         return replace(view, actions=confirmation.naming_the_question(conn, row, view.actions))
     if row.source == outbound_draft.SOURCE:
-        text = outbound_draft.held_text(conn, row, label)
-        return replace(view, body=f"{view.body}\n\n{text}") if text else view
+        return outbound_draft.naming_the_reply(conn, row, view, label)
     return view
 
 

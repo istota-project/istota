@@ -354,7 +354,7 @@ Istota keeps one file a month in the account's folder in the workspace, `mail-lo
 
 Not logged: mail that was stored without a task, held mail that was declined or timed out, and a run that somebody stopped. An entry that cannot be written is tried again for 90 days. Istota never deletes the files.
 
-A mail without a Message-ID is answered, but has no thread and gives no note. It is logged only when the run fails.
+A mail without a Message-ID has no thread, so the bot normally cannot reply to it. The note and the log say so, with the mail and what the bot made of it.
 
 ### When nobody is left
 

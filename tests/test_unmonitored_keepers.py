@@ -462,6 +462,15 @@ class TestNobodyIsLeft:
         run_cleanup_checks(config)
         assert _rows(config) == []
 
+    def test_a_later_user_with_a_removed_ones_id_is_not_appointed(self, config, admins):
+        _keep(config, "user:alice")
+        user_profiles.delete_profile(config.db_path, "alice")
+        user_profiles.provision_user(config.db_path, "alice", {"display_name": "Somebody new"}, config=config)
+        with db.get_db(config.db_path) as conn:
+            assert keepers.is_kept(conn, config, "frontdesk")
+            assert not keepers.may_answer_for(conn, config, "alice", "frontdesk")
+            assert keepers.accounts_kept_by(conn, config, "alice") == []
+
     def test_the_setting_itself_can_name_nobody(self, config, admins):
         _keep(config, "group:support", ("bookings",), account="bookings")
         assert [row["dedup_key"] for row in _rows(config)] == ["account-needs-keeper:bookings"]

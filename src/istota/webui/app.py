@@ -17305,16 +17305,34 @@ async def chat_approve_draft(
     row already `sent` and returns the same Message-ID rather than sending
     twice.
     """
+    return await _approve_draft(draft_id, user["username"])
+
+
+@api_router.post("/chat/drafts/{draft_id}/approve/{digest}")
+async def chat_approve_draft_from_bell(
+    draft_id: int,
+    digest: str,
+    user: dict = Depends(_require_api_auth),
+    _csrf: None = Depends(_verify_origin),
+):
+    """Send a held draft as somebody else than its owner was shown it in the
+    bell (`notifications.keepers`), refused once it says anything else."""
+    return await _approve_draft(draft_id, user["username"], digest)
+
+
+async def _approve_draft(draft_id: int, username: str, digest: str | None = None):
     from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
 
-    username = user["username"]
     owned = await asyncio.to_thread(_chat_answerable_draft, draft_id, username)
     if owned is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
         message_id = await asyncio.to_thread(
             outbound_drafts.release, _config, draft_id, by="web", actor=username,
+            expect_digest=digest,
         )
+    except outbound_drafts.DraftChanged:
+        return JSONResponse({"detail": _CONFIRM_PREVIEW_CHANGED}, status_code=409)
     except outbound_drafts.DraftSentButUnrecorded as e:
         # Checked ahead of DraftError, which it subclasses. The mail is gone;
         # this is the one failure that must never be offered a retry, so it
@@ -17544,12 +17562,15 @@ async def chat_dismiss_draft(
     return {"status": "dismissed", "draft_id": draft_id}
 
 
-def _chat_cancel_task(task_id: int, actor_user_id: str) -> tuple[str, str | None]:
+def _chat_cancel_task(
+    task_id: int, actor_user_id: str, digest: str | None = None,
+) -> tuple[str, str | None]:
     """Stop or decline: ``(status, None)``, the status being ``cancelled`` for a
     task that is over, ``cancelling`` for one its worker still has to end, and
     the task's own when there was nothing to stop, or ``("refused", surface)``
     when the question is answered by text there. The task's state is read in the
-    transaction that acts on it, since who may act depends on it."""
+    transaction that acts on it, since who may act depends on it. ``digest``
+    names the question a Decline was drawn for; another one is refused."""
     from istota import commands, confirmations, db
     from istota.notifications import keepers
     with db.get_db(_config.db_path) as conn:
@@ -17571,6 +17592,9 @@ def _chat_cancel_task(task_id: int, actor_user_id: str) -> tuple[str, str | None
             surface = confirmations.answered_by_text(conn, task)
             if surface:
                 return "refused", surface
+            if digest is not None and digest != confirmations.question_digest(task):
+                from fastapi import HTTPException
+                raise HTTPException(status_code=409, detail=_CONFIRM_PREVIEW_CHANGED)
             keepers.record_answer(conn, task.id, actor_user_id, task.user_id)
             confirmations.decline(conn, task, by="web")
             return "cancelled", None
@@ -17866,9 +17890,24 @@ async def chat_cancel_task(
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ):
+    return await _cancel_answer(task_id, user)
+
+
+@api_router.post("/chat/tasks/{task_id}/cancel/{digest}")
+async def chat_decline_task_from_bell(
+    task_id: int,
+    digest: str,
+    user: dict = Depends(_require_api_auth),
+    _csrf: None = Depends(_verify_origin),
+):
+    """Decline the question the bell showed somebody other than its owner."""
+    return await _cancel_answer(task_id, user, digest)
+
+
+async def _cancel_answer(task_id: int, user: dict, digest: str | None = None):
     await _authorize_task_access(task_id, user, caller_in_room=False, keeper_may_answer=True)
     try:
-        status, phone = await asyncio.to_thread(_chat_cancel_task, task_id, user["username"])
+        status, phone = await asyncio.to_thread(_chat_cancel_task, task_id, user["username"], digest)
     except HTTPException as refused:
         # Somebody else answered first: say how, as a second yes is told.
         closed = await asyncio.to_thread(_chat_answered_data, task_id)

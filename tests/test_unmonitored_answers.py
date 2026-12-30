@@ -376,6 +376,39 @@ class TestTwoAnswers:
         assert (await _post(bob, approve(await bob.rows())))[1]["outcome"] == "approved"
         assert _answered_by(task_id) == [f"Answered by {who} for {DESK}" for who in ("alice", "bob")]
 
+    async def test_a_decline_drawn_for_an_earlier_question(self, desk, sign_in):  # noqa: F811
+        task_id = _question()
+        bob = await sign_in("bob")
+        row, = await bob.rows()
+        stale = next(a["endpoint"] for a in row["actions"] if a["id"] == "discard")
+        await _post(await sign_in("alice"), f"/chat/tasks/{task_id}/confirm")
+        with db.get_db(_db_path()) as conn:
+            db.set_task_confirmation(conn, task_id, "And Vera?", execution_trace=confirmations.trace_with_gate(
+                None, "[]", prompt="And Vera?"))
+            confirmation_source.write(conn, DESK, task_id=task_id, title="A question")
+        status, body = await _post(bob, stale)
+        assert status == 409 and body["detail"].startswith("This changed since it was shown.")
+        assert _task(task_id)["status"] == "pending_confirmation"
+        row, = await bob.rows()
+        current = next(a["endpoint"] for a in row["actions"] if a["id"] == "discard")
+        assert (await _post(bob, current))[1]["outcome"] == "declined"
+
+    async def test_a_send_drawn_for_an_earlier_text(self, desk, sign_in, smtp):  # noqa: F811
+        draft_id = _draft(task_id=_question())
+        bob = await sign_in("bob")
+
+        async def send():
+            row, = [r for r in await bob.rows() if r["source"] == "outbound_draft"]
+            return next(a["endpoint"] for a in row["actions"] if a["id"] == "approve")
+
+        stale = await send()
+        _set("outbound_drafts", draft_id, body="Not on Friday after all.")
+        status, body = await _post(bob, stale)
+        assert status == 409 and body["detail"].startswith("This changed since it was shown.")
+        assert (_status(draft_id), len(smtp)) == ("pending", 0)
+        assert (await _post(bob, await send()))[0] == 200
+        assert (_status(draft_id), len(smtp)) == ("sent", 1)
+
     async def test_a_no_after_a_yes_stops_nothing_and_says_so(self, desk, sign_in):  # noqa: F811
         task_id = _question()
         await _post(await sign_in("alice"), f"/chat/tasks/{task_id}/confirm")

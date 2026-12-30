@@ -23,6 +23,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from email.utils import getaddresses, parseaddr
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 from zoneinfo import ZoneInfo
@@ -1018,7 +1019,21 @@ def _thread_reply_outcome(
 EMAIL_NOTE_STEP_LOG = "Email note step:"
 
 
-def _write_email_note(config, task, *, thread_token: str, result: str,
+def _threadless_reply_outcome(conn, task) -> str:
+    """`_thread_reply_outcome` for a mail that got no room, such as one with no
+    Message-ID: nothing carries an answer to it but a mail the model sent."""
+    held = conn.execute(
+        "SELECT 1 FROM outbound_drafts WHERE task_id = ? AND status = 'pending'", (task.id,)).fetchone()
+    if held:
+        return "held"
+    mail = db.get_email_for_task(conn, task.id)
+    sender = parseaddr(mail.sender_email or "")[1].lower() if mail is not None else ""
+    sent_to = conn.execute("SELECT to_addr FROM sent_emails WHERE task_id = ?", (task.id,)).fetchall()
+    answered = any(sender == address.lower() for _, address in getaddresses([row[0] for row in sent_to]))
+    return "sent" if sender and answered else "no_thread"
+
+
+def _write_email_note(config, task, *, thread_token: str | None, result: str,
                       mailed: str | None, delivery_failed: bool) -> str:
     """Write the host's private note for one mail on an email thread, after
     delivery, when one is due (hidden email threads, section 2), and return
@@ -1029,12 +1044,19 @@ def _write_email_note(config, task, *, thread_token: str, result: str,
     task, since the mail has already gone and the thread row stands.
     """
     from istota.mail import account_log
+    from istota.notifications.keepers import is_kept
     from istota.rooms import private_replies
 
     try:
         with db.get_db(config.db_path) as conn:
-            outcome = _thread_reply_outcome(conn, config, task, thread_token,
-                                            delivery_failed=delivery_failed)
+            if thread_token is None:
+                # Only where nobody reads the mailbox is the mail itself news.
+                if not is_kept(conn, config, task.user_id):
+                    return "not an email thread"
+                outcome = _threadless_reply_outcome(conn, task)
+            else:
+                outcome = _thread_reply_outcome(conn, config, task, thread_token,
+                                                delivery_failed=delivery_failed)
             remark = private_replies.email_note_remark(result, mailed)
             # `NO_ACTION:` says nothing needs the host; its reason is not an
             # answer to them, so on a mail they were on it writes no note.
@@ -1042,8 +1064,9 @@ def _write_email_note(config, task, *, thread_token: str, result: str,
             due_remark = "" if no_action and not task.host_absent else remark
             # Every finished turn of an account nobody reads, a note due or not.
             account_log.queue_turn(conn, config, task, outcome=outcome, remark=remark, mailed=mailed)
-            if not private_replies.email_note_due(host_absent=bool(task.host_absent),
-                                                  outcome=outcome, remark=due_remark):
+            if not private_replies.email_note_due(
+                    host_absent=bool(task.host_absent) or thread_token is None,
+                    outcome=outcome, remark=due_remark):
                 return f"no note due ({outcome})"
             note, body = private_replies.deliver_email_note(
                 conn, config, task, outcome=outcome, remark=remark, no_action=no_action,
@@ -6522,9 +6545,7 @@ def _process_one_task(
                 failure_alert_title = f"Could not send the email reply — task #{task.id}"
                 failure_alert_push = task_alert_source.undelivered_push(failure_alert_title)
     if (success and task.source_type == "email" and not is_confirmation_request):
-        if _thread_token is None:
-            note_step = "not an email thread"
-        elif task.guest_participant_id is not None:
+        if task.guest_participant_id is not None:
             # A thread room has no guest mode; kept from the old guard.
             note_step = "no note for a guest turn"
         else:
@@ -10564,6 +10585,7 @@ def run_cleanup_checks(config: Config) -> None:
             )
 
         # 3. Fail ancient pending tasks and notify users
+        from istota.notifications.keepers import is_kept
         failed = db.fail_ancient_pending_tasks(conn, sched.stale_pending_fail_hours)
         for task_info in failed:
             logger.warning(
@@ -10576,6 +10598,10 @@ def run_cleanup_checks(config: Config) -> None:
             # stuck worker into a per-minute "task cancelled" flood — the message
             # ("A task you submitted…") isn't even true for them.
             if task_info["source_type"] in _AUTOMATED_SOURCE_TYPES:
+                continue
+            # Nobody submitted these either, and `report_interrupted_mail` below
+            # tells the people the account answers to.
+            if task_info["source_type"] == "email" and is_kept(conn, config, task_info["user_id"]):
                 continue
             # Buffered, not sent here — same rule as `expiry_notices` above, and
             # now for the same reason on *both* legs of the route. A `web`

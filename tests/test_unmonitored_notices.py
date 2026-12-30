@@ -251,17 +251,19 @@ class TestWhatAKeeperIsOffered:
             digest = confirmations.question_digest(db.get_task(conn, task_id))
         row = await (await sign_in("alice")).row()
         assert [action["endpoint"] for action in row["actions"]] == [
-            f"/chat/tasks/{task_id}/confirm/{digest}", f"/chat/tasks/{task_id}/cancel"]
+            f"/chat/tasks/{task_id}/confirm/{digest}", f"/chat/tasks/{task_id}/cancel/{digest}"]
         assert row["actionable"] is True
         assert (row["link"], row["status_note"]) == (None, None)
 
     async def test_a_held_reply_keeps_send_and_discard(self, desk, sign_in):
         task_id = _question()
         draft_id = _draft(task_id=task_id)
+        with db.get_db(_db_path()) as conn:
+            digest = drafts.review_digest(drafts.get(conn, draft_id))
         rows = await (await sign_in("alice")).rows()
         row, = [r for r in rows if r["source"] == "outbound_draft"]
         assert [action["endpoint"] for action in row["actions"]] == [
-            f"/chat/drafts/{draft_id}/approve", f"/chat/drafts/{draft_id}/discard"]
+            f"/chat/drafts/{draft_id}/approve/{digest}", f"/chat/drafts/{draft_id}/discard"]
 
     async def test_an_interrupted_send_keeps_dismiss(self, desk, sign_in):
         draft_id = _draft()
@@ -971,6 +973,48 @@ class TestTheTitleOfANote:
         assert "Vera" not in str(pushes) + str(phones)
 
 
+class TestAMailWithNoThread:
+    """The sender leaves the Message-ID out, so there is no thread to reply on."""
+
+    NOTHING_SENT = "No reply was sent: the mail has no thread to answer on."
+
+    def _logged(self, task_id):
+        with db.get_db(_db_path()) as conn:
+            row, = conn.execute("SELECT entry_key, content FROM mail_log_entries").fetchall()
+        assert row["entry_key"] == f"mail:{task_id}"
+        return json.loads(row["content"])
+
+    @pytest.mark.parametrize("result", ["NOTE: vera needs a call.", "NO_ACTION: vera needs a call."])
+    def test_it_is_told_and_logged(self, mailbox, pushes, phones, result):
+        task_id = _mail(mailbox, message_id=None, result=result)
+        row, = _mail_rows().values()
+        assert row["dedup_key"] == f"mail-note:{task_id}"
+        assert row["body"].startswith(f"vera@visitor.example wrote to {LABEL}.")
+        assert all(text in row["body"] for text in (self.NOTHING_SENT, "vera needs a call.", WORDS))
+        entry = self._logged(task_id)
+        assert (entry["outcome"], entry["sender"]) == (self.NOTHING_SENT, "vera@visitor.example")
+        assert scheduler.report_interrupted_mail(mailbox) == 0
+
+    @pytest.mark.parametrize("to_addr,outcome", [
+        ("Vera <VERA@visitor.example>", "Replied."), ("carol@example.com", NOTHING_SENT)])
+    def test_a_mail_the_bot_wrote_to_the_sender_is_the_reply(self, mailbox, pushes, phones, to_addr, outcome):
+        from tests import test_unmonitored_mail as mail
+
+        (task_id,) = mail._poll(mailbox, sender=mail.VISITOR, to=(mail.PLUS,), message_id=None)
+        with db.get_db(_db_path()) as conn:
+            db.record_sent_email(conn, user_id=DESK, task_id=task_id, message_id="<out@example.com>",
+                                 to_addr=to_addr, subject="Re: hello")
+        mail.run_turn(mailbox, task_id, "Told her.")
+        assert self._logged(task_id)["outcome"] == outcome
+
+    def test_an_ordinary_accounts_gives_nothing(self, mailbox, pushes, phones):
+        _answers_to("")
+        _mail(mailbox, message_id=None)
+        with db.get_db(_db_path()) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM mail_log_entries").fetchone()[0] == 0
+        assert _mail_rows() == {}
+
+
 class TestWhereANoteAboutMailGoes:
     def _announced_once(self, pushes, phones, config, *users):
         """One pointer for each reader on each of the two senders, and none of the mail."""
@@ -1286,6 +1330,19 @@ class TestMailThatWasNotAnswered:
         assert [scheduler.report_interrupted_mail(mailbox) for _ in range(2)] == [told, 0]
         assert len(pushes) == 2 * told
         assert set(_mail_rows()) == ({"mail-failed"} if told else set())
+
+    def test_one_that_waited_too_long_is_told_of_once(self, mailbox, pushes, phones):
+        from tests import test_unmonitored_mail as mail
+
+        mailbox.nextcloud.url = "https://cloud.example.com"
+        mail._poll(mailbox, sender=mail.VISITOR, to=(mail.PUBLIC, mail.PLUS))
+        with db.get_db(_db_path()) as conn:
+            conn.execute("UPDATE tasks SET created_at = datetime('now', '-3 days'), "
+                         "updated_at = datetime('now', '-3 days')")
+        with patch("istota.scheduler.send_notification") as submitted:
+            scheduler.run_cleanup_checks(mailbox)
+        submitted.assert_not_called()
+        assert set(_mail_rows()) == {"mail-failed"}
 
     def test_a_reported_failure_is_not_told_twice(self, mailbox, pushes):
         self._failed(mailbox)
