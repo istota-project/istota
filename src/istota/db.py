@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Collection, Iterable, Iterator, Mapping, Sequence
 
 from istota.lib import sqlite_util
 from istota.sandbox.user_scope import is_scopable_user_id
@@ -6230,7 +6230,8 @@ def respell_audience_person(
     """A present participant's `audience_persons` spelling changed.
 
     Every table keyed on that spelling moves with them: their recorded joins
-    (ISSUE-995) and the veto they hold (ISSUE-1147). A veto left on the old
+    (ISSUE-995), the veto they hold (ISSUE-1147) and whom the room was told
+    about, so nobody is announced twice. A veto left on the old
     spelling matches nobody present, so a vetoer still in the room reads as
     having left. A veto row already under the new spelling is merged into, and
     the merge stays an objection if either row was one.
@@ -6241,6 +6242,12 @@ def respell_audience_person(
         "UPDATE room_epochs SET person = ? WHERE room_token = ? AND person = ?",
         (new, room_token, old),
     )
+    row = conn.execute(
+        "SELECT audience_told FROM room_policy WHERE room_token = ?", (room_token,),
+    ).fetchone()
+    group_id, told = audience_told(row[0] if row is not None else None)
+    if old in told:
+        set_audience_told(conn, room_token, group_id, told - {old} | {new})
     conn.execute(
         "INSERT INTO room_vetoes "
         "(room_token, person, participant_id, vetoed_at, agreed_at) "
@@ -6392,10 +6399,13 @@ def room_was_ever_shared(conn: sqlite3.Connection, room_token: str) -> bool:
 # Who reads a room, and what a room shows of its own past
 # ---------------------------------------------------------------------------
 
+_PERSON_SQL = (
+    "CASE WHEN user_id IS NOT NULL THEN 'u:' || user_id "
+    "ELSE surface || ':' || surface_ref END"
+)
+
 _AUDIENCE_PERSONS_SQL = (
-    "SELECT CASE WHEN user_id IS NOT NULL THEN 'u:' || user_id "
-    "  ELSE surface || ':' || surface_ref END "
-    "FROM room_participants "
+    f"SELECT {_PERSON_SQL} FROM room_participants "
     "WHERE room_token = ? AND left_at IS NULL AND kind != 'agent' "
     "UNION SELECT 'u:' || user_id FROM room_members WHERE room_token = ?"
 )
@@ -6412,6 +6422,43 @@ def audience_persons(conn: sqlite3.Connection, room_token: str) -> set[str]:
     return {
         r[0] for r in conn.execute(_AUDIENCE_PERSONS_SQL, (room_token, room_token))
     }
+
+
+def participant_persons(conn: sqlite3.Connection, ids: Collection[int]) -> set[str]:
+    """These `room_participants` rows as `audience_persons` spells people,
+    another bot's included."""
+    marks = ", ".join("?" for _ in ids)
+    return {row[0] for row in conn.execute(
+        f"SELECT {_PERSON_SQL} FROM room_participants WHERE id IN ({marks})", tuple(ids))}
+
+
+def audience_told(stored: str | None) -> tuple[str, set[str]]:
+    """``room_policy.audience_told`` read back: the group a room was last told
+    about, and the people who kept its material out, as `audience_persons`
+    spells them. No group and nobody for a value that says neither."""
+    try:
+        told = json.loads(stored or "")
+        return str(told["group"]), set(told["people"])
+    except (ValueError, KeyError, TypeError):
+        return "", set()
+
+
+def set_audience_told(
+    conn: sqlite3.Connection, room_token: str, group_id: str, people: Collection[str],
+) -> None:
+    """The writer beside `audience_told`. NULL is a room told nothing yet."""
+    conn.execute(
+        "UPDATE room_policy SET audience_told = ? WHERE room_token = ?",
+        (json.dumps({"group": group_id, "people": sorted(people)}), room_token),
+    )
+
+
+def clear_audience_told(conn: sqlite3.Connection, room_token: str) -> None:
+    """Whoever is in the way next is announced, whoever was told before."""
+    conn.execute(
+        "UPDATE room_policy SET audience_told = NULL "
+        "WHERE room_token = ? AND audience_told IS NOT NULL", (room_token,),
+    )
 
 
 def _only_reader(conn: sqlite3.Connection, room_token: str) -> str | None:
@@ -7231,7 +7278,7 @@ def set_room_run_by(
     Stored as given: who may is `groups.rooms`' question (`offer_room`,
     `accept_room`, `release_room`). Raises ``ValueError`` for a group the room
     is not linked to, and for a group-owned room, which `membership_source`
-    answers for.
+    answers for. Every step starts afresh with whom the room was told about.
     """
     room = get_room(conn, token)
     if room is None or is_group_owned_room(room):
@@ -7242,6 +7289,7 @@ def set_room_run_by(
         "UPDATE rooms SET run_by_group = ?, run_offered_by = ? WHERE token = ?",
         (group_id, None if group_id else offered_by, token),
     )
+    clear_audience_told(conn, token)
 
 
 ROOM_MEMBERSHIP_SOURCES = ("room", "group")

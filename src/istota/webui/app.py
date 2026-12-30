@@ -13947,7 +13947,7 @@ def _chat_room_veto(username: str, token: str, verb: str):
             author=ParticipantRef(surface="web", surface_ref=username, user_id=username),
         )
         if outcome is not None:
-            room_veto.queue_notice(conn, token, outcome)
+            room_veto.queue_notice(conn, token, outcome.text, outcome.reference)
         return outcome
 
 

@@ -1130,6 +1130,10 @@ def record_inbound(
         conn.execute(
             "UPDATE messages SET task_id = ? WHERE id = ?", (task_id, message_id),
         )
+    if room_surface and message_id is not None:
+        from istota.groups.room_notice import tell_audience
+
+        tell_audience(conn, config, room_token)
     return InboundResult(
         room_token, task_id, message_id, "created", held_for_reaction=held,
         ack_type=decision.ack_type if held else None,

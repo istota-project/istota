@@ -2137,9 +2137,11 @@ CREATE TABLE IF NOT EXISTS room_vetoes (
     PRIMARY KEY (room_token, person)
 );
 
--- Veto replies owed to a room's Talk conversation and WhatsApp group, written
--- by a process that cannot post there itself (the web app holds no WhatsApp
--- bridge) and posted by the scheduler's `room-notices` gate. `posted_at` is
+-- Notices owed to a room's Talk conversation and WhatsApp group: a veto reply,
+-- written by a process that cannot post there itself (the web app holds no
+-- WhatsApp bridge), or why the room does not get its group's notes, written in
+-- the turn's own transaction. Posted by the scheduler's `room-notices` gate, or
+-- by the worker about to answer in the room. `posted_at` is
 -- stamped before the post: at most once. Kept equal to
 -- `db._ROOM_NOTICES_DDL` by tests/test_room_veto.py.
 CREATE TABLE IF NOT EXISTS room_notices (

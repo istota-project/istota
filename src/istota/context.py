@@ -21,6 +21,7 @@ from istota.rooms.private_replies import (
     SECRET_LINK_REFERENCE_PREFIX,
     text_for_model,
 )
+from istota.rooms.veto import AUDIENCE_REFERENCE
 
 # What a triage inference reports it spent. The caller supplies the sink because
 # it is the caller that knows which task, user and source_type the row belongs
@@ -564,12 +565,13 @@ _REFERENCE_ID_PATTERN = re.compile(r"^istota:task:(\d+):(\w+)$")
 # notice's review links and a job's approval link are live capabilities the
 # model must never read. The address of a relic its owner shared is read with
 # `relics list`, on the owner's own turn and in no scheduled job.
-# An assignment notice carries a wake's words, and a wake reads the web.
+# An assignment notice carries a wake's words, and a wake reads the web. An
+# audience notice can hold a name a stranger chose for themselves.
 _RELAY_REFERENCE_PREFIXES = (
     "relay-question:", "relay-return:",
     "private-whisper:", "private-confirmation:", "private-proposal:",
     "private-pass_on:", "private-relic_share:", SECRET_LINK_REFERENCE_PREFIX, ASSIGNMENT_NOTICE_REFERENCE_PREFIX,
-    DRAFT_REVIEW_REFERENCE_PREFIX, JOB_APPROVAL_REFERENCE_PREFIX,
+    DRAFT_REVIEW_REFERENCE_PREFIX, JOB_APPROVAL_REFERENCE_PREFIX, AUDIENCE_REFERENCE,
 )
 
 

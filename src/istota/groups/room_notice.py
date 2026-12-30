@@ -4,21 +4,33 @@ Fixed text, never the model's: templates in `i18n.registry`, filled in here.
 The bot says it in front of everyone in the room and as its own words, so a
 name somebody chose for themselves in the app is shown only when it can neither
 act nor identify (`usable_name`).
+
+A room its group runs is told once per change (`tell_audience`, asked for every
+turn that gets a task): `room_policy.audience_told` holds whom it was last told
+about, and a notice is due when somebody in the way is not among them. The answer
+to a handover gives the reason too and marks nothing, since on WhatsApp and from
+web chat it reaches the caller alone.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import unicodedata
+import uuid
 from functools import partial
 
 from istota import db
 from istota.groups.rooms import display_names
-from istota.i18n.languages import ENGLISH
+from istota.i18n.languages import ENGLISH, language_for
 from istota.i18n.render import render
+from istota.rooms import policy as room_policy
+from istota.rooms import veto as room_veto
 from istota.rooms.policy import AudienceGap
 from istota.transport.participants import flatten_label
+
+logger = logging.getLogger(__name__)
 
 #: How many people one message names.
 MAX_NAMES = 3
@@ -93,6 +105,61 @@ def audience_text(
         sentences.append(say("room_audience.also.bot") if sentences
                          else say("room_audience.bot", group=group))
     return " ".join(sentences) or None
+
+
+def tell_audience(conn: sqlite3.Connection, config, room_token: str) -> None:
+    """Tell a room its group runs who keeps the group's material out, if anyone.
+
+    In the transaction of the turn that asks. An error is logged and takes back
+    only what was written here; one that ended the whole transaction rises,
+    because the turn went with it.
+    """
+    from istota.relay.requests import write_transaction
+
+    try:
+        room = db.get_room(conn, room_token)
+        if room is None or not db.is_group_run_room(room):
+            return
+        with write_transaction(conn):
+            gap = room_policy.audience_gap(conn, room.token, room.group_id or "")
+            queue_audience_notice(conn, config, room, gap)
+    except Exception as exc:  # noqa: BLE001 — a notice never costs the turn
+        if not conn.in_transaction:
+            raise
+        logger.warning("room %s: audience notice failed: %s", room_token, type(exc).__name__)
+
+
+def queue_audience_notice(
+    conn: sqlite3.Connection, config, room: db.Room, gap: AudienceGap | None, extra: str = "",
+) -> None:
+    """Say why the group's material stays out, once per change, and record whom
+    the room was told about. ``extra`` is a sentence at the end.
+
+    With no ``gap`` the record is cleared, so whoever is in the way next is
+    announced again. A list that could not be read says nothing about who came
+    or went: the record stays as it is and nothing is said.
+    """
+    if gap is None:
+        db.clear_audience_told(conn, room.token)
+        return
+    policy = room_policy.ensure_policy(conn, room.token)
+    if gap.list_unknown or policy is None or not room.group_id:
+        return
+    people = {f"u:{user}" for user in gap.users}
+    people |= db.participant_persons(conn, gap.unidentified + gap.bots)
+    told_group, told = db.audience_told(policy.audience_told)
+    if told_group == room.group_id and told == people:
+        return
+    if told_group != room.group_id or people - told:
+        host = room_policy.seated_host(conn, room.token) or ""
+        text = audience_text(
+            conn, config, room.group_id, gap, language=language_for(conn, config, host))
+        if text:
+            text = f"{text} {extra}".strip()
+            reference = f"{room_veto.AUDIENCE_REFERENCE}{uuid.uuid4().hex}"
+            room_veto.write_notice(conn, room.token, text, reference)
+            room_veto.queue_notice(conn, room.token, text, reference)
+    db.set_audience_told(conn, room.token, room.group_id, people)
 
 
 def _listed(say, names: list[str], people: int) -> str:

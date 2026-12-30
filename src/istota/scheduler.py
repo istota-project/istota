@@ -4288,6 +4288,26 @@ def _remove_once_job_from_cron_md(
         )
 
 
+def _post_room_notices_first(config: Config, task: db.Task) -> None:
+    """Post what the task's room is owed before its answer can go there.
+
+    The `room-notices` gate runs every 30 seconds, and why the group's notes
+    were not used would often arrive after the answer that did without them.
+    """
+    if not task.conversation_token:
+        return
+    from istota.rooms import veto
+
+    try:
+        with db.get_db(config.db_path) as conn:
+            token = db._canonical_room_token(conn, task.conversation_token)
+            owed = veto.owes_notice(conn, token)
+        if owed:
+            run_coro(veto.post_queued_notices(config, token))
+    except Exception as exc:  # noqa: BLE001 — a notice never costs the answer
+        logger.warning("Task %d: room notices not posted first: %s", task.id, type(exc).__name__)
+
+
 def process_one_task(
     config: Config, user_id: str | None = None,
     queue: str | None = None,
@@ -4560,6 +4580,8 @@ def _process_one_task(
                 task_id, str(config.db_path),
                 enabled=config.scheduler.event_log_enabled,
             )
+
+            _post_room_notices_first(config, task)
 
             # Send ack message + wire the progress subscriber for surfaces that
             # support a progress ack. The capability check is the transport seam;

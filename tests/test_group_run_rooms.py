@@ -454,6 +454,8 @@ GOVERNED = {
     ("groups/rooms.py", "group_run_room_tokens"): "rooms whose tasks a removal or an archive stops",
     ("transport/whatsapp/groups.py", "apply_roster"): "an owner takes over and brings it back",
     ("rooms/scopes.py", "ambient_memory_off"): "no personal memory",
+    ("rooms/veto.py", "_still_told"): "a queued notice is dropped once it is not the group's",
+    ("groups/room_notice.py", "tell_audience"): "only a room its group runs is told",
     ("rooms/private_replies.py", "park_about"): "a question is asked in the asker's private chat",
     ("commands.py", "_in_shared_room"): "a personal reply is refused",
     ("confirmations.py", "resolve"): "another room's question is not answered here",

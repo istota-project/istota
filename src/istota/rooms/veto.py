@@ -43,7 +43,11 @@ from the process that read the command. The web app cannot reach a WhatsApp
 group (the bridge is the scheduler's), so it queues them (`queue_notice`).
 The announcement: the first time a guest is in a room with a host, the bot
 says once what it is, who it works for and how to switch it off.
-`drain_room_notices`, a scheduler gate, posts both into Talk and WhatsApp.
+`drain_room_notices`, a scheduler gate, posts both into Talk and WhatsApp, and
+with them what `groups.room_notice` queues: why a room does not get its group's
+notes. That one is dropped where the room is off by then, archived, or no longer
+the group's, while an answer to the switch is posted all the same.
+`post_queued_notices` is one room's, ahead of an answer going into it.
 
 An email thread room is never announced (ISSUE-605). Mail from the bot's
 address is from the bot, and a thread gains people on later messages who would
@@ -72,6 +76,7 @@ OFF, ON = "off", "on"
 
 ANNOUNCE_REFERENCE = "room-announce:"
 NOTICE_REFERENCE = "room-veto:"
+AUDIENCE_REFERENCE = "room-audience:"
 
 
 @dataclass(frozen=True)
@@ -200,7 +205,8 @@ def task_room_vetoed(conn, task) -> bool:
     return is_vetoed(conn, token)
 
 
-def _write_notice(conn, room_token: str, text: str, reference: str) -> None:
+def write_notice(conn, room_token: str, text: str, reference: str) -> None:
+    """The notice as the room's own system row, which web chat shows."""
     if db.get_room(conn, room_token) is None:
         return
     db.add_message(conn, room_token, role="system", body=text,
@@ -388,7 +394,7 @@ def _switch_off(conn, config, policy, person: str, participant_id, reference: st
         )
     text = (f"{_bot(config)} is now switched off in this room and records "
             f"nothing here. {way_back(config)}")
-    _write_notice(conn, token, text, reference)
+    write_notice(conn, token, text, reference)
     logger.info("room %s switched off", token)
     return VetoOutcome(OFF, text, reference)
 
@@ -419,7 +425,7 @@ def _switch_on(conn, config, policy, person: str, *, member: bool,
             (token,),
         )
         text = f"{bot} is back on in this room."
-        _write_notice(conn, token, text, reference)
+        write_notice(conn, token, text, reference)
         if db.get_room(conn, token) is None:
             if db.get_room_binding(conn, token, "whatsapp") is None:
                 db.drop_kept_switch(conn, token)
@@ -626,7 +632,7 @@ def _claim_announcements(config, limit: int) -> list[dict]:
                     continue
                 text = announcement_text(conn, config, token)
                 reference = ANNOUNCE_REFERENCE + token
-                _write_notice(conn, token, text, reference)
+                write_notice(conn, token, text, reference)
                 talk = db.get_room_binding(conn, token, "talk")
                 whatsapp = db.get_room_binding(conn, token, "whatsapp")
                 claims.append({
@@ -660,32 +666,49 @@ async def push_to_room(config, *, room_token: str, text: str, reference: str,
             logger.warning("room %s: WhatsApp notice failed: %s", room_token, exc)
 
 
-def queue_notice(conn, room_token: str, outcome: VetoOutcome) -> None:
-    """Owe the room's Talk conversation and WhatsApp group a veto reply.
+def queue_notice(conn, room_token: str, text: str, reference: str) -> None:
+    """Owe the room's Talk conversation and WhatsApp group a notice.
 
     For a process that cannot post there itself: the web app holds no
     WhatsApp bridge (it is the scheduler's), and a send from it would settle
-    the ledger row `failed` for good. `drain_room_notices` posts it.
+    the ledger row `failed` for good. And for a caller inside a transaction,
+    where nothing may be sent. `drain_room_notices` posts it.
     """
     if (db.get_room_binding(conn, room_token, "talk") is None
             and db.get_room_binding(conn, room_token, "whatsapp") is None):
         return
     conn.execute(
         "INSERT OR IGNORE INTO room_notices (room_token, body, reference) VALUES (?, ?, ?)",
-        (room_token, outcome.text, outcome.reference),
+        (room_token, text, reference),
     )
 
 
-def _claim_notices(config, limit: int) -> list[dict]:
+def owes_notice(conn, room_token: str) -> bool:
+    """Whether a queued notice for the room is still to be posted."""
+    return conn.execute(
+        "SELECT 1 FROM room_notices WHERE room_token = ? AND posted_at IS NULL LIMIT 1",
+        (room_token,),
+    ).fetchone() is not None
+
+
+def _still_told(conn, room: db.Room) -> bool:
+    """Whether the room may still hear why its group's material stays out."""
+    return (db.is_group_run_room(room) and not room.archived
+            and not is_vetoed(conn, room.token))
+
+
+def _claim_notices(config, limit: int, room_token: str | None = None) -> list[dict]:
     from istota.relay.requests import write_transaction
 
+    one_room = "" if room_token is None else "AND room_token = ? "
+    params = (limit,) if room_token is None else (room_token, limit)
     claims: list[dict] = []
     with db.get_db(config.db_path) as conn:
         with write_transaction(conn):
             rows = conn.execute(
                 "SELECT id, room_token, body, reference FROM room_notices "
-                "WHERE posted_at IS NULL ORDER BY id LIMIT ?",
-                (limit,),
+                f"WHERE posted_at IS NULL {one_room}ORDER BY id LIMIT ?",
+                params,
             ).fetchall()
             for row in rows:
                 conn.execute(
@@ -694,6 +717,10 @@ def _claim_notices(config, limit: int) -> list[dict]:
                 )
                 room = db.get_room(conn, row["room_token"])
                 if room is None:
+                    continue
+                if row["reference"].startswith(AUDIENCE_REFERENCE) and not _still_told(conn, room):
+                    # The room never heard it, so it is due again if the room comes back.
+                    db.clear_audience_told(conn, room.token)
                     continue
                 talk = db.get_room_binding(conn, room.token, "talk")
                 claims.append({
@@ -708,7 +735,7 @@ def _claim_notices(config, limit: int) -> list[dict]:
 
 
 async def drain_room_notices(config, *, limit: int = 20) -> int:
-    """Post queued veto replies, then announce the bot wherever it is owed.
+    """Post queued notices, then announce the bot wherever it is owed.
 
     Both are claimed before they are posted, so each goes out at most once.
     Returns how many were posted.
@@ -717,6 +744,18 @@ async def drain_room_notices(config, *, limit: int = 20) -> int:
 
     claims = await asyncio.to_thread(_claim_notices, config, limit)
     claims += await asyncio.to_thread(_claim_announcements, config, limit)
+    return await _post(config, claims)
+
+
+async def post_queued_notices(config, room_token: str, *, limit: int = 20) -> int:
+    """`drain_room_notices` for one room's queue alone, for a caller about to
+    post an answer there."""
+    import asyncio
+
+    return await _post(config, await asyncio.to_thread(_claim_notices, config, limit, room_token))
+
+
+async def _post(config, claims: list[dict]) -> int:
     for claim in claims:
         await push_to_room(config, room_token=claim["token"], text=claim["text"],
                            reference=claim["reference"], talk_ref=claim["talk_ref"],
@@ -778,6 +817,7 @@ def with_email_footer(conn, config, room_token: str | None, body: str) -> str:
 
 
 __all__ = [
+    "AUDIENCE_REFERENCE",
     "VetoOutcome",
     "announcement_text",
     "apply",
@@ -789,10 +829,13 @@ __all__ = [
     "kept_switch",
     "email_footer",
     "needs_announcement",
+    "owes_notice",
     "parse_command",
+    "post_queued_notices",
     "push_to_room",
     "queue_notice",
     "switch_off_by_removal",
     "task_room_vetoed",
     "with_email_footer",
+    "write_notice",
 ]
