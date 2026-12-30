@@ -49,7 +49,8 @@ import subprocess
 
 import pytest
 
-from .conftest import REPO, assert_ok, is_emulated, require_docker, sh
+from .conftest import REPO, assert_ok, is_emulated, require_docker
+from .conftest import sh as conftest_sh
 
 pytestmark = pytest.mark.image
 
@@ -68,9 +69,31 @@ EXEC_SUPERVISOR = "/usr/local/bin/istota-exec-run"
 DEFAULT_DEV_UID = "10001"
 DEFAULT_DEV_GID = "10001"
 
-# A uid that belongs to nothing in the image, used to stand in for a volume
-# left behind by a build with different args.
-STRANGER_UID = "4242"
+
+def _stack_flags() -> list[str]:
+    """The confinement `istota devbox compose-file` renders, as `docker run` flags.
+
+    Every test here runs under it, so a tool or a script that needs root or a
+    capability fails in this tier and not first in somebody's devbox.
+    """
+    from istota.config import Config, ContainerConfig, DevboxConfig, DeveloperConfig
+    from istota.devbox.compose_file import build_document
+
+    config = Config()
+    config.developer = DeveloperConfig(
+        devbox_proxy_socket_dir="/data/devbox/cred",
+        container=ContainerConfig(exec_socket_dir="/data/devbox/exec"),
+    )
+    config.devbox = DevboxConfig(enabled=True, users=["alice"])
+    service = build_document(config)["services"]["devbox-alice"]
+    return [
+        *(f"--cap-drop={cap}" for cap in service["cap_drop"]),
+        *(f"--security-opt={opt}" for opt in service["security_opt"]),
+    ]
+
+
+def sh(image, script: str, **kwargs):
+    return conftest_sh(image, script, docker_args=_stack_flags(), **kwargs)
 
 
 @pytest.fixture(scope="module")
@@ -349,9 +372,7 @@ def _script(image, body: str) -> str:
     """
     budget = 240 if is_emulated(image) else 30
     prelude = f"set -eu\nPROBE_BUDGET_SECONDS={budget}\n" + _WIRE_PROBE
-    return prelude + body.replace("SUPERVISOR", EXEC_SUPERVISOR).replace(
-        "STRANGER", STRANGER_UID
-    )
+    return prelude + body.replace("SUPERVISOR", EXEC_SUPERVISOR)
 
 
 def _probe_payload(stdout: str) -> dict:
@@ -709,83 +730,6 @@ grep -c 'restart requested over the exec transport' /tmp/supervisor.log | sed 's
         )
         assert _field(out, "LOGGED") == "1"
 
-    def test_the_supervisor_repairs_a_home_directory_with_the_wrong_owner(
-        self, devbox_image_under_test
-    ):
-        # A pre-existing /home/dev volume was written by an image where dev was
-        # 1000. Mounted into a container whose dev is the daemon's uid, it is a
-        # home the user cannot write. The repair is a chown guarded by a stat
-        # of the directory itself, so the walk that fixes the volume is what
-        # stops the next boot from walking it again.
-        #
-        # The pre-state is asserted in the same script, because a setup step
-        # that silently did nothing would leave this passing on an image with
-        # no repair in it at all.
-        result = sh(
-            devbox_image_under_test,
-            _script(
-                devbox_image_under_test,
-                """
-mkdir -p /tmp/exec-dir /tmp/repos-root
-sudo -n chown -R STRANGER:STRANGER /home/dev
-echo "BEFORE $(stat -c '%u %g' /home/dev)"
-
-ISTOTA_EXEC_SOCKET=/tmp/exec-dir/first.sock \
-ISTOTA_EXEC_REPOS_ROOT=/tmp/repos-root \
-    SUPERVISOR > /tmp/first.log 2>&1 &
-first_supervisor=$!
-probe_wire /tmp/exec-dir/first.sock /tmp/first.log > /dev/null
-echo "AFTER $(stat -c '%u %g' /home/dev)"
-echo "NESTED $(stat -c '%u %g' /home/dev/.bashrc)"
-echo "ACCOUNT $(id -u dev) $(id -g dev)"
-
-# By pid, not by `pkill -f`: this script's own command line contains both
-# names, so a pattern kill would take the shell running it.
-kill -9 "$first_supervisor" || true
-sleep 2
-
-ISTOTA_EXEC_SOCKET=/tmp/exec-dir/second.sock \
-ISTOTA_EXEC_REPOS_ROOT=/tmp/repos-root \
-    SUPERVISOR > /tmp/second.log 2>&1 &
-probe_wire /tmp/exec-dir/second.sock /tmp/second.log > /dev/null
-echo "FIRST_CHOWN_LINES $(grep -c 'chown /home/dev' /tmp/first.log || true)"
-echo "FIRST_FAILED_LINES $(grep -c 'chown /home/dev: FAILED' /tmp/first.log || true)"
-echo "SECOND_CHOWN_LINES $(grep -c 'chown /home/dev' /tmp/second.log || true)"
-"""
-            ),
-        )
-        out = assert_ok(result, "the /home/dev repair")
-
-        assert _field(out, "BEFORE") == f"{STRANGER_UID} {STRANGER_UID}", (
-            "the setup chown did not take, so this test proves nothing"
-        )
-        assert _field(out, "AFTER") == _field(out, "ACCOUNT"), (
-            f"/home/dev is still owned by {_field(out, 'AFTER')} after the "
-            f"supervisor ran; dev is {_field(out, 'ACCOUNT')}"
-        )
-        assert _field(out, "NESTED") == _field(out, "ACCOUNT"), (
-            "the top directory was repaired but its contents were not, so the "
-            "guard reports the volume fixed and never walks it again"
-        )
-        assert int(_field(out, "FIRST_CHOWN_LINES")) > 0, (
-            "nothing was logged about the repair; an operator cannot see it happen"
-        )
-        # Without this, the two assertions above are equally satisfied by a
-        # repair that failed part-way: `chown -R` sets the top directory even
-        # when it errors on a descendant, and the guard would then read the
-        # repaired top directory on the next boot and never retry. The
-        # supervisor puts the top directory back on a failure for that reason,
-        # and this is what notices if it stops.
-        assert _field(out, "FIRST_FAILED_LINES") == "0", (
-            "the repair reported a failure; the volume is half-chowned and the "
-            "guard is what decides whether the next start tries again"
-        )
-        assert _field(out, "SECOND_CHOWN_LINES") == "0", (
-            "the second start walked /home/dev again — the stat guard is not "
-            "holding, and every boot pays a recursive chown of the whole volume"
-        )
-
-
     def test_a_stop_signal_lets_the_server_shut_down(self, devbox_image_under_test):
         # Without a trap the server's whole shutdown path is unreachable, and
         # the failure differs by shape: under `init: true` tini signals its
@@ -875,6 +819,34 @@ kill -TERM "$supervisor" 2>/dev/null || true
         )
         assert _field(out, "NAMED_SOCKET") != "0"
         assert _field(out, "NAMED_REPOS") != "0"
+
+
+class TestNothingInTheContainerCanBecomeRoot:
+    def test_the_rendered_flags_hold_and_the_image_has_no_sudo(self, devbox_image_under_test):
+        result = sh(
+            devbox_image_under_test,
+            "grep -E '^(NoNewPrivs|CapBnd|CapEff):' /proc/self/status; "
+            "command -v sudo || echo NO_SUDO",
+        )
+        out = assert_ok(result, "reading the container's privileges")
+
+        assert out.split() == [
+            "CapEff:", "0" * 16, "CapBnd:", "0" * 16, "NoNewPrivs:", "1", "NO_SUDO",
+        ]
+
+
+    def test_pip_and_npm_install_into_the_home(self, devbox_image_under_test):
+        # With no root these are how the box gets a tool. No network: pip refuses
+        # an externally managed Python before it looks for the package.
+        result = sh(
+            devbox_image_under_test,
+            "npm prefix -g; pip install --user --no-index no-such-package 2>&1 || true",
+        )
+        out = assert_ok(result, "asking pip and npm where they install")
+
+        assert out.splitlines()[0] == "/home/dev/.local"
+        assert "externally-managed" not in out
+        assert "No matching distribution found for no-such-package" in out
 
 
 class TestTheWorkspaceTmpfsIsGone:

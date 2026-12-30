@@ -16,27 +16,29 @@
 # It covers both halves of the tier:
 #
 #   * the istota image, via docker/test/Dockerfile.no-forge;
-#   * the devbox image, via eleven controls, because that file asserts that many
+#   * the devbox image, via ten controls, because that file asserts that many
 #     separable things and no single broken image reaches all of them. The
 #     forge-less image alone left four of the original thirteen assertions
 #     green, since /usr/local/bin/gh is a *copy* of the wrapper rather than a
 #     symlink into the directory being removed — the fourth control is what
-#     closed those. The last six arrived with the exec transport: the uid the
+#     closed those. The last five arrived with the exec transport: the uid the
 #     container runs as, the ownership of /home/dev, the vendored protocol
-#     module, whether the transport comes *up*, the /home/dev repair, and the
-#     absence of /workspace. The eleventh is the supervisor's half of
+#     module, whether the transport comes *up*, and the
+#     absence of /workspace. The tenth is the supervisor's half of
 #     `devbox reset` over the exec transport. Read each Dockerfile.devbox-* file's note about
 #     what it deliberately does *not* break — several turn a neighbour's
 #     assertion red for the wrong reason, which is exactly what a second
 #     control exists to separate.
 #
-# Six assertions in the devbox file have no control, deliberately, and each
+# Eight assertions in the devbox file have no control, deliberately, and each
 # fails closed: four positive existence checks (`test -x` against a named
 # absolute path, `python3 -c 'import …'` against a named directory, a `Cmd`
 # compared to an exact list, and `command -v uv` compared to the directory the
 # home volume mounts over), the graceful-stop assertion (a log line only a
-# graceful shutdown writes, plus an unlinked socket), and the unconfigured hold
-# (a process still alive and a message naming two literal variables).
+# graceful shutdown writes, plus an unlinked socket), the unconfigured hold
+# (a process still alive and a message naming two literal variables), and the two
+# on root (the kernel's own status lines compared whole, and pip and npm's own
+# answers).
 #
 #   scripts/test-image-negative-control.sh [amd64]
 #   scripts/test-image-negative-control.sh run-contract
@@ -1526,10 +1528,7 @@ run_devbox_control \
     "${DEVBOX_TESTS}::TestTheExecTransportIsInstalled::test_the_vendored_protocol_copy_is_byte_identical_to_the_source"
 
 # The transport tests are the ones where an assertion can pass without the
-# mechanism, so this is the control that matters most of the five. Note what it
-# is *not* asked to prove: the /home/dev repair test also probes the wire and
-# goes red here, for the wrong reason, which is why it is not named and has a
-# control of its own below.
+# mechanism, so this is the control that matters most of the four.
 run_devbox_control \
     "devbox-no-exec-server" \
     "Dockerfile.devbox-no-exec-server" \
@@ -1537,12 +1536,6 @@ run_devbox_control \
     "${DEVBOX_TESTS}::TestTheExecTransportIsInstalled::test_the_exec_server_is_installed_and_executable" \
     "${DEVBOX_TESTS}::TestTheSupervisorStartsTheTransport::test_the_supervisor_brings_the_transport_up" \
     "${DEVBOX_TESTS}::TestTheSupervisorStartsTheTransport::test_the_supervisor_restarts_the_server_after_it_dies"
-
-run_devbox_control \
-    "devbox-no-home-repair" \
-    "Dockerfile.devbox-no-home-repair" \
-    "the transport comes up normally and never chowns /home/dev" \
-    "${DEVBOX_TESTS}::TestTheSupervisorStartsTheTransport::test_the_supervisor_repairs_a_home_directory_with_the_wrong_owner"
 
 # The supervisor's half of `devbox reset`: the server still answers and exits
 # with the restart status, and the supervisor respawns it instead of exiting.
@@ -1566,7 +1559,7 @@ else
 fi
 echo "[control] and every assertion in the devbox file that could pass"
 echo "[control] vacuously has one that reaches it."
-echo "[control] The six without one all fail closed; the header says which."
+echo "[control] The eight without one all fail closed; the header says which."
 
 # The run-contract half runs the lean smoke stack, which builds natively; an
 # amd64 run of this script leaves it to the native one. So does row 12's.

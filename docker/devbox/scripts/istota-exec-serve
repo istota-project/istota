@@ -70,9 +70,9 @@ No command inherits that write end — ``os.pipe`` returns non-inheritable
 descriptors and only pipes are passed to a spawn — so nothing a task runs can
 suppress the EOF by accident. It can be suppressed on purpose, by a process in
 the container opening ``/proc/<pid>/fd/<n>`` on this one and holding a write end
-of its own. That is not a boundary this defends: ``dev`` has passwordless sudo
-in the devbox and is already root there. It is named because the sentence above
-would otherwise read as a guarantee against the container, which it is not.
+of its own. That is not a boundary this defends: every command runs as the same
+user as this server. It is named because the sentence above would otherwise read
+as a guarantee against the container, which it is not.
 
 stdlib only, and it imports nothing from ``istota``: this runs in a container
 with no such package. The protocol module it needs travels as a vendored, byte-
@@ -615,9 +615,9 @@ class ReaperLink:
     stall for an orphan. The stall is reachable, and by exactly one thing: a
     process inside the container stopping the reaper and letting the pipe fill,
     which blocks the event loop and takes every connection with it. That is not
-    a boundary this defends — `dev` has passwordless sudo in the devbox and is
-    already root there — but it is the reason this says "reachable" rather than
-    "cannot happen".
+    a boundary this defends — every command runs as the same user as this
+    server — but it is the reason this says "reachable" rather than "cannot
+    happen".
     """
 
     def __init__(
@@ -1763,10 +1763,9 @@ class ExecServer:
 def empty_directory(path: str) -> list[str]:
     """Remove everything inside ``path`` and return the entries that stayed.
 
-    As ``dev`` first, which owns what it wrote; an entry it cannot remove
-    (something installed through ``sudo``) gets one ``sudo -n rm -rf``, which a
-    ``no-new-privileges`` container refuses. Symlinks are removed, never
-    followed.
+    A tree that does not go at first gets one ``chmod`` and a second try,
+    because Go's module cache is made of read-only directories. What another
+    user owns stays. Symlinks are removed, never followed.
     """
     left: list[str] = []
     try:
@@ -1776,17 +1775,17 @@ def empty_directory(path: str) -> list[str]:
     for entry in entries:
         try:
             if entry.is_dir(follow_symlinks=False):
-                shutil.rmtree(entry.path)
+                try:
+                    shutil.rmtree(entry.path)
+                except OSError:
+                    subprocess.run(
+                        ["chmod", "-R", "u+rwX", "--", entry.path],
+                        stdin=subprocess.DEVNULL, capture_output=True,
+                    )
+                    shutil.rmtree(entry.path)
             else:
                 os.unlink(entry.path)
-            continue
         except OSError:
-            pass
-        result = subprocess.run(
-            ["sudo", "-n", "rm", "-rf", "--", entry.path],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
-        )
-        if result.returncode != 0 or os.path.lexists(entry.path):
             left.append(entry.path)
     return left
 

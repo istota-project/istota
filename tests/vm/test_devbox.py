@@ -54,10 +54,6 @@ DEVBOX_COMPOSE = f"{lima.STACK}/compose.devbox.yml"
 REPOS = f"{lima.STACK}/data/repos"
 VENV_PYTHON = "/app/.venv/bin/python"
 
-# Bits of the capability sets in /proc/<pid>/status.
-CAP_SETUID = 1 << 7
-CAP_NET_RAW = 1 << 13
-
 CONNECT_PROBE = r"""
 import json, socket, sys
 out = {}
@@ -437,25 +433,27 @@ class TestTheDevboxRuntime:
             inside = stack.out(f"docker exec {_devbox(stack, user)} stat -c '%u %n' /run/istota-exec /run/istota-cred")
             assert all(line.startswith("10001 ") for line in inside.splitlines()), inside
 
-    def test_no_process_can_hold_net_raw_and_sudo_still_works(self, stack):
-        """#1349: Docker grants NET_RAW by default, so only `cap_drop` takes it away.
-        Read for PID 1, whose bounding set every process inherits, and as root
-        through sudo. SETUID still being there says a real set was read."""
-        read = "awk '/^CapBnd:/ {print $2}'"
+    def test_no_process_can_become_root(self, stack):
+        """#1626: PID 1's bounding set and flag are what every process inherits."""
         for user in USERS:
-            cid = _devbox(stack, user)
-            for prefix, status in (("", "/proc/1/status"), ("sudo -n ", "/proc/self/status")):
-                capbnd = int(stack.out(f"docker exec {cid} {prefix}{read} {status}"), 16)
-                assert not capbnd & CAP_NET_RAW, f"{user} {status}: CapBnd {capbnd:016x}"
-                assert capbnd & CAP_SETUID, f"{user} {status}: CapBnd {capbnd:016x}"
+            status = stack.out(
+                f"docker exec {_devbox(stack, user)} grep -E '^(NoNewPrivs|CapBnd):' /proc/1/status"
+            )
+            assert status.split() == ["CapBnd:", "0" * 16, "NoNewPrivs:", "1"], f"{user}: {status}"
 
-    def test_reset_restarts_the_container(self, stack):
+    def test_reset_empties_the_home_and_restarts_the_container(self, stack):
         user = lima.SECOND_DEVBOX_USER
         cid = _devbox(stack, user)
+        # Read-only directories, as in Go's module cache.
+        stack.out(
+            f"docker exec {cid} sh -c 'mkdir -p /home/dev/go/pkg/mod/m@v1 && "
+            "touch /home/dev/go/pkg/mod/m@v1/x.go && chmod -R a-w /home/dev/go/pkg/mod/m@v1'"
+        )
         before = stack.out(f"docker inspect -f '{{{{.State.StartedAt}}}}' {cid}")
         result = lima.stack_exec(stack, f"ISTOTA_USER_ID={user} {VENV_PYTHON} -m istota.skills.devbox reset --yes")
         reply = json.loads(result.stdout.strip().splitlines()[-1])
         assert reply.get("status") == "ok" and reply.get("reset") is True, reply
+        assert (reply["wiped"], reply["not_removed"]) == (True, 0), reply
 
         def restarted() -> bool:
             state = stack.out(f"docker inspect -f '{{{{.State.StartedAt}}}} {{{{.State.Running}}}}' {cid}", check=False)

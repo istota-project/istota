@@ -3,6 +3,7 @@
 ## 2026-12-30
 - The `devbox` skill says how big the container is: normally 4 GB of memory, 2 CPUs and 512 processes, shared by all your builds. `nproc` and `free` show the host instead. Read the real limits with the command in the skill before heavy work, set `-j2` or the like yourself, and say so when something cannot fit. Exit 137 or `Killed` usually means it ran out of memory
 - A devbox has disk limits now: `/home/dev` and the repositories together, normally a quarter of the machine's disk, and a tenth of the disk that stays free. `istota-skill devbox status` shows them under `disk`. A command that passes one is killed with `reason` `disk_limit` or `disk_min_free`. Free space, then run it again
+- Nothing in a devbox can be root any more: `sudo` is gone and `apt install` fails with "Permission denied". Install under `/home/dev` with `pip install --user`, `npm install -g`, `uv`, `go` or `cargo`. For a Debian package, the `devbox` skill has a command that unpacks it there
 - To cap a test suite's workers, run `uv run env PYTEST_XDIST_AUTO_NUM_WORKERS=2 pytest`. A variable set in front of `uv run` does not reach a build that runs in the container
 
 ## 2026-12-29
