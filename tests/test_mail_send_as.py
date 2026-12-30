@@ -551,8 +551,8 @@ class TestSendFrom:
 
     def test_the_bots_address_may_be_named(self, config, server, run):
         assert run(*self.ARGS)["from"] == f"alice@{DOMAIN}"
-        for box in (BOX, BOX.upper()):
-            assert "from" not in run(*self.ARGS, "--from", box)
+        for typed in (BOX, BOX.upper()):
+            assert "from" not in run(*self.ARGS, "--from", typed)
         assert [m["message"]["From"] for m in server.mails] == [f"{BOT_NAME} <alice@{DOMAIN}>", BOX, BOX]
 
     @pytest.mark.parametrize("address", [
