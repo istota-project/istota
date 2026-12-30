@@ -165,7 +165,7 @@ A control that passes with a green tier has found a test that cannot fail.
 | `rendered-config` | The rule that the entrypoint leaves the operator's config as it is: this one appends to the file |
 | `web-setup` | The setup server's check of the setup code, so that it takes any code |
 | `document-render` | The page that turns a document into an image. Needs `web/build-render` |
-| `group-rooms` | The migrations for rooms a group owns or runs: one control converts every linked room, one adds a column unlike the schema's |
+| `group-rooms` | The migration to rooms owned by a group: one control converts every linked room, one adds a column unlike the schema's |
 | `cli-harness` | The checks around the `claude` CLI's tool server, and around a note sent to a running CLI |
 | `cli-witness` | What keeps the CLI's credential from a task's tools, in three controls: tools run in the CLI's own process, the credential stays in the environment a direct caller hands on, and the sandbox of the reviewer and the document reader is skipped |
 | `browser-console` | The socket of the admin's browser console |

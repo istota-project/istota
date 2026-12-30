@@ -1492,7 +1492,8 @@ def group_room_upgrade(volume_upgrade, istota_image, tmp_path_factory) -> dict:
 class TestGroupOwnedRoomsUpgrade:
     """The group-owned-rooms and group-run-rooms migrations over a retained database.
 
-    Controls: `scripts/test-image-negative-control.sh group-rooms`.
+    Controls, for the first of the two: `scripts/test-image-negative-control.sh
+    group-rooms`. The default suite holds the second (`test_group_run_rooms.py`).
     """
 
     def test_an_upgraded_database_matches_a_fresh_one(self, group_room_upgrade):
