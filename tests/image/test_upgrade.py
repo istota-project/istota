@@ -1468,7 +1468,10 @@ def group_room_upgrade(volume_upgrade, istota_image, tmp_path_factory) -> dict:
     anchor = upgrade.resolve_anchor(REPO, ref=GROUP_ROOMS_RELEASE)
     path = upgrade.build_anchor_db(REPO, anchor.commit, release / "istota.db")
     with sqlite3.connect(path) as conn:
-        assert "membership_source" not in {row[1] for row in conn.execute("PRAGMA table_info(rooms)")}
+        old_columns = {row[1] for table in ("rooms", "room_policy")
+                       for row in conn.execute(f"PRAGMA table_info({table})")}
+        assert "veto_on_by" in old_columns, old_columns
+        assert not {"membership_source", "run_by_group", "run_offered_by", "audience_told"} & old_columns
         conn.execute("INSERT INTO groups(group_id,display_name,created_by) "
                      "VALUES ('upgrade-group','Upgrade group','upgradeuser')")
         conn.execute("INSERT INTO rooms(token,user_id,origin,name,group_id) "
@@ -1487,31 +1490,37 @@ def group_room_upgrade(volume_upgrade, istota_image, tmp_path_factory) -> dict:
 
 
 class TestGroupOwnedRoomsUpgrade:
-    """#816: the group-owned-rooms migration over a retained database.
+    """The group-owned-rooms and group-run-rooms migrations over a retained database.
 
     Controls: `scripts/test-image-negative-control.sh group-rooms`.
     """
 
     def test_an_upgraded_database_matches_a_fresh_one(self, group_room_upgrade):
         declared = group_room_upgrade["declared"]["schema"]
-        assert declared["column"] and declared["requests"] and declared["index"][1], declared
+        assert set(declared["columns"]) == {
+            "rooms.membership_source", "rooms.run_by_group", "rooms.run_offered_by",
+            "room_policy.audience_told",
+        }, declared
+        assert declared["requests"] and declared["index"][1], declared
         for name in ("fresh", "floor", "release"):
             assert group_room_upgrade[name]["schema"] == declared, (
                 f"the {name} database's group-room schema is not the one schema.sql declares"
             )
 
     def test_the_migration_is_markered_and_a_second_init_changes_nothing(self, group_room_upgrade):
-        assert not group_room_upgrade["declared"]["marker"]
+        assert not group_room_upgrade["declared"]["markers"]
         for name in ("fresh", "floor", "release"):
-            assert group_room_upgrade[name]["marker"], f"the {name} database has no group_owned_rooms_v1 marker"
+            assert group_room_upgrade[name]["markers"] == ["group_owned_rooms_v1", "group_run_rooms_v1"], (
+                f"the {name} database lacks a marker"
+            )
         assert group_room_upgrade["release_again"] == group_room_upgrade["release"], (
             "a second init changed the migrated state"
         )
 
     def test_no_linked_room_is_converted(self, group_room_upgrade):
         assert group_room_upgrade["release"]["rooms"] == {
-            "Group upgrade linked": ["upgrade-group", "room"],
-            "Group upgrade plain": [None, "room"],
+            "Group upgrade linked": ["upgrade-group", "room", None, None],
+            "Group upgrade plain": [None, "room", None, None],
         }
 
 
