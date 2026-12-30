@@ -153,4 +153,5 @@ def test_the_title_comes_from_describe_not_from_the_task_prompt(config):
 
     assert WITHHELD_BODY in task.prompt, "the fixture no longer exercises the gate"
     assert row["title"] == expected
-    assert items[0].title == expected
+    # The panel starts it with a capital; the words are the same.
+    assert items[0].title == expected[:1].upper() + expected[1:]

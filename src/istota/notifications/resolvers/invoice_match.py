@@ -17,6 +17,10 @@ SKIP_PUSH_BODY = ("Payments to this entity's invoices were not matched on the la
 _LEDGER_ID = re.compile(r"[a-f0-9]{32}\Z")
 
 
+def _candidates(count: int) -> str:
+    return f"{count} candidate invoice{'' if count == 1 else 's'}"
+
+
 def write(conn, user_id, match, *, client=""):
     from istota.confirmations import flatten
     from istota.money.core.invoicing import format_money
@@ -27,12 +31,12 @@ def write(conn, user_id, match, *, client=""):
     amount = format_money(match["amount"], match.get("currency") or "USD")
     if review:
         title = f"Payment needs an invoice: {amount} on {match['txn_date']}"
-        body = f"Credit from {match['payee']}. {len(match['candidates'])} candidate invoices need review."
+        body = f"Credit from {match['payee']}. Look at {_candidates(len(match['candidates']))}."
     else:
         number = match["invoice_number"]
         title = f"{number} marked paid ({client}, {amount})"
         body = (f"Credit on {match['txn_date']} from {match['payee']}.\n\n"
-                f"If this is wrong, use invoice unpaid {number}.")
+                f"If this is wrong, ask for invoice unpaid {number}.")
     result = write_notification(
         conn, user_id,
         **_common.row_kwargs(
@@ -162,7 +166,7 @@ class InvoiceMatchResolver:
         ))
         from istota.money.core.invoicing import format_money
 
-        body = (f"Credit from {match['payee']}. {len(candidates)} candidate invoices:\n\n"
+        body = (f"Credit from {match['payee']}. {_candidates(len(candidates))}:\n\n"
                 + "\n".join(f"- {i.number}: {i.client}, {format_money(i.total, i.currency)}"
                             for i in candidates))
         # A candidate is only ever in the credit's own currency.

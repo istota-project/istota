@@ -467,7 +467,7 @@ class TestAPermanentFailureReachesTheUser:
         assert "cursor" not in alerts[0].args[2]
         body = _undelivered_body(db_path)
         assert "The poller's cursor never advances." in body
-        assert body.index(PARTIAL_WORK_MARKER) > body.index("failed")
+        assert body.index(PARTIAL_WORK_MARKER) > body.index("Nothing was sent in reply")
 
     def test_a_thread_rooms_email_only_plan_stays_silent(
         self, db_path, config,

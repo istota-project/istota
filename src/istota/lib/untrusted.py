@@ -160,6 +160,23 @@ def frame_untrusted(text: object, label: str) -> str:
     return f"{open_marker}\n{body}\n{close_marker}"
 
 
+_MARKER_LINE = re.compile(r"\[(END )?UNTRUSTED [^\]\n]+\]")
+
+
+def quoted_for_a_person(text: str) -> str:
+    """``text`` with each fenced part as a markdown quote instead: the markers
+    are for a model, and a person needs only to see what is somebody's words."""
+    out, inside = [], False
+    for line in text.splitlines():
+        marker = _MARKER_LINE.fullmatch(line)
+        if marker:
+            inside = marker[1] is None
+            out.append("")
+        else:
+            out.append(f"> {line}" if inside else line)
+    return "\n".join(out)
+
+
 def redact_markers(text: object, label: str) -> str:
     """``text`` with anything that reads as either marker for ``label``
     replaced by `MARKER_REDACTION`.

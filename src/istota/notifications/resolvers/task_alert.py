@@ -76,13 +76,10 @@ makes its link on read, a fixed path and the integer ``alias_id`` out of
 ``params``, and no link for any other value. The daemon writes both the key and
 the id; a deferred alert's key always begins with ``task:``.
 
-**Every title, and every body a push carries, is flattened**, on the way in *and*
-on the way out — the render path has no way to know which version of a producer
-wrote a stored row. This class is the one carrying model-authored text,
-``send_notification`` puts that text into Talk, and Talk renders markdown. A row
-whose push is fixed text (`_BELL_ONLY`), and the messages of a deferred alert,
-which the bell reads from ``params``, keep their markdown: the bell's renderer
-is what makes those safe, naming where a labelled link goes.
+**Every title, and the body a push carries, is flattened.** This class is the one
+carrying model-authored text, ``send_notification`` puts that text into Talk, and
+Talk renders markdown. The row keeps the markdown: the bell's renderer is what
+makes it safe there, naming where a labelled link goes.
 
 Titles take ``confirmations.flatten`` unchanged: a title is a one-line label,
 which is exactly what that rule was written for. **Bodies take
@@ -116,6 +113,7 @@ still ``danger``, and still pushed.
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING
 
 from istota.notifications.sources import QUIET_PREFIX
@@ -194,9 +192,9 @@ MAX_PARAM_ENTRIES = 20
 # task result lives in `tasks.result`; this is the readable record of it.
 MAX_ALERT_BODY_CHARS = 1000
 MAX_ALERT_TITLE_CHARS = 160
-# An `undelivered:` row keeps the text its push no longer carries (#638), so it
-# holds a whole answer: the Talk transport's own split size, still a bound.
-MAX_UNDELIVERED_BODY_CHARS = 30_000
+# A `_BELL_ONLY` row keeps the text its push does not carry (#638), so it holds
+# a whole answer: the Talk transport's own split size, still a bound.
+MAX_BELL_ONLY_BODY_CHARS = 30_000
 
 # What an undelivered-result notice pushes in place of the text (#638). The
 # alert route can be a room, and a room gets notices about the conversation,
@@ -369,21 +367,35 @@ def undelivered_push(title: str, detail: str = "") -> str:
 PRIVATE_NOTE_POINTER = "Open your notifications in the web app to read it."
 
 
-# Rows holding a whole text: an answer that reached nobody, a note with its mail.
-_LONG_BODIES = ("undelivered:", "mail-note:", "mail-failed:", QUIET_PREFIX)
-
-
-# Rows whose push is fixed text, so their own text reaches the bell alone and is
-# kept as the markdown it was written in.
-_BELL_ONLY = (*_LONG_BODIES, "private-note:")
+# Rows that hold a whole text and push a fixed one, so theirs is kept at length.
+_BELL_ONLY = ("undelivered:", "private-note:", "mail-note:", "mail-failed:", QUIET_PREFIX)
 
 
 def _row_body(dedup_key: str | None, body: str | None) -> str:
-    """A row's body as it is stored and as it is shown."""
-    key = dedup_key or ""
-    cap = MAX_UNDELIVERED_BODY_CHARS if key.startswith(_LONG_BODIES) else MAX_ALERT_BODY_CHARS
-    text = str(body or "").strip() if key.startswith(_BELL_ONLY) else flatten_body(body)
-    return text[:cap]
+    """A row's body as it is stored and as it is shown, in the markdown it was written in."""
+    bell_only = (dedup_key or "").startswith(_BELL_ONLY)
+    return _common.shortened(
+        str(body or "").strip(), MAX_BELL_ONLY_BODY_CHARS if bell_only else MAX_ALERT_BODY_CHARS)
+
+
+_LIST_LINE = re.compile(r"([-*+]|\d+[.)]) ")
+
+
+def _with_paragraphs(text: str) -> str:
+    """A `_BELL_ONLY` body stored while blank lines were still dropped, and which was
+    cut at `MAX_ALERT_BODY_CHARS` without a mark. One written since has a blank
+    line between its parts and comes back as it is."""
+    if "\n" not in text or "\n\n" in text:
+        return text
+    if len(text) == MAX_ALERT_BODY_CHARS:
+        text = text.rstrip() + "…"
+    out = ""
+    before = ""
+    for line in text.splitlines():
+        together = _LIST_LINE.match(before) and _LIST_LINE.match(line)
+        out += ("" if not out else "\n" if together else "\n\n") + line
+        before = line
+    return out
 
 
 def private_note_key(reference: str) -> str:
@@ -526,17 +538,18 @@ def write(
     """
     from istota.notifications.store import write_notification
 
+    kept = _row_body(dedup_key, body)
     # `object_type` and `object_id` go as None rather than being named on the
     # signature above, which is the same decision stated twice: this source has
     # no object to point at and a producer cannot supply one. `_common.row_kwargs`
     # offers no `link` parameter at all, for the reason the module docstring gives.
-    return write_notification(
+    result = write_notification(
         conn, user_id,
         **_common.row_kwargs(
             source=SOURCE,
             dedup_key=dedup_key,
             title=flatten(title)[:MAX_ALERT_TITLE_CHARS] or "Notice",
-            body=_row_body(dedup_key, body),
+            body=kept,
             severity=severity,
             actionable=actionable,
             params=params or {},
@@ -544,6 +557,8 @@ def write(
         ),
         push=push,
     )
+    pushed = flatten_body(kept)
+    return _common.pushing_only(result, pushed) if pushed != kept else result
 
 
 _MAIL_TITLE_CHARS = 200
@@ -715,15 +730,17 @@ def body_for(row: "NotificationRow") -> str:
     """What the panel shows under the title.
 
     Prefers the individual messages in `params` over the stored `body`, because
-    the deferred-alert producer collapses several of them onto one row and the
-    stored body is flattened for the push. The messages are the model's markdown.
+    the deferred-alert producer collapses several of them onto one row, and the
+    stored body is the bounded copy.
     """
     params = row.params if isinstance(row.params, dict) else {}
     messages = params.get("messages")
     if isinstance(messages, list) and messages:
         rendered = messages_text([str(m) for m in messages[:MAX_DEFERRED_ALERTS_PER_TASK]])
         if rendered:
-            return rendered[:MAX_ALERT_BODY_CHARS]
+            return _common.shortened(rendered, MAX_BELL_ONLY_BODY_CHARS)
+    if row.dedup_key.startswith(_BELL_ONLY):
+        return _with_paragraphs(_row_body(row.dedup_key, row.body))
     return _row_body(row.dedup_key, row.body)
 
 

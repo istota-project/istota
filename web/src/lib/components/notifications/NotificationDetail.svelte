@@ -18,7 +18,8 @@
    *
    * **The body is markdown, for every source, and drawn here alone**, through
    * `renderNotice`: raw HTML is shown as text, an image is a link, and a labelled
-   * link names where it goes, since a body can quote a stranger. The title is a
+   * link names where it goes, since a body can quote a stranger. The status note
+   * goes the same way, for the commands it names. The title is a
    * text node. A question of the bot's own comes as `approval` instead, drawn by
    * the chat card's `ApprovalText`.
    */
@@ -81,7 +82,9 @@
            conflates "this draft is mid-send" with "nobody registered this
            source", which are different things to tell someone. -->
       <div class="detail-note">
-        <Alert appearance="inline" variant="info">{item.status_note}</Alert>
+        <Alert appearance="inline" variant="info">
+          <div class="markdown">{@html renderNotice(item.status_note)}</div>
+        </Alert>
       </div>
     {/if}
     {#if isSafeActionPath(item.link)}
@@ -147,6 +150,15 @@
     color: var(--text-primary);
     font-size: var(--text-base);
     line-height: var(--leading-normal);
+  }
+
+  /* A list's own item margins would add to the space around the text. */
+  .detail-body > :global(:first-child > li:first-child) {
+    margin-top: 0;
+  }
+
+  .detail-body > :global(:last-child > li:last-child) {
+    margin-bottom: 0;
   }
 
   .detail-approval {

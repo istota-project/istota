@@ -84,14 +84,15 @@ RE_PAIR_STEPS = (
 #: What an operator does about an unreadable credential, shared by the alert
 #: and doctor so the two cannot give different instructions. Fix and restart
 #: first; a re-pair archives the directory and is only for a damaged file.
-CREDENTIAL_UNREADABLE_REMEDY = (
+_CREDENTIAL_UNREADABLE_STEPS = (
     "Check `sidecar.log` in the session directory for the error. If the "
-    "owner or mode of `creds.json` is wrong, fix it and restart the sidecar. "
+    "owner or mode of `creds.json` is wrong, fix it and restart the sidecar.",
     "Re-pair only if the file itself is empty or corrupt and "
     "`creds.json.bak` is not usable. "
     + RE_PAIR_STEPS
-    + " Then remove the old entry from the Linked Devices screen."
+    + " Then remove the old entry from the Linked Devices screen.",
 )
+CREDENTIAL_UNREADABLE_REMEDY = " ".join(_CREDENTIAL_UNREADABLE_STEPS)
 
 #: The replaced-connection alerts (ISSUE-553). Keys and titles of their own,
 #: since the condition is not an unlinked device: the device is linked and
@@ -400,14 +401,14 @@ def _alert_body(reason: str) -> str:
         # The device is still linked on WhatsApp's side; it is the local copy
         # of the credential that cannot be read (ISSUE-552). A permission or
         # ownership error reads the same from here, so the check comes first.
-        return (
+        return "\n\n".join((
             "The saved WhatsApp credential cannot be read, so every WhatsApp "
-            "send is refused and nothing is opened until it is repaired. "
-            + CREDENTIAL_UNREADABLE_REMEDY
-        )
+            "send is refused and nothing is opened until it is repaired.",
+            *_CREDENTIAL_UNREADABLE_STEPS,
+        ))
     return (
         f"The WhatsApp device link ended ({_slug(reason, fallback='unknown')}), so every "
-        "WhatsApp send is refused until the session is paired again. "
+        "WhatsApp send is refused until the session is paired again.\n\n"
         + RE_PAIR_STEPS
     )
 

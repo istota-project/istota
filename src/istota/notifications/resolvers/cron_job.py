@@ -127,6 +127,10 @@ _NAME_CHARS = 80
 MODULE_JOB_PREFIX = "_module."
 
 
+# What a cron expression never holds. `flatten` is no use here: it takes the `*`.
+_NOT_CRON = re.compile(r"[^0-9A-Za-z*,/\- ]")
+
+
 def dedup_key(job_id: int | str) -> str:
     """``job:{id}``.
 
@@ -168,19 +172,19 @@ def body_for(job_name: str, cron_expression: str, last_error: str | None) -> str
     from istota.confirmations import flatten
 
     name = flatten(job_name or "")[:_NAME_CHARS] or "the job"
-    cron = flatten(cron_expression or "")[:_NAME_CHARS]
+    cron = _NOT_CRON.sub("", cron_expression or "").strip()[:_NAME_CHARS]
     error = flatten(last_error or "")[:_ERROR_CHARS]
     tail = f"Last error: {error}" if error else "No error text was recorded."
 
     if is_module_job(job_name or ""):
         lead = f"'{name}' failed on every attempt"
-        lead += f" on its {cron} schedule." if cron else "."
-        # `note_for` is the single spelling of the retry sentence and the verb;
-        # the panel gets it again as `status_note`, which is harmless.
+        lead += f" on its schedule, `{cron}`." if cron else "."
+        # `note_for` is the single spelling of the retry sentence and the verb.
+        # The panel shows this body, so the module view has no `status_note`.
         return f"{lead}\n\n{tail}\n\n{note_for(job_name)}"
 
     lead = f"'{name}' failed on every attempt and will not run again"
-    lead += f" on its {cron} schedule." if cron else "."
+    lead += f" on its schedule, `{cron}`." if cron else "."
     return f"{lead}\n\n{tail}"
 
 
@@ -469,7 +473,6 @@ class CronJobResolver:
                 title=row.title,
                 body=row.body,
                 severity=row.severity,
-                status_note=note_for(job.name),
             )
 
         if job.auto_disabled_at is None:

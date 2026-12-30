@@ -58,7 +58,7 @@ HELD_STATUS = "pending_confirmation"
 
 # How much of the gate's own message survives into the notification body. The
 # title already carries the one-line label; this is the rest of what was asked.
-_BODY_CHARS = 400
+_BODY_CHARS = 1000
 # A flagged hold's body is fixed words plus one address and the answer line, and
 # its command has to arrive whole, so it takes neither that cap nor the label rule.
 _FLAGGED_BODY_CHARS = 1000
@@ -126,7 +126,7 @@ def body_for(confirmation_prompt: str | None) -> str:
     """
     from .task_alert import flatten_body
 
-    return flatten_body(confirmation_prompt)[:_BODY_CHARS]
+    return _common.shortened(flatten_body(confirmation_prompt), _BODY_CHARS)
 
 
 def approval_for(
@@ -202,7 +202,7 @@ def flagged_body(text: str | None) -> str:
     prompt: that prompt stays neutral because it reaches the model on a re-run."""
     from .task_alert import flatten_body
 
-    return flatten_body(text)[:_FLAGGED_BODY_CHARS]
+    return _common.shortened(flatten_body(text), _FLAGGED_BODY_CHARS)
 
 
 def write(
@@ -277,7 +277,8 @@ def _title(conn, row: "NotificationRow", task) -> str:
     """The title the row was stored with, so the bell names what the push did."""
     from istota.confirmations import describe
 
-    return row.title or describe(conn, task)
+    title = row.title or describe(conn, task)
+    return title[:1].upper() + title[1:]
 
 
 _TEXT_SURFACE_LABELS = {"sms": "SMS", "whatsapp": "WhatsApp"}
@@ -384,6 +385,7 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
     """
     from istota import confirmations
     from istota.notifications.sources import NotificationAction, NotificationView
+    from istota.lib.untrusted import quoted_for_a_person
     from istota.rooms.private_replies import preview_rooms
 
     request = confirmations.held_request(conn, task)
@@ -414,7 +416,7 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
     else:
         body = f"For {label}. You approve exactly the preview below."
         if lines:
-            body += "\n\n" + _common.md_quote(preview)
+            body += "\n\n" + _common.md_quote(quoted_for_a_person(preview))
         digest = confirmations.preview_confirm_digest(conn, task)
         if digest is not None:
             actions.append(NotificationAction(
