@@ -175,7 +175,7 @@ class TestTheHandover:
         await web.run("alice")
         resp = await web.put("carol", {"run": True})
         assert resp.status_code == 403
-        assert "Only an owner of group 'fam'" in resp.json()["error"]
+        assert 'Only an owner of the group "Family"' in resp.json()["error"]
         assert _who_runs(config, linked) == (None, "alice")
 
     async def test_a_database_that_fails_can_be_tried_again(

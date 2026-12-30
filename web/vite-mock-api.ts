@@ -12539,7 +12539,8 @@ function mockGroupRoomManagedBy(room: MockChatRoom) {
 /** `groups.rooms.owner_settings_refusal`. */
 function mockGroupOwnerRefusal(groupId: string | null | undefined): string | null {
   if (groupId && mockIsGroupOwner(groupId)) return null;
-  return `Only an owner of group '${groupId || 'its group'}' can change this room's settings.`;
+  const name = groupId ? `the group "${mockGroupOf(groupId).display_name}"` : 'its group';
+  return `Only an owner of ${name} can change this room's settings.`;
 }
 
 /** `groups.rooms.managed_refusal`: the 409 body for a membership change. */

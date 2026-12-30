@@ -111,7 +111,7 @@ it('serves a group room the caller does not own, locked to the group', async () 
   const club = chat.find((r: any) => r.managed_by?.group_id === 'reading-circle');
   expect(club.managed_by).toMatchObject({ display_name: 'Reading circle', is_owner: false });
   expect(club.policy.settings_refusal).toBe(
-    "Only an owner of group 'reading-circle' can change this room's settings.",
+    `Only an owner of the group "Reading circle" can change this room's settings.`,
   );
 
   const members = (await request('GET', `/chat/rooms/${club.id}/members`)).body;

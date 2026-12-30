@@ -135,7 +135,7 @@ def _say(config, conn, user, text):
         surface="web", conn=conn)).text or ""
 
 
-OWNERS_ONLY = "Only an owner of group 'fam'"
+OWNERS_ONLY = 'Only an owner of the group "Family"'
 HOST_ONLY = "Only this room's host"
 
 COMMANDS = [

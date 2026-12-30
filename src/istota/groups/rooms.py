@@ -182,8 +182,15 @@ def owner_settings_refusal(
     if room.group_id and db.is_group_owner(conn, room.group_id, user_id) and (
             db.is_group_owned_room(room) or user_id in governing_owners(conn, room)):
         return None
-    group = room.group_id or "its group"
-    return f"Only an owner of group '{group}' can change this room's settings."
+    return f"Only an owner of {_named(conn, room)} can change this room's settings."
+
+
+def _named(conn: sqlite3.Connection, room: db.Room) -> str:
+    """The room's group as a refusal names it."""
+    from istota.groups.room_notice import group_name
+
+    name = group_name(conn, room.group_id)
+    return f'the group "{name}"' if name else "its group"
 
 
 # ---------------------------------------------------------------------------
@@ -276,16 +283,16 @@ def handover_refusal(
         if user_id != host:
             return 403, _host_or_claim(host, "offer it to the group")
         if not (handed_over or db.is_group_member(conn, room.group_id or "", user_id)):
-            return 409, f"You are not in the group '{room.group_id}', so you cannot offer it a room."
+            return 409, f"You are not in {_named(conn, room)}, so you cannot offer it a room."
         return None
     if not handed_over and open_offer(conn, room) is None:
         return 409, _host_or_claim(host, "offer it to the group")
     if not owner:
-        return 403, f"Only an owner of group '{room.group_id}' who is in this room can accept it."
+        return 403, f"Only an owner of {_named(conn, room)} who is in this room can accept it."
     if handed_over:
         return None
     if not db.is_group_member(conn, room.group_id or "", host or ""):
-        return 409, (f"This room's host ({host}) is not in the group '{room.group_id}' any "
+        return 409, (f"This room's host ({host}) is not in {_named(conn, room)} any "
                      "more, so the offer does not count.")
     return None
 
