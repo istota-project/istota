@@ -2041,7 +2041,8 @@
     "take-a-devbox-away",
     "check-that-it-worked",
     "related",
-    "build-javascript-projects-without-a-devbox"
+    "build-javascript-projects-without-a-devbox",
+    "change-how-much-disk-a-devbox-may-use"
   ],
   "/how-to/operate/run-the-browser-container/": [
     "turn-it-on",

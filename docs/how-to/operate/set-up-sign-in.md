@@ -46,7 +46,7 @@ A user with an address can sign in with a password, or with a six-digit code tha
 A password can be guessed, reused or phished. To ask for an emailed code after it in every browser that the user has not signed in from:
 
 1. Check that mail arrives: sign in once with "Email code".
-2. Set this in `config.toml`, and run `sudo istota-stack apply`:
+2. Set this in `config.toml`, then run `sudo istota-stack down` and `sudo istota-stack up`:
 
    ```toml
    [web]

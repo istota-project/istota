@@ -201,9 +201,13 @@ A Linux container for each listed user, in which the bot installs packages and b
 | `mem_limit` | `"4g"` | Memory of one container |
 | `cpus` | `2.0` | CPUs of one container |
 | `pids_limit` | `512` | Processes of one container |
+| `disk_limit` | `"25%"` | What one user's home volume and repositories may take together: a percentage of the machine's disk, or a size such as `"20g"`. `"0"` is no limit |
+| `disk_min_free` | `"10%"` | Free space on the machine's disk below which devbox commands are stopped, in the same form. `"0"` is no limit |
 | `log_max_size` | `"10m"` | Size at which a container's log rotates |
 | `log_max_file` | `3` | Log files kept per container |
 | `network_subnet` | `"172.30.0.0/24"` | The network of the devboxes. The machine drops traffic from this range to metadata, link-local, RFC 1918 and CGNAT addresses, so both must name the same range |
+
+The two disk limits stop a running command. They delete nothing. The server in the container checks them while a command runs, and stops every command in that container at once, because nothing says which of them wrote the files. A command that starts over a limit may add 256 MB, so one that frees space can run. Each command may, so several in a row can go further over. A very fast write can pass `disk_limit` before it is measured. What `sudo apt install` puts outside the home counts only toward `disk_min_free`. The limits guard against accidents: a program that is root in the container can switch them off.
 
 The container runs with Docker's default capabilities. The egress rules above limit ordinary programs, not a determined attacker who is root in the container. See [the development container](../../explanation/security.md#the-development-container).
 

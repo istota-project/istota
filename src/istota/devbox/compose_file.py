@@ -254,6 +254,8 @@ def build_document(config, state_dir: str | None = None) -> dict:
                 "ISTOTA_EXEC_SOCKET": f"{DEVBOX_EXEC_DIR}/exec.sock",
                 "ISTOTA_EXEC_REPOS_ROOT": str(user_repos),
                 "ISTOTA_EXEC_IDLE_TIMEOUT_SECONDS": str(dev.container.idle_timeout_seconds),
+                "ISTOTA_EXEC_DISK_LIMIT": devbox.disk_limit,
+                "ISTOTA_EXEC_DISK_MIN_FREE": devbox.disk_min_free,
                 "CARGO_HOME": f"{DEVBOX_HOME}/.cargo",
                 "GOMODCACHE": f"{DEVBOX_HOME}/go/pkg/mod",
                 "UV_PYTHON_INSTALL_DIR": f"{DEVBOX_HOME}/.uv-python",

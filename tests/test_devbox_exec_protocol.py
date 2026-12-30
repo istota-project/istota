@@ -471,3 +471,17 @@ class TestVendoredCopy:
         source = CANONICAL.read_text()
         assert "\nfrom istota" not in source
         assert "\nimport istota" not in source
+
+
+class TestDiskAmounts:
+    @pytest.mark.parametrize("text,expected", [
+        ("25%", 250), ("12.5%", 125), ("100%", 1000), ("0", 0), ("0%", 0),
+        ("2k", 2048), ("1.5G", 3 * 1024**3 // 2), (" 20g ", 20 * 1024**3),
+    ])
+    def test_a_share_of_the_disk_or_a_size(self, text, expected):
+        assert p.disk_amount_bytes(text, 1000) == expected
+
+    @pytest.mark.parametrize("text", ["", "20", "101%", "-5%", "20 gb", "lots", "nan%", "%", "g"])
+    def test_anything_else_is_refused(self, text):
+        with pytest.raises(ValueError):
+            p.disk_amount_bytes(text, 1000)

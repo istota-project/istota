@@ -9,7 +9,7 @@ This guide shows you how to give a user a devbox, a Linux container of their own
 ## Before you start
 
 - Turn on the developer skill, in `config.toml` or in the terminal setup (`istota-stack setup --force`). Setup also writes the directories the devboxes need, but it resets every setting it does not ask about, and it only writes files. [Go through setup again](manage-the-stack.md#go-through-setup-again) says what that resets and how to finish.
-- Decide who gets one. Each devbox may use up to 4 GB of memory and two CPUs, unless [`[devbox]`](../../reference/configuration/integrations.md#devbox) says otherwise.
+- Decide who gets one. Each devbox may use up to 4 GB of memory, two CPUs and a quarter of the machine's disk, unless [`[devbox]`](../../reference/configuration/integrations.md#devbox) says otherwise.
 
 ## Give a user a devbox
 
@@ -56,6 +56,22 @@ sudo istota-stack update vX.Y.Z    # the release you run now, as above
 ```
 
 `INSTALL_NODE=0` keeps Node.js out, and an empty value goes back to the rule above. In the Mac app's VM, run `istota-stack local-layers` in place of `update`.
+
+## Change how much disk a devbox may use
+
+A command in a devbox is stopped when the user's home volume and repositories pass a quarter of the disk, or when less than a tenth of the disk is free. The bot then says that it ran out of space.
+
+1. Set other limits in `config.toml`, as a percentage of the disk or as a size:
+
+   ```toml
+   [devbox]
+   disk_limit = "40g"
+   disk_min_free = "5%"
+   ```
+
+2. Run the same `update` as when you [gave the user the devbox](#give-a-user-a-devbox). It starts the devboxes again, which ends what runs in them.
+
+Lowering a limit deletes nothing. A user who is over it can still run commands that free space.
 
 ## If the network range is taken
 

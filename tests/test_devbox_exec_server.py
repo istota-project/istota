@@ -209,6 +209,7 @@ def _start_server(
     kill_grace: float | None = None,
     drain_grace: float | None = None,
     env: dict[str, str] | None = None,
+    extra: list[str] | None = None,
 ) -> Server:
     # A Unix socket path is capped at ~104 bytes on darwin, and pytest's tmp_path
     # is long enough to blow through that once a class and test name are in it.
@@ -240,6 +241,7 @@ def _start_server(
         argv += ["--kill-grace-seconds", str(kill_grace)]
     if drain_grace is not None:
         argv += ["--drain-grace-seconds", str(drain_grace)]
+    argv += extra or []
 
     log = base / "server.log"
     child_env = dict(os.environ)
@@ -2249,3 +2251,200 @@ def test_emptying_a_directory_removes_entries_and_follows_no_link(tmp_path):
     assert module.empty_directory(str(home)) == []
     assert list(home.iterdir()) == []
     assert (outside / "precious").exists()
+
+
+# --------------------------------------------------------------------------- #
+# The disk limits
+# --------------------------------------------------------------------------- #
+
+
+def _serve_module():
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+
+    loader = SourceFileLoader("istota_exec_serve_under_test", str(SERVER))
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+MB = 1024 * 1024
+
+
+class _FakeDisk:
+    """A disk whose fullness and `du` the test sets, and a clock it moves."""
+
+    def __init__(self, total=1000 * MB, used=100 * MB, box=0):
+        self.total, self.used, self.box = total, used, box
+        self.now = 1000.0
+        self.measured = 0
+
+    def sample(self, paths):
+        return self.total, self.total - self.used, self.used
+
+    async def measure(self, paths):
+        self.measured += 1
+        return self.box
+
+    def write(self, count):
+        self.used += count
+        self.box += count
+
+
+def _guard(disk, **kwargs):
+    kwargs.setdefault("slack", 10 * MB)
+    return _serve_module().DiskGuard(
+        ["/home/dev", "/data/repos/alice"],
+        sample=disk.sample, measure=disk.measure, clock=lambda: disk.now, **kwargs,
+    )
+
+
+async def _verdict(disk, guard, ticket):
+    """What the guard says once a due measurement has had time to land."""
+    for _ in range(3):
+        disk.now += 100
+        reason = guard.check(ticket)
+        if reason:
+            return reason
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    return None
+
+
+class TestTheDiskLimit:
+    async def test_a_command_that_passes_the_limit_is_stopped(self):
+        disk = _FakeDisk(box=200 * MB)
+        guard = _guard(disk, limit="25%", min_free="0")
+        ticket = guard.ticket()
+        assert await _verdict(disk, guard, ticket) is None
+        disk.write(100 * MB)
+        assert await _verdict(disk, guard, ticket) == "disk_limit"
+        note = guard.explain("disk_limit")
+        assert "/data/repos/alice" in note and "[devbox] disk_limit" in note
+
+    async def test_a_command_started_over_the_limit_may_still_clean_up(self):
+        """Killing it would leave no way to get back under the limit."""
+        disk = _FakeDisk(box=400 * MB)
+        guard = _guard(disk, limit="25%", min_free="0")
+        ticket = guard.ticket()
+        disk.write(5 * MB)
+        assert await _verdict(disk, guard, ticket) is None
+        disk.write(-200 * MB)
+        assert await _verdict(disk, guard, ticket) is None
+        assert await _verdict(disk, guard, guard.ticket()) is None
+
+    async def test_but_not_go_on_filling_it(self):
+        disk = _FakeDisk(box=400 * MB)
+        guard = _guard(disk, limit="25%", min_free="0")
+        ticket = guard.ticket()
+        assert await _verdict(disk, guard, ticket) is None
+        disk.write(20 * MB)
+        assert await _verdict(disk, guard, ticket) == "disk_limit"
+
+    async def test_growth_elsewhere_on_the_disk_is_not_the_boxs(self):
+        disk = _FakeDisk(box=200 * MB)
+        guard = _guard(disk, limit="25%", min_free="0")
+        ticket = guard.ticket()
+        disk.used += 300 * MB
+        assert await _verdict(disk, guard, ticket) is None
+
+    async def test_growth_elsewhere_while_idle_does_not_raise_the_limit(self):
+        disk = _FakeDisk(box=200 * MB)
+        guard = _guard(disk, limit="25%", min_free="0")
+        assert await _verdict(disk, guard, guard.ticket()) is None
+        disk.used += 300 * MB
+        ticket = guard.ticket()
+        disk.write(200 * MB)
+        assert await _verdict(disk, guard, ticket) == "disk_limit"
+
+    async def test_a_finished_cleanup_does_not_leave_its_old_allowance(self):
+        disk = _FakeDisk(used=500 * MB, box=450 * MB)
+        guard = _guard(disk, limit="25%", min_free="0")
+        assert await _verdict(disk, guard, guard.ticket()) is None
+        disk.write(-400 * MB)
+        ticket = guard.ticket()
+        disk.write(380 * MB)
+        assert await _verdict(disk, guard, ticket) == "disk_limit"
+
+    async def test_a_cleanup_survives_space_freed_elsewhere(self):
+        disk = _FakeDisk(used=500 * MB, box=240 * MB)
+        guard = _guard(disk, limit="25%", min_free="0")
+        assert await _verdict(disk, guard, guard.ticket()) is None
+        disk.write(60 * MB)
+        disk.used -= 100 * MB
+        ticket = guard.ticket()
+        disk.write(-5 * MB)
+        assert await _verdict(disk, guard, ticket) is None
+
+    async def test_a_stale_number_says_that_it_is(self):
+        disk = _FakeDisk(used=500 * MB, box=450 * MB)
+        guard = _guard(disk, limit="25%", min_free="0")
+        assert await _verdict(disk, guard, guard.ticket()) is None
+        disk.now += 100
+        disk.write(-400 * MB)
+        report = guard.report()
+        assert report["used_bytes"] == 450 * MB
+        assert report["used_bytes_age_seconds"] >= 100 and report["measuring"] is True
+
+    async def test_a_quiet_command_costs_one_measurement(self):
+        disk = _FakeDisk(box=20 * MB)
+        guard = _guard(disk, limit="25%", min_free="0", max_age=10_000)
+        ticket = guard.ticket()
+        for _ in range(10):
+            assert await _verdict(disk, guard, ticket) is None
+        assert disk.measured == 1
+
+
+class TestTheFreeSpaceFloor:
+    async def test_a_command_that_takes_the_disk_below_the_floor_is_stopped(self):
+        disk = _FakeDisk(used=850 * MB)
+        guard = _guard(disk, limit="0", min_free="10%")
+        ticket = guard.ticket()
+        assert await _verdict(disk, guard, ticket) is None
+        disk.write(60 * MB)
+        assert await _verdict(disk, guard, ticket) == "disk_min_free"
+        assert "[devbox] disk_min_free" in guard.explain("disk_min_free")
+        assert disk.measured == 0, "the floor needs no du"
+
+    async def test_a_command_started_below_the_floor_may_still_clean_up(self):
+        disk = _FakeDisk(used=950 * MB)
+        guard = _guard(disk, limit="0", min_free="10%")
+        ticket = guard.ticket()
+        disk.write(5 * MB)
+        assert await _verdict(disk, guard, ticket) is None
+        disk.write(20 * MB)
+        assert await _verdict(disk, guard, ticket) == "disk_min_free"
+
+
+class TestTheDiskLimitThroughTheServer:
+    def test_the_command_is_killed_and_the_frame_says_why(self, server_factory):
+        server = server_factory(extra=[
+            "--disk-limit", "2m", "--disk-min-free", "0",
+            "--disk-slack-bytes", "0", "--disk-max-age-seconds", "0.1",
+        ])
+        # It goes on writing: the real disk is shared, and space freed elsewhere
+        # at the wrong moment hides a single write.
+        result = server.run(
+            shell="for i in $(seq 60); do head -c 4000000 /dev/urandom >> big; sleep 0.2; done",
+            cwd=str(server.repos),
+        )
+        assert result.terminal["reason"] == "disk_limit"
+        assert result.terminal["signal"] == "SIGKILL"
+        assert "disk_limit" in result.terminal["note"]
+        # The way out: the next command starts over the limit and frees space.
+        assert server.run(shell="rm big", cwd=str(server.repos)).terminal["exit_code"] == 0
+
+    def test_stat_reports_the_limits(self, server_factory):
+        server = server_factory(extra=["--disk-limit", "2g", "--disk-min-free", "1g"])
+        with server.connect() as conn:
+            conn.send(encode_stat_request())
+            assert conn.read_ack()["status"] == "ok"
+            disk = conn.collect().controls[0]["disk"]
+        assert disk["limit_bytes"] == 2 * 1024**3
+        assert disk["min_free_bytes"] == 1024**3
+        assert disk["free_bytes"] > 0
+
+    def test_a_value_it_cannot_read_is_the_default_and_not_a_dead_box(self, server_factory):
+        server = server_factory(extra=["--disk-limit", "lots"])
+        assert server.run(shell="true", cwd=str(server.repos)).terminal["exit_code"] == 0
+        assert "lots" in server.log_text()

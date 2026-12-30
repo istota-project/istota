@@ -35,6 +35,11 @@ from .config_mapper import (
     report_problem,
     report_unknown,
 )
+from istota.devbox.exec_protocol import (
+    DEFAULT_DISK_LIMIT,
+    DEFAULT_DISK_MIN_FREE,
+    disk_amount_bytes,
+)
 from istota.llm.providers import (
     BUILTIN_PROVIDERS,
     CLI_AUTH_MODES,
@@ -877,6 +882,12 @@ class DevboxConfig:
     mem_limit: str = "4g"
     cpus: float = 2.0
     pids_limit: int = 512
+    # Kept by the exec server, which stops a command that passes one: Docker has
+    # no disk limit on ext4. A percentage of the machine's disk, or a size such
+    # as "20g"; "0" is off. `disk_limit` is one box's home and repositories,
+    # `disk_min_free` what the disk itself keeps free of every box's commands.
+    disk_limit: str = DEFAULT_DISK_LIMIT
+    disk_min_free: str = DEFAULT_DISK_MIN_FREE
     log_max_size: str = "10m"
     log_max_file: int = 3
     # The devbox network's fixed subnet. The VM's egress unit
@@ -5972,6 +5983,21 @@ def _positive_float(raw: object, key: str) -> object:
     return value
 
 
+def _disk_amount(raw: object, key: str) -> object:
+    """A percentage of the disk or a size, as `exec_protocol.disk_amount_bytes` reads it."""
+    text = str(raw) if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
+    try:
+        disk_amount_bytes(text, 0)
+    except ValueError:
+        report_problem(
+            "discarded", key_path(key),
+            '[config] %s=%s is not a percentage such as "25%%" or a size such as "20g"; '
+            "keeping the default", key, Value(raw),
+        )
+        return _KEEP
+    return text
+
+
 def _at_least(minimum: int) -> Hook:
     """A hook for an integer with a floor: below it is raised to it, with a problem.
 
@@ -6782,6 +6808,8 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     # meant to be.
     "developer.forge_cli_extra_denied": lambda raw, key: _forge_cli_list(raw, key),
     "developer.forge_cli_permit": lambda raw, key: _forge_cli_list(raw, key),
+    "devbox.disk_limit": _disk_amount,
+    "devbox.disk_min_free": _disk_amount,
     "developer.review": _review_section,
     # Zero files would make the reviewer text-only by configuration.
     "developer.review.file_budget": _positive_int,

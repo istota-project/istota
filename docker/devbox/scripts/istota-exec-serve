@@ -136,6 +136,8 @@ from istota_devbox_exec_protocol import (  # noqa: E402
     ACTION_STAT,
     ACTION_WRITE_FILE,
     CHUNK_BYTES,
+    DEFAULT_DISK_LIMIT,
+    DEFAULT_DISK_MIN_FREE,
     ERR_BAD_REQUEST,
     ERR_COMMAND_NOT_FOUND,
     ERR_INTERNAL,
@@ -155,6 +157,7 @@ from istota_devbox_exec_protocol import (  # noqa: E402
     ProtocolError,
     decode_control,
     decode_request,
+    disk_amount_bytes,
     encode_ack_error,
     encode_ack_ok,
     encode_control,
@@ -194,6 +197,17 @@ REAP_TIMEOUT_SECONDS = 30.0
 # How long a command may wait for the user's commit name and email. It is paid
 # in full only where the daemon accepts a connection and does not answer.
 IDENTITY_TIMEOUT_SECONDS = 2.0
+
+# What a command may still add once the box is over a disk limit. Room for a
+# cleanup to write its own files, and small enough that filling on is stopped.
+DISK_SLACK_BYTES = 256 * 1024 * 1024
+
+# How old a measurement may get while a command runs, whatever the disk says.
+DISK_MAX_AGE_SECONDS = 120.0
+
+DISK_SAMPLE_SECONDS = 0.5
+DISK_MIN_GAP_SECONDS = 1.0
+DISK_MEASURE_TIMEOUT_SECONDS = 600.0
 
 # Refused on the file verbs whatever the roots say, each with its own message.
 REFUSED_BY_NAME = ("/run/istota-cred", "/run/istota-exec")
@@ -741,6 +755,219 @@ def terminal_frame(returncode: int | None, started: float, reason: str | None) -
     return body
 
 
+def sample_disk(paths: list[str]) -> tuple[int, int, int]:
+    """Total, free and used bytes of the disks under ``paths``, each disk once.
+
+    Total and free are the smallest of them, since that one fills first.
+    """
+    disks = {}
+    for path in paths:
+        with contextlib.suppress(OSError):
+            disks[os.stat(path).st_dev] = os.statvfs(path)
+    if not disks:
+        return 0, 0, 0
+    return (
+        min(d.f_blocks * d.f_frsize for d in disks.values()),
+        min(d.f_bavail * d.f_frsize for d in disks.values()),
+        sum((d.f_blocks - d.f_bfree) * d.f_frsize for d in disks.values()),
+    )
+
+
+async def measure_usage(paths: list[str]) -> int | None:
+    """What the files under ``paths`` take on disk, or None when it is unknown.
+
+    One `du` for all of them, so a file hardlinked between the package cache and
+    a virtualenv counts once. It exits 1 over a file that went away under it and
+    still prints its totals.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        "nice", "-n", "19", "du", "-skx", "--", *paths,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        out, _ = await asyncio.wait_for(
+            proc.communicate(), DISK_MEASURE_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError:
+        return None
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+    sizes = [line.split(b"\t", 1)[0].strip() for line in out.splitlines()]
+    sizes = [int(size) for size in sizes if size.isdigit()]
+    return sum(sizes) * 1024 if sizes else None
+
+
+def _gb(count: int) -> str:
+    return f"{count / 1024**3:.1f} GB"
+
+
+class _DiskTicket:
+    """What one command found when it started."""
+
+    def __init__(self, at: float, free: int, used: int) -> None:
+        self.at = at
+        self.free = free
+        self.used = used
+        # What the box held then. None until a measurement begun since says:
+        # an older one cannot tell the box's writes from the rest of the disk's.
+        self.box: int | None = None
+
+
+class DiskGuard:
+    """Stops a command that fills the disk, through two limits.
+
+    ``limit`` is what this box's home and repositories may hold, and takes a
+    `du` to know. ``min_free`` is what the disk itself must keep free, which one
+    system call answers, so it is what catches a write too fast for the `du`.
+
+    A command that starts over either limit is stopped only when it adds
+    ``slack`` more: it may be the one that frees the space. Nothing says which
+    command wrote the bytes, so every command running past a limit is stopped.
+
+    This is a guard against accidents. ``dev`` is root in here and could stop
+    this process.
+    """
+
+    def __init__(
+        self,
+        paths: list[str],
+        *,
+        limit: str = DEFAULT_DISK_LIMIT,
+        min_free: str = DEFAULT_DISK_MIN_FREE,
+        slack: int = DISK_SLACK_BYTES,
+        max_age: float = DISK_MAX_AGE_SECONDS,
+        sample=sample_disk,
+        measure=measure_usage,
+        clock=time.monotonic,
+    ) -> None:
+        self.paths = paths
+        self.slack = slack
+        self.max_age = max_age
+        self._sample_disk = sample
+        self._measure = measure
+        self._clock = clock
+        self.total, self.free, self.used = sample(paths)
+        self._sampled_at = clock()
+        self.limit = self._amount("--disk-limit", limit, DEFAULT_DISK_LIMIT)
+        self.min_free = self._amount("--disk-min-free", min_free, DEFAULT_DISK_MIN_FREE)
+        self.box: int | None = None
+        # The disk's used bytes, and the time, when the last measurement began.
+        self._used_then = self.used
+        self._measured_at: float | None = None
+        self._next_measure_at = 0.0
+        self._task: asyncio.Future | None = None
+
+    def _amount(self, name: str, text: str, default: str) -> int:
+        # The default and not an exit: the supervisor would start this process
+        # again and again, and the box would answer nothing.
+        try:
+            return disk_amount_bytes(text, self.total)
+        except ValueError as e:
+            logger.error("%s: %s; using %s", name, e, default)
+            return disk_amount_bytes(default, self.total)
+
+    def ticket(self) -> _DiskTicket:
+        self._sample()
+        return _DiskTicket(self._sampled_at, self.free, self.used)
+
+    def check(self, ticket: _DiskTicket) -> str | None:
+        """The reason to stop this command, or None. Never blocks."""
+        if self._clock() - self._sampled_at >= DISK_SAMPLE_SECONDS:
+            self._sample()
+        if self.min_free and self.free < min(self.min_free, ticket.free - self.slack):
+            return "disk_min_free"
+        if not self.limit:
+            return None
+        self.refresh()
+        if self.box is None or self._measured_at is None or self._measured_at <= ticket.at:
+            return None
+        if ticket.box is None:
+            ticket.box = max(0, self.box - max(0, self._used_then - ticket.used))
+        if self.box > max(self.limit, ticket.box + self.slack):
+            return "disk_limit"
+        return None
+
+    def refresh(self) -> None:
+        """Start a measurement if one is due."""
+        now = self._clock()
+        if not self.limit or self._task is not None or now < self._next_measure_at:
+            return
+        if self.box is not None and self._measured_at is not None:
+            grown = self.used - self._used_then
+            if (
+                now - self._measured_at < self.max_age
+                and abs(grown) < self.slack
+                and self.box + max(0, grown) <= self.limit
+            ):
+                return
+        self._task = asyncio.ensure_future(self._run_measure())
+
+    async def _run_measure(self) -> None:
+        started, used = self._clock(), self.used
+        try:
+            box = await self._measure(self.paths)
+        except OSError as e:
+            logger.warning("could not measure the box's disk usage: %s", e)
+            box = None
+        finally:
+            self._task = None
+            now = self._clock()
+            # At most a fifth of the time goes to measuring.
+            self._next_measure_at = now + max(DISK_MIN_GAP_SECONDS, 4 * (now - started))
+        if box is None:
+            logger.warning("no disk usage from du; disk_limit holds nothing back until there is")
+        else:
+            self.box, self._used_then, self._measured_at = box, used, started
+
+    def _sample(self) -> None:
+        _, self.free, self.used = self._sample_disk(self.paths)
+        self._sampled_at = self._clock()
+
+    def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+
+    def explain(self, reason: str) -> str:
+        if reason == "disk_limit":
+            what = (
+                f"{' and '.join(self.paths)} hold {_gb(self.box or 0)} together and may "
+                f"hold {_gb(self.limit)} ([devbox] disk_limit)"
+            )
+        else:
+            what = (
+                f"the machine's disk has {_gb(self.free)} free, and devbox commands stop "
+                f"below {_gb(self.min_free)} ([devbox] disk_min_free)"
+            )
+        return (
+            f"stopped for disk space: {what}. What the command wrote is still there. "
+            "Commands that free space still run: delete build output, caches or "
+            "worktrees nobody needs, then try again."
+        )
+
+    def report(self) -> dict:
+        """For `stat`. ``used_bytes`` is the last measurement, null before one.
+
+        ``measuring`` says a newer one is on its way, which asking starts.
+        """
+        self._sample()
+        self.refresh()
+        return {
+            "used_bytes": self.box if self.limit else None,
+            "used_bytes_age_seconds": (
+                None if self._measured_at is None
+                else int(self._clock() - self._measured_at)
+            ),
+            "measuring": self._task is not None,
+            "limit_bytes": self.limit or None,
+            "free_bytes": self.free,
+            "min_free_bytes": self.min_free or None,
+        }
+
+
 class _GroupHandle:
     """One exec's claim on a process group, so two paths can release it once.
 
@@ -810,8 +1037,10 @@ class ExecServer:
         kill_grace: float = KILL_GRACE_SECONDS,
         drain_grace: float = DRAIN_GRACE_SECONDS,
         reaper: ReaperLink | None = None,
+        disk: DiskGuard | None = None,
     ) -> None:
         self.roots = roots
+        self.disk = disk if disk is not None else DiskGuard([roots.home, roots.repos_root])
         self.idle_timeout = idle_timeout
         self.kill_grace = kill_grace
         self.drain_grace = drain_grace
@@ -960,6 +1189,7 @@ class ExecServer:
             # the backstop that outlives it — answered both without a hint.
             "process_groups": len(self.live_groups),
             "reaper": self.reaper.healthy,
+            "disk": self.disk.report(),
         }
 
     async def _read_request_line(self, reader: asyncio.StreamReader) -> bytes | None:
@@ -1008,6 +1238,7 @@ class ExecServer:
         else:
             argv = list(request["argv"])
 
+        ticket = self.disk.ticket()
         started = time.monotonic()
         try:
             # start_new_session makes the child a session and process-group
@@ -1044,7 +1275,7 @@ class ExecServer:
         handle = _GroupHandle(pgid)
         try:
             await self._run_exec(
-                request, reader, conn, proc, handle, argv, cwd, started
+                request, reader, conn, proc, handle, argv, cwd, started, ticket
             )
         finally:
             # Every exit path, including the acknowledgement failing against a
@@ -1083,6 +1314,7 @@ class ExecServer:
         argv: list[str],
         cwd: str,
         started: float,
+        ticket: _DiskTicket,
     ) -> None:
         pgid = handle.pgid
         # Only now, after the path checks and a successful spawn. An `ok` means
@@ -1127,7 +1359,8 @@ class ExecServer:
         tasks = (out_task, err_task, in_task, wait_task, disc_task)
 
         reason = await self._await_command(
-            proc, wait_task, disc_task, started, float(request["timeout"]), activity
+            proc, wait_task, disc_task, started, float(request["timeout"]), activity,
+            ticket,
         )
 
         if reason == "disconnect" and not input_errors:
@@ -1184,6 +1417,8 @@ class ExecServer:
         await self._cancel(*tasks)
 
         body = terminal_frame(returncode, started, reason)
+        if reason in ("disk_limit", "disk_min_free"):
+            body["note"] = self.disk.explain(reason)
         if returncode is None:
             # A child that survived SIGKILL for the whole reap window is stuck
             # in the kernel. There is no status to report and inventing one is
@@ -1221,8 +1456,9 @@ class ExecServer:
         started: float,
         timeout: float,
         activity: _Activity,
+        ticket: _DiskTicket,
     ) -> str | None:
-        """Wait for the child, the client, the timeout or the idle backstop.
+        """Wait for the child, the client, a limit, the timeout or the idle backstop.
 
         ``proc.returncode`` rather than ``wait_task`` alone is what decides the
         child is done: ``wait()`` also waits for the output pipes to disconnect,
@@ -1256,6 +1492,9 @@ class ExecServer:
                 return "timeout"
             if self.idle_timeout > 0 and now - activity.last >= self.idle_timeout:
                 return "idle"
+            full = self.disk.check(ticket)
+            if full:
+                return full
 
     async def _settle(
         self, proc: asyncio.subprocess.Process, timeout: float = REAP_TIMEOUT_SECONDS
@@ -1572,6 +1811,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--drain-grace-seconds", type=float, default=DRAIN_GRACE_SECONDS
     )
+    parser.add_argument("--disk-limit", default=DEFAULT_DISK_LIMIT)
+    parser.add_argument("--disk-min-free", default=DEFAULT_DISK_MIN_FREE)
+    parser.add_argument("--disk-slack-bytes", type=int, default=DISK_SLACK_BYTES)
+    parser.add_argument(
+        "--disk-max-age-seconds", type=float, default=DISK_MAX_AGE_SECONDS
+    )
     parser.add_argument("--log-level", default="info")
     return parser.parse_args(argv)
 
@@ -1615,6 +1860,13 @@ async def serve(args: argparse.Namespace) -> int:
         kill_grace=args.kill_grace_seconds,
         drain_grace=args.drain_grace_seconds,
         reaper=reaper,
+        disk=DiskGuard(
+            [roots.home, roots.repos_root],
+            limit=args.disk_limit,
+            min_free=args.disk_min_free,
+            slack=args.disk_slack_bytes,
+            max_age=args.disk_max_age_seconds,
+        ),
     )
     prepare_socket_path(args.socket)
 
@@ -1644,6 +1896,8 @@ async def serve(args: argparse.Namespace) -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop.set)
+    # After the handlers: until they are in place a stop skips the cleanup below.
+    server_obj.disk.refresh()
 
     logger.info(
         "listening on %s, repos root %s, uid %s, protocol %s",
@@ -1660,6 +1914,7 @@ async def serve(args: argparse.Namespace) -> int:
         # hold the shutdown open until the supervisor's own SIGKILL, leaving
         # exactly the orphans this is here to prevent.
         server_obj.shutdown()
+        server_obj.disk.close()
         server.close()
         with contextlib.suppress(Exception):
             await asyncio.wait_for(server.wait_closed(), 5)

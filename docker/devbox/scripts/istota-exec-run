@@ -82,6 +82,8 @@ REPOS_ROOT="${ISTOTA_EXEC_REPOS_ROOT:-}"
 # line entirely so the server's own default governs. Two copies of a default is
 # one copy too many when they can drift.
 IDLE_TIMEOUT="${ISTOTA_EXEC_IDLE_TIMEOUT_SECONDS:-}"
+DISK_LIMIT="${ISTOTA_EXEC_DISK_LIMIT:-}"
+DISK_MIN_FREE="${ISTOTA_EXEC_DISK_MIN_FREE:-}"
 LOG_LEVEL="${ISTOTA_EXEC_LOG_LEVEL:-}"
 
 # The respawn pause, and what bounds it. Design 11 asks for a second, which is
@@ -291,21 +293,15 @@ hold_unconfigured() {
 # does not interrupt a foreground child — the shell would not act on the stop
 # signal until the server it is waiting for had exited on its own.
 #
-# Two spellings rather than one built by word splitting: an unquoted variable
-# holding a whole flag is how a value with a space in it becomes two arguments.
+# The arguments are collected with `set --` rather than in a string: an unquoted
+# variable holding a whole flag is how a value with a space in it becomes two.
 run_server_once() {
-    if [ -n "$IDLE_TIMEOUT" ] && [ -n "$LOG_LEVEL" ]; then
-        "$SERVER" --socket "$SOCKET" --repos-root "$REPOS_ROOT" \
-            --idle-timeout-seconds "$IDLE_TIMEOUT" --log-level "$LOG_LEVEL" &
-    elif [ -n "$IDLE_TIMEOUT" ]; then
-        "$SERVER" --socket "$SOCKET" --repos-root "$REPOS_ROOT" \
-            --idle-timeout-seconds "$IDLE_TIMEOUT" &
-    elif [ -n "$LOG_LEVEL" ]; then
-        "$SERVER" --socket "$SOCKET" --repos-root "$REPOS_ROOT" \
-            --log-level "$LOG_LEVEL" &
-    else
-        "$SERVER" --socket "$SOCKET" --repos-root "$REPOS_ROOT" &
-    fi
+    set -- --socket "$SOCKET" --repos-root "$REPOS_ROOT"
+    [ -z "$IDLE_TIMEOUT" ] || set -- "$@" --idle-timeout-seconds "$IDLE_TIMEOUT"
+    [ -z "$DISK_LIMIT" ] || set -- "$@" --disk-limit "$DISK_LIMIT"
+    [ -z "$DISK_MIN_FREE" ] || set -- "$@" --disk-min-free "$DISK_MIN_FREE"
+    [ -z "$LOG_LEVEL" ] || set -- "$@" --log-level "$LOG_LEVEL"
+    "$SERVER" "$@" &
     CHILD=$!
 
     # A trapped signal makes `wait` return >128 with the child still running

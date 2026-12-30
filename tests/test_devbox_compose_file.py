@@ -305,6 +305,7 @@ class TestTheTransportGate:
         assert env["ISTOTA_EXEC_SOCKET"] == "/run/istota-exec/exec.sock"
         assert env["ISTOTA_EXEC_REPOS_ROOT"] == "/data/repos/alice"
         assert env["ISTOTA_EXEC_IDLE_TIMEOUT_SECONDS"] == "3600"
+        assert (env["ISTOTA_EXEC_DISK_LIMIT"], env["ISTOTA_EXEC_DISK_MIN_FREE"]) == ("25%", "10%")
 
     def test_the_caches_are_the_hosts_own_subdirectories(self):
         env = _doc(_config())["services"]["devbox-alice"]["environment"]
@@ -455,3 +456,21 @@ def test_the_cli_renders_against_a_database_init_has_not_upgraded(tmp_path, monk
     cli.main()
 
     assert capsys.readouterr().out == "# users ['alice']\n"
+
+
+class TestTheDiskLimitsFromTheFile:
+    def _load(self, tmp_path, body):
+        from istota.config import load_config
+
+        path = tmp_path / "config.toml"
+        path.write_text(f"[devbox]\n{body}\n")
+        return load_config(path).devbox
+
+    def test_a_size_and_off_are_kept(self, tmp_path):
+        devbox = self._load(tmp_path, 'disk_limit = "20g"\ndisk_min_free = 0')
+        assert (devbox.disk_limit, devbox.disk_min_free) == ("20g", "0")
+
+    @pytest.mark.parametrize("value", ['"20"', "20", '"lots"', "true", '""', "[1]"])
+    def test_what_does_not_parse_keeps_the_limit_on(self, tmp_path, value, caplog):
+        assert self._load(tmp_path, f"disk_limit = {value}").disk_limit == "25%"
+        assert "devbox.disk_limit" in caplog.text

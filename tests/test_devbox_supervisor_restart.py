@@ -20,9 +20,12 @@ REPO = Path(__file__).resolve().parent.parent
 SUPERVISOR = REPO / "docker" / "devbox" / "scripts" / "istota-exec-run"
 
 
-def _start(tmp_path: Path, server_exit: int, *, stderr=subprocess.PIPE) -> subprocess.Popen:
+def _start(
+    tmp_path: Path, server_exit: int, *, stderr=subprocess.PIPE, record: Path | None = None,
+) -> subprocess.Popen:
     stub = tmp_path / "stub-server"
-    stub.write_text(f"#!/bin/sh\nexit {server_exit}\n")
+    keep = f"printf '%s\\n' \"$@\" > '{record}'\n" if record else ""
+    stub.write_text(f"#!/bin/sh\n{keep}exit {server_exit}\n")
     stub.chmod(0o755)
 
     body = SUPERVISOR.read_text().replace('\nmain "$@"\n', "\n")
@@ -78,3 +81,27 @@ def test_the_supervisor_names_the_same_status_as_the_protocol():
     match = re.search(r"^RESTART_EXIT_STATUS=(\d+)$", SUPERVISOR.read_text(), re.M)
     assert match, "istota-exec-run no longer declares RESTART_EXIT_STATUS"
     assert int(match.group(1)) == RESTART_EXIT_STATUS
+
+
+def _server_argv(tmp_path, monkeypatch, **env) -> list[str]:
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    proc = _start(tmp_path, RESTART_EXIT_STATUS, record=tmp_path / "argv")
+    proc.communicate(timeout=30)
+    return (tmp_path / "argv").read_text().splitlines()
+
+
+def test_the_containers_settings_reach_the_server(tmp_path, monkeypatch):
+    argv = _server_argv(
+        tmp_path, monkeypatch, ISTOTA_EXEC_DISK_LIMIT="25%", ISTOTA_EXEC_DISK_MIN_FREE="5g",
+        ISTOTA_EXEC_IDLE_TIMEOUT_SECONDS="60", ISTOTA_EXEC_LOG_LEVEL="debug",
+    )
+    assert argv[4:] == [
+        "--idle-timeout-seconds", "60", "--disk-limit", "25%",
+        "--disk-min-free", "5g", "--log-level", "debug",
+    ]
+
+
+def test_an_unset_one_is_left_to_the_servers_default(tmp_path, monkeypatch):
+    argv = _server_argv(tmp_path, monkeypatch)
+    assert argv == ["--socket", f"{tmp_path}/exec.sock", "--repos-root", str(tmp_path)]

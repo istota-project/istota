@@ -46,15 +46,15 @@ istota-skill devbox reset --yes    # wipe /home/dev, restart the container (dest
 Normally 4 GB of memory, 2 CPUs and 512 processes for the whole container, shared by everything running in it, builds from your other tasks included. The operator may have set other numbers. **`free`, `nproc`, `os.cpu_count()` and `/proc/meminfo` show the host machine, not these limits**, so read the real ones before any heavy work:
 
 ```bash
-istota-skill devbox exec 'cat /sys/fs/cgroup/{memory.max,memory.current,cpu.max,pids.max}; df -h /home/dev'
+istota-skill devbox exec 'cat /sys/fs/cgroup/{memory.max,memory.current,cpu.max,pids.max}'
 ```
 
 Memory is in bytes, and `cpu.max` of `200000 100000` means 2 CPUs.
 
-`df` shows the host's disk, which the box shares with everything else and has no quota on: leave most of it free.
+**Disk has two limits**, and `istota-skill devbox status` shows both under `disk`. `/home/dev` and your repositories together may hold `limit_bytes`, normally a quarter of the machine's disk; `used_bytes` is the last measurement and `used_bytes_age_seconds` its age. With `measuring: true` a new one is on its way, so after a cleanup ask again until the age is small, before you delete anything more. And the machine's disk keeps `min_free_bytes` free, normally a tenth. `df` shows neither. A command that passes one is killed, with `reason` `disk_limit` or `disk_min_free` and a `note` with the numbers, and so is anything else running in the box at that moment. What it had written stays. Commands still start after that, but only to free space: delete build output, caches and worktrees nobody needs, and ask before you delete what is not yours. If the work itself needs more, tell the user; the operator sets `disk_limit` and `disk_min_free` in `[devbox]`.
 
 - **Set the parallelism yourself**: `make -j2`, `cargo build -j2`, `go build -p 2`, `pytest -n 2`. Many tools that count CPUs start one worker for each of the host's.
-- **Decide first whether the work fits.** Compiling a browser or an LLVM, training or running a large model, and loading a dataset bigger than the memory do not. There is no GPU and no Docker in the box either. Say so and offer a smaller way (a prebuilt package, a sample, a stream) rather than starting it.
+- **Decide first whether the work fits.** Compiling a browser or an LLVM, training or running a large model, loading a dataset bigger than the memory, and downloading one bigger than the disk limit do not. There is no GPU and no Docker in the box either. Say so and offer a smaller way (a prebuilt package, a sample, a stream) rather than starting it.
 - **Out of memory is `exit_code: 137`, or `Killed` in `stderr`**, when you did not hit `--timeout`. `grep oom_kill /sys/fs/cgroup/memory.events` counts the kills since the container started. `fork: Resource temporarily unavailable` is the process limit. The same command fails the same way again: run it with fewer workers or less data, or tell the user that the box is too small and that the operator can raise `mem_limit`, `cpus` and `pids_limit` in `[devbox]`.
 
 ## What works inside the devbox

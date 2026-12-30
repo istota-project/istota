@@ -95,6 +95,7 @@ sandbox paths the container does not have.
 from __future__ import annotations
 
 import json
+import re
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -210,6 +211,37 @@ SIGPIPE_NOTE = (
     "waitpid said and never infers a signal from 128+N, so `signal` is null "
     "here even though a signal was involved somewhere in the pipeline."
 )
+
+# ---- Disk limits -----------------------------------------------------------
+
+# Here because both ends need them: `[devbox]` in config.toml has these defaults
+# and refuses what does not parse, and the server turns the text into bytes of
+# the disk it sees.
+DEFAULT_DISK_LIMIT = "25%"
+DEFAULT_DISK_MIN_FREE = "10%"
+
+_SIZE_UNITS = {"k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
+
+
+def disk_amount_bytes(text: str, total: int) -> int:
+    """`"25%"` of ``total``, or a size such as `"20g"`, in bytes. 0 is off.
+
+    Raises ``ValueError`` for anything else, a bare number included: `"20"` was
+    more likely meant as a percentage or gigabytes than as 20 bytes.
+    """
+    value = text.strip().lower()
+    if value == "0":
+        return 0
+    digits, unit = value[:-1], value[-1:]
+    if not re.fullmatch(r"[0-9]{1,9}(\.[0-9]{1,3})?", digits):
+        raise ValueError(f"{text!r} is not a percentage or a size such as 20g")
+    number = float(digits)
+    if unit == "%" and number <= 100:
+        return int(total * number / 100)
+    if unit in _SIZE_UNITS:
+        return int(number * _SIZE_UNITS[unit])
+    raise ValueError(f"{text!r} is not a percentage or a size such as 20g")
+
 
 _HEADER = struct.Struct(">BxxxI")
 FRAME_HEADER_BYTES: int = _HEADER.size  # 8
