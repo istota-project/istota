@@ -660,9 +660,10 @@ def _process_deferred_sent_emails(
 ) -> int:
     """Process deferred sent email records from JSON file.
 
-    When Claude sends emails via `email send` inside the sandbox, the skill
-    writes a deferred file with message metadata. The scheduler processes it
-    here to record outbound emails for emissary thread matching.
+    The email skill records a send in the database as it makes it, so an entry
+    is here for one of two reasons: that write failed, and the send is recorded
+    now, or the send named an address to grant. A send already recorded for this
+    task is not recorded again.
 
     An entry naming an ``own_send_address`` (the one address the user named
     for a fresh send) grants it on the thread room the send minted, only when
@@ -703,30 +704,37 @@ def _process_deferred_sent_emails(
             to = _str_list(entry.get("to")) or [to_addr]
             in_reply_to = _str_or_none(entry.get("in_reply_to"))
             references = _str_or_none(entry.get("references"))
+            cc = _str_list(entry.get("cc"))
             try:
-                db.record_sent_email(
-                    conn,
-                    user_id=task.user_id,
-                    message_id=message_id,
-                    to_addr=to_addr,
-                    subject=entry.get("subject"),
-                    task_id=task.id,
-                    in_reply_to=in_reply_to,
-                    references=references,
-                    conversation_token=task.conversation_token,
-                    talk_delivery_token=task.talk_delivery_token,
-                    origin_target=routing.origin_descriptor(task, conn),
-                )
-                count += 1
-                cc = _str_list(entry.get("cc"))
-                room = email_threads.register_sent_thread(
-                    conn, config, user_id=task.user_id, message_id=message_id,
-                    in_reply_to=in_reply_to, references=references,
-                    to=to, cc=cc,
-                    subject=_str_or_none(entry.get("subject")),
-                    body=_str_or_none(entry.get("body")), task_id=task.id,
-                    markdown=entry.get("markdown") is True,
-                )
+                if db.sent_email_recorded(
+                    conn, user_id=task.user_id, task_id=task.id, message_id=message_id,
+                ):
+                    room = email_threads.sent_thread_room(
+                        conn, user_id=task.user_id, message_id=message_id,
+                    )
+                else:
+                    db.record_sent_email(
+                        conn,
+                        user_id=task.user_id,
+                        message_id=message_id,
+                        to_addr=to_addr,
+                        subject=entry.get("subject"),
+                        task_id=task.id,
+                        in_reply_to=in_reply_to,
+                        references=references,
+                        conversation_token=task.conversation_token,
+                        talk_delivery_token=task.talk_delivery_token,
+                        origin_target=routing.origin_descriptor(task, conn),
+                    )
+                    count += 1
+                    room = email_threads.register_sent_thread(
+                        conn, config, user_id=task.user_id, message_id=message_id,
+                        in_reply_to=in_reply_to, references=references,
+                        to=to, cc=cc,
+                        subject=_str_or_none(entry.get("subject")),
+                        body=_str_or_none(entry.get("body")), task_id=task.id,
+                        markdown=entry.get("markdown") is True,
+                    )
             except Exception as e:
                 logger.warning(
                     "Failed to record sent email for task %d: %s", task.id, e,

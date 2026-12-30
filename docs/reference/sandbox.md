@@ -295,7 +295,7 @@ A task cannot reach a database, so some changes are written as JSON files in the
 | File, `task_<id>_…` | Holds |
 |---|---|
 | `subtasks.json` | New subtasks. Admins only |
-| `sent_emails.json` | A record of mail that was sent |
+| `sent_emails.json` | Mail that was sent and could not be recorded at the send, and the address a new mail thread may write to without approval |
 | `email_output.json` | Mail to send after the task |
 | `mail_grants.json` | Changes to which outside addresses a mail thread may write to |
 | `kv_ops.json` | Changes to the key-value store |

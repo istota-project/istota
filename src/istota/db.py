@@ -12815,6 +12815,16 @@ def record_sent_email(
     return cursor.fetchone()[0]
 
 
+def sent_email_recorded(
+    conn: sqlite3.Connection, *, user_id: str, task_id: int, message_id: str,
+) -> bool:
+    """Whether this task's send of ``message_id`` is recorded already."""
+    return conn.execute(
+        "SELECT 1 FROM sent_emails WHERE message_id = ? AND user_id = ? AND task_id = ? LIMIT 1",
+        (message_id, user_id, task_id),
+    ).fetchone() is not None
+
+
 def find_sent_email_by_message_id(
     conn: sqlite3.Connection,
     message_id: str,

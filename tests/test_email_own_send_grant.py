@@ -149,7 +149,8 @@ class TestTheNamedAddress:
         assert smtp.call_count == 1
         (entry,) = _entries(deferred, task)
         assert entry["own_send_address"] == VENDOR
-        # The send itself writes no grant: there is no thread room yet.
+        # The thread has its room, but a grant waits for the task to succeed.
+        assert _room(config) is not None
         assert _grants(config) == []
 
         _process_deferred_sent_emails(config, _finish(config, task), deferred)
@@ -158,6 +159,10 @@ class TestTheNamedAddress:
         assert token is not None
         assert _grants(config) == [{"thread_key": token, "address": VENDOR,
                                     "source": "own_send", "task_id": task.id}]
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM sent_emails").fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM messages WHERE room_token = ?",
+                                (token,)).fetchone()[0] == 1
 
     def test_the_grant_then_clears_a_reply_on_that_thread(self, config, deferred, monkeypatch):
         task = _web_task(config, f"Email {VENDOR} and ask if Thursday works.")
@@ -353,11 +358,13 @@ class TestTheReplayGrantsOnlyWhatTheSendRecorded:
         _env(monkeypatch, task, deferred)
         result, _ = _send(VENDOR)
         assert result["status"] == "ok"
-        (entry,) = _entries(deferred, task)
-        assert "own_send_address" not in entry
+        # Recorded at the send, with nothing left to grant.
+        assert _entries(deferred, task) == []
         # The task claims the address afterwards, and the user moves up a level.
-        entry["own_send_address"] = VENDOR
-        _write_entries(deferred, task, [entry])
+        _write_entries(deferred, task, [{
+            "message_id": SENT, "to_addr": VENDOR, "to": [VENDOR], "cc": [],
+            "subject": "Thursday", "own_send_address": VENDOR,
+        }])
         config.email.outbound_approval_floor = "outside_threads"
 
         _process_deferred_sent_emails(config, _finish(config, task), deferred)
