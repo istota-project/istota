@@ -1110,6 +1110,38 @@ def _tell_mail_failed(conn, config, task, result: str):
         return None
 
 
+def report_interrupted_mail(config: Config) -> int:
+    """Tell the keepers of mail whose run ended without `_process_one_task`:
+    the start-up, stuck-worker and too-old recoveries in `db` fail a task with
+    nobody left to say so. Returns how many were told.
+
+    A failed run that was told has its log entry, written with the notice, so
+    a missing one is what marks these. The window keeps a setting turned on
+    today from reporting the past.
+    """
+    from istota.notifications.keepers import kept_accounts
+    from istota.notifications.store import deliver_pending
+    from istota.rooms import private_replies
+
+    told = []
+    with db.get_db(config.db_path) as conn:
+        kept = sorted(kept_accounts(conn, config))
+        for account in kept:
+            rows = conn.execute(
+                "SELECT id FROM tasks WHERE user_id = ? AND source_type = 'email' AND status = 'failed' "
+                "AND completed_at > datetime('now', '-1 hour') AND NOT EXISTS (SELECT 1 FROM mail_log_entries e "
+                "WHERE e.account_id = tasks.user_id AND e.entry_key = 'mail:' || tasks.id) ORDER BY id",
+                (account,),
+            ).fetchall()
+            for row in rows:
+                task = db.get_task(conn, row["id"])
+                if task is not None:
+                    told.append(private_replies.tell_mail_failed(
+                        conn, config, task, "The run was interrupted and will not be tried again."))
+    deliver_pending(config, told)
+    return len(told)
+
+
 def _record_email_note_step(config, task, decision: str) -> None:
     """Record, as the email task's last `task_logs` line, that its note step
     ran and what it decided (#651). Never fails the task."""
@@ -10685,6 +10717,12 @@ def run_cleanup_checks(config: Config) -> None:
             alert_without_keepers(conn, config)
     except Exception as e:
         logger.warning("Check for accounts without keepers skipped: %s", type(e).__name__)
+
+    # 4g. Their mail whose run was cut off.
+    try:
+        report_interrupted_mail(config)
+    except Exception as e:
+        logger.warning("Check for interrupted mail skipped: %s", type(e).__name__)
 
     # 4d. Tell users about the confirmations that just expired. Outside the
     # transaction on purpose — see `expiry_notices` above.

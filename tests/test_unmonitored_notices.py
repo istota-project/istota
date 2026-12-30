@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from istota import db, user_profiles
+from istota import confirmations, db, scheduler, user_profiles
 from istota.config import EmailConfig, NextcloudConfig, SmsConfig, TalkConfig, UserConfig
 from istota.groups import service
 from istota.mail import drafts
@@ -247,9 +247,11 @@ class TestAnOrdinaryAccount:
 class TestWhatAKeeperIsOffered:
     async def test_a_question_keeps_its_two_answers_and_loses_open(self, desk, sign_in):
         task_id = _question()
+        with db.get_db(_db_path()) as conn:
+            digest = confirmations.question_digest(db.get_task(conn, task_id))
         row = await (await sign_in("alice")).row()
         assert [action["endpoint"] for action in row["actions"]] == [
-            f"/chat/tasks/{task_id}/confirm", f"/chat/tasks/{task_id}/cancel"]
+            f"/chat/tasks/{task_id}/confirm/{digest}", f"/chat/tasks/{task_id}/cancel"]
         assert row["actionable"] is True
         assert (row["link"], row["status_note"]) == (None, None)
 
@@ -1251,6 +1253,27 @@ class TestMailThatWasNotAnswered:
         assert pushes == [(user, f"{LABEL}: {title}", keepers.PUSH_POINTER) for user in ("alice", "bob")]
         assert [push[:3] for push in phones] == pushes
         assert "vera@" not in caplog.text and "Opening hours" not in caplog.text
+
+    @pytest.mark.parametrize("answers_to", ["group:support", ""])
+    def test_a_run_cut_off_is_told_of_by_the_cleanup(self, mailbox, pushes, answers_to):
+        """Failed by the recovery in `db`, which no worker is left to report."""
+        from tests import test_unmonitored_mail as mail
+
+        (task_id,) = mail._poll(mailbox, sender=mail.VISITOR, names={mail.VISITOR: "Vera"},
+                                to=(mail.PUBLIC, mail.PLUS), body=WORDS)
+        _answers_to(answers_to)
+        with db.get_db(_db_path()) as conn:
+            conn.execute("UPDATE tasks SET status = 'running', attempt_count = max_attempts, "
+                         "started_at = datetime('now', '-1 day'), last_heartbeat = datetime('now', '-1 day')")
+            assert [row["id"] for row in db.fail_stuck_locked_running_tasks(conn)] == [task_id]
+        told = 1 if answers_to else 0
+        assert [scheduler.report_interrupted_mail(mailbox) for _ in range(2)] == [told, 0]
+        assert len(pushes) == 2 * told
+        assert set(_mail_rows()) == ({"mail-failed"} if told else set())
+
+    def test_a_reported_failure_is_not_told_twice(self, mailbox, pushes):
+        self._failed(mailbox)
+        assert scheduler.report_interrupted_mail(mailbox) == 0 and len(pushes) == 2
 
     def test_an_attempt_that_runs_again_says_nothing(self, mailbox, pushes):
         _mail(mailbox, result="Something broke", mailed=None, success=False)
