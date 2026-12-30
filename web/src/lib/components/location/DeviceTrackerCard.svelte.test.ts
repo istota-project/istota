@@ -670,7 +670,7 @@ describe('the wifi zone', () => {
     installShell({ currentWifi: 'HomeNet' }, true, '0.8.0');
     render(DeviceTrackerCard);
     await settle();
-    expect(screen.queryByText('Wifi zone')).toBeNull();
+    expect(screen.queryByLabelText('Wifi zone place')).toBeNull();
     // And it does not go asking the server for places it has no use for.
     expect(placesMock).not.toHaveBeenCalled();
   });
@@ -679,7 +679,7 @@ describe('the wifi zone', () => {
     installShell({ currentWifi: 'HomeNet' }, true, '0.9.0');
     render(DeviceTrackerCard);
     await settle();
-    expect(screen.getByText('Wifi zone')).toBeTruthy();
+    expect(screen.getByLabelText('Wifi zone place')).toBeTruthy();
     expect(placesMock).toHaveBeenCalled();
   });
 

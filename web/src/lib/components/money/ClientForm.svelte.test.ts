@@ -169,11 +169,11 @@ describe('ClientForm', () => {
 
   it('hides the schedule day until the schedule is monthly', async () => {
     mount({ client: row({ schedule: 'on-demand' }) });
-    expect(screen.queryByText('Schedule day')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: /^Schedule day/ })).toBeNull();
 
     cleanup();
     mount({ client: row({ schedule: 'monthly', schedule_day: 15 }) });
-    expect(screen.getByText('Schedule day')).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: /^Schedule day/ })).toBeTruthy();
     expect(screen.getByDisplayValue('15')).toBeTruthy();
   });
 

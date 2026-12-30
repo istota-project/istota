@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The developer skill needs a permission.** It is offered to admins and to users with the permission to write code. Everyone else saw it before and had no repositories to use it on.
 
 - **Approval requests stay in the conversation.** Once you answer one in web chat, its card keeps the question and says whether it was approved or declined, and when. The card holds only what you are asked to approve, and the rest of the answer is above it as usual. One that expired, or that a newer message replaced, says so. The card stays as long as the message does, also after the finished task is cleaned up. The buttons are now called Approve and Decline, and are larger on a phone.
+- **Seen posts in Feeds.** The check on a post you have seen is now green, where it used to be gray.
 
 ### Fixed
 

@@ -613,6 +613,10 @@
     box-shadow: 0 0 0 1px var(--border-default);
   }
 
+  .feed-grid :global(.seen-mark) {
+    color: var(--status-success-fg);
+  }
+
   .feed-grid :global(.star-btn) {
     padding: 0;
     background: none;

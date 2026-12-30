@@ -178,3 +178,15 @@ describe('a card with repeated pictures left out', () => {
     expect(mount(entry()).container.querySelector('.repeat-note')).toBeNull();
   });
 });
+
+describe('the seen mark', () => {
+  it('is drawn on a read card, in green', () => {
+    const { getByRole } = mount(entry());
+    expect(getByRole('img', { name: 'Seen' }).classList).toContain('seen-mark');
+
+    const page = readFileSync(resolve(__dirname, '../../routes/feeds/+page.svelte'), 'utf8');
+    expect(blockAfter(page, '.feed-grid :global(.seen-mark) {')).toContain(
+      'color: var(--status-success-fg);',
+    );
+  });
+});

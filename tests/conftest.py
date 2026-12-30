@@ -1,5 +1,6 @@
 """Shared test fixtures for istota tests."""
 
+import importlib
 import logging
 import os
 import sys
@@ -73,6 +74,16 @@ from istota import logging_setup
 from istota.config import Config, UserConfig
 
 
+def _use_the_suites_environment(monkeypatch) -> None:
+    """The ambient shell's istota config out, the suite's own values in."""
+    for name in sorted(scrubbed_env_names(os.environ)):
+        monkeypatch.delenv(name, raising=False)
+    # After the scrub, not before: these match the `ISTOTA_` prefix and are
+    # meant to. The suite's own value beats the shell's.
+    for name, value in SUITE_ENV_DEFAULTS.items():
+        monkeypatch.setenv(name, value)
+
+
 @pytest.fixture(autouse=True)
 def _scrub_ambient_env(monkeypatch, request):
     """Take the ambient shell's istota config out of every test (ISSUE-301).
@@ -118,12 +129,7 @@ def _scrub_ambient_env(monkeypatch, request):
         # tells you nothing about whether it can fail. Nothing else should set
         # this: it restores the state ISSUE-301 was filed about.
         return
-    for name in sorted(scrubbed_env_names(os.environ)):
-        monkeypatch.delenv(name, raising=False)
-    # After the scrub, not before: these match the `ISTOTA_` prefix and are
-    # meant to. The suite's own value beats the shell's.
-    for name, value in SUITE_ENV_DEFAULTS.items():
-        monkeypatch.setenv(name, value)
+    _use_the_suites_environment(monkeypatch)
     devbox_user = request.config.getoption("--devbox-user")
     if devbox_user:
         monkeypatch.setenv("ISTOTA_USER_ID", devbox_user)
@@ -336,6 +342,34 @@ def _init_db_inputs() -> dict:
     inputs["sqlite3"] = db.sqlite3
     inputs["sqlite3.connect"] = sqlite3.connect
     return inputs
+
+
+# Modules that copy a name tests patch elsewhere, `from istota.config import
+# load_config` above all, and that some tests reach only through a lazy import.
+IMPORTED_BEFORE_ANY_TEST = (
+    "istota.cli",
+    "istota.executor",
+    "istota.memory.sleep_cycle",
+    "istota.scheduler",
+    "istota.settings_plan.profiles",
+    "istota.webui.app",
+    "istota.webui.webhook_receiver",
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _import_before_any_patch():
+    """A module first imported inside a patched test keeps the stub after the
+    patch is undone, and hands it to every later test in the process
+    (ISSUE-1631). `tests/test_first_import_under_a_patch.py` holds the list.
+
+    In the suite's environment, since `webui.app` reads its session secret and
+    cookie flags as it is imported, and `_scrub_ambient_env` runs only later."""
+    with pytest.MonkeyPatch.context() as patcher:
+        if os.environ.get(NO_SCRUB_FLAG) != "1":
+            _use_the_suites_environment(patcher)
+        for name in IMPORTED_BEFORE_ANY_TEST:
+            importlib.import_module(name)
 
 
 @pytest.fixture(scope="session", autouse=True)

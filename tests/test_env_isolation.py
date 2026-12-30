@@ -410,7 +410,9 @@ class TestTheScrubHoldsUnderARealRun:
         "tests/test_gitlab_service.py::TestRestSurface::test_calls_are_recorded_with_their_query_and_body",
     )
 
-    def _run(self, env_extra: dict[str, str]) -> subprocess.CompletedProcess:
+    def _run(
+        self, env_extra: dict[str, str], scope: tuple[str, ...] = SELECTION,
+    ) -> subprocess.CompletedProcess:
         # Built from `os.environ` *minus what this run's own fixture put there*.
         # The parent has already been scrubbed by the time a test body runs, so
         # inheriting its `NO_PROXY` would hand the child the fix it is supposed
@@ -434,7 +436,7 @@ class TestTheScrubHoldsUnderARealRun:
         # ISSUE-492: a breached bound came back as a `TimeoutExpired` traceback
         # through `subprocess` rather than as a failure about the scrub.
         return run_nested_pytest(
-            scope=list(self.SELECTION),
+            scope=list(scope),
             args=["-q", "-n0", "--no-header", "-p", "no:randomly", "-rf"],
             cwd=REPO_ROOT,
             env=env,
@@ -450,6 +452,15 @@ class TestTheScrubHoldsUnderARealRun:
             "the selection shrank; the control below is checking less than it "
             f"claims:\n{result.stdout[-2000:]}"
         )
+
+    def test_the_up_front_imports_do_not_read_the_shell(self):
+        """`webui.app` refuses to import with this value and no session secret,
+        and the session fixture importing it runs before any per-test scrub."""
+        result = self._run(
+            {"ISTOTA_WEB_ALLOW_INSECURE_SESSION": "0"},
+            scope=("tests/test_first_import_under_a_patch.py",),
+        )
+        assert result.returncode == 0, result.stdout[-4000:]
 
     def test_the_control_goes_red_without_the_scrub(self, monkeypatch):
         # A deterministic colour-forcing shell, which is what ISSUE-365 found

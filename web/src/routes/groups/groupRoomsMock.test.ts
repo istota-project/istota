@@ -161,6 +161,7 @@ it('serves a room at each step of handing it to its group', async () => {
   expect((await link('Website launch')).handover).toEqual({
     state: 'offered',
     step: 'accept',
+    owner_here: true,
     host: { user_id: 'dave', display_name: 'Dave' },
   });
   expect((await link('Website build')).handover).toMatchObject({ state: 'run', step: 'release' });
