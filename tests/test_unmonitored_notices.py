@@ -1155,7 +1155,13 @@ class TestWhatANoteAboutMailSays:
     def test_who_wrote_and_what_was_answered_come_before_the_mail(self, mailbox):
         _mail(mailbox)
         assert self._body() == (
-            f"Vera, vera@visitor.example, wrote to {LABEL}.\nReplied.\nNOTE: vera needs a call.\n{WORDS}")
+            f"Vera, vera@visitor.example, wrote to {LABEL}.\n\nReplied.\n\nNOTE: vera needs a call.\n\n> {WORDS}")
+
+    def test_the_bell_has_the_note_and_the_mail_as_they_were_written(self, mailbox):
+        _mail(mailbox, result="Two things:\n\n- **hours**\n- see [the page](https://example.com/hours)",
+              mailed=None, body="First.\n\nSecond, <b>here</b>.")
+        body = self._body()
+        assert "Two things:\n\n- **hours**\n- see [the page](https://example.com/hours)\n\n> First.\n>\n> Second" in body
 
     def test_the_mail_is_quoted_at_length_and_the_bell_has_all_of_it(self, mailbox, pushes):
         room = _group_room()

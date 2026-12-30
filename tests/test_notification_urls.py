@@ -437,7 +437,7 @@ def test_task_alert_never_emits_a_link_or_a_link_action(config, conn, key, hosti
     validated.
     """
     sources.register(task_alert_source.RESOLVER)
-    task_alert_source.write(
+    result = task_alert_source.write(
         conn, "alice",
         dedup_key=key,
         title=hostile,
@@ -450,14 +450,15 @@ def test_task_alert_never_emits_a_link_or_a_link_action(config, conn, key, hosti
     assert _emitted_paths(items[0]) == []
     assert items[0].link is None
     assert items[0].actions == ()
-    # And the rendered text carries nothing that could become a link, a code
-    # span, raw HTML or a table — this class is delivered into Talk, which
-    # renders it. Emphasis characters survive in the *body* on purpose: they are
-    # cosmetic in Talk and load-bearing in a path (`~/Documents`) or an
-    # identifier (`file_upload.py`).
+    # And what a push carries holds nothing that could become a link, a code
+    # span, raw HTML or a table, since Talk renders it. An undelivered result is
+    # pushed as fixed text, so its row keeps its markdown for the bell, whose
+    # renderer names where a link goes. Emphasis characters survive in a *body*
+    # on purpose: they are cosmetic in Talk and load-bearing in a path
+    # (`~/Documents`) or an identifier (`file_upload.py`).
     for char in "[]()`<>|":
         assert char not in items[0].title
-        assert char not in items[0].body
+        assert key.startswith("undelivered:") or char not in result.text
     for char in "*_~":
         assert char not in items[0].title
 

@@ -366,10 +366,9 @@ class TestTheBellCard:
         assert link.method == "LINK" and SAFE_PATH_RE.match(link.href)
         assert link.href == f"/chat/r/{private.token}/t/{ident}"
         assert item.title == "Post waiting for approval: Family"
-        # The preview's first two lines, fenced; the bell points at the
+        # The preview's first two lines, quoted; the bell points at the
         # preview rather than standing in for it.
-        assert "UNTRUSTED APPROVAL PREVIEW" in item.body
-        assert "Post this in Family as Istota?" in item.body
+        assert "\n\n> Post this in Family as Istota?" in item.body
         assert "Only the message below is posted" in item.body
         assert POST not in item.body
         for text in ("Post this in", POST):
@@ -458,8 +457,8 @@ class TestTheBellCardWithoutAPreviewRoom:
         assert "Approve approves exactly the preview below." not in item.body
         assert "You approve exactly the preview below." in item.body
         assert actions["discard"].detail_only is False
-        # The whole approval document, fenced: the post itself is in it.
-        assert "UNTRUSTED APPROVAL PREVIEW" in item.body
+        # The whole approval document, quoted: the post itself is in it.
+        assert "\n\n> " in item.body
         assert POST in item.body
         # The push still carries fixed words only.
         assert POST not in stored["title"] and POST not in stored["body"]

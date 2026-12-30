@@ -215,6 +215,8 @@ function createRenderer(opts: {
   imageAffordance: boolean;
   untrusted?: boolean;
   hideComments?: boolean;
+  /** False draws a link reference definition as the text it is. */
+  references?: boolean;
 }) {
   const md = new MarkdownIt({
     html: false, // never emit raw HTML from source — safe-by-construction
@@ -478,6 +480,7 @@ function createRenderer(opts: {
       : '<input class="task-list-item-checkbox" type="checkbox" disabled>';
 
   if (opts.hideComments) hideHtmlComments(md);
+  if (opts.references === false) md.block.ruler.disable('reference');
 
   return {
     linkify: md.linkify,
@@ -537,6 +540,20 @@ const renderUntrusted = createRenderer({
  *  mentions, no inline images, and every labelled link names its destination. */
 export function renderUntrustedMarkdown(src: string): string {
   return renderUntrusted(src);
+}
+
+const renderNoticeText = createRenderer({
+  breaks: true,
+  imageAffordance: false,
+  untrusted: true,
+  references: false,
+}).render;
+
+/** Render the text of a notification: `renderUntrustedMarkdown`, with nothing
+ *  left out. A link reference definition draws nothing, so in a text somebody
+ *  approves it could hide a line. */
+export function renderNotice(src: string): string {
+  return renderNoticeText(src);
 }
 
 /** Keep whole source ranges so omitted links never enter the preview DOM. */

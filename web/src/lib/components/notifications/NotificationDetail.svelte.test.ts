@@ -4,9 +4,9 @@
  * A gated email's sender and subject are **attacker-supplied**, and they reach
  * this component through `title` and `body`. The server flattens the markup
  * characters that would turn a subject into a live link in a Talk room, but the
- * browser is the surface that would execute one — so the rule here is separate
- * and absolute: every field is a text node, and no component in this feature
- * uses `{@html}`.
+ * browser is the surface that would execute one — so the rule here is separate:
+ * every field is a text node but the body, which is markdown drawn by
+ * `renderNotice`, the one `{@html}` in this feature.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -82,15 +82,15 @@ describe('untrusted content', () => {
     expect(container.ownerDocument.querySelector('img')).toBeNull();
   });
 
-  it('injects no element or link from a hostile body', () => {
-    const { container } = open({ body: HOSTILE, title: 'Held mail' });
-    const doc = container.ownerDocument;
-    expect(doc.querySelector('img')).toBeNull();
-    // A markdown link would become an anchor; a text node keeps the brackets.
-    expect(screen.getByText(HOSTILE)).toBeInTheDocument();
+  it('draws no element of a hostile body, and says where its link goes', () => {
+    open({ body: HOSTILE, title: 'Held mail' });
+    const body = document.querySelector('.detail-body')!;
+    expect(body.querySelector('img')).toBeNull();
+    expect(body.textContent).toContain('<img src=x onerror="alert(1)">');
+    expect(body.textContent).toContain('click me (evil.example)');
   });
 
-  it('uses no {@html} in any of the four components', () => {
+  it('uses {@html} for the body alone, through renderNotice', () => {
     // The rule is per-file rather than per-render, because the hazard is a
     // future edit rather than today's markup: one such tag added anywhere in
     // this feature makes a stranger's subject line executable, and no rendering
@@ -113,7 +113,10 @@ describe('untrusted content', () => {
       'NotificationPanel.svelte',
       'NotificationBell.svelte',
     ]) {
-      expect(strip(readFileSync(resolve(here, file), 'utf8'))).not.toMatch(/\{@html/);
+      const tags = strip(readFileSync(resolve(here, file), 'utf8')).match(/\{@html[^}]*\}/g) ?? [];
+      expect(tags).toEqual(
+        file === 'NotificationDetail.svelte' ? ['{@html renderNotice(item.body)}'] : [],
+      );
     }
   });
 });
@@ -355,13 +358,23 @@ describe('mounting', () => {
   });
 });
 
-describe('a quoted body', () => {
-  it('sets the quote apart and keeps all of it text', () => {
-    open({ body: 'A visitor wrote.\n\n> <b>Hello</b>\n>\n> > older\n\nAttached: a.pdf' });
-    const quote = screen.getByRole('dialog').querySelector('blockquote');
-    expect(quote?.textContent).toBe('<b>Hello</b>\n\n> older');
-    expect(quote?.children).toHaveLength(0);
-    expect(screen.getByText('A visitor wrote.').tagName).toBe('P');
-    expect(screen.getByText('Attached: a.pdf').tagName).toBe('P');
+describe('the text of a notification', () => {
+  const body = () => document.querySelector('.detail-body.markdown')!;
+
+  it('is drawn as markdown, whatever its source', () => {
+    open({
+      source: 'task_alert',
+      body: 'First **bold**.\nSame paragraph.\n\nSecond:\n\n- one\n- two\n\n> quoted\n>\n> more',
+    });
+    expect(body().querySelectorAll(':scope > p')).toHaveLength(2);
+    expect(body().querySelector('strong')?.textContent).toBe('bold');
+    expect(body().querySelector('p br')).not.toBeNull();
+    expect(body().querySelectorAll('li')).toHaveLength(2);
+    expect(body().querySelectorAll('blockquote p')).toHaveLength(2);
+  });
+
+  it('leaves no line out', () => {
+    open({ body: 'You approve exactly this.\n\n[x]: https://example.com "a hidden line"' });
+    expect(body().textContent).toContain('a hidden line');
   });
 });

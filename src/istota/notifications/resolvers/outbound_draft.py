@@ -103,15 +103,14 @@ def body_for(subject: str | None, recipients: str = "", *,
     from istota.mail.drafts import flat_from_line
 
     flat = flatten(subject or "")[:_SUBJECT_CHARS]
-    parts = []
+    lines = []
     if from_line:
-        parts.append(f"From: {flat_from_line(from_line)}.")
+        lines.append(f"From: {flat_from_line(from_line)}")
     if recipients:
-        parts.append(f"To: {recipients}.")
-    parts.append(f"Subject: {flat}." if flat else "No subject.")
-    if nothing_sent:
-        parts.append("Nothing was sent.")
-    return " ".join(parts)
+        lines.append(f"To: {recipients}")
+    lines.append(f"Subject: {flat}" if flat else "No subject.")
+    text = "\n".join(lines)
+    return f"{text}\n\nNothing was sent." if nothing_sent else text
 
 
 def visible_recipients(to_addrs, cc_addrs=(), bcc_addrs=()) -> str:
@@ -236,15 +235,15 @@ def bell_send_endpoint(draft_id: int, digest: str) -> str:
 
 
 def held_text(draft: "OutboundDraft", label: str) -> str:
-    """The held reply as a plain-text reader of the mail sees it."""
+    """The held reply as a plain-text reader of the mail sees it, character for character."""
     from pathlib import PurePath
 
     from istota.skills.email import plain_part
 
     text = plain_part(draft.body, content_type="html" if draft.html else "plain")
-    parts = ["\n".join(f"> {line}" if line else ">" for line in text[:_HELD_TEXT_CHARS].splitlines())]
+    parts = [_common.md_quote(_common.md_literal(text[:_HELD_TEXT_CHARS]))]
     if draft.attachments:
-        parts.append("Attached: " + ", ".join(_flat_address(PurePath(p).name) for p in draft.attachments))
+        parts.append("Attached: " + ", ".join(_common.md_literal(_flat_address(PurePath(p).name)) for p in draft.attachments))
     if len(text) > _HELD_TEXT_CHARS:
         parts.append(f"The reply is longer than this. Sign in as {label} to read all of it.")
     return "\n\n".join(part for part in parts if part)

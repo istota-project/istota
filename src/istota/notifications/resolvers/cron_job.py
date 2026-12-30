@@ -177,11 +177,11 @@ def body_for(job_name: str, cron_expression: str, last_error: str | None) -> str
         lead += f" on its {cron} schedule." if cron else "."
         # `note_for` is the single spelling of the retry sentence and the verb;
         # the panel gets it again as `status_note`, which is harmless.
-        return f"{lead} {tail} {note_for(job_name)}"
+        return f"{lead}\n\n{tail}\n\n{note_for(job_name)}"
 
     lead = f"'{name}' failed on every attempt and will not run again"
     lead += f" on its {cron} schedule." if cron else "."
-    return f"{lead} {tail}"
+    return f"{lead}\n\n{tail}"
 
 
 def is_module_job(job_name: str) -> bool:

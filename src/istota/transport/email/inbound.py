@@ -1022,14 +1022,9 @@ def _deliver_confirmation_prompts(config: Config, prompts: "list[_PendingPrompt]
             # composed string, because the web banner and the `!confirm` listing
             # render it themselves and the resolver flattens on read.
             #
-            # **This row and this push deliberately take different rules, and
-            # that is not drift to reconcile.** `confirmation.body_for` applies
-            # the *label* rule, because a row body is a fixed-width panel entry
-            # and that function serves both of this source's producers. The push
-            # takes the body rule, because the message's line structure is what
-            # makes it answerable — `Task: #N` on its own line is the id the
-            # user types back. The two DMARC and throttle pairs match exactly;
-            # this pair does not, on purpose.
+            # The row and the push take the same rule, which keeps the message's
+            # line structure: `Task: #N` on its own line is the id the user
+            # types back.
             delivered, msg_id = send_confirmation_prompt(
                 config, prompt.user_id,
                 task_alert_source.flatten_body(prompt.message),
@@ -1420,13 +1415,8 @@ class _ThrottleNotice:
         ``!confirm task-id``, which reads as a literal string to type, so the
         placeholder is spelled in prose instead.
 
-        **Blank lines do not survive.** `flatten_body` drops empty lines
-        outright, so the ``\\n\\n`` breaks below arrive as single newlines and
-        the two-space indent on each listing entry is stripped. The paragraphs
-        are kept in the source because they are what the string means, and
-        because a reader editing this should not have to reconstruct them — but
-        nobody sees them. Do not add structure that only works with the blank
-        line present.
+        **Paragraphs and list items survive, indents do not.** `flatten_body`
+        keeps one blank line and strips the two-space indent on each entry.
         """
         minutes = max(1, window_seconds // 60)
         if kind == "throttled":

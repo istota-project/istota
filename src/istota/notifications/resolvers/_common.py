@@ -1,4 +1,4 @@
-"""The four mechanical things every notification source said for itself.
+"""The mechanical things every notification source said for itself.
 
 A source owns its keys, its close predicate and its wording, and the package
 docstring is emphatic that keeping those in one file per source is what makes
@@ -8,7 +8,7 @@ at a fourth — "verbatim — see the confirmation source", which is a comment w
 an import belongs, and which is exactly the shape the audit found had already
 gone stale elsewhere in the tree.
 
-Four helpers, each replacing a body that was byte-identical bar a noun:
+Four of the helpers each replace a body that was byte-identical bar a noun:
 
 - :func:`object_dedup_key` — the ``{prefix}:{id}`` spelling. The *prefix* stays
   in each source, because that literal is the load-bearing half: idempotency
@@ -23,6 +23,11 @@ Four helpers, each replacing a body that was byte-identical bar a noun:
 - :func:`resolve_for` — the close, which is one ``resolve_by_object`` call in
   all five object-backed sources.
 - :func:`coerce_object_id` — ``object_id`` read back as an integer.
+
+**A view's body is markdown**, drawn by one renderer in the bell
+(`renderNotice`), so a blank line starts a paragraph. :func:`md_quote` sets
+somebody's text apart, and :func:`md_literal` is for text that has to be read
+character for character.
 
 **There is no ``link`` parameter on :func:`row_kwargs`, deliberately.** No source
 passes one today, and one of them must never be able to: ``task_alert`` carries
@@ -42,6 +47,7 @@ these are cheap by construction.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -64,6 +70,32 @@ def pushing_only(result: "RaiseResult | None", text: str) -> "RaiseResult | None
     if result is None:
         return None
     return replace(result, text=f"{result.title}\n\n{text}")
+
+
+# Inline markup anywhere, plus `&` (entities), `#`, and `:` so no scheme
+# (`https:`, `mailto:`) is left for linkify; a backslash before any ASCII
+# punctuation is a CommonMark escape on web (markdown-it) and Talk.
+_MD_INLINE = re.compile(r"([\\`*_\[\]<>~|#&:])")
+_MD_LINE_START = re.compile(r"^([-+=])|^(\d+)([.)])")
+# Markdown drops the first and makes a code block of a wide one at a line's start.
+_SPACES = re.compile(r"^[ \t]+|[ \t]{2,}")
+
+
+def md_literal(text: str) -> str:
+    """`text` inert as markdown: shown as written, with no link, image, list,
+    heading or emphasis of its own. Every `:` and each `//` is escaped, since
+    linkify takes a scheme or a protocol-relative `//host` as a link."""
+    lines = []
+    for line in text.split("\n"):
+        line = _MD_INLINE.sub(r"\\\1", line).replace("//", "/\\/")
+        line = _MD_LINE_START.sub(lambda m: f"\\{m[1]}" if m[1] else f"{m[2]}\\{m[3]}", line)
+        lines.append(_SPACES.sub(lambda m: "\u00a0" * len(m[0].replace("\t", "    ")), line))
+    return "\n".join(lines)
+
+
+def md_quote(text: str) -> str:
+    """`text` as a markdown quote. Every line is marked, so nothing in it ends the quote."""
+    return "\n".join(f"> {line}" if line.strip() else ">" for line in text.strip("\n").splitlines())
 
 
 def object_dedup_key(prefix: str, value: object) -> str:

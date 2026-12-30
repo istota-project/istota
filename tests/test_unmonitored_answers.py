@@ -455,11 +455,13 @@ class TestWhatAKeeperIsShownToAnswer:
 
     async def test_the_text_of_a_held_reply(self, desk, sign_in):  # noqa: F811
         draft_id = _draft(task_id=_question())
-        _set("outbound_drafts", draft_id, body="Friday works.\nSee you at nine.",
+        _set("outbound_drafts", draft_id, body="Friday works.\nSee you at nine.\n\n    # *Bring* https://example.com",
              attachments='["/srv/private/plan.pdf"]')
         row = await self._row(await sign_in("bob"), "outbound_draft")
-        assert "To: someone@example.com." in row["body"]
-        assert "> Friday works.\n> See you at nine." in row["body"]
+        assert "To: someone@example.com\n" in row["body"]
+        # Character for character: nothing in it is markup to the bell.
+        assert ("> Friday works.\n> See you at nine.\n>\n> \u00a0\u00a0\u00a0\u00a0\\# \\*Bring\\* "
+                "https\\:/\\/example.com") in row["body"]
         assert "Attached: plan.pdf" in row["body"] and "/srv" not in row["body"]
         own = await self._row(await sign_in(DESK), "outbound_draft")
         assert "Friday works." not in own["body"]

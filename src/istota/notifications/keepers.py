@@ -426,8 +426,10 @@ def view_for_keeper(
     """
     from istota.notifications.resolvers import task_alert
 
-    if row.source == task_alert.SOURCE:
-        view = replace(view, title=task_alert.mail_note_title(row) or view.title)
+    named = task_alert.mail_note_title(row) if row.source == task_alert.SOURCE else None
+    if named:
+        # The title is the note's first line, so the text goes on from there.
+        view = replace(view, title=named, body=view.body.partition("\n")[2].strip("\n"))
     allowed = tuple(
         action for action in view.actions
         if action.method == "POST" and _ANSWERS.match(action.endpoint or "")

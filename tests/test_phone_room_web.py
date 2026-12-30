@@ -955,7 +955,7 @@ class TestTheBellForAParkTheWebAnswers:
         assert actions["confirm"].endpoint == f"/chat/tasks/{ident}/confirm/{_digest(conn, ident)}"
         assert actions["confirm"].detail_only is True
         assert actions["discard"].endpoint == f"/chat/tasks/{ident}/cancel"
-        assert "UNTRUSTED APPROVAL PREVIEW" in view.body
+        assert "\n\n> " in view.body and "UNTRUSTED" not in view.body
         assert "Thursday after 7" in view.body
 
     def test_a_relay_held_park_in_the_private_email_room(self, db_path, tmp_path):

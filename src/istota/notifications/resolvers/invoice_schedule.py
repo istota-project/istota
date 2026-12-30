@@ -43,8 +43,8 @@ def _totals(invoices) -> str:
 
 
 def _generated(invoices):
-    lines = [f"{i['invoice_number']}: {i['client']}"
-             + (f" ({i['group']})" if i.get("group") else "")
+    lines = [f"- {i['invoice_number']}: {i['client']}"
+             + (f", {i['group']}" if i.get("group") else "")
              + f", {_money(i['total'], i.get('currency', ''))}" for i in invoices]
     noun = "invoice" if len(invoices) == 1 else "invoices"
     return (
@@ -65,7 +65,7 @@ def _failed(failure, month):
     return (
         f"failed:{_slug(failure.client_key, limit=64)}:{month}",
         f"Scheduled invoice for {failure.client_name} was not generated",
-        f"{failure.error}\n{after}", "warning", None, FAILED_PUSH,
+        f"{failure.error}\n\n{after}", "warning", None, FAILED_PUSH,
     )
 
 

@@ -76,10 +76,13 @@ makes its link on read, a fixed path and the integer ``alias_id`` out of
 ``params``, and no link for any other value. The daemon writes both the key and
 the id; a deferred alert's key always begins with ``task:``.
 
-**Every stored title and body is flattened**, on the way in *and* on the way
-out — the render path has no way to know which version of a producer wrote a
-stored row. This class is the one carrying model-authored text,
-``send_notification`` puts that text into Talk, and Talk renders markdown.
+**Every title, and every body a push carries, is flattened**, on the way in *and*
+on the way out — the render path has no way to know which version of a producer
+wrote a stored row. This class is the one carrying model-authored text,
+``send_notification`` puts that text into Talk, and Talk renders markdown. A row
+whose push is fixed text (`_BELL_ONLY`), and the messages of a deferred alert,
+which the bell reads from ``params``, keep their markdown: the bell's renderer
+is what makes those safe, naming where a labelled link goes.
 
 Titles take ``confirmations.flatten`` unchanged: a title is a one-line label,
 which is exactly what that rule was written for. **Bodies take
@@ -254,14 +257,16 @@ def flatten_body(text: str | None) -> str:
     """Strip a body's link, code, HTML and table characters, keeping its lines.
 
     Line-by-line, so the breaks between several collapsed alerts survive while
-    each line still has its whitespace collapsed. See :data:`_BODY_MARKUP_CHARS`
-    for why this strips less than :func:`flatten`.
+    each line still has its whitespace collapsed. A run of blank lines is kept
+    as one, which is a paragraph break everywhere this text is shown. See
+    :data:`_BODY_MARKUP_CHARS` for why this strips less than :func:`flatten`.
     """
-    lines = [
-        " ".join(line.translate(_BODY_MARKUP_CHARS).split())
-        for line in str(text or "").splitlines()
-    ]
-    return "\n".join(line for line in lines if line)
+    lines: list[str] = []
+    for raw in str(text or "").splitlines():
+        line = " ".join(raw.translate(_BODY_MARKUP_CHARS).split())
+        if line or (lines and lines[-1]):
+            lines.append(line)
+    return "\n".join(lines).rstrip("\n")
 
 
 def _slug(value: object, *, limit: int = 32, fallback: str = "other") -> str:
@@ -368,10 +373,17 @@ PRIVATE_NOTE_POINTER = "Open your notifications in the web app to read it."
 _LONG_BODIES = ("undelivered:", "mail-note:", "mail-failed:", QUIET_PREFIX)
 
 
-def _body_cap(dedup_key: str | None) -> int:
-    if (dedup_key or "").startswith(_LONG_BODIES):
-        return MAX_UNDELIVERED_BODY_CHARS
-    return MAX_ALERT_BODY_CHARS
+# Rows whose push is fixed text, so their own text reaches the bell alone and is
+# kept as the markdown it was written in.
+_BELL_ONLY = (*_LONG_BODIES, "private-note:")
+
+
+def _row_body(dedup_key: str | None, body: str | None) -> str:
+    """A row's body as it is stored and as it is shown."""
+    key = dedup_key or ""
+    cap = MAX_UNDELIVERED_BODY_CHARS if key.startswith(_LONG_BODIES) else MAX_ALERT_BODY_CHARS
+    text = str(body or "").strip() if key.startswith(_BELL_ONLY) else flatten_body(body)
+    return text[:cap]
 
 
 def private_note_key(reference: str) -> str:
@@ -524,7 +536,7 @@ def write(
             source=SOURCE,
             dedup_key=dedup_key,
             title=flatten(title)[:MAX_ALERT_TITLE_CHARS] or "Notice",
-            body=flatten_body(body)[:_body_cap(dedup_key)],
+            body=_row_body(dedup_key, body),
             severity=severity,
             actionable=actionable,
             params=params or {},
@@ -704,18 +716,24 @@ def body_for(row: "NotificationRow") -> str:
 
     Prefers the individual messages in `params` over the stored `body`, because
     the deferred-alert producer collapses several of them onto one row and the
-    stored body is only the first line of the summary. Flattened again on the way
-    out: the render path cannot know which version of a producer wrote a stored
-    row, and this is the source whose text the model authored.
+    stored body is flattened for the push. The messages are the model's markdown.
     """
     params = row.params if isinstance(row.params, dict) else {}
     messages = params.get("messages")
     if isinstance(messages, list) and messages:
-        lines = [flatten_body(str(m)) for m in messages[:MAX_DEFERRED_ALERTS_PER_TASK]]
-        rendered = "\n".join(f"- {line}" for line in lines if line)
+        rendered = messages_text([str(m) for m in messages[:MAX_DEFERRED_ALERTS_PER_TASK]])
         if rendered:
             return rendered[:MAX_ALERT_BODY_CHARS]
-    return flatten_body(row.body)[:_body_cap(row.dedup_key)]
+    return _row_body(row.dedup_key, row.body)
+
+
+def messages_text(messages: list[str]) -> str:
+    """One message on its own, several as a list whose items keep their paragraphs."""
+    kept = [message.strip() for message in messages if message.strip()]
+    if len(kept) < 2:
+        return "".join(kept)
+    return "\n".join("- " + "\n".join(f"  {line}" if line else "" for line in m.splitlines())[2:]
+                     for m in kept)
 
 
 def _alias_link(row: "NotificationRow") -> str | None:

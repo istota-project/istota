@@ -112,7 +112,6 @@ class RelayQuestionResolver:
         self, config: "Config", conn: "sqlite3.Connection", row: "NotificationRow",
     ) -> "NotificationView | None":
         from istota.notifications.sources import NotificationAction, NotificationView
-        from istota.lib.untrusted import frame_untrusted
 
         relay = conn.execute(
             "SELECT * FROM message_relays WHERE id=? AND recipient_user_id=?",
@@ -126,7 +125,7 @@ class RelayQuestionResolver:
                 id="answer", label="Open chat", kind="primary", method="LINK",
                 href=href_for(relay),
             ),)
-        body = instruction(relay) + "\n\n" + frame_untrusted(relay["question"], "RELAY QUESTION")
+        body = instruction(relay) + "\n\n" + _common.md_quote(relay["question"])
         return NotificationView(title=title_for(relay), body=body, severity=row.severity,
                                 actions=actions)
 

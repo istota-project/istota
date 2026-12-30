@@ -403,3 +403,10 @@ class TestTheGuard:
                 for alias in node.names:
                     if alias.name.split(".")[0] == "istota":
                         pytest.fail(f"package import at module scope: {alias.name}")
+
+
+def test_a_quote_marks_every_line_and_literal_text_is_shown_as_written():
+    text = "Hi *you*\n\n    1. see https://example.com\n---"
+    assert _common.md_quote(_common.md_literal(text)) == (
+        "> Hi \\*you\\*\n>\n> \u00a0\u00a0\u00a0\u00a01. see https\\:/\\/example.com\n> \\---")
+    assert _common.md_quote("\n") == ""

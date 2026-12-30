@@ -187,27 +187,8 @@ def _kept(text: object, limit: int = MODEL_TEXT_CHARS) -> str:
     return cut.rstrip() + "…"
 
 
-# Inline markup anywhere, plus `&` (entities), `#`, and `:` so no scheme
-# (`https:`, `mailto:`) is left for linkify; a backslash before any ASCII
-# punctuation is a CommonMark escape on web (markdown-it) and Talk.
-_MD_INLINE = re.compile(r"([\\`*_\[\]<>~|#&:])")
-_MD_LINE_START = re.compile(r"^([-+=])|^(\d+)([.)])")
-
-
-def _md_escape(text: str) -> str:
-    """`text` inert as markdown: shown as written, with no link, image, list,
-    heading or emphasis of its own. Every `:` and each `//` is escaped, since
-    linkify takes a scheme or a protocol-relative `//host` as a link."""
-    lines = []
-    for line in text.split("\n"):
-        line = _MD_INLINE.sub(r"\\\1", line).replace("//", "/\\/")
-        line = _MD_LINE_START.sub(lambda m: f"\\{m[1]}" if m[1] else f"{m[2]}\\{m[3]}", line)
-        lines.append(line)
-    return "\n".join(lines)
-
-
 def _md_words(text: object, limit: int = MODEL_TEXT_CHARS) -> str:
-    return _md_escape(_kept(text, limit))
+    return _common.md_literal(_kept(text, limit))
 
 
 @dataclass(frozen=True)
@@ -219,7 +200,7 @@ class _Style:
     post: bool
 
 
-_BELL = _Style(words=_flat, label=str, post=False)
+_BELL = _Style(words=_md_words, label=lambda s: f"**{s}**", post=False)
 _MARKDOWN = _Style(words=_md_words, label=lambda s: f"**{s}**", post=True)
 _PLAIN = _Style(words=_kept, label=str, post=True)
 
@@ -279,13 +260,13 @@ def _handoff_body(conn, assignment, ref, style: _Style) -> str:
         if action.report_spec:
             parts.append(f"{style.label('Report back:')} {style.words(action.report_spec)}")
         return "\n\n".join(parts)
-    lines = [f"Step: {_flat(action.text)}"]
+    lines = [f"{style.label('Step:')} {style.words(action.text)}"]
     if action.report_spec:
-        lines.append(f"Report back: {_flat(action.report_spec)}")
+        lines.append(f"{style.label('Report back:')} {style.words(action.report_spec)}")
     if action.due_at:
-        lines.append(f"Due: {action.due_at[:10]}")
+        lines.append(f"{style.label('Due:')} {action.due_at[:10]}")
     lines.append("Say so on its page or in chat when it is done.")
-    return "\n".join(lines)
+    return "\n\n".join(lines)
 
 
 def _last_pause(conn, assignment) -> dict:
@@ -326,7 +307,7 @@ def _paused_body(conn, assignment, style: _Style) -> str:
                 lines.append(
                     f"{style.label(f'Wake {wake.seq}:')} {style.words(wake.summary, _SUMMARY_CHARS)}"
                 )
-    return ("\n\n" if style.post else "\n").join(lines)
+    return "\n\n".join(lines)
 
 
 def _completion_body(conn, assignment, style: _Style) -> str:
@@ -337,7 +318,7 @@ def _completion_body(conn, assignment, style: _Style) -> str:
     if evidence:
         lines.append(f"{style.label('Evidence:')} {style.words(evidence)}")
     lines.append("Confirm it in chat to close the assignment, or say what is missing.")
-    return ("\n\n" if style.post else "\n").join(lines)
+    return "\n\n".join(lines)
 
 
 def _spend_line(conn, assignment) -> str:
@@ -444,7 +425,7 @@ def _post_header(conn, assignment, kind: str, ref: object, style: _Style) -> str
     """One line: the title, the kind, and a hand-off's due date."""
     title = _kept(" ".join(str(assignment.title or "").split()), _TITLE_CHARS) or "Assignment"
     if style is _MARKDOWN:
-        title = style.label(_md_escape(title))
+        title = style.label(_common.md_literal(title))
     parts = [title, kind_label(kind)]
     if kind == "handoff":
         action = _action(conn, assignment, ref)
@@ -460,7 +441,7 @@ def _post_header(conn, assignment, kind: str, ref: object, style: _Style) -> str
 
 
 def _md_link(label: str, href: str) -> str:
-    return f"[{_md_escape(label)}]({href})"
+    return f"[{_common.md_literal(label)}]({href})"
 
 
 def _markdown_post(
@@ -866,7 +847,7 @@ class AssignmentResolver:
             return None
         body = _heading(assignment)
         if row.body:
-            body += "\n" + row.body
+            body += "\n\n" + row.body
         return NotificationView(
             title=row.title,
             body=body,

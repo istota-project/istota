@@ -31,14 +31,14 @@ def view(config, row):
         return relay_question.RESOLVER.resolve(config, conn, row)
 
 
-def test_the_view_frames_the_question_and_the_stored_row_never_holds_it(setup):
+def test_the_view_quotes_the_question_and_the_stored_row_never_holds_it(setup):
     config = setup[0]
     relay_id = question(setup)
     stored = notice(config)
     assert stored['user_id'] == 'bob' and stored['object_id'] == relay_id and stored['state'] == 'open'
     assert 'What time?' not in stored['title'] + stored['body']
     shown = view(config, as_row(stored))
-    assert 'What time?' in shown.body and 'UNTRUSTED RELAY QUESTION' in shown.body
+    assert shown.body.endswith('\n\n> What time?')
     assert shown.body.startswith('Quote it on WhatsApp.')
     assert shown.actions == () and invalid_paths(shown) == []
 

@@ -41,7 +41,7 @@ def _notification_pushes(rows: list[dict], badge: int, preview: bool, oldest: fl
         if row["state"] != "open" or _timestamp(row["updated_at"]) < oldest:
             continue
         target = {"kind": "notification", "notification_id": row["id"]}
-        title, body = row["title"], row["body"]
+        title, body = row["title"], to_plain_text(row["body"][:_PREVIEW_SOURCE_MAX])
         account = row.get(_KEPT_LABEL)
         if account is not None:
             # A stranger's mail can be in the row, and its link leads into the account's own rooms.
