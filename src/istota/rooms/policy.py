@@ -23,6 +23,8 @@ rule below is a no-op for it.
   a principal last spoke, after which a guest's turn is recorded only.
 - **The audience class** (D3): `private` for one human, `principals` when
   every present human is a member, `mixed` once a guest is present.
+- **The audience gap** (`audience_gap`): who in the room is not in a given
+  group, and so keeps that group's material out of it.
 - **A group-owned room** (`db.is_group_owned_room`) takes its settings
   authority from the linked group's current owners rather than the host, and
   its group link never changes (`groups.rooms`).
@@ -562,6 +564,44 @@ def follow_on_audience(conn: sqlite3.Connection, task: "db.Task") -> str | None:
 
 
 @dataclass(frozen=True)
+class _PresentPeople:
+    """A room's members and present participants, by what is known of them.
+    All but ``users`` are `room_participants` ids."""
+    users: frozenset[str]
+    guests: tuple[int, ...]
+    unmapped: tuple[int, ...]   # a principal row no user id was mapped onto
+    agents: tuple[int, ...]
+
+
+def _present_people(conn: sqlite3.Connection, room_token: str) -> _PresentPeople:
+    """The one reading of who is in a room, for `room_readers` and
+    `audience_gap`. Takes a canonical token."""
+    users = set(db.list_room_members(conn, room_token))
+    guests: list[int] = []
+    unmapped: list[int] = []
+    agents: list[int] = []
+    rows = conn.execute(
+        "SELECT id, kind, user_id, surface, surface_ref FROM room_participants "
+        "WHERE room_token = ? AND left_at IS NULL ORDER BY id",
+        (room_token,),
+    ).fetchall()
+    for row in rows:
+        if row["kind"] == "agent":
+            agents.append(row["id"])
+        elif row["kind"] == "guest":
+            if _is_silent_user(conn, row):
+                users.add(row["user_id"])
+            else:
+                guests.append(row["id"])
+        elif row["user_id"]:
+            users.add(row["user_id"])
+        else:
+            unmapped.append(row["id"])
+    return _PresentPeople(
+        frozenset(users), tuple(guests), tuple(unmapped), tuple(agents))
+
+
+@dataclass(frozen=True)
 class RoomReaders:
     """Who reads a shared room now, for the room card (D7). Ids and a count only.
 
@@ -572,8 +612,8 @@ class RoomReaders:
 
     ``others`` counts the present participants that are neither: agents, and
     a principal row no user id was mapped onto. The card does not show them;
-    the group gate (``room_scopes.task_group_ids``) treats any of them as a
-    reader who is not a group member.
+    `audience_gap` says which they are and treats each as a reader who is not
+    in the group.
     """
     members: tuple[str, ...]
     guests: int
@@ -584,23 +624,7 @@ class RoomReaders:
 def room_readers(conn: sqlite3.Connection, room_token: str) -> RoomReaders:
     """Read-only: unlike `current_host`, a host found gone is reported, not cleared."""
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
-    members = set(db.list_room_members(conn, room_token))
-    rows = conn.execute(
-        "SELECT kind, user_id, surface, surface_ref FROM room_participants "
-        "WHERE room_token = ? AND left_at IS NULL",
-        (room_token,),
-    ).fetchall()
-    guests = set()
-    others = set()
-    for row in rows:
-        if row["kind"] == "principal" and row["user_id"]:
-            members.add(row["user_id"])
-        elif row["kind"] == "guest" and _is_silent_user(conn, row):
-            members.add(row["user_id"])
-        elif row["kind"] == "guest":
-            guests.add((row["surface"], row["surface_ref"]))
-        else:
-            others.add((row["surface"], row["surface_ref"]))
+    present = _present_people(conn, room_token)
     policy = get_policy(conn, room_token)
     if policy is None:
         # No row yet: the host `ensure_policy` would fix, without writing it.
@@ -610,7 +634,47 @@ def room_readers(conn: sqlite3.Connection, room_token: str) -> RoomReaders:
         host = policy.host_user_id
         if host and not host_present(conn, room_token, host):
             host = None
-    return RoomReaders(tuple(sorted(members)), len(guests), host, len(others))
+    return RoomReaders(
+        tuple(sorted(present.users)), len(present.guests), host,
+        len(present.unmapped) + len(present.agents),
+    )
+
+
+@dataclass(frozen=True)
+class AudienceGap:
+    """Who keeps a group's material out of a room. The ids are
+    `room_participants` rows."""
+    users: tuple[str, ...]          # istota users in the room and not in the group
+    unidentified: tuple[int, ...]   # people who match no istota user
+    bots: tuple[int, ...]           # other agents
+    list_unknown: bool              # the app's list changed and could not be read
+    no_readers: bool                # nobody is recorded in the room
+
+
+def audience_gap(
+    conn: sqlite3.Connection, room_token: str, group_id: str,
+) -> AudienceGap | None:
+    """Why ``group_id``'s material may not be used in this room, or None when
+    everyone who reads the room is in the group.
+
+    About the room and the group's member list only. Whether the group is live
+    and whether a task may carry it is `room_scopes.task_group_ids`'.
+    """
+    room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
+    present = _present_people(conn, room_token)
+    unidentified = present.guests + present.unmapped
+    gap = AudienceGap(
+        users=tuple(sorted(
+            present.users - set(db.list_group_members(conn, group_id)))),
+        unidentified=tuple(sorted(unidentified)),
+        bots=present.agents,
+        list_unknown=db.roster_unknown(conn, room_token),
+        no_readers=not (present.users or unidentified),
+    )
+    if (gap.users or gap.unidentified or gap.bots or gap.list_unknown
+            or gap.no_readers):
+        return gap
+    return None
 
 
 def bot_turns_since_principal(conn: sqlite3.Connection, room_token: str) -> int:
