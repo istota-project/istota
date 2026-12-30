@@ -1311,6 +1311,7 @@ NOTE_OUTCOMES = {
     "parked": "Question for you.",
     "failed": "The reply could not be sent.",
     "none": "No reply sent.",
+    "own_address": "No reply was sent: the mail came from this mailbox's own address.",
 }
 
 

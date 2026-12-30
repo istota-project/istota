@@ -1307,6 +1307,8 @@ def _restore_transcript_mirror(conn, task: db.Task, config=None) -> None:
         ).fetchone()
         if already:
             return
+        from istota.notifications.keepers import is_kept
+
         own = None
         if config is not None:
             user_config = config.users.get(task.user_id or "")
@@ -1314,6 +1316,7 @@ def _restore_transcript_mirror(conn, task: db.Task, config=None) -> None:
                 own = list(user_config.email_addresses or [])
         author_user_id, author_label = db.author_for_email_task(
             conn, task.id, task.user_id, own,
+            unmonitored=is_kept(conn, config, task.user_id),
         )
         db.add_message(
             conn, room_token, role="user", body=task.prompt,

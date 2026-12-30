@@ -967,6 +967,10 @@ def turn_author(
     `db.own_addresses_without_config`, which misses TOML-only addresses and so
     can only misread the user's own mail as a correspondent's.
 
+    An account nobody reads (`notifications.keepers`) writes no mail, so its
+    email turns are all a correspondent's, one from its own address and one
+    admitted to no room included.
+
     With no database (``conn`` is ``None``) nothing can be walked or attributed:
     an email task is not trusted and any other task is the user's own. Raises
     what the reads raise; each caller chooses its failure direction.
@@ -1061,10 +1065,14 @@ def _link_author(
     own_addresses: Collection[str] | None,
 ) -> TurnAuthor:
     """One link of `turn_author`'s chain, read off its own rows."""
+    from istota.notifications.keepers import is_kept
+
     if task.user_id != user_id:
         return "correspondent"
     if task.guest_participant_id is not None:
         return "guest"
+    if task.source_type == "email" and is_kept(conn, None, user_id):
+        return "correspondent"
     stored = _stored_turn_author(conn, task)
     if stored is not None:
         return stored

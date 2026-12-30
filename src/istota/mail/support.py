@@ -241,6 +241,23 @@ def own_addresses(config: Config, user_id: str) -> set[str]:
     return {a.strip().lower() for a in (user.email_addresses or []) if a}
 
 
+def addresses_speaking_as(conn, config: Config, user_id: str | None) -> list[str]:
+    """The addresses whose mail is ``user_id``'s own words: theirs, and none for
+    an account nobody reads (`notifications.keepers`), whose public address
+    sends what a stranger typed into a contact form.
+
+    Who wrote a mail is asked of this. Whose mailbox an address is, which is
+    what the outbound gate and a reply's recipients turn on, is `own_addresses`.
+    Raises what the read raises.
+    """
+    from istota.notifications.keepers import is_kept
+
+    user = config.users.get(user_id or "")
+    if user is None or not user_id or is_kept(conn, config, user_id):
+        return []
+    return list(user.email_addresses or [])
+
+
 def normalize_subject(subject: str) -> str:
     """Normalize subject for thread grouping (remove Re:, Fwd:, etc.)."""
     normalized = subject

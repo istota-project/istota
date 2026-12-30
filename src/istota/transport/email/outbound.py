@@ -731,6 +731,11 @@ async def deliver_email_result(
                 conn, config, thread_room, task_id=task.id)
             if thread_room else None
         )
+        unanswerable = (
+            thread_room is not None and thread_reply is None
+            and email_threads.only_own_address_to_answer(
+                conn, config, thread_room, task_id=task.id)
+        )
         if thread_reply is None and processed_email is not None:
             # The user's private email room: a reply to the message, with the
             # user's own address as the only recipient.
@@ -763,6 +768,12 @@ async def deliver_email_result(
             room_token=thread_room,
             message_id=answer_row["id"] if answer_row is not None else None,
         )
+
+    if unanswerable:
+        # The keepers' note says so (`scheduler._thread_reply_outcome`).
+        logger.info("Task %d: its mail has nobody to reply to", task.id)
+        _consume_deferred_email_output(config, task)
+        return True
 
     if processed_email:
         # Every admitted inbound mail is a turn in a room. One with none was

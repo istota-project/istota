@@ -78,10 +78,20 @@ def _stored(conn: sqlite3.Connection, account_id: str) -> tuple[str, str]:
     return (row[0] or "", row[1] or "") if row else ("", "")
 
 
-def _holder(conn: sqlite3.Connection, config: Config, account_id: str) -> tuple[Holder | None, str]:
+def _is_admin(config: Config | None, account_id: str) -> bool:
+    if config is not None:
+        return config.is_admin(account_id)
+    from istota.config import load_admin_users
+
+    return account_id.casefold() in {admin.casefold() for admin in load_admin_users()}
+
+
+def _holder(
+    conn: sqlite3.Connection, config: Config | None, account_id: str,
+) -> tuple[Holder | None, str]:
     """Who the account answers to and the stored room, or None for a normal account."""
     answers_to, room = _stored(conn, account_id)
-    if not answers_to or config.is_admin(account_id):
+    if not answers_to or _is_admin(config, account_id):
         return None, ""
     holder = parse_answers_to(answers_to)
     if holder is None and (account_id, answers_to) not in _warned:
@@ -134,6 +144,22 @@ def keeping_for(conn: sqlite3.Connection, config: Config, account_id: str) -> Ke
     )
     return Keeping(account_id=account_id, kind=kind, holder_id=holder_id,
                    members=members, room_token=room if usable else None)
+
+
+def is_kept(conn: sqlite3.Connection, config: Config | None, account_id: str) -> bool:
+    """Whether nobody reads the account, so that nobody writes as it either:
+    `keeping_for` without working out who the keepers are.
+
+    ``config`` None is for a caller that has none (`rooms.scopes`); the admins
+    then come from the file the config reads them from.
+    """
+    return _holder(conn, config, account_id)[0] is not None
+
+
+def kept_accounts(conn: sqlite3.Connection, config: Config) -> frozenset[str]:
+    """Every account `is_kept` answers yes for."""
+    rows = conn.execute("SELECT user_id FROM user_profiles WHERE answers_to <> ''").fetchall()
+    return frozenset(row[0] for row in rows if is_kept(conn, config, row[0]))
 
 
 def accounts_kept_by(conn: sqlite3.Connection, config: Config, user_id: str) -> list[str]:

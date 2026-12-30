@@ -108,6 +108,7 @@ def _warn_once(key: str, message: str) -> None:
 from istota import confirmations, db
 from istota.mail import aliases as mail_aliases, job_posture, sender_flags, thread_grants
 from istota.mail.support import sender_claims_to_be_user
+from istota.notifications.keepers import is_kept
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
 from .brain import (
@@ -982,9 +983,14 @@ def _strip_action_prefix(result: str) -> tuple[bool, str]:
     return True, body
 
 
-def _thread_reply_outcome(conn, task, thread_token: str, *, delivery_failed: bool) -> str:
+def _thread_reply_outcome(
+    conn, config, task, thread_token: str, *, delivery_failed: bool,
+) -> str:
     """What became of an email thread task's reply, from its row's card:
-    ``sent``, ``held``, ``failed`` or, with no card, ``none``."""
+    ``sent``, ``held``, ``failed`` or, with no card, ``none``, or
+    ``own_address`` where the account had nobody but itself to answer."""
+    from .transport.email.threads import only_own_address_to_answer
+
     row = conn.execute(
         "SELECT outgoing_mail FROM messages WHERE room_token = ? AND task_id = ? "
         "AND role = 'assistant' ORDER BY id LIMIT 1",
@@ -1002,6 +1008,8 @@ def _thread_reply_outcome(conn, task, thread_token: str, *, delivery_failed: boo
         return "failed"
     if row is None:
         logger.info("Task %d: no mail row in its thread room; note outcome is none", task.id)
+    if only_own_address_to_answer(conn, config, thread_token, task_id=task.id):
+        return "own_address"
     return "none"
 
 
@@ -1024,7 +1032,7 @@ def _write_email_note(config, task, *, thread_token: str, result: str,
 
     try:
         with db.get_db(config.db_path) as conn:
-            outcome = _thread_reply_outcome(conn, task, thread_token,
+            outcome = _thread_reply_outcome(conn, config, task, thread_token,
                                             delivery_failed=delivery_failed)
             remark = private_replies.email_note_remark(result, mailed)
             # `NO_ACTION:` says nothing needs the host; its reason is not an
@@ -6862,6 +6870,8 @@ def _format_email_user_repost(
             uc = config.get_user(task.user_id)
             if uc and uc.email_addresses:
                 own = list(uc.email_addresses)
+            if is_kept(conn, config, task.user_id):
+                own = []
             sender = db.external_email_sender(record.sender_email, own)
             subject = (record.subject or "").strip()
     except Exception as e:
