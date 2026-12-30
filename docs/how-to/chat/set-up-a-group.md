@@ -59,7 +59,7 @@ If the group already talks in a Talk conversation or a WhatsApp group, its owner
 2. Press "Let the group run this room". If you own the group, you are done.
 3. Otherwise ask an owner who is in the room to open the same settings and press "Accept".
 
-In the room itself, `!room group family` and then `!room managed on` do the same, and the owner sends `!room managed on` too. In a WhatsApp group the answers go to each person's private chat with the bot.
+In the room itself, `!room group family` and then `!room managed on` do the same, and the owner sends `!room managed on` too. In a Talk conversation, mention the bot in front of each command. In a WhatsApp group the answers go to each person's private chat with the bot.
 
 An owner gives the room back with the button in the same place, or with `!room managed off`.
 
