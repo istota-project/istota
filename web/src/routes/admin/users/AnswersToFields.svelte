@@ -82,12 +82,6 @@
   }
 </script>
 
-{#if waitsMinutes !== null && kind !== 'self'}
-  <Alert appearance="inline" variant="warn">
-    New senders wait for approval and are dropped after {timeoutText(waitsMinutes)}. Turn on
-    answering unknown senders for a public address.
-  </Alert>
-{/if}
 <Field
   label="Notices and questions go to"
   {badge}
@@ -144,4 +138,10 @@
       onValueChange={(token) => onChange(value, token === NO_ROOM ? '' : token)}
     />
   </Field>
+{/if}
+{#if waitsMinutes !== null && kind !== 'self'}
+  <Alert appearance="inline" variant="warn">
+    New senders wait for approval and are dropped after {timeoutText(waitsMinutes)}. Turn on
+    answering unknown senders for a public address.
+  </Alert>
 {/if}
