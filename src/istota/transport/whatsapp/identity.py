@@ -275,6 +275,13 @@ def in_doubt(binding, identity: WhatsAppUserIdentity) -> bool:
     return binding.held_at is not None or bool(account_change(binding, identity))
 
 
+def number_on_hold(conn, user_id: str) -> bool:
+    """Whether the user's recorded number may be somebody else's by now
+    (`holds`), so that nothing is given to them on the strength of it."""
+    binding = db.get_whatsapp_binding(conn, user_id)
+    return binding is not None and binding.held_at is not None
+
+
 def acting_member(conn, identity: WhatsAppUserIdentity) -> str | None:
     """The member a group message may act as: `group_member_user`, less a
     member whose number is in doubt. Reads only."""

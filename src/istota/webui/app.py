@@ -11459,9 +11459,9 @@ def _room_sharing(conn, reg, username: str) -> dict:
     ``policy`` is None for a room one human reads. For a
     shared room it carries the host, the guest reply mode and
     ``settings_refusal``, which is `room_policy.settings_refusal`'s own answer,
-    so the modal's read-only state and the PATCH's 403 are one rule. Asking it
-    records a host found gone, the sticky loss D14 describes; ``host`` None is
-    what the chat page shows as a hostless room.
+    so the modal's read-only state and the PATCH's 403 are one rule. Asking for
+    the host records one found gone (D14) or an owner who takes the seat;
+    ``host`` None is what the chat page shows as a hostless room.
     """
     from istota import db
     from istota.groups.rooms import managed_by as group_managed_by
@@ -11472,7 +11472,9 @@ def _room_sharing(conn, reg, username: str) -> dict:
     if reg is None or not db.room_is_shared(conn, reg.token):
         return {"shared": False, "policy": None, "off": off, "managed_by": managed_by}
     refusal = room_policy.settings_refusal(conn, reg.token, username)
-    policy = room_policy.get_policy(conn, reg.token)
+    # Where a group's owners decide, the refusal asked for no policy or host.
+    policy = room_policy.ensure_policy(conn, reg.token)
+    host = room_policy.current_host(conn, policy)
     if policy is None:
         return {"shared": True, "policy": None, "off": off, "managed_by": managed_by}
     return {
@@ -11480,8 +11482,8 @@ def _room_sharing(conn, reg, username: str) -> dict:
         "off": off,
         "managed_by": managed_by,
         "policy": {
-            "host": policy.host_user_id,
-            "is_host": policy.host_user_id == username,
+            "host": host,
+            "is_host": host == username,
             "guest_reply": policy.guest_reply,
             # An email thread room has no guest mode, so the modal hides the
             # guest reply setting (`private_replies.guest_reply_mode`).
@@ -11782,6 +11784,9 @@ def _chat_claim_host(username: str, room_id: int) -> tuple[int, dict]:
         payload = {"outcome": outcome, **_room_sharing(conn, reg, username)}
     if outcome == "held_by_another":
         payload["error"] = "this room has a host, and a present host is never replaced"
+        return 409, payload
+    if outcome == "number_on_hold":
+        payload["error"] = "your WhatsApp number is on hold, so you cannot host this room yet"
         return 409, payload
     if outcome == "group_managed":
         from istota.groups.rooms import manage_url

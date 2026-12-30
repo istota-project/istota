@@ -2302,14 +2302,18 @@ def _room_host(conn, token: str, user_id: str) -> str:
     if outcome == "already_host":
         return "You are this room's host."
     if outcome == "held_by_another":
-        host = room_policy.get_policy(conn, token).host_user_id
+        host = room_policy.seated_host(conn, token)
         return f"This room's host is {host}. A host is never replaced while present."
     if outcome == "group_managed":
-        group_id = db.get_room(conn, token).group_id
+        room = db.get_room(conn, token)
+        what = ("room's membership follows" if db.is_group_owned_room(room)
+                else "room is run by")
         return (
-            f"This room's membership follows group '{group_id}'. Only an owner "
-            "of that group can host it."
+            f"This {what} group '{room.group_id}'. Only an owner of that group "
+            "can host it."
         )
+    if outcome == "number_on_hold":
+        return "Your WhatsApp number is on hold, so you cannot host this group's room yet."
     return "Only a member of this room can host it."
 
 

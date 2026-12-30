@@ -612,7 +612,7 @@ def my_notes_room(conn, task) -> str | None:
     if token is None or room is None:
         return None
     if getattr(task, "guest_participant_id", None) is not None:
-        if _host_of(conn, token) != task.user_id:
+        if room_policy.seated_host(conn, token) != task.user_id:
             return None
         policy = room_policy.get_policy(conn, token)
         if policy is None or policy.guest_reply == room_policy.DIRECT:
@@ -1258,17 +1258,6 @@ def whatsapp_confirmation_body(prompt: str, task_id: int, *, bare: bool = True,
 # ---------------------------------------------------------------------------
 
 
-def _host_of(conn, room_token: str) -> str | None:
-    """The room's host while present, read without recording a loss."""
-    from istota.rooms import policy as room_policy
-
-    policy = room_policy.get_policy(conn, room_token)
-    host = policy.host_user_id if policy is not None else None
-    if host and room_policy.host_present(conn, room_token, host):
-        return host
-    return None
-
-
 def guest_reply_mode(conn, task) -> str | None:
     """``direct`` or ``held`` for a guest's task at completion, or None.
 
@@ -1286,7 +1275,7 @@ def guest_reply_mode(conn, task) -> str | None:
     from istota.rooms.scopes import is_email_thread_room
 
     token = canonical_token(conn, task.conversation_token)
-    if not token or _host_of(conn, token) != task.user_id:
+    if not token or room_policy.seated_host(conn, token) != task.user_id:
         return None
     if is_email_thread_room(conn, token):
         return "direct"

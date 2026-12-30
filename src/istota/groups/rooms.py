@@ -7,9 +7,13 @@ holds every current member of the linked group and nobody else, and the
 group's current owners govern its settings. The room's host stays an
 operational role for guest-policy and task plumbing, never an authority.
 
+A room on Talk or WhatsApp whose host handed it over (`db.is_group_run_room`)
+keeps the members its app lists. The group's owners who are in it
+(`governing_owners`) govern it, and with none of them there its host does.
+
 This module answers the group half of every question about such a room. The
 roster half stays with `db` (`add_web_room_member`, `drop_web_room_member`) and
-the room rules with `rooms.policy`, which calls in here for a group-owned room.
+the room rules with `rooms.policy`, which calls in here for a group's room.
 
 Creation (`create_group_room`) owns one immediate transaction, like the
 `groups.service` mutations. Reconciliation (`reconcile_group_room_members`)
@@ -24,7 +28,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from urllib.parse import quote
 
 from istota import db
@@ -122,17 +126,43 @@ def signal_stopped_tasks(pids: list[int]) -> None:
         process_group.signal_task_worker(pid, signal.SIGTERM)
 
 
+def governing_owners(conn: sqlite3.Connection, room: db.Room | None) -> tuple[str, ...]:
+    """The owners of the group that runs ``room`` who are in it now, sorted.
+
+    In it by the app's own list (`room_policy.in_room`), not by membership: on
+    WhatsApp somebody who left keeps theirs while the list has an entry nobody
+    can name, and would go on holding everyone else's settings shut.
+    """
+    if room is None or not room.group_id or not db.is_group_run_room(room):
+        return ()
+    return tuple(user for user in db.live_group_owners(conn, room.group_id)
+                 if room_policy.in_room(conn, room.token, user))
+
+
+def owners_decide(conn: sqlite3.Connection, room: db.Room | None) -> bool:
+    """Whether the group's owners decide this room's settings, not its host.
+
+    Always in a group-owned room, which nobody but the group can be in. A room
+    that was handed over goes on without its owners, so with none of them there
+    the host rules of an ordinary shared room apply: refusing everyone would
+    leave a live conversation nobody can manage.
+    """
+    return db.is_group_owned_room(room) or bool(governing_owners(conn, room))
+
+
 def owner_settings_refusal(
     conn: sqlite3.Connection, room: db.Room, user_id: str,
 ) -> str | None:
-    """Why ``user_id`` may not change a group-owned room's settings, or None.
+    """Why ``user_id`` may not change this group's room's settings, or None.
+    Asked where `owners_decide`.
 
     The group's current owners decide, whatever the headcount: a group room's
     history is read by every future member, so even its one present member is
-    not its sole reader. The host is not consulted. A room whose group is gone
-    or archived refuses everyone.
+    not its sole reader. The host is not consulted. A group-owned room whose
+    group is gone or archived refuses everyone.
     """
-    if room.group_id and db.is_group_owner(conn, room.group_id, user_id):
+    if room.group_id and db.is_group_owner(conn, room.group_id, user_id) and (
+            db.is_group_owned_room(room) or user_id in governing_owners(conn, room)):
         return None
     group = room.group_id or "its group"
     return f"Only an owner of group '{group}' can change this room's settings."
@@ -264,7 +294,7 @@ def reconcile_group_room_members(
     for token in group_owned_room_tokens(conn, group_id):
         room = db.get_room(conn, token)
         change = _reconcile_roster(conn, room, members, display_name)
-        change["host"] = succeed_host(conn, token, group_id)
+        change["host"] = succeed_host(conn, token)
         changes.append(change)
     return changes
 
@@ -310,34 +340,70 @@ def _reconcile_roster(
     return {"room_token": token, "added": added, "removed": removed, "pids": pids}
 
 
-def succeed_host(conn: sqlite3.Connection, room_token: str, group_id: str) -> str | None:
-    """The room's host, appointing one when the last has left.
+def next_host(
+    conn: sqlite3.Connection, room: db.Room, listed: Collection[str] | None = None,
+) -> str | None:
+    """Who takes the room's empty host seat, or None. Reads only.
 
-    A present host stays, owner or not: hosting is an operational role and a
-    present host is never displaced. A room with none takes the current owner
-    with the oldest membership row who is in the room, so the choice does not
-    depend on who asks or when. None when no owner is in the room.
+    The current owner in the room with the oldest membership row, so the choice
+    does not depend on who asks or when. In a WhatsApp group's room a number on
+    hold takes no seat, since a guest's turn would run as whoever has the
+    number now, and an archived one seats nobody by a read: the bot is out of
+    the group, and only a new list says who is in it. ``listed`` is that list,
+    the users on a roster being applied, and is then what "in the room" means.
     """
-    host = room_policy.current_host(conn, room_policy.ensure_policy(conn, room_token))
-    if host is not None:
-        return host
-    owners = conn.execute(
-        "SELECT user_id FROM group_members WHERE group_id = ? AND role = 'owner' "
-        "AND ended_at IS NULL ORDER BY id",
-        (group_id,),
+    from istota.transport.routing import is_whatsapp_group_room
+    from istota.transport.whatsapp.identity import number_on_hold
+
+    if not room.group_id:
+        return None
+    whatsapp = is_whatsapp_group_room(conn, room.token)
+    if listed is not None:
+        owners = set(listed) & set(db.live_group_owners(conn, room.group_id))
+    elif whatsapp and room.archived:
+        return None
+    else:
+        owners = set(governing_owners(conn, room))
+    if whatsapp:
+        owners = {user for user in owners if not number_on_hold(conn, user)}
+    if not owners:
+        return None
+    rows = conn.execute(
+        "SELECT user_id FROM group_members WHERE group_id = ? AND ended_at IS NULL "
+        "ORDER BY id",
+        (room.group_id,),
     ).fetchall()
-    for row in owners:
-        user_id = row["user_id"]
-        if not (db.is_group_owner(conn, group_id, user_id)
-                and room_policy.host_present(conn, room_token, user_id)):
-            continue
-        conn.execute(
-            "UPDATE room_policy SET host_user_id = ? "
-            "WHERE room_token = ? AND host_user_id IS NULL",
-            (user_id, room_token),
-        )
-        return user_id
-    return None
+    return next((row["user_id"] for row in rows if row["user_id"] in owners), None)
+
+
+def succeed_host(
+    conn: sqlite3.Connection, room_token: str, *, listed: Collection[str] | None = None,
+) -> str | None:
+    """The host of a room its group runs, appointing an owner to an empty seat.
+
+    What `room_policy.seated_host` answers, written down. `room_policy.current_host`
+    calls this for every such room, so it may not call that. A lost host is
+    cleared, and a new one gets the member row they lack if they never wrote
+    here, without which `room_policy.host_present` drops them at the next read.
+    None when no owner is in the room.
+    """
+    room = db.get_room(conn, db._canonical_room_token(conn, room_token, cross_surface=False))
+    policy = room_policy.ensure_policy(conn, room_token)
+    if room is None or policy is None:
+        return None
+    host = room_policy.seated_host(conn, room.token, listed=listed)
+    if host == policy.host_user_id:
+        return host
+    seated = conn.execute(
+        "UPDATE room_policy SET host_user_id = ? WHERE room_token = ? AND host_user_id IS ?",
+        (host, room.token, policy.host_user_id),
+    ).rowcount
+    if not seated:
+        # Another connection settled the seat between the read and the write.
+        return room_policy.seated_host(conn, room.token)
+    if host is not None:
+        db.add_room_member(conn, room.token, host)
+    return host
 
 
 def display_names(config) -> DisplayName:

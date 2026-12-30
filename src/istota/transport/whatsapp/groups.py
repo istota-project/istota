@@ -19,7 +19,9 @@ and the room is registered here, never by `record_inbound`.
   reader the group does not list (`_drop_unlisted`), with a notice to them.
 - **D14.** When the host leaves the group the room loses its host, is
   archived, and the bot leaves the group: the result carries the JID for the
-  bridge to act on after the commit.
+  bridge to act on after the commit. A room run by an istota group goes on
+  instead when one of that group's owners is on the list, and comes back out
+  of the archive when a later list names one.
 - **A deleted room's switch** (#1403). Deleting the room of a group the bot is
   off in leaves the binding, the policy and the vetoers, by digest
   (`db._keep_switch`). `_kept_roster` and `_kept_message` keep it: no room is
@@ -59,6 +61,7 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from istota import confirmations, db
+from istota.groups.rooms import succeed_host
 from istota.notifications.resolvers import task_alert
 from istota.rooms import ack_reaction, catch_up
 from istota.rooms import policy as room_policy
@@ -321,11 +324,6 @@ def _users(people: list[tuple[str, str, str | None, str | None]]) -> list[str]:
     return list(dict.fromkeys(user_id for _, _, user_id, _ in people if user_id))
 
 
-def _number_on_hold(conn, user_id: str) -> bool:
-    binding = db.get_whatsapp_binding(conn, user_id)
-    return binding is not None and binding.held_at is not None
-
-
 def _kept_roster(
     conn, token: str, host: str | None,
     people: list[tuple[str, str, str | None, str | None]], everyone_named: bool,
@@ -384,7 +382,7 @@ def _register(
     # A guest's turn runs as the host, so a number on hold makes nobody one
     # (#1384). A room that is there already keeps the host it has.
     hosts = [user for user in users
-             if user == kept_host or not _number_on_hold(conn, user)]
+             if user == kept_host or not identity_rules.number_on_hold(conn, user)]
     host = next((user for user in (kept_host, adder) if user in hosts),
                 hosts[0] if hosts else None)
     if host is None:
@@ -464,12 +462,15 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
     policy = room_policy.ensure_policy(conn, room.token)
     host = policy.host_user_id if policy is not None else None
     if room.archived:
+        if host is None and db.is_group_run_room(room):
+            # An owner of the group that runs it has the bot back.
+            host = succeed_host(conn, room.token, listed=_users(people))
         if host is None:
             # Archived by D14 and the bot is still in the group: the leave
             # frame was lost, so ask again rather than reviving a room with
             # no host.
             return WhatsAppEventResult("host_left", leave_group_jid=group_jid)
-        # Archived because the bot was removed, and it is back.
+        # Archived because the bot was removed or had left, and it is back.
         db.set_room_archived(conn, room.token, False)
     db.observe_external_room_name(conn, room.token, SURFACE, roster.subject)
     before = _whatsapp_refs_by_user(conn, room.token, ever=True)
@@ -478,16 +479,26 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
     if baseline:
         db.mark_audience_baseline(conn, room.token, SURFACE)
     departed = _departed(before, people) if everyone_named else set()
+    successor = None
     if host in departed:
+        room_policy.lose_host(conn, room.token, host)
+        if db.is_group_run_room(room):
+            successor = succeed_host(conn, room.token, listed=_users(people))
+        if successor is not None:
+            logger.info(
+                "whatsapp.group.host_succeeded group=%s room=%s user=%s",
+                jid_fingerprint(group_jid), room.token, successor,
+            )
+    if host in departed and successor is None:
         # Anyone who left with the host leaves the room; the host keeps the
-        # archived room's transcript.
+        # archived room's transcript. One with a successor goes the way of
+        # everybody else below: the room goes on, and they are not in it.
         for user_id in departed - {host}:
             db.drop_web_room_member(conn, room.token, user_id)
         _drop_unlisted(conn, room, people, everyone_named, keep=host)
         # D14: the host left the group, so the bot leaves it too. The room
         # keeps its transcript, loses its host and is archived; the leave
         # itself is a frame the bridge writes after this commits.
-        room_policy.lose_host(conn, room.token, host)
         db.set_room_archived(conn, room.token, True)
         logger.info(
             "whatsapp.group.host_left group=%s room=%s: leaving the group",

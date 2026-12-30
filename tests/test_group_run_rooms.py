@@ -407,6 +407,9 @@ MEMBERS = {
     ("rooms/scopes.py", "reads_room"): "whose list says who is here",
     ("transport/talk/inbound.py", "_drop_departed_talk_members"): "Talk's list decides elsewhere",
     ("groups/rooms.py", "create_group_room"): "makes one",
+    ("groups/rooms.py", "owners_decide"): "nobody but the group is in it, so its owners always do",
+    ("groups/rooms.py", "owner_settings_refusal"): "its owners need not be on a list",
+    ("commands.py", "_room_host"): "says that the membership follows the group",
     ("groups/rooms.py", "group_owned_room_tokens"): "rooms whose roster is the group's",
     ("groups/rooms.py", "reconcile_group_room_members"): "makes the roster the group's",
     ("groups/rooms.py", "suspend_group_rooms"): "rooms an archived group closes",
@@ -431,6 +434,12 @@ GOVERNED = {
     ("db.py", "_usable_as_delivery_default"): "no personal delivery",
     ("db.py", "others_read_room"): "later readers count",
     ("db.py", "is_private_room_of"): "never one person's own",
+    ("rooms/policy.py", "current_host"): "an owner takes an empty seat",
+    ("rooms/policy.py", "seated_host"): "a host outside the group gives way",
+    ("rooms/policy.py", "claim_host"): "a held number takes no seat",
+    ("rooms/policy.py", "_takes_part"): "an owner may not have written yet",
+    ("groups/rooms.py", "governing_owners"): "the owners who are in it",
+    ("transport/whatsapp/groups.py", "apply_roster"): "an owner takes over and brings it back",
     ("rooms/scopes.py", "ambient_memory_off"): "no personal memory",
     ("rooms/private_replies.py", "park_about"): "a question is asked in the asker's private chat",
     ("commands.py", "_in_shared_room"): "a personal reply is refused",
@@ -440,11 +449,6 @@ GOVERNED = {
 #: Whose room as well, still asking `is_group_owned_room`. Until a stage moves
 #: them, a group-run room is under the rules of a linked one there.
 PENDING = {
-    ("rooms/policy.py", "current_host"): "stage 3: an owner takes an empty seat",
-    ("rooms/policy.py", "claim_host"): "stage 3: with governing_owners",
-    ("rooms/policy.py", "settings_refusal"): "stage 3: with governing_owners",
-    ("rooms/policy.py", "guest_reply_refusal"): "stage 3: with governing_owners",
-    ("rooms/policy.py", "speech_mode_refusal"): "stage 3: with governing_owners",
     ("webui/app.py", "_room_removal"): "stage 4: the creator hides it",
     ("webui/app.py", "_chat_update_room"): "stage 4: the creator hides it",
 }
@@ -456,6 +460,7 @@ TIMES = {
     ("groups/rooms.py", "list_group_rooms"): 2,
     ("groups/routes.py", "_create_room"): 2,
     ("webui/app.py", "_chat_room_group"): 2,
+    ("transport/whatsapp/groups.py", "apply_roster"): 2,
 }
 
 ASKS_MEMBERS = {
