@@ -180,6 +180,31 @@ describe('the shared room glyph in the header', () => {
     expect(headerGlyph()!.getAttribute('title')).toBe('Shared room, also on Nextcloud Talk');
   });
 
+  it.each(['managed_by', 'run_by'])(
+    'names the group of a room with %s beside its title',
+    async (key) => {
+      const website = {
+        group_id: 'website',
+        display_name: 'Website',
+        manage_url: '/istota/groups/?group=website',
+        is_owner: false,
+      };
+      setRooms([{ name: 'Planning', shared: true, [key]: website }, { name: 'Side room' }]);
+      renderPage();
+      const label = await waitFor(() => {
+        const found = document.querySelector('.header h1 .header-group');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      expect(label.textContent?.trim()).toBe('Website');
+      expect(label.querySelector('[title]')?.getAttribute('title')).toBe(
+        'Room of the group Website',
+      );
+      setView('starred');
+      await waitFor(() => expect(document.querySelector('.header-group')).toBeNull());
+    },
+  );
+
   it('shows nothing for a private room', async () => {
     setRooms([{ name: 'Solo', shared: false }]);
     renderPage();

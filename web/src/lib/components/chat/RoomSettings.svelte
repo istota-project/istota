@@ -94,10 +94,22 @@
         : null),
   );
   const locked = $derived(!!lockedReason);
-  const policyEditable = $derived(managedBy ? !locked : !!room.policy?.is_host);
+  // The group a Talk or WhatsApp room was handed over to. Its people are still
+  // the app's, so nothing about membership follows from it.
+  const runBy = $derived(room.run_by ?? null);
+  const policyEditable = $derived(!!room.policy?.can_edit);
+  const whoSetsPolicy = $derived.by(() => {
+    if (managedBy) return `Owners of ${managedBy.display_name} set this.`;
+    if (runBy && policyEditable && runBy.is_owner)
+      return `You set this, as an owner of ${runBy.display_name}.`;
+    if (runBy && !policyEditable) return `Owners of ${runBy.display_name} set this.`;
+    if (room.policy?.is_host) return "You set this as the room's host.";
+    if (room.policy?.host) return `This room's host, ${room.policy.host}, sets this.`;
+    return 'This room has no host, so nobody can change this until a member claims it.';
+  });
 
   // How a guest's turn is answered (D11). Only a shared room has a policy to
-  // show, and only its host may change it.
+  // show, and only whoever decides there may change it.
   const GUEST_REPLY_OPTIONS: SelectOption[] = [
     { value: 'direct', label: 'Answer in the room' },
     { value: 'held', label: 'Propose the answer to the host first' },
@@ -324,6 +336,16 @@
           ? 'email'
           : null,
   );
+  // Where a hidden room's conversation goes on.
+  const hiddenConversation = $derived(
+    room.phone_group
+      ? `The ${phoneLabel} group`
+      : phoneLabel
+        ? `The ${phoneLabel} conversation`
+        : onTalk
+          ? 'The Nextcloud Talk conversation'
+          : 'The conversation',
+  );
   const isPromoted = $derived(canPromote && !!room.talk_token);
   let promoting = $state(false);
   async function handlePromote() {
@@ -412,9 +434,7 @@
       (notificationsChanged ||
         colorChanged ||
         listedChanged ||
-        guestReplyChanged ||
-        speechModeChanged ||
-        dispositionChanged ||
+        (policyEditable && (guestReplyChanged || speechModeChanged || dispositionChanged)) ||
         (!locked &&
           (nameChanged || modelChanged || effortChanged || brainChanged || providerChanged))),
   );
@@ -436,10 +456,12 @@
     if (colorChanged) patch.color = colorValue || null;
     if (listedChanged) patch.listed = listedValue;
     if (notificationsChanged) patch.push_notifications = notificationsValue;
-    if (guestReplyChanged) patch.guest_reply = guestReplyValue;
-    if (speechModeChanged) patch.speech_mode = (speechModeValue || null) as SpeechMode | null;
-    if (dispositionChanged)
-      patch.disposition = (dispositionValue || null) as SpeechDisposition | null;
+    if (policyEditable) {
+      if (guestReplyChanged) patch.guest_reply = guestReplyValue;
+      if (speechModeChanged) patch.speech_mode = (speechModeValue || null) as SpeechMode | null;
+      if (dispositionChanged)
+        patch.disposition = (dispositionValue || null) as SpeechDisposition | null;
+    }
     onSave(patch);
   }
 
@@ -503,37 +525,23 @@
   {#if room.policy?.is_host}
     A guest's turn runs on your behalf, as this room's host.
   {:else if room.policy?.host}
-    A guest's turn runs on behalf of this room's host, {room.policy.host}, who sets this.
+    A guest's turn runs on behalf of this room's host, {room.policy.host}{runBy
+      ? '.'
+      : ', who sets this.'}
   {:else}
     This room has no host, so guests are not answered until a member claims it.
   {/if}
+  {#if runBy}{whoSetsPolicy}{/if}
 {/snippet}
 
 {#snippet repliesNote()}
-  {#if managedBy}
-    When the bot answers a message nobody addressed to it. Owners of {managedBy.display_name} set this.
-  {:else if room.policy?.is_host}
-    When the bot answers a message nobody addressed to it. You set this as the room's host.
-  {:else if room.policy?.host}
-    When the bot answers a message nobody addressed to it. This room's host, {room.policy.host},
-    sets this.
-  {:else}
-    This room has no host, so nobody can change this until a member claims it.
-  {/if}
+  When the bot answers a message nobody addressed to it. {whoSetsPolicy}
 {/snippet}
 
 {#snippet dispositionNote()}
   Friendly also answers thanks or a remark about what the bot just said; reserved answers only a
   message addressed to it or asking it something.
-  {#if managedBy}
-    Owners of {managedBy.display_name} set this.
-  {:else if room.policy?.is_host}
-    You set this as the room's host.
-  {:else if room.policy?.host}
-    This room's host, {room.policy.host}, sets this.
-  {:else}
-    This room has no host, so nobody can change this until a member claims it.
-  {/if}
+  {whoSetsPolicy}
   {#if !classifierSelected}
     This applies only when Replies is set to decide from context.
   {/if}
@@ -763,7 +771,7 @@
       </Field>
 
       <Field label="Group">
-        <RoomGroupLink roomId={room.id} />
+        <RoomGroupLink roomId={room.id} {userId} onChanged={onMembersChanged} />
       </Field>
     {/if}
 
@@ -823,8 +831,8 @@
       </p>
     {:else if room.removal === 'hide'}
       <p class="caption hide-hint">
-        Hiding only removes this room from your web chat list. The Nextcloud Talk conversation and
-        its messages aren't deleted, and it reappears here if you post in it again.
+        Hiding only removes this room from your web chat list. {hiddenConversation} and its messages aren't
+        deleted, and it reappears here if you post in it again.
       </p>
     {/if}
   </div>

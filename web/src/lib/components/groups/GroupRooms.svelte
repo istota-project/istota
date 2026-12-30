@@ -100,8 +100,13 @@
       {#each ordered as room (room.token)}
         {@const unread = room.chat?.unread_count ?? 0}
         {#snippet badges()}
-          {#if room.membership_source === 'group'}
+          {#if room.membership_source === 'group' || room.group_run}
             <Badge size="sm" tone="subtle" uppercase={false}>Group room</Badge>
+            {#if room.group_run}
+              <Badge size="sm" tone="subtle" uppercase={false}
+                >{room.surface === 'whatsapp' ? 'WhatsApp' : 'Talk'}</Badge
+              >
+            {/if}
           {:else if room.membership_source === 'room'}
             <Badge size="sm" tone="subtle" uppercase={false}>Linked</Badge>
           {/if}
@@ -122,7 +127,8 @@
       {/each}
     </ul>
     <p class="caption">
-      A group room holds everyone in the group. A linked room keeps its own members.
+      A group room in web chat holds everyone in the group. One on Talk or WhatsApp has the people
+      who are in it there.
     </p>
   {:else}<EmptyState size="sm">No rooms for this group you can access.</EmptyState>{/if}
   {#if canCreate}

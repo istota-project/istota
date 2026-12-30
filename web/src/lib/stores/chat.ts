@@ -2149,6 +2149,7 @@ function createSession(): ChatSession {
           policy: fresh.policy ?? null,
           off: fresh.off ?? null,
           managed_by: fresh.managed_by ?? null,
+          run_by: fresh.run_by ?? null,
           removal: fresh.removal ?? null,
           unread_count: unreadFor(fresh),
           starred_count: fresh.starred_count ?? 0,
@@ -2818,6 +2819,7 @@ function createSession(): ChatSession {
         // frame without the key (an older server) says nothing (ISSUE-819).
         shared: 'shared' in fresh ? fresh.shared : next[idx].shared,
         managed_by: 'managed_by' in fresh ? (fresh.managed_by ?? null) : next[idx].managed_by,
+        run_by: 'run_by' in fresh ? (fresh.run_by ?? null) : next[idx].run_by,
         removal: 'removal' in fresh ? (fresh.removal ?? null) : next[idx].removal,
       };
       // Same invalidation the local save does, for a brain changed on another

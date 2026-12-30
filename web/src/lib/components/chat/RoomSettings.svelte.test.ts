@@ -821,6 +821,7 @@ describe('RoomSettings — a shared room another member hosts', () => {
       policy: {
         host: 'alice',
         is_host: isHost,
+        can_edit: isHost,
         guest_reply: 'direct',
         settings_refusal: refusal,
       },
@@ -876,6 +877,7 @@ describe('RoomSettings — a shared room another member hosts', () => {
         policy: {
           host: 'alice',
           is_host: true,
+          can_edit: true,
           guest_reply: 'held',
           email_thread: true,
           settings_refusal: null,
@@ -897,6 +899,7 @@ describe('RoomSettings — when the bot replies', () => {
       policy: {
         host: 'alice',
         is_host: true,
+        can_edit: true,
         guest_reply: 'direct',
         speech_mode: null,
         effective_speech_mode: 'mention',
@@ -937,7 +940,7 @@ describe('RoomSettings — when the bot replies', () => {
   });
 
   it('is read-only for a member who is not the host', async () => {
-    await mountSettled(shared({ is_host: false }));
+    await mountSettled(shared({ is_host: false, can_edit: false }));
     const control = screen.getByRole('button', { name: selectName(SPEAK) }) as HTMLButtonElement;
     expect(control.disabled).toBe(true);
     expect(screen.getByText(/host, alice, sets this/)).toBeTruthy();
@@ -1249,6 +1252,7 @@ describe('RoomSettings — personal notifications', () => {
         policy: {
           host: 'alice',
           is_host: false,
+          can_edit: false,
           guest_reply: 'held',
           settings_refusal: 'Only the host can change shared settings.',
         },
@@ -1395,6 +1399,126 @@ describe('RoomSettings — a group-owned room', () => {
     expect(screen.queryByText(/Only an owner of Team/)).toBeNull();
     const name = screen.getByPlaceholderText('Room name') as HTMLInputElement;
     expect(name.readOnly).toBe(false);
+  });
+});
+
+describe('RoomSettings — a room its group runs', () => {
+  const GUESTS = 'How guests are answered';
+  const SPEAK = 'When to reply to a message not addressed to the bot';
+  const button = (label: string) =>
+    screen.getByRole('button', { name: selectName(label) }) as HTMLButtonElement;
+  const run = (over: Partial<ChatRoom> = {}, policy: Record<string, unknown> = {}) =>
+    room({
+      shared: true,
+      origin: 'talk',
+      removal: 'hide',
+      managed_by: null,
+      run_by: {
+        group_id: 'website',
+        display_name: 'Website',
+        manage_url: '/istota/groups/?group=website',
+        is_owner: true,
+      },
+      policy: {
+        host: 'alice',
+        is_host: false,
+        can_edit: true,
+        guest_reply: 'direct',
+        speech_mode: null,
+        deployment_speech_mode: 'mention',
+        settings_refusal: null,
+        ...policy,
+      },
+      ...over,
+    });
+
+  it('lets an owner who is not the host say how the bot answers', async () => {
+    const onSave = vi.fn();
+    await mountSettled(run(), onSave);
+    expect(screen.getAllByText(/You set this, as an owner of Website/).length).toBeGreaterThan(0);
+    await pick(GUESTS, 'Propose the answer to the host first');
+    await pick(SPEAK, 'Every turn');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onSave).toHaveBeenCalledWith({ guest_reply: 'held', speech_mode: 'off' });
+  });
+
+  it('leaves them to the owners for its host, and says nobody leaves with the group', async () => {
+    await mountSettled(
+      run(
+        {},
+        { is_host: true, can_edit: false, settings_refusal: "Only an owner of group 'website'…" },
+      ),
+    );
+    expect(button(GUESTS).disabled).toBe(true);
+    expect(button(SPEAK).disabled).toBe(true);
+    expect(screen.queryByText(/You set this/)).toBeNull();
+    expect(screen.queryByText(/Leaving this room means leaving/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Hide room' })).toBeTruthy();
+  });
+
+  it('sends nothing the caller may no longer change', async () => {
+    const onSave = vi.fn();
+    const view = await mountSettled(
+      run({ run_by: null }, { is_host: true, can_edit: true }),
+      onSave,
+    );
+    await pick(GUESTS, 'Record only, never answer');
+    await view.rerender({ room: run({ color: 'teal' }, { is_host: true, can_edit: false }) });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(Object.keys(onSave.mock.calls[0][0] as RoomPatch)).toEqual(['color']);
+  });
+
+  it('reads the room again after a step', async () => {
+    const link = {
+      group_id: 'website',
+      group_name: 'Website',
+      can_set: true,
+      refusal: null,
+      choices: [],
+      gap: null,
+      handover: { state: 'linked', step: 'offer', host: { user_id: 'bob', display_name: 'Bob' } },
+    };
+    api.getRoomGroup.mockResolvedValueOnce(link as never);
+    api.putRoomRun.mockResolvedValueOnce({
+      ...link,
+      handover: { ...link.handover, state: 'offered', step: 'release' },
+    } as never);
+    const onMembersChanged = vi.fn();
+    render(RoomSettings, {
+      props: {
+        room: run({ run_by: null }),
+        userId: 'bob',
+        onSave: vi.fn(),
+        onDelete: vi.fn(),
+        onClose: vi.fn(),
+        onMembersChanged,
+      },
+    });
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Let the group run this room' }),
+    );
+    await waitFor(() => expect(onMembersChanged).toHaveBeenCalledOnce());
+  });
+});
+
+describe('RoomSettings — what hiding a room leaves', () => {
+  it.each<[Partial<ChatRoom>, RegExp]>([
+    [{ origin: 'talk' }, /The Nextcloud Talk conversation/],
+    [
+      {
+        origin: 'whatsapp',
+        phone_surface: 'whatsapp',
+        phone_group: true,
+        read_only: true,
+      },
+      /The WhatsApp group/,
+    ],
+    [{ origin: 'sms', phone_surface: 'sms', read_only: true }, /The SMS conversation/],
+  ])('names where the conversation goes on', (over, words) => {
+    mount(room({ removal: 'hide', ...over }));
+    const caption = screen.getByText(/Hiding only removes this room/);
+    expect(caption.textContent).toMatch(words);
   });
 });
 

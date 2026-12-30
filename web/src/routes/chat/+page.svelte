@@ -638,6 +638,10 @@
     if (token) pushChatJump({ kind: 'room', room: token, msg: msgId });
   }
 
+  // The group whose room this is, whether its members are the group's or it was
+  // handed over from Talk or WhatsApp.
+  const roomGroup = $derived((activeRoom?.managed_by ?? activeRoom?.run_by)?.display_name ?? '');
+
   // The room's standing model default as a header badge — the canonical model
   // name (e.g. `claude-opus-4-8`), not the alias, so it's unambiguous. null
   // when the room has no default (or in a cross-room view).
@@ -1569,6 +1573,18 @@
             <Icon icon={Users} size="sm" />
           </span>
         {/if}
+        {#if !inViewMode && roomGroup}
+          <span class="header-group">
+            <Badge
+              size="sm"
+              tone="subtle"
+              uppercase={false}
+              class="group-label"
+              title={`Room of the group ${roomGroup}`}
+              ><span class="truncate">{roomGroup}</span></Badge
+            >
+          </span>
+        {/if}
       {/snippet}
       {#snippet leading()}
         <SidebarToggle
@@ -2397,6 +2413,14 @@
     display: inline-flex;
     flex-shrink: 0;
     color: var(--accent-blue);
+  }
+  .header-group {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 10rem;
+  }
+  .header-group :global(.group-label) {
+    min-width: 0;
   }
 
   .room-notice {
