@@ -670,13 +670,19 @@ class _PresentPeople:
     All but ``users`` are `room_participants` ids."""
     users: frozenset[str]
     guests: tuple[int, ...]
-    unmapped: tuple[int, ...]   # a principal row no user id was mapped onto
+    unmapped: tuple[int, ...]   # a principal row that stands for no known user
     agents: tuple[int, ...]
 
 
 def _present_people(conn: sqlite3.Connection, room_token: str) -> _PresentPeople:
     """The one reading of who is in a room, for `room_readers` and
-    `audience_gap`. Takes a canonical token."""
+    `audience_gap`. Takes a canonical token.
+
+    A WhatsApp number on hold is nobody known, however often its user wrote
+    from it before. The user themselves stays a reader through their membership.
+    """
+    from istota.transport.whatsapp.identity import number_on_hold
+
     users = set(db.list_room_members(conn, room_token))
     guests: list[int] = []
     unmapped: list[int] = []
@@ -694,7 +700,8 @@ def _present_people(conn: sqlite3.Connection, room_token: str) -> _PresentPeople
                 users.add(row["user_id"])
             else:
                 guests.append(row["id"])
-        elif row["user_id"]:
+        elif row["user_id"] and not (
+                row["surface"] == "whatsapp" and number_on_hold(conn, row["user_id"])):
             users.add(row["user_id"])
         else:
             unmapped.append(row["id"])
@@ -712,7 +719,7 @@ class RoomReaders:
     the card is in the system half.
 
     ``others`` counts the present participants that are neither: agents, and
-    a principal row no user id was mapped onto. The card does not show them;
+    a principal row that stands for no known user (`_present_people`). The card does not show them;
     `audience_gap` says which they are and treats each as a reader who is not
     in the group.
     """

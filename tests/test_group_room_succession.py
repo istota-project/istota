@@ -18,7 +18,7 @@ from istota import commands, db
 from istota.config import Config, NextcloudConfig, TalkConfig, UserConfig
 from istota.groups import rooms as group_rooms
 from istota.rooms import policy as room_policy
-from istota.rooms import private_replies
+from istota.rooms import private_replies, scopes
 from istota.rooms import veto as room_veto
 from istota.rooms.account_removal import leave_every_room
 from istota.transport.talk import inbound
@@ -594,6 +594,23 @@ class TestAHeldNumber:
         conn.execute("UPDATE whatsapp_user_bindings SET held_at = datetime('now')")
         room_policy.lose_host(conn, token, "alice")
         assert _host(conn, token) == "bob"
+
+
+def test_a_held_number_that_already_wrote_keeps_the_notes_out(family):
+    everyone = [ALICE_JID, BOB_JID, CAROL_JID]
+    _apply(family, _roster(everyone))
+    _apply(family, _message("istota hello", sender=CAROL_JID, message_id="A1"))
+    with db.get_db(family.db_path) as conn:
+        assert room_policy.audience_gap(conn, _whatsapp_room(family), "fam") is None
+    _hold(family, "carol")
+    _apply(family, _roster(everyone))
+    (result,) = _apply(family, _message("istota what is on", sender=ALICE_JID, message_id="A2"))
+    with db.get_db(family.db_path) as conn:
+        gap = room_policy.audience_gap(conn, _whatsapp_room(family), "fam")
+        assert gap is not None and len(gap.unidentified) == 1 and not gap.users
+        assert scopes.task_group_ids(conn, db.get_task(conn, result.task_id)) == []
+        conn.execute("UPDATE whatsapp_user_bindings SET held_at = NULL")
+        assert room_policy.audience_gap(conn, _whatsapp_room(family), "fam") is None
 
 
 def test_an_owner_who_left_behind_an_unnamed_entry_decides_nothing(family):
