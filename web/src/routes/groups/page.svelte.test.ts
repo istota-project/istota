@@ -855,3 +855,25 @@ it('has a Relics card where the server lists them, and none while relics are off
   await screen.findByRole('heading', { name: 'Shared files' });
   expect(screen.queryByRole('heading', { name: 'Relics' })).toBeNull();
 });
+it('lists the accounts that answer to the group, and no card without one', async () => {
+  api.getGroup.mockResolvedValue({
+    ...group,
+    accounts: [
+      { account_id: 'frontdesk', label: 'Front desk' },
+      { account_id: 'bookings', label: 'bookings' },
+    ],
+  });
+  render(Groups);
+  const card = (await screen.findByRole('heading', { name: 'Accounts' })).closest('section')!;
+  const rows = within(card as HTMLElement).getAllByRole('listitem');
+  expect(rows.map((row) => row.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+    'Front desk frontdesk',
+    'bookings',
+  ]);
+  expect(within(card as HTMLElement).queryByRole('button')).toBeNull();
+  cleanup();
+  api.getGroup.mockResolvedValue({ ...group, accounts: [] });
+  render(Groups);
+  await screen.findByText('Shared plans');
+  expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull();
+});

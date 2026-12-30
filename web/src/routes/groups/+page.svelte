@@ -21,6 +21,7 @@
   import { latest } from '@minot/ui/ui/latest';
   import GroupNotebook from '$lib/components/groups/GroupNotebook.svelte';
   import GroupMembers from '$lib/components/groups/GroupMembers.svelte';
+  import GroupAccounts from '$lib/components/groups/GroupAccounts.svelte';
   import GroupRooms from '$lib/components/groups/GroupRooms.svelte';
   import GroupFiles from '$lib/components/groups/GroupFiles.svelte';
   import GroupRelics from '$lib/components/groups/GroupRelics.svelte';
@@ -222,6 +223,7 @@
                 activity={detail.file_activity ?? []}
                 onUploaded={() => changed()}
               />{/if}
+            {#if detail.accounts?.length}<GroupAccounts accounts={detail.accounts} />{/if}
             {#if detail.relics}<GroupRelics relics={detail.relics} />{/if}
           </CardGrid>
         {/key}
