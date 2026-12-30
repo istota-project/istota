@@ -134,7 +134,7 @@
   });
 
   const EMAIL_MODE_OPTIONS: SelectOption[] = [
-    { value: 'shared', label: 'Shared newsletter pool' },
+    { value: 'shared', label: 'All newsletters' },
     { value: 'senders', label: 'Selected senders' },
   ];
 
