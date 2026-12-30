@@ -1270,3 +1270,105 @@ class TestMailThatWasNotAnswered:
             assert conn.execute("SELECT 1 FROM messages").fetchone() is None
         body = _mail_rows()["mail-failed"]["body"]
         assert "vera@visitor.example" in body and "Opening hours" in body
+
+
+class TestAQuotedNoteIsAStrangersWords:
+    """Every way a stored note reaches a prompt of somebody at full reach."""
+
+    FENCE = "[UNTRUSTED NOTE ABOUT A MAIL"
+
+    def _prompt(self, config, monkeypatch, room, user, *, prompt="who is this?", **kwargs):
+        from istota import executor
+
+        monkeypatch.setattr(executor, "_bwrap_available", lambda: False)
+        with db.get_db(_db_path()) as conn:
+            task_id = db.create_task(conn, prompt=prompt, user_id=user, source_type="web",
+                                     conversation_token=room, **kwargs)
+            db.add_message(conn, room, role="user", body=prompt, origin_surface="web",
+                           task_id=task_id, author_user_id=user)
+            task = db.get_task(conn, task_id)
+        ok, text, *_ = executor.execute_task(task, config, [], dry_run=True)
+        assert ok, text
+        return text
+
+    @pytest.mark.parametrize("keeper", ["bob", "carol"])
+    async def test_a_web_reply_carries_the_whole_note_fenced(
+        self, mailbox, client, sign_in, monkeypatch, keeper,  # noqa: F811
+    ):
+        """In the group's room and in a private one."""
+        if keeper == "carol":
+            _answers_to("user:carol")
+            room = _web_room("carol")
+        else:
+            room = _group_room()
+        await asyncio.to_thread(_mail, mailbox, body="\n".join(f"line {n} " + "x" * 90 for n in range(60)))
+        note, = _notes()
+        reader = await sign_in(keeper)
+        with db.get_db(_db_path()) as conn:
+            handle = db.ensure_web_chat_handle(conn, keeper, room, "Intake").id
+        answer = await client.post(
+            f"/istota/api/chat/rooms/{handle}/messages", cookies=reader.cookies, headers=ORIGIN,
+            json={"text": "@Istota who is this?", "reply_to_msg_id": note["id"]})
+        assert answer.status_code == 200, answer.text
+        with db.get_db(_db_path()) as conn:
+            task = conn.execute("SELECT * FROM tasks WHERE id = ?", (answer.json()["task_id"],)).fetchone()
+        quoted = task["reply_to_content"]
+        assert quoted.startswith(self.FENCE) and quoted.rstrip().endswith("[END UNTRUSTED NOTE ABOUT A MAIL]")
+        assert "line 39 " in quoted
+        assert task["about_room_token"] is None
+        text = await asyncio.to_thread(
+            self._prompt, mailbox, monkeypatch, room, keeper,
+            reply_to_message_id=note["id"], reply_to_content=quoted)
+        assert text.count("line 39 ") == 1
+        assert text.index("[UNTRUSTED") < text.index("line 39 ") < text.rindex("[END UNTRUSTED")
+
+    def test_a_whatsapp_quote_is_found_and_fenced(self, mailbox, monkeypatch):
+        from istota.rooms.private_replies import quoted_private_reply
+
+        _answers_to("user:carol")
+        _on_whatsapp(mailbox, monkeypatch, "carol")
+        _mail(mailbox)
+        note, = _notes()
+        with db.get_db(_db_path()) as conn:
+            found = quoted_private_reply(conn, room_token=note["room_token"], user_id="carol", quoted_id="BOT1")
+        assert found is not None and found[0] == note["id"]
+        assert found[1].startswith(self.FENCE) and WORDS in found[1]
+
+    def test_the_groups_history_has_none_of_it(self, mailbox, monkeypatch):
+        room = _group_room()
+        _mail(mailbox)
+        with db.get_db(_db_path()) as conn:
+            earlier = db.create_task(conn, prompt="when do we open?", user_id="alice", source_type="web",
+                                     conversation_token=room)
+            db.add_message(conn, room, role="user", body="when do we open?", origin_surface="web",
+                           task_id=earlier, author_user_id="alice")
+            db.add_message(conn, room, role="assistant", body="At nine.", origin_surface="web", task_id=earlier)
+            db.update_task_status(conn, earlier, "completed", result="At nine.")
+        text = self._prompt(mailbox, monkeypatch, room, "bob")
+        assert "when do we open?" in text and "At nine." in text
+        assert WORDS not in text and "vera@visitor.example" not in text
+
+    def test_the_groups_room_read_from_a_linked_turn_is_fenced(self, mailbox, monkeypatch):
+        room = _group_room()
+        _mail(mailbox)
+        text = self._prompt(mailbox, monkeypatch, _web_room("bob"), "bob", about_room_token=room)
+        start, end = text.index("[UNTRUSTED PARENT ROOM"), text.index("[END UNTRUSTED PARENT ROOM")
+        assert text.count(WORDS) == 1 and start < text.index(WORDS) < end
+
+    def test_a_talk_search_result_leaves_it_out(self, mailbox):
+        """The answer to `!search` is the bot's own post in the room, read as history."""
+        from istota.commands import _talk_hit_text
+
+        _answers_to("user:carol")
+        room = _web_room("carol")
+        _mail(mailbox)
+        note, = _notes()
+        with db.get_db(_db_path()) as conn:
+            db.add_room_binding(conn, room, "talk", "talkref")
+            db.set_message_external_id(conn, note["id"], "talk", "77")
+            hit = {"summary": WORDS, "talk_ref": "talkref", "talk_hit_id": "77"}
+            assert WORDS not in _talk_hit_text(conn, hit, "carol")
+            own = db.create_task(conn, prompt="x", user_id="carol", source_type="email")
+            conn.execute("UPDATE messages SET delivery_reference = ? WHERE id = ?",
+                         (f"private-pass_on:{own}:pass-on", note["id"]))
+            assert _talk_hit_text(conn, hit, "carol") == WORDS

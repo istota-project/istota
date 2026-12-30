@@ -340,6 +340,12 @@ def draft_review_destination(conn, token: str | None, user_id: str) -> PrivateDe
 #: The prompt snapshot of a quoted parent, as web and Talk cap theirs.
 REPLY_SNAPSHOT_CHARS = 1000
 
+#: An email note's, which quotes its mail last: at the parents' cap a keeper's
+#: reply about the mail would reach the prompt without most of it.
+NOTE_SNAPSHOT_CHARS = 12000
+#: The fence around a quoted email note, which holds a stranger's words.
+NOTE_LABEL = "note about a mail"
+
 #: The delivery reference of a secret-link row (`enqueue_secret_link`). Its body
 #: is a live capability, so no reply snapshot or push preview may copy it.
 SECRET_LINK_REFERENCE_PREFIX = db.SECRET_LINK_REFERENCE_PREFIX
@@ -418,9 +424,11 @@ def text_for_model(body: str | None, reference: object) -> str:
 
 def reply_snapshot(body: str | None, reference: object) -> str:
     """The prompt snapshot of a quoted parent: `text_for_model`, capped, and
-    fenced as untrusted for an assignment notice. A shared relic's address is
+    fenced as untrusted for an assignment notice and an email note. A shared relic's address is
     whole here, since its owner answered the message that has it."""
     text = redact_one_use_links(body or "") if is_relic_share_reference(reference) else text_for_model(body, reference)
+    if isinstance(reference, str) and reference.startswith(NOTE_PREFIX):
+        return frame_untrusted(text[:NOTE_SNAPSHOT_CHARS], NOTE_LABEL)
     snapshot = text[:REPLY_SNAPSHOT_CHARS]
     if isinstance(reference, str) and reference.startswith(ASSIGNMENT_NOTICE_REFERENCE_PREFIX):
         return frame_untrusted(snapshot, ASSIGNMENT_NOTICE_LABEL)
