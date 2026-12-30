@@ -4,6 +4,7 @@ A report carries the mail it is about, so it belongs to whoever that mail was
 sent for, and to nobody a reader may name when that is not known.
 """
 
+from dataclasses import replace
 from email import message_from_bytes
 from email.message import EmailMessage, Message
 from email.mime.message import MIMEMessage
@@ -102,8 +103,9 @@ def _owner(config, conn, message: Message) -> str | None:
 
 
 def _private(owner: str | None) -> bool:
-    return not any(owner_in_scope(owner, scope, user)
-                   for scope in ("mine", "shared", "all") for user in ("alice", "bob"))
+    """Not even an admin, who may read the bot's unowned mail, has it."""
+    return not any(owner_in_scope(owner, scope, user, reads_bot_mail=True)
+                   for scope in ("mine", "shared", "bot", "all") for user in ("alice", "bob"))
 
 
 def _sent(conn, user: str, message_id: str = SENT_ID) -> None:
@@ -138,7 +140,8 @@ class TestAReportOnNobodysMail:
     def test_it_is_in_no_users_mail(self, config, conn, shape):
         assert _private(_owner(config, conn, self._shapes()[shape]))
 
-    def test_it_is_not_read_by_another_user(self, config, monkeypatch):
+    def test_it_is_not_read_by_an_admin(self, config, monkeypatch):
+        config.admin_users = {"bob"}
         mail = skill._msg_to_email(_parsed(_report(MIMEMessage(_original()))))
         monkeypatch.setattr(skill, "read_email", lambda *a, **k: mail)
         got, err = skill._read_scoped(config, "bob", "all", None, "7")
@@ -252,8 +255,8 @@ class TestTheBriefingSources:
             message["Date"] = "Thu, 15 Oct 2026 09:00:00 +0000"
         box["mailbox"].fetch.return_value = [_parsed(report, 7), _parsed(news, 8)]
         with db.get_db(cfg.db_path) as conn:
-            got = resolve_source(
-                kind, {"account": "bot", "mode": "shared"}, _ctx(cfg, conn, user))
+            ctx = replace(_ctx(cfg, conn, user), reads_bot_mail=kind == "email")
+            got = resolve_source(kind, {"account": "bot", "mode": "shared"}, ctx)
         return [item["subject"] for item in got.items]
 
     def test_the_shared_pool_leaves_it_out(self, cfg, fake_imap):  # noqa: F811
