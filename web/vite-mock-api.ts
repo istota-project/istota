@@ -9,6 +9,7 @@ import type {
   AdminStats,
   AdminUserDetail,
   AdminUserProfile,
+  AnswersToChoices,
   AdminUsers,
 } from './src/lib/api';
 import { createHash } from 'node:crypto';
@@ -1955,6 +1956,38 @@ function mockPrivateParks() {
   ];
 }
 
+/** Notes about mail to an account the reader answers for, in Carol's own room and
+ * in a room of Team's. The chip names the account and opens nothing. */
+function mockKeptNotes(token: string) {
+  const row = (id: number, minutes: number, name: string, text: string) => ({
+    role: 'system',
+    text,
+    notif_id: id,
+    msg_id: id,
+    created_at: new Date(Date.now() - minutes * 60_000).toISOString(),
+    about_room: { token: null, name },
+  });
+  if (token === 'web-carol-general')
+    return [
+      row(
+        910011,
+        15,
+        'Bookings',
+        'visitor@example.com wrote to Bookings.\n\nNo reply sent.\n\nThey ask for a refund, which I cannot decide.\n\n> I bought two tickets for Saturday and cannot come. Can I have the money back?',
+      ),
+    ];
+  if (token === 'web-team-planning')
+    return [
+      row(
+        910012,
+        15,
+        'Front desk',
+        `School Office, office@school.example.com, wrote to Front desk.\n\nReply waiting for your approval.\n\nThey ask about a class visit. I offered three mornings in May.\n\n${MOCK_KEPT_QUOTE}`,
+      ),
+    ];
+  return [];
+}
+
 function mockTaskEventsRaw(task: MockChatTask) {
   if (task.gate) return mockGateTaskEvents(task, task.gate);
   if (task.variant === 'cron') return mockCronTaskEvents(task);
@@ -2909,6 +2942,8 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     // things to Send and to Discard, and that branch is only reachable here.
     const m = path.match(/^\/istota\/api\/chat\/drafts\/(\d+)(\/approve|\/discard|\/dismiss)?$/);
     if (m && (method === 'POST' || method === 'PATCH')) {
+      const kept = mockAnswerKept(path.slice('/istota/api'.length));
+      if (kept) return '__status' in kept ? kept : { ok: true };
       const id = Number(m[1]);
       const row = mockDrafts.get(id);
       if (!row) return { __status: 404, error: 'no such draft', state: 'gone' };
@@ -3386,6 +3421,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       messages.unshift(...mockKeptRefusal());
       messages.push(...mockPrivateParks());
     }
+    if (!before) messages.push(...mockKeptNotes(room.token));
     // active_tasks resume only on the first load; an older page carries none.
     return {
       messages,
@@ -3525,6 +3561,22 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
 
   const answerMatch = path.match(/^\/istota\/api\/chat\/tasks\/(\d+)\/(confirm|cancel)$/);
   if (answerMatch && method === 'POST') {
+    const kept = mockAnswerKept(path.slice('/istota/api'.length));
+    if (kept) {
+      if ('__status' in kept) return kept;
+      const task_id = Number(answerMatch[1]);
+      const answered_at = new Date(Date.now() - 60_000).toISOString();
+      if (task_id === MOCK_ANSWERED_BY_ANOTHER)
+        return {
+          __status: 409,
+          detail: 'Task is not awaiting confirmation (status: completed)',
+          task_id,
+          outcome: 'approved',
+          answered_at,
+        };
+      const outcome = answerMatch[2] === 'confirm' ? 'approved' : 'declined';
+      return { status: 'ok', task_id, outcome, answered_at };
+    }
     const asked = mockChatTasks.get(Number(answerMatch[1]));
     if (asked?.gate && !asked.gate.outcome) {
       mockCloseGate(asked, answerMatch[2] === 'confirm' ? 'approved' : 'declined');
@@ -8095,6 +8147,133 @@ function mockSubscriptionState() {
   }
 }
 
+// Accounts nobody signs in to that Carol answers for (`answers_to`): each kind of
+// row the bell shows of them, and an answer somebody else gave first.
+const MOCK_KEPT_QUOTE = Array.from(
+  { length: 12 },
+  (_, i) =>
+    `> ${i + 1}. We would like to bring a class of twenty-four on a weekday morning, with two teachers, and would need the lift for one of the children.`,
+).join('\n>\n');
+function mockKeptRow(id: number, account: string, minutes: number, rest: Record<string, unknown>) {
+  const at = new Date(Date.now() - minutes * 60_000).toISOString();
+  return {
+    id,
+    source: 'task_alert',
+    severity: 'info',
+    actionable: false,
+    link: null,
+    occurrences: 1,
+    created_at: at,
+    updated_at: at,
+    seen_at: null,
+    object_type: null,
+    object_id: null,
+    actions: [],
+    status_note: 'This notice stays until somebody dismisses it.',
+    dismissible: true,
+    from_account: { id: account, label: account === 'frontdesk' ? 'Front desk' : 'Bookings' },
+    dismissed: false,
+    ...rest,
+  };
+}
+const mockKeptActions = (yes: string, no: string, base: string, verbs: [string, string]) => [
+  {
+    id: verbs[0],
+    label: yes,
+    kind: 'primary',
+    method: 'POST',
+    endpoint: `${base}/${verbs[0]}`,
+    href: null,
+  },
+  {
+    id: verbs[1] === 'cancel' ? 'discard' : verbs[1],
+    label: no,
+    kind: 'danger',
+    method: 'POST',
+    endpoint: `${base}/${verbs[1]}`,
+    href: null,
+  },
+];
+const mockKeptQuestion = (task: number, question: string) => ({
+  source: 'confirmation',
+  severity: 'warning',
+  actionable: true,
+  title: `Task #${task} is waiting for your approval`,
+  body: question,
+  object_type: 'task',
+  object_id: String(task),
+  actions: mockKeptActions('Approve', 'Decline', `/chat/tasks/${task}`, ['confirm', 'cancel']),
+  status_note: null,
+  dismissible: null,
+  approval: { question },
+});
+const MOCK_ANSWERED_BY_ANOTHER = 40202;
+mockNotifications.unshift(
+  ...([
+    mockKeptRow(
+      150,
+      'frontdesk',
+      3,
+      mockKeptQuestion(
+        40201,
+        'A school asks for the large room on 14 May, which is free. Shall I put it in the calendar and tell them it is theirs?',
+      ),
+    ),
+    mockKeptRow(
+      151,
+      'bookings',
+      4,
+      mockKeptQuestion(
+        MOCK_ANSWERED_BY_ANOTHER,
+        'Shall I move the Friday tour to eleven? (Somebody else has answered this one already.)',
+      ),
+    ),
+    mockKeptRow(152, 'frontdesk', 8, {
+      source: 'outbound_draft',
+      severity: 'warning',
+      actionable: true,
+      title: 'Email to visitor@example.com is waiting for your approval',
+      body: 'Subject: Re: Opening hours in May\n\nTo: visitor@example.com. Nothing has been sent.\n\n> Thank you for writing.\n>\n> In May we are open from ten to six every day but Monday. The garden closes at five.\n>\n> See you soon.\n\nAttached: spring-programme.pdf',
+      object_type: 'outbound_draft',
+      object_id: '301',
+      actions: mockKeptActions('Send', 'Discard', '/chat/drafts/301', ['approve', 'discard']),
+      status_note: null,
+      dismissible: null,
+    }),
+    mockKeptRow(153, 'frontdesk', 15, {
+      title: 'A note about mail',
+      body: `School Office, office@school.example.com, wrote to Front desk.\n\nReply waiting for your approval.\n\nThey ask about a class visit. I offered three mornings in May.\n\n${MOCK_KEPT_QUOTE}`,
+    }),
+    mockKeptRow(154, 'frontdesk', 20, {
+      title: 'Mail to Front desk, no action taken',
+      body: 'Print Shop, offers@print.example.com, wrote to Front desk.\n\nNo reply sent.\n\nAn offer for leaflets. Nothing to do.\n\n> 500 leaflets, folded, from 49.',
+      quiet: true,
+    }),
+    mockKeptRow(155, 'bookings', 35, {
+      title: 'Mail to Bookings was not answered',
+      body: 'visitor@example.com wrote to Bookings.\n\nThe reply could not be sent.\n\n> Can I still change my ticket for Saturday?',
+    }),
+    mockKeptRow(156, 'frontdesk', 45, {
+      source: 'egress_refused',
+      severity: 'warning',
+      actionable: true,
+      title: 'A scheduled job or assignment asks for access',
+      body: 'Review it in Istota',
+      status_note: 'Sign in as Front desk to open this.',
+    }),
+  ] as any[]),
+);
+/** An answer closes its row for everybody the account answers to. */
+function mockAnswerKept(endpoint: string) {
+  const row = mockNotifications.find(
+    (n) => 'from_account' in n && n.actions.some((a) => a.endpoint === endpoint),
+  );
+  if (!row) return undefined;
+  if (row.dismissed) return { __status: 404, error: 'not found' };
+  row.dismissed = true;
+  return row;
+}
+
 // The inbox behind the bell. Three rows, chosen to cover what the panel has to
 // render differently: an actionable object-backed item belonging to no room
 // (the case the old confirmations banner existed for), a repeat carrying an
@@ -8104,16 +8283,18 @@ const notificationsHandler: MockHandler = ({ url, method, body }) => {
   if (!url.startsWith('/istota/api/notifications')) return undefined;
   const path = url.split('?')[0];
   const open = () => mockNotifications.filter((n) => !n.dismissed);
+  // A quiet row is listed and counted nowhere.
+  const counted = () => open().filter((n) => !('quiet' in n && n.quiet));
 
   if (path === '/istota/api/notifications/count') {
-    return { open: open().length, actionable: open().filter((n) => n.actionable).length };
+    return { open: counted().length, actionable: counted().filter((n) => n.actionable).length };
   }
   if (path === '/istota/api/notifications' && method === 'GET') {
     const filter = new URLSearchParams(url.split('?')[1] ?? '').get('filter') ?? 'all';
     const rows = filter === 'action' ? open().filter((n) => n.actionable) : open();
     return {
       notifications: rows.map(({ dismissed: _dismissed, mock_handoff_id: _handoff, ...n }) => n),
-      total_open: open().length,
+      total_open: counted().length,
     };
   }
   if (path.endsWith('/dismiss') && method === 'POST') {
@@ -8127,7 +8308,8 @@ const notificationsHandler: MockHandler = ({ url, method, body }) => {
     // `updated_at` still matches -- the same version check the store makes.
     for (const seen of body?.seen ?? []) {
       const row = mockNotifications.find((n) => n.id === seen.id);
-      const closes = row?.source === 'task_alert' || row?.source === 'relic_share';
+      const closes =
+        (row?.source === 'task_alert' || row?.source === 'relic_share') && !('from_account' in row);
       if (row && closes && row.updated_at === seen.updated_at) {
         row.dismissed = true;
       }
@@ -8648,6 +8830,22 @@ const mockAdminUsers: AdminUsers = {
       state: 'password_set',
       identity: { email: 'dave@example.com', disabled: true, last_login_at: null },
     },
+    // Mailboxes nobody signs in to, one for each state of "Answers to"
+    // (`MOCK_ANSWERS_TO`).
+    ...(
+      [
+        ['bookings', 'Bookings'],
+        ['frontdesk', 'Front desk'],
+        ['helpdesk', 'Help desk'],
+        ['lostfound', 'Lost and found'],
+      ] as const
+    ).map(([user_id, display_name]) => ({
+      user_id,
+      display_name,
+      is_admin: false,
+      state: 'passwordless' as const,
+      identity: { email: `${user_id}@example.com`, disabled: false, last_login_at: null },
+    })),
   ],
   orphans: [],
 };
@@ -8660,6 +8858,63 @@ const mockAdminUserDevelops = new Set(['bob']);
 const mockAdminUserWhatsApp: Record<string, { number: string; enrolled: boolean }> = {
   bob: { number: '+15550100002', enrolled: true },
 };
+// Bookings answers to a person, Front desk to a group with a room, Help desk names a
+// room that is gone, and Lost and found a group that is.
+const MOCK_ANSWERS_TO: Record<string, Partial<AdminUserProfile>> = {
+  bookings: { answers_to: 'user:carol' },
+  frontdesk: {
+    answers_to: 'group:team',
+    answers_to_room: 'web-team-planning',
+    answer_unknown_senders: 'on',
+  },
+  helpdesk: {
+    answers_to: 'group:team',
+    answers_to_room: 'web-team-old',
+    answer_unknown_senders: 'on',
+  },
+  lostfound: { answers_to: 'group:volunteers' },
+};
+/** `keepers.choices`: enabled people who answer for themselves, and groups with
+ * the rooms they own. */
+function mockAnswersToChoices(userId: string): AnswersToChoices {
+  const keepsItself = (id: string) =>
+    !(mockAdminUserProfiles[id] ?? MOCK_ANSWERS_TO[id])?.answers_to;
+  return {
+    users: mockAdminUsers.users
+      .filter((u) => u.user_id !== userId && !u.identity?.disabled && keepsItself(u.user_id))
+      .map(({ user_id, display_name }) => ({ user_id, display_name })),
+    groups: [mockGroup, mockReadingCircleGroup].map(({ group_id, display_name }) => ({
+      group_id,
+      display_name,
+      rooms: mockChatRooms
+        .filter((r) => r.group_id === group_id && !r.archived)
+        .map(({ token, name }) => ({ token, name })),
+    })),
+  };
+}
+/** The refusals a page can still reach: its choices went stale. */
+function mockAnswersToRefusal(userId: string, patch: Record<string, unknown>) {
+  const stored = mockAdminUserProfiles[userId];
+  const next = String(patch.answers_to ?? stored.answers_to ?? '');
+  const room = String(patch.answers_to_room ?? stored.answers_to_room ?? '');
+  if (next === (stored.answers_to ?? '') && (!room || room === stored.answers_to_room)) return null;
+  const refuse = (field: string, detail: string) => ({
+    __status: 400,
+    error: 'invalid_field',
+    fields: [field],
+    detail,
+  });
+  const choices = mockAnswersToChoices(userId);
+  const [kind, id] = [next.split(':')[0], next.slice(next.indexOf(':') + 1)];
+  if (kind === 'user' && !choices.users.some((u) => u.user_id === id))
+    return refuse('answers_to', `'${id}' is not an enabled user`);
+  const group = kind === 'group' ? choices.groups.find((g) => g.group_id === id) : undefined;
+  if (kind === 'group' && !group)
+    return refuse('answers_to', `No active group '${id}' that an account can answer to`);
+  if (room && !group?.rooms.some((r) => r.token === room))
+    return refuse('answers_to_room', `'${room}' is not one of the rooms of group '${id}'`);
+  return null;
+}
 const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
   const row = mockAdminUsers.users.find((row) => row.user_id === userId);
   if (!row) return undefined;
@@ -8680,6 +8935,9 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
     sms_phone_number: userId === 'bob' ? '+15550100002' : '',
     correspondent_scopes: [],
     weak_turn_scopes: [],
+    answers_to: '',
+    answers_to_room: '',
+    ...MOCK_ANSWERS_TO[userId],
   });
   const whatsapp = mockAdminUserWhatsApp[userId];
   return {
@@ -8720,6 +8978,8 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
       sms_enabled: true,
       whatsapp_enabled: true,
       developer_enabled: true,
+      answers_to: mockAnswersToChoices(userId),
+      confirmation_timeout_minutes: 120,
     },
   };
 };
@@ -8802,6 +9062,8 @@ const adminUserDetailHandler: MockHandler = ({ url, method, body }) => {
       fields: ['develop'],
       detail: 'develop must be true or false',
     };
+  const answersTo = mockAnswersToRefusal(userId, patch);
+  if (answersTo) return answersTo;
   Object.assign(mockAdminUserProfiles[userId], profileFields);
   if (develop === true) mockAdminUserDevelops.add(userId);
   if (develop === false) mockAdminUserDevelops.delete(userId);
@@ -12331,6 +12593,7 @@ function mockGroups(path: string, method: string) {
       },
       file_activity: [],
       relics: mockGroupRelics('reading-circle'),
+      accounts: [],
     };
   if (path === '/istota/api/groups/reading-circle/memory')
     return {
@@ -12358,6 +12621,7 @@ function mockGroups(path: string, method: string) {
       },
       file_activity: [],
       relics: mockGroupRelics('all-users'),
+      accounts: [],
     };
   if (path === '/istota/api/groups/all-users/memory')
     return {
@@ -12386,6 +12650,10 @@ function mockGroups(path: string, method: string) {
       },
       file_activity: mockTeamFileActivity,
       relics: mockGroupRelics('team'),
+      accounts: [
+        { account_id: 'frontdesk', label: 'Front desk' },
+        { account_id: 'helpdesk', label: 'Help desk' },
+      ],
     };
   if (path === '/istota/api/groups/team/memory')
     return {
