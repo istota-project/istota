@@ -66,6 +66,31 @@ def group_name(conn: sqlite3.Connection, group_id: str | None) -> str:
     return usable_name((group or {}).get("display_name")) or group_id or ""
 
 
+def gap_names(
+    conn: sqlite3.Connection, config, gap: AudienceGap,
+) -> tuple[list[str], list[str]]:
+    """Whom of ``gap`` one message may name: its users, then the people nobody
+    here can match, at most `MAX_NAMES` between them."""
+    profile_name = display_names(config)
+    users = [usable_name(profile_name(user)) or usable_name(user) for user in gap.users]
+    guests = [usable_name(name) for name in _participant_names(conn, gap.unidentified)]
+    named = [name for name in users if name][:MAX_NAMES]
+    return named, [name for name in guests if name][:MAX_NAMES - len(named)]
+
+
+def gap_view(conn: sqlite3.Connection, config, gap: AudienceGap | None) -> dict | None:
+    """``gap`` for the web app's room settings: names and counts, no ids."""
+    if gap is None:
+        return None
+    users, guests = gap_names(conn, config, gap)
+    return {
+        "users": {"names": users, "count": len(gap.users)},
+        "guests": {"names": guests, "count": len(gap.unidentified)},
+        "bots": len(gap.bots),
+        "list_unknown": gap.list_unknown,
+    }
+
+
 def audience_text(
     conn: sqlite3.Connection, config, group_id: str, gap: AudienceGap, *,
     language: str = ENGLISH,
@@ -79,22 +104,18 @@ def audience_text(
     """
     say = partial(render, conn, language)
     group = group_name(conn, group_id)
-    profile_name = display_names(config)
-    users = [usable_name(profile_name(user)) or usable_name(user) for user in gap.users]
-    guests = [usable_name(name) for name in _participant_names(conn, gap.unidentified)]
-    named_users = [name for name in users if name][:MAX_NAMES]
-    named_guests = [name for name in guests if name][:MAX_NAMES - len(named_users)]
+    named_users, named_guests = gap_names(conn, config, gap)
 
     sentences: list[str] = []
-    if users and not named_users:
+    if gap.users and not named_users:
         sentences.append(say("room_audience.user.unnamed", group=group))
-    elif len(users) == 1:
+    elif len(gap.users) == 1:
         sentences.append(say("room_audience.user.one", group=group, name=named_users[0]))
-    elif users:
+    elif gap.users:
         sentences.append(say("room_audience.user.many", group=group,
-                             names=_listed(say, named_users, len(users))))
-    if guests:
-        names = _listed(say, named_guests, len(guests))
+                             names=_listed(say, named_users, len(gap.users))))
+    if gap.unidentified:
+        names = _listed(say, named_guests, len(gap.unidentified))
         if sentences:
             sentences.append(say("room_audience.also.guest_named", names=names) if names
                              else say("room_audience.also.guest_unnamed"))

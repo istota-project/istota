@@ -353,6 +353,7 @@ class TestListingMembers:
             "whatsapp_group": False,
             # Its own roster: no group decides who is in it.
             "managed_by": None,
+            "run_by": None,
         }
         bob = await _login(client, "bob")
         bob_room = (await _room_ids(client, bob))[room.token]

@@ -311,6 +311,27 @@ def _release_refusal(
     return (403, refusal) if refusal else None
 
 
+def handover_view(conn: sqlite3.Connection, room: db.Room, user_id: str) -> dict | None:
+    """Who runs a linked room and the one step ``user_id`` can take, for the web
+    app's room settings. None for a room linked to no group, or a group's own.
+
+    ``state`` is ``linked``, ``offered`` or ``run``; ``step`` is
+    `handover_refusal`'s word or None. ``host`` is who has the room once it is
+    given back, None when a member would have to claim it.
+    """
+    if not room.group_id or db.is_group_owned_room(room):
+        return None
+    if db.is_group_run_room(room):
+        state, steps = "run", ("release",)
+    elif open_offer(conn, room) is not None:
+        state, steps = "offered", ("accept", "release")
+    else:
+        state, steps = "linked", ("offer",)
+    allowed = [step for step in steps if handover_refusal(conn, room, user_id, step) is None]
+    return {"state": state, "step": allowed[0] if allowed else None,
+            "host": room_policy.seated_host(conn, room.token)}
+
+
 def _allowed_step(conn: sqlite3.Connection, room_token: str, user_id: str, step: str) -> db.Room:
     """The room, read inside the step's own transaction. Raises the refusal."""
     room = db.get_room(conn, db._canonical_room_token(conn, room_token, cross_surface=False))
@@ -693,6 +714,18 @@ def managed_by(conn: sqlite3.Connection, room: db.Room | None, user_id: str) -> 
     }
 
 
+def run_by(conn: sqlite3.Connection, room: db.Room | None, user_id: str) -> dict | None:
+    """The group a Talk or WhatsApp room was handed over to, in `managed_by`'s
+    shape, or None. Its people are its app's, so it has no `managed_by`."""
+    if room is None or not db.is_group_run_room(room) or db.is_group_owned_room(room):
+        return None
+    return {
+        **_group_label(conn, room),
+        "manage_url": manage_url(room.group_id or ""),
+        "is_owner": user_id in governing_owners(conn, room),
+    }
+
+
 def managed_refusal(conn: sqlite3.Connection, room: db.Room, error: str | None = None) -> dict:
     """The 409 body for a Chat action on a group-owned room that belongs to
     the group's membership: ``reason="group_managed"`` and where in Groups to
@@ -705,9 +738,22 @@ def managed_refusal(conn: sqlite3.Connection, room: db.Room, error: str | None =
     }
 
 
+def _surface(conn: sqlite3.Connection, room: db.Room) -> str:
+    from istota.transport.routing import phone_room
+
+    phone = phone_room(conn, room.token)
+    if phone is not None:
+        return phone.surface
+    for surface in ("talk", "email"):
+        if db.get_room_binding(conn, room.token, surface) is not None:
+            return surface
+    return "web"
+
+
 def list_group_rooms(conn: sqlite3.Connection, group_id: str, user_id: str) -> list[dict]:
     """The rooms linked to ``group_id`` that ``user_id`` can open, each labelled
-    with its ``membership_source``.
+    with its ``membership_source``, whether it was handed over to the group
+    (``group_run``) and the ``surface`` its people are on.
 
     The group's own rooms and the linked rooms whose roster has the user; a
     linked room they are not in is left out, name included. A hidden room is
@@ -730,6 +776,8 @@ def list_group_rooms(conn: sqlite3.Connection, group_id: str, user_id: str) -> l
             "name": room.name or "",
             "origin": room.origin,
             "membership_source": "group" if db.is_group_owned_room(room) else "room",
+            "group_run": run_by(conn, room, user_id) is not None,
+            "surface": _surface(conn, room),
             "room_id": handle["id"] if handle else None,
         })
     return rooms
