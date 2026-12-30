@@ -1043,7 +1043,7 @@ def _write_email_note(config, task, *, thread_token: str, result: str,
                                                   outcome=outcome, remark=due_remark):
                 return f"no note due ({outcome})"
             note, body = private_replies.deliver_email_note(
-                conn, config, task, outcome=outcome, remark=remark,
+                conn, config, task, outcome=outcome, remark=remark, no_action=no_action,
             )
             db.log_task(conn, task.id, "info", f"Private note to the host: {outcome}")
     except Exception as exc:

@@ -361,8 +361,12 @@ def undelivered_push(title: str, detail: str = "") -> str:
 PRIVATE_NOTE_POINTER = "Open your notifications in the web app to read it."
 
 
+# Rows holding a whole text: an answer that reached nobody, a note with its mail.
+_LONG_BODIES = ("undelivered:", "mail-note:", QUIET_PREFIX)
+
+
 def _body_cap(dedup_key: str | None) -> int:
-    if (dedup_key or "").startswith("undelivered:"):
+    if (dedup_key or "").startswith(_LONG_BODIES):
         return MAX_UNDELIVERED_BODY_CHARS
     return MAX_ALERT_BODY_CHARS
 
@@ -506,6 +510,23 @@ def write(
         ),
         push=push,
     )
+
+
+def write_mail_note(
+    conn: "sqlite3.Connection", account_id: str, *, task_id: int, label: str, body: str,
+    quiet: bool = False, push: bool = True,
+) -> "RaiseResult | None":
+    """The note about a mail to an account nobody reads, on that account.
+
+    The mail is quoted in the row and never in the title or the push. ``quiet``
+    is a mail that needs nobody: listed, not counted and not pushed.
+    """
+    title = f"Mail to {label}, no action taken" if quiet else "A note about mail"
+    return _common.pushing_only(write(
+        conn, account_id, dedup_key=mail_quiet_key(task_id) if quiet else mail_note_key(task_id),
+        title=title, body=body, severity="info",
+        params={"alert_type": "mail_note", "task_id": task_id}, push=push and not quiet,
+    ), PRIVATE_NOTE_POINTER)
 
 
 ALIAS_MAIL_PUSH = (

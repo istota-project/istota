@@ -86,13 +86,13 @@ def kept(config):
 
 
 def _poll(config, *, sender, to, cc=(), message_id="<m1@visitor.example>", references=None,
-          body="Are you open on Friday?", auth=()):
+          body="Are you open on Friday?", auth=(), names=None):
     _UID[0] += 1
     uid = str(_UID[0])
     shared = dict(id=uid, subject="Opening hours", sender=sender,
                   date="Mon, 01 Jan 2026 12:00:00 +0000")
     email = Email(**shared, body=body, attachments=[], message_id=message_id,
-                  references=references, to=tuple(to), cc=tuple(cc),
+                  references=references, to=tuple(to), cc=tuple(cc), display_names=names or {},
                   authentication_results=auth[0] if auth else None,
                   authentication_results_all=tuple(auth))
     inbound = "istota.transport.email.inbound."
@@ -151,7 +151,7 @@ def _private_room(config):
         return db.resolve_room_token(conn, "email", email_conversation_token(DESK))
 
 
-def _answer(config, task_id, result="They ask about Friday.", mailed=None):
+def run_turn(config, task_id, result="They ask about Friday.", *, mailed=None, success=True):
     """Run the turn through the scheduler, mail stopped at the send seam."""
     from istota.executor import task_deferred_dir
     from istota.scheduler import process_one_task
@@ -163,11 +163,15 @@ def _answer(config, task_id, result="They ask about Friday.", mailed=None):
             {"subject": "", "body": mailed, "format": "plain"}))
     with (
         capture_sends(message_id="<out@test.com>") as sent,
-        patch("istota.scheduler.execute_task", return_value=(True, result, None, None)),
-        patch("istota.notifications.delivery.send_notification", return_value=True),
+        patch("istota.scheduler.execute_task", return_value=(success, result, None, None)),
     ):
         process_one_task(config)
     return sent
+
+
+def _answer(config, task_id, result="They ask about Friday.", mailed=None):
+    with patch("istota.notifications.delivery.send_notification", return_value=True):
+        return run_turn(config, task_id, result, mailed=mailed)
 
 
 class TestEveryMailIsMeantForTheBot:
@@ -237,7 +241,7 @@ class TestTheReplyLeavesOutTheAccountsOwnAddress:
         assert len(sent) == 0
         assert _task(kept, task_id).status == "completed"
         (note,) = _rows(kept, "SELECT body FROM notifications WHERE dedup_key = ?",
-                        (f"private-note:{task_id}",))
+                        (f"mail-note:{task_id}",))
         assert "No reply was sent: the mail came from this mailbox's own address." in note["body"]
 
 
@@ -342,7 +346,7 @@ class TestMailFromTheAccountsOwnAddress:
             assert threads.thread_room_for_task(conn, task) == task.conversation_token
         assert len(_answer(kept, task.id, "NO_ACTION: a newsletter.")) == 0
         assert _rows(kept, "SELECT user_id FROM notifications WHERE dedup_key = ?",
-                     (f"private-note:{task.id}",)) == [{"user_id": DESK}]
+                     (f"mail-quiet:{task.id}",)) == [{"user_id": DESK}]
 
     def test_a_private_room_from_before_the_setting_takes_no_more_mail(self, config):
         """Naming a mail of the old private room does not lead back into it."""

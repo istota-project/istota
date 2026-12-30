@@ -7042,6 +7042,9 @@ def _room_events_batch(
         about_names = _about_room_names(
             conn, username, [r["about_room_token"] for r in rows[:want]],
         ) if len(rows) <= want else {}
+        kept_notes = _kept_note_labels(
+            conn, username, [(r["msg_id"], r["delivery_reference"]) for r in rows[:want]],
+        ) if len(rows) <= want else {}
         parked = _parked_rows(
             conn, username,
             [(r["msg_id"], r["delivery_reference"]) for r in rows[:want] if r["role"] == "system"],
@@ -7076,6 +7079,7 @@ def _room_events_batch(
         d = _cross_room_message_dict(
             r, username, about_names=about_names, parked=parked, mail_views=mail_views,
             noted=noted, note_parts=note_parts, attachment_access=attachment_access,
+            kept_notes=kept_notes,
             hidden_traces=hidden_traces,
         )
         if d.get("confirmation"):
@@ -13629,6 +13633,9 @@ def _chat_room_messages(
             conn, username,
             [r["about_room_token"] for r in msg_rows] + [n.about_room_token for n in notes],
         )
+        kept_notes = _kept_note_labels(
+            conn, username, [(n.id, n.delivery_reference) for n in notes],
+        )
         parked_notes = _parked_rows(
             conn, username, [(n.id, n.delivery_reference) for n in notes],
         )
@@ -13807,7 +13814,7 @@ def _chat_room_messages(
             # `notif_id` kept for back-compat; `msg_id` is the uniform star key.
             "msg_id": n.id, "starred": n.id in note_star_ids,
         }
-        about = _about_room_field(n.about_room_token, about_names)
+        about = _about_room_field(n.about_room_token, about_names, kept_notes.get(n.id))
         if about is not None:
             note["about_room"] = about
         parked = parked_notes.get(n.id)
@@ -16121,8 +16128,25 @@ def _about_room_names(conn, username: str, tokens) -> dict:
     return names
 
 
-def _about_room_field(token, names: dict | None) -> dict | None:
-    """A tagged row's ``about_room`` payload (ISSUE-608), or None for any other row."""
+def _kept_note_labels(conn, username: str, rows) -> dict[int, str]:
+    """``{msg_id: account name}`` for the notes among ``rows``, each ``(msg_id,
+    delivery_reference)``, about mail to an account that is not the reader's own."""
+    from istota.notifications.keepers import account_label
+    from istota.rooms.private_replies import note_account
+
+    out: dict[int, str] = {}
+    for msg_id, reference in rows:
+        account = note_account(conn, msg_id, reference)
+        if account is not None and account != username:
+            out[msg_id] = account_label(_config, account)
+    return out
+
+
+def _about_room_field(token, names: dict | None, account: str | None = None) -> dict | None:
+    """A tagged row's ``about_room`` payload (ISSUE-608), or None for any other row.
+    ``account`` names the account a keeper's note is about, which is no room."""
+    if account is not None:
+        return {"token": None, "name": account}
     if not token:
         return None
     return {"token": token, "name": (names or {}).get(token)}
@@ -16264,7 +16288,7 @@ def _cross_room_message_dict(
     r, username: str, *, about_names: dict | None = None, parked: dict | None = None,
     mail_views: dict | None = None, noted: dict | None = None,
     note_parts: dict | None = None, attachment_access: dict | None = None,
-    hidden_traces: set[tuple[str, int]],
+    kept_notes: dict[int, str] | None = None, hidden_traces: set[tuple[str, int]],
 ) -> dict:
     """One `db._CROSS_ROOM_COLUMNS` row → the history payload shape.
 
@@ -16322,6 +16346,7 @@ def _cross_room_message_dict(
         d["reply_to"] = cited
     about = _about_room_field(
         r["about_room_token"] if "about_room_token" in r.keys() else None, about_names,
+        (kept_notes or {}).get(r["msg_id"]),
     )
     if about is not None:
         d["about_room"] = about
@@ -16355,6 +16380,9 @@ def _chat_aggregate_messages(
         about_names = _about_room_names(
             conn, username, [r["about_room_token"] for r in rows[:limit]],
         )
+        kept_notes = _kept_note_labels(
+            conn, username, [(r["msg_id"], r["delivery_reference"]) for r in rows[:limit]],
+        )
         mail_views = _mail_views(conn, username, [r["room_token"] for r in rows[:limit]],
                                  [r["task_id"] for r in rows[:limit]])
         hidden_traces = _traces_hidden(conn, username, _answer_turns(rows[:limit], username))
@@ -16368,7 +16396,7 @@ def _chat_aggregate_messages(
     )
     attachment_access: dict = {}
     messages = [_cross_room_message_dict(r, username, about_names=about_names,
-                                         mail_views=mail_views,
+                                         mail_views=mail_views, kept_notes=kept_notes,
                                          attachment_access=attachment_access,
                                          hidden_traces=hidden_traces)
                 for r in reversed(rows)]

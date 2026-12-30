@@ -464,6 +464,26 @@ def clear_push_pending(
         logger.warning("Clearing pending native pushes failed", exc_info=True)
 
 
+def release_push(config: "Config", result: RaiseResult | None) -> RaiseResult | None:
+    """Make a row written with ``push=False`` owe its pushes after all.
+
+    For a producer that had another way to announce it, which failed. The native
+    push is owed from here; the returned result is for `deliver_pending`.
+    """
+    if result is None:
+        return None
+    try:
+        with db.get_db(config.db_path) as conn:
+            changed = conn.execute(
+                "UPDATE notifications SET push_pending = 1 WHERE id = ? AND state = 'open'",
+                (result.notification_id,),
+            ).rowcount
+    except Exception:
+        logger.warning("Could not release the push of notification %s", result.notification_id, exc_info=True)
+        return None
+    return replace(result, deliver=True) if changed else None
+
+
 def deliver_pending(config: "Config", results: Iterable[RaiseResult | None]) -> None:
     """Send everything buffered, after the caller's write transaction has closed.
 
@@ -1453,6 +1473,7 @@ __all__ = [
     "counts",
     "take_pending_pushes",
     "clear_push_pending",
+    "release_push",
     "deliver_handed_off",
     "deliver_pending",
     "dismiss",

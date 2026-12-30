@@ -9,13 +9,15 @@ by that keeper's own routes. Who the keepers are is
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from istota import db, user_profiles
-from istota.config import SmsConfig, UserConfig
+from istota.config import EmailConfig, NextcloudConfig, SmsConfig, TalkConfig, UserConfig
 from istota.groups import service
 from istota.mail import drafts
 from istota.notifications import keepers, sources, store
@@ -23,6 +25,7 @@ from istota.notifications.delivery import send_confirmation_prompt, send_notific
 from istota.notifications.resolvers import outbound_draft, task_alert
 from istota.notifications.resolvers import confirmation as confirmation_source
 
+from tests.support.talk_double import FakeTalkClient, talk_bot_client
 from tests.test_web_notifications import (  # noqa: F401
     ORIGIN, _db_path, _login, _registry, client,
 )
@@ -851,3 +854,367 @@ class TestANoteInARoomIsNoSecondPush:
         self._room_note("alice")
         _sweep(desk)
         assert [push[:3] for push in phones] == [("alice", "Mine", "Vera wrote: open the door")]
+
+
+WORDS = "The side gate is open and I cannot find a human."
+
+
+@pytest.fixture
+def mailbox(desk):
+    """The front desk takes mail, sent on from its public address."""
+    from tests import test_unmonitored_mail as mail
+
+    desk.email = EmailConfig(
+        enabled=True, imap_host="imap.test", imap_port=993, imap_user="user", imap_password="pass",
+        smtp_host="smtp.test", smtp_port=587, bot_email=mail.BOT)
+    desk.temp_dir = desk.db_path.parent / "temp"
+    desk.skills_dir = desk.db_path.parent / "skills"
+    for path in (desk.temp_dir, desk.skills_dir):
+        path.mkdir()
+    desk.users[DESK].email_addresses = [mail.PUBLIC]
+    desk.users[DESK].trusted_email_senders = ["*@visitor.example"]
+    return desk
+
+
+def _mail(config, *, result="NOTE: vera needs a call.", mailed="Yes, from nine.", body=WORDS, **kwargs):
+    """A mail from Vera to the desk and its turn, through the poller and the scheduler."""
+    from tests import test_unmonitored_mail as mail
+
+    (task_id,) = mail._poll(config, sender=mail.VISITOR, names={mail.VISITOR: "Vera"},
+                            to=(mail.PUBLIC, mail.PLUS), body=body)
+    mail.run_turn(config, task_id, result, mailed=mailed, **kwargs)
+    return task_id
+
+
+def _mail_rows():
+    """The bell rows about mail, as ``{key prefix: row}``; two of one kind fail."""
+    with db.get_db(_db_path()) as conn:
+        rows = [dict(row) for row in conn.execute(
+            "SELECT * FROM notifications WHERE dedup_key LIKE 'mail-%' "
+            "OR dedup_key LIKE 'private-note:%' ORDER BY id")]
+    found = {row["dedup_key"].partition(":")[0]: row for row in rows}
+    assert len(found) == len(rows)
+    return found
+
+
+def _notes():
+    """Every room row a note was written as."""
+    with db.get_db(_db_path()) as conn:
+        return [dict(row) for row in conn.execute(
+            "SELECT * FROM messages WHERE delivery_reference LIKE 'private-pass_on:%' ORDER BY id")]
+
+
+def _web_room(user, name="Mine"):
+    with db.get_db(_db_path()) as conn:
+        return db.create_web_chat_room(conn, user, name).token
+
+
+def _group_room(name="Intake"):
+    from istota.groups.rooms import create_group_room
+
+    with db.get_db(_db_path()) as conn:
+        token = create_group_room(conn, "alice", "support", name, f"request-{name}")["room"].token
+    user_profiles.update_profile(_db_path(), DESK, answers_to_room=token)
+    return token
+
+
+def _age_messages():
+    with db.get_db(_db_path()) as conn:
+        conn.execute("UPDATE messages SET created_at = datetime('now', '-1 minute')")
+
+
+def _on_whatsapp(config, monkeypatch, *users, ok=True):
+    """Each user's WhatsApp chat, as their only private room, and what is sent to it."""
+    from istota.transport.whatsapp import outbound, whatsapp_conversation_token
+    from istota.transport.whatsapp._types import WhatsAppSendResult
+    from istota.transport.whatsapp.providers._types import WhatsAppProviderAdapter
+    from tests.support.whatsapp_config import build_whatsapp_config
+    from tests.test_private_replies import CAPS
+
+    config.whatsapp = build_whatsapp_config(
+        enabled=True, provider=db.WHATSAPP_BAILEYS_PROVIDER, business_phone_number="+15551230000")
+    with db.get_db(_db_path()) as conn:
+        for n, user in enumerate(users, start=1):
+            db.set_whatsapp_binding(conn, user, bootstrap_phone_number=f"+1555123000{n}")
+            db.latch_whatsapp_jid(conn, user, jid=f"1555123000{n}@s.whatsapp.net")
+            token = db.register_room(conn, None, user, origin="whatsapp", name="WhatsApp").token
+            db.add_room_binding(conn, token, "whatsapp", whatsapp_conversation_token(user))
+    sent = []
+
+    async def send(request):
+        if not ok:
+            raise RuntimeError("no route")
+        sent.append(request)
+        return WhatsAppSendResult(message_id=f"BOT{len(sent)}")
+
+    monkeypatch.setattr(outbound, "active_adapter", lambda config: WhatsAppProviderAdapter(
+        name="baileys", caps=CAPS, parse_webhook=None, send=send, verify_signature=None))
+    return sent
+
+
+class TestWhereANoteAboutMailGoes:
+    def _announced_once(self, pushes, phones, config, *users):
+        """One pointer for each reader on each of the two senders, and none of the mail."""
+        _age_messages()
+        _sweep(config)
+        title = f"{LABEL}: A note about mail"
+        assert pushes == [(user, title, keepers.PUSH_POINTER) for user in users]
+        assert [push[:3] for push in phones] == pushes
+        assert _pending() == []
+
+    def _one_row(self, task_id):
+        rows = _mail_rows()
+        assert set(rows) == {"mail-note"}
+        row = rows["mail-note"]
+        assert (row["user_id"], row["dedup_key"]) == (DESK, f"mail-note:{task_id}")
+        return row
+
+    def test_a_group_with_no_room_reads_it_in_the_bell(self, mailbox, pushes, phones):
+        """Three members, one row, and it belongs to the account."""
+        with db.get_db(_db_path()) as conn:
+            db.add_group_member(conn, "support", "carol", added_by="dana")
+        row = self._one_row(_mail(mailbox))
+        assert WORDS in row["body"]
+        assert _notes() == []
+        self._announced_once(pushes, phones, mailbox, "alice", "bob", "carol")
+
+    def test_a_groups_room_gets_it_and_each_member_one_push(self, mailbox, pushes, phones):
+        room = _group_room()
+        task_id = _mail(mailbox)
+        note, = _notes()
+        assert (note["room_token"], note["role"], note["delivery_reference"]) == (
+            room, "system", f"private-pass_on:{task_id}:pass-on")
+        assert WORDS in note["body"]
+        self._one_row(task_id)
+        self._announced_once(pushes, phones, mailbox, "alice", "bob")
+        with db.get_db(_db_path()) as conn:
+            assert db.count_unread_messages(conn, room, "web", "bob") == 1
+
+    def test_a_room_that_stopped_being_usable_leaves_the_bell(self, mailbox, pushes, phones):
+        room = _group_room()
+        with db.get_db(_db_path()) as conn:
+            db.set_room_archived(conn, room, True)
+        self._one_row(_mail(mailbox))
+        assert _notes() == []
+
+    def test_a_person_gets_it_in_their_private_web_room(self, mailbox, pushes, phones):
+        _answers_to("user:carol")
+        room = _web_room("carol")
+        self._one_row(_mail(mailbox))
+        assert [note["room_token"] for note in _notes()] == [room]
+        self._announced_once(pushes, phones, mailbox, "carol")
+
+    def test_a_person_with_no_private_room_gets_it_in_the_bell(self, mailbox, pushes, phones):
+        _answers_to("user:carol")
+        self._one_row(_mail(mailbox))
+        assert _notes() == []
+        self._announced_once(pushes, phones, mailbox, "carol")
+
+    def test_a_room_that_pushes_by_itself_is_the_push(self, mailbox, pushes, phones, monkeypatch):
+        _answers_to("user:carol")
+        sent = _on_whatsapp(mailbox, monkeypatch, "carol")
+        self._one_row(_mail(mailbox))
+        message, = sent
+        assert message.to == "15551230001@s.whatsapp.net"
+        assert message.text.startswith(f"re: {LABEL}\n\nVera, vera@visitor.example, wrote to {LABEL}")
+        assert WORDS in message.text
+        self._announced_once(pushes, phones, mailbox)
+
+    def test_a_talk_room_is_posted_to_as_the_keepers(self, mailbox, pushes, phones, monkeypatch):
+        """The audience check asks for the keeper and the bot, not for the account."""
+        from tests.support.rooms import plain_talk_room
+
+        _answers_to("user:carol")
+        mailbox.nextcloud = NextcloudConfig(url="https://cloud.example.com", username="bot", app_password="x")
+        mailbox.talk = TalkConfig(enabled=True, bot_username="bot")
+        with db.get_db(_db_path()) as conn:
+            shape = plain_talk_room(conn, "carol", name="Carol")
+        double = FakeTalkClient(_db_path())
+        monkeypatch.setattr("istota.nextcloud.talk.TalkClient.get_participants", AsyncMock(
+            return_value=[{"actorType": "users", "actorId": who} for who in ("carol", "bot")]))
+        with patch("istota.transport.talk.get_talk_client", talk_bot_client(double)):
+            self._one_row(_mail(mailbox))
+        assert [note["room_token"] for note in _notes()] == [shape.canonical]
+        assert WORDS in str(double.calls)
+        self._announced_once(pushes, phones, mailbox)
+
+    def test_one_that_reached_nobody_is_pushed_from_the_bell(self, mailbox, pushes, phones, monkeypatch):
+        _answers_to("user:carol")
+        _on_whatsapp(mailbox, monkeypatch, "carol", ok=False)
+        self._one_row(_mail(mailbox))
+        # The ledger's own notice of a send it cannot account for.
+        pushes[:] = [push for push in pushes if not push[1].startswith("WhatsApp delivery")]
+        with db.get_db(_db_path()) as conn:
+            conn.execute("DELETE FROM notifications WHERE user_id = 'carol'")
+        self._announced_once(pushes, phones, mailbox, "carol")
+
+    def test_an_account_nobody_is_left_for_keeps_the_row_and_its_own_routes(self, mailbox, pushes, phones):
+        _web_room(DESK)
+        with db.get_db(_db_path()) as conn:
+            for member in ("alice", "bob"):
+                db.end_group_membership(conn, "support", member, ended_by="dana")
+        self._one_row(_mail(mailbox))
+        assert _notes() == []
+        assert pushes == [(DESK, "A note about mail", task_alert.PRIVATE_NOTE_POINTER)]
+
+    def test_a_failed_lookup_leaves_the_same(self, mailbox, pushes, phones, monkeypatch, caplog):
+        real = keepers.keeping_for
+
+        def broken(conn, config, account):
+            raise RuntimeError("no such thing")
+
+        from tests import test_unmonitored_mail as mail
+        (task_id,) = mail._poll(mailbox, sender=mail.VISITOR, to=(mail.PUBLIC, mail.PLUS), body=WORDS)
+        monkeypatch.setattr(keepers, "keeping_for", broken)
+        mail.run_turn(mailbox, task_id, "Vera needs a call.", mailed="Yes, from nine.")
+        monkeypatch.setattr(keepers, "keeping_for", real)
+        assert self._one_row(task_id)["body"]
+        assert [push[0] for push in pushes] == [DESK]
+        assert "RuntimeError" in caplog.text
+
+    def test_an_ordinary_accounts_note_is_as_before(self, mailbox, pushes, phones):
+        from tests import test_unmonitored_mail as mail
+
+        _answers_to("")
+        room = _web_room(DESK)
+        (task_id,) = mail._poll(mailbox, sender=mail.VISITOR, to=(mail.PLUS,), body=WORDS)
+        mail.run_turn(mailbox, task_id, "NO_ACTION: a newsletter.")
+        note, = _notes()
+        assert note["room_token"] == room and note["about_room_token"]
+        assert "without you on the message" in note["body"]
+        assert set(_mail_rows()) == {"private-note"}
+
+
+class TestWhatANoteAboutMailSays:
+    def _body(self):
+        return _mail_rows()["mail-note"]["body"]
+
+    def test_who_wrote_and_what_was_answered_come_before_the_mail(self, mailbox):
+        _mail(mailbox)
+        assert self._body() == (
+            f"Vera, vera@visitor.example, wrote to {LABEL}.\nReplied.\nNOTE: vera needs a call.\n{WORDS}")
+
+    def test_the_mail_is_quoted_at_length_and_the_bell_has_all_of_it(self, mailbox, pushes):
+        room = _group_room()
+        _mail(mailbox, body="\n".join(f"line {n} " + "x" * 90 for n in range(60)))
+        note, = _notes()
+        assert note["room_token"] == room
+        assert "> line 39 " in note["body"] and "line 41 " not in note["body"]
+        assert note["body"].endswith("…")
+        assert "line 39 " in self._body()
+
+    def test_the_address_is_the_mails_and_not_the_turns(self, mailbox):
+        _mail(mailbox, result="Write to mallory@elsewhere.example instead.", mailed=None)
+        assert self._body().startswith("Vera, vera@visitor.example, wrote to ")
+
+    async def test_the_group_reads_all_of_it_in_the_web_app(self, mailbox, client, sign_in):  # noqa: F811
+        import istota.webui.app as web
+
+        room = _group_room()
+        await asyncio.to_thread(_mail, mailbox)
+        reader = await sign_in("bob")
+        with db.get_db(_db_path()) as conn:
+            handle = db.ensure_web_chat_handle(conn, "bob", room, "Intake").id
+        shown = [web._room_events_batch("bob", 0)["events"]]
+        for url in (f"/istota/api/chat/rooms/{handle}/messages", "/istota/api/chat/messages?view=all"):
+            answer = await client.get(url, cookies=reader.cookies)
+            assert answer.status_code == 200, url
+            shown.append(answer.json()["messages"])
+        for messages in shown:
+            note, = [m for m in messages if m["role"] == "system"]
+            assert note["about_room"] == {"token": None, "name": LABEL}
+            assert WORDS in note["text"]
+            assert not {"task_id", "mail", "email_note", "received_mail"} & set(note)
+
+
+class TestMailThatNeedsNobody:
+    def test_is_listed_and_neither_counted_nor_pushed(self, mailbox, pushes, phones):
+        _group_room()
+        task_id = _mail(mailbox, result="NO_ACTION: a newsletter.", mailed=None)
+        rows = _mail_rows()
+        assert set(rows) == {"mail-quiet"}
+        row = rows["mail-quiet"]
+        assert (row["user_id"], row["dedup_key"], row["title"]) == (
+            DESK, f"mail-quiet:{task_id}", f"Mail to {LABEL}, no action taken")
+        assert "a newsletter." in row["body"] and WORDS in row["body"]
+        assert "NO_ACTION" not in row["body"]
+        _age_messages()
+        _sweep(mailbox)
+        assert (_notes(), pushes, phones) == ([], [], [])
+        with db.get_db(_db_path()) as conn:
+            assert store.counts(conn, "alice", accounts=(DESK,))["open"] == 0
+
+    def test_a_reply_that_was_sent_is_a_note_all_the_same(self, mailbox, pushes):
+        _mail(mailbox, result="NO_ACTION: answered.")
+        assert set(_mail_rows()) == {"mail-note"}
+
+
+class TestARetriedNote:
+    """The second attempt of one task, after a worker died with the note written."""
+
+    def _again(self, config, task_id, result="NOTE: vera needs a call."):
+        from istota.scheduler import _write_email_note
+        from istota.transport.email import threads
+
+        with db.get_db(_db_path()) as conn:
+            task = db.get_task(conn, task_id)
+            room = threads.thread_room_for_task(conn, task)
+        return _write_email_note(config, task, thread_token=room, result=result,
+                                 mailed="Yes, from nine.", delivery_failed=False)
+
+    def _state(self, pushes, phones, config):
+        _age_messages()
+        _sweep(config)
+        notes = [{**note, "created_at": None} for note in _notes()]
+        return notes, _mail_rows(), list(pushes), list(phones)
+
+    @pytest.mark.parametrize("change", ["nothing", "the keeper", "the room", "seen and dismissed"])
+    def test_writes_and_sends_nothing(self, mailbox, pushes, phones, change):
+        _group_room()
+        task_id = _mail(mailbox)
+        if change == "seen and dismissed":
+            with db.get_db(_db_path()) as conn:
+                store.dismiss(conn, _mail_rows()["mail-note"]["id"], "alice", accounts=(DESK,))
+        before = self._state(pushes, phones, mailbox)
+        if change == "the keeper":
+            _web_room("carol")
+            user_profiles.update_profile(_db_path(), DESK, answers_to="user:carol", answers_to_room="")
+        if change == "the room":
+            _group_room("Second")
+        self._again(mailbox, task_id)
+        assert self._state(pushes, phones, mailbox) == before
+
+    @pytest.mark.parametrize("result", ["NOTE: vera needs a call.", "NO_ACTION: a newsletter."])
+    def test_nor_does_one_that_is_only_in_the_bell(self, mailbox, pushes, phones, result):
+        task_id = _mail(mailbox, result=result, mailed=None)
+        with db.get_db(_db_path()) as conn:
+            row, = _mail_rows().values()
+            store.dismiss(conn, row["id"], "alice", accounts=(DESK,))
+        before = self._state(pushes, phones, mailbox)
+        self._again(mailbox, task_id, result)
+        assert self._state(pushes, phones, mailbox) == before
+
+
+class TestAQuestionAskedWhileAnsweringMail:
+    @pytest.mark.parametrize("answers_to", ["group:support", "user:carol"])
+    def test_is_asked_in_no_room_and_pushed_to_the_keepers(
+        self, mailbox, pushes, phones, monkeypatch, answers_to,
+    ):
+        """Neither the account's own chat, which nobody reads, nor a keeper's,
+        where a yes would answer nothing."""
+        _answers_to(answers_to)
+        sent = _on_whatsapp(mailbox, monkeypatch, DESK, "carol")
+        task_id = _mail(mailbox, result="I need your confirmation to proceed. Shall I send the gate code?",
+                        mailed=None)
+        with db.get_db(_db_path()) as conn:
+            assert db.get_task(conn, task_id).status == "pending_confirmation"
+            row = conn.execute("SELECT * FROM notifications WHERE source = 'confirmation'").fetchone()
+            assert conn.execute("SELECT 1 FROM messages WHERE delivery_reference LIKE "
+                                "'private-confirmation:%'").fetchone() is None
+        assert row["user_id"] == DESK and sent == []
+        _sweep(mailbox)
+        readers = ["carol"] if answers_to == "user:carol" else ["alice", "bob"]
+        assert [push[0] for push in pushes] == [push[0] for push in phones] == readers
+        assert {push[1:] for push in pushes} == {
+            (f"{LABEL}: A question is waiting", keepers.PUSH_POINTER)}
+        assert "gate code" not in str(phones)
