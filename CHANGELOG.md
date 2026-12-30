@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Git tokens in the config.** The GitLab and GitHub tokens in `[developer]` are copied once, at the first start, to every admin and every user in `[devbox] forge_users`, as their own Git accounts. After that they are not read, and you can remove them, together with the user name, default owner and reviewer beside them. To replace the token later, see docs/how-to/connect/connect-a-git-account.md.
 - **A Git server on plain http.** Its token is not copied, and tasks can no longer use it. Give the server https and put that address in `gitlab_url` or `github_url`.
+- **Plus addresses.** Answers to mail the bot sends to other people now go to `bot+alice@example.com`, unless the bot has a domain of its own. Check that your mail server delivers plus addresses: write to one from outside. Where it does not, such an answer bounces.
 - **`gitlab_reviewer_id`.** It sets no reviewer and nothing reads it. Remove it.
 
 ### Added
@@ -22,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A mail domain for the bot.** An operator can give the bot a domain of its own, and Istota then receives all mail there. Users get short addresses such as `alice@bot.example.com`. It is off until you turn it on, and nobody else may have mail at the domain. See docs/how-to/connect/set-up-the-bot-mailbox.md.
 - **Email aliases.** On such an install, make a random address for each shop or newsletter in Settings > Email or by asking the bot, read what comes there, and turn it off when you no longer want it. Mail to an alias never starts a task. See docs/how-to/connect/use-an-email-alias.md.
-- **Mail from your own address.** With the new `[email] send_as`, mail to other people leaves from your address at the bot's domain, so that what they send there later reaches you. Mail to you alone still comes from the bot. The bot's name stands beside the address, or yours when you ask for a mail written as you, and you can ask for an alias instead. It is off by default, because the mail server has to allow it.
+- **Mail from your own address.** With the new `[email] send_as`, a mail you ask the bot to write as you leaves from your address at the bot's domain, under your name. You can ask for an alias instead. What the bot writes itself always comes from its own address. It is off by default, because the mail server has to allow it.
+- **Your full name on mail.** Set a full name under Settings, and mail written as you carries it. It is used nowhere else. With none, your display name is there as before.
 - **Help with the bot's mailbox.** Setup and Admin > Configuration know six mail providers, fill in their servers and list what to do there. Setup also suggests an address for the bot after a look at DNS. "Test the mail server", or `istota email probe`, says whether a server can be used for a domain of the bot's own.
 
 ### Changed
@@ -30,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Disk limits for devboxes.** A devbox and its user's repositories may take a quarter of the machine's disk, and devbox commands stop when less than a tenth of the disk is free. A command that passes a limit is stopped with the reason, and what is over the limit is never deleted for you. Set `disk_limit` and `disk_min_free` in `[devbox]`, or `"0"` for none. See docs/how-to/operate/run-devboxes.md.
 - **Nothing in a devbox is root.** The code that a build runs there can no longer use `sudo` or hold any of the container's special rights, on every machine. `sudo apt install` stops working in a devbox, and the bot unpacks a Debian package into its home instead. If files in a devbox belong to root from before, give them back once as docs/how-to/operate/run-devboxes.md says.
 - **The bot's mail carries its name.** Mail from the bot shows its name in the sender, where it used to show only the address. When you ask for a mail written as you and have no address at the bot's domain, it comes from "Alice via Istota", and the answer reaches you.
+- **Answers to the bot's mail reach you.** When the bot writes to other people for you, their answer now goes to your own address with the bot, also from a mail program that does not keep the thread. Before, such an answer could be nobody's.
 - **Mail settings have a page of their own.** Trusted and quiet senders, mail from strangers, approval of outgoing mail and your mail accounts are now under Settings > Email. They were spread over Preferences and Connections.
 - **Setup no longer asks for Git tokens.** It says at the end where each user connects their own account. A token in a secret file or in the management role's variables is still accepted, for the copy at the first start.
 - **Git commands without an account.** Where no account is connected for a server, `gh`, `glab` and `tea` stop with a message that names Settings > Connections, Git accounts. The bot can pass that on, so you know what to connect.

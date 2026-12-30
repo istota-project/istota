@@ -403,6 +403,23 @@
               invalid={!!errors.display_name}
             />
           </Field>
+          {#if form.full_name !== undefined}
+            <Field
+              label="Full name"
+              badge={badge('full_name')}
+              hint={hint(
+                'full_name',
+                'The name on email the bot sends as this user. With none, the display name is used.',
+              )}
+              error={errors.full_name}
+            >
+              <Input
+                bind:value={form.full_name}
+                disabled={locked('full_name')}
+                invalid={!!errors.full_name}
+              />
+            </Field>
+          {/if}
           <Field
             label="Timezone (IANA)"
             badge={badge('timezone')}

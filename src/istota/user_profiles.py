@@ -87,6 +87,9 @@ class UserProfile:
 
     user_id: str
     display_name: str = ""
+    # The name on a mail written as the user, and nowhere else. '' is their
+    # display name.
+    full_name: str = ""
     email_addresses: list[str] = field(default_factory=list)
     sms_phone_number: str = ""
     # '' is a user who never chose a zone (#978). Readers that need a zone go
@@ -168,7 +171,7 @@ class UserProfile:
 
 
 _PROFILE_COLUMNS = (
-    "display_name", "email_addresses", "sms_phone_number", "timezone",
+    "display_name", "full_name", "email_addresses", "sms_phone_number", "timezone",
     "log_channel", "alerts_channel",
     "max_foreground_workers", "max_background_workers",
     "disabled_skills", "trusted_email_senders", "quiet_email_senders",
@@ -222,7 +225,7 @@ _E164_PATTERN = re.compile(r"^\+[1-9][0-9]{7,14}$")
 # the user's own turns without asking, and what those turns carry of the user,
 # are the user's to decide; the sender checks still apply either way.
 SELF_EDITABLE_FIELDS = (
-    "display_name", "timezone", "log_channel", "alerts_channel",
+    "display_name", "full_name", "timezone", "log_channel", "alerts_channel",
     "email_addresses", "trusted_email_senders", "quiet_email_senders",
     "outbound_approval", "answer_unknown_senders", "correspondent_user_md",
     "disabled_skills", "disabled_modules",
@@ -233,7 +236,7 @@ SELF_EDITABLE_FIELDS = (
     "document_languages",
 )
 ADMIN_EDITABLE_FIELDS = (
-    "display_name", "timezone", "email_addresses",
+    "display_name", "full_name", "timezone", "email_addresses",
     "trusted_email_senders", "quiet_email_senders", "outbound_approval",
     "answer_unknown_senders", "correspondent_user_md",
     "disabled_skills", "disabled_modules",
@@ -613,6 +616,7 @@ def _row_to_profile(row: sqlite3.Row, *, strict: bool = False) -> UserProfile:
     return UserProfile(
         user_id=row["user_id"],
         display_name=row["display_name"] or "",
+        full_name=str(_row_get(row, "full_name") or ""),
         email_addresses=_parse_json_list(row["email_addresses"]),
         sms_phone_number=str(_row_get(row, "sms_phone_number") or ""),
         timezone=row["timezone"] or "",
@@ -839,6 +843,7 @@ def _seeded_profile(
     return UserProfile(
         user_id=user_id,
         display_name=display_name or _attr(seed_from, "display_name") or user_id,
+        full_name=str(_attr(seed_from, "full_name") or ""),
         timezone=timezone or _attr(seed_from, "timezone") or "",
         log_channel=_attr(seed_from, "log_channel") or "",
         alerts_channel=_attr(seed_from, "alerts_channel") or "",
@@ -1374,6 +1379,7 @@ def insert_profile(conn: sqlite3.Connection, profile: UserProfile, *, replace: b
     values = (
         profile.user_id,
         profile.display_name,
+        profile.full_name or "",
         json.dumps(list(profile.email_addresses)),
         profile.sms_phone_number,
         profile.timezone,
@@ -1462,6 +1468,7 @@ def import_from_user_configs(
         profile = UserProfile(
             user_id=user_id,
             display_name=getattr(user_config, "display_name", "") or user_id,
+            full_name=str(getattr(user_config, "full_name", "") or ""),
             email_addresses=list(getattr(user_config, "email_addresses", []) or []),
             sms_phone_number=str(getattr(user_config, "sms_phone_number", "") or ""),
             timezone=getattr(user_config, "timezone", "") or "",
@@ -1605,6 +1612,7 @@ def merge_into_user_config(profile: UserProfile, user_config: "object") -> "obje
         return user_config
 
     setattr(user_config, "display_name", profile.display_name or getattr(user_config, "display_name", "") or profile.user_id)
+    setattr(user_config, "full_name", profile.full_name or "")
     setattr(user_config, "timezone", profile.timezone or "UTC")
     setattr(user_config, "sms_phone_number", profile.sms_phone_number or "")
     setattr(user_config, "default_destination", profile.default_destination or "talk")
@@ -1757,6 +1765,9 @@ def _normalized_profile_value(col: str, value: object) -> object:
     """The value stored by a profile update, before SQLite/JSON encoding."""
     if col == "sms_phone_number":
         return normalize_sms_phone_number(value, allow_empty=True)
+    if col == "full_name":
+        # Goes into a mail header, which takes no line break.
+        return " ".join(str(value or "").split())
     if col == "correspondent_scopes":
         return validate_correspondent_scopes(value)
     if col == "weak_turn_scopes":

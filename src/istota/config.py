@@ -1401,6 +1401,7 @@ class ResourceConfig:
 class UserConfig:
     """Per-user configuration."""
     display_name: str = ""  # friendly name for prompts
+    full_name: str = ""  # on mail written as the user; "" = display_name
     email_addresses: list[str] = field(default_factory=list)  # for email-to-user mapping
     sms_phone_number: str = ""  # operator-bound E.164 identity for the SMS surface
     timezone: str = ""  # IANA name; '' never chosen, read as UTC (#978)
@@ -4283,6 +4284,7 @@ def _parse_user_data(user_data: dict, user_id: str) -> UserConfig:
         )
     return UserConfig(
         display_name=user_data.get("display_name", user_id),
+        full_name=" ".join(str(user_data.get("full_name") or "").split()),
         email_addresses=user_data.get("email_addresses", []),
         sms_phone_number=sms_phone_number,
         timezone=user_data.get("timezone", ""),

@@ -119,9 +119,11 @@ def _revoke(config, address):
 
 
 def _send(config, from_addr, *, origin="user", user_id="alice", to=(SUPPORT,), mail=None, **kwargs):
+    """From the user's own address it is written as them, which is the one way it goes."""
     from dataclasses import replace
 
-    sender = bot_sender(get_email_config(config))
+    sender = replace(bot_sender(get_email_config(config)),
+                     as_user=from_addr == f"{user_id}@{DOMAIN}")
     if from_addr is not None:
         sender = replace(sender, from_addr=from_addr)
     if "envelope_from" in kwargs:
@@ -253,9 +255,9 @@ class TestWhatTheServerReceives:
             assert server.last["envelope"] == BOX and server.last["explicit"] == BOX
             assert parseaddr(server.last["message"]["From"])[1] == address
 
-    def test_a_users_address_carries_the_bots_name(self, config, server):
+    def test_a_users_address_carries_their_name(self, config, server):
         _send(config, f"alice@{DOMAIN}")
-        assert server.last["message"]["From"] == f"{BOT_NAME} <alice@{DOMAIN}>"
+        assert server.last["message"]["From"] == f"Alice <alice@{DOMAIN}>"
         assert server.last["envelope"] == f"alice@{DOMAIN}"
 
     def test_the_bots_own_mail_is_what_it_was(self, config, server):
@@ -449,7 +451,7 @@ class TestAnAnswerStartsNothing:
 
     def test_a_mail_sent_as_the_user_keeps_its_thread(self, config, server, box, run):  # noqa: F811
         answer = run("send", "--to", SUPPORT, "--subject", "Hi", "--body", "Hello.",
-                     "--from", f"alice@{DOMAIN}")
+                     "--as-user")
         assert answer["status"] == "ok" and answer["from"] == f"alice@{DOMAIN}"
         uid = box.put(("To", f"alice@{DOMAIN}"), ("In-Reply-To", answer["message_id"]), sender=SUPPORT)
         with db.get_db(config.db_path) as conn:
@@ -551,10 +553,9 @@ class TestSendFrom:
         assert server.last["message"]["From"] == alias
 
     def test_the_bots_address_may_be_named(self, config, server, run):
-        assert run(*self.ARGS)["from"] == f"alice@{DOMAIN}"
         for typed in (BOX, BOX.upper()):
             assert "from" not in run(*self.ARGS, "--from", typed)
-        assert [m["message"]["From"] for m in server.mails] == [f"{BOT_NAME} <alice@{DOMAIN}>", AS_BOX, AS_BOX]
+        assert [m["message"]["From"] for m in server.mails] == [AS_BOX, AS_BOX]
 
     @pytest.mark.parametrize("address", [
         f"bob@{DOMAIN}", f"postmaster@{DOMAIN}", f"alice@{DOMAIN}\nBcc: x@evil.example",
@@ -618,51 +619,102 @@ class TestATurnSomebodyElseStarted:
         assert server.last["message"]["From"] == f"{BOT_NAME} <{BOX}>" and _marks(config) == []
 
 
-class TestTheAddressAReplyLeavesFrom:
-    @pytest.mark.parametrize("recipient, listed, expected", [
-        (f"alice@{DOMAIN}", [f"alice@{DOMAIN}"], f"alice@{DOMAIN}"),
-        (f"alice@{DOMAIN}", [f"Alice+news <alice+news@{DOMAIN}>", SUPPORT], f"alice@{DOMAIN}"),
-        (f"Alice@{DOMAIN}", ["list@reader.example"], f"alice@{DOMAIN}"),
-        (f"alice@{DOMAIN}", [f"alice@{DOMAIN}", BOX], None),
-        (f"alice@{DOMAIN}", [f"alice@{DOMAIN}", f"bob@{DOMAIN}"], None),
-        (f"alice@{DOMAIN}", [f"alice@{DOMAIN}", f"typo@{DOMAIN}"], None),
-        (f"istota+alice@{DOMAIN}", [f"istota+alice@{DOMAIN}"], None),
-        (BOX, [BOX], None), (f"bob@{DOMAIN}", [f"bob@{DOMAIN}"], None),
-        (None, [f"alice@{DOMAIN}"], None),
+USERS = f"alice@{DOMAIN}"
+AS_USER = f"Alice <{USERS}>"
+AS_BOX = f"{BOT_NAME} <{BOX}>"
+VIA = f"Alice via {BOT_NAME} <{BOX}>"
+PLUS = BOX.replace("@", "+alice@")
+ALICE_2 = "alice@second.example"
+
+
+def _set(config, mode):
+    """Put the install in ``mode``; the address an answer to alice's mail comes to."""
+    if mode == "no-catchall":
+        config.email.catchall_domain, config.email.send_as = False, "off"
+    elif mode == "plus-only":
+        config.email.alias.reserved_local_parts = ["alice"]
+    else:
+        config.email.send_as = mode
+    return PLUS if mode in ("no-catchall", "plus-only") else USERS
+
+
+class TestWhatTheBotWrites:
+    """It leaves from the bot's address under the bot's name, and with anyone
+    but the user on it an answer comes to the user."""
+
+    @pytest.fixture
+    def incoming(self, box):  # noqa: F811
+        def put(verb, *, sender=SUPPORT, to=USERS):
+            if verb == "send":
+                return ["--subject", "s"]
+            return [box.put(("Delivered-To", to), ("To", to), sender=sender, subject="s")]
+        return put
+
+    @pytest.mark.parametrize("mode", ["off", "full", "no-catchall", "plus-only"])
+    @pytest.mark.parametrize("verb, people, others", [
+        ("send", ["--to", ALICE], False),
+        ("forward", ["--to", f"Me <{ALICE.upper()}>", "--cc", ALICE_2], False),
+        ("send", ["--to", SUPPORT], True),
+        ("send", ["--to", ALICE, "--cc", SUPPORT], True),
+        ("send", ["--to", ALICE, "--bcc", SUPPORT], True),
+        ("forward", ["--to", f"{ALICE}, {SUPPORT}"], True),
+        ("send", ["--to", BOB], True),
     ])
-    def test_the_one_it_was_sent_to(self, config, recipient, listed, expected):
-        with db.get_db(config.db_path) as conn:
-            def ask():
-                return ownership.reply_address(config, conn, "alice", recipient=recipient, listed=listed)
-            assert ask() == expected
-            config.email.send_as = "off"
-            assert ask() is None
-
-    def test_never_one_that_is_an_alias_by_now(self, config):
-        taken = _mint(config, "bob").alias
-        user = taken.split("@")[0]
-        config.users[user] = UserConfig()
-        with db.get_db(config.db_path) as conn:
-            assert ownership.reply_address(config, conn, user, recipient=taken, listed=[taken]) is None
-
-    @pytest.mark.parametrize("level, sender", [("off", BOX), ("header", f"alice@{DOMAIN}")])
-    def test_through_email_reply(self, config, server, box, run, level, sender):  # noqa: F811
-        config.email.send_as = level
-        uid = box.put(("Delivered-To", f"alice@{DOMAIN}"), ("To", f"alice@{DOMAIN}"), sender=SUPPORT)
-        assert run("reply", uid, "--body", "Yes.")["status"] == "ok"
-        assert parseaddr(server.last["message"]["From"])[1] == sender
-        assert server.last["envelope"] == BOX
-
-    @pytest.mark.parametrize("to, sender", [(f"alice@{DOMAIN}", f"alice@{DOMAIN}"),
-                                            (f"alice@{DOMAIN}, {BOX}", BOX)])
-    def test_a_stranger_is_answered_as_they_wrote_and_the_user_by_the_bot(
-        self, config, server, box, monkeypatch, tmp_path, to, sender,  # noqa: F811
+    def test_a_new_mail_and_a_forward(
+        self, config, server, run, incoming, mode, verb, people, others,
     ):
+        config.users["alice"].email_addresses.append(ALICE_2)
+        answers = _set(config, mode)
+        answer = run(verb, *incoming(verb, to=answers), *people, "--body", "b")
+        assert answer["status"] == "ok" and "from" not in answer
+        message = server.last["message"]
+        assert message["From"] == AS_BOX and server.last["explicit"] is None
+        assert message["Reply-To"] == (answers if others else None)
+        assert _marks(config) == []
+
+    @pytest.mark.parametrize("verb, sender, to, others", [
+        ("reply", ALICE, f"{USERS}, {SUPPORT}", False),
+        ("reply-all", ALICE, USERS, False),
+        ("reply-all", ALICE, f"{USERS}, {SUPPORT}", True),
+        ("reply", SUPPORT, USERS, True),
+        ("reply", SUPPORT, f"{USERS}, {BOX}", True),
+    ])
+    def test_a_reply(self, config, server, run, incoming, verb, sender, to, others):
+        assert run(verb, *incoming(verb, sender=sender, to=to), "--body", "b")["status"] == "ok"
+        message = server.last["message"]
+        assert (message["From"], message["Reply-To"]) == (AS_BOX, USERS if others else None)
+
+    @pytest.mark.parametrize("verb", ["send", "forward", "reply", "reply-all"])
+    def test_the_users_address_takes_as_user(self, config, server, run, incoming, alias, verb):
+        """Named alone it is refused: the bot's name never stands beside it."""
+        config.email.outbound_approval_floor = "all"
+        to = ["--to", SUPPORT] if verb in ("send", "forward") else []
+        answer = run(verb, *incoming(verb), *to, "--body", "b", "--from", USERS)
+        assert (answer["status"], answer["reason"]) == ("error", "from_not_allowed")
+        assert "--as-user" in answer["error"]
+        config.email.send_as = "off"
+        answer = run(verb, *incoming(verb), *to, "--body", "b", "--from", USERS)
+        assert answer["reason"] == "from_not_allowed" and "--as-user" in answer["error"]
+        assert server.mails == [] and _rows(config, "SELECT 1 FROM outbound_drafts") == []
+
+    def test_a_reply_to_of_the_callers_stays(self, config, server, run):
+        run("send", "--to", SUPPORT, "--subject", "s", "--body", "b", "--reply-to", BOB)
+        assert server.last["message"]["Reply-To"] == BOB
+
+    def test_istotas_own_mail_has_none(self, config, server):
+        _send(config, None, origin="system")
+        assert server.last["message"]["Reply-To"] is None
+
+    @pytest.mark.parametrize("to, cc", [(USERS, ()), (f"{USERS}, {BOX}", ()),
+                                        (USERS, ("carol@reader.example",))])
+    def test_a_turns_answer(self, config, server, box, monkeypatch, tmp_path, to, cc):  # noqa: F811
+        """Through `email output`, on a thread with others and in the user's own room."""
         import asyncio
 
         monkeypatch.setattr("istota.executor.task_deferred_dir", lambda *a, **k: tmp_path)
         config.users["alice"].trusted_email_senders = [SUPPORT]
-        box.put(("To", to), sender=SUPPORT, subject="A question")
+        copies = [("Cc", ", ".join(cc))] if cc else []
+        box.put(("To", to), *copies, sender=SUPPORT, subject="A question")
         box.put(("To", to), sender=ALICE, subject="A request")
         task_ids = poll_emails(config)
         assert len(task_ids) == 2
@@ -672,91 +724,9 @@ class TestTheAddressAReplyLeavesFrom:
             body = json.dumps({"subject": None, "body": "Yes.", "format": "plain"})
             assert asyncio.new_event_loop().run_until_complete(
                 outbound.deliver_email_result(config, task, body)) is True
-        assert [m["to"] for m in server.mails] == [[SUPPORT], [ALICE]]
-        assert [parseaddr(m["message"]["From"])[1] for m in server.mails] == [sender, BOX]
-
-
-# --- The address no one chose ---------------------------------------------------
-
-
-USERS = f"alice@{DOMAIN}"
-AS_BOT, AS_USER = f"{BOT_NAME} <{USERS}>", f"Alice <{USERS}>"
-AS_BOX = f"{BOT_NAME} <{BOX}>"
-VIA = f"Alice via {BOT_NAME} <{BOX}>"
-PLUS = BOX.replace("@", "+alice@")
-ALICE_2 = "alice@second.example"
-
-
-class TestTheDefaultFollowsTheRecipients:
-    """To the user the bot writes as itself, to anyone else from their address."""
-
-    @pytest.fixture
-    def incoming(self, box):  # noqa: F811
-        def put(verb, *, sender=SUPPORT, to=USERS):
-            if verb == "send":
-                return ["--subject", "s"]
-            return [box.put(("Delivered-To", USERS), ("To", to), sender=sender, subject="s")]
-        return put
-
-    @pytest.mark.parametrize("verb", ["send", "forward"])
-    @pytest.mark.parametrize("people, expected", [
-        (["--to", ALICE], AS_BOX),
-        (["--to", f"Me <{ALICE.upper()}>", "--cc", ALICE_2], AS_BOX),
-        (["--to", SUPPORT], AS_BOT),
-        (["--to", ALICE, "--cc", SUPPORT], AS_BOT),
-        (["--to", ALICE, "--bcc", SUPPORT], AS_BOT),
-        (["--to", f"{ALICE}, {SUPPORT}"], AS_BOT),
-        (["--to", BOB], AS_BOT),
-    ])
-    def test_a_new_mail_and_a_forward(self, config, server, run, incoming, verb, people, expected):
-        config.users["alice"].email_addresses.append(ALICE_2)
-        answer = run(verb, *incoming(verb), *people, "--body", "b")
-        assert answer["status"] == "ok"
-        assert server.last["message"]["From"] == expected
-        assert answer.get("from") == (None if expected == AS_BOX else USERS)
-
-    @pytest.mark.parametrize("verb, sender, to, expected", [
-        ("reply", ALICE, USERS, AS_BOX),
-        ("reply-all", ALICE, USERS, AS_BOX),
-        ("reply-all", ALICE, f"{USERS}, {SUPPORT}", AS_BOT),
-        ("reply", ALICE, f"{USERS}, {SUPPORT}", AS_BOX),
-        ("reply", SUPPORT, USERS, AS_BOT),
-        ("reply", SUPPORT, f"{USERS}, {BOX}", AS_BOX),
-        ("reply-all", SUPPORT, f"{USERS}, {BOX}, {ALICE}", AS_BOX),
-    ])
-    def test_a_reply(self, config, server, run, incoming, verb, sender, to, expected):
-        assert run(verb, *incoming(verb, sender=sender, to=to), "--body", "b")["status"] == "ok"
-        assert server.last["message"]["From"] == expected
-
-    @pytest.mark.parametrize("verb, sender", [
-        ("send", None), ("forward", SUPPORT), ("reply", SUPPORT), ("reply-all", SUPPORT), ("reply", ALICE),
-    ])
-    def test_a_named_address_wins(self, config, server, run, incoming, alias, verb, sender):
-        to = ["--to", SUPPORT] if verb in ("send", "forward") else []
-        for named, expected in ((BOX, AS_BOX), (USERS, AS_BOT), (alias, alias)):
-            rest = incoming(verb, sender=sender) if sender else incoming(verb)
-            assert run(verb, *rest, *to, "--body", "b", "--from", named)["status"] == "ok"
-            assert server.last["message"]["From"] == expected
-
-    @pytest.mark.parametrize("why", ["off", "no-catchall", "plus-only"])
-    def test_a_user_with_no_address_to_send_from(self, config, server, run, why):
-        if why == "off":
-            config.email.send_as = "off"
-        elif why == "no-catchall":
-            config.email.catchall_domain, config.email.send_as = False, "off"
-        else:
-            config.email.alias.reserved_local_parts = ["alice"]
-        assert run("send", "--to", SUPPORT, "--subject", "s", "--body", "b")["status"] == "ok"
-        assert server.last["message"]["From"] == AS_BOX
-
-    def test_the_setting_off_asks_no_database(self, config, server, monkeypatch, tmp_path):
-        config.email.send_as = "off"
-        config.db_path = tmp_path / "gone" / "never.db"
-        monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(tmp_path))
-        assert skill._sender_from(
-            skill.resolve_account(None, purpose="send"), None, [SUPPORT],
-        ).from_addr == BOX
-        assert not (tmp_path / "gone").exists()
+        assert [m["to"] for m in server.mails] == [[SUPPORT, *cc], [ALICE]]
+        assert [m["message"]["From"] for m in server.mails] == [AS_BOX, AS_BOX]
+        assert [m["message"]["Reply-To"] for m in server.mails] == [USERS, None]
 
 
 class TestWrittenAsTheUser:
@@ -764,7 +734,6 @@ class TestWrittenAsTheUser:
 
     def test_every_verb_puts_the_users_name_beside_it(self, config, server, box, run):  # noqa: F811
         def uid():
-            # One that names the bot too, which a reply of the bot's leaves from.
             return box.put(("To", f"{USERS}, {BOX}"), sender=SUPPORT, subject="s")
 
         for argv in (self.SEND, ("reply", uid(), "--body", "b", "--as-user"),
@@ -778,13 +747,24 @@ class TestWrittenAsTheUser:
 
         mail = OutboundMail(to=(SUPPORT,), subject="s", body="b")
         for address, as_user, expected in (
-            (USERS, True, AS_USER), (USERS, False, AS_BOT), (BOX, True, VIA), (BOX, False, AS_BOX),
+            (USERS, True, AS_USER), (BOX, True, VIA), (BOX, False, AS_BOX),
         ):
             sender = replace(bot_sender(get_email_config(config)), from_name="The CEO",
                              from_addr=address, as_user=as_user)
             assert isinstance(deliver(config, user_id="alice", sender=sender, mail=mail,
                                       origin="user", limited=False), Sent)
             assert server.last["message"]["From"] == expected
+
+    @pytest.mark.parametrize("full", ["Alice Example", ""])
+    def test_the_name_is_their_full_one_where_they_set_it(self, config, server, run, full):
+        config.users["alice"].full_name = full
+        name = full or "Alice"
+        run(*self.SEND)
+        assert server.last["message"]["From"] == f"{name} <{USERS}>"
+        run(*self.SEND, "--from", BOX)
+        assert server.last["message"]["From"] == f"{name} via {BOT_NAME} <{BOX}>"
+        run(*self.SEND[:-1])
+        assert server.last["message"]["From"] == AS_BOX
 
     def test_it_takes_no_name(self, config, server, run):
         with pytest.raises(json.JSONDecodeError):  # argparse's usage error, on stderr
@@ -813,25 +793,22 @@ class TestWrittenAsTheUser:
         """Every user shares that address, so it never stands beside a user's
         name alone. An answer comes to the user's own."""
         named = ("--from", BOX) if why == "named" else ()
-        if why == "off":
-            config.email.send_as = "off"
-        elif why == "no-catchall":
-            config.email.catchall_domain, config.email.send_as = False, "off"
-        elif why == "plus-only":
-            config.email.alias.reserved_local_parts = ["alice"]
+        answers = _set(config, "full" if why == "named" else why)
         answer = run(*self.SEND, *named)
         assert (answer["status"], answer["from"]) == ("ok", BOX)
         message = server.last["message"]
         assert message["From"] == VIA
-        assert message["Reply-To"] == (USERS if why in ("named", "off") else PLUS)
+        assert message["Reply-To"] == answers
         assert server.last["envelope"] == BOX and _marks(config) == []
 
+    @pytest.mark.parametrize("mode", ["off", "no-catchall"])
+    @pytest.mark.parametrize("by", ["the user", "the bot"])
     @pytest.mark.parametrize("threaded, status", [(True, "pending"), (False, "pending_confirmation")])
-    def test_the_answer_is_the_users(self, config, server, box, run, threaded, status):  # noqa: F811
+    def test_the_answer_is_the_users(self, config, server, box, run, threaded, status, by, mode):  # noqa: F811
         """One whose mail program left out the thread as well: held as any
         first mail to the user is, and not a stranger's to nobody."""
-        config.email.catchall_domain, config.email.send_as = False, "off"
-        run(*self.SEND)
+        _set(config, mode)
+        run(*(self.SEND if by == "the user" else self.SEND[:-1]))
         sent = server.last["message"]
         chain = [("In-Reply-To", sent["Message-ID"])] if threaded else []
         box.put(("To", sent["Reply-To"]), *chain, sender=SUPPORT, subject="Re: Hi")
@@ -844,10 +821,9 @@ class TestWrittenAsTheUser:
         run(*self.SEND, "--from", BOX, "--reply-to", SUPPORT)
         assert server.last["message"]["Reply-To"] == SUPPORT
 
-    def test_no_other_mail_has_a_reply_to(self, config, server, run):
-        for argv in (self.SEND, self.SEND[:-1], (*self.SEND[:-1], "--from", BOX)):
-            run(*argv)
-            assert server.last["message"]["Reply-To"] is None
+    def test_from_their_own_address_it_has_none(self, config, server, run):
+        run(*self.SEND)
+        assert server.last["message"]["Reply-To"] is None
 
     def test_only_from_the_bots_mailbox(self, config, server, run, monkeypatch):
         account = skill.Account(slug="work", label="Work", config=skill._bot_box(),
@@ -894,7 +870,7 @@ class TestAHeldDraft:
             assert f"From: {alias}." in stored["body"]
 
     @pytest.mark.parametrize("flag, line", [
-        ((), AS_BOT), (("--as-user",), AS_USER), (("--as-user", "--from", BOX), VIA),
+        ((), None), (("--as-user",), AS_USER), (("--as-user", "--from", BOX), VIA),
     ])
     def test_the_name_is_shown_and_kept(self, config, server, run, flag, line):
         from istota import commands
@@ -906,14 +882,23 @@ class TestAHeldDraft:
         assert answer["status"] == "held"
         with db.get_db(config.db_path) as conn:
             draft = drafts.get(conn, answer["draft_id"])
-            assert draft.from_line == line and line in commands._draft_line(draft)
-            assert line in draft_answers.single_notice_body(draft, "https://x.example/l", "noon")
+            assert draft.from_line == line and draft.reply_to == (None if line == AS_USER else USERS)
+            assert (line or "") in commands._draft_line(draft)
+            assert (line or "") in draft_answers.single_notice_body(draft, "https://x.example/l", "noon")
             [item] = [i for i in list_open(config, conn, "alice")[0] if i.source == "outbound_draft"]
             [stored] = conn.execute("SELECT body FROM notifications WHERE source = 'outbound_draft'").fetchall()
-            assert f"From: {line}." in item.body and f"From: {line}." in stored["body"]
+            for body in (item.body, stored["body"]):
+                assert f"From: {line}." in body if line else "From:" not in body
         drafts.release(config, answer["draft_id"])
-        assert server.last["message"]["From"] == line
-        assert server.last["message"]["Reply-To"] == (USERS if line == VIA else None)
+        assert server.last["message"]["From"] == (line or AS_BOX)
+        assert server.last["message"]["Reply-To"] == (None if line == AS_USER else USERS)
+
+    def test_the_name_is_the_one_they_have_at_release(self, config, server, run):
+        config.email.outbound_approval_floor = "untrusted"
+        held = run(*TestWrittenAsTheUser.SEND)["draft_id"]
+        config.users["alice"].full_name = "Alice Example"
+        drafts.release(config, held)
+        assert server.last["message"]["From"] == f"Alice Example <{USERS}>"
 
     def test_a_notice_does_not_change_an_address(self):
         from istota.mail.drafts import flat_from_line
@@ -966,13 +951,37 @@ class TestAHeldDraft:
             drafts.release(config, held)
         assert self._status(config, held) == "pending" and server.mails == [] and _marks(config) == []
 
-    def test_a_draft_from_before_goes_out_as_the_bot(self, config, server):
-        config.email.outbound_approval_floor = "untrusted"
-        held = _send(config, None)
-        assert _rows(config, "SELECT from_addr FROM outbound_drafts")[0][0] is None
-        config.email.send_as = "off"
-        drafts.release(config, held.draft_id)
-        assert server.last["message"]["From"] == AS_BOX and server.last["explicit"] is None
+    @pytest.mark.parametrize("mode", ["off", "full"])
+    @pytest.mark.parametrize("stored", [None, USERS])
+    def test_a_draft_from_before_goes_out_as_the_bot(self, config, server, mode, stored):
+        """One held with no address, and one the bot wrote from the user's."""
+        with db.get_db(config.db_path) as conn:
+            held = drafts.hold(
+                conn, user_id="alice", task_id=None, room_token=None, to_addrs=[SUPPORT],
+                cc_addrs=[], bcc_addrs=[], subject="s", body="b", html=False, in_reply_to=None,
+                references=None, attachments=[], origin_target=None, hold_reason="",
+                from_addr=stored, from_name=BOT_NAME if stored else None)
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            assert drafts.get(conn, held).from_line is None
+        _set(config, mode)
+        drafts.release(config, held)
+        message = server.last["message"]
+        assert (message["From"], message["Reply-To"]) == (AS_BOX, USERS)
+        assert server.last["explicit"] is None
+
+    def test_no_other_draft_is_changed_by_the_upgrade(self, config, server, held, run):
+        taken = _mint(config, "bob").alias
+        owner = taken.split("@")[0]
+        run(*TestWrittenAsTheUser.SEND)
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "INSERT INTO outbound_drafts (user_id, to_addrs, from_addr) VALUES (?, '[]', ?)",
+                (owner, taken))
+        sql = "SELECT id, from_addr, from_name, as_user FROM outbound_drafts ORDER BY id"
+        before = [tuple(row) for row in _rows(config, sql)]
+        db.init_db(config.db_path)
+        assert len(before) == 3 and [tuple(row) for row in _rows(config, sql)] == before
 
     def test_an_account_draft_names_no_other_address(self, config):
         with db.get_db(config.db_path) as conn, pytest.raises(drafts.DraftError):
@@ -1072,11 +1081,12 @@ class TestTheTable:
             conn.execute("DROP TABLE sent_as")
             for column in ("from_addr", "from_name", "as_user"):
                 conn.execute(f"ALTER TABLE outbound_drafts DROP COLUMN {column}")
+            conn.execute("ALTER TABLE user_profiles DROP COLUMN full_name")
         db.init_db(old)
 
         def columns(path, table):
             with sqlite3.connect(path) as conn:
                 return {tuple(row[1:]) for row in conn.execute(f"PRAGMA table_info({table})")}
 
-        for table in ("sent_as", "outbound_drafts"):
+        for table in ("sent_as", "outbound_drafts", "user_profiles"):
             assert columns(old, table) == columns(fresh, table)

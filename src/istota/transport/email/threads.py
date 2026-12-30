@@ -71,7 +71,7 @@ from istota import db
 from istota.rooms import policy as room_policy
 from istota.mail.aliases import sent_as_alias
 from istota.mail.ownership import (
-    bot_addressed_in_to, default_sender, is_bot_address, match_thread, parse_message_ids,
+    bot_addressed_in_to, is_bot_address, match_thread, parse_message_ids,
 )
 from .. import participants
 from .._types import ParticipantRef
@@ -129,9 +129,6 @@ class ReplyAll:
     in_reply_to: str | None
     references: str | None
     subject: str
-    #: The user's own address at the bot's domain, where the mail was sent to
-    #: that; None to answer from `bot_email` (`ownership.default_sender`).
-    from_addr: str | None = None
 
 
 def fold(address: str | None) -> str:
@@ -1138,20 +1135,7 @@ def private_room_for_task(conn, task) -> str | None:
     return token
 
 
-def _answers_from(
-    conn, config: "Config", user_id: str | None, recipient, recipients, *, people: list[str],
-) -> str | None:
-    """The From of a reply to a stored mail that goes to ``people``, from the
-    two columns that say whom the mail was sent to."""
-    try:
-        listed = [str(a) for a in json.loads(recipients or "[]") if a]
-    except (TypeError, ValueError):
-        listed = []
-    return default_sender(
-        config, conn, user_id, people, answered=(recipient, listed)) if user_id else None
-
-
-def reply_to_sender(conn, config: "Config", processed, *, user_id: str) -> ReplyAll | None:
+def reply_to_sender(processed) -> ReplyAll | None:
     """A reply to ``processed`` (a `db.ProcessedEmail`) with its sender as the
     only recipient, threaded as `reply_all` threads: the private email room's
     answer, which goes to the user alone."""
@@ -1164,13 +1148,8 @@ def reply_to_sender(conn, config: "Config", processed, *, user_id: str) -> Reply
         references = f"{references} {message_id}"
     elif message_id:
         references = message_id
-    row = conn.execute(
-        "SELECT recipient, recipients FROM processed_emails WHERE id = ?", (processed.id,),
-    ).fetchone()
     return ReplyAll(to=to, cc=[], in_reply_to=message_id, references=references,
-                    subject=processed.subject or "",
-                    from_addr=(
-                        _answers_from(conn, config, user_id, *row, people=[to]) if row else None))
+                    subject=processed.subject or "")
 
 
 def thread_room_for_task(conn, task) -> str | None:
@@ -1266,7 +1245,7 @@ def find_host(conn, room_token: str) -> str | None:
 
 #: Stands for the host in `_still_on_thread`; not an address.
 _HOST = "host"
-_MAIL_COLUMNS = 'id, sender_email, recipient, recipients, message_id, "references", subject'
+_MAIL_COLUMNS = 'id, sender_email, recipients, message_id, "references", subject'
 
 
 def _trigger_mail(conn, room_token: str, task_id: int):
@@ -1323,12 +1302,8 @@ def _still_on_thread(
 
 def reply_all(
     conn, config: "Config", room_token: str, *, task_id: int | None = None,
-    user_id: str | None = None,
 ) -> ReplyAll | None:
     """Reply-all on the thread, or None with no message stored for it.
-
-    ``user_id`` is whom the answer is sent for, who may have an address of
-    their own that the mail was sent to (`ReplyAll.from_addr`).
 
     A task answers the mail that started it (`_trigger_mail`): To is that
     mail's sender, Cc its other recipients less anyone dropped from the thread
@@ -1362,8 +1337,6 @@ def reply_all(
     return ReplyAll(
         to=to, cc=cc, in_reply_to=message_id, references=references,
         subject=subject,
-        from_addr=_answers_from(
-            conn, config, user_id, row["recipient"], row["recipients"], people=[to, *cc]),
     )
 
 

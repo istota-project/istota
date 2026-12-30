@@ -2460,6 +2460,8 @@ def user_ensure_updates(args):
     updates: dict[str, object] = {}
     if args.display_name is not None:
         updates["display_name"] = args.display_name
+    if getattr(args, "full_name", None) is not None:
+        updates["full_name"] = args.full_name
     if args.tz is not None:
         updates["timezone"] = args.tz
     language = getattr(args, "language", None)
@@ -2642,6 +2644,8 @@ def cmd_user_ensure(args):
     if confirmed is not None:
         print("  whatsapp: " + ("hold ended" if confirmed else "was not on hold"))
     print(f"  display_name: {profile.display_name}")
+    if profile.full_name:
+        print(f"  full_name: {profile.full_name}")
     print(f"  timezone:     {profile.timezone or '(not set; UTC)'}")
     if profile.email_addresses:
         print(f"  emails:       {', '.join(profile.email_addresses)}")
@@ -2747,6 +2751,7 @@ def cmd_user_show(args):
     print(json.dumps({
         "user_id": profile.user_id,
         "display_name": profile.display_name,
+        "full_name": profile.full_name,
         "email_addresses": profile.email_addresses,
         "sms_phone_number": profile.sms_phone_number,
         # Complete, not masked: this command already returns the full
@@ -5793,6 +5798,10 @@ def add_user_ensure_arguments(user_ensure_parser):
         ),
     )
     user_ensure_parser.add_argument("--display-name", help="Display name shown in prompts")
+    user_ensure_parser.add_argument(
+        "--full-name",
+        help="Name on mail written as the user; empty to use the display name",
+    )
     user_ensure_parser.add_argument("--tz", "--timezone", dest="tz", help="IANA timezone (e.g. America/Los_Angeles)")
     user_ensure_parser.add_argument(
         "--language",
