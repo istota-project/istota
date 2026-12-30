@@ -180,7 +180,7 @@ def naming_the_question(
         return actions
     digest = confirmations.question_digest(task)
     endpoints = {"confirm": bell_confirm_endpoint(task.id, digest),
-                 "discard": f"/chat/tasks/{task.id}/cancel/{digest}"}
+                 "discard": bell_decline_endpoint(task.id, digest)}
     return tuple(replace(action, endpoint=endpoints[action.id]) if action.id in endpoints else action
                  for action in actions)
 
@@ -362,6 +362,11 @@ def bell_confirm_endpoint(task_id: int, digest: str) -> str:
     """The confirm route the bell posts to: the task and what it showed, a relay
     hold's preview or, for a keeper, the question."""
     return f"/chat/tasks/{int(task_id)}/confirm/{digest}"
+
+
+def bell_decline_endpoint(task_id: int, digest: str) -> str:
+    """The decline route a keeper's bell posts to: the task and the question it showed."""
+    return f"/chat/tasks/{int(task_id)}/cancel/{digest}"
 
 
 def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":

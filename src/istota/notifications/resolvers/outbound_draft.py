@@ -224,10 +224,15 @@ def naming_the_reply(
         draft = None
     if draft is None:
         return view
-    endpoint = f"/chat/drafts/{draft_id}/approve/{drafts.review_digest(draft)}"
+    endpoint = bell_send_endpoint(draft_id, drafts.review_digest(draft))
     actions = tuple(replace(action, endpoint=endpoint) if action.id == "approve" else action
                     for action in view.actions)
     return replace(view, actions=actions, body=f"{view.body}\n\n{held_text(draft, label)}")
+
+
+def bell_send_endpoint(draft_id: int, digest: str) -> str:
+    """The send route a keeper's bell posts to: the draft and the text it showed."""
+    return f"/chat/drafts/{int(draft_id)}/approve/{digest}"
 
 
 def held_text(draft: "OutboundDraft", label: str) -> str:
