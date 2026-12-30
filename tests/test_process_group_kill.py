@@ -470,7 +470,7 @@ class TestCancelEndpointsSignalTheGroup:
         try:
             with patch("istota.sandbox.process_group.kill_process_group",
                        side_effect=lambda pid, sig: sent.append((pid, sig))):
-                mod._chat_cancel_task(task_id)
+                mod._chat_cancel_task(task_id, "alice")
         finally:
             mod._config = original
 
@@ -509,7 +509,7 @@ class TestCancelEndpointsSignalTheGroup:
         try:
             with patch("istota.sandbox.process_group.kill_process_group",
                        side_effect=lambda pid, sig: sent.append((pid, sig))):
-                mod._chat_cancel_task(task_id)
+                mod._chat_cancel_task(task_id, "alice")
         finally:
             mod._config = original
 

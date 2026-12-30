@@ -6830,8 +6830,22 @@ def _synthetic_terminal_events(task_id: int, after_seq: int) -> list[dict]:
     return frames
 
 
+def _keeper_permitted(conn, username: str, account_id: str) -> bool:
+    """Whether ``username`` is somebody else who may answer for ``account_id``
+    now (`notifications.keepers`)."""
+    from istota.notifications import keepers  # noqa: PLC0415
+
+    return username != account_id and keepers.permits(conn, _config, username, account_id)
+
+
+def _task_kept_by(username: str, account_id: str) -> bool:
+    from istota import db
+    with db.get_db(_config.db_path) as conn:
+        return _keeper_permitted(conn, username, account_id)
+
+
 async def _authorize_task_access(
-    task_id: int, user: dict, *, caller_in_room: bool = True,
+    task_id: int, user: dict, *, caller_in_room: bool = True, keeper_may_answer: bool = False,
 ) -> None:
     """404 if the task is unknown, 403 if it isn't the caller's (admins exempt,
     but for a turn from when its room was its user's own, #1418: there an admin
@@ -6842,13 +6856,22 @@ async def _authorize_task_access(
     exemption included. With ``caller_in_room`` (every route but cancel) so is
     one in a group room the caller is not in; cancel passes False to keep the
     operator's reach `!stop` has.
+
+    ``keeper_may_answer`` lets in somebody the task's account answers to, who
+    reads its questions in the bell and is in none of its rooms. Only confirm
+    and cancel pass it: they return no trace, and each asks again what this
+    person may do to the task it reads.
     """
     from fastapi import HTTPException
     owner = await asyncio.to_thread(_task_owner, task_id)
-    reader = user["username"] if caller_in_room else None
+    kept = (
+        keeper_may_answer and owner not in (None, user["username"])
+        and await asyncio.to_thread(_task_kept_by, user["username"], owner)
+    )
+    reader = user["username"] if caller_in_room and not kept else None
     if owner is None or await asyncio.to_thread(_task_delivery_refused, task_id, reader):
         raise HTTPException(status_code=404, detail="task not found")
-    if owner != user["username"] and (
+    if owner != user["username"] and not kept and (
         not _user_is_web_admin(user["username"])
         or (caller_in_room
             and await asyncio.to_thread(_task_trace_hidden, task_id, user["username"]))
@@ -16907,6 +16930,25 @@ _CONFIRM_NOT_IN_THREAD = (
 )
 
 
+def _check_may_answer(conn, task, actor_user_id: str) -> None:
+    """403 unless ``actor_user_id`` may answer ``task``'s parked question: its
+    owner, or somebody that account answers to (`notifications.keepers`), who
+    answers no relay hold, since that is bound to a preview shown to its owner.
+    An admin is neither by being one. Asked in the transaction that writes the
+    answer."""
+    from fastapi import HTTPException
+
+    from istota.notifications import keepers
+
+    if actor_user_id == task.user_id:
+        return
+    if not _keeper_permitted(conn, actor_user_id, task.user_id):
+        raise HTTPException(status_code=403, detail="not your task")
+    if task.whatsapp_confirmation_request_id:
+        label = keepers.account_label(_config, task.user_id)
+        raise HTTPException(status_code=403, detail=f"Sign in as {label} to answer this.")
+
+
 def _chat_confirm_task(
     task_id: int, actor_user_id: str | None = None, room: str | None = None,
     preview_digest: str | None = None,
@@ -16915,10 +16957,12 @@ def _chat_confirm_task(
     (`confirmations.answered_data`), which for one answered or expired already
     is not this approval."""
     from istota import confirmations, db
+    from istota.notifications import keepers
     from istota.relay.requests import RequestError
     from istota.rooms.private_replies import canonical_token, preview_rooms
     from istota.rooms.scopes import is_email_thread_room
     with db.get_db(_config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         task = db.get_task(conn, task_id)
         if task is None or task.status != "pending_confirmation":
             # Only a parked confirmation is confirmable. `db.confirm_task` gates
@@ -16927,12 +16971,10 @@ def _chat_confirm_task(
             # transcript-mirror restore all run unconditionally — so a stray
             # confirm (a duplicate click, a running re-run) has to stop here.
             return confirmations.answered_data(conn, task_id)
-        # Only the task's owner answers it, admin or not: `!confirm` has no
-        # admin exemption and `confirmations.resolve` refuses another user's
-        # answer, so the route's admin pass must not be a way round both.
-        if actor_user_id != task.user_id:
-            from fastapi import HTTPException
-            raise HTTPException(status_code=403, detail="not your task")
+        # `!confirm` has no admin exemption and `confirmations.resolve` refuses
+        # another user's answer, so the route's admin pass must not be a way
+        # round both.
+        _check_may_answer(conn, task, actor_user_id)
         # An email thread room shows no question to answer (#665): its task's
         # park is the host's private room's, the bell's and `!confirm`'s.
         if room and is_email_thread_room(conn, room):
@@ -16957,6 +16999,7 @@ def _chat_confirm_task(
         # Shared with the Talk poller and `!confirm` so all three restore the
         # transcript mirror the gate withheld (ISSUE-241), and so all three
         # prune the parked attempt's terminal frames the same way (ISSUE-235).
+        keepers.record_answer(conn, task.id, actor_user_id, task.user_id)
         try:
             confirmations.approve(conn, task, config=_config, by="web",
                                   preview_digest=preview_digest)
@@ -17156,6 +17199,8 @@ def _chat_pending_drafts(username: str) -> list[dict]:
 def _chat_draft_owner_status(draft_id: int, username: str) -> str | None:
     """This user's draft's status, or ``None`` if it is not theirs (or absent).
 
+    Editing asks this. Send, discard and dismiss ask `_chat_answerable_draft`.
+
     Ownership is checked on `user_id` before the row is used for anything, and
     "not yours" is reported as 404 rather than 403 — same rule the star, delete
     and reply endpoints already follow, so no endpoint becomes an id oracle for
@@ -17176,6 +17221,35 @@ def _chat_draft_owner_status(draft_id: int, username: str) -> str | None:
     if found is None or found[0] != username:
         return None
     return found[1]
+
+
+def _chat_answerable_draft(draft_id: int, username: str) -> tuple[str, str] | None:
+    """A draft's owner and status for a user who may send, discard or dismiss
+    it: its owner, or somebody that account answers to. ``None`` as in
+    `_chat_draft_owner_status`."""
+    from istota import db  # noqa: PLC0415
+    from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
+
+    with db.get_db(_config.db_path) as conn:
+        found = outbound_drafts.identity(conn, draft_id)
+        if found is None or (
+            found[0] != username and not _keeper_permitted(conn, username, found[0])
+        ):
+            return None
+    return found
+
+
+def _chat_draft_fault(owner: str, username: str, error: Exception) -> str:
+    """Why a held reply did not go out, for whoever pressed Send. The reason can
+    name the account's files or its mail server, so it is the account's alone."""
+    from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
+    from istota.notifications import keepers  # noqa: PLC0415
+
+    if owner == username:
+        return str(error)
+    if isinstance(error, outbound_drafts.DraftSentButUnrecorded):
+        return "The reply was sent, but recording it failed. Do not send it again."
+    return f"The reply could not be sent. Sign in as {keepers.account_label(_config, owner)} to see why."
 
 
 @api_router.get("/chat/drafts")
@@ -17211,12 +17285,12 @@ async def chat_approve_draft(
     from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
 
     username = user["username"]
-    owned = await asyncio.to_thread(_chat_draft_owner_status, draft_id, username)
+    owned = await asyncio.to_thread(_chat_answerable_draft, draft_id, username)
     if owned is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
         message_id = await asyncio.to_thread(
-            outbound_drafts.release, _config, draft_id, by="web",
+            outbound_drafts.release, _config, draft_id, by="web", actor=username,
         )
     except outbound_drafts.DraftSentButUnrecorded as e:
         # Checked ahead of DraftError, which it subclasses. The mail is gone;
@@ -17226,7 +17300,7 @@ async def chat_approve_draft(
         logger.error("draft %s sent but unrecorded: %s", draft_id, e)
         return JSONResponse(
             {
-                "error": str(e),
+                "error": _chat_draft_fault(owned[0], username, e),
                 "sent": True,
                 "message_id": e.message_id,
                 "retryable": False,
@@ -17241,10 +17315,10 @@ async def chat_approve_draft(
         # `discarded` or `sent` means the decision was already made elsewhere.
         # Both produce this 409 and they call for opposite wording.
         current = await asyncio.to_thread(
-            _chat_draft_owner_status, draft_id, username,
+            _chat_answerable_draft, draft_id, username,
         )
         return JSONResponse(
-            {"error": str(e), "state": current or "gone"}, status_code=409,
+            {"error": str(e), "state": current[1] if current else "gone"}, status_code=409,
         )
     except outbound_drafts.DraftCorrupt:
         # Same rule the PATCH route already writes down: a malformed stored
@@ -17261,7 +17335,7 @@ async def chat_approve_draft(
     except outbound_drafts.DraftBusy as e:
         logger.warning("approving draft %s did not start: %s", draft_id, e)
         return JSONResponse(
-            {"error": str(e), "sent": False, "retryable": True}, status_code=502,
+            {"error": _chat_draft_fault(owned[0], username, e), "sent": False, "retryable": True}, status_code=502,
         )
     except outbound_drafts.DraftError as e:
         # Every remaining DraftError is permanent: email is not configured on
@@ -17274,13 +17348,13 @@ async def chat_approve_draft(
         # Exception, so the transport case keeps its own shape.
         logger.warning("approving draft %s refused: %s", draft_id, e)
         return JSONResponse(
-            {"error": str(e), "sent": False, "retryable": False},
+            {"error": _chat_draft_fault(owned[0], username, e), "sent": False, "retryable": False},
             status_code=500,
         )
     except Exception as e:  # noqa: BLE001 — SMTP transport; the row stays pending
         logger.warning("approving draft %s failed: %s", draft_id, e)
         return JSONResponse(
-            {"error": str(e), "sent": False, "retryable": True}, status_code=502,
+            {"error": _chat_draft_fault(owned[0], username, e), "sent": False, "retryable": True}, status_code=502,
         )
     return {"status": "sent", "draft_id": draft_id, "message_id": message_id}
 
@@ -17370,15 +17444,20 @@ async def chat_discard_draft(
     """
     from istota import db  # noqa: PLC0415
     from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
+    from istota.notifications import keepers  # noqa: PLC0415
 
     username = user["username"]
-    owned = await asyncio.to_thread(_chat_draft_owner_status, draft_id, username)
+    owned = await asyncio.to_thread(_chat_answerable_draft, draft_id, username)
     if owned is None:
         return JSONResponse({"error": "not found"}, status_code=404)
 
     def _discard() -> None:
         with db.get_db(_config.db_path) as conn:
-            outbound_drafts.discard(conn, draft_id, by="web")
+            conn.execute("BEGIN IMMEDIATE")
+            found = outbound_drafts.identity(conn, draft_id)
+            if found is None or not keepers.permits(conn, _config, username, found[0]):
+                raise outbound_drafts.DraftNotFound(f"no draft {draft_id}")
+            outbound_drafts.discard(conn, draft_id, by="web", actor=username)
 
     try:
         await asyncio.to_thread(_discard)
@@ -17396,10 +17475,10 @@ async def chat_discard_draft(
         # it defaulted to `gone` and took that branch — so pressing Discard on
         # mail that was going out reported the discard as having worked.
         current = await asyncio.to_thread(
-            _chat_draft_owner_status, draft_id, username,
+            _chat_answerable_draft, draft_id, username,
         )
         return JSONResponse(
-            {"error": str(e), "state": current or "gone"}, status_code=409,
+            {"error": str(e), "state": current[1] if current else "gone"}, status_code=409,
         )
     return {"status": "discarded", "draft_id": draft_id}
 
@@ -17418,19 +17497,20 @@ async def chat_dismiss_draft(
     from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
 
     username = user["username"]
-    owned = await asyncio.to_thread(_chat_draft_owner_status, draft_id, username)
+    owned = await asyncio.to_thread(_chat_answerable_draft, draft_id, username)
     if owned is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
-        await asyncio.to_thread(outbound_drafts.dismiss, _config, draft_id, by="web")
+        await asyncio.to_thread(outbound_drafts.dismiss, _config, draft_id, by="web",
+                                actor=username)
     except outbound_drafts.DraftNotFound:
         return JSONResponse({"error": "not found"}, status_code=404)
     except outbound_drafts.DraftNotPending as e:
         current = await asyncio.to_thread(
-            _chat_draft_owner_status, draft_id, username,
+            _chat_answerable_draft, draft_id, username,
         )
         return JSONResponse(
-            {"error": str(e), "state": current or "gone"}, status_code=409,
+            {"error": str(e), "state": current[1] if current else "gone"}, status_code=409,
         )
     except outbound_drafts.DraftError:
         logger.exception("draft %s could not be dismissed", draft_id)
@@ -17441,15 +17521,16 @@ async def chat_dismiss_draft(
     return {"status": "dismissed", "draft_id": draft_id}
 
 
-def _chat_cancel_task(
-    task_id: int, actor_user_id: str | None = None,
-) -> tuple[str, str | None]:
+def _chat_cancel_task(task_id: int, actor_user_id: str) -> tuple[str, str | None]:
     """Stop or decline: ``(status, None)``, the status being ``cancelled`` for a
     task that is over, ``cancelling`` for one its worker still has to end, and
     the task's own when there was nothing to stop, or ``("refused", surface)``
-    when the question is answered by text there."""
+    when the question is answered by text there. The task's state is read in the
+    transaction that acts on it, since who may act depends on it."""
     from istota import commands, confirmations, db
+    from istota.notifications import keepers
     with db.get_db(_config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         task = db.get_task(conn, task_id)
         if task is not None and task.status == "pending_confirmation":
             # A parked confirmation isn't running — reject it outright rather
@@ -17457,11 +17538,9 @@ def _chat_cancel_task(
             # shared verb, so this path records the same `task_logs` row the
             # Talk poller and `!confirm` do.
             #
-            # The owner's alone, as `!stop` has it: the admin exemption covers
-            # a runaway running task, never discarding somebody's held one.
-            if task.user_id != actor_user_id:
-                from fastapi import HTTPException
-                raise HTTPException(status_code=403, detail="not your task")
+            # The admin exemption covers a runaway running task, as `!stop` has
+            # it, never discarding somebody's held one.
+            _check_may_answer(conn, task, actor_user_id)
             # Declining is answering, and a question answered by text is
             # answered there (`_task_answered_by_text`'s rule, read on this
             # connection). Stopping a running one below is not an answer and
@@ -17469,8 +17548,15 @@ def _chat_cancel_task(
             surface = confirmations.answered_by_text(conn, task)
             if surface:
                 return "refused", surface
+            keepers.record_answer(conn, task.id, actor_user_id, task.user_id)
             confirmations.decline(conn, task, by="web")
             return "cancelled", None
+        # `commands.stop_task` checks nobody. A keeper the route let in answers
+        # questions; a running task is its owner's or an admin's to stop.
+        if (task is not None and task.user_id != actor_user_id
+                and not _user_is_web_admin(actor_user_id)):
+            from fastapi import HTTPException
+            raise HTTPException(status_code=403, detail="not your task")
         outcome = commands.stop_task(conn, _config, task_id)
         if outcome is None:
             task = db.get_task(conn, task_id)
@@ -17485,7 +17571,7 @@ async def chat_confirm_task(
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ):
-    await _authorize_task_access(task_id, user)
+    await _authorize_task_access(task_id, user, keeper_may_answer=True)
     # A question answered by text on its own surface is answered there: the
     # read-only room shows the card without buttons, and this is the gate.
     phone = await asyncio.to_thread(_task_answered_by_text, task_id)
@@ -17756,8 +17842,13 @@ async def chat_cancel_task(
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ):
-    await _authorize_task_access(task_id, user, caller_in_room=False)
-    status, phone = await asyncio.to_thread(_chat_cancel_task, task_id, user["username"])
+    await _authorize_task_access(task_id, user, caller_in_room=False, keeper_may_answer=True)
+    try:
+        status, phone = await asyncio.to_thread(_chat_cancel_task, task_id, user["username"])
+    except HTTPException as refused:
+        # Somebody else answered first: say how, as a second yes is told.
+        closed = await asyncio.to_thread(_chat_answered_data, task_id)
+        return JSONResponse({"detail": refused.detail, **closed}, status_code=refused.status_code)
     if phone is not None:
         return _read_only_refusal(phone)
     return {"status": status, **await asyncio.to_thread(_chat_answered_data, task_id)}

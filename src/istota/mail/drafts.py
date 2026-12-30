@@ -597,7 +597,29 @@ def _close_notification(conn: sqlite3.Connection, user_id: str, draft_id: int,
     draft_source.resolve_for_draft(conn, user_id, draft_id, by=by)
 
 
-def discard(conn: sqlite3.Connection, draft_id: int, *, by: str = "system") -> None:
+def _check_answerable(conn: sqlite3.Connection, config: "Config", actor: str | None,
+                      user_id: str, draft_id: int) -> None:
+    """Refuse an ``actor`` who may not answer for the draft's owner, as a draft
+    that is not there. Asked in the transaction that writes the answer: a
+    keeper can lose the right after a caller's own check. None is a caller that
+    has established whose answer it is."""
+    from istota.notifications import keepers
+
+    if actor is not None and not keepers.permits(conn, config, actor, user_id):
+        raise DraftNotFound(f"no draft {draft_id}")
+
+
+def _record_answer(conn: sqlite3.Connection, draft_id: int, actor: str | None,
+                   user_id: str) -> None:
+    """Name an ``actor`` who is not the owner in the log of the draft's task."""
+    from istota.notifications import keepers
+
+    row = conn.execute("SELECT task_id FROM outbound_drafts WHERE id = ?", (draft_id,)).fetchone()
+    keepers.record_answer(conn, row["task_id"] if row else None, actor, user_id)
+
+
+def discard(conn: sqlite3.Connection, draft_id: int, *, by: str = "system",
+            actor: str | None = None) -> None:
     """Mark a pending draft discarded. Idempotent on an already-discarded row.
 
     Reads through :func:`identity` rather than :func:`get`, so a row whose
@@ -608,6 +630,9 @@ def discard(conn: sqlite3.Connection, draft_id: int, *, by: str = "system") -> N
     ``by`` names the surface the decision came from, for the closed notification
     row. It defaults to ``"system"`` so an un-updated caller is visibly
     unattributed rather than quietly filed under a surface it did not use.
+
+    ``actor`` is the person who decided, for the task's log. The caller has
+    checked on ``conn`` that they may.
     """
     current = identity(conn, draft_id)
     if current is None:
@@ -640,6 +665,7 @@ def discard(conn: sqlite3.Connection, draft_id: int, *, by: str = "system") -> N
         raise DraftNotPending(
             f"draft {draft_id} is being sent and can no longer be discarded"
         )
+    _record_answer(conn, draft_id, actor, user_id)
     _close_notification(conn, user_id, draft_id, by)
     # The card on the room's row for this mail (ISSUE-612). A view of the
     # decision, so a failure here must not undo the discard.
@@ -740,7 +766,8 @@ def send_in_progress(config: "Config", draft_id: int) -> bool:
         os.close(fd)
 
 
-def dismiss(config: "Config", draft_id: int, *, by: str = "system") -> None:
+def dismiss(config: "Config", draft_id: int, *, by: str = "system",
+            actor: str | None = None) -> None:
     """Close a draft whose send was interrupted. Sends nothing.
 
     Only a ``sending`` row that no live process is sending: anything else raises
@@ -749,7 +776,8 @@ def dismiss(config: "Config", draft_id: int, *, by: str = "system") -> None:
 
     Opens its own connection, as :func:`release` does: the write has to commit
     while the send lock is held, or a release that has claimed the row and not
-    yet taken the lock would read it as still its own and send.
+    yet taken the lock would read it as still its own and send. ``actor`` is
+    as in :func:`release`.
     """
     from istota import db
 
@@ -759,6 +787,7 @@ def dismiss(config: "Config", draft_id: int, *, by: str = "system") -> None:
             raise DraftNotFound(f"no draft {draft_id}")
         user_id, status = current
         if status == STATUS_DISMISSED:
+            _check_answerable(conn, config, actor, user_id, draft_id)
             _close_notification(conn, user_id, draft_id, by)
             return
     if status != STATUS_SENDING:
@@ -768,6 +797,8 @@ def dismiss(config: "Config", draft_id: int, *, by: str = "system") -> None:
         _enter_send_lock(send_lock, config, draft_id,
                          timeout_seconds=_DISMISS_LOCK_SECONDS)
         with db.get_db(config.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _check_answerable(conn, config, actor, user_id, draft_id)
             closed = conn.execute(
                 "UPDATE outbound_drafts SET status = ?, resolved_at = datetime('now') "
                 "WHERE id = ? AND status = ?",
@@ -777,6 +808,7 @@ def dismiss(config: "Config", draft_id: int, *, by: str = "system") -> None:
                 raise DraftNotPending(
                     f"draft {draft_id} changed state and was not dismissed"
                 )
+            _record_answer(conn, draft_id, actor, user_id)
             _close_notification(conn, user_id, draft_id, by)
             room = conn.execute(
                 "SELECT room_token FROM outbound_drafts WHERE id = ?", (draft_id,),
@@ -838,7 +870,7 @@ def _confined_attachment(config: "Config", draft: OutboundDraft, path: str) -> P
 
 
 def release(config: "Config", draft_id: int, *, by: str = "system",
-            expect_digest: str | None = None) -> str:
+            expect_digest: str | None = None, actor: str | None = None) -> str:
     """Send a pending draft and return the sent Message-ID.
 
     The only function here that sends, through the seam as ``approved``: the
@@ -849,6 +881,12 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     pending draft that no longer digests the same raises `DraftChanged` with
     nothing claimed, so an edit landing after the page's own check is never
     what goes out.
+
+    ``actor`` is the person who approved it, named where that is not the owner.
+    Whether they may (`notifications.keepers`) is read under the same
+    ``BEGIN IMMEDIATE``, and somebody who may not gets `DraftNotFound`. The
+    task's log names them with the claim, so that it still does when the
+    process dies in the send.
 
     **It opens its own connection**, unlike everything else in this module, and
     that is the whole design. Sending is an irreversible external act, so the
@@ -895,11 +933,12 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     granted on the Gmail thread Gmail sent it on.
     """
     with contextlib.ExitStack() as send_lock:
-        return _release(config, draft_id, send_lock, by=by, expect_digest=expect_digest)
+        return _release(config, draft_id, send_lock, by=by, expect_digest=expect_digest,
+                        actor=actor)
 
 
 def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *,
-             by: str, expect_digest: str | None) -> str:
+             by: str, expect_digest: str | None, actor: str | None) -> str:
     """:func:`release`'s body, taking the send lock on ``send_lock``."""
     from istota import db
     from istota.mail import send as mail_send
@@ -945,11 +984,12 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
         sender = _account_sender(config, current["user_id"], account_id)
 
     with db.get_db(config.db_path) as conn:
-        if expect_digest is not None:
+        if expect_digest is not None or actor is not None:
             conn.execute("BEGIN IMMEDIATE")
         draft = get(conn, draft_id)
         if draft is None:
             raise DraftNotFound(f"no draft {draft_id}")
+        _check_answerable(conn, config, actor, draft.user_id, draft_id)
         if draft.status == STATUS_SENT:
             if not draft.sent_message_id:
                 raise DraftError(
@@ -972,6 +1012,8 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
             "UPDATE outbound_drafts SET status = ? WHERE id = ? AND status = ?",
             (STATUS_SENDING, draft_id, STATUS_PENDING),
         ).rowcount
+        if claimed == 1:
+            _record_answer(conn, draft_id, actor, draft.user_id)
         conn.commit()
 
     if claimed != 1:
@@ -1004,6 +1046,9 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
                     "WHERE id = ? AND status = ?",
                     (STATUS_PENDING, draft_id, STATUS_SENDING),
                 )
+                if actor not in (None, draft.user_id) and db.get_task(conn, draft.task_id or 0):
+                    db.log_task(conn, draft.task_id, "info",
+                                "The reply was not sent and waits for an answer again")
                 conn.commit()
         except Exception as e:  # noqa: BLE001 — must not mask the send failure
             logger.error(

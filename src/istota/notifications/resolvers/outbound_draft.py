@@ -48,6 +48,9 @@ _UNREADABLE_NOTE = (
 # How much of a subject survives into the notification body.
 _SUBJECT_CHARS = 120
 
+# How much of the reply somebody who cannot open its card is shown.
+_HELD_TEXT_CHARS = 12_000
+
 
 def dedup_key(draft_id: int | str) -> str:
     """``draft:{id}``. The prefix is load-bearing and stays here."""
@@ -201,6 +204,31 @@ def _open_href(conn: "sqlite3.Connection", draft, user_id: str) -> str | None:
         return None
     room = note_room_for_task(conn, draft.task_id, user_id) or draft.room_token
     return deep_link(room, draft.task_id) if room else None
+
+
+def held_text(conn: "sqlite3.Connection", row: "NotificationRow", label: str) -> str:
+    """The held reply itself, as a plain-text reader of the mail sees it, for
+    somebody who answers for the account and cannot open its card
+    (`notifications.keepers`). Empty for a draft that cannot be read."""
+    from pathlib import PurePath
+
+    from istota.mail import drafts
+    from istota.skills.email import plain_part
+
+    draft_id = _draft_id(row)
+    try:
+        draft = drafts.get(conn, draft_id) if draft_id is not None else None
+    except drafts.DraftCorrupt:
+        draft = None
+    if draft is None:
+        return ""
+    text = plain_part(draft.body, content_type="html" if draft.html else "plain")
+    parts = ["\n".join(f"> {line}" if line else ">" for line in text[:_HELD_TEXT_CHARS].splitlines())]
+    if draft.attachments:
+        parts.append("Attached: " + ", ".join(_flat_address(PurePath(p).name) for p in draft.attachments))
+    if len(text) > _HELD_TEXT_CHARS:
+        parts.append(f"The reply is longer than this. Sign in as {label} to read all of it.")
+    return "\n\n".join(part for part in parts if part)
 
 
 class OutboundDraftResolver:

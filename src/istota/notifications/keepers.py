@@ -230,6 +230,28 @@ def may_answer_for(conn: sqlite3.Connection, config: Config, actor_id: str, acco
     return holder is not None and _keeps(conn, config, account_id, holder, actor_id)
 
 
+def permits(conn: sqlite3.Connection, config: Config, actor_id: str, account_id: str) -> bool:
+    """`may_answer_for` for a route: what cannot be read is a refusal."""
+    try:
+        return may_answer_for(conn, config, actor_id, account_id)
+    except sqlite3.Error as exc:
+        logger.warning("answers_to unreadable for account %s (%s); refusing the answer",
+                       account_id, type(exc).__name__)
+        return False
+
+
+def record_answer(
+    conn: sqlite3.Connection, task_id: int | None, actor_id: str | None, account_id: str,
+) -> None:
+    """Name in ``task_id``'s log the person who answered for ``account_id``.
+
+    Nothing for the account's own answer, or for a held reply whose task is gone.
+    """
+    if task_id is None or actor_id in (None, account_id) or db.get_task(conn, task_id) is None:
+        return
+    db.log_task(conn, task_id, "info", f"Answered by {actor_id} for {account_id}")
+
+
 def _is_relay_hold(conn: sqlite3.Connection, row: NotificationRow) -> bool:
     """A question bound to a preview that was shown to its owner."""
     if row.object_type != "task":
@@ -240,6 +262,22 @@ def _is_relay_hold(conn: sqlite3.Connection, row: NotificationRow) -> bool:
     return held is not None and bool(held[0])
 
 
+def _with_the_whole_text(
+    conn: sqlite3.Connection, row: NotificationRow, view: NotificationView, label: str,
+) -> NotificationView:
+    """``view`` with what its answer approves. The account reads that in its
+    room, which a keeper cannot open."""
+    from istota.notifications.resolvers import confirmation, outbound_draft
+
+    if row.source == confirmation.SOURCE and view.approval is not None:
+        body, approval = confirmation.whole_question(conn, row)
+        return replace(view, body=body, approval=approval)
+    if row.source == outbound_draft.SOURCE:
+        text = outbound_draft.held_text(conn, row, label)
+        return replace(view, body=f"{view.body}\n\n{text}") if text else view
+    return view
+
+
 def view_for_keeper(
     conn: sqlite3.Connection, row: NotificationRow, view: NotificationView, label: str,
 ) -> NotificationView:
@@ -248,6 +286,7 @@ def view_for_keeper(
     Only the actions in `_ANSWERS` stay, and none on a relay hold. Links lead
     into the account's own rooms and settings, so they go. A row that loses its
     last action that way says where it can be opened, and can be dismissed.
+    One that keeps an answer shows the whole of what is being answered.
     """
     allowed = tuple(
         action for action in view.actions
@@ -258,6 +297,8 @@ def view_for_keeper(
     if not allowed and (view.actions or view.link):
         return replace(view, actions=(), link=None, dismissible=True,
                        status_note=f"Sign in as {label} to open this.")
+    if allowed:
+        view = _with_the_whole_text(conn, row, view, label)
     return replace(view, actions=allowed, link=None)
 
 

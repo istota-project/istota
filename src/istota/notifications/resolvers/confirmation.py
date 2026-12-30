@@ -130,13 +130,14 @@ def body_for(confirmation_prompt: str | None) -> str:
 
 
 def approval_for(
-    conn: "sqlite3.Connection", row: "NotificationRow", task,
+    conn: "sqlite3.Connection", row: "NotificationRow", task, *, whole: bool = False,
 ) -> "ApprovalRequest":
     """What the approval card in the chat holds for ``task``, by the card's own
     rule (``confirmations.card_parts``).
 
     A question no chat draws a card for (an email thread's, #665) is whole: the
-    answer above it is nowhere else to read.
+    answer above it is nowhere else to read. ``whole`` is a reader who cannot
+    open the chat at all.
     """
     from istota.confirmations import card_parts, declared_action, gates_of
     from istota.notifications.sources import ApprovalRequest
@@ -145,12 +146,12 @@ def approval_for(
     action = declared_action(task)
     preview = any(gate.get("preview") is True for gate in gates_of(task.execution_trace)[-1:])
     parts = (card_parts(text, action=action, preview=preview)
-             if _open_room_shows_question(conn, row, task) else {})
+             if not whole and _open_room_shows_question(conn, row, task) else {})
     return ApprovalRequest(question=parts.get("question", text), action=action)
 
 
 def _asked(
-    conn: "sqlite3.Connection", row: "NotificationRow", task,
+    conn: "sqlite3.Connection", row: "NotificationRow", task, *, whole: bool = False,
 ) -> "tuple[str, ApprovalRequest | None]":
     """The body of a held question's view, and what its card holds. Mail held at
     the door has no card: its text quotes a stranger's headers."""
@@ -158,11 +159,23 @@ def _asked(
 
     if row.params.get(_HELD_MAIL_PARAM):
         return body_for(task.confirmation_prompt), None
-    approval = approval_for(conn, row, task)
+    approval = approval_for(conn, row, task, whole=whole)
     # The line naming the declared action (#1345) is for this authenticated
     # view only: a push carries the stored fixed text.
     lines = [approval.question, approval_line(approval.action) if approval.action else ""]
     return "\n\n".join(line for line in lines if line), approval
+
+
+def whole_question(
+    conn: "sqlite3.Connection", row: "NotificationRow",
+) -> "tuple[str, ApprovalRequest | None]":
+    """The body and card of ``row``'s question, uncut, for somebody who answers
+    for the account and reads none of its rooms (`notifications.keepers`)."""
+    from istota import db
+
+    task_id = _task_id(row)
+    task = db.get_task(conn, task_id) if task_id is not None else None
+    return _asked(conn, row, task, whole=True) if task is not None else (row.body, None)
 
 
 def flagged_body(text: str | None) -> str:
