@@ -105,6 +105,8 @@ uv run pytest -m full -n0 tests/full/test_email_rooms.py
 
 **What the email seeding leaves on a session stack.** Nothing undoes it, so every later test on the same stack runs with it: testuser's trusted and quiet patterns, the alert route naming ntfy, the ntfy secret, alice as a user, and on full the three web rooms, alice in the shared one, and testuser's `default_room` pinned to the private room. A later scenario that delivers to testuser's default web room, or counts testuser's rooms, has to allow for that.
 
+`tests/full/test_talk_group_run_room.py` leaves its people too: the Nextcloud accounts `bob`, `dana` and `visitor` (`NextcloudService.add_user`, which `reset()` does not undo), the first two as Istota users, and a group per run. In a Talk conversation of several people a scenario's command has to mention the bot, as a person's does.
+
 ## Services
 
 A **service** is anything the daemon talks to that is not the daemon, real or written by us. A **stub** is one we wrote, and it is a liability to minimize. `services.REGISTRY` maps a profile's names to factories:
