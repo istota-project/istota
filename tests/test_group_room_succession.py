@@ -19,6 +19,7 @@ from istota.config import Config, NextcloudConfig, TalkConfig, UserConfig
 from istota.groups import rooms as group_rooms
 from istota.rooms import policy as room_policy
 from istota.rooms import private_replies
+from istota.rooms import veto as room_veto
 from istota.rooms.account_removal import leave_every_room
 from istota.transport.talk import inbound
 from tests.test_whatsapp_groups import (
@@ -623,6 +624,21 @@ class TestComingBack:
         assert (result.disposition, result.leave_group_jid) == ("roster_synced", None)
         # Alice kept the archived room to read. It goes on without her now.
         assert _state(family) == ("bob", False, {"bob", "carol"})
+
+    @pytest.mark.parametrize("switched_off", [False, True])
+    def test_the_bots_own_leaving_switches_nothing_off(self, family, switched_off):
+        """WhatsApp reports the bot gone after it left with the host, as it
+        does when somebody removes it. Nobody asked for it to be quiet."""
+        if switched_off:
+            with db.get_db(family.db_path) as conn:
+                conn.execute("UPDATE room_policy SET vetoed_at = datetime('now')")
+        self._left(family)
+        _apply(family, _roster([], bot_present=False))
+        _apply(family, _roster([BOB_JID, CAROL_JID, GUEST_JID]))
+
+        assert _state(family)[:2] == ("bob", False)
+        with db.get_db(family.db_path) as conn:
+            assert room_veto.is_vetoed(conn, _whatsapp_room(family)) is switched_off
 
     @pytest.mark.parametrize("why", ["no owner is there", "the owner is on hold"])
     def test_nobody_else_does(self, family, why):

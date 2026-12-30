@@ -441,11 +441,13 @@ def _switch_on(conn, config, policy, person: str, *, member: bool,
     )
 
 
-def switch_off_by_removal(conn, room_token: str) -> None:
+def switch_off_by_removal(conn, room_token: str, *, own_leaving: bool = False) -> None:
     """The bot was removed from the room's WhatsApp group (D8).
 
     The roster frame does not name who removed it, so there is no vetoer row
     and a member's ``on`` brings the room back once the bot is re-added.
+    ``own_leaving`` is the bot having left with the host (D14): what was
+    waiting ends all the same, and the switch stays as it was.
     """
     policy = room_policy.ensure_policy(conn, room_token)
     if policy is None:
@@ -453,11 +455,12 @@ def switch_off_by_removal(conn, room_token: str) -> None:
     if policy.vetoed_at is None:
         from istota.location.sharing import invalidate_room_location_shares
         invalidate_room_location_shares(conn, room_token, reason="room_off")
-    conn.execute(
-        "UPDATE room_policy SET vetoed_at = COALESCE(vetoed_at, datetime('now')), "
-        "veto_on_by = NULL WHERE room_token = ?",
-        (room_token,),
-    )
+    if not own_leaving:
+        conn.execute(
+            "UPDATE room_policy SET vetoed_at = COALESCE(vetoed_at, datetime('now')), "
+            "veto_on_by = NULL WHERE room_token = ?",
+            (room_token,),
+        )
     _cancel_queued(conn, room_token)
 
 

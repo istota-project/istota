@@ -429,10 +429,15 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
         # Removed from the group: nothing can be delivered there any more,
         # and removing the bot's number is the WhatsApp spelling of the veto
         # (D8), so the room stays off after a re-add until it is switched on.
+        # WhatsApp says the same after the bot's own leave. A room its group
+        # runs can come back from that, and nobody in it asked for quiet.
+        policy = room_policy.get_policy(conn, token) if room is not None else None
+        own_leaving = (room is not None and room.archived and db.is_group_run_room(room)
+                       and policy is not None and policy.host_user_id is None)
         if room is not None:
             db.set_room_archived(conn, room.token, True)
         if room is not None or kept is not None:
-            room_veto.switch_off_by_removal(conn, token)
+            room_veto.switch_off_by_removal(conn, token, own_leaving=own_leaving)
         return WhatsAppEventResult("group_left")
     people: list[tuple[str, str, str | None, str | None]] = []
     seen: set[str] = set()
