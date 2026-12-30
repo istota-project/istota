@@ -1,6 +1,8 @@
 # Skills Changelog
 
 ## 2026-12-30
+- Mail with anyone but the user on it now leaves from the user's address at your domain, with your name beside it, where the install allows it. Mail to the user alone leaves from your own address. `reply`, `reply-all` and `forward` take `--from` too, as `send` does. "Send it from my address" is about the address: go on writing and signing as yourself
+- `istota-skill email send --as-user` (also on `reply`, `reply-all` and `forward`) puts the user's name beside their address. Use it only when the user asks for a mail written as them, together with the first person and their signature. On `from_not_allowed` nothing was sent
 - The `devbox` skill says how big the container is: normally 4 GB of memory, 2 CPUs and 512 processes, shared by all your builds. `nproc` and `free` show the host instead. Read the real limits with the command in the skill before heavy work, set `-j2` or the like yourself, and say so when something cannot fit. Exit 137 or `Killed` usually means it ran out of memory
 - A devbox has disk limits now: `/home/dev` and the repositories together, normally a quarter of the machine's disk, and a tenth of the disk that stays free. `istota-skill devbox status` shows them under `disk`. A command that passes one is killed with `reason` `disk_limit` or `disk_min_free`. Free space, then run it again
 - Nothing in a devbox can be root any more: `sudo` is gone and `apt install` fails with "Permission denied". Install under `/home/dev` with `pip install --user`, `npm install -g`, `uv`, `go` or `cargo`. For a Debian package, the `devbox` skill has a command that unpacks it there
@@ -8,7 +10,7 @@
 
 ## 2026-12-29
 - `istota-skill email alias new --service SLUG` makes a random address for one shop, site or newsletter, on an install whose bot has a mail domain of its own; elsewhere it answers `catchall_off`. `alias list`, `alias inbox`, `alias reply` and `alias revoke` do the rest. Mail to an alias starts no task and is in no `list`, `search` or `read`, so look with `alias inbox` when the user asks what came
-- `istota-skill email send --from ADDRESS` writes as one of the user's aliases, or as their own address at the bot's domain. Use it only when the recipient knows the user by that address. On `from_not_allowed` nothing was sent: say so, and do not send it as the bot instead
+- `istota-skill email send --from ADDRESS` writes as one of the user's aliases, or as their own address at the bot's domain. On `from_not_allowed` nothing was sent: say so, and do not send it as the bot instead
 - A user's mail settings (approval of outgoing mail, trusted and quiet senders, answering strangers, mail accounts and aliases) are under Settings > Email now, not under Preferences or Connections
 - `istota-dev clone`, `worktree` and `show` exit 1 when the clone at that path came from another server than the one you name, and `verify-remote` takes the server too: `istota-dev verify-remote gitea:owner/repo`. Always give the prefix. If the user says the repository moved, run `istota-dev clone gitea:owner/repo --moved`
 - New `gitea` skill, for a user with a Gitea or Forgejo account or a server the operator named: pull requests, issues and CI with `tea`. Load it with `istota-skill skills show gitea` when a repository's `origin` is on `$GITEA_URL`, before you use `tea`. Clone with `istota-dev clone gitea:owner/repo`; `forgejo:` means the same

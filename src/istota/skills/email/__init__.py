@@ -4599,6 +4599,49 @@ def _sender_for(account: Account):
     )
 
 
+def _sender_from(account: Account, args, recipients: list[str], *, orig: "Email | None" = None):
+    """The `Sender` of a mail to ``recipients``: from the address ``--from``
+    names, else the one `ownership.default_sender` gives. ``orig`` is the mail
+    a reply answers.
+
+    A mail written ``--as-user`` leaves from their address whoever it is for.
+    The send seam checks what comes out and refuses the flag with any other.
+    """
+    named, as_user = getattr(args, "send_from", None), getattr(args, "as_user", False)
+    sender = _sender_for(account)
+    if not account.is_bot:
+        if named or as_user:
+            raise ArgumentError(
+                "--from and --as-user are for the bot's mailbox; an account sends "
+                "from its own address and name"
+            )
+        return sender
+    sender = replace(sender, as_user=as_user)
+    if named:
+        named = named.strip()
+        bot = (sender.from_addr or "").lower()
+        return sender if named.lower() == bot else replace(sender, from_addr=named)
+    try:
+        app_config, user_id = _scope_context()
+    except Exception:  # noqa: BLE001 - the gate reads both again and refuses the send itself
+        return sender
+    if app_config.email.send_as == "off":
+        return sender
+    from ... import db
+    from ...mail.ownership import classify_recipient, default_sender, user_address
+
+    with db.get_db(app_config.db_path) as conn:
+        if as_user:
+            address = user_address(app_config, conn, user_id)
+        else:
+            answered = None
+            if orig is not None:
+                recipient = classify_recipient(app_config, conn, orig)
+                answered = (recipient.address if recipient else None, [*orig.to, *orig.cc])
+            address = default_sender(app_config, conn, user_id, recipients, answered=answered)
+    return replace(sender, from_addr=address) if address else sender
+
+
 def _sent_fields(account: Account, sent) -> dict:
     """What a send from a connected account adds to its envelope, and the
     address a bot-box one left from when that is not the bot's own.
@@ -4639,15 +4682,11 @@ def cmd_send(args):
     """Send an email via CLI (with optional cc/bcc/attachments/reply-to)."""
     account = resolve_account(_account_arg(args), purpose="send")
     args.resolved_account = account
-    sender = _sender_for(account)
-    if getattr(args, "send_from", None):
-        if not account.is_bot:
-            raise ArgumentError("--from is for the bot's mailbox; an account sends from its own address")
-        sender = replace(sender, from_addr=args.send_from.strip())
-    body = _read_body(args)
-    content_type = "html" if args.html else "plain"
     cc = _split_csv(getattr(args, "cc", None))
     bcc = _split_csv(getattr(args, "bcc", None))
+    sender = _sender_from(account, args, [args.to, *cc, *bcc])
+    body = _read_body(args)
+    content_type = "html" if args.html else "plain"
     # Already resolved, and narrowed to what the user owns: `--attach` is
     # `EGRESS`, so `parse_and_resolve` rewrote the value on the namespace under
     # every policy, before the gate could be switched off (ISSUE-447). One list
@@ -4716,27 +4755,6 @@ def _own_address_check(account: Account):
     return lambda addr: same_mailbox(addr, own) or is_bot_address(config, addr)
 
 
-def _reply_sender(account: Account, orig: "Email"):
-    """`_sender_for` a reply: from the user's own address at the bot's domain
-    where the mail was sent to that (`ownership.reply_address`)."""
-    sender = _sender_for(account)
-    if not account.is_bot:
-        return sender
-    from ... import db
-    from ...mail.ownership import classify_recipient, reply_address
-
-    app_config, user_id = _scope_context()
-    if app_config.email.send_as == "off":
-        return sender
-    with db.get_db(app_config.db_path) as conn:
-        recipient = classify_recipient(app_config, conn, orig)
-        address = reply_address(
-            app_config, conn, user_id, recipient=recipient.address if recipient else None,
-            listed=[*orig.to, *orig.cc],
-        )
-    return replace(sender, from_addr=address) if address else sender
-
-
 def cmd_reply(args):
     """Reply (or reply-all) to a fetched message, threaded.
 
@@ -4788,7 +4806,8 @@ def cmd_reply(args):
     # An IMAP account's reply has no thread key (no server-assigned thread),
     # so only trust clears it under `outside_threads`; Gmail's is its thread.
     result = _deliver_user_mail(
-        _reply_sender(account, orig), mail, replying_to=orig if account.is_bot else None,
+        _sender_from(account, args, [to_addr, *cc], orig=orig),
+        mail, replying_to=orig if account.is_bot else None,
     )
     if isinstance(result, dict):
         return result
@@ -4874,7 +4893,8 @@ def cmd_forward(args):
         attachments=tuple(Path(a) for a in attachments),
         gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
     )
-    result = _deliver_user_mail(_sender_for(account), mail)
+    sender = _sender_from(account, args, [args.to, *cc, *bcc])
+    result = _deliver_user_mail(sender, mail)
     if isinstance(result, dict):
         return result
     message_id = result.message_id
@@ -5269,6 +5289,18 @@ def _run_watch(args) -> None:
     sys.exit(code)
 
 
+def _add_sender(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--from", dest="send_from", metavar="ADDRESS",
+        help="Send from this address instead of the usual one: the user's own at the "
+             "bot's domain, one of their aliases, or the bot's",
+    )
+    p.add_argument(
+        "--as-user", action="store_true",
+        help="The mail is written as the user: send it from their address with their name",
+    )
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="python -m istota.skills.email",
@@ -5408,10 +5440,7 @@ def build_parser():
         help="Attach a file from your own workspace (repeatable)",
     )
     p_send.add_argument("--reply-to", dest="reply_to", help="Reply-To header address")
-    p_send.add_argument(
-        "--from", dest="send_from", metavar="ADDRESS",
-        help="Send from your own address at the bot's domain or one of your aliases",
-    )
+    _add_sender(p_send)
     _add_account(p_send)
 
     # reply / reply-all
@@ -5430,6 +5459,7 @@ def build_parser():
         )
         if verb == "reply":
             p_reply.add_argument("--all", action="store_true", help="Reply to all recipients")
+        _add_sender(p_reply)
         _add_reading(p_reply)
 
     p_fwd = sub.add_parser("forward", help="Forward a fetched message as a new one")
@@ -5442,6 +5472,7 @@ def build_parser():
         p_fwd, "--attach", mode=EGRESS, action="append",
         help="Attach a file from your own workspace (repeatable); the original's are not copied",
     )
+    _add_sender(p_fwd)
     _add_reading(p_fwd)
 
     sub.add_parser("accounts", help="The mailboxes --account can name")

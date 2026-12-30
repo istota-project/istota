@@ -71,7 +71,7 @@ from istota import db
 from istota.rooms import policy as room_policy
 from istota.mail.aliases import sent_as_alias
 from istota.mail.ownership import (
-    bot_addressed_in_to, is_bot_address, match_thread, parse_message_ids, reply_address,
+    bot_addressed_in_to, default_sender, is_bot_address, match_thread, parse_message_ids,
 )
 from .. import participants
 from .._types import ParticipantRef
@@ -130,7 +130,7 @@ class ReplyAll:
     references: str | None
     subject: str
     #: The user's own address at the bot's domain, where the mail was sent to
-    #: that; None to answer from `bot_email` (`ownership.reply_address`).
+    #: that; None to answer from `bot_email` (`ownership.default_sender`).
     from_addr: str | None = None
 
 
@@ -1138,15 +1138,17 @@ def private_room_for_task(conn, task) -> str | None:
     return token
 
 
-def _answers_from(conn, config: "Config", user_id: str | None, recipient, recipients) -> str | None:
-    """The From of a reply to a stored mail, from the two columns that say
-    whom it was sent to."""
+def _answers_from(
+    conn, config: "Config", user_id: str | None, recipient, recipients, *, people: list[str],
+) -> str | None:
+    """The From of a reply to a stored mail that goes to ``people``, from the
+    two columns that say whom the mail was sent to."""
     try:
         listed = [str(a) for a in json.loads(recipients or "[]") if a]
     except (TypeError, ValueError):
         listed = []
-    return reply_address(
-        config, conn, user_id, recipient=recipient, listed=listed) if user_id else None
+    return default_sender(
+        config, conn, user_id, people, answered=(recipient, listed)) if user_id else None
 
 
 def reply_to_sender(conn, config: "Config", processed, *, user_id: str) -> ReplyAll | None:
@@ -1167,7 +1169,8 @@ def reply_to_sender(conn, config: "Config", processed, *, user_id: str) -> Reply
     ).fetchone()
     return ReplyAll(to=to, cc=[], in_reply_to=message_id, references=references,
                     subject=processed.subject or "",
-                    from_addr=_answers_from(conn, config, user_id, *row) if row else None)
+                    from_addr=(
+                        _answers_from(conn, config, user_id, *row, people=[to]) if row else None))
 
 
 def thread_room_for_task(conn, task) -> str | None:
@@ -1359,7 +1362,8 @@ def reply_all(
     return ReplyAll(
         to=to, cc=cc, in_reply_to=message_id, references=references,
         subject=subject,
-        from_addr=_answers_from(conn, config, user_id, row["recipient"], row["recipients"]),
+        from_addr=_answers_from(
+            conn, config, user_id, row["recipient"], row["recipients"], people=[to, *cc]),
     )
 
 

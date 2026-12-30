@@ -183,6 +183,39 @@ def may_send_as(config: Config, conn, user_id: str, address: str) -> str | None:
     return USER if local == user_id.lower() and _user_at(config, local) == user_id else None
 
 
+def user_address(config: Config, conn, user_id: str) -> str | None:
+    """``user_id``'s own address at the bot's domain, or None where their mail
+    may not leave from one."""
+    if config.email.send_as == "off" or user_id not in config.users:
+        return None
+    own = f"{user_id.lower()}@{config.email.bot_domain}"
+    return own if may_send_as(config, conn, user_id, own) == USER else None
+
+
+def default_sender(
+    config: Config, conn, user_id: str, recipients: Iterable[str], *,
+    answered: tuple[str | None, Iterable[str]] | None = None,
+) -> str | None:
+    """The address ``user_id``'s mail leaves from when nobody named one, or
+    None for the bot's.
+
+    To the user alone the bot writes as itself. A mail to anyone else leaves
+    from the user's address, so that a later mail to it is theirs: one to the
+    bot's from a stranger belongs to nobody. A reply (``answered``, the
+    recipient and list `reply_address` takes) goes by the mail it answers.
+    """
+    from istota.mail.support import own_addresses
+
+    own = own_addresses(config, user_id)
+    addresses = [address.lower() for _, address in getaddresses(list(recipients))]
+    if addresses and all(address in own for address in addresses):
+        return None
+    if answered is None:
+        return user_address(config, conn, user_id)
+    recipient, listed = answered
+    return reply_address(config, conn, user_id, recipient=recipient, listed=listed)
+
+
 def reply_address(
     config: Config, conn, user_id: str, *, recipient: str | None, listed: Iterable[str],
 ) -> str | None:
@@ -199,8 +232,7 @@ def reply_address(
         for _, address in getaddresses([recipient, *listed])
         if (found := _domain_recipient(config, TO_CC, address.lower())) is not None
     }
-    own = f"{user_id.lower()}@{config.email.bot_domain}"
-    return own if named == {user_id} and may_send_as(config, conn, user_id, own) == USER else None
+    return user_address(config, conn, user_id) if named == {user_id} else None
 
 
 def _domain_recipient(config: Config, source: str, address: str) -> Recipient | None:

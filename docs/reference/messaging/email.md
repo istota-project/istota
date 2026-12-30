@@ -69,7 +69,19 @@ An alias is a random address, made for one user and one service. It says neither
 | `header` | The other address | **The bot's address stays in the source of the mail**, as the envelope sender (`Return-Path`). Some mail programs show it beside the sender |
 | `full` | The other address, as envelope sender too | A mail server can still write the login name into a `Received` line. The domain is the bot's in any case |
 
-- A reply leaves from the user's address when the mail was sent to that one and to no other address of Istota's. A reply to anything else, and a new mail, leaves as the bot, unless the user asks for another address.
+With `header` or `full`, the address depends on who gets the mail:
+
+| Mail | Leaves from |
+|---|---|
+| Istota's own mail: briefings, notifications, sign-in codes, invitations | The bot's address |
+| Any mail to the user alone, at one or more of their own addresses | The bot's address |
+| A new mail or a forward with anyone else on it, in Cc or Bcc too | The user's address |
+| A reply with anyone else on it | The user's address, when the mail was sent to that one and to no other address of Istota's. Otherwise the bot's |
+
+- The user can ask for another address on a mail: their own, an alias or the bot's.
+- The name beside the user's address is the bot's. When the user asks for a mail written as them, their own display name stands there. This works only with the user's address, not with an alias or the bot's.
+- A user whose ID cannot be a short address, such as one with the name of the bot's mailbox, sends everything from the bot's address.
+- The approval card and `!drafts` show the name and the address when a mail leaves from another address than the bot's.
 - A user's mail can leave only from that user's address or from one of their aliases in use.
 - Mail from an alias carries no name beside the address. The answer to it is stored with the alias and starts nothing.
 - The [approval rules](#which-outgoing-mail-waits) are the same. Whether an address is still allowed is checked again when a held mail goes out.

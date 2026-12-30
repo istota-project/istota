@@ -229,11 +229,11 @@ def _subject(draft, r) -> str:
 
 
 def _from_note(draft, r) -> str:
-    """A line naming the address a bot-box draft leaves from when it is not the
-    bot's own; nothing for any other draft."""
-    from istota.confirmations import flatten
+    """A line with the name and address a bot-box draft leaves from when that is
+    not the bot's own; nothing for any other draft."""
+    from istota.mail.drafts import flat_from_line
 
-    return "\n" + r("draft.notice.from", address=flatten(draft.from_addr)) if draft.from_addr else ""
+    return "\n" + r("draft.notice.from", address=flat_from_line(draft.from_line)) if draft.from_addr else ""
 
 
 def single_notice_body(draft, link: str, until: str, *, conn=None, language: str = "en") -> str:

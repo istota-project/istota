@@ -1034,6 +1034,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # The address a bot-box draft leaves from; NULL is bot_email. Strict: a
     # draft whose From was lost would name the bot to the recipient.
     sqlite_util.add_columns(conn, "outbound_drafts", {"from_addr": "TEXT"})
+    # Whose name stands beside it, and whether that is the user's own.
+    sqlite_util.add_columns(conn, "outbound_drafts", {
+        "from_name": "TEXT", "as_user": "INTEGER NOT NULL DEFAULT 0"})
     _migrate_reserved_mail_slugs(conn)
 
     # Briefing configs: real `output` delivery column (retire-legacy-briefing-
