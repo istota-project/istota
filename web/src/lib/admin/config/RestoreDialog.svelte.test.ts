@@ -199,7 +199,7 @@ describe('an encrypted backup', () => {
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
 
-    expect(await screen.findByText('Email password')).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: /^Email password/ })).toBeInTheDocument();
     expect(api.previewConfigRestore).toHaveBeenCalledWith(
       expect.objectContaining({
         format: 'kdbx',
@@ -245,7 +245,9 @@ describe('an encrypted backup', () => {
     );
     mount();
     await unlock();
-    expect(await screen.findByText('Private push signing key')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('checkbox', { name: /^Private push signing key/ }),
+    ).toBeInTheDocument();
     expect(screen.getByText(/push\/signing\.pem in the config directory/)).toBeInTheDocument();
     expect(screen.getByText(reenroll)).toBeInTheDocument();
     expect(screen.queryByText(/Deployment credential/)).toBeNull();
@@ -310,7 +312,7 @@ describe('an encrypted backup', () => {
       target: { files: [new File([key], 'backup.keyx')] },
     });
     await fireEvent.click(await screen.findByRole('button', { name: 'Unlock' }));
-    await screen.findByText('Email password');
+    await screen.findByRole('checkbox', { name: /^Email password/ });
     expect(api.previewConfigRestore.mock.calls[0][0]).toMatchObject({
       password: null,
       keyfile: btoa(key),
@@ -325,7 +327,7 @@ describe('an encrypted backup', () => {
     await unlock();
     expect(await screen.findByRole('alert')).toHaveTextContent('Wrong password or key file.');
     expect(screen.getByLabelText('Backup password')).toBeEnabled();
-    expect(screen.queryByText('Email password')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /^Email password/ })).toBeNull();
   });
 
   it('keeps a busy refusal retryable without sending again', async () => {
@@ -384,7 +386,7 @@ describe('a stale review', () => {
     await enterCode();
     expect(await screen.findByRole('alert')).toHaveTextContent(/differs from the one reviewed/);
     expect(screen.queryByRole('button', { name: 'Apply…' })).toBeNull();
-    expect(screen.queryByText('Email password')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /^Email password/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Unlock' })).toBeEnabled();
   });
 
@@ -444,6 +446,6 @@ describe('the dialog', () => {
     expect(signal.aborted).toBe(true);
     resolve(restorePreview({ credentials }));
     await Promise.resolve();
-    expect(screen.queryByText('Email password')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /^Email password/ })).toBeNull();
   });
 });
