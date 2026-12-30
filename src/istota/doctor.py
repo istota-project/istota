@@ -12444,6 +12444,11 @@ def check_email_alias_config(config: "Config", probe: bool) -> CheckResult:
     return CheckResult(name, OK, f"catch-all mode is on for {email.bot_domain}; {note}", scope=DEPLOYMENT)
 
 
+def _reads_newsletters(sources) -> bool:
+    """Whether a briefing or block with these sources has an email one."""
+    return any(isinstance(source, dict) and source.get("kind") == "email" for source in sources)
+
+
 def check_email_shared_address(config: "Config", probe: bool) -> CheckResult:
     """Whether what reads mail for everybody has an address to read.
 
@@ -12470,9 +12475,7 @@ def check_email_shared_address(config: "Config", probe: bool) -> CheckResult:
         problems.append(f"[email] shared_address = {written!r} cannot be used, so there is no shared address")
     readers = [
         f"shared block {block.name!r}" for block in config.briefings.shared_blocks
-        if block.enabled and any(
-            isinstance(source, dict) and source.get("kind") == "email" for source in block.sources
-        )
+        if block.enabled and _reads_newsletters(block.sources)
     ]
     try:
         if Path(config.db_path).is_file():
@@ -12487,7 +12490,7 @@ def check_email_shared_address(config: "Config", probe: bool) -> CheckResult:
                 ).fetchall()
             readers += [
                 f"briefing {row[0]!r} of group {row[1]!r}" for row in rows
-                if any(source.get("kind") == "email" for source in definition_sources(
+                if _reads_newsletters(definition_sources(
                     {"generation_mode": row[2], "generation": json.loads(row[3])},
                 ))
             ]
