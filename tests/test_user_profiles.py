@@ -498,6 +498,22 @@ class TestTimezoneFollowLocation:
         assert p.timezone_follow_location is True
 
 
+class TestFullName:
+    def test_it_reaches_the_config_on_one_line_and_clears(self, db_path):
+        user_profiles.ensure_profile(db_path, "alice")
+        user = UserConfig(display_name="Alice", full_name="From the file")
+        for given, stored in (("  Alice\r\n Example ", "Alice Example"), ("", "")):
+            user_profiles.update_profile(db_path, "alice", full_name=given)
+            profile = user_profiles.get_profile(db_path, "alice")
+            assert profile.full_name == stored
+            assert user_profiles.merge_into_user_config(profile, user).full_name == stored
+
+    def test_a_first_row_takes_it_from_the_file(self, db_path):
+        profile = user_profiles.ensure_profile(
+            db_path, "alice", seed_from=UserConfig(full_name="Alice Example"))
+        assert profile.full_name == "Alice Example"
+
+
 class TestRelayDelivery:
     """Where relay questions from other users reach this one ('' is no preference)."""
 

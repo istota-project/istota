@@ -4350,11 +4350,16 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
     # Ways to reach the bot outside the web UI. Surfaced so the dashboard can
     # tell the user their actual plus-address rather than a generic "you can
     # email me"; null/false when the surface isn't deployed.
-    contact = {"email": None, "talk": False}
+    contact = {"email": None, "talk": False, "shared_address": None, "bot_address": None}
     if _config:
+        from istota.mail.ownership import shared_mail_address  # noqa: PLC0415
         from istota.mail.support import per_user_address  # noqa: PLC0415
         contact["email"] = per_user_address(_config, username)
         contact["talk"] = bool(_config.talk.enabled and _config.nextcloud.url)
+        contact["shared_address"] = shared_mail_address(_config.email)
+        # The address a briefing of an admin's reads beside the shared one.
+        if _config.email.enabled and _config.is_admin(username):
+            contact["bot_address"] = _config.email.bot_email or None
     return {
         "username": username,
         "display_name": user.get("display_name", username),
@@ -21956,6 +21961,7 @@ async def settings_delete_secret(
 # `user_profiles.SELF_EDITABLE_FIELDS` / `ADMIN_EDITABLE_FIELDS`.
 _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "display_name":           {"type": "str"},
+    "full_name":              {"type": "str"},
     "timezone":               {"type": "str"},
     # A tag the operator lists under `[i18n] languages`, or '' for English.
     "language":               {"type": "language"},
@@ -22740,6 +22746,7 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "managed": managed,
         "user_id": profile.user_id,
         "display_name": profile.display_name,
+        "full_name": profile.full_name,
         "timezone": profile.timezone,
         "language": profile.language,
         # Empty when `[i18n]` is off, which hides the field.

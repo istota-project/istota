@@ -149,6 +149,11 @@ export interface UserContact {
   // The user's own address at the bot, or null when email is off.
   email: string | null;
   talk: boolean;
+  // The address whose mail every user can read; null when there is none.
+  shared_address?: string | null;
+  // The bot's own address, sent only to whoever may read mail there that is
+  // nobody's (an admin).
+  bot_address?: string | null;
 }
 
 export interface UserAuth {
@@ -1201,6 +1206,9 @@ export type CorrespondenceSetting = '' | 'on' | 'off';
 /** The profile fields an admin may set (`user_profiles.ADMIN_EDITABLE_FIELDS`). */
 export interface AdminUserProfile {
   display_name: string;
+  /** The name on mail sent as the user; `''` is the display name. Absent on a
+   *  backend that predates it. */
+  full_name?: string;
   timezone: string;
   email_addresses: string[];
   trusted_email_senders: string[];
@@ -3257,6 +3265,9 @@ export interface UserProfile {
   managed?: string[];
   user_id: string;
   display_name: string;
+  // The name on mail sent as the user, '' for the display name. Absent on a
+  // server that predates it.
+  full_name?: string;
   timezone: string;
   // The language of istota's own messages: a BCP 47 tag, '' when never chosen
   // (English). Absent on a server that predates it.

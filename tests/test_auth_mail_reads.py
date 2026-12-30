@@ -13,6 +13,7 @@ import base64
 import email as email_lib
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.mime.application import MIMEApplication
@@ -488,7 +489,8 @@ class TestBriefings:
     def _resolve(self, cfg, conn, kind, block):  # noqa: F811
         from istota.briefings.sources import resolve_source
 
-        return resolve_source(kind, block, briefing_tests._ctx(cfg, conn))
+        ctx = replace(briefing_tests._ctx(cfg, conn), reads_bot_mail=True)
+        return resolve_source(kind, block, ctx)
 
     def _mails(self, cfg, *, to="bot+alice@example.com"):  # noqa: F811
         cfg.email.enabled = True

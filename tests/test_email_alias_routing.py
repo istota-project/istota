@@ -68,8 +68,8 @@ class Mailbox:
     def _found(criteria, raw):
         """The search `--scope mine` sends: any of its terms, each a substring
         of one header. Everything else asked here matches every message."""
-        terms = [(name, value) for name, value in re.findall(r'\((TO|CC|FROM) "([^"]*)"\)', criteria)]
-        terms += re.findall(r'\(HEADER "([^"]*)" "([^"]*)"\)', criteria)
+        terms = [(name, value) for name, value in re.findall(r'(?<![^ (])(TO|CC|FROM) "([^"]*)"', criteria)]
+        terms += re.findall(r'HEADER "([^"]*)" "([^"]*)"', criteria)
         message = message_from_bytes(raw)
         return not terms or any(
             value.lower() in found.lower()
@@ -98,6 +98,7 @@ def config(make_config, monkeypatch):
             "alice": UserConfig(email_addresses=[ALICE]),
             "bob": UserConfig(email_addresses=[BOB]),
         },
+        admin_users={"alice"},
         email=EmailConfig(
             enabled=True, bot_email=BOX, catchall_domain=True, imap_host="imap.example.com",
             imap_user="u", imap_password="p", smtp_host="smtp.example.com",
@@ -156,17 +157,20 @@ def _listed(config, monkeypatch, capsys, user, scope):
     for verb in (["list"], ["search", "ALL"]):
         with contextlib.suppress(SystemExit):
             skill.main([*verb, "--scope", scope])
-        answers.append({e["subject"] for e in json.loads(capsys.readouterr().out)["emails"]})
+        answers.append({e["subject"] for e in json.loads(capsys.readouterr().out).get("emails", [])})
     assert answers[0] == answers[1]
     return answers[0]
 
 
-def _briefing(config, user="bob"):
+def _briefing(config, user="bob", *, reads_bot_mail=False):
+    """The email source, for one briefing. Without ``reads_bot_mail`` it is that
+    of a shared block, a group briefing and anybody's who is no admin."""
     from istota.briefings.sources import SourceContext
     from istota.briefings.sources import email as source
 
     with db.get_db(config.db_path) as conn:
-        ctx = SourceContext(user_id=user, app_config=config, conn=conn)
+        ctx = SourceContext(
+            user_id=user, app_config=config, conn=conn, reads_bot_mail=reads_bot_mail)
         return {item["subject"] for item in source.resolve({"mode": "shared"}, ctx).items}
 
 
@@ -176,8 +180,10 @@ def seen(config, monkeypatch, capsys):
     the briefing source and the skill's `read`, `list` and `search`."""
     def look(uid, subject):
         found = {"briefing"} if subject in _briefing(config) else set()
+        if subject in _briefing(config, "alice", reads_bot_mail=True):
+            found.add("admin's briefing")
         for user in config.users:
-            for scope in ("mine", "shared", "all"):
+            for scope in ("mine", "shared", "bot", "all"):
                 one = _reads(config, monkeypatch, capsys, user, scope, uid)
                 assert one == (subject in _listed(config, monkeypatch, capsys, user, scope))
                 if one:
@@ -186,7 +192,8 @@ def seen(config, monkeypatch, capsys):
     return look
 
 
-SHARED = {"briefing", ("alice", "shared"), ("alice", "all"), ("bob", "shared"), ("bob", "all")}
+#: Where mail to the bot's address that is nobody's shows up: for the admin alone.
+BOT_MAIL = {"admin's briefing", ("alice", "bot"), ("alice", "all")}
 
 
 class TestTheHeaderShapes:
@@ -225,7 +232,7 @@ class TestTheHeaderShapes:
     def test_in_the_header_the_operator_names(self, config, box, alias, seen):
         mail = (("X-Rcpt", alias), ("To", READER))
         config.email.catchall_domain = False
-        assert seen(box.put(*mail, subject="Reset"), "Reset") == SHARED
+        assert seen(box.put(*mail, subject="Reset"), "Reset") == BOT_MAIL
         config.email.alias.recipient_headers = ["X-Rcpt"]
         assert _classed(config, box.put(*mail)).source == "X-Rcpt"
         assert seen("101", "Reset") == set()
@@ -346,8 +353,8 @@ class TestWhoReadsIt:
     def test_mail_for_an_alias_or_for_nobody_is_in_no_scope(self, box, seen, headers):
         assert seen(box.put(*headers, subject="Reset"), "Reset") == set()
 
-    def test_a_strangers_mail_to_the_bot_is_still_shared(self, box, seen):
-        assert seen(box.put(("To", BOX), subject="Digest", sender=READER), "Digest") == SHARED
+    def test_a_strangers_mail_to_the_bot_is_the_admins(self, box, seen):
+        assert seen(box.put(("To", BOX), subject="Digest", sender=READER), "Digest") == BOT_MAIL
 
     @pytest.mark.parametrize("header", ["To", "Delivered-To"])
     def test_a_users_mail_is_never_shared(self, config, box, seen, header):
@@ -371,7 +378,7 @@ class TestWhoReadsIt:
         uid = box.put((header, alias), subject="Reset")
         assert seen(uid, "Reset") == set()
         # An address that never was one follows the rules of that mode.
-        assert seen(box.put((header, f"guessed@{DOMAIN}"), subject="Offer"), "Offer") == SHARED
+        assert seen(box.put((header, f"guessed@{DOMAIN}"), subject="Offer"), "Offer") == BOT_MAIL
 
     @pytest.mark.parametrize("route", sorted(PRIVATE_ROUTES))
     @pytest.mark.parametrize("catchall", [True, False])
@@ -402,7 +409,7 @@ class TestWhoReadsIt:
             for email_id, route in (("9", "alias"), (uid, "discarded")):
                 db.mark_email_processed(conn, email_id, SHOP, routing_method=route,
                                         message_id="<d@shop.example>", uidvalidity=NAMESPACE)
-        assert seen(uid, "Digest") == SHARED
+        assert seen(uid, "Digest") == BOT_MAIL
 
 
 class TestMailThatClaimsTheDomain:
@@ -1241,7 +1248,7 @@ class TestAddressedMailIsRoutedAsBefore:
         assert len(poll_emails(config)) == 1
         assert _ledger(config, mine)["routing_method"] == "sender_match"
         assert _ledger(config, news)["routing_method"] == "discarded"
-        assert seen(news, "Digest") == SHARED
+        assert seen(news, "Digest") == BOT_MAIL
 
     def test_mail_that_names_nobody_is_a_users_or_nobodys(self, config, box, seen):
         stranger = box.put(("Delivered-To", BOX), ("To", READER), subject="Offer")

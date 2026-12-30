@@ -222,8 +222,8 @@ def test_mixed_signup_mail_is_hidden_from_the_ordinary_mailbox(tmp_path):
     with db.get_db(path) as conn:
         _open_tag(conn, "bob", "acme")
         owner = resolve_email_owner(config, conn, message)
-    assert not owner_in_scope(owner, "all", "alice")
-    assert not owner_in_scope(owner, "all", "bob")
+    assert not owner_in_scope(owner, "all", "alice", reads_bot_mail=True)
+    assert not owner_in_scope(owner, "all", "bob", reads_bot_mail=True)
 
 
 def test_later_mail_notifies_without_minting_and_bodies_expire(tmp_path):
@@ -297,10 +297,10 @@ def test_signup_addresses_are_not_shared_mail(tmp_path):
             to=("bot+alice+acme@example.com",), cc=(),
         )
         owner = resolve_email_owner(config, conn, message)
-        assert not owner_in_scope(owner, "all", "alice")
-        assert not owner_in_scope(owner, "shared", "bob")
+        assert not owner_in_scope(owner, "all", "alice", reads_bot_mail=True)
+        assert not owner_in_scope(owner, "shared", "bob", reads_bot_mail=True)
         db.close_signup_tag(conn, "alice", "acme")
-        assert not owner_in_scope(resolve_email_owner(config, conn, message), "all", "bob")
+        assert not owner_in_scope(resolve_email_owner(config, conn, message), "all", "bob", reads_bot_mail=True)
 
 
 def test_pending_tag_does_not_route_or_reopen(tmp_path):

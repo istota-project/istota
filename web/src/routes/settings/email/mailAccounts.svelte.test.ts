@@ -40,11 +40,16 @@ const listing = {
   accounts: [],
 };
 
-function mount({ email = null as string | null, google = false, onExpireSession = () => {} } = {}) {
+function mount({
+  email = null as string | null,
+  shared = null as string | null,
+  google = false,
+  onExpireSession = () => {},
+} = {}) {
   const user = {
     username: 'alice',
     display_name: 'Alice',
-    contact: { email, talk: false },
+    contact: { email, talk: false, shared_address: shared },
     features: { google_workspace: false, google_workspace_enabled: google },
   } as unknown as User;
   return render(Harness, {
@@ -96,6 +101,20 @@ describe('Your Istota address', () => {
       await screen.findByRole('heading', { name: 'Mail from other people' }),
     ).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Your Istota address' })).toBeNull();
+  });
+});
+
+describe('Shared address', () => {
+  it('shows the address to every user, and who reads the mail', async () => {
+    mount({ shared: 'istota+shared@bot.example.com' });
+    expect(await screen.findByDisplayValue('istota+shared@bot.example.com')).toBeInTheDocument();
+    expect(screen.getByText(/Every user can read the mail sent here/)).toBeInTheDocument();
+  });
+
+  it('has no card when there is none', async () => {
+    mount({ email: 'istota+alice@bot.example.com' });
+    await screen.findByRole('heading', { name: 'Your Istota address' });
+    expect(screen.queryByRole('heading', { name: 'Shared address' })).toBeNull();
   });
 });
 

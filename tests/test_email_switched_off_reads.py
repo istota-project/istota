@@ -234,7 +234,7 @@ class TestBriefings:
         ):
             return resolve_source(kind, block, SourceContext(
                 app_config=config, user_id="carol", conn=conn,
-                now=datetime(2026, 1, 1, 13, tzinfo=timezone.utc),
+                now=datetime(2026, 1, 1, 13, tzinfo=timezone.utc), reads_bot_mail=True,
             ))
 
     def _texts(self, source):

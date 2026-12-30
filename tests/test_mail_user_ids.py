@@ -15,11 +15,12 @@ from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from istota import apply, cli, setup_wizard, user_profiles
+from istota import apply, cli, db, setup_wizard, user_profiles
 from istota.config import Config, EmailConfig, UserConfig, load_config
 from istota.config_editor import edits
 from istota.config_editor.check import run_check
 from istota.lib import toml_write
+from istota.mail import aliases
 from istota.mail.ownership import taken_user_ids_warning, user_id_refusal
 from istota.mail.support import per_user_address
 from istota.settings_plan import engine
@@ -218,6 +219,18 @@ class TestTurningItOnWithOnePresent:
         allowed = apply.collect(document, plan_users)
         assert not allowed.blocking
         assert [p["kind"] for p in allowed.problems] == ["user_address"]
+
+    @pytest.mark.parametrize("holder", ["user", "alias"])
+    def test_a_shared_address_somebody_has_is_refused(self, config, holder):
+        user_profiles.ensure_profile(config.db_path, "bob")
+        with db.get_db(config.db_path) as conn:
+            taken = aliases.mint_alias(conn, config, "bob", "shop").alias.split("@")[0]
+        name = "bob" if holder == "user" else taken
+        document = {**self._on(config), "email": {**EMAIL, "shared_address": name}}
+        (problem,) = apply.collect(document).blocking
+        assert (problem["kind"], problem["path"]) == ("discarded", ["email", "shared_address"])
+        document["email"]["shared_address"] = "shared"
+        assert not apply.collect(document).blocking
 
     def test_without_the_database_it_can_only_warn(self, config, tmp_path):
         document = {**self._on(config, users={"abuse": {}}), "db_path": str(tmp_path / "none.db")}

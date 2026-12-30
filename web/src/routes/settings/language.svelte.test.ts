@@ -135,6 +135,18 @@ describe('the language setting', () => {
     }
   });
 
+  it('saves a full name beside the other fields', async () => {
+    await mount();
+    await fireEvent.input(screen.getByRole('textbox', { name: /Full name/ }), {
+      target: { value: 'Alice Example' },
+    });
+    await waitFor(() => expect(get(headerSave)?.dirty).toBe(true));
+    await get(headerSave)!.save();
+    await waitFor(() =>
+      expect(api.updateProfile).toHaveBeenCalledWith({ full_name: 'Alice Example' }),
+    );
+  });
+
   it('shows the stored language', async () => {
     currentProfile.value = profile('pl');
     await mount();

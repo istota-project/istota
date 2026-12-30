@@ -229,7 +229,7 @@ Admin > Users > Edit settings. [How to manage users](../how-to/operate/manage-us
 
 | Part | Contents |
 |---|---|
-| Identity | Display name, timezone. Whether they are an admin, to read only |
+| Identity | Display name, full name, timezone. Whether they are an admin, to read only |
 | Login | The login address. It has a Save of its own, which asks for the admin's own password or a mailed code. "Also add to email addresses" lists it for mail to the bot as well |
 | Email | Addresses, trusted and quiet senders, and whether outgoing mail waits for approval. "Deployment default" follows [`outbound_approval_default`](configuration/messaging.md#email). A level below `outbound_approval_floor` is refused |
 | Phone | SMS and WhatsApp numbers, as `+` with country code, shown where that service is on. "Reset identity" forgets the phone and keeps the number, for a user who moved it to a new phone |

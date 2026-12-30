@@ -63,7 +63,7 @@ logger = logging.getLogger("istota.skills.email")
 _DEFAULT_FOLDER = "INBOX"
 # Where the bot box keeps a copy of what it sent. A connected account names its own.
 BOT_SENT_FOLDER = "Sent Items"
-_SCOPES = ("mine", "shared", "all")
+_SCOPES = ("mine", "shared", "bot", "all")
 
 # Most messages one retention sweep will remove. `run_cleanup_checks` calls the
 # sweep synchronously on the scheduler's dispatch loop, so its wall clock is
@@ -89,6 +89,11 @@ _expunge_warned_hosts: set[str] = set()
 # `search` filters the whole window client-side and is the way to reach a thread
 # older than that.
 _MINE_THREAD_MAX_IDS = 25
+
+# The most terms `_any_of` puts in one SEARCH. Stalwart refuses a search of more
+# than 256 keys, ORs and parentheses, and n terms cost 2n + 1 of them. The rest
+# is for what a caller adds: a date, a sender, unread.
+_MAX_ANY_OF_TERMS = 120
 
 # Attachment names a verb's answer lists; the sender chooses how many parts a
 # mail has, so past this they are counted instead (ISSUE-1069).
@@ -116,7 +121,7 @@ _UNTRUSTED_NOTICE = (
 
 try:
     from imap_tools import (
-        AND, OR, H, MailBox, MailboxLoginError, MailBoxStartTls, MailMessage, MailMessageFlags,
+        AND, H, MailBox, MailboxLoginError, MailBoxStartTls, MailMessage, MailMessageFlags,
     )
     # The uid shape validator imap-tools applies inside `mailbox.delete`. The
     # raw `UID STORE`/`UID EXPUNGE` path bypasses that call, so it has to apply
@@ -124,7 +129,6 @@ try:
     from imap_tools.utils import clean_uids
 except ImportError:
     AND = None
-    OR = None
     H = None
     MailBox = None
     MailBoxStartTls = None
@@ -681,7 +685,7 @@ def list_emails(
     """List email envelopes in a folder.
 
     ``criteria`` is an optional imap-tools search criteria (``AND(...)`` /
-    ``OR(...)`` / raw IMAP string); when omitted, lists the most recent mail.
+    `_any_of` / raw IMAP string); when omitted, lists the most recent mail.
 
     ``oldest_first`` walks the matched UIDs in ascending *numeric* order
     instead of descending. It matters because ``limit`` is applied after
@@ -2016,6 +2020,8 @@ ACCOUNT_REASONS = (
     "mail_accounts_disabled", "folder_not_found", "folder_not_supported",
     "gmail_not_connected", "gmail_not_granted_to_task", "gmail_read_only",
     "reconnect_needed",
+    # Mail to the bot's address that is nobody's, or deleting what everybody reads.
+    "admin_only", "no_shared_address",
     # A Gmail call that failed (`mail.gmail_api.GmailError`, its `reconnect`
     # read as `reconnect_needed`).
     "gmail_refused", "not_found", "message_too_large", "gmail_unavailable",
@@ -2466,7 +2472,39 @@ def _reading(args, *, purpose: str = "read", changes: bool = False) -> tuple[Acc
     if posture and trigger is not None and trigger["kind"] == "imap" and account.config:
         account.config = replace(account.config, expected_uidvalidity=trigger["uidvalidity"])
     args.resolved_account = account
-    return account, getattr(args, "scope", None) or "all", _folder_arg(args, account)
+    scope = getattr(args, "scope", None) or "all"
+    if account.is_bot and scope == "bot":
+        _require_bot_mail_reader()
+    if account.is_bot and scope == "shared":
+        _require_shared_address()
+    return account, scope, _folder_arg(args, account)
+
+
+def _require_bot_mail_reader() -> None:
+    from istota.mail.ownership import reads_bot_mail
+
+    app_config, user_id = _scope_context()
+    with _scope_conn(app_config) as conn:
+        # Without a database the verb says so itself.
+        if conn is not None and not reads_bot_mail(app_config, conn, user_id):
+            raise AccountError(
+                "admin_only",
+                "--scope bot is mail sent to the bot's own address that belongs "
+                "to nobody, which only an admin can read. Use --scope shared for "
+                "the mail everybody can read.",
+            )
+
+
+def _require_shared_address() -> None:
+    from istota.mail.ownership import shared_mail_address
+
+    if shared_mail_address(_scope_context()[0].email) is None:
+        raise AccountError(
+            "no_shared_address",
+            "--scope shared is mail sent to the shared address, and this install "
+            "has none. An admin sets it as [email] shared_address. Mail to the "
+            "bot's own address that belongs to nobody is --scope bot.",
+        )
 
 
 def _refuse_account(args, verb: str) -> None:
@@ -2705,19 +2743,20 @@ def _shown(fetch, limit: int | None, withheld) -> list:
 
 
 def _scope_filter(app_config, user_id, scope, conn, items):
-    """Keep only items owned by ``user_id`` (mine) / nobody (shared) / both (all).
+    """Keep only the items of ``scope`` (`ownership.owner_in_scope`).
 
     Mail owned by another user is dropped in every scope, and so is mail on a
     thread the bot is switched off in (#1377) and Istota's own auth mail.
     ``items`` may be EmailEnvelope or Email — both duck-type for ownership
     resolution.
     """
-    from istota.mail.ownership import owner_in_scope, resolve_email_owner
+    from istota.mail.ownership import owner_in_scope, reads_bot_mail, resolve_email_owner
     from istota.transport.email.threads import in_switched_off_thread
+    bot_mail = reads_bot_mail(app_config, conn, user_id)
     kept = []
     for item in items:
         owner = resolve_email_owner(app_config, conn, item)
-        if not owner_in_scope(owner, scope, user_id):
+        if not owner_in_scope(owner, scope, user_id, reads_bot_mail=bot_mail):
             continue
         if is_auth_mail(conn, item) or in_switched_off_thread(conn, app_config, item):
             continue
@@ -2728,8 +2767,8 @@ def _scope_filter(app_config, user_id, scope, conn, items):
 def _threads_left_out(conn, user_id: str, scope: str) -> dict:
     """What a listing did not cover because the bot is switched off there."""
     from istota.transport.email.threads import switched_off_threads
-    # A thread room's mail is its host's, so `shared` never holds any.
-    tokens = switched_off_threads(conn, user_id) if scope != "shared" else []
+    # A thread room's mail is its host's, so neither of the others holds any.
+    tokens = switched_off_threads(conn, user_id) if scope in ("mine", "all") else []
     if not tokens:
         return {}
     return {
@@ -2845,13 +2884,55 @@ def _mine_bare_terms(app_config, user_id):
     return terms
 
 
+def _shared_criteria(app_config):
+    """Server-side criteria for mail that names the shared address, or None.
+    As with `_mine_criteria`, the client-side filter decides."""
+    from istota.mail.ownership import shared_mail_address
+
+    email = app_config.email
+    address = shared_mail_address(email)
+    if address is None:
+        return None
+    plus = f"{email.bot_local_part}+{email.shared_address}@{email.bot_domain}"
+    terms = []
+    for spelling in dict.fromkeys((address, plus)):
+        terms += [AND(to=spelling), AND(cc=spelling)]
+        terms += [AND(header=H(name, spelling)) for name in email.alias.recipient_headers]
+    return _any_of(terms[:_MAX_ANY_OF_TERMS])
+
+
+def _any_of(terms):
+    """Search criteria matching any of ``terms``.
+
+    Not ``OR(*terms)``: IMAP's ``OR`` takes two keys, and imap-tools writes a
+    chain that nests one level per term, which Stalwart refuses past 32 levels.
+    This is a balanced tree. A term of one key goes in without the parentheses
+    imap-tools puts around it, since a server may count those too
+    (`_MAX_ANY_OF_TERMS`).
+    """
+    if len(terms) == 1:
+        return terms[0]
+
+    def bare(term) -> str:
+        one_key = not term.converted_strings and len(term.converted_params) == 1
+        return str(term)[1:-1] if isinstance(term, AND) and one_key else str(term)
+
+    def tree(keys: list[str]) -> str:
+        if len(keys) == 1:
+            return keys[0]
+        half = (len(keys) + 1) // 2
+        return f"OR {tree(keys[:half])} {tree(keys[half:])}"
+
+    return f"({tree([bare(term) for term in terms])})"
+
+
 def _mine_criteria(app_config, email_config, user_id, conn=None):
     """Server-side criteria matching the caller's *own* mail (every arm).
 
     ``--scope mine`` is pushed down to the server so a shared box whose newest N
     messages are other users' traffic doesn't truncate the caller's mail out of
     the window before the client-side ownership filter even sees it. Each of the
-    ownership routes gets a term: ``TO bot+<user>@…`` for the plus arm, the
+    ownership routes gets a term: ``bot+<user>@…`` in To and Cc for the plus arm, the
     bare address in catch-all mode (see ``_mine_bare_terms``), ``FROM <each of
     the user's addresses>`` for the sender arm, and a capped set of ``HEADER
     References/In-Reply-To <id>`` for the thread and thread-room arms (see
@@ -2867,7 +2948,8 @@ def _mine_criteria(app_config, email_config, user_id, conn=None):
     bot = email_config.bot_email or ""
     if bot and "@" in bot:
         local, domain = bot.split("@", 1)
-        terms.append(AND(to=f"{local}+{user_id}@{domain}"))
+        plus = f"{local}+{user_id}@{domain}"
+        terms += [AND(to=plus), AND(cc=plus)]
     terms.extend(_mine_bare_terms(app_config, user_id))
     uc = app_config.users.get(user_id)
     for addr in (uc.email_addresses if uc else []):
@@ -2875,7 +2957,8 @@ def _mine_criteria(app_config, email_config, user_id, conn=None):
     terms.extend(_mine_thread_terms(conn, user_id))
     if not terms:
         return None
-    return terms[0] if len(terms) == 1 else OR(*terms)
+    # The thread terms are last and newest first, so the oldest threads go first.
+    return _any_of(terms[:_MAX_ANY_OF_TERMS])
 
 
 def _listing(
@@ -3201,14 +3284,15 @@ def cmd_list(args):
         if conn is None:
             return _ownership_unavailable_error()
 
-        # For --scope mine, push the ownership down to the server so the fetch
-        # window isn't dominated by other users' / stranger mail on the shared box.
-        mine_crit = (
-            _mine_criteria(app_config, email_config, user_id, conn=conn)
-            if scope == "mine" else None
-        )
-        if mine_crit is not None:
-            criteria = AND(mine_crit, **crit_terms) if crit_terms else mine_crit
+        # Push the ownership down to the server where it can be searched for, so
+        # the fetch window isn't dominated by other mail on the same box.
+        scope_crit = None
+        if scope == "mine":
+            scope_crit = _mine_criteria(app_config, email_config, user_id, conn=conn)
+        elif scope == "shared":
+            scope_crit = _shared_criteria(app_config)
+        if scope_crit is not None:
+            criteria = AND(scope_crit, **crit_terms) if crit_terms else scope_crit
         else:
             criteria = AND(**crit_terms) if crit_terms else None
 
@@ -3239,10 +3323,12 @@ def _read_scoped(app_config, user_id, scope, email_config, email_id, folder=_DEF
     with _scope_conn(app_config) as conn:
         if conn is None:
             return None, _ownership_unavailable_error()
-        from istota.mail.ownership import owner_in_scope, resolve_email_owner
+        from istota.mail.ownership import owner_in_scope, reads_bot_mail, resolve_email_owner
         from istota.transport.email.threads import in_switched_off_thread
         owner = resolve_email_owner(app_config, conn, email)
-        if not owner_in_scope(owner, scope, user_id):
+        if not owner_in_scope(
+            owner, scope, user_id, reads_bot_mail=reads_bot_mail(app_config, conn, user_id),
+        ):
             # Never reveal that another user's mail exists.
             return None, {"status": "not_found", "id": email_id}
         if shows_text and is_auth_mail(conn, email):
@@ -3984,17 +4070,19 @@ def cmd_attachments(args):
     }
 
 
-def _senders_criteria(senders: list[str], since):
-    """Build a server-side IMAP criteria matching any of ``senders`` since a date.
+def _senders_criteria(senders: list[str], since) -> list:
+    """Server-side IMAP criteria matching any of ``senders`` since a date.
 
+    One search, or several when there are more senders than one may name.
     IMAP ``FROM`` is a substring match, so a bare domain (``example.com``)
     matches every address at that domain.
     """
-    from_terms = [AND(from_=s) for s in senders]
-    crit = from_terms[0] if len(from_terms) == 1 else OR(*from_terms)
-    if since:
-        crit = AND(crit, date_gte=since)
-    return crit
+    searches = []
+    for start in range(0, len(senders), _MAX_ANY_OF_TERMS):
+        part = senders[start:start + _MAX_ANY_OF_TERMS]
+        crit = _any_of([AND(from_=s) for s in part])
+        searches.append(AND(crit, date_gte=since) if since else crit)
+    return searches
 
 
 def cmd_from_senders(args):
@@ -4010,12 +4098,22 @@ def cmd_from_senders(args):
         return {"status": "error", "error": "--senders requires at least one address"}
     since = _parse_since(getattr(args, "since", None))
     account, scope, folder = _reading(args)
-    criteria = _senders_criteria(senders, since)
+    searches = _senders_criteria(senders, since)
     limit = args.limit if args.limit and args.limit > 0 else None
 
-    return _scoped_listing(account, scope, folder, limit, lambda window: list_emails(
-        folder=folder, limit=window, config=account.config, criteria=criteria,
-    ))
+    def fetch(window):
+        parts = [
+            list_emails(folder=folder, limit=window, config=account.config, criteria=criteria)
+            for criteria in searches
+        ]
+        if len(parts) == 1:
+            return parts[0]
+        # A message can match in two parts: `FROM` is a substring match.
+        found = {envelope.id: envelope for part in parts for envelope in part}
+        newest_first = sorted(found.values(), key=lambda e: _uid_sort_key(e.id), reverse=True)
+        return newest_first[:window]
+
+    return _scoped_listing(account, scope, folder, limit, fetch)
 
 
 def cmd_newsletters(args):
@@ -4599,14 +4697,13 @@ def _sender_for(account: Account):
     )
 
 
-def _sender_from(account: Account, args, recipients: list[str], *, orig: "Email | None" = None):
-    """The `Sender` of a mail to ``recipients``: from the address ``--from``
-    names, else the one `ownership.default_sender` gives. ``orig`` is the mail
-    a reply answers.
+def _sender_from(account: Account, args):
+    """The `Sender` of a mail: from the address ``--from`` names, else the
+    bot's.
 
-    A mail written ``--as-user`` leaves from their address whoever it is for,
-    and from the bot's where they have none. The send seam checks what comes
-    out and writes the name.
+    A mail written ``--as-user`` leaves from the user's address, and from the
+    bot's where they have none. The send seam checks what comes out, writes the
+    name and says where answers go.
     """
     named, as_user = getattr(args, "send_from", None), getattr(args, "as_user", False)
     sender = _sender_for(account)
@@ -4622,6 +4719,8 @@ def _sender_from(account: Account, args, recipients: list[str], *, orig: "Email 
         named = named.strip()
         bot = (sender.from_addr or "").lower()
         return sender if named.lower() == bot else replace(sender, from_addr=named)
+    if not as_user:
+        return sender
     try:
         app_config, user_id = _scope_context()
     except Exception:  # noqa: BLE001 - the gate reads both again and refuses the send itself
@@ -4629,17 +4728,10 @@ def _sender_from(account: Account, args, recipients: list[str], *, orig: "Email 
     if app_config.email.send_as == "off":
         return sender
     from ... import db
-    from ...mail.ownership import classify_recipient, default_sender, user_address
+    from ...mail.ownership import user_address
 
     with db.get_db(app_config.db_path) as conn:
-        if as_user:
-            address = user_address(app_config, conn, user_id)
-        else:
-            answered = None
-            if orig is not None:
-                recipient = classify_recipient(app_config, conn, orig)
-                answered = (recipient.address if recipient else None, [*orig.to, *orig.cc])
-            address = default_sender(app_config, conn, user_id, recipients, answered=answered)
+        address = user_address(app_config, conn, user_id)
     return replace(sender, from_addr=address) if address else sender
 
 
@@ -4686,7 +4778,7 @@ def cmd_send(args):
     args.resolved_account = account
     cc = _split_csv(getattr(args, "cc", None))
     bcc = _split_csv(getattr(args, "bcc", None))
-    sender = _sender_from(account, args, [args.to, *cc, *bcc])
+    sender = _sender_from(account, args)
     body = _read_body(args)
     content_type = "html" if args.html else "plain"
     # Already resolved, and narrowed to what the user owns: `--attach` is
@@ -4808,7 +4900,7 @@ def cmd_reply(args):
     # An IMAP account's reply has no thread key (no server-assigned thread),
     # so only trust clears it under `outside_threads`; Gmail's is its thread.
     result = _deliver_user_mail(
-        _sender_from(account, args, [to_addr, *cc], orig=orig),
+        _sender_from(account, args),
         mail, replying_to=orig if account.is_bot else None,
     )
     if isinstance(result, dict):
@@ -4895,7 +4987,7 @@ def cmd_forward(args):
         attachments=tuple(Path(a) for a in attachments),
         gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
     )
-    sender = _sender_from(account, args, [args.to, *cc, *bcc])
+    sender = _sender_from(account, args)
     result = _deliver_user_mail(sender, mail)
     if isinstance(result, dict):
         return result
@@ -4953,7 +5045,7 @@ def cmd_mark(args):
     account, _, folder = _reading(args, changes=True)
     if account.is_bot:
         app_config, user_id = _scope_context()
-        # Only act on mail you can read (yours or shared) — never another user's.
+        # Only act on mail you can read — never another user's.
         _, err = _read_scoped(app_config, user_id, "all", account.config, args.id,
                               folder=folder, shows_text=False)
         if err is not None:
@@ -4963,6 +5055,26 @@ def cmd_mark(args):
     mark_email(args.id, args.action, folder=folder, config=account.config)
     return {"status": "ok", "id": args.id, "action": args.action,
             "account": account.slug, "folder": folder}
+
+
+def _shared_delete_refusal(app_config, user_id, email_config, email_id) -> dict | None:
+    """Refuse to delete what every user reads, unless the caller is an admin."""
+    from istota.mail.ownership import reads_bot_mail
+
+    with _scope_conn(app_config) as conn:
+        if conn is None:
+            return _ownership_unavailable_error()
+        if reads_bot_mail(app_config, conn, user_id):
+            return None
+    _, not_shared = _read_scoped(
+        app_config, user_id, "mine", email_config, email_id, shows_text=False,
+    )
+    if not_shared is None:
+        return None
+    return error_envelope(
+        "This mail was sent to the shared address, where every user reads it. "
+        "Only an admin can delete it.", reason="admin_only", id=email_id,
+    )
 
 
 def cmd_delete(args):
@@ -4978,6 +5090,8 @@ def cmd_delete(args):
     app_config, user_id = _scope_context()
     email_config = _bot_box()
     _, err = _read_scoped(app_config, user_id, "all", email_config, args.id, shows_text=False)
+    if err is None:
+        err = _shared_delete_refusal(app_config, user_id, email_config, args.id)
     if err is not None:
         return err
     ok = delete_email(args.id, folder=_DEFAULT_FOLDER, config=email_config)
@@ -5294,8 +5408,8 @@ def _run_watch(args) -> None:
 def _add_sender(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--from", dest="send_from", metavar="ADDRESS",
-        help="Send from this address instead of the usual one: the user's own at the "
-             "bot's domain, one of their aliases, or the bot's",
+        help="Send from this address instead of the bot's: one of the user's aliases, or "
+             "with --as-user their own at the bot's domain",
     )
     p.add_argument(
         "--as-user", action="store_true",
@@ -5316,8 +5430,9 @@ def build_parser():
         # connected account can be told apart and refused.
         p.add_argument(
             "--scope", choices=_SCOPES, default=None,
-            help="Bot mailbox only. mine = your mail; shared = unowned base-box "
-                 "mail; all = both (default)",
+            help="Bot mailbox only. mine = your mail; shared = mail to the "
+                 "shared address; bot = mail to the bot's address that is "
+                 "nobody's (admins only); all = everything you may read (default)",
         )
 
     def _add_account(p):

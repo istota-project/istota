@@ -16,11 +16,21 @@ There are two modes. In the ordinary one, the bot has one mailbox and tells its 
 | The address of the user `alice`. Anyone can write to it | `istota+alice@example.com` | `alice@bot.example.com`. The one with the `+` works too |
 | A signup address, used when the bot opens an account somewhere | `istota+alice+shop@example.com` | A random [alias](#aliases), such as `k7m2q9x4t8wd@bot.example.com` |
 
-Mail the bot writes leaves as the bot's own address. In catch-all mode it can also leave [as a user's address or an alias](#sending-as-another-address).
+Mail the bot writes leaves as the bot's own address. In catch-all mode, mail written as the user can leave from their address, and mail for an alias [from the alias](#sending-as-another-address).
 
 A **signup address** takes mail only while the credential it was made for exists. Such mail is stored and never read as a request. The first one starts one follow-up task, with a text that Istota wrote, if it comes within `signup_task_window_minutes` (30) of the address being opened. Others raise a notification. Mail to an unknown or closed signup address is ignored.
 
 In catch-all mode a new signup address is an alias. The same rules hold for it. It counts against `max_aliases_per_user`, and when no alias can be made the bot stores no credential. A signup address made before the mode was turned on goes on as it was.
+
+### The shared address
+
+The operator can set one address for mail that is meant for everybody, such as newsletters: [`shared_address`](../configuration/messaging.md#email). There is none until then. Users see it in Settings > Email.
+
+- Every user can read the mail sent there, by asking the bot. Any user can mark it as read or unread, and only an admin can have it deleted.
+- It never starts a task and gets no answer.
+- A delivery report sent there is not shared.
+- Shared blocks and group briefings take their newsletters from this address alone. So does a user's own briefing, and an admin's also reads mail to the bot's address that belongs to nobody.
+- When the setting is changed or removed, mail to the old address, new or already in the mailbox, is not read for anybody.
 
 ## Catch-all mode
 
@@ -33,6 +43,7 @@ Setup and Admin > Configuration offer the mode and never turn it on by themselve
 | The bot, or a user's address | It is handled [as in the ordinary mode](#which-user-a-mail-belongs-to) |
 | An alias in use | It is stored for the alias's owner, or only counted |
 | An alias that was turned off, or an address nobody has | Ignored. `istota doctor` counts it |
+| The [shared address](#the-shared-address) | It is kept for every user to read |
 | A name in `reserved_local_parts` | Ignored. The mail server should answer these itself |
 
 Mail from a sender at the bot's own domain is ignored too, apart from the mail server's delivery reports, since nobody has a mailbox there.
@@ -69,21 +80,24 @@ An alias is a random address, made for one user and one service. It says neither
 | `header` | The other address | **The bot's address stays in the source of the mail**, as the envelope sender (`Return-Path`). Some mail programs show it beside the sender |
 | `full` | The other address, as envelope sender too | A mail server can still write the login name into a `Received` line. The domain is the bot's in any case |
 
-Mail from the bot's address carries the bot's name.
+### What a recipient sees
 
-With `header` or `full`, the address depends on who gets the mail:
+The sender says who wrote the mail:
 
-| Mail | Leaves from |
-|---|---|
-| Istota's own mail: briefings, notifications, sign-in codes, invitations | The bot's address |
-| Any mail to the user alone, at one or more of their own addresses | The bot's address |
-| A new mail or a forward with anyone else on it, in Cc or Bcc too | The user's address |
-| A reply with anyone else on it | The user's address, when the mail was sent to that one and to no other address of Istota's. Otherwise the bot's |
+| Mail | From | Reply-To |
+|---|---|---|
+| Istota's own mail: briefings, notifications, sign-in codes, invitations | `Istota <istota@example.com>` | None |
+| Written by the bot, to the user alone, at one or more of their own addresses | `Istota <istota@example.com>` | None |
+| Written by the bot, with anyone else on it, in Cc or Bcc too | `Istota <istota@example.com>` | The user's incoming address |
+| Written as the user, when they ask for that | `Alice Example <alice@example.com>` | None |
+| Written as the user, who has no address to send from | `Alice Example via Istota <istota@example.com>` | The user's incoming address |
+| From an alias | The address alone | None |
 
-- The user can ask for another address on a mail: their own, an alias or the bot's.
-- The name beside the user's address is the bot's. When the user asks for a mail written as them, their own display name stands there. This does not work with an alias.
-- A user with no address to send from, `send_as = "off"` included, can ask for a mail written as them too. It leaves from the bot's address as `Alice via Istota`, since every user shares that address. Its `Reply-To` is the user's own incoming address, `istota+alice@example.com` or `alice@example.com`, so that an answer is theirs. A `Reply-To` given for the mail stays as it is.
-- A user whose ID cannot be a short address, such as one with the name of the bot's mailbox, sends everything from the bot's address.
+- The incoming address is `alice@example.com` where the bot has a domain of its own, and `istota+alice@example.com` elsewhere. An answer sent there is the user's, also when it does not name the mail it answers. This does not depend on `send_as`. A `Reply-To` given for the mail stays as it is.
+- Somebody who writes a new mail to the bot's address, and not an answer, reaches no user in particular.
+- The bot's name never stands beside the user's address. Only a mail written as the user leaves from there, and `--from` with that address is refused without `--as-user`.
+- The user's name is the full name from their settings, or their display name when that is empty. A mail cannot be written as the user from an alias.
+- A user has no address to send from with `send_as = "off"`, or when their ID cannot be a short address, such as one with the name of the bot's mailbox.
 - The approval card and `!drafts` show the name and the address when a mail leaves from another address than the bot's, and when it is written as the user.
 - A user's mail can leave only from that user's address or from one of their aliases in use.
 - Mail from an alias carries no name beside the address. The answer to it is stored with the alias and starts nothing.
@@ -95,7 +109,7 @@ Setup and Admin > Configuration have a list of providers. Choosing one fills in 
 
 | Provider | Every address into one mailbox | A subdomain as the domain | Sending as other addresses | Know first |
 |---|---|---|---|---|
-| Your own server, such as Stalwart (`self_hosted`) | Yes | Yes | Depends on the server | You run its DNS and see to it that its mail is accepted elsewhere |
+| Your own server, such as Stalwart (`self_hosted`) | Yes | Yes | Depends on the server | You run its DNS and see to it that its mail is accepted elsewhere. Stalwart has to [index mail headers](../../how-to/connect/set-up-the-bot-mailbox.md#prepare-it-at-the-provider) |
 | Purelymail (`purelymail`) | Yes | Not known where the parent domain has its mail elsewhere | Not known | About 3,000 messages a day to addresses outside the account |
 | Migadu (`migadu`) | Yes | Not known | Yes, with Wildcard Sending | The daily limits count incoming mail, so spam uses them up |
 | Fastmail (`fastmail`) | Yes | Not known | Not known. Its help describes it for the web page only | Needs a plan with custom domains and app access |
@@ -116,7 +130,17 @@ In [catch-all mode](#catch-all-mode), mail from the bot's own domain and mail to
 
 **An address can come from the user's Nextcloud account.** This happens once, when Istota starts and finds a user in `config.toml` who is not in its database yet and has no address there. The address of the Nextcloud account with the same ID is then saved in the user's settings. The bot's account can read it only where it may see other accounts' addresses, and nothing is saved while Nextcloud gives no answer about a user who has no address in Istota either. An address that is another user's, or that two of these Nextcloud accounts have, is saved for nobody. The log then has a warning that names the users, and the address can be added in the settings of the user it belongs to. After that the settings alone count: a new address in Nextcloud changes nothing, and one the user removes stays removed.
 
-When a user asks the bot about its mailbox, it finds that user's mail and the mail that belongs to nobody. That is mail from a stranger to the bot's plain address. Newsletters in a briefing are taken from it too.
+Mail to the [shared address](#the-shared-address) is taken out before a sender is matched, so it starts no task whoever wrote it. An alias, a user's address or a thread that the mail names as well still decides.
+
+When a user asks the bot about its mailbox, it finds this mail:
+
+| Mail | Who can read it |
+|---|---|
+| That belongs to a user | That user |
+| To the shared address | Every user |
+| From a stranger to the bot's plain address | Admins |
+
+With one user and no admins file, that user is an admin. With several users and no admins file, nobody reads the third kind.
 
 Mail keeps the user it came in for. It stays theirs in the mailbox when they change their address or delete the thread's room, and so do later replies on that thread. Three kinds of mail are shown to nobody: mail of an account that was removed, also to an account made later with the same ID, mail to a plus address that names no user, and some delivery reports.
 
@@ -325,7 +349,7 @@ A sender can write a server's verdict into the mail themselves. The bot gets a v
 
 `pass` means that the server confirmed the domain in From (DMARC). It does not say which person there wrote the mail, nor that the domain is the one you think of. `fail`, `none` and `misaligned` mean that the domain was not confirmed. Other words mostly mean that the header gives no clear answer, and a note says so. Real mail can end there too, when it was forwarded or its domain has no DMARC policy.
 
-The headers of a mail that belongs to nobody can name the address it was delivered to, and every user can read such mail. A job that [answers one message](#watching-an-account) as a correspondent has neither option.
+The headers of a mail that belongs to nobody can name the address it was delivered to, and admins can read such mail. A job that [answers one message](#watching-an-account) as a correspondent has neither option.
 
 ## Mail the bot does not read
 
@@ -395,6 +419,7 @@ Stored mail stays in the mailbox, and the user can ask the bot to read it.
 | `email.sender_flags` | A user trusts a pattern, and flags are off |
 | `email.answer_unknown_senders_auth` | A user answers strangers, and flags are off |
 | `email.catch_all_trust` | A user trusts everybody |
+| `email.shared_address` | The shared address cannot be used, or a shared block or group briefing reads mail and there is none |
 | `email.alias_config` | In catch-all mode, something around it is not in place: where the domain's mail goes, a user ID or address that cannot work there, or a setting that is read as off |
 | `email.alias_recipient_header` | In catch-all mode, the last mails to aliases named them only in To or Cc |
 | `email.alias_volume` | In catch-all mode, an alias went over its hourly limit, or 1,000 mails in a day went to addresses not in use |

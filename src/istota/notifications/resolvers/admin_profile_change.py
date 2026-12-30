@@ -79,6 +79,7 @@ _PLAN_NAMED = 5
 # PROFILE_FIELDS`, plus the WhatsApp enrollment), in the order the body names them.
 PLAN_FIELDS = {
     "display_name": "display name",
+    "full_name": "full name",
     "timezone": "timezone",
     "language": "language",
     "document_languages": "document languages",

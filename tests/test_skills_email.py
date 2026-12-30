@@ -339,7 +339,7 @@ class TestCmdSend:
         assert msg["To"] == "alice@example.com"
         assert msg["From"] == "Istota <bot@test.com>"
         assert msg["Subject"] == "Hello"
-        assert msg["Reply-To"] is None
+        assert msg["Reply-To"] == "bot+alice@test.com"
         assert msg.get_content().strip() == "Test body"
         assert result == {
             "status": "ok", "message_id": msg["Message-ID"],

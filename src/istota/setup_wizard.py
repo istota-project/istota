@@ -1052,7 +1052,7 @@ def sender_match_lines(a: ContainerAnswers) -> tuple[str, ...]:
 
 #: `[email]`'s settings that nothing here asks for: a re-run writes them back
 #: as they were.
-EMAIL_KEPT = ("catchall_domain", "send_as", "alias")
+EMAIL_KEPT = ("catchall_domain", "send_as", "shared_address", "alias")
 #: Those that are about the domain of `bot_email`, so another one drops them.
 EMAIL_DOMAIN_KEPT = ("catchall_domain", "send_as")
 
@@ -1070,6 +1070,8 @@ def kept_email_settings(a: ContainerAnswers) -> dict:
     if not domain or domain != a.prior_mail_domain:
         for name in EMAIL_DOMAIN_KEPT:
             kept.pop(name, None)
+    if not domain:
+        kept.pop("shared_address", None)
     return kept
 
 

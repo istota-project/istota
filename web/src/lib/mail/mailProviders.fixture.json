@@ -22,6 +22,12 @@
         "catchall_only": false
       },
       {
+        "id": "search",
+        "text": "Let its search read mail headers, or the bot does not list every reply to its own mail. In Stalwart: Search, Email Indexing, add Email Headers to the fields to index. It counts for mail that arrives afterwards.",
+        "link": "",
+        "catchall_only": false
+      },
+      {
         "id": "spam",
         "text": "Turn off sorting into a spam folder for this mailbox where you can. Istota reads one folder, so when an expected mail is missing, look in the spam folder first.",
         "link": "",

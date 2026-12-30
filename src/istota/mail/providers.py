@@ -33,7 +33,7 @@ UNSET: dict[str, object] = {
 class Step:
     """One thing to do at the provider before Istota can use the mailbox."""
 
-    id: str  # domain, dns, mailbox, spam, catch_all or send_as
+    id: str  # domain, dns, mailbox, search, spam, catch_all or send_as
     text: str
     link: str = ""
     catchall_only: bool = False
@@ -85,6 +85,9 @@ PROVIDERS: tuple[MailProvider, ...] = (
                  "https://stalw.art/docs/server/dns/records/"),
             Step("mailbox", "Create one account for the bot, with a password or an app password for IMAP and SMTP.",
                  "https://stalw.art/docs/auth/accounts/user/"),
+            Step("search", "Let its search read mail headers, or the bot does not list every reply to its own mail. "
+                 "In Stalwart: Search, Email Indexing, add Email Headers to the fields to index. It counts for mail "
+                 "that arrives afterwards."),
             Step("spam", _SPAM),
             Step("catch_all", "Deliver every other address at the domain to that account. In Stalwart: set the "
                  "domain's catch-all address to the bot's.",

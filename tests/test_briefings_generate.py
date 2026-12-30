@@ -115,7 +115,7 @@ class TestAssembleBriefingInput:
 
         status, meta = edition()
         assert status == "complete" and meta["notes"] == []
-        assert meta["quiet"] == ["Newsletters: no shared newsletters in the last 12h"]
+        assert meta["quiet"] == ["Newsletters: no newsletters in the last 12h"]
 
         def down(**kw):
             raise OSError("down")
@@ -578,6 +578,7 @@ class TestNewsletterInlineLinks:
         import istota.briefings.sources.email as email_mod
 
         cfg = _config(tmp_path)
+        db.init_db(cfg.db_path)
         cfg.users["alice"].email_addresses = ["alice@x.com"]
         cfg.email.enabled = True
         cfg.email.imap_host = "imap.x"

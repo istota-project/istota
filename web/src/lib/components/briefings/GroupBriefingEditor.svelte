@@ -54,6 +54,7 @@
   import { briefingsRefreshNonce } from '$lib/stores/briefings';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import { getCurrentUser } from '$lib/userContext';
+  import { newsletterAddresses } from '$lib/mail/newsletterAddresses';
   import { waitForAnswer } from '$lib/waitForAnswer';
   import { formatDateTime } from '@minot/ui/dateFormat';
   import BlockBuilder from './BlockBuilder.svelte';
@@ -735,6 +736,7 @@
           allowSourceDisable={false}
           copiesAsIs
           userId={me}
+          newsletterAddresses={newsletterAddresses(identity.user.contact, { own: false })}
           fileOptions={resources.files}
           calendarOptions={resources.calendars}
           onChange={saveBlocks}

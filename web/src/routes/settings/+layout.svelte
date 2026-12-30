@@ -87,6 +87,7 @@
         next.outbound_approval = next.outbound_approval ?? '';
         next.answer_unknown_senders = next.answer_unknown_senders ?? '';
         next.correspondent_user_md = next.correspondent_user_md ?? '';
+        next.full_name = next.full_name ?? '';
         next.language = next.language ?? '';
         next.document_languages = next.document_languages ?? [];
       }
@@ -108,6 +109,7 @@
     try {
       const edited: Partial<UserProfile> = {
         display_name: profile.display_name,
+        full_name: profile.full_name ?? '',
         timezone: profile.timezone,
         language: profile.language ?? '',
         document_languages: profile.document_languages ?? [],

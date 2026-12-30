@@ -386,13 +386,13 @@ def test_group_markets_uses_system_identity_without_browser_profile(env, monkeyp
     browser.assert_not_called()
 
 
-def test_group_email_reads_the_shared_pool_under_the_system_identity(env, monkeypatch):
+def test_group_email_reads_the_shared_address_alone(env, monkeypatch):
     from istota.briefings.sources.group import gather_group_sources
     import istota.briefings.sources.email as email
     seen = []
 
     def pool(config, ctx):
-        seen.append((config, ctx.user_id, ctx.conn is not None))
+        seen.append((config, ctx.user_id, ctx.conn is not None, ctx.reads_bot_mail))
         return GatheredSource(kind="email", title="Newsletters", items=[{"subject": "POOL STORY"}])
 
     monkeypatch.setattr(email, "resolve", pool)
@@ -401,7 +401,7 @@ def test_group_email_reads_the_shared_pool_under_the_system_identity(env, monkey
     gathered = gather_group_sources(context(env, definition))
     assert gathered[0].items == [{"subject": "POOL STORY"}]
     assert seen == [({"mode": "senders", "senders": ["*@example.com"], "lookback_hours": 12},
-                     "__system__", True)]
+                     "__system__", True, False)]
 
 
 @pytest.mark.parametrize("config", [

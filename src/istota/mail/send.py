@@ -182,8 +182,11 @@ def _asked_from(
         return ownership.BOT, None
     refused = f"Mail cannot be sent from {address[:200]!r}"
     if config.email.send_as == "off":
+        own = ownership.domain_address(config.email, address) == (
+            f"{user_id.lower()}@{config.email.bot_domain}")
         return None, (
             f"{refused}: [email] send_as is off, so everything leaves from {config.email.bot_email}"
+            + (". To write as the user, pass --as-user and no --from" if own else "")
         )
     try:
         with db.get_db_if_present(config.db_path, conn) as c:
@@ -208,12 +211,23 @@ def _asked_from(
 
 
 def _user_reply_to(config: "Config", user_id: str) -> str | None:
-    """Where an answer to a mail written as ``user_id`` from the bot's address
-    comes in as theirs, or None where they have no such address."""
+    """Where an answer to ``user_id``'s mail from the bot's address comes in as
+    theirs, or None where they have no such address."""
     from istota.mail import ownership
     from istota.mail.support import per_user_address
 
     return ownership.domain_address(config.email, per_user_address(config, user_id))
+
+
+def _goes_to_others(config: "Config", user_id: str, mail: OutboundMail) -> bool:
+    """Whether ``mail`` has a recipient, Bcc included, who is not ``user_id``."""
+    from istota.mail.support import own_addresses
+
+    own = own_addresses(config, user_id)
+    return any(
+        address.strip().lower() not in own
+        for _, address in getaddresses([*mail.to, *mail.cc, *mail.bcc])
+    )
 
 
 def _is_probe(config: "Config", *, user_id: str, sender: Sender, mail: OutboundMail,
@@ -250,11 +264,13 @@ def _settled_sender(
     """The bot-box ``sender`` a mail leaves with, or why it may not.
 
     The seam writes the name, never a caller's: the bot's, or the user's own on
-    a mail written as them, and none beside an alias. Every user shares
-    ``bot_email``, so a mail written as one of them says "<user> via <bot>"
-    there, and answers go to an address that is theirs. From another address
-    than that one the seam also writes the address, as
-    `ownership.domain_address` reads it, and the envelope sender ``[email]
+    a mail written as them, and none beside an alias. The bot's name never
+    stands beside the user's address, so that address is refused on a mail not
+    written as them. Every user shares ``bot_email``: a mail written as one of
+    them says "<user> via <bot>" there, and an answer to that one, or to what
+    the bot wrote to anyone but the user, goes to an address that is theirs.
+    From another address than ``bot_email`` the seam also writes the address,
+    as `ownership.domain_address` reads it, and the envelope sender ``[email]
     send_as`` calls for.
     """
     from istota.mail import ownership
@@ -262,11 +278,13 @@ def _settled_sender(
     email = config.email
     given = sender.from_addr or (sender.email_config.bot_email if sender.email_config else "")
     user = config.users.get(user_id) if sender.as_user else None
-    name = (user.display_name or user_id) if user else config.bot_name
+    name = (user.full_name or user.display_name or user_id) if user else config.bot_name
     if (given == email.bot_email and bool(user) == sender.as_user
             and sender.envelope_from in (None, "", email.bot_email)):
         if user is None:
-            return _Settled(replace(sender, from_name=name))
+            answers = origin != "system" and _goes_to_others(config, user_id, mail)
+            return _Settled(replace(sender, from_name=name),
+                            reply_to=_user_reply_to(config, user_id) if answers else None)
         name = f"{name} via {config.bot_name or email.bot_local_part}"
         return _Settled(replace(sender, from_name=name), reply_to=_user_reply_to(config, user_id))
     if _is_probe(config, user_id=user_id, sender=sender, mail=mail, origin=origin,
@@ -281,6 +299,11 @@ def _settled_sender(
         refusal = "This mail cannot be written as the user: " + (
             "it leaves from an alias, which shows no name" if kind == ownership.ALIAS
             else "there is no such user"
+        )
+    if refusal is None and kind == ownership.USER and not sender.as_user:
+        refusal = (
+            f"{address} is the user's own address, and only a mail written as them leaves "
+            "from it. Pass --as-user when they asked for that, or leave out --from"
         )
     others = (mail.reply_to or "").lower().replace(address or "", "")
     if refusal is None and kind == ownership.ALIAS and f"@{email.bot_domain}" in others:

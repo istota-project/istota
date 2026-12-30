@@ -33,12 +33,15 @@ import secrets
 import sqlite3
 import unicodedata
 from collections.abc import Iterable
+from contextlib import closing
 from dataclasses import dataclass, fields
 from email.utils import getaddresses, parseaddr
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from istota.config import Config
 from istota.lib.head_tail import head_and_tail
+from istota.lib.sqlite_util import connect_read_only
 from istota.sandbox.user_scope import is_scopable_user_id
 
 if TYPE_CHECKING:
@@ -259,7 +262,9 @@ def _insert_alias(
             "bad_service", "a service is 1 to 64 lowercase letters, digits, underscores and hyphens")
 
     settings = config.email.alias
-    taken = {config.email.bot_local_part, *settings.reserved_local_parts}
+    taken = {
+        config.email.bot_local_part, config.email.shared_address, *settings.reserved_local_parts,
+    }
     taken.update(user.lower() for user in config.users)
     label = " ".join((label or "").split())[:LABEL_MAX_CHARS] or None
     limit = settings.max_aliases_per_user
@@ -293,6 +298,18 @@ def get_alias_by_address(conn: sqlite3.Connection, address: str) -> Alias | None
         f"SELECT {_ALIAS_COLUMNS} FROM email_aliases WHERE alias = ?", (address.strip().lower(),),
     ).fetchone()
     return Alias(*row) if row else None
+
+
+def is_alias_local_part(db_path: Path, local_part: str, domain: str) -> bool:
+    """Whether an alias, whatever its status, is ``local_part`` at ``domain``.
+    False when the database cannot say."""
+    if not Path(db_path).exists():
+        return False
+    try:
+        with closing(connect_read_only(db_path)) as conn:
+            return get_alias_by_address(conn, f"{local_part}@{domain}") is not None
+    except (sqlite3.Error, OSError):
+        return False
 
 
 def get_own_alias(conn: sqlite3.Connection, user_id: str, address: str) -> Alias | None:

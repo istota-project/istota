@@ -24,12 +24,14 @@ The mailbox needs:
 
 ## Prepare it at the provider
 
-Setup and Admin > Configuration have a list of [providers](../../reference/messaging/email.md#mail-providers). When you choose one, its steps are shown with links to its own help. Any other provider that gives you IMAP, SMTP and a password works too. An account there is not enough: these four steps come first. With a mailbox at an address that already works, or at Gmail, only the last two apply.
+Setup and Admin > Configuration have a list of [providers](../../reference/messaging/email.md#mail-providers). When you choose one, its steps are shown with links to its own help. Any other provider that gives you IMAP, SMTP and a password works too. An account there is not enough: these four steps come first. With a mailbox at an address that already works, or at Gmail, only steps 3 and 4 apply.
 
 1. Add your domain at the provider, and prove that it is yours.
 2. Publish the MX, SPF, DKIM and DMARC records it lists, where your domain's DNS is kept. For a domain that has mail already, do not change the MX. Use a subdomain, such as `bot.example.com`.
 3. Create one mailbox for the bot, with a password that IMAP and SMTP accept.
 4. Turn off sorting into a spam folder for this mailbox, where you can. Istota reads one folder. When an expected mail is missing, look in the spam folder first.
+
+On a Stalwart server, also let its search read mail headers: in its settings under Search, Email Indexing, add Email Headers to the fields to index. Istota searches the headers to list a user's own mail. Without them it misses some replies to mail that the bot sent, and mail that reached a user's address by Bcc. The setting counts for mail that arrives afterwards.
 
 If the install has a public name, setup suggests an address at that name for the bot. [What it looks at](../../reference/setup-questions.md#the-bots-address) is in the reference.
 
@@ -146,7 +148,7 @@ sudo istota-stack logs --since 30m
 - **"Error listing emails"** once a minute: the bot cannot read the mailbox. The rest of the line says why.
 - **No error, and no answer**: look for your mail with `sudo istota email list`. If it is there, the address you wrote from is probably in nobody's account. Istota ignores such mail, unless it went to a plus address. If it is not there, the mail server did not deliver it.
 - **You are asked about your own mail**: it did not pass the check. An alert says what was wrong. "No Authentication-Results header from" your `authserv_id` means that this is not the name your server writes.
-- **The plus address bounces**: the mail server does not deliver plus addresses. Turn that on there.
+- **The plus address bounces**: the mail server does not deliver plus addresses. Turn that on there. Answers to mail the bot sends to other people go to those addresses too.
 
 ## Give the bot a domain of its own
 
@@ -171,7 +173,7 @@ This is optional. With it, users have short addresses, such as `alice@bot.exampl
    The mailbox writes to itself, so this says nothing about whether mail from outside finds the domain. Write a mail to it from another account as well.
 
 6. Turn on `catchall_domain`, and submit. The page asks you to type `apply`.
-7. To have mail leave from the other addresses, set `send_as` to what the test found. With `header`, **the bot's address stays in the source of each mail**, where the recipient can find it. `full` changes that one too, but a server can still write the login name into the mail. The [reference](../../reference/messaging/email.md#sending-as-another-address) compares them.
+7. To let users have mail written as them from their own address, or answer from an alias, set `send_as` to what the test found. What the bot writes itself goes on leaving from its own address. With `header`, **the bot's address stays in the source of each mail**, where the recipient can find it. `full` changes that one too, but a server can still write the login name into the mail. The [reference](../../reference/messaging/email.md#sending-as-another-address) compares them.
 8. Run `sudo istota doctor`. The three rows that start with `email.alias` say whether the domain's mail comes here, and which users cannot have a short address.
 
 Tell your users their new address. The one with the plus goes on working.

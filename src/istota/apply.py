@@ -311,8 +311,29 @@ def _stored_user_ids(db_path: Path) -> set[str] | None:
         return None
 
 
+def _shared_address_problem(config, users: set[str]) -> list[dict]:
+    """A shared address that is a stored user's ID or an alias, which the
+    loader would drop. Refused here, before it is written."""
+    from istota.mail.aliases import is_alias_local_part
+
+    name = config.email.shared_address
+    if not name:
+        return []
+    if any(user_id.lower() == name for user_id in users):
+        holder = "a user's ID"
+    elif is_alias_local_part(config.db_path, name, config.email.bot_domain):
+        holder = "an alias of a user's"
+    else:
+        return []
+    return [{
+        "kind": "discarded", "path": ["email", "shared_address"],
+        "message": f"[email] shared_address={name} is {holder}; there would be no shared address",
+    }]
+
+
 def _user_address_problems(config, declared: Iterable[str]) -> list[dict]:
-    """Users whose own address catch-all mode cannot give them.
+    """Users who cannot have the address their id gives them, and a shared
+    address that is somebody's.
 
     `declared` are the plan's own. One the database does not hold would be
     created by it; without the database, nobody can be told from a new user,
@@ -320,7 +341,7 @@ def _user_address_problems(config, declared: Iterable[str]) -> list[dict]:
     """
     from istota.mail.ownership import taken_user_ids_warning, user_id_refusal
 
-    if not config.email.catchall_domain:
+    if not (config.email.catchall_domain or config.email.shared_address):
         return []
     declared = {*config.users, *declared}
     stored = _stored_user_ids(config.db_path)
@@ -330,6 +351,7 @@ def _user_address_problems(config, declared: Iterable[str]) -> list[dict]:
         for user_id in sorted(created)
         if (refusal := user_id_refusal(config.email, user_id))
     ]
+    problems += _shared_address_problem(config, (declared | (stored or set())) - created)
     warning = taken_user_ids_warning(config.email, (declared | (stored or set())) - created)
     if warning:
         problems.append({

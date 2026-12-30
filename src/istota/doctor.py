@@ -12444,6 +12444,70 @@ def check_email_alias_config(config: "Config", probe: bool) -> CheckResult:
     return CheckResult(name, OK, f"catch-all mode is on for {email.bot_domain}; {note}", scope=DEPLOYMENT)
 
 
+def check_email_shared_address(config: "Config", probe: bool) -> CheckResult:
+    """Whether what reads mail for everybody has an address to read.
+
+    A shared block or a group briefing with an email source finds nothing
+    without one, and a block goes on showing what it made last, so neither
+    says so itself.
+    """
+    import json
+    from contextlib import closing
+
+    from istota.mail.ownership import shared_mail_address
+
+    name = "email.shared_address"
+    if not config.email.enabled:
+        return CheckResult(name, SKIP, "email is disabled", scope=DEPLOYMENT)
+    address = shared_mail_address(config.email)
+    if address is not None:
+        return CheckResult(name, OK, f"every user can read mail to {address}", scope=DEPLOYMENT)
+
+    problems = []
+    table = _config_document(config).get("email")
+    written = table.get("shared_address") if isinstance(table, dict) else None
+    if written:
+        problems.append(f"[email] shared_address = {written!r} cannot be used, so there is no shared address")
+    readers = [
+        f"shared block {block.name!r}" for block in config.briefings.shared_blocks
+        if block.enabled and any(
+            isinstance(source, dict) and source.get("kind") == "email" for source in block.sources
+        )
+    ]
+    try:
+        if Path(config.db_path).is_file():
+            from istota.briefings.group_store import definition_sources
+
+            with closing(sqlite_util.connect_read_only(config.db_path)) as conn:
+                rows = conn.execute(
+                    "SELECT d.name, d.group_id, d.generation_mode, d.generation_json "
+                    "FROM group_briefing_configs d JOIN groups g ON g.group_id = d.group_id "
+                    "WHERE d.enabled = 1 AND d.deleted_at IS NULL AND d.admin_hold_at IS NULL "
+                    "AND g.archived_at IS NULL ORDER BY d.group_id, d.name"
+                ).fetchall()
+            readers += [
+                f"briefing {row[0]!r} of group {row[1]!r}" for row in rows
+                if any(source.get("kind") == "email" for source in definition_sources(
+                    {"generation_mode": row[2], "generation": json.loads(row[3])},
+                ))
+            ]
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        problems.append(f"the group briefings could not be read: {type(exc).__name__}")
+    if readers:
+        problems.append(
+            f"{', '.join(readers)} read(s) mail to the shared address, and there is none, so no "
+            "newsletter reaches them"
+        )
+    if not problems:
+        return CheckResult(name, OK, "there is no shared address, and nothing needs one", scope=DEPLOYMENT)
+    return CheckResult(
+        name, WARN, "; ".join(problems),
+        remedy="Set [email] shared_address on Admin > Configuration to a name that is not a user's ID, "
+               "an alias or the bot's own, and subscribe to the newsletters with that address.",
+        scope=DEPLOYMENT,
+    )
+
+
 def check_email_alias_recipient_header(config: "Config", probe: bool) -> CheckResult:
     """Which header the mail server names an alias in, going by the mail that came.
 
@@ -13749,6 +13813,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("email.sender_flags", check_email_sender_flags),
     ("email.catch_all_trust", check_email_catch_all_trust),
     ("email.answer_unknown_senders_auth", check_email_answer_unknown_senders_auth),
+    ("email.shared_address", check_email_shared_address),
     ("email.alias_config", check_email_alias_config),
     ("email.alias_recipient_header", check_email_alias_recipient_header),
     ("email.alias_volume", check_email_alias_volume),
@@ -13971,6 +14036,7 @@ CHECK_SCOPES: dict[str, str] = {
     "email.sender_flags": DEPLOYMENT,
     "email.catch_all_trust": DEPLOYMENT,
     "email.answer_unknown_senders_auth": DEPLOYMENT,
+    "email.shared_address": DEPLOYMENT,
     "email.alias_config": DEPLOYMENT,
     "email.alias_recipient_header": DEPLOYMENT,
     "email.alias_volume": DEPLOYMENT,

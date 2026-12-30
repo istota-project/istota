@@ -1567,8 +1567,8 @@ class TestAThreadRoomsMailIsItsHosts:
             assert row["user_id"] == HOST and row["thread_id"] == room
             owner = resolve_email_owner(config, conn, self._reply())
         assert owner == HOST
-        assert not owner_in_scope(owner, "all", "dora")
-        assert owner_in_scope(owner, "mine", HOST)
+        assert not owner_in_scope(owner, "all", "dora", reads_bot_mail=True)
+        assert owner_in_scope(owner, "mine", HOST, reads_bot_mail=False)
 
     def test_another_users_list_does_not_show_it(self, config, db_path, monkeypatch):
         from unittest.mock import MagicMock

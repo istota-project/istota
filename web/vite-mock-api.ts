@@ -331,7 +331,8 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
  * mode is off in all of those, so there is no Aliases card; it is on in `aliases`
  * (one of each kind, with the bell's notice of the first one's mail), `no-aliases`
  * and `aliases-fail`, where the list cannot be read. `aliases-header` and
- * `aliases-full` are `aliases` with that value of `[email] send_as`.
+ * `aliases-full` are `aliases` with that value of `[email] send_as`. The shared
+ * address is there in all but `no-mailbox` and `no-shared`.
  */
 const MOCK_MAIL = process.env.VITE_MOCK_MAIL ?? '';
 const MOCK_ALIASES = ['aliases', 'aliases-header', 'aliases-full'].includes(MOCK_MAIL);
@@ -518,7 +519,19 @@ const user = {
           ? 'carol@bot.example.com'
           : 'istota+carol@bot.example.com',
     talk: true,
-  } as { email: string | null; talk: boolean },
+    shared_address:
+      MOCK_MAIL === 'no-mailbox' || MOCK_MAIL === 'no-shared'
+        ? null
+        : /aliases/.test(MOCK_MAIL)
+          ? 'shared@bot.example.com'
+          : 'istota+shared@bot.example.com',
+    bot_address: MOCK_MAIL === 'no-mailbox' ? null : 'istota@bot.example.com',
+  } as {
+    email: string | null;
+    talk: boolean;
+    shared_address: string | null;
+    bot_address: string | null;
+  },
   // Present only when the instance runs [web] token_storage = "encrypted";
   // set to null to preview the "Not connected" card.
   nextcloud_token: {
@@ -8602,6 +8615,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
   if (!row) return undefined;
   const profile = (mockAdminUserProfiles[userId] ??= {
     display_name: row.display_name,
+    full_name: '',
     timezone: 'Europe/Warsaw',
     email_addresses: row.identity ? [row.identity.email] : [],
     trusted_email_senders: [],

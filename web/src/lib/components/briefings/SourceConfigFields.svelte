@@ -9,6 +9,7 @@
   import { latest } from '@minot/ui/ui/latest';
   import { daysAheadLabel, FEEDS_FAILED_MESSAGE } from './settings/briefingSettings';
   import {
+    Alert,
     AutocompleteInput,
     Button,
     Input,
@@ -32,6 +33,8 @@
     fileOptions?: string[];
     calendarOptions?: SelectOption[];
     emailAccounts?: EmailAccount[];
+    /** What an `email` source reads mail to; undefined says nothing about it. */
+    newsletterAddresses?: string[];
     ownerFixed?: boolean;
   }
 
@@ -47,6 +50,7 @@
     fileOptions = [],
     calendarOptions = [],
     emailAccounts = [],
+    newsletterAddresses,
     ownerFixed = false,
   }: Props = $props();
 
@@ -316,6 +320,13 @@
       </p>{/if}
   </Field>
 {:else if kind === 'email'}
+  {#if newsletterAddresses?.length}
+    <p class="caption">Reads mail sent to {newsletterAddresses.join(' and ')}.</p>
+  {:else if newsletterAddresses}
+    <Alert variant="warn">
+      This source finds nothing: there is no shared mail address. An admin can set one.
+    </Alert>
+  {/if}
   <Field label="Mode">
     <Select
       value={(config.mode as string) ?? 'shared'}

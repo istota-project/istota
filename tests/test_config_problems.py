@@ -153,6 +153,7 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "email.imap_security": "ssl",
     "email.provider": 7,
     "email.send_as": "always",
+    "email.shared_address": 7,
     "email.smtp_security": "ssl",
 }
 

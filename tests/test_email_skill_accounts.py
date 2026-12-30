@@ -58,7 +58,7 @@ def store(tmp_path, monkeypatch):
         accounts.set_password(conn, "alice", home.id, "imap", HOME_SECRET)
         accounts.set_password(conn, "bob", bobs.id, "imap", BOB_SECRET)
         conn.commit()
-    config = Config(db_path=path)
+    config = Config(db_path=path, admin_users={"alice"})
     config.email = AppEmailConfig(enabled=True, bot_email="bot@bot.example")
     monkeypatch.setattr("istota.config.load_config", lambda *a, **k: config)
     monkeypatch.setenv("ISTOTA_USER_ID", "alice")
