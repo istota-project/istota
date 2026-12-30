@@ -3410,6 +3410,8 @@ export interface UserProfile {
   correspondent_user_md_default?: boolean;
   // Read-only: what the stored value resolves to now.
   correspondent_user_md_effective?: boolean;
+  // Read-only: the account answers to somebody else, so its profile is on by default.
+  unmonitored?: boolean;
 }
 
 export interface WeakTurnOptions {

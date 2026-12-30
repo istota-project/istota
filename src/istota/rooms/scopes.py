@@ -278,27 +278,29 @@ def _correspondent_user_md(
     read here as the widening is, never the ``config.users`` snapshot. ``config``
     supplies only the install default; without it, or when the row cannot be
     read, the answer can only leave the profile out. So does a ``task`` whose
-    `_answered_unknown_turn` cannot be read."""
+    `_answered_unknown_turn`, or a user whose `keepers.is_kept`, cannot be read."""
     from istota.mail.correspondence import correspondent_loads_user_md
+    from istota.notifications.keepers import is_kept
     from istota.user_profiles import stored_correspondence_choices
 
     stored = ("", "") if conn is None else stored_correspondence_choices(conn, user_id)
     if stored is None:
         return False
-    answered = False
+    answered = unmonitored = False
     if conn is not None and task is not None:
         try:
+            unmonitored = is_kept(conn, config, user_id)
             answered = _answered_unknown_turn(conn, task)
         except Exception as exc:
             logger.warning(
-                "room_scopes: could not read whether task %s is in a thread "
-                "answering a stranger opened, leaving USER.md out: %s", task.id, exc,
+                "room_scopes: could not read who task %s answers, "
+                "leaving USER.md out: %s", task.id, exc,
             )
             return False
     answering, user_md = stored
     return correspondent_loads_user_md(
         config, answer_unknown_senders=answering, correspondent_user_md=user_md,
-        user_id=user_id, answered_unknown=answered,
+        user_id=user_id, answered_unknown=answered, unmonitored=unmonitored,
     )
 
 
