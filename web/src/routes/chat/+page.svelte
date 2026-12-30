@@ -241,11 +241,11 @@
   function draftsForRow(message: {
     role: string;
     taskId?: number | null;
-    aboutRoom?: { token: string } | null;
+    aboutRoom?: { token: string | null } | null;
   }) {
     if (readOnlyThread) return [];
     if (message.taskId == null) return [];
-    const note = message.role === 'system' && !!message.aboutRoom;
+    const note = message.role === 'system' && !!message.aboutRoom?.token;
     if (message.role !== 'assistant' && !note) return [];
     return draftsByTask.get(message.taskId) ?? [];
   }

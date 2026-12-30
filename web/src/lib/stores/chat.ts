@@ -3478,9 +3478,10 @@ function createSession(): ChatSession {
       deletable: m.deletable === false ? false : undefined,
       unstored: m.unstored === true ? true : undefined,
       taskGone: m.task_gone === true ? true : undefined,
-      aboutRoom: m.about_room?.token
-        ? { token: m.about_room.token, name: m.about_room.name ?? null }
-        : undefined,
+      aboutRoom:
+        m.about_room && (m.about_room.token || m.about_room.name)
+          ? { token: m.about_room.token ?? null, name: m.about_room.name ?? null }
+          : undefined,
       // An assistant row's own mail, or (on an email note) the thread row's,
       // which the server attaches under the note.
       mail: rowMail(m),

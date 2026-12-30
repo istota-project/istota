@@ -781,20 +781,21 @@
 {/snippet}
 
 <!-- The shared room a private reply is about (ISSUE-608). It opens that room
-     while the reader is in it; once they have left, it names nothing. -->
+     while the reader is in it; once they have left, it names nothing. A note
+     about an account's mail names the account and opens nothing. -->
 {#snippet aboutChip()}
   {#if message.aboutRoom}
-    {#if message.aboutRoom.name !== null && onOpenRoom}
+    {@const { token, name } = message.aboutRoom}
+    {#if token && name !== null && onOpenRoom}
       <Chip
         size="xs"
         class="room-chip about-chip"
         title="Open the room"
-        onclick={() => onOpenRoom?.(message.aboutRoom!.token)}
-        ><span class="truncate">re: {message.aboutRoom.name}</span></Chip
+        onclick={() => onOpenRoom?.(token)}><span class="truncate">re: {name}</span></Chip
       >
     {:else}
       <Badge tone="subtle" uppercase={false} class="room-chip about-chip"
-        ><span class="truncate">re: {message.aboutRoom.name ?? 'a room you left'}</span></Badge
+        ><span class="truncate">re: {name ?? 'a room you left'}</span></Badge
       >
     {/if}
   {/if}

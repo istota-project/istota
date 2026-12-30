@@ -838,6 +838,19 @@ describe('the chip on a private reply', () => {
     );
   });
 
+  it('names the account of a note that has no room to open', () => {
+    const { container } = render(Message, {
+      message: finished({ role: 'system', aboutRoom: { token: null, name: 'Front desk' } }),
+      onConfirm: noop,
+      onReject: noop,
+      onOpenRoom: vi.fn(),
+    });
+    expect(container.querySelector('button.about-chip')).toBeNull();
+    expect(container.querySelector('span.about-chip')?.textContent?.trim()).toBe('re: Front desk');
+    // In the bot's voice, as every note is.
+    expect(container.querySelector('.cmd-output')).toBeNull();
+  });
+
   it('renders no chip on an untagged row', () => {
     const { container } = render(Message, {
       message: finished({}),
