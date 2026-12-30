@@ -78,7 +78,8 @@ _TEMPLATES: tuple[Template, ...] = (
         id="draft.notice.from",
         english="It is sent from {address}.",
         note=("A line under any of these notices, when the email leaves from another address than "
-              "the assistant's usual one. {address} is that address, on the assistant's side."),
+              "the assistant's usual one. {address} is that address, on the assistant's side, "
+              "often with the sender's name before it."),
         safety=True,
     ),
     Template(

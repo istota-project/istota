@@ -1066,6 +1066,11 @@ CREATE TABLE IF NOT EXISTS outbound_drafts (
     -- The address at the bot's domain a bot-box draft leaves from; NULL =
     -- bot_email. Release asks again whether the user may send as it.
     from_addr TEXT,
+    -- The name shown beside from_addr on the approval card; NULL = none.
+    from_name TEXT,
+    -- 1 = written as the user, so release puts their name beside from_addr
+    -- where it otherwise puts the bot's.
+    as_user INTEGER NOT NULL DEFAULT 0,
     -- Decorative: `PRAGMA foreign_keys` is never enabled on this database, and
     -- `cleanup_old_tasks` prunes tasks at `task_retention_days` (7) while a
     -- draft is designed to outlive that, so `task_id` is *expected* to dangle.

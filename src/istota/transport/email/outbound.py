@@ -289,12 +289,12 @@ def _send_task_mail(
             task.id, result.reason,
         )
     elif isinstance(result, Held):
-        _announce_held(config, task, result, mail, from_addr)
+        _announce_held(config, task, result, mail)
     return result
 
 
 def _announce_held(
-    config: "Config", task: db.Task, held: Held, mail: OutboundMail, from_addr: str | None = None,
+    config: "Config", task: db.Task, held: Held, mail: OutboundMail,
 ) -> None:
     """What the delivery leg owes the user once the seam has held a mail."""
     from istota.mail import draft_answers
@@ -305,7 +305,7 @@ def _announce_held(
     )
     _announce_hold(
         config, task, to_addr=mail.to[0] if mail.to else "", subject=mail.subject,
-        draft_id=held.draft_id, notification=held.notification, from_addr=from_addr,
+        draft_id=held.draft_id, notification=held.notification, from_line=held.from_line,
     )
     # After the alert, as its own note: the alert's body is copied into the
     # bell, its mirrors and ntfy, so it never carries the link.
@@ -316,7 +316,7 @@ def _announce_hold(
     config: "Config", task: db.Task, *,
     to_addr: str, subject: str, draft_id: int,
     notification: "RaiseResult | None" = None,
-    from_addr: str | None = None,
+    from_line: str | None = None,
 ) -> None:
     """Tell the user their reply is waiting, at the moment it is held.
 
@@ -358,7 +358,7 @@ def _announce_hold(
             config, task.user_id,
             draft_source.title_for(to_addr) + ". " + draft_source.delivery_body_for(
                 subject, draft_id, draft_source.visible_recipients([to_addr]),
-                config=config, from_addr=from_addr,
+                config=config, from_line=from_line,
             ),
             purpose="alert",
         )

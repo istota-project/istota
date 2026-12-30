@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A mail domain for the bot.** An operator can give the bot a domain of its own, and Istota then receives all mail there. Users get short addresses such as `alice@bot.example.com`. It is off until you turn it on, and nobody else may have mail at the domain. See docs/how-to/connect/set-up-the-bot-mailbox.md.
 - **Email aliases.** On such an install, make a random address for each shop or newsletter in Settings > Email or by asking the bot, read what comes there, and turn it off when you no longer want it. Mail to an alias never starts a task. See docs/how-to/connect/use-an-email-alias.md.
-- **Mail from your own address.** With the new `[email] send_as`, the bot can write as your address at its domain, or as one of your aliases, and not only as itself. It is off by default, because the mail server has to allow it.
+- **Mail from your own address.** With the new `[email] send_as`, mail to other people leaves from your address at the bot's domain, so that what they send there later reaches you. Mail to you alone still comes from the bot. The bot's name stands beside the address, or yours when you ask for a mail written as you, and you can ask for an alias instead. It is off by default, because the mail server has to allow it.
 - **Help with the bot's mailbox.** Setup and Admin > Configuration know six mail providers, fill in their servers and list what to do there. Setup also suggests an address for the bot after a look at DNS. "Test the mail server", or `istota email probe`, says whether a server can be used for a domain of the bot's own.
 
 ### Changed

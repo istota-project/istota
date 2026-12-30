@@ -118,6 +118,21 @@ class DraftCorrupt(DraftError):
     """
 
 
+def named_address(address: str, name: str | None) -> str:
+    """A From line for a person to read: ``Name <address>``, on one line."""
+    name = " ".join((name or "").split())
+    return f"{name} <{address}>" if name else address
+
+
+def flat_from_line(from_line: str) -> str:
+    """A draft's ``from_line`` for a notice a surface renders as markdown: no
+    markup in the name, and the address, which the send seam checked, as it is."""
+    from istota.confirmations import flatten
+
+    name, bracket, address = from_line.rpartition(" <")
+    return named_address(address.removesuffix(">"), flatten(name)) if bracket else from_line
+
+
 @dataclass
 class OutboundDraft:
     id: int
@@ -153,11 +168,17 @@ class OutboundDraft:
     gmail_thread_id: str | None = None
     # The address at the bot's domain this leaves from; None for `bot_email`.
     from_addr: str | None = None
+    # The name beside it when the draft was held; None for an alias, which has
+    # none, and on a draft from before it was stored.
+    from_name: str | None = None
+    # Whether it is written as the user, whose name release then puts there.
+    as_user: bool = False
 
     @property
     def from_line(self) -> str | None:
-        """``Label (address)`` for an account draft, the address for one that
-        leaves the bot box under another, ``None`` for the bot box as itself.
+        """``Label (address)`` for an account draft, the name and address for
+        one that leaves the bot box under another, ``None`` for the bot box as
+        itself.
 
         Deleting an account discards its pending drafts, so an account draft
         with no account is one whose account went while it was being sent.
@@ -165,7 +186,7 @@ class OutboundDraft:
         if self.account_backend == GMAIL_BACKEND:
             return "your Gmail account"
         if self.account_id is None:
-            return self.from_addr
+            return named_address(self.from_addr, self.from_name) if self.from_addr else None
         # Both columns are NOT NULL, so NULL from the join means no row.
         if self.account_label is None:
             return "a mail account that has been removed"
@@ -302,6 +323,8 @@ def _row(row: sqlite3.Row) -> OutboundDraft:
         account_backend=row["account_backend"],
         gmail_thread_id=row["gmail_thread_id"],
         from_addr=row["from_addr"],
+        from_name=row["from_name"],
+        as_user=bool(row["as_user"]),
     )
 
 
@@ -327,6 +350,8 @@ def hold(
     account_backend: str | None = None,
     gmail_thread_id: str | None = None,
     from_addr: str | None = None,
+    from_name: str | None = None,
+    as_user: bool = False,
 ) -> int:
     """Record a held draft and return its id.
 
@@ -336,6 +361,8 @@ def hold(
     ``gmail_thread_id`` is the Gmail thread such a draft is released on.
     ``from_addr`` is the address a bot-box draft leaves from, ``None`` for
     ``bot_email``; the send seam settled it, and release asks again.
+    ``from_name`` is the name beside it, for the card, and ``as_user`` whether
+    it is the user's own: release takes the flag and fills in the name anew.
 
     Everything needed to send later is stored now. See the module docstring for
     why the threading headers in particular are snapshotted rather than
@@ -357,6 +384,8 @@ def hold(
         raise DraftError("a Gmail draft names no connected account row")
     if from_addr is not None and (account_id is not None or account_backend is not None):
         raise DraftError("an account's draft leaves from the account's own address")
+    if (from_name or as_user) and from_addr is None:
+        raise DraftError("only a draft with a From address of its own names who writes it")
     if gmail_thread_id is not None:
         from istota.mail.gmail_api import GMAIL_ID
         if account_backend != GMAIL_BACKEND:
@@ -371,8 +400,8 @@ def hold(
             to_addrs, cc_addrs, bcc_addrs,
             subject, body, html, in_reply_to, "references", reply_to,
             attachments, origin_target, hold_reason, account_id, account_backend,
-            gmail_thread_id, from_addr
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            gmail_thread_id, from_addr, from_name, as_user
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (
@@ -384,7 +413,7 @@ def hold(
             in_reply_to, references, reply_to,
             json.dumps(list(attachments or [])),
             origin_target, hold_reason or "", account_id, account_backend,
-            gmail_thread_id, from_addr,
+            gmail_thread_id, from_addr, from_name, 1 if as_user else 0,
         ),
     )
     return cursor.fetchone()[0]
@@ -395,7 +424,9 @@ def review_digest(draft: OutboundDraft) -> str:
 
     Every field that decides the mail is in it, Bcc and the account included,
     so a page's GET and its POST, and the release after them, compare the same
-    thing. `mail.draft_answers` re-exports it.
+    thing. `mail.draft_answers` re-exports it. The name beside ``from_addr`` is
+    as it was when the draft was held: release fills in the current one, so a
+    user or a bot renamed meanwhile goes out under the new name.
     """
     shown = {
         "to": list(draft.to_addrs),
@@ -414,6 +445,10 @@ def review_digest(draft: OutboundDraft) -> str:
         shown["gmail_thread_id"] = draft.gmail_thread_id
     if draft.from_addr is not None:
         shown["from_addr"] = draft.from_addr
+    if draft.from_name:
+        shown["from_name"] = draft.from_name
+    if draft.as_user:
+        shown["as_user"] = True
     encoded = json.dumps(shown, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -873,8 +908,8 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
 
     with db.get_db(config.db_path) as conn:
         current = conn.execute(
-            "SELECT user_id, account_id, account_backend, from_addr, status FROM outbound_drafts "
-            "WHERE id = ?",
+            "SELECT user_id, account_id, account_backend, from_addr, as_user, status "
+            "FROM outbound_drafts WHERE id = ?",
             (draft_id,),
         ).fetchone()
     account_id = current["account_id"] if current else None
@@ -901,7 +936,8 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
         if current is not None and current["from_addr"]:
             # The send seam asks again whether it may be: an alias can be
             # turned off while the draft waits.
-            sender = replace(sender, from_addr=current["from_addr"])
+            sender = replace(
+                sender, from_addr=current["from_addr"], as_user=bool(current["as_user"]))
     elif current["status"] == STATUS_PENDING:
         # The account may have been turned off, downgraded to read or lost
         # its password since the hold.

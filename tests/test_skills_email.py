@@ -316,7 +316,7 @@ class TestCmdSend:
             imap_host="", imap_port=993, imap_user="", imap_password="",
             smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
         )
-        args = MagicMock(account=None, send_from=None)
+        args = MagicMock(account=None, send_from=None, as_user=False)
         args.to = "alice@example.com"
         args.subject = "Hello"
         args.body = "Test body"
@@ -354,7 +354,7 @@ class TestCmdSend:
             imap_host="", imap_port=993, imap_user="", imap_password="",
             smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
         )
-        args = MagicMock(account=None, send_from=None)
+        args = MagicMock(account=None, send_from=None, as_user=False)
         args.to = "bob@example.com"
         args.subject = "Report"
         args.body = "<h1>Report</h1>"
@@ -378,7 +378,7 @@ class TestCmdSend:
         body_file = tmp_path / "body.html"
         body_file.write_text("<p>Hello from file</p>")
 
-        args = MagicMock(account=None, send_from=None)
+        args = MagicMock(account=None, send_from=None, as_user=False)
         args.to = "bob@example.com"
         args.subject = "File body"
         args.body = None
@@ -398,7 +398,7 @@ class TestCmdSend:
             imap_host="", imap_port=993, imap_user="", imap_password="",
             smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
         )
-        args = MagicMock(account=None, send_from=None)
+        args = MagicMock(account=None, send_from=None, as_user=False)
         args.to = "bob@example.com"
         args.subject = "Empty"
         args.body = None

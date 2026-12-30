@@ -54,30 +54,34 @@ def dedup_key(draft_id: int | str) -> str:
     return _common.object_dedup_key(OBJECT_TYPE, draft_id)
 
 
+def _flat_address(address: str | None) -> str:
+    """An address on one line without links or code. `flatten` would also take
+    an underscore out of it, and show one the mail does not go to."""
+    from istota.notifications.resolvers.task_alert import flatten_body
+
+    return " ".join(flatten_body(address).split())
+
+
 def title_for(to_addr: str) -> str:
     """The one-line label, from the recipient alone.
 
     One spelling, used by both producers and by the resolver, so the stored
     fallback text and the rendered title cannot drift apart.
     """
-    from istota.confirmations import flatten
-
-    who = flatten(to_addr or "") or "an unknown address"
+    who = _flat_address(to_addr) or "an unknown address"
     return f"Email reply to {who} is waiting for your approval"
 
 
 def sending_title_for(to_addr: str, *, in_progress: bool) -> str:
     """The title once the draft is approved and the wait for an answer is over."""
-    from istota.confirmations import flatten
-
-    who = flatten(to_addr or "") or "an unknown address"
+    who = _flat_address(to_addr) or "an unknown address"
     if in_progress:
         return f"Email reply to {who} is being sent"
     return f"Email reply to {who} may not have been sent"
 
 
 def body_for(subject: str | None, recipients: str = "", *,
-             from_addr: str | None = None, nothing_sent: bool = True) -> str:
+             from_line: str | None = None, nothing_sent: bool = True) -> str:
     """Subject and, where the caller can supply it, the whole recipient set.
 
     Recipients rather than the one address in the title, because the panel's
@@ -87,15 +91,17 @@ def body_for(subject: str | None, recipients: str = "", *,
     shape, as `commands._visible_recipients`: To and Cc by address, Bcc by count
     only, since a `!drafts` listing can be read by everyone in a Talk room and
     printing the blind list there would defeat the one property Bcc has.
-    ``from_addr`` is the address the mail leaves from when that is not the bot's
-    own: which of their addresses goes out is the user's to see.
+    ``from_line`` is the name and address the mail leaves from when that is not
+    the bot's own: which of their addresses goes out, and in whose name, is the
+    user's to see.
     """
     from istota.confirmations import flatten
+    from istota.mail.drafts import flat_from_line
 
     flat = flatten(subject or "")[:_SUBJECT_CHARS]
     parts = []
-    if from_addr:
-        parts.append(f"From: {flatten(from_addr)}.")
+    if from_line:
+        parts.append(f"From: {flat_from_line(from_line)}.")
     if recipients:
         parts.append(f"To: {recipients}.")
     parts.append(f"Subject: {flat}." if flat else "No subject.")
@@ -106,9 +112,7 @@ def body_for(subject: str | None, recipients: str = "", *,
 
 def visible_recipients(to_addrs, cc_addrs=(), bcc_addrs=()) -> str:
     """To + Cc by address, Bcc by count. See :func:`body_for`."""
-    from istota.confirmations import flatten
-
-    shown = [flatten(a) for a in [*(to_addrs or []), *(cc_addrs or [])]]
+    shown = [_flat_address(a) for a in [*(to_addrs or []), *(cc_addrs or [])]]
     text = ", ".join(a for a in shown if a) or "(no recipients)"
     if bcc_addrs:
         text += f" (+{len(bcc_addrs)} bcc)"
@@ -117,7 +121,7 @@ def visible_recipients(to_addrs, cc_addrs=(), bcc_addrs=()) -> str:
 
 def delivery_body_for(
     subject: str | None, draft_id: int, recipients: str = "", *, config=None,
-    from_addr: str | None = None,
+    from_line: str | None = None,
 ) -> str:
     """The stored body, which is also what the push says.
 
@@ -131,7 +135,7 @@ def delivery_body_for(
     (ISSUE-662), since the push can be a mail. The backfill has no config.
     """
     text = (
-        f"{body_for(subject, recipients, from_addr=from_addr)} Review it with `!drafts`, then "
+        f"{body_for(subject, recipients, from_line=from_line)} Review it with `!drafts`, then "
         f"`!drafts send {draft_id}` or `!drafts discard {draft_id}`."
     )
     if config is not None and config.email.enabled:
@@ -257,7 +261,7 @@ class OutboundDraftResolver:
             )
             body = body_for(draft.subject, visible_recipients(
                 draft.to_addrs, draft.cc_addrs, draft.bcc_addrs,
-            ), from_addr=draft.from_addr, nothing_sent=status != sending)
+            ), from_line=draft.from_line if draft.from_addr else None, nothing_sent=status != sending)
         elif status == sending:
             # The stored text says nothing was sent and names `!drafts` verbs
             # this state refuses.
