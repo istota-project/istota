@@ -1,7 +1,7 @@
 """Email on rooms, stage 1: a thread the bot starts is a room from the send.
 
-Every point that records a sent mail (`email send` / `email reply` through
-the deferred file, a task result, a released draft) puts the mail in its
+Every point that records a sent mail (`email send` / `email reply`, a task
+result, a released draft) puts the mail in its
 thread's room, so the first reply finds the room like any later one. A thread
 sent before that existed mints at its first reply, with the bot's mail as
 the room's first row.
@@ -20,6 +20,7 @@ from istota.scheduler_deferred import _process_deferred_sent_emails
 from istota.skills.email import Email, EmailEnvelope, cmd_send
 from istota.transport.email import threads
 from istota.transport.email.inbound import poll_emails
+from istota.transport.email.private_room import email_conversation_token
 from tests.support.mail_sends import capture_sends
 
 HOST = "carol"
@@ -67,26 +68,33 @@ def task(config):
 
 
 @pytest.fixture
-def deferred(tmp_path, monkeypatch, task):
+def deferred(config, tmp_path, monkeypatch, task):
     path = tmp_path / "deferred"
     path.mkdir()
     monkeypatch.setenv("ISTOTA_TASK_ID", str(task.id))
     monkeypatch.setenv("ISTOTA_USER_ID", HOST)
     monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(path))
+    # The skill proxy gives every CLI it runs the database.
+    monkeypatch.setenv("ISTOTA_DB_PATH", str(config.db_path))
     for key, value in {"SMTP_HOST": "smtp.test", "IMAP_HOST": "imap.test",
                        "IMAP_USER": "u", "IMAP_PASSWORD": "p", "SMTP_FROM": BOT}.items():
         monkeypatch.setenv(key, value)
     return path
 
 
-def _send(config, task, deferred, *, to, cc=None, subject="Saturday",
-          body="Are you free on Saturday?", html=False):
-    """`email send` in the sandbox, then the scheduler's replay of its file."""
+def _skill_send(*, to, cc=None, subject="Saturday", body="Are you free on Saturday?",
+                html=False):
+    """`email send` alone, as the skill proxy runs it while the task runs."""
     args = SimpleNamespace(to=to, subject=subject, body=body, body_file=None,
                            html=html, cc=cc, bcc=None, attach=None, reply_to=None)
     with patch("istota.skills.email._send_smtp", return_value="saved"), \
          patch("istota.skills.email._generate_message_id", return_value=SENT):
         assert cmd_send(args)["status"] == "ok"
+
+
+def _send(config, task, deferred, **mail):
+    """`email send`, then the scheduler's drain once the task has ended."""
+    _skill_send(**mail)
     _process_deferred_sent_emails(config, task, deferred)
 
 
@@ -136,6 +144,96 @@ def _messages(config, token):
     for row in rows:
         row["outgoing_mail"] = json.loads(row["outgoing_mail"]) if row["outgoing_mail"] else None
     return rows
+
+
+class TestASendIsRecordedWhenItIsMade:
+    """ISSUE-1625: the record used to wait for the sending task to end, so a
+    mail answered before that sorted below its own reply, stamped with the
+    task's completion time."""
+
+    def _backdate(self, config, seconds):
+        """The mail went out ``seconds`` ago; the task is still running."""
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE messages SET created_at = datetime('now', ?)",
+                         (f"-{seconds} seconds",))
+
+    def _private_room(self, config):
+        _poll(config, sender=HOST_ADDR, message_id="<first@test.com>", subject="Hello")
+        return _room(config, email_conversation_token(HOST))
+
+    def test_the_users_quick_reply_sorts_below_the_mail_it_answers(
+        self, config, task, deferred,
+    ):
+        room = self._private_room(config)
+        before = len(_messages(config, room))
+        _skill_send(to=HOST_ADDR)
+        self._backdate(config, 60)
+        _poll(config, sender=HOST_ADDR, message_id="<quick@test.com>", references=SENT,
+              body="Hey, progress.")
+        _process_deferred_sent_emails(config, task, deferred)
+
+        by_id = _messages(config, room)[before:]
+        by_time = _rows(config, "SELECT role FROM messages WHERE room_token = ? "
+                        "ORDER BY created_at, id", (room,))[before:]
+        assert [r["role"] for r in by_id] == ["assistant", "user"]
+        assert [r["role"] for r in by_time] == ["assistant", "user"]
+        assert len(_rows(config, "SELECT id FROM sent_emails")) == 1
+
+    def test_a_correspondents_quick_reply_finds_the_thread(self, config, task, deferred):
+        _skill_send(to=ANA)
+        token = _room(config)
+        assert token is not None
+
+        (task_id,) = _poll(config, sender=ANA, message_id="<a1@ext.example>", references=SENT)
+        _process_deferred_sent_emails(config, task, deferred)
+
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, task_id).conversation_token == token
+        assert [m["role"] for m in _messages(config, token)] == ["assistant", "user"]
+        assert len(_rows(config, "SELECT id FROM sent_emails")) == 1
+
+    def test_a_private_email_turns_own_send_adds_no_row_beside_its_answer(
+        self, config, deferred, monkeypatch,
+    ):
+        """The answer is not stored yet when the task sends, so the row it
+        would double is recognised by the task's question."""
+        (turn,) = _poll(config, sender=HOST_ADDR, message_id="<first@test.com>")
+        room = _room(config, email_conversation_token(HOST))
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(turn))
+        before = _messages(config, room)
+        _skill_send(to=HOST_ADDR)
+        assert _messages(config, room) == before
+        assert len(_rows(config, "SELECT id FROM sent_emails")) == 1
+
+    @pytest.mark.parametrize("source_type", ["subtask", "scheduled"])
+    def test_a_task_with_no_question_in_the_room_shows_its_mail(
+        self, config, deferred, monkeypatch, source_type,
+    ):
+        room = self._private_room(config)
+        with db.get_db(config.db_path) as conn:
+            job = db.create_task(conn, prompt="report", user_id=HOST, source_type=source_type,
+                                 conversation_token=room)
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(job))
+        before = len(_messages(config, room))
+        _skill_send(to=HOST_ADDR, body="the report")
+        assert [m["body"] for m in _messages(config, room)[before:]] == ["the report"]
+
+    def test_a_send_with_no_config_is_recorded_whole_by_the_replay(
+        self, config, task, deferred,
+    ):
+        """The row and the room together, or neither."""
+        def broken():
+            raise RuntimeError("no config")
+
+        from istota.skills.email import _write_deferred_sent_email
+
+        with patch("istota.config.load_config", broken):
+            _write_deferred_sent_email(SENT, ANA, "Saturday", body="Free?")
+        assert _rows(config, "SELECT id FROM sent_emails") == []
+
+        _process_deferred_sent_emails(config, task, deferred)
+        assert len(_rows(config, "SELECT id FROM sent_emails")) == 1
+        assert _room(config) is not None
 
 
 class TestASendMintsTheRoom:

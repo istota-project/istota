@@ -682,6 +682,14 @@ def _bound_room(conn, ids: list[str]) -> ThreadRoom | None:
     return None
 
 
+def sent_thread_room(conn, *, user_id: str, message_id: str) -> ThreadRoom | None:
+    """The room a mail ``user_id`` sent was given when it was recorded, or None."""
+    room = _bound_room(conn, parse_message_ids(message_id))
+    if room is None or room.deleted or room.host != user_id:
+        return None
+    return room
+
+
 def _stored_for_someone_else(conn, ids: list[str], user_id: str) -> bool:
     """Whether any of ``ids`` is a mail stored for another user."""
     marks = ",".join("?" * len(ids))
@@ -702,14 +710,18 @@ def _record_in_private_room(
 ) -> None:
     """Mail the bot sent to the user alone, as a row of their private email
     room once it exists, like a push into a phone room. Never mints. Not when
-    the sending task's answer is a row there already: the scheduler stores a
-    room turn's answer before it is mailed."""
+    the task's question or answer is a row there: its answer is what the room
+    shows, and a mail sent mid-turn comes before that is stored. A job or a
+    subtask of the room has neither, and its mail is shown."""
     from ..routing import private_surface_room
 
     room = private_surface_room(conn, SURFACE, user_id)
     if room is None:
         return
-    if task_id is not None and db.get_turn_message_id(conn, room, task_id) is not None:
+    if task_id is not None and any(
+        db.get_turn_message_id(conn, room, task_id, role) is not None
+        for role in ("user", "assistant")
+    ):
         return
     record_sent_mail(conn, room, to=to, cc=cc, subject=subject, body=body,
                      markdown=markdown)
@@ -1381,6 +1393,7 @@ __all__ = [
     "reply_all",
     "resolve_thread",
     "retried_tasks",
+    "sent_thread_room",
     "speaking_user",
     "switched_off_threads",
     "thread_message_ids",

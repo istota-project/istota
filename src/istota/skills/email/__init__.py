@@ -4129,15 +4129,12 @@ def _record_sent_email_direct(
     in_reply_to: str | None = None, references: str | None = None,
     body: str | None = None, markdown: bool = False,
     own_send_address: str | None = None,
-) -> None:
-    """Record the sent email straight into the framework DB.
+) -> bool:
+    """Record the sent email straight into the framework DB. Whether it did.
 
-    The fallback for an unsandboxed caller with no deferred dir. The other
-    skill-CLI DB-write deferrers (``kv``, ``health``, ``memory_search``) all
-    return False so their caller writes directly; this one just returned, so a
-    send from such a context recorded nothing while still reporting success,
-    and the correspondent's reply had no ``sent_emails`` row to thread against
-    (ISSUE-233).
+    At the send and not at the end of the task: a reply can arrive while the
+    task still runs, and it needs this row and the thread's room to be there,
+    and to sort below the mail it answers (ISSUE-1625).
 
     Identity comes from the task row, never from the env — the same rule the
     deferred replay follows. No task row means no attribution, so nothing is
@@ -4154,7 +4151,7 @@ def _record_sent_email_direct(
     # would create a 0-byte one as a side effect of a function that is only
     # supposed to record.
     if not db_path or not Path(db_path).exists():
-        return
+        return False
 
     try:
         from ... import db
@@ -4162,6 +4159,8 @@ def _record_sent_email_direct(
         from ...transport import routing
         from ...transport.email import threads
 
+        # Before the transaction, so that no write lock is held over the load.
+        app_config = load_config()
         with db.get_db(db_path) as conn:
             task = db.get_task(conn, int(task_id))
             if task is None:
@@ -4169,7 +4168,7 @@ def _record_sent_email_direct(
                     "sent-email tracking: task %s not found, not recording %s",
                     task_id, message_id,
                 )
-                return
+                return False
             # The task row is the identity, but the env chose which row. They
             # always agree on every daemon path; a disagreement means the env
             # is not describing this task, so refuse rather than attribute a
@@ -4180,7 +4179,7 @@ def _record_sent_email_direct(
                     "sent-email tracking: task %s belongs to another user, "
                     "not recording %s", task_id, message_id,
                 )
-                return
+                return False
             db.record_sent_email(
                 conn,
                 user_id=task.user_id,
@@ -4194,11 +4193,6 @@ def _record_sent_email_direct(
                 talk_delivery_token=task.talk_delivery_token,
                 origin_target=routing.origin_descriptor(task, conn),
             )
-            try:
-                app_config = load_config()
-            except Exception as e:  # noqa: BLE001 — the row above is kept
-                logger.warning("sent-email tracking: no config for the thread room: %s", e)
-                return
             sent_to = to if to is not None else [to_addr]
             room = threads.register_sent_thread(
                 conn, app_config, user_id=task.user_id, message_id=message_id,
@@ -4221,6 +4215,8 @@ def _record_sent_email_direct(
                     )
     except Exception as e:  # noqa: BLE001 — the send already happened
         logger.warning("sent-email tracking: direct write failed: %s", e)
+        return False
+    return True
 
 
 def _write_deferred_sent_email(
@@ -4241,9 +4237,10 @@ def _write_deferred_sent_email(
     the thread only on the send seam's own record of the send, and after
     working it out again from the task row.
 
-    Prefers the deferred file (the only route out of the sandbox, where the
-    framework DB is read-only) and falls back to a direct DB write when no
-    deferred dir is configured.
+    The record is written now (:func:`_record_sent_email_direct`). The deferred
+    file is for what is left to the end of the task: the ``own_send`` grant,
+    which a task that fails must not get, and a send the database refused.
+    The replay records nothing twice.
     """
     task_id = os.environ.get("ISTOTA_TASK_ID", "")
     deferred_dir = os.environ.get("ISTOTA_DEFERRED_DIR", "")
@@ -4251,12 +4248,12 @@ def _write_deferred_sent_email(
         return  # Not running inside a task — nothing to attribute the row to
     cc = list(cc or [])
     recipients = ", ".join([to_addr, *cc])
-    if not deferred_dir:
-        _record_sent_email_direct(
-            task_id, message_id, recipients, subject, to=[to_addr], cc=cc,
-            in_reply_to=in_reply_to, references=references, body=body,
-            markdown=markdown, own_send_address=own_send_address,
-        )
+    recorded = _record_sent_email_direct(
+        task_id, message_id, recipients, subject, to=[to_addr], cc=cc,
+        in_reply_to=in_reply_to, references=references, body=body,
+        markdown=markdown, own_send_address=None if deferred_dir else own_send_address,
+    )
+    if not deferred_dir or (recorded and not own_send_address):
         return
 
     conversation_token = os.environ.get("ISTOTA_CONVERSATION_TOKEN", "") or None

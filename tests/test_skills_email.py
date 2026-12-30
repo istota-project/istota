@@ -605,11 +605,9 @@ class TestWriteDeferredSentEmail:
         assert data[0]["message_id"] == "<msg@x>"
 
 
-class TestWriteSentEmailDirectFallback:
-    """ISSUE-233: every other deferred-op writer falls back to a direct DB
-    write when no deferred dir is configured. This one returned silently, so a
-    send from an unsandboxed context recorded nothing and the correspondent's
-    reply had no ``sent_emails`` row to thread back against."""
+class TestTheSendIsRecordedDirectly:
+    """The row a correspondent's reply threads back against is written into
+    the database at the send, deferred dir or not (ISSUE-233, ISSUE-1625)."""
 
     @pytest.fixture
     def task_db(self, tmp_path):
@@ -703,9 +701,9 @@ class TestWriteSentEmailDirectFallback:
         assert found is not None
         assert found.task_id == task_id
 
-    def test_deferred_dir_still_wins(self, task_db, tmp_path):
-        """When a deferred dir is configured the file is the only writer — a
-        direct write as well would double-record on replay."""
+    def test_a_deferred_dir_does_not_put_the_record_off(self, task_db, tmp_path):
+        """ISSUE-1625: a reply can arrive before the task ends, so the row is
+        written at the send, and no file is left to record it again."""
         path, task_id = task_db
         deferred = tmp_path / "deferred"
         deferred.mkdir()
@@ -718,8 +716,25 @@ class TestWriteSentEmailDirectFallback:
         with patch.dict("os.environ", env, clear=True):
             _write_deferred_sent_email("<msg@x>", "vendor@example.com", "Invoice")
 
-        assert (deferred / f"task_{task_id}_sent_emails.json").exists()
-        assert self._rows(path) == []
+        assert [r["message_id"] for r in self._rows(path)] == ["<msg@x>"]
+        assert list(deferred.iterdir()) == []
+
+    def test_a_send_the_database_refused_is_left_for_the_replay(self, tmp_path):
+        broken = tmp_path / "istota.db"
+        broken.write_text("this is not a sqlite file")
+        deferred = tmp_path / "deferred"
+        deferred.mkdir()
+        env = {
+            "ISTOTA_TASK_ID": "1",
+            "ISTOTA_DEFERRED_DIR": str(deferred),
+            "ISTOTA_DB_PATH": str(broken),
+            "ISTOTA_USER_ID": "alice",
+        }
+        with patch.dict("os.environ", env, clear=True):
+            _write_deferred_sent_email("<msg@x>", "vendor@example.com", "Invoice")
+
+        (entry,) = json.loads((deferred / "task_1_sent_emails.json").read_text())
+        assert entry["message_id"] == "<msg@x>"
 
     def test_no_task_id_is_still_a_noop(self, task_db):
         """An ad-hoc CLI send outside any task has nothing to attribute the row

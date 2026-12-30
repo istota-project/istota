@@ -208,7 +208,7 @@ No database is reachable in the sandbox: the last mounts cover the framework dat
 | File | Handler | Purpose |
 |---|---|---|
 | `task_{id}_subtasks.json` | `_process_deferred_subtasks` | Subtask creation (admin-only, depth- and rate-capped) |
-| `task_{id}_sent_emails.json` | `_process_deferred_sent_emails` | Outbound email tracking: threading replies onto the bot's sends |
+| `task_{id}_sent_emails.json` | `_process_deferred_sent_emails` | What is left of a send, which the `email` skill records in the database as it makes it: the `own_send` grant, which waits for the task to succeed, and a record that could not be written then |
 | `task_{id}_mail_grants.json` | `_process_deferred_mail_grants` | Grants on a Gmail thread for the one address a fresh Gmail send named (`own_send` only). Each entry applies only when the send seam's own record of this task's send matches it and Gmail is still connected |
 | `task_{id}_kv_ops.json` | `_process_deferred_kv_ops` | KV store set/delete operations |
 | `task_{id}_kg_ops.json` | `_process_deferred_kg_ops` | Knowledge-graph fact add/invalidate/delete (per-op commit) |
