@@ -1720,6 +1720,30 @@ def _subparser_for(verb: str) -> argparse.ArgumentParser:
     raise AssertionError("devbox parser declares no subcommands")
 
 
+class TestTheSkillsStateTheLimits:
+    """Inside the container `nproc` and `free` show the host, so a task knows
+    the box's size only from what the two skills say."""
+
+    @pytest.mark.parametrize("skill", ["devbox", "developer"])
+    def test_the_numbers_are_the_shipped_defaults(self, skill):
+        from istota.config import DevboxConfig
+
+        limits = DevboxConfig()
+        body = (_SKILL_DIR.parent / skill / "skill.md").read_text()
+        assert limits.mem_limit.endswith("g")
+        assert (
+            f"{limits.mem_limit[:-1]} GB of memory, {limits.cpus:g} CPUs "
+            f"and {limits.pids_limit} processes"
+        ) in body
+
+    def test_the_worker_cap_is_an_argument(self):
+        """A shim sends its argv and no environment, so a cap written in front
+        of `uv` never reaches the container."""
+        body = (_SKILL_DIR.parent / "developer" / "skill.md").read_text()
+        assert "uv run env PYTEST_XDIST_AUTO_NUM_WORKERS=2 pytest" in body
+        assert "PYTEST_XDIST_AUTO_NUM_WORKERS=2 uv run" not in body
+
+
 class TestDocumentedCommandsMatchTheCLI:
     """ISSUE-284: `skill.md` listed `reset` with no `--yes`, which the CLI
     refuses. The model read the doc, ran the documented form, got an error and

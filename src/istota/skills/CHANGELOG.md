@@ -1,5 +1,9 @@
 # Skills Changelog
 
+## 2026-12-30
+- The `devbox` skill says how big the container is: normally 4 GB of memory, 2 CPUs and 512 processes, shared by all your builds. `nproc` and `free` show the host instead. Read the real limits with the command in the skill before heavy work, set `-j2` or the like yourself, and say so when something cannot fit. Exit 137 or `Killed` usually means it ran out of memory
+- To cap a test suite's workers, run `uv run env PYTEST_XDIST_AUTO_NUM_WORKERS=2 pytest`. A variable set in front of `uv run` does not reach a build that runs in the container
+
 ## 2026-12-29
 - `istota-skill email alias new --service SLUG` makes a random address for one shop, site or newsletter, on an install whose bot has a mail domain of its own; elsewhere it answers `catchall_off`. `alias list`, `alias inbox`, `alias reply` and `alias revoke` do the rest. Mail to an alias starts no task and is in no `list`, `search` or `read`, so look with `alias inbox` when the user asks what came
 - `istota-skill email send --from ADDRESS` writes as one of the user's aliases, or as their own address at the bot's domain. Use it only when the recipient knows the user by that address. On `from_not_allowed` nothing was sent: say so, and do not send it as the bot instead

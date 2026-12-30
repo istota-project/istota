@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Builds that are too big for a devbox.** The bot now knows how much memory, how many CPUs and how many processes a devbox has. It limits its test and build workers to fit, and tells you when something needs a bigger box.
 - **Order of messages in an email room.** A mail the bot sends while working on something else is now shown at the time it was sent. A quick reply to it used to appear above it. A quick reply from somebody else now also finds its thread.
 - **Approvals under the bell.** The bell shows exactly what the approval card in the chat shows, with its paragraphs and formatting, not the end of the whole answer as raw text. Its buttons are now called Approve and Decline too.
 - **Group notes in Talk and WhatsApp rooms.** Adding a member of the group to a conversation no longer turns the group's notes and files off until that person writes something. While Talk reports a changed member list that cannot be read, they are left out.
