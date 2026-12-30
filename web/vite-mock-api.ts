@@ -8241,11 +8241,11 @@ mockNotifications.unshift(
       dismissible: null,
     }),
     mockKeptRow(153, 'frontdesk', 15, {
-      title: 'A note about mail',
+      title: 'School Office, office@school.example.com, wrote to Front desk',
       body: `School Office, office@school.example.com, wrote to Front desk.\n\nReply waiting for your approval.\n\nThey ask about a class visit. I offered three mornings in May.\n\n${MOCK_KEPT_QUOTE}`,
     }),
     mockKeptRow(154, 'frontdesk', 20, {
-      title: 'Mail to Front desk, no action taken',
+      title: 'Print Shop, offers@print.example.com, wrote to Front desk, no action taken',
       body: 'Print Shop, offers@print.example.com, wrote to Front desk.\n\nNo reply sent.\n\nAn offer for leaflets. Nothing to do.\n\n> 500 leaflets, folded, from 49.',
       quiet: true,
     }),

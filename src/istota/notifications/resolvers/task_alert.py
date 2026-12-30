@@ -534,6 +534,9 @@ def write(
     )
 
 
+_MAIL_TITLE_CHARS = 200
+
+
 def write_mail_note(
     conn: "sqlite3.Connection", account_id: str, *, task_id: int, label: str, body: str,
     quiet: bool = False, push: bool = True,
@@ -549,6 +552,17 @@ def write_mail_note(
         title=title, body=body, severity="info",
         params={"alert_type": "mail_note", "task_id": task_id}, push=push and not quiet,
     ), PRIVATE_NOTE_POINTER)
+
+
+def mail_note_title(row: "NotificationRow") -> str | None:
+    """A mail note named by who wrote, for the signed-in list, where a fixed
+    title would make every note look alike. None for any other row. The stored
+    title is what a push carries, and stays fixed."""
+    quiet = row.dedup_key.startswith(QUIET_PREFIX)
+    if not quiet and not row.dedup_key.startswith("mail-note:"):
+        return None
+    who = row.body.partition("\n")[0].rstrip(".")[:_MAIL_TITLE_CHARS]
+    return f"{who}, no action taken" if quiet and who else who or None
 
 
 def write_mail_failed(

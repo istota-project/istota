@@ -414,6 +414,10 @@ def view_for_keeper(
     last action that way says where it can be opened, and can be dismissed.
     One that keeps an answer shows the whole of what is being answered.
     """
+    from istota.notifications.resolvers import task_alert
+
+    if row.source == task_alert.SOURCE:
+        view = replace(view, title=task_alert.mail_note_title(row) or view.title)
     allowed = tuple(
         action for action in view.actions
         if action.method == "POST" and _ANSWERS.match(action.endpoint or "")

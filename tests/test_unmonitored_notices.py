@@ -955,6 +955,22 @@ def _on_whatsapp(config, monkeypatch, *users, ok=True):
     return sent
 
 
+class TestTheTitleOfANote:
+    @pytest.mark.parametrize("result,ending", [("NOTE: call her.", ""), ("NO_ACTION: thanks", ", no action taken")])
+    async def test_the_list_names_the_sender_and_the_push_does_not(
+        self, mailbox, sign_in, pushes, phones, result, ending,
+    ):
+        task_id = await asyncio.to_thread(_mail, mailbox, result=result, mailed=None)
+        row, = await (await sign_in("alice")).rows()
+        assert row["title"] == f"Vera, vera@visitor.example, wrote to {LABEL}{ending}"
+        with db.get_db(_db_path()) as conn:
+            stored = conn.execute("SELECT title FROM notifications WHERE dedup_key LIKE ?",
+                                  (f"mail-%:{task_id}",)).fetchone()["title"]
+        assert "Vera" not in stored
+        await asyncio.to_thread(_sweep, mailbox)
+        assert "Vera" not in str(pushes) + str(phones)
+
+
 class TestWhereANoteAboutMailGoes:
     def _announced_once(self, pushes, phones, config, *users):
         """One pointer for each reader on each of the two senders, and none of the mail."""
