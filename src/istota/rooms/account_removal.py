@@ -26,7 +26,8 @@ def leave_every_room(conn: sqlite3.Connection, user_id: str) -> None:
     """End ``user_id``'s membership of every room, in the caller's transaction.
 
     Also: their host seat anywhere (sticky, so a re-created account added
-    back to a room is a member and never the old host) and their per-user
+    back to a room is a member and never the old host), an open offer to hand
+    a room to its group, which would count again if they hosted it, and their per-user
     room state (read markers, hides, stars). Their present participant rows
     on other surfaces (Talk, WhatsApp, email) stay: they record who is on
     that surface, which a removal here does not change.
@@ -48,6 +49,7 @@ def leave_every_room(conn: sqlite3.Connection, user_id: str) -> None:
         "SELECT room_token FROM room_policy WHERE host_user_id = ?", (user_id,),
     ).fetchall():
         room_policy.lose_host(conn, row["room_token"], user_id)
+    conn.execute("UPDATE rooms SET run_offered_by = NULL WHERE run_offered_by = ?", (user_id,))
     # A room with no policy row yet would fix its host when first asked,
     # preferring the creator, so a re-created account added back would take
     # it. Fix it now, with the creator gone; a room nobody is left in needs none.

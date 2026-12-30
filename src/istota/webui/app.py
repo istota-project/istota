@@ -22058,7 +22058,7 @@ def _user_talk_rooms(user_id: str) -> list[dict]:
             # the save would refuse (`_refuse_shared_destination`).
             shared = {
                 t for t in {*refs, *(t for _, t in channels)}
-                if (room := _talk_ref_room(conn, t)) and db.room_is_shared(conn, room)
+                if (room := _talk_ref_room(conn, t)) and db.others_read_room(conn, room)
             }
     except Exception as e:
         logger.warning("talk room lookup failed for user %s: %s", user_id, e)
@@ -22149,7 +22149,7 @@ def _user_web_rooms(user_id: str) -> list[dict]:
                     "name": db.room_display_name(room, r) or r.token,
                     "default": r.token == default_token,
                     # The predicate delivery refuses on, so a Talk guest counts.
-                    "shared": db.room_is_shared(conn, r.token),
+                    "shared": db.others_read_room(conn, r.token),
                     "channel": r.token in channels,
                 })
             return out

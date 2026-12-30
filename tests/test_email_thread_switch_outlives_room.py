@@ -187,6 +187,8 @@ def test_approving_mail_held_on_the_thread_does_not_admit_it(config):  # noqa: F
 
 def test_only_the_switch_outlives_the_room(config):  # noqa: F811
     _off_by(config, ALICE_ADDR)
+    with db.get_db(config.db_path) as conn:
+        conn.execute("UPDATE room_policy SET audience_told = ?", (f"email:{BOB_ADDR}",))
     token = _delete(config)
     with db.get_db(config.db_path) as conn:
         left = {}

@@ -1441,8 +1441,8 @@ def refuse_shared_rooms(
     """``dests`` without any leg that posts into a room more than one human
     reads (multiplayer Stage 15, SG 10), or into one ``user_id`` is not in.
 
-    A shared room is not a destination for a user's personal content, however
-    it came to be named: an ``output_target``, a routing descriptor, or an
+    A shared room, or one its group runs, is not a destination for a user's
+    personal content, however it came to be named: an ``output_target``, a routing descriptor, or an
     ``alerts_channel`` / ``log_channel`` that gained a second reader after it
     was set. Leaving a room clears no setting either, and whoever stayed is
     then its only reader (`rooms.scopes.reads_room`). A token the registry does
@@ -1491,6 +1491,8 @@ def refuse_shared_rooms(
                     continue
                 if db.room_is_shared(conn, room):
                     why = "more than one human reads it"
+                elif db.others_read_room(conn, room):
+                    why = "it is a group's room"
                 elif not reads_room(conn, room, user_id):
                     why = "the user is not in it"
                 else:

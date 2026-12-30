@@ -135,6 +135,8 @@ class TestTheMigration:
         raw = sqlite3.connect(old)
         raw.execute("DROP INDEX idx_rooms_group_source")
         # Added after this column, so an older database has none of them.
+        raw.execute("ALTER TABLE rooms DROP COLUMN run_offered_by")
+        raw.execute("ALTER TABLE rooms DROP COLUMN run_by_group")
         raw.execute("ALTER TABLE rooms DROP COLUMN answered_unknown")
         raw.execute("ALTER TABLE rooms DROP COLUMN incognito")
         raw.execute("ALTER TABLE rooms DROP COLUMN membership_source")

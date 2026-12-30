@@ -77,6 +77,8 @@ class TestTheColumn:
         raw = sqlite3.connect(old)
         # A database from before the link predates group-owned rooms too.
         raw.execute("DROP INDEX idx_rooms_group_source")
+        raw.execute("ALTER TABLE rooms DROP COLUMN run_offered_by")
+        raw.execute("ALTER TABLE rooms DROP COLUMN run_by_group")
         raw.execute("ALTER TABLE rooms DROP COLUMN answered_unknown")
         raw.execute("ALTER TABLE rooms DROP COLUMN incognito")
         raw.execute("ALTER TABLE rooms DROP COLUMN membership_source")

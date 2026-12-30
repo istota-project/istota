@@ -1354,8 +1354,8 @@ def _room_token(ctx: CommandContext) -> str:
 def _in_shared_room(ctx: CommandContext) -> bool:
     """Whether anyone but the user reads this command's reply, now or later.
 
-    A group-owned room counts at any headcount: the group's later members read
-    its history (ISSUE-1248), the rule `rooms.scopes.ambient_memory_off` keeps.
+    A room its group runs counts at any headcount: later members read its
+    history (ISSUE-1248), the rule `rooms.scopes.ambient_memory_off` keeps.
     An unreadable roster reads as shared.
     """
     from istota.rooms.private_replies import is_shared_room
@@ -1365,7 +1365,7 @@ def _in_shared_room(ctx: CommandContext) -> bool:
         return ctx.is_group_chat
     try:
         token = _room_token(ctx)
-        if db.is_group_owned_room(db.get_room(ctx.conn, token)):
+        if db.is_group_run_room(db.get_room(ctx.conn, token)):
             return True
         return is_shared_room(ctx.conn, token, is_group_chat=ctx.is_group_chat)
     except Exception:  # noqa: BLE001 — fail toward the refusal

@@ -561,7 +561,7 @@ def linked_room(conn, task) -> str | None:
     if not is_current_member(conn, parent, task.user_id):
         return None
     own = canonical_token(conn, task.conversation_token) if task.conversation_token else None
-    if not own or own == parent or db.room_is_shared(conn, own):
+    if not own or own == parent or db.others_read_room(conn, own):
         return None
     return parent
 
@@ -651,8 +651,8 @@ def park_about(conn, task) -> str | None:
     second member reads: the guest is the audience it must not reach (D2).
     An email thread room does too with one correspondent and the host as its
     only member, which `room_is_shared` reads as unshared: the thread's only
-    leg is the reply-all, and the correspondent reads it. A group-owned room
-    does too at any headcount: the group's later members read its history
+    leg is the reply-all, and the correspondent reads it. A room its group
+    runs does too at any headcount: later members read its history
     (ISSUE-1248).
     """
     from istota.rooms.scopes import is_email_thread_room
@@ -663,7 +663,7 @@ def park_about(conn, task) -> str | None:
         return None
     if (getattr(task, "guest_participant_id", None) is None
             and not (task.is_group_chat or db.room_is_shared(conn, parent)
-                     or db.is_group_owned_room(room)
+                     or db.is_group_run_room(room)
                      or is_email_thread_room(conn, parent))):
         return None
     return parent

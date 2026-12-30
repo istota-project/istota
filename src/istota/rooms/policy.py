@@ -78,6 +78,8 @@ class RoomPolicy:
     veto_on_by: str | None = None
     announced_at: str | None = None
     disposition: str | None = None
+    #: Whom the room was last told keep its group's material out, as JSON.
+    audience_told: str | None = None
 
 
 def default_guest_reply(surface: object) -> str:
@@ -179,6 +181,7 @@ def _row_to_policy(row) -> RoomPolicy:
         veto_on_by=row["veto_on_by"],
         announced_at=row["announced_at"],
         disposition=row["disposition"],
+        audience_told=row["audience_told"],
     )
 
 

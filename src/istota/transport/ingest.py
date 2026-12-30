@@ -787,7 +787,7 @@ def record_inbound(
         not room_surface
         and bool(transcript_token)
         and not suppress_transcript_mirror
-        and not db.room_is_shared(conn, transcript_token)
+        and not db.others_read_room(conn, transcript_token)
         and not room_veto.is_vetoed(conn, transcript_token)
     )
 

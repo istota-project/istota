@@ -199,7 +199,8 @@ def validate_descriptor_rooms(config, descriptor: str, user_id: str) -> None:
 
 
 def refuse_shared_destination(conn, room_token: str | None, what: str) -> None:
-    """Raise ValueError when ``room_token`` names a room more than one human reads.
+    """Raise ValueError when ``room_token`` names a room others read
+    (`db.others_read_room`).
 
     Delivery refuses such a room for personal content (speech-gate B4,
     `routing.refuse_shared_rooms`), so a setting naming one would save and then
@@ -212,9 +213,9 @@ def refuse_shared_destination(conn, room_token: str | None, what: str) -> None:
 
     if room_token and db.room_is_incognito(conn, room_token):
         raise ValueError(f"{what} is incognito, and deliveries never go there")
-    if room_token and db.room_is_shared(conn, room_token):
+    if room_token and db.others_read_room(conn, room_token):
         raise ValueError(
-            f"{what} is shared with other people, and personal deliveries never go there"
+            f"{what} is shared with other people or a group, and personal deliveries never go there"
         )
 
 
