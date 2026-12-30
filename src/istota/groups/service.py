@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from istota import db, storage
 from istota.groups import rooms as group_rooms
 from istota.groups.policy import GroupError, group_capabilities, require_group_member
+from istota.notifications.keepers import alert_without_keepers
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +192,6 @@ def alert_ownerless_groups(conn, group_ids, *, user_id: str, cause: str) -> None
     `task_alert.admin_readers`' everyone fallback. The Admin, Groups flag
     stands either way.
     """
-    from istota.config import load_admin_users
     from istota.notifications.resolvers import task_alert
 
     ownerless = []
@@ -201,13 +201,7 @@ def alert_ownerless_groups(conn, group_ids, *, user_id: str, cause: str) -> None
             ownerless.append(group)
     if not ownerless:
         return
-    try:
-        admins = load_admin_users()
-    except Exception:
-        logger.warning("group_needs_owner.admins_unreadable", exc_info=True)
-        admins = set()
-    profiles = {row["user_id"] for row in conn.execute("SELECT user_id FROM user_profiles")}
-    readers = sorted(admin for admin in admins & profiles if admin != user_id)
+    readers = [admin for admin in task_alert.named_admins(conn) if admin != user_id]
     if not readers:
         logger.warning("group_needs_owner.no_admin groups=%s",
                        ",".join(group["group_id"] for group in ownerless))
@@ -333,6 +327,8 @@ def change_membership(conn, config, group_id: str, user_id: str, *, actor_id: st
             changed = True
         if changed:
             pids += reconcile_rooms(conn, group_id, config)
+        if role is None:
+            alert_without_keepers(conn, config, group_id=group_id)
         if losing_owner:
             # Reached only with no enabled member left to appoint.
             alert_ownerless_groups(conn, [group_id], user_id=user_id,
@@ -355,6 +351,7 @@ def archive_group(conn, group_id: str, *, actor_id: str, expected_revision: int,
             raise GroupError(409, "confirmation_required", "Confirm archiving the group")
         db.archive_group(conn, group_id)
         pids = group_rooms.suspend_group_rooms(conn, group_id)
+        alert_without_keepers(conn, None, group_id=group_id)
         _event(conn, group_id, actor_id, "archived")
         result = _finish(conn, group_id)
     group_rooms.signal_stopped_tasks(pids)

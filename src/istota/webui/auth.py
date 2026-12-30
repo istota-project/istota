@@ -396,6 +396,8 @@ def _change_credential(db_path: Path, user_id: str, *, password_hash: str | None
         if disabled and not identity.disabled:
             from istota.groups.service import alert_if_disable_left_ownerless
             alert_if_disable_left_ownerless(conn, user_id)
+            from istota.notifications.keepers import alert_without_keepers
+            alert_without_keepers(conn, None, person=user_id)
         return epoch
 
 

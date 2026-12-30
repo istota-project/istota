@@ -137,12 +137,24 @@ def _is_groups_own_room(conn: sqlite3.Connection, group_id: str, token: str) -> 
     )
 
 
-def _keeps(
-    conn: sqlite3.Connection, config: Config, account_id: str, holder: Holder, user_id: str,
-) -> bool:
-    """Whether ``user_id`` is one of the people ``holder`` stands for now."""
+def _is_enabled(conn: sqlite3.Connection, config: Config | None, user_id: str) -> bool:
+    """`is_enabled_user`, or with no config the profile row in place of the
+    users it lists: an account being removed is still in every loaded one."""
     from istota.groups.service import is_enabled_user
 
+    if config is not None:
+        return is_enabled_user(conn, config, user_id)
+    return conn.execute(
+        "SELECT 1 FROM user_profiles p WHERE p.user_id = ? AND NOT EXISTS "
+        "(SELECT 1 FROM web_auth_identities i WHERE i.user_id = p.user_id AND i.disabled = 1)",
+        (user_id,),
+    ).fetchone() is not None
+
+
+def _keeps(
+    conn: sqlite3.Connection, config: Config | None, account_id: str, holder: Holder, user_id: str,
+) -> bool:
+    """Whether ``user_id`` is one of the people ``holder`` stands for now."""
     kind, holder_id = holder
     if kind == "user":
         named = user_id == holder_id
@@ -150,13 +162,16 @@ def _keeps(
         named = _is_keeping_group(conn, holder_id) and db.is_group_member(conn, holder_id, user_id)
     return (
         named and user_id != account_id
-        and is_enabled_user(conn, config, user_id)
+        and _is_enabled(conn, config, user_id)
         and _holder(conn, config, user_id)[0] is None
     )
 
 
-def keeping_for(conn: sqlite3.Connection, config: Config, account_id: str) -> Keeping | None:
-    """Who reads and answers for ``account_id``, or None for a normal account."""
+def keeping_for(conn: sqlite3.Connection, config: Config | None, account_id: str) -> Keeping | None:
+    """Who reads and answers for ``account_id``, or None for a normal account.
+
+    ``config`` None is for a caller that has none, as in `is_kept`.
+    """
     from istota.rooms.veto import is_vetoed
 
     holder, room = _holder(conn, config, account_id)
@@ -183,10 +198,15 @@ def is_kept(conn: sqlite3.Connection, config: Config | None, account_id: str) ->
     return _holder(conn, config, account_id)[0] is not None
 
 
+def accounts_with_the_setting(conn: sqlite3.Connection) -> list[str]:
+    """Every account the setting is stored for, in force or not, sorted."""
+    rows = conn.execute("SELECT user_id FROM user_profiles WHERE answers_to <> '' ORDER BY user_id")
+    return [row[0] for row in rows]
+
+
 def kept_accounts(conn: sqlite3.Connection, config: Config) -> frozenset[str]:
     """Every account `is_kept` answers yes for."""
-    rows = conn.execute("SELECT user_id FROM user_profiles WHERE answers_to <> ''").fetchall()
-    return frozenset(row[0] for row in rows if is_kept(conn, config, row[0]))
+    return frozenset(a for a in accounts_with_the_setting(conn) if is_kept(conn, config, a))
 
 
 def accounts_kept_by(conn: sqlite3.Connection, config: Config, user_id: str) -> list[str]:
@@ -250,6 +270,98 @@ def record_answer(
     if task_id is None or actor_id in (None, account_id) or db.get_task(conn, task_id) is None:
         return
     db.log_task(conn, task_id, "info", f"Answered by {actor_id} for {account_id}")
+
+
+def why_nobody(conn: sqlite3.Connection, config: Config | None, keeping: Keeping) -> str:
+    """Who ``keeping``, which has no members, names, and why nobody is there."""
+    kind, holder_id = keeping.kind, keeping.holder_id
+    named = f"{kind} {holder_id}"
+    if kind == "group":
+        group = db.get_group(conn, holder_id, include_archived=True)
+        if group is None:
+            return f"{named}, which does not exist"
+        if group["archived_at"]:
+            return f"{named}, which is archived"
+        if group["system_key"]:
+            return f"{named}, which everybody is in"
+        return f"{named}, which has no member left who could read them"
+    if _is_enabled(conn, config, holder_id):
+        return f"{named}, who answers to somebody else"
+    disabled = conn.execute(
+        "SELECT 1 FROM web_auth_identities WHERE user_id = ? AND disabled = 1", (holder_id,),
+    ).fetchone()
+    return f"{named}, who is disabled" if disabled else f"{named}, who does not exist"
+
+
+def _affected_by(conn: sqlite3.Connection, person: str, group_id: str) -> list[str]:
+    """The accounts that may have lost their last keeper with ``person`` or in
+    ``group_id``; every one with the setting when neither is named."""
+    rows = conn.execute(
+        "SELECT user_id, answers_to FROM user_profiles WHERE answers_to <> '' ORDER BY user_id",
+    ).fetchall()
+    if not rows or not (person or group_id):
+        return [row[0] for row in rows]
+    holders = {f"group:{group_id}"} if group_id else set()
+    if person:
+        holders.add(f"user:{person}")
+        # Not `db.list_user_groups`, which leaves out a disabled user's.
+        holders.update(f"group:{row[0]}" for row in conn.execute(
+            "SELECT group_id FROM group_members WHERE user_id = ? AND ended_at IS NULL", (person,)))
+    return [row[0] for row in rows if row[1] in holders or row[0] == person]
+
+
+def alert_without_keepers(
+    conn: sqlite3.Connection, config: Config | None, *, person: str = "", group_id: str = "",
+) -> None:
+    """Tell the admins of each account that now has nobody to receive its notices.
+
+    ``person`` was disabled, is being removed or answers to somebody else now;
+    ``group_id`` lost a member or was archived. Called inside the transaction
+    that did it, on its connection, and never a reason to undo it. A person's
+    memberships have to be open still, so a removal calls this before it ends
+    them, with no config (`_is_enabled`).
+
+    With neither, this is the daily check for what no path sees, such as a
+    hand-edited row. It asks on every cleanup pass and writes a row that is new
+    or a day old, so a closed one comes back, without a push, while nobody is
+    appointed.
+    """
+    from istota.confirmations import flatten
+    from istota.notifications.resolvers import task_alert
+
+    daily = not (person or group_id)
+    try:
+        lost = []
+        for account in _affected_by(conn, person, group_id):
+            keeping = keeping_for(conn, config, account)
+            if keeping is not None and not keeping.members:
+                lost.append((account, why_nobody(conn, config, keeping)))
+        if not lost:
+            return
+        readers = task_alert.named_admins(conn)
+        for account, why in lost:
+            if not readers and (account, "") not in _warned:
+                _warned.add((account, ""))
+                logger.warning("nobody receives the notices of account %s, and there is no admin to tell", account)
+            profile = conn.execute("SELECT display_name FROM user_profiles WHERE user_id = ?", (account,)).fetchone()
+            label = flatten(profile[0] or "")[:_LABEL_CHARS] or account
+            key = task_alert.account_needs_keeper_key(account)
+            for reader in readers:
+                earlier = conn.execute(
+                    "SELECT updated_at FROM notifications WHERE user_id = ? AND source = ? AND dedup_key = ?",
+                    (reader, task_alert.SOURCE, key),
+                ).fetchone() if daily else None
+                if earlier is not None and earlier[0] > db.iso_utc_days_ago(1):
+                    continue
+                task_alert.write(
+                    conn, reader, dedup_key=key, title=f"Nobody receives what {label} reports",
+                    body=(f"The notices of account {account} go to {why}. Its mail is still answered, but its notes, "
+                          "alerts and questions reach nobody until an administrator chooses who it answers to "
+                          "under Admin, Users."),
+                    push=earlier is None,
+                )
+    except sqlite3.Error as exc:
+        logger.warning("could not check for accounts nobody receives notices of (%s)", type(exc).__name__)
 
 
 def _is_relay_hold(conn: sqlite3.Connection, row: NotificationRow) -> bool:

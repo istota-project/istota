@@ -1068,6 +1068,9 @@ def update_profile(
             _raise_phone_conflict(exc)
         if cur.rowcount == 0:
             raise ValueError(f"no user_profile row for {user_id!r}")
+        if fields.get("answers_to"):
+            from .notifications.keepers import alert_without_keepers  # noqa: PLC0415
+            alert_without_keepers(target, None, person=user_id)
 
     if conn is not None:
         _apply(conn)
@@ -1338,8 +1341,10 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         ) > 0
         from .groups.system import sync_account_membership
         sync_account_membership(conn, user_id, enabled=False)
-        # After the profile row, so the admin alert for an ownerless group is
-        # not written to the account being removed (#1250).
+        # After the profile row, so neither admin alert is written to the
+        # account being removed (#1250), and before its memberships end.
+        from .notifications.keepers import alert_without_keepers  # noqa: PLC0415
+        alert_without_keepers(conn, None, person=user_id)
         from .groups.service import end_memberships_of_removed_account  # noqa: PLC0415
         from .rooms.account_removal import leave_every_room  # noqa: PLC0415
 

@@ -10678,6 +10678,14 @@ def run_cleanup_checks(config: Config) -> None:
         # like one that is working.
         logger.warning(f"Notification sweeps skipped: {e}")
 
+    # 4f. Accounts nobody reads that have nobody left to answer to, once a day each.
+    try:
+        from istota.notifications.keepers import alert_without_keepers
+        with db.get_db(config.db_path) as conn:
+            alert_without_keepers(conn, config)
+    except Exception as e:
+        logger.warning("Check for accounts without keepers skipped: %s", type(e).__name__)
+
     # 4d. Tell users about the confirmations that just expired. Outside the
     # transaction on purpose — see `expiry_notices` above.
     expiry_delivered: list[int] = []

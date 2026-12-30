@@ -17,7 +17,9 @@ from istota.config import Config, UserConfig, load_config
 from istota.groups import service
 from istota.groups.rooms import create_group_room
 from istota.groups.system import reconcile_all_users
-from istota.notifications import keepers
+from istota.notifications import keepers, store
+from istota.scheduler import run_cleanup_checks
+from istota.webui import auth
 
 USERS = ("alice", "bob", "carol", "dana", "frontdesk", "bookings")
 
@@ -367,3 +369,178 @@ class TestValidateUpdate:
             user_profiles.provision_user(config.db_path, "frontdesk", {"answers_to": "user:alice"})
         assert raised.value.field == "answers_to"
         assert user_profiles.get_profile(config.db_path, "frontdesk").answers_to == ""
+
+
+@pytest.fixture
+def admins(tmp_path, monkeypatch):
+    path = tmp_path / "admins"
+    path.write_text("dana\n")
+    monkeypatch.setenv("ISTOTA_ADMINS_FILE", str(path))
+    return path
+
+
+def _rows(config):
+    with db.get_db(config.db_path) as conn:
+        return [dict(row) for row in conn.execute(
+            "SELECT * FROM notifications WHERE dedup_key LIKE 'account-needs-keeper:%' ORDER BY user_id, dedup_key"
+        )]
+
+
+def _keep(config, answers_to, members=(), account="frontdesk"):
+    with db.get_db(config.db_path) as conn:
+        if members:
+            _group(conn, config, members=members)
+        _write(conn, config, account, answers_to)
+
+
+def _leave(config, user_id, actor=None):
+    actor = actor or user_id
+    with db.get_db(config.db_path) as conn:
+        service.change_membership(conn, config, "support", user_id, actor_id=actor, is_admin=actor == "dana",
+                                  expected_revision=db.get_group(conn, "support")["revision"], role=None)
+
+
+def _disable_login(config, user_id):
+    auth.upsert_identity(config.db_path, user_id, f"{user_id}@example.com")
+    auth.set_disabled(config.db_path, user_id, True)
+
+
+def _archive_support(config):
+    with db.get_db(config.db_path) as conn:
+        _archive(conn)
+
+
+def _becomes_unmonitored(config, user_id):
+    user_profiles.provision_user(config.db_path, user_id, {"answers_to": "user:carol"}, config=config)
+
+
+WAYS_TO_LOSE_THE_LAST_KEEPER = [
+    pytest.param("user:alice", (), lambda c: _disable_login(c, "alice"), "disabled", id="user-disabled"),
+    pytest.param("user:alice", (), lambda c: user_profiles.delete_profile(c.db_path, "alice"),
+                 "does not exist", id="user-removed"),
+    pytest.param("user:alice", (), lambda c: _write_row(c, "alice", "user:carol"),
+                 "answers to somebody else", id="user-made-unmonitored-past-the-checks"),
+    pytest.param("group:support", ("alice",), lambda c: _leave(c, "alice"), "no member", id="last-member-leaves"),
+    pytest.param("group:support", ("alice",), lambda c: _leave(c, "alice", "dana"), "no member",
+                 id="last-member-taken-out"),
+    pytest.param("group:support", ("alice", "bob"), _archive_support, "archived", id="group-archived"),
+    pytest.param("group:support", ("alice",), lambda c: _disable_login(c, "alice"), "no member",
+                 id="last-member-disabled"),
+    pytest.param("group:support", ("alice",), lambda c: user_profiles.delete_profile(c.db_path, "alice"),
+                 "no member", id="last-member-removed"),
+    pytest.param("group:support", ("alice",), lambda c: _becomes_unmonitored(c, "alice"), "no member",
+                 id="last-member-made-unmonitored"),
+]
+
+
+def _write_row(config, account, answers_to):
+    with db.get_db(config.db_path) as conn:
+        _write(conn, config, account, answers_to)
+
+
+class TestNobodyIsLeft:
+    @pytest.mark.parametrize("answers_to, members, lose, reason", WAYS_TO_LOSE_THE_LAST_KEEPER)
+    def test_the_admins_are_told_at_once(self, config, admins, answers_to, members, lose, reason):
+        user_profiles.update_profile(config.db_path, "frontdesk", display_name="Front desk")
+        _keep(config, answers_to, members)
+        assert _rows(config) == []
+        lose(config)
+        (row,) = _rows(config)
+        assert (row["user_id"], row["source"], row["dedup_key"], row["state"]) == (
+            "dana", "task_alert", "account-needs-keeper:frontdesk", "open")
+        assert row["title"] == "Nobody receives what Front desk reports"
+        assert reason in row["body"] and answers_to.partition(":")[2] in row["body"]
+        assert row["push_pending"] == 1
+
+    @pytest.mark.parametrize("lose", [
+        lambda c: _leave(c, "bob"), lambda c: _disable_login(c, "bob"),
+        lambda c: user_profiles.delete_profile(c.db_path, "bob"), lambda c: _becomes_unmonitored(c, "bob"),
+    ])
+    def test_a_keeper_less_with_one_left_tells_nobody(self, config, admins, lose):
+        _keep(config, "group:support", ("alice", "bob"))
+        lose(config)
+        run_cleanup_checks(config)
+        assert _rows(config) == []
+
+    def test_the_setting_itself_can_name_nobody(self, config, admins):
+        _keep(config, "group:support", ("bookings",), account="bookings")
+        assert [row["dedup_key"] for row in _rows(config)] == ["account-needs-keeper:bookings"]
+
+    def test_an_account_that_answers_to_somebody_else_is_left_alone(self, config, admins):
+        _keep(config, "user:alice")
+        _keep(config, "user:bob", account="bookings")
+        _disable_login(config, "alice")
+        assert [row["dedup_key"] for row in _rows(config)] == ["account-needs-keeper:frontdesk"]
+
+    def test_two_ids_that_differ_in_punctuation_have_a_row_each(self, config, admins):
+        for account in ("front.desk", "front-desk"):
+            config.users[account] = UserConfig(display_name=account)
+            user_profiles.ensure_profile(config.db_path, account)
+            _keep(config, "user:alice", account=account)
+        _disable_login(config, "alice")
+        assert len(_rows(config)) == 2
+
+    def test_with_no_named_admin_nobody_is_told(self, config, admins):
+        admins.write_text("someone-without-a-profile\n")
+        _keep(config, "user:alice")
+        _disable_login(config, "alice")
+        assert _rows(config) == []
+
+    def test_an_alert_that_fails_does_not_refuse_the_change(self, config, admins, monkeypatch, caplog):
+        _keep(config, "user:alice")
+
+        def broken(*args):
+            raise sqlite3.OperationalError("no such table")
+
+        monkeypatch.setattr(keepers, "keeping_for", broken)
+        _disable_login(config, "alice")
+        assert auth.get_identity(config.db_path, "alice").disabled
+        assert "OperationalError" in caplog.text
+
+
+class TestTheDailyCheck:
+    def _lost(self, config):
+        """The keeper disabled by hand, which no path sees."""
+        _keep(config, "user:alice")
+        with db.get_db(config.db_path) as conn:
+            _disable(conn, "alice")
+
+    def _age(self, config, hours):
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "UPDATE notifications SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, ?), push_pending = 0",
+                (f"-{hours} hours",))
+
+    def test_it_tells_the_admins_once_and_not_on_every_pass(self, config, admins):
+        self._lost(config)
+        for _ in range(3):
+            run_cleanup_checks(config)
+        (row,) = _rows(config)
+        assert (row["user_id"], row["occurrences"], row["push_pending"]) == ("dana", 1, 1)
+
+    def test_a_row_somebody_closed_comes_back_the_next_day_without_a_push(self, config, admins):
+        self._lost(config)
+        run_cleanup_checks(config)
+        with db.get_db(config.db_path) as conn:
+            assert store.dismiss(conn, _rows(config)[0]["id"], "dana")
+        self._age(config, 23)
+        run_cleanup_checks(config)
+        assert _rows(config)[0]["state"] == "dismissed"
+        self._age(config, 2)
+        run_cleanup_checks(config)
+        (row,) = _rows(config)
+        assert (row["state"], row["push_pending"]) == ("open", 0)
+
+    def test_it_stops_once_somebody_is_appointed(self, config, admins):
+        self._lost(config)
+        run_cleanup_checks(config)
+        _write_row(config, "frontdesk", "user:bob")
+        self._age(config, 25)
+        run_cleanup_checks(config)
+        assert _rows(config)[0]["occurrences"] == 1
+
+    def test_it_follows_a_config_that_makes_the_account_an_admin(self, config, admins):
+        self._lost(config)
+        config.admin_users = {"dana", "frontdesk"}
+        run_cleanup_checks(config)
+        assert _rows(config) == []

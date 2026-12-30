@@ -38,6 +38,9 @@ Each producer writes here under its own key:
                                      or a disabled login
                                      (``groups.service``), naming the
                                      group and the account
+``account-needs-keeper:{user_id}``   for each admin: an account nobody
+                                     reads answers to nobody who could
+                                     (``notifications.keepers``)
 ``whatsapp-group-unlisted:{room}``   a user taken out of a WhatsApp
                                      group's room because the group does
                                      not list them
@@ -422,6 +425,19 @@ def admin_readers(config: "Config") -> list[str]:
     return sorted(config.users)
 
 
+def named_admins(conn: "sqlite3.Connection") -> list[str]:
+    """The admins file's users with a profile row, for an alert that names a
+    person, which never takes `admin_readers`' everyone fallback."""
+    from istota.config import load_admin_users  # noqa: PLC0415
+
+    try:
+        admins = load_admin_users()
+    except Exception:
+        logger.warning("task_alert.admins_unreadable", exc_info=True)
+        return []
+    return sorted(admins & {row[0] for row in conn.execute("SELECT user_id FROM user_profiles")})
+
+
 def user_and_admins(user_id: str) -> list[str]:
     """Who an alert about one user goes to when only an admin can act on it.
 
@@ -441,6 +457,12 @@ def user_and_admins(user_id: str) -> list[str]:
 def group_needs_owner_key(group_id: str) -> str:
     """One per group: it was left with no enabled owner (`groups.service`)."""
     return f"group-needs-owner:{_slug(group_id, limit=64, fallback='0')}"
+
+
+def account_needs_keeper_key(account_id: str) -> str:
+    """One per account (`notifications.keepers`). Not `_slug`, which would give
+    two ids that differ in a dot and a hyphen one row."""
+    return f"account-needs-keeper:{account_id}"
 
 
 def whatsapp_group_unlisted_key(room_token: str) -> str:
