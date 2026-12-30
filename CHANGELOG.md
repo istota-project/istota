@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Approval requests stay in the conversation.** Once you answer one in web chat, its card keeps the question and says whether it was approved or declined, and when. The card holds only what you are asked to approve, and the rest of the answer is above it as usual. One that expired, or that a newer message replaced, says so. The card stays as long as the message does, also after the finished task is cleaned up. The buttons are now called Approve and Decline, and are larger on a phone.
 - **Seen posts in Feeds.** The check on a post you have seen is now green, where it used to be gray.
+- **Plainer replies.** The bot names a problem for what it is ("the backup failed", not "the backup encountered an issue"), and uses less jargon, padding and worn phrases. Your own preferences on style still win.
 
 ### Fixed
 
