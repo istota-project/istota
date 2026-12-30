@@ -35,18 +35,18 @@ In the room's three-dot menu, under Settings. Hosts and guests are explained in 
 | Model, Effort | The host changes it | The model for this room |
 | Guests, Replies, Disposition | The host, in a shared room | [How the bot answers](shared-rooms.md#reply-modes) |
 | Members | The creator adds and removes. Others can leave | Who reads the room |
-| Group | The host | [The group](groups.md#where-a-group-is-used) the room is linked to |
+| Group | The host | [The group](groups.md#where-a-group-is-used) the room is linked to, whether [the group runs it](groups.md#rooms-on-talk-and-whatsapp), and who keeps its notes and files out |
 | Room token | Everyone in it | The room's address, to use as `web:<token>` in [routing](delivery-routing.md) |
 | Nextcloud Talk | The host, in a room made here | "Also open in Talk" makes a Talk conversation for the room. "Reconnect to Talk" makes a new one when the old one was deleted |
 | Show in room list | You, for an email thread | Lists it with your other rooms. Only you see the change |
 | Mail without approval | The host of an email thread | Shows and takes back the [addresses the bot may answer without asking](messaging/email.md#people-cleared-for-a-thread) |
-| Hide | You | Takes a room that is open in Talk off your list, until you write in it again |
+| Hide | You | Takes a room that is open in Talk, or that a group runs on WhatsApp, off your list, until you write in it again |
 | Leave | A member of somebody else's web room | Takes you out of it. The room and its messages stay |
 | Delete | The creator | Deletes the room for everyone |
 
 The menu also has Memory, the room's notes (`CHANNEL.md`). In a shared room it is Room notes, which everyone in the room reads, and [My notes](shared-rooms.md#my-notes), which only you read.
 
-A group's room has neither Hide nor Delete, and its settings are changed by [the group's owners](groups.md#group-rooms).
+A group's room in web chat has neither Hide nor Delete, and its settings are changed by [the group's owners](groups.md#group-rooms). In a Talk or WhatsApp room that a group runs, the owners who are in it change what the table leaves to the host.
 
 ## States of a message
 

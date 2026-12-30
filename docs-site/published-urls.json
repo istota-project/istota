@@ -1438,7 +1438,8 @@
     "remove-a-member-or-leave",
     "archive-the-group-admins",
     "check-that-it-worked",
-    "related"
+    "related",
+    "let-the-group-run-a-talk-or-whatsapp-room"
   ],
   "/how-to/chat/set-when-istota-answers/": [
     "make-it-quieter",
@@ -2748,7 +2749,8 @@
     "group-rooms",
     "all-users",
     "refusals",
-    "used-by"
+    "used-by",
+    "rooms-on-talk-and-whatsapp"
   ],
   "/reference/install/": [],
   "/reference/languages/": [

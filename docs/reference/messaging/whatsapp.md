@@ -133,6 +133,7 @@ What is particular to WhatsApp:
 |---|---|
 | Members | Those whose number belongs to a user. Others are guests. Someone whose number is added later is a member from their next message |
 | Commands | The reply goes to the member's private chat. A task run again with `!retry` or `!resume` answers in the group |
+| The host leaves | The bot leaves the group too, unless a group of the install [runs the room](../groups.md#rooms-on-talk-and-whatsapp) and an owner of it is there |
 | `STOP`, `HELP`, unsupported files | No reply in the group. An opt-out in the private chat does not stop answers in groups |
 | Sending there | Only the group's own answers, and [posts](../shared-rooms.md#private-replies) approved by a member. No jobs, alerts or messages from other rooms |
 | Web chat | Members read it. Writing is on WhatsApp only, and nobody can be added from web chat. A waiting question can be answered in web chat too |

@@ -79,6 +79,7 @@ What a text may reach, approve and run is decided by the surface being declared 
 `docker/whatsapp-baileys/` is a Node program that holds the WhatsApp connection. The daemon listens on a Unix socket in the state directory `{db_path.parent}/whatsapp`, and the sidecar dials in. On the stack that directory is a volume, and the only thing the sidecar mounts.
 
 - WhatsApp may name a person by a LID instead of a number. The sidecar maps it to the number when it can. In a group, somebody it cannot map is a guest.
+- A roster without the bot means that somebody removed it or that it left. The frame does not say which, so the daemon [works it out](rooms.md#room-containers-on-whatsapp-and-email) from the room.
 - While no daemon is connected, the sidecar keeps frames in memory (`HOLD_LIMIT`, `HOLD_MAX_AGE_MS`) and passes them on in order. Contents are never written to disk.
 - The files in the session directory that are not the credential: `sidecar.log`, `logout-backoff.json` (attempts after an unlink), `connection-replaced.json` (the run of 440 closes). A restart does not shorten a wait. If the backoff file cannot be written, the wait stays at five minutes.
 - An unlinked `creds.json` still looks like an account to the library, which is why a new pairing needs the directory moved aside.

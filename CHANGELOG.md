@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Email aliases.** On such an install, make a random address for each shop or newsletter in Settings > Email or by asking the bot, read what comes there, and turn it off when you no longer want it. Mail to an alias never starts a task. See docs/how-to/connect/use-an-email-alias.md.
 - **Mail from your own address.** With the new `[email] send_as`, mail to other people leaves from your address at the bot's domain, so that what they send there later reaches you. Mail to you alone still comes from the bot. The bot's name stands beside the address, or yours when you ask for a mail written as you, and you can ask for an alias instead. It is off by default, because the mail server has to allow it.
 - **Help with the bot's mailbox.** Setup and Admin > Configuration know six mail providers, fill in their servers and list what to do there. Setup also suggests an address for the bot after a look at DNS. "Test the mail server", or `istota email probe`, says whether a server can be used for a domain of the bot's own.
+- **Group rooms on Talk and WhatsApp.** The host of a Talk conversation or a WhatsApp group can hand it to a group, whose owners there then decide its settings, and one of them takes over when the host leaves. If somebody outside the group is in the room, the bot says once why it is not using the group's notes and files. See docs/how-to/chat/set-up-a-group.md.
 
 ### Changed
 
