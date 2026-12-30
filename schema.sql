@@ -1282,6 +1282,8 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     quick_notes_folder TEXT,                             -- folder below My files that quick notes are written to, no leading or trailing slash; NULL = unset
     correspondent_scopes TEXT,                           -- JSON array: scopes and the `web` token a correspondent's turn keeps beyond the default; NULL = none
     weak_turn_scopes TEXT,                               -- JSON array: scopes a weak-surface (SMS) turn keeps beyond the default; NULL = none
+    answers_to TEXT NOT NULL DEFAULT '',                 -- who reads for an account nobody signs in to, by notifications.keepers: '' (its own user) | user:<id> | group:<id>
+    answers_to_room TEXT NOT NULL DEFAULT '',            -- token of that group's own room for notes about the account's mail; '' = the bell alone
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

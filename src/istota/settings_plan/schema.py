@@ -34,6 +34,7 @@ PROFILE_FIELDS = {
     "show_nav_unread_badges": bool, "chat_read_on_view": bool,
     "push_chat_alerts": str, "push_preview": bool, "push_inbox_categories": dict,
     "quick_notes_folder": str, "correspondent_scopes": list, "weak_turn_scopes": list,
+    "answers_to": str, "answers_to_room": str,
 }
 JOB_FIELDS = {
     "name": str, "cron": str, "timezone": str, "prompt": str, "command": str, "prompt_file": str,

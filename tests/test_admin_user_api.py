@@ -206,6 +206,57 @@ class TestCorrespondentScopes:
         assert _profile(configured, "bob").correspondent_scopes == []
 
 
+class TestAnswersTo:
+    @pytest.fixture(autouse=True)
+    def _users(self, configured):
+        from istota.config import UserConfig
+
+        configured._config.users = {name: UserConfig() for name in ("alice", "bob", "carol")}
+
+    async def test_a_group_and_its_room(self, client, configured):
+        from istota.groups import service
+        from istota.groups.rooms import create_group_room
+
+        with db.get_db(configured._config.db_path) as conn:
+            service.create_group(conn, configured._config, "support", actor_id="alice", is_admin=True,
+                                 expected_revision=0, owners=["carol"], display_name="Support")
+            token = create_group_room(conn, "carol", "support", "Intake", "request-0001")["room"].token
+        body = {"answers_to": "group:support", "answers_to_room": token}
+        response = await client.patch(URL + "/bob", json=body)
+        assert response.status_code == 200, response.text
+        profile = response.json()["profile"]
+        assert {name: profile[name] for name in body} == body
+        # The room belongs to the group, so one cannot go without the other.
+        response = await client.patch(URL + "/bob", json={"answers_to": ""})
+        assert response.status_code == 400
+        assert response.json()["fields"] == ["answers_to_room"]
+        response = await client.patch(URL + "/bob", json={"answers_to": "", "answers_to_room": ""})
+        assert response.status_code == 200
+        assert _profile(configured, "bob").answers_to == ""
+
+    @pytest.mark.parametrize(("target", "body", "field"), [
+        ("bob", {"answers_to": "user:nobody"}, "answers_to"),
+        ("bob", {"answers_to": "user:bob"}, "answers_to"),
+        ("bob", {"answers_to": ["user:carol"]}, "answers_to"),
+        ("bob", {"answers_to": "user:carol", "answers_to_room": "tok"}, "answers_to_room"),
+        ("alice", {"answers_to": "user:carol"}, "answers_to"),
+    ])
+    async def test_a_refusal_names_the_field_and_writes_nothing(self, client, configured, target, body, field):
+        response = await client.patch(f"{URL}/{target}", json={"display_name": "Other", **body})
+        assert response.status_code == 400
+        assert response.json()["error"] == "invalid_field"
+        assert response.json()["fields"] == [field]
+        profile = _profile(configured, target)
+        assert (profile.answers_to, profile.display_name) == ("", target.title())
+
+    async def test_the_account_cannot_choose_its_own_keeper(self, client, configured):
+        session(client, configured, "bob")
+        assert (await client.patch(URL + "/bob", json={"answers_to": "user:carol"})).status_code == 403
+        response = await client.put("/istota/api/settings/profile", json={"answers_to": "user:carol"})
+        assert response.status_code == 400
+        assert _profile(configured, "bob").answers_to == ""
+
+
 class TestGet:
     async def test_shape(self, client, configured):
         _manage(configured, "bob", "email_addresses")

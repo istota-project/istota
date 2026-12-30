@@ -50,6 +50,7 @@ NEWEST_COLUMNS = [
     ("user_profiles", "quick_notes_folder"),
     ("user_profiles", "correspondent_scopes"),
     ("user_profiles", "weak_turn_scopes"),
+    ("user_profiles", "answers_to_room"),
     ("device_tokens", "auth_epoch"),
     ("outbound_drafts", "gmail_thread_id"),
     ("received_invitations", "calendar"),

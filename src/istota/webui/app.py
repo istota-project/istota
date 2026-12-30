@@ -4782,6 +4782,7 @@ def _write_admin_profile(config, admin: dict, user_id: str, updates: dict) -> tu
     taken away stops the user's tasks in the same transaction.
     """
     from istota.groups import rooms as group_rooms
+    from istota.notifications import keepers
     from istota.notifications.resolvers import admin_profile_change
     from istota.notifications.store import hand_to_daemon
 
@@ -4806,6 +4807,10 @@ def _write_admin_profile(config, admin: dict, user_id: str, updates: dict) -> tu
         whatsapp_changed = whatsapp is not None and (
             whatsapp != stored_number or (whatsapp == "" and binding is not None)
         )
+        try:
+            keepers.validate_update(conn, config, user_id, updates, stored)
+        except keepers.KeeperRefused as exc:
+            raise _FieldRefusal(400, "invalid_field", [exc.field], str(exc)) from None
         _check_admin_conflicts(conn, admin_id, user_id, updates,
                                whatsapp if whatsapp_changed else None)
 
@@ -22028,6 +22033,9 @@ _PROFILE_FIELD_SPECS: dict[str, dict] = {
     # Admin-only, below: the authority table says who may send them.
     "sms_phone_number":       {"type": "sms_phone"},
     "correspondent_scopes":   {"type": "correspondent_scopes"},
+    # Shape only: the pair is judged together, in the write's transaction.
+    "answers_to":             {"type": "str"},
+    "answers_to_room":        {"type": "str"},
     "default_destination":    {"type": "descriptor"},
     # A canonical room token, not a descriptor: it names where a destination
     # that named no room lands, on whichever surface asks (ISSUE-477).

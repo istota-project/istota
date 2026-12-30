@@ -2520,6 +2520,9 @@ def user_ensure_updates(args):
     for name in ("answer_unknown_senders", "correspondent_user_md"):
         if getattr(args, name, None) is not None:
             updates[name] = getattr(args, name)
+    for name in ("answers_to", "answers_to_room"):
+        if getattr(args, name, None) is not None:
+            updates[name] = getattr(args, name)
     if getattr(args, "external_turn_display", None) is not None:
         updates["external_turn_display"] = args.external_turn_display
     if getattr(args, "default_briefings", None) is not None:
@@ -2604,7 +2607,7 @@ def cmd_user_ensure(args):
             db_path, user_id, updates,
             mode="managed" if managed_mode else "seed" if seed_mode else "update",
             whatsapp_op=whatsapp_op, whatsapp_number=whatsapp_number,
-            whatsapp_bsuid=whatsapp_bsuid,
+            whatsapp_bsuid=whatsapp_bsuid, config=config,
         )
     except user_profiles.ProvisioningRefused as refused:
         for line in refused.lines:
@@ -2719,6 +2722,10 @@ def cmd_user_ensure(args):
         print(f"  answer_unknown_senders: {profile.answer_unknown_senders}")
     if profile.correspondent_user_md:
         print(f"  correspondent_user_md: {profile.correspondent_user_md}")
+    if profile.answers_to:
+        print(f"  answers_to: {profile.answers_to}")
+    if profile.answers_to_room:
+        print(f"  answers_to_room: {profile.answers_to_room}")
     if profile.external_turn_display and profile.external_turn_display != "collapsed":
         print(f"  external_turn_display: {profile.external_turn_display}")
     if not profile.default_briefings:
@@ -2789,6 +2796,8 @@ def cmd_user_show(args):
         "outbound_approval": profile.outbound_approval,
         "answer_unknown_senders": profile.answer_unknown_senders,
         "correspondent_user_md": profile.correspondent_user_md,
+        "answers_to": profile.answers_to,
+        "answers_to_room": profile.answers_to_room,
         "external_turn_display": profile.external_turn_display,
         "default_briefings": profile.default_briefings,
         "briefing_email_html": profile.briefing_email_html,
@@ -5920,6 +5929,18 @@ def add_user_ensure_arguments(user_ensure_parser):
     correspondent_assignment.add_argument(
         "--clear-correspondent-scopes", action="store_true",
         help="Back to the default set for mail somebody else wrote.",
+    )
+    user_ensure_parser.add_argument(
+        "--answers-to", metavar="HOLDER",
+        help=(
+            "For an account nobody signs in to: who receives what it reports and may "
+            "answer for it, user:<user id> or group:<group id>. '' for a normal account. "
+            "Refused for an admin."
+        ),
+    )
+    user_ensure_parser.add_argument(
+        "--answers-to-room", metavar="TOKEN",
+        help="With a group in --answers-to: the token of that group's own room for notes about mail; '' for none",
     )
     user_ensure_parser.add_argument(
         "--default-destination",

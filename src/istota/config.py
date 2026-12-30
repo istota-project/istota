@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Mapping
 from urllib.parse import urlsplit
 
 import tomli
@@ -1437,6 +1437,10 @@ class UserConfig:
     # correspondent_user_md is on unless answering resolves on.
     answer_unknown_senders: str = ""
     correspondent_user_md: str = ""
+    # Who reads for an account nobody signs in to. A seed for the profile row,
+    # which is what istota.notifications.keepers reads.
+    answers_to: str = ""
+    answers_to_room: str = ""
     # How an external-origin turn renders in web chat: full | collapsed | hidden.
     # Body only — the turn itself is always in the transcript, because a bot
     # answer with no question above it is the defect the inbound mirror exists
@@ -4039,9 +4043,15 @@ def is_admin_with_stored_users(
     """
     if not config.admin_users and stored_ids is None:
         return False
-    users = {uid: UserConfig() for uid in stored_ids or ()}
+    return with_stored_users(config, stored_ids or ()).is_admin(user_id)
+
+
+def with_stored_users(config: "Config", stored_ids: Iterable[str]) -> "Config":
+    """A copy whose ``users`` also has an empty entry for each of ``stored_ids``
+    it lacks, for a check that asks only who exists."""
+    users = {uid: UserConfig() for uid in stored_ids}
     users.update(config.users)
-    return _dc_replace(config, users=users).is_admin(user_id)
+    return _dc_replace(config, users=users)
 
 
 def load_admin_users(path: str | None = None) -> set[str]:
@@ -4310,6 +4320,8 @@ def _parse_user_data(user_data: dict, user_id: str) -> UserConfig:
         outbound_approval=str(user_data.get("outbound_approval", "") or ""),
         answer_unknown_senders=_on_off_setting(user_data.get("answer_unknown_senders", "")),
         correspondent_user_md=_on_off_setting(user_data.get("correspondent_user_md", "")),
+        answers_to=_answers_to_value(user_id, user_data.get("answers_to", "")),
+        answers_to_room=str(user_data.get("answers_to_room") or "").strip(),
         external_turn_display=str(
             user_data.get("external_turn_display", "collapsed") or "collapsed",
         ),
@@ -4324,6 +4336,27 @@ def _parse_user_data(user_data: dict, user_id: str) -> UserConfig:
         ),
         vault_path=_vault_path_value(user_id, user_data.get("vault_path", "")),
     )
+
+
+def _answers_to_value(user_id: str, raw: object) -> str:
+    """``answers_to`` when it names a user or a group, or ``""`` with a warning.
+
+    Shape only, as there is no database here: `keepers.keeping_for` asks whether
+    the holder can keep anything. Discarded rather than raised, since a normal
+    account loses nothing and the web app that would correct it loads this file.
+    """
+    from .notifications.keepers import parse_answers_to
+
+    value = raw.strip() if isinstance(raw, str) else raw
+    if not value:
+        return ""
+    if isinstance(value, str) and parse_answers_to(value):
+        return value
+    report_problem(
+        "discarded", ("users", user_id, "answers_to"),
+        "[users.%s] answers_to is not user:<user id> or group:<group id>; ignoring it", user_id,
+    )
+    return ""
 
 
 def _vault_path_value(user_id: str, raw: object) -> str:

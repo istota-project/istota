@@ -94,6 +94,8 @@ PLAN_FIELDS = {
     "correspondent_user_md": "your profile on correspondents' turns",
     "correspondent_scopes": "correspondent access",
     "weak_turn_scopes": "SMS access",
+    "answers_to": "choice of who the account answers to",
+    "answers_to_room": "room for notes about mail",
     "disabled_skills": "disabled skills",
     "disabled_modules": "disabled modules",
     "log_channel": "log room",
