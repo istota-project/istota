@@ -43,6 +43,13 @@ Each producer writes here under its own key:
                                      not list them
 ``alias-mail:{message}:{service}``   mail filed under one of the user's
                                      alias addresses, one row for each
+``mail-note:{task_id}``              the note about a mail to an account
+                                     nobody reads, for its keepers
+                                     (``notifications.keepers``)
+``mail-quiet:{task_id}``             the same for a mail that needs nobody:
+                                     listed, never counted or pushed
+``mail-failed:{task_id}``            a mail to such an account whose turn
+                                     failed for good
 ===================================  ==================================
 
 ``vault-unscoped`` is a fixed key, like ``room-migration:partial`` — one row
@@ -104,6 +111,8 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
+
+from istota.notifications.sources import QUIET_PREFIX
 
 from . import _common
 
@@ -363,6 +372,22 @@ def private_note_key(reference: str) -> str:
     return f"private-note:{_slug(reference, limit=64, fallback='0')}"
 
 
+def mail_note_key(task_id: int | str) -> str:
+    """The note about a mail to an account nobody reads. Not a `private-note:`,
+    which stays until dismissed: every mail writes one of these."""
+    return f"mail-note:{_slug(task_id, limit=24, fallback='0')}"
+
+
+def mail_quiet_key(task_id: int | str) -> str:
+    """The same for a mail that needs nobody (`sources.QUIET_PREFIX`)."""
+    return f"{QUIET_PREFIX}{_slug(task_id, limit=24, fallback='0')}"
+
+
+def mail_failed_key(task_id: int | str) -> str:
+    """A mail to an account nobody reads whose turn failed for good."""
+    return f"mail-failed:{_slug(task_id, limit=24, fallback='0')}"
+
+
 def room_migration_key() -> str:
     return "room-migration:partial"
 
@@ -444,6 +469,7 @@ def write(
     actionable: bool = False,
     params: dict | None = None,
     room_token: str | None = None,
+    push: bool = True,
 ) -> "RaiseResult | None":
     """Write one fire-and-forget row, on the caller's connection.
 
@@ -478,6 +504,7 @@ def write(
             params=params or {},
             room_token=room_token,
         ),
+        push=push,
     )
 
 

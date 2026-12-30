@@ -7354,12 +7354,15 @@ def _notifications_snapshot(username: str) -> dict[str, int]:
     path, which is what `_room_events_batch` and `_drafts_snapshot` already do.
     """
     from istota import db  # noqa: PLC0415
+    from istota.notifications import keepers  # noqa: PLC0415
     from istota.notifications import store as notification_store  # noqa: PLC0415
 
     with db.get_db(
         _config.db_path, busy_timeout_ms=_ROOM_STREAM_BUSY_TIMEOUT_MS,
     ) as conn:
-        return notification_store.counts(conn, username, strict=True)
+        # Not `_bell_accounts`, which answers "none" for a failed read.
+        accounts = keepers.accounts_kept_by(conn, _config, username)
+        return notification_store.counts(conn, username, accounts=accounts, strict=True)
 
 
 def _room_delta_frames(before: dict[str, dict], after: dict[str, dict]) -> list[dict]:
@@ -17740,7 +17743,8 @@ def _chat_answered_data(task_id: int) -> dict:
 
 # --- the notification inbox ----------------------------------------------
 #
-# Four routes over `notification_store`, all scoped by the *session's* user id
+# Four routes over `notification_store`, all scoped by the *session's* user id,
+# and the accounts that user keeps at the request (`notifications.keepers`),
 # and never by a value off the request. There is deliberately no generic
 # `/act` dispatcher: an action's `endpoint` is an existing producer path
 # (`/chat/tasks/{id}/confirm`, `/chat/drafts/{id}/approve`) and the client calls
@@ -17768,16 +17772,44 @@ _SEEN_BATCH_MAX = 500
 _SEEN_VERSION_MAX_CHARS = 64
 
 
+def _bell_accounts(conn, username: str) -> list[str]:
+    """The other accounts whose rows ``username`` reads in the bell now. A
+    failed lookup is none: they keep their own bell, and nothing is granted."""
+    from istota.notifications import keepers  # noqa: PLC0415
+
+    try:
+        return keepers.accounts_kept_by(conn, _config, username)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("kept accounts unreadable for user %s: %s", username, type(exc).__name__)
+        return []
+
+
+def _bell_keep_open(conn, username: str, accounts: list[str]) -> list[str]:
+    """The accounts whose rows being seen does not close: ``accounts``, and the
+    reader's own when others read it. A failed lookup closes nothing."""
+    from istota.notifications import keepers  # noqa: PLC0415
+
+    try:
+        own = keepers.is_kept(conn, _config, username)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("answers_to unreadable for user %s: %s", username, type(exc).__name__)
+        own = True
+    return [*accounts, username] if own else accounts
+
+
 def _notification_counts(username: str) -> dict:
     from istota import db  # noqa: PLC0415
     from istota.notifications import store as notification_store  # noqa: PLC0415
 
     with db.get_db(_config.db_path) as conn:
-        result = notification_store.counts(conn, username)
+        accounts = _bell_accounts(conn, username)
+        result = notification_store.counts(conn, username, accounts=accounts)
         profile = user_profiles.get_profile(_config.db_path, username, conn=conn)
         from istota.push.preferences import push_badge_count
         result["chat_unread"] = db.total_unread_messages(conn, username, "web")
-        result["push_badge"] = push_badge_count(conn, username, profile=profile or _config.users.get(username))
+        result["push_badge"] = push_badge_count(
+            conn, username, accounts=accounts, profile=profile or _config.users.get(username),
+        )
         return result
 
 
@@ -17786,8 +17818,10 @@ def _notification_list(username: str, filter_: str, limit) -> dict:
     from istota.notifications import store as notification_store  # noqa: PLC0415
 
     with db.get_db(_config.db_path) as conn:
+        accounts = _bell_accounts(conn, username)
         rendered, total_open = notification_store.list_open(
-            _config, conn, username, filter=filter_, limit=limit,
+            _config, conn, username, accounts=accounts,
+            keep_open=_bell_keep_open(conn, username, accounts), filter=filter_, limit=limit,
         )
     return {
         "notifications": [item.to_dict() for item in rendered],
@@ -17801,7 +17835,7 @@ def _notification_dismiss(username: str, notification_id: int) -> bool:
 
     with db.get_db(_config.db_path) as conn:
         return notification_store.dismiss(
-            conn, notification_id, username, by="web",
+            conn, notification_id, username, by="web", accounts=_bell_accounts(conn, username),
         )
 
 
@@ -17810,7 +17844,11 @@ def _notification_mark_seen(username: str, seen: list[tuple[int, str]]) -> None:
     from istota.notifications import store as notification_store  # noqa: PLC0415
 
     with db.get_db(_config.db_path) as conn:
-        notification_store.mark_seen(conn, username, seen)
+        accounts = _bell_accounts(conn, username)
+        notification_store.mark_seen(
+            conn, username, seen, accounts=accounts,
+            keep_open=_bell_keep_open(conn, username, accounts),
+        )
 
 
 def _push_sender_key() -> bytes | None:

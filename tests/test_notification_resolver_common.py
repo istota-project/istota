@@ -198,6 +198,7 @@ class TestTheWriteArgumentsAreUnchanged:
             "params": {"kind": "mail"},
             "room_token": None,
             "purpose": "alert",
+            "push": True,
         }]
 
     def test_task_alert_points_at_no_object_and_carries_no_link(self, captured):

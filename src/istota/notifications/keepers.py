@@ -21,15 +21,17 @@ one that delivers falls back to the account's own routes.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from istota import db
 
 if TYPE_CHECKING:
     from istota.config import Config
+    from istota.notifications.sources import NotificationRow, NotificationView
     from istota.user_profiles import UserProfile
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,12 @@ logger = logging.getLogger(__name__)
 FIELDS = ("answers_to", "answers_to_room")
 
 Holder = tuple[Literal["user", "group"], str]
+
+# The actions in the bell whose route takes a keeper's answer. Everything else
+# there acts on the account's own settings, rooms or running tasks.
+_ANSWERS = re.compile(
+    r"\A/chat/(?:tasks/[0-9]+/(?:confirm|cancel)|drafts/[0-9]+/(?:approve|discard|dismiss))\Z"
+)
 
 # Warn once per (account, value): the bell asks on every poll.
 _warned: set[tuple[str, str]] = set()
@@ -116,28 +124,34 @@ def _is_groups_own_room(conn: sqlite3.Connection, group_id: str, token: str) -> 
     )
 
 
+def _keeps(
+    conn: sqlite3.Connection, config: Config, account_id: str, holder: Holder, user_id: str,
+) -> bool:
+    """Whether ``user_id`` is one of the people ``holder`` stands for now."""
+    from istota.groups.service import is_enabled_user
+
+    kind, holder_id = holder
+    if kind == "user":
+        named = user_id == holder_id
+    else:
+        named = _is_keeping_group(conn, holder_id) and db.is_group_member(conn, holder_id, user_id)
+    return (
+        named and user_id != account_id
+        and is_enabled_user(conn, config, user_id)
+        and _holder(conn, config, user_id)[0] is None
+    )
+
+
 def keeping_for(conn: sqlite3.Connection, config: Config, account_id: str) -> Keeping | None:
     """Who reads and answers for ``account_id``, or None for a normal account."""
-    from istota.groups.service import is_enabled_user
     from istota.rooms.veto import is_vetoed
 
     holder, room = _holder(conn, config, account_id)
     if holder is None:
         return None
     kind, holder_id = holder
-    if kind == "user":
-        candidates = [holder_id]
-    elif _is_keeping_group(conn, holder_id):
-        candidates = [m for m in db.list_group_members(conn, holder_id)
-                      if db.is_group_member(conn, holder_id, m)]
-    else:
-        candidates = []
-    members = tuple(
-        member for member in candidates
-        if member != account_id
-        and is_enabled_user(conn, config, member)
-        and _holder(conn, config, member)[0] is None
-    )
+    candidates = [holder_id] if kind == "user" else db.list_group_members(conn, holder_id)
+    members = tuple(m for m in candidates if _keeps(conn, config, account_id, holder, m))
     usable = (
         kind == "group" and room and _is_groups_own_room(conn, holder_id, room)
         and not is_vetoed(conn, room)
@@ -163,11 +177,17 @@ def kept_accounts(conn: sqlite3.Connection, config: Config) -> frozenset[str]:
 
 
 def accounts_kept_by(conn: sqlite3.Connection, config: Config, user_id: str) -> list[str]:
-    """The other accounts ``user_id`` may read and answer for now, sorted."""
-    named = {f"user:{user_id}", *(f"group:{g}" for g in db.list_user_groups(conn, user_id))}
+    """The other accounts ``user_id`` may read and answer for now, sorted.
+
+    The bell and the room stream ask on every poll of every tab, so an install
+    with no such account pays one read.
+    """
     rows = conn.execute(
         "SELECT user_id, answers_to FROM user_profiles WHERE answers_to <> '' ORDER BY user_id",
     ).fetchall()
+    if not rows:
+        return []
+    named = {f"user:{user_id}", *(f"group:{g}" for g in db.list_user_groups(conn, user_id))}
     return [
         row[0] for row in rows
         if row[1] in named and row[0] != user_id and may_answer_for(conn, config, user_id, row[0])
@@ -180,8 +200,39 @@ def may_answer_for(conn: sqlite3.Connection, config: Config, actor_id: str, acco
         return False
     if actor_id == account_id:
         return True
-    keeping = keeping_for(conn, config, account_id)
-    return keeping is not None and actor_id in keeping.members
+    holder, _ = _holder(conn, config, account_id)
+    return holder is not None and _keeps(conn, config, account_id, holder, actor_id)
+
+
+def _is_relay_hold(conn: sqlite3.Connection, row: NotificationRow) -> bool:
+    """A question bound to a preview that was shown to its owner."""
+    if row.object_type != "task":
+        return False
+    held = conn.execute(
+        "SELECT whatsapp_confirmation_request_id FROM tasks WHERE id = ?", (row.object_id,),
+    ).fetchone()
+    return held is not None and bool(held[0])
+
+
+def view_for_keeper(
+    conn: sqlite3.Connection, row: NotificationRow, view: NotificationView, label: str,
+) -> NotificationView:
+    """``view`` as somebody other than the account itself is shown it.
+
+    Only the actions in `_ANSWERS` stay, and none on a relay hold. Links lead
+    into the account's own rooms and settings, so they go. A row that loses its
+    last action that way says where it can be opened, and can be dismissed.
+    """
+    allowed = tuple(
+        action for action in view.actions
+        if action.method == "POST" and _ANSWERS.match(action.endpoint or "")
+    )
+    if allowed and _is_relay_hold(conn, row):
+        allowed = ()
+    if not allowed and (view.actions or view.link):
+        return replace(view, actions=(), link=None, dismissible=True,
+                       status_note=f"Sign in as {label} to open this.")
+    return replace(view, actions=allowed, link=None)
 
 
 def validate(

@@ -4227,6 +4227,7 @@ def cmd_push_test(args):
     """Send an operator-requested alert to each registered device, through dispatch's seam."""
     import time
 
+    from istota.notifications.keepers import accounts_kept_by
     from istota.push import delivery, devices, envelope
     from istota.push.preferences import push_badge_count
 
@@ -4250,7 +4251,8 @@ def cmd_push_test(args):
                 print("No push devices registered for this user.", file=sys.stderr)
                 return 1
             profile = user_profiles.get_profile(config.db_path, args.user, conn=conn)
-            badge = push_badge_count(conn, args.user, profile=profile or config.users.get(args.user))
+            badge = push_badge_count(conn, args.user, accounts=accounts_kept_by(conn, config, args.user),
+                                     profile=profile or config.users.get(args.user))
         logical = delivery.alert("Istota push test", args.message, badge, thread="test", group="test",
                                  target={"kind": "notification", "link": "/chat"})
         failed = False

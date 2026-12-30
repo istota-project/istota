@@ -36,11 +36,11 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterable
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Collection, Iterable, Sequence
 
 from istota import db
-from istota.notifications import sources
+from istota.notifications import keepers, sources
 from istota.notifications.sources import (
     NotificationAction,
     NotificationRow,
@@ -72,6 +72,9 @@ NOTIFICATION_ALERT_MAX_AGE_DAYS = 14
 # render-bounded sweep never reaches. Bounded anyway: reaching this many open
 # rows is itself a fault to investigate.
 LIVENESS_SCAN_MAX = 500
+# Rows rendered for each account the reader keeps (`notifications.keepers`),
+# beside the `limit` the reader's own rows have to themselves.
+KEPT_RENDER_MAX = 20
 # The panel-open GET must not wait the default thirty seconds on the scheduler's
 # write lock to run its stale sweep. Same budget the room stream uses; dropping
 # the sweep on contention is fine, since it runs again next time.
@@ -86,6 +89,12 @@ ROOM_FREE_SURFACES = ("ntfy", "email")
 
 _UNREGISTERED_NOTE = "This notification's source is no longer available."
 _UNRENDERABLE_NOTE = "This notification could not be rendered."
+# On a kept account's row, whose source would say it clears itself once seen.
+_KEPT_OPEN_NOTE = "This notice stays until somebody dismisses it."
+
+# True for a row that is listed and counted nowhere. `substr`, as the prefix
+# comparisons in `sweep_expired_alerts` are.
+_QUIET_SQL = f"substr(dedup_key, 1, {len(sources.QUIET_PREFIX)}) = '{sources.QUIET_PREFIX}'"
 
 
 @dataclass(frozen=True)
@@ -158,12 +167,18 @@ class ResolvedNotification:
     status_note: str | None = None
     dismissible: bool | None = None
     approval: "sources.ApprovalRequest | None" = None
+    # Listed, and left out of every count.
+    quiet: bool = False
+    # `{id, label}` of the account the row is on, when it is not the reader's own.
+    from_account: dict[str, str] | None = None
 
     def to_dict(self) -> dict:
         return {
             "id": self.id,
             "source": self.source,
             "severity": self.severity,
+            "quiet": self.quiet,
+            "from_account": self.from_account,
             "actionable": self.actionable,
             "title": self.title,
             "body": self.body,
@@ -265,6 +280,7 @@ def write_notification(
     link: str | None = None,
     room_token: str | None = None,
     purpose: str = "alert",
+    push: bool = True,
 ) -> RaiseResult | None:
     """Write the row on the caller's connection, inside the caller's transaction.
 
@@ -285,6 +301,9 @@ def write_notification(
     - **Row closed.** Reopen, keeping `created_at`. Deliver — a second failure
       of the same nightly job is a second thing to hear about, and dismissing
       means "not now", not "never again".
+
+    ``push=False`` writes a silent row: the two branches that deliver do not,
+    neither through :func:`deliver_pending` nor as a native push.
 
     Returns None when the write was refused or failed; the caller carries on.
     """
@@ -335,18 +354,18 @@ def write_notification(
                         user_id, source, dedup_key, object_type, object_id,
                         severity, actionable, title, body, params, link,
                         room_token, created_at, updated_at, push_pending
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         user_id, source, dedup_key, object_type, object_id,
                         severity, 1 if actionable else 0, title, body or "",
-                        params_json, link, room_token, now, now,
+                        params_json, link, room_token, now, now, 1 if push else 0,
                     ),
                 )
                 return RaiseResult(
                     notification_id=int(cursor.lastrowid),
                     user_id=user_id,
-                    deliver=True,
+                    deliver=push,
                     text=_delivery_text(title, body or ""),
                     title=title,
                     purpose=purpose,
@@ -389,18 +408,18 @@ def write_notification(
                    resolved_at = NULL,
                    resolved_by = NULL,
                    seen_at = CASE WHEN ? THEN NULL ELSE seen_at END,
-                   push_pending = CASE WHEN ? THEN 1 ELSE push_pending END
+                   push_pending = CASE WHEN ? THEN ? ELSE push_pending END
              WHERE id = ?
             """,
             (
                 title, body or "", params_json, severity, now,
-                1 if reopening else 0, 1 if reopening else 0, notification_id,
+                1 if reopening else 0, 1 if reopening else 0, 1 if push else 0, notification_id,
             ),
         )
         return RaiseResult(
             notification_id=notification_id,
             user_id=user_id,
-            deliver=reopening,
+            deliver=reopening and push,
             text=_delivery_text(title, body or ""),
             title=title,
             purpose=purpose,
@@ -812,8 +831,11 @@ def resolve_by_object(
 
 
 def dismiss(conn: sqlite3.Connection, notification_id: int, user_id: str,
-            *, by: str = "web") -> bool:
+            *, by: str = "web", accounts: Sequence[str] = ()) -> bool:
     """Dismiss a row the user cleared by hand. "Not now", not "never again".
+
+    ``accounts`` are the others whose rows this reader may clear. The row is
+    one, so clearing it clears it for everybody who reads it.
 
     Returns whether the row is the user's *at all* — so the endpoint can 404 an
     id belonging to someone else (never 403: the row's existence is not the
@@ -821,10 +843,11 @@ def dismiss(conn: sqlite3.Connection, notification_id: int, user_id: str,
     already-dismissed row is still a 200.
     """
     try:
+        owned, owners = _owned_by(user_id, accounts)
         row = _read(
             conn,
-            "SELECT id, state FROM notifications WHERE id = ? AND user_id = ?",
-            (notification_id, user_id),
+            f"SELECT id, state FROM notifications WHERE id = ? AND {owned}",
+            [notification_id, *owners],
         ).fetchone()
         if row is None:
             return False
@@ -832,8 +855,8 @@ def dismiss(conn: sqlite3.Connection, notification_id: int, user_id: str,
             now = db.iso_utc_now()
             conn.execute(
                 "UPDATE notifications SET state = 'dismissed', resolved_at = ?, "
-                "resolved_by = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                (now, by, now, notification_id, user_id),
+                f"resolved_by = ?, updated_at = ? WHERE id = ? AND {owned}",
+                [now, by, now, notification_id, *owners],
             )
         return True
     except Exception:
@@ -867,7 +890,8 @@ def mark_stale(conn: sqlite3.Connection, notification_ids: list[int]) -> None:
 
 
 def mark_seen(
-    conn: sqlite3.Connection, user_id: str, seen: list[tuple[int, str]]
+    conn: sqlite3.Connection, user_id: str, seen: list[tuple[int, str]],
+    *, accounts: Sequence[str] = (), keep_open: Collection[str] = (),
 ) -> None:
     """Stamp `seen_at`, and close the fire-and-forget rows that were rendered.
 
@@ -880,6 +904,11 @@ def mark_seen(
     row bumped between the client's fetch and its POST (the bump does not
     deliver, so the new occurrence would vanish silently), and a late or retried
     POST arriving after the row was reopened and re-delivered.
+
+    ``accounts`` are the others whose rows this reader is shown. Their rows are
+    stamped and never closed, and nor are those of an account in ``keep_open``,
+    which has other readers: one of them looking must not clear an alert for the
+    rest. The caller names the reader there when that is what their account is.
 
     An id belonging to another user is skipped silently — a partial batch is not
     worth failing a panel open over. Both updates run on the caller's
@@ -910,15 +939,17 @@ def mark_seen(
 
         auto_sources = sources.auto_resolve_sources()
         kept = sources.kept_until_dismissed()
+        shared = {*accounts, *keep_open}
+        owned, owners = _owned_by(user_id, accounts)
         now = db.iso_utc_now()
 
         for chunk in _chunks(list(wanted)):
             placeholders = ",".join("?" for _ in chunk)
             rows = _read(
                 conn,
-                "SELECT id, source, dedup_key, state, updated_at FROM notifications "
-                f"WHERE user_id = ? AND id IN ({placeholders})",
-                [user_id, *chunk],
+                "SELECT id, user_id, source, dedup_key, state, updated_at FROM notifications "
+                f"WHERE {owned} AND id IN ({placeholders})",
+                [*owners, *chunk],
             ).fetchall()
             if not rows:
                 continue
@@ -934,6 +965,7 @@ def mark_seen(
                 r["id"]
                 for r in rows
                 if r["source"] in auto_sources
+                and r["user_id"] not in shared
                 and not sources.is_kept_until_dismissed(r["source"], r["dedup_key"], kept)
                 and r["state"] == STATE_OPEN
                 and r["updated_at"] == wanted.get(r["id"])
@@ -1049,10 +1081,29 @@ def sweep_retention(conn: sqlite3.Connection) -> int:
 # --- read path -----------------------------------------------------------
 
 
+def _owned_by(user_id: str, accounts: Sequence[str]) -> tuple[str, list[str]]:
+    """The rows one reader is shown: their own, and those of ``accounts``."""
+    owners = list(dict.fromkeys((user_id, *accounts)))
+    return f"user_id IN ({','.join('?' for _ in owners)})", owners
+
+
+def counted_rows(user_id: str, accounts: Sequence[str] = ()) -> tuple[str, list[str]]:
+    """The WHERE clause for the rows a number is made of, and its parameters.
+
+    The one definition: the bell, the stream's frame and the app badge
+    (`push.preferences.push_badge_count`) have to agree.
+    """
+    owned, owners = _owned_by(user_id, accounts)
+    return f"{owned} AND state = 'open' AND NOT {_QUIET_SQL}", owners
+
+
 def counts(
-    conn: sqlite3.Connection, user_id: str, *, strict: bool = False,
+    conn: sqlite3.Connection, user_id: str, *, accounts: Sequence[str] = (),
+    strict: bool = False,
 ) -> dict[str, int]:
     """`{"open": N, "actionable": M}` — plain SQL, no resolvers.
+
+    ``accounts`` are the others this reader reads for, their rows included.
 
     The bell polls this every thirty seconds, and a resolver pass on a timer
     would open per-user module DBs repeatedly. So it is exact immediately after
@@ -1072,12 +1123,13 @@ def counts(
     default stays False so every existing caller is unchanged.
     """
     try:
+        counted, owners = counted_rows(user_id, accounts)
         row = _read(
             conn,
             "SELECT COUNT(*) AS open_count, "
             "       COALESCE(SUM(actionable), 0) AS actionable_count "
-            "  FROM notifications WHERE user_id = ? AND state = 'open'",
-            (user_id,),
+            f"  FROM notifications WHERE {counted}",
+            owners,
         ).fetchone()
         return {
             "open": int(row["open_count"] or 0),
@@ -1115,6 +1167,7 @@ def _fallback(row: NotificationRow, note: str) -> ResolvedNotification:
         object_id=row.object_id,
         actions=(),
         status_note=note,
+        quiet=row.dedup_key.startswith(sources.QUIET_PREFIX),
     )
 
 
@@ -1146,7 +1199,117 @@ def _rendered(row: NotificationRow, view: NotificationView) -> ResolvedNotificat
         status_note=view.status_note,
         dismissible=view.dismissible,
         approval=view.approval,
+        quiet=row.dedup_key.startswith(sources.QUIET_PREFIX),
     )
+
+
+@dataclass(frozen=True)
+class _Scan:
+    """One account's open rows, rendered, the ones to keep first."""
+
+    items: list[ResolvedNotification]
+    truncated: bool
+
+
+def _held_open(row: NotificationRow, view: NotificationView) -> NotificationView:
+    """``view`` on an account with other readers, where being seen closes
+    nothing: the source's own note may say it does, and Dismiss is what will."""
+    if row.source not in sources.auto_resolve_sources() or sources.is_kept_until_dismissed(
+        row.source, row.dedup_key, sources.kept_until_dismissed(),
+    ):
+        return view
+    return replace(
+        view,
+        dismissible=True if view.dismissible is None else view.dismissible,
+        status_note=_KEPT_OPEN_NOTE if view.status_note else None,
+    )
+
+
+def _scan_open(
+    config: "Config", conn: sqlite3.Connection, owner: str, *, held_open: bool,
+    from_account: dict[str, str] | None = None,
+) -> _Scan:
+    """Resolve every open row of ``owner`` (to `LIVENESS_SCAN_MAX`), closing the
+    dead ones. ``from_account`` names the owner when somebody else is reading.
+
+    Quiet rows come last, and another account's questions first, so that a busy
+    mailbox costs neither limit a row somebody has to answer.
+    """
+    questions_first = "actionable DESC, " if from_account else ""
+    rows = _read(
+        conn,
+        "SELECT * FROM notifications WHERE user_id = ? AND state = 'open' "
+        f"ORDER BY {_QUIET_SQL}, {questions_first}updated_at DESC, id DESC LIMIT ?",
+        (owner, LIVENESS_SCAN_MAX),
+    ).fetchall()
+
+    items: list[ResolvedNotification] = []
+    dead: list[int] = []
+    unregistered: set[str] = set()
+
+    for raw in rows:
+        row = _row_to_notification(raw)
+        resolver = sources.get_resolver(row.source)
+        if resolver is None:
+            unregistered.add(row.source)
+            items.append(_fallback(row, _UNREGISTERED_NOTE))
+            continue
+        # The whole per-row pass is guarded, not just the `resolve` call:
+        # a view is a resolver-supplied object, so validating and rendering
+        # it are equally capable of raising on a malformed one (a `None`
+        # action tuple is enough). Outside this block that lands in
+        # `list_open`'s handler and returns an empty panel for the user —
+        # one broken source blanking the bell for everything else.
+        try:
+            view = resolver.resolve(config, conn, row)
+            if view is None:
+                dead.append(row.id)
+                continue
+            bad = sources.invalid_paths(view)
+            if bad:
+                logger.error(
+                    "notification resolver %r emitted an unsafe path on row %s: %s",
+                    row.source, row.id, "; ".join(bad),
+                )
+                items.append(_fallback(row, _UNRENDERABLE_NOTE))
+                continue
+            if held_open:
+                view = _held_open(row, view)
+            if from_account:
+                view = keepers.view_for_keeper(conn, row, view, from_account["label"])
+            items.append(_rendered(row, view))
+        except Exception:
+            logger.warning(
+                "notification resolver %r failed on row %s",
+                row.source, row.id, exc_info=True,
+            )
+            items.append(_fallback(row, _UNRENDERABLE_NOTE))
+
+    if unregistered:
+        # Once per panel open, not once per row. Every registered source
+        # ships with the package, so in practice this means a resolver module
+        # that failed to import — which `_register_all` logs at ERROR and then
+        # contains, so nothing else says the rows went dumb. It is also the
+        # only visible sign of a row whose source was removed in an upgrade,
+        # since neither sweep will ever close one; see `sweep_expired_alerts`
+        # for why that exemption is deliberate.
+        logger.warning(
+            "notification rows for user %r name unregistered source(s) %s; "
+            "they render from stored text with no actions and no sweep will "
+            "close them",
+            owner, ", ".join(sorted(unregistered)),
+        )
+
+    if dead:
+        _sweep_stale(config, conn, dead)
+
+    if from_account:
+        items = [replace(item, from_account=from_account) for item in items]
+    return _Scan(items, truncated=len(rows) >= LIVENESS_SCAN_MAX)
+
+
+def _newest_first(items: list[ResolvedNotification]) -> list[ResolvedNotification]:
+    return sorted(items, key=lambda item: (item.updated_at, item.id), reverse=True)
 
 
 def list_open(
@@ -1154,6 +1317,8 @@ def list_open(
     conn: sqlite3.Connection,
     user_id: str,
     *,
+    accounts: Sequence[str] = (),
+    keep_open: Collection[str] = (),
     filter: str = "all",
     limit: int = 50,
 ) -> tuple[list[ResolvedNotification], int]:
@@ -1169,15 +1334,23 @@ def list_open(
     2. **Render** over the survivors: filter, newest `updated_at` first, take
        `limit`.
 
+    ``accounts`` are the others this reader reads for (`keepers`). Each is
+    scanned on its own and renders at most `KEPT_RENDER_MAX`, so a flood there
+    leaves the reader's own rows both of their limits. ``keep_open`` is as in
+    :func:`mark_seen`.
+
     A resolver that raises degrades its own row to stored text and nothing else.
     A view carrying a URL that fails the allowlist is downgraded the same way and
     logged at ERROR — that check runs here, at runtime, on every view, because a
     test against a synthetic row cannot falsify the property it claims to
     protect.
 
-    `total_open` is the honest open count, not the filtered or truncated one:
-    the client derives both tab labels from it and the returned rows.
+    `total_open` is the honest open count, not the filtered or truncated one,
+    and leaves quiet rows out as :func:`counts` does: the client derives both
+    tab labels from it and the returned rows.
     """
+    from istota.groups.policy import user_label
+
     try:
         # Coerced before the clamp rather than inside it: a `?limit=` arriving
         # unparsed from a query string would otherwise raise into the handler
@@ -1188,68 +1361,28 @@ def list_open(
         except (TypeError, ValueError):
             limit = 50
         limit = max(1, min(limit, LIVENESS_SCAN_MAX))
-        rows = _read(
-            conn,
-            "SELECT * FROM notifications WHERE user_id = ? AND state = 'open' "
-            "ORDER BY updated_at DESC, id DESC LIMIT ?",
-            (user_id, LIVENESS_SCAN_MAX),
-        ).fetchall()
 
-        survivors: list[tuple[NotificationRow, ResolvedNotification]] = []
-        dead: list[int] = []
-        unregistered: set[str] = set()
+        def shown(scan: _Scan, most: int) -> list[ResolvedNotification]:
+            wanted = scan.items
+            if filter == "action":
+                wanted = [item for item in wanted if item.actionable]
+            return wanted[:most]
 
-        for raw in rows:
-            row = _row_to_notification(raw)
-            resolver = sources.get_resolver(row.source)
-            if resolver is None:
-                unregistered.add(row.source)
-                survivors.append((row, _fallback(row, _UNREGISTERED_NOTE)))
+        own = _scan_open(config, conn, user_id, held_open=user_id in keep_open)
+        scans = [own]
+        rendered = shown(own, limit)
+        kept: list[ResolvedNotification] = []
+        for account in dict.fromkeys(accounts):
+            if account == user_id:
                 continue
-            # The whole per-row pass is guarded, not just the `resolve` call:
-            # a view is a resolver-supplied object, so validating and rendering
-            # it are equally capable of raising on a malformed one (a `None`
-            # action tuple is enough). Outside this block that lands in the
-            # function-level handler and returns an empty panel for the user —
-            # one broken source blanking the bell for everything else.
-            try:
-                view = resolver.resolve(config, conn, row)
-                if view is None:
-                    dead.append(row.id)
-                    continue
-                bad = sources.invalid_paths(view)
-                if bad:
-                    logger.error(
-                        "notification resolver %r emitted an unsafe path on row %s: %s",
-                        row.source, row.id, "; ".join(bad),
-                    )
-                    survivors.append((row, _fallback(row, _UNRENDERABLE_NOTE)))
-                    continue
-                survivors.append((row, _rendered(row, view)))
-            except Exception:
-                logger.warning(
-                    "notification resolver %r failed on row %s",
-                    row.source, row.id, exc_info=True,
-                )
-                survivors.append((row, _fallback(row, _UNRENDERABLE_NOTE)))
-
-        if unregistered:
-            # Once per panel open, not once per row. Every registered source
-            # ships with the package, so in practice this means a resolver module
-            # that failed to import — which `_register_all` logs at ERROR and then
-            # contains, so nothing else says the rows went dumb. It is also the
-            # only visible sign of a row whose source was removed in an upgrade,
-            # since neither sweep will ever close one; see `sweep_expired_alerts`
-            # for why that exemption is deliberate.
-            logger.warning(
-                "notification rows for user %r name unregistered source(s) %s; "
-                "they render from stored text with no actions and no sweep will "
-                "close them",
-                user_id, ", ".join(sorted(unregistered)),
-            )
-
-        if dead:
-            _sweep_stale(config, conn, dead)
+            label = user_label(config, account)["display_name"]
+            scan = _scan_open(config, conn, account, held_open=True,
+                              from_account={"id": account, "label": label})
+            scans.append(scan)
+            kept.extend(shown(scan, min(limit, KEPT_RENDER_MAX)))
+        # The page is reported back as one `seen` batch, which is capped at the
+        # same number.
+        rendered.extend(_newest_first(kept)[:LIVENESS_SCAN_MAX - len(rendered)])
 
         # Counted from what the pass actually observed, not re-queried. The
         # sweep runs on its own connection and commits, so a re-query would
@@ -1258,15 +1391,10 @@ def list_open(
         # direction whenever the sweep was dropped on contention. Only a
         # truncated scan has to ask the DB, and there the badge is allowed to
         # over-count: 500 open rows is itself a fault to investigate.
-        if len(rows) < LIVENESS_SCAN_MAX:
-            total_open = len(survivors)
-        else:
-            total_open = max(counts(conn, user_id)["open"], len(survivors))
-
-        rendered = [item for _, item in survivors]
-        if filter == "action":
-            rendered = [item for item in rendered if item.actionable]
-        return rendered[:limit], total_open
+        total_open = sum(not item.quiet for scan in scans for item in scan.items)
+        if any(scan.truncated for scan in scans):
+            total_open = max(counts(conn, user_id, accounts=accounts)["open"], total_open)
+        return _newest_first(rendered), total_open
     except Exception:
         logger.warning("list_open failed (user=%r)", user_id, exc_info=True)
         return [], 0
@@ -1306,6 +1434,7 @@ def _sweep_stale(
 __all__ = [
     "CLOSED_STATES",
     "HANDOFF_NAMESPACE",
+    "KEPT_RENDER_MAX",
     "LIVENESS_SCAN_MAX",
     "NOTIFICATION_ALERT_MAX_AGE_DAYS",
     "NOTIFICATION_RETENTION_DAYS",
@@ -1315,6 +1444,7 @@ __all__ = [
     "STATE_OPEN",
     "STATE_RESOLVED",
     "STATE_STALE",
+    "counted_rows",
     "counts",
     "take_pending_pushes",
     "clear_push_pending",

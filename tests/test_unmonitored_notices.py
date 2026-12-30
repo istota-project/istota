@@ -1,0 +1,513 @@
+"""What an account nobody reads would tell its owner, read by its keepers.
+
+One row on the account and many readers: who sees it and who does not, which
+numbers it moves, and what closes it. Who the keepers are is
+`test_unmonitored_keepers.py`'s, and answering for the account
+`test_unmonitored_answers.py`'s.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from istota import db, user_profiles
+from istota.config import UserConfig
+from istota.groups import service
+from istota.mail import drafts
+from istota.notifications import keepers, sources, store
+from istota.notifications.resolvers import outbound_draft, task_alert
+from istota.notifications.resolvers import confirmation as confirmation_source
+
+from tests.test_web_notifications import (  # noqa: F401
+    ORIGIN, _db_path, _login, _registry, client,
+)
+
+URL = "/istota/api/notifications"
+DESK = "frontdesk"
+LABEL = "Front desk"
+
+
+@pytest.fixture
+def desk(client):  # noqa: F811
+    """The web config with a front desk, kept by the group alice and bob are in."""
+    import istota.webui.app as web
+
+    config = web._config
+    config.users.update({
+        "carol": UserConfig(display_name="Carol"), DESK: UserConfig(display_name=LABEL),
+    })
+    for name in list(config.users):
+        user_profiles.ensure_profile(config.db_path, name, display_name=config.users[name].display_name)
+    with db.get_db(config.db_path) as conn:
+        service.create_group(conn, config, "support", actor_id="dana", is_admin=True, expected_revision=0,
+                             owners=["alice"], display_name="Support")
+        db.add_group_member(conn, "support", "bob", added_by="dana")
+    _answers_to("group:support")
+    return config
+
+
+def _answers_to(value, account=DESK):
+    user_profiles.update_profile(_db_path(), account, answers_to=value)
+
+
+def _alert(user=DESK, key="task:1:note", **kwargs):
+    with db.get_db(_db_path()) as conn:
+        return task_alert.write(conn, user, dedup_key=key, title="Something happened", **kwargs).notification_id
+
+
+def _quiet(task_id=9, user=DESK):
+    return _alert(user, task_alert.mail_quiet_key(task_id), body="Nothing to do.", push=False)
+
+
+def _question(user=DESK):
+    with db.get_db(_db_path()) as conn:
+        token = f"room-{user}"
+        db.register_room(conn, token, user, origin="web", name="Room")
+        task_id = db.create_task(conn, prompt="do the thing", user_id=user, source_type="web",
+                                 conversation_token=token)
+        db.add_message(conn, token, role="user", body="do the thing", origin_surface="web",
+                       task_id=task_id, author_user_id=user)
+        db.set_task_confirmation(conn, task_id, "Shall I proceed?")
+        confirmation_source.write(conn, user, task_id=task_id, title="A question")
+    return task_id
+
+
+def _draft(user=DESK, task_id=None):
+    with db.get_db(_db_path()) as conn:
+        draft_id = drafts.hold(
+            conn, user_id=user, task_id=task_id, room_token=f"room-{user}" if task_id else None,
+            to_addrs=["someone@example.com"], cc_addrs=[], bcc_addrs=[], subject="Re: hello",
+            body="the reply", html=False, in_reply_to=None, references=None, attachments=[],
+            origin_target=None, hold_reason="untrusted_recipient")
+        outbound_draft.write(conn, user, draft_id=draft_id, title="A held reply")
+    return draft_id
+
+
+def _stored(notification_id):
+    with db.get_db(_db_path()) as conn:
+        return conn.execute("SELECT * FROM notifications WHERE id = ?", (notification_id,)).fetchone()
+
+
+def _age(notification_id, stamp="2020-01-01T00:00:00.000Z"):
+    with db.get_db(_db_path()) as conn:
+        conn.execute("UPDATE notifications SET updated_at = ? WHERE id = ?", (stamp, notification_id))
+
+
+class _Reader:
+    def __init__(self, client, cookies):  # noqa: F811
+        self.client, self.cookies = client, cookies
+
+    async def listing(self, **params):
+        answer = await self.client.get(URL, cookies=self.cookies, params=params)
+        assert answer.status_code == 200
+        return answer.json()
+
+    async def rows(self, **params):
+        return (await self.listing(**params))["notifications"]
+
+    async def row(self):
+        row, = await self.rows()
+        return row
+
+    async def count(self):
+        return (await self.client.get(f"{URL}/count", cookies=self.cookies)).json()
+
+    async def dismiss(self, notification_id):
+        answer = await self.client.post(f"{URL}/{notification_id}/dismiss", cookies=self.cookies, headers=ORIGIN)
+        return answer.status_code
+
+    async def see(self, *ids):
+        seen = [{"id": i, "updated_at": _stored(i)["updated_at"]} for i in ids]
+        answer = await self.client.post(f"{URL}/seen", cookies=self.cookies, headers=ORIGIN, json={"seen": seen})
+        assert answer.status_code == 200
+
+
+@pytest.fixture
+def sign_in(client):  # noqa: F811
+    async def _sign_in(username):
+        return _Reader(client, dict(await _login(client, username)))
+    return _sign_in
+
+
+class TestWhoReads:
+    @pytest.mark.parametrize("keeper", ["alice", "bob"])
+    async def test_every_member_reads_the_one_row(self, desk, sign_in, keeper):
+        row_id = _alert()
+        reader = await sign_in(keeper)
+        row = await reader.row()
+        assert (row["id"], row["title"]) == (row_id, "Something happened")
+        assert row["from_account"] == {"id": DESK, "label": LABEL}
+        assert (await reader.count())["open"] == 1
+
+    async def test_a_single_keeper_reads_it(self, desk, sign_in):
+        _answers_to("user:carol")
+        _alert()
+        assert (await (await sign_in("carol")).row())["from_account"]["id"] == DESK
+        assert await (await sign_in("alice")).rows() == []
+
+    async def _learns_nothing(self, reader, row_id):
+        listing = await reader.listing()
+        assert (listing["notifications"], listing["total_open"]) == ([], 0)
+        counts = await reader.count()
+        assert (counts["open"], counts["actionable"], counts["push_badge"]) == (0, 0, 0)
+        # The answer for an id that never existed.
+        assert await reader.dismiss(row_id) == await reader.dismiss(10**6) == 404
+        await reader.see(row_id)
+        stored = _stored(row_id)
+        assert (stored["state"], stored["seen_at"]) == ("open", None)
+
+    async def test_nobody_else_learns_of_it(self, desk, sign_in):
+        await self._learns_nothing(await sign_in("carol"), _alert())
+
+    async def test_a_member_who_leaves_loses_it_at_the_next_request(self, desk, sign_in):
+        row_id = _alert()
+        reader = await sign_in("bob")
+        assert len(await reader.rows()) == 1
+        with db.get_db(_db_path()) as conn:
+            db.end_group_membership(conn, "support", "bob", ended_by="dana")
+        await self._learns_nothing(reader, row_id)
+
+    async def test_an_archived_group_reads_nothing(self, desk, sign_in):
+        row_id = _alert()
+        with db.get_db(_db_path()) as conn:
+            revision = db.get_group(conn, "support")["revision"]
+        with db.get_db(_db_path()) as conn:
+            service.archive_group(conn, "support", actor_id="dana", is_admin=True, confirm=True,
+                                  expected_revision=revision)
+        await self._learns_nothing(await sign_in("alice"), row_id)
+
+    async def test_clearing_the_setting_returns_the_row_to_the_account(self, desk, sign_in):
+        row_id = _alert()
+        _answers_to("")
+        await self._learns_nothing(await sign_in("alice"), row_id)
+        assert (await (await sign_in(DESK)).row())["from_account"] is None
+
+    async def test_a_member_who_joins_sees_what_is_open(self, desk, sign_in):
+        _alert()
+        with db.get_db(_db_path()) as conn:
+            db.add_group_member(conn, "support", "carol", added_by="dana")
+        assert (await (await sign_in("carol")).count())["open"] == 1
+
+    async def test_the_account_itself_reads_its_own_rows_as_its_own(self, desk, sign_in):
+        _question()
+        row = await (await sign_in(DESK)).row()
+        assert row["from_account"] is None
+        assert "open" in {action["id"] for action in row["actions"]}
+
+    async def test_the_readers_own_rows_carry_no_account(self, desk, sign_in):
+        _alert("alice")
+        _alert()
+        labels = {(row["from_account"] or {}).get("id") for row in await (await sign_in("alice")).rows()}
+        assert labels == {None, DESK}
+
+
+class TestAnOrdinaryAccount:
+    async def test_its_row_and_its_seen_rule_are_unchanged(self, desk, sign_in):
+        row_id = _alert("carol")
+        reader = await sign_in("carol")
+        row = await reader.row()
+        assert (row["from_account"], row["quiet"]) == (None, False)
+        assert row["status_note"] == task_alert.STATUS_NOTE
+        await reader.see(row_id)
+        assert _stored(row_id)["state"] == "resolved"
+
+    def test_the_question_costs_one_read_while_no_account_is_kept(self, desk):
+        """The bell and the stream ask it on every poll of every tab."""
+        _answers_to("")
+        with db.get_db(_db_path()) as conn:
+            statements = []
+            conn.set_trace_callback(statements.append)
+            assert keepers.accounts_kept_by(conn, desk, "alice") == []
+        assert len(statements) == 1
+
+    def test_the_question_costs_no_more_in_a_larger_group(self, desk):
+        def cost():
+            with db.get_db(_db_path()) as conn:
+                statements = []
+                conn.set_trace_callback(statements.append)
+                assert keepers.accounts_kept_by(conn, desk, "alice") == [DESK]
+            return len(statements)
+
+        before = cost()
+        with db.get_db(_db_path()) as conn:
+            for n in range(5):
+                desk.users[f"member{n}"] = UserConfig()
+                db.add_group_member(conn, "support", f"member{n}", added_by="dana")
+        assert cost() == before
+
+
+class TestWhatAKeeperIsOffered:
+    async def test_a_question_keeps_its_two_answers_and_loses_open(self, desk, sign_in):
+        task_id = _question()
+        row = await (await sign_in("alice")).row()
+        assert [action["endpoint"] for action in row["actions"]] == [
+            f"/chat/tasks/{task_id}/confirm", f"/chat/tasks/{task_id}/cancel"]
+        assert row["actionable"] is True
+        assert (row["link"], row["status_note"]) == (None, None)
+
+    async def test_a_held_reply_keeps_send_and_discard(self, desk, sign_in):
+        task_id = _question()
+        draft_id = _draft(task_id=task_id)
+        rows = await (await sign_in("alice")).rows()
+        row, = [r for r in rows if r["source"] == "outbound_draft"]
+        assert [action["endpoint"] for action in row["actions"]] == [
+            f"/chat/drafts/{draft_id}/approve", f"/chat/drafts/{draft_id}/discard"]
+
+    async def test_an_interrupted_send_keeps_dismiss(self, desk, sign_in):
+        draft_id = _draft()
+        with db.get_db(_db_path()) as conn:
+            conn.execute("UPDATE outbound_drafts SET status = 'sending' WHERE id = ?", (draft_id,))
+        row = await (await sign_in("alice")).row()
+        assert [action["endpoint"] for action in row["actions"]] == [f"/chat/drafts/{draft_id}/dismiss"]
+
+    async def test_a_send_in_progress_still_cannot_be_dismissed(self, desk, sign_in, monkeypatch):
+        draft_id = _draft()
+        with db.get_db(_db_path()) as conn:
+            conn.execute("UPDATE outbound_drafts SET status = 'sending' WHERE id = ?", (draft_id,))
+        monkeypatch.setattr(drafts, "send_in_progress", lambda config, wanted: wanted == draft_id)
+        row = await (await sign_in("alice")).row()
+        assert (row["dismissible"], row["status_note"]) == (False, outbound_draft._SENDING_NOTE)
+
+    def _sign_in_only(self, row):
+        assert row["actions"] == []
+        assert (row["link"], row["actionable"], row["dismissible"]) == (None, False, True)
+        assert row["status_note"] == f"Sign in as {LABEL} to open this."
+
+    async def test_a_relay_hold_is_the_accounts_own_to_answer(self, desk, sign_in):
+        """It is bound to a preview shown to its owner, Decline included."""
+        task_id = _question()
+        with db.get_db(_db_path()) as conn:
+            conn.execute("UPDATE tasks SET whatsapp_confirmation_request_id = 'r1' WHERE id = ?", (task_id,))
+        self._sign_in_only(await (await sign_in("alice")).row())
+        own = await (await sign_in(DESK)).row()
+        assert f"/chat/tasks/{task_id}/cancel" in {a["endpoint"] for a in own["actions"]}
+
+    async def test_a_link_alone_says_where_to_open_it(self, desk, sign_in):
+        _alert(key=task_alert.alias_mail_key("shop", 3), params={"alias_id": 5, "message_id": 3})
+        self._sign_in_only(await (await sign_in("alice")).row())
+        assert (await (await sign_in(DESK)).row())["link"] == "/settings/email/open/5"
+
+    @pytest.mark.parametrize("endpoint", [
+        "/chat/tasks/7/retry", "/chat/tasks/7/confirm/" + "a" * 64, "/chat/room-offers/tok/accept",
+        "/settings/whatsapp/hold/h1/confirm", "/settings/sharing/folders/4/accept",
+        "/money/invoices/review/x/dismiss", "/chat/drafts/7", "/chat/tasks/7x/confirm",
+    ])
+    def test_no_other_action_survives(self, desk, endpoint):
+        view = sources.NotificationView(title="t", actions=(
+            sources.NotificationAction(id="go", label="Go", kind="primary", method="POST", endpoint=endpoint),
+        ))
+        row = sources.NotificationRow(
+            id=1, user_id=DESK, source="job_failure", dedup_key="k", object_type=None, object_id=None,
+            severity="info", actionable=True, title="t", body="")
+        with db.get_db(_db_path()) as conn:
+            shown = keepers.view_for_keeper(conn, row, view, LABEL)
+        assert shown.actions == () and shown.dismissible is True
+
+
+class TestSeenAndDismissed:
+    @pytest.mark.parametrize("viewer", ["alice", DESK])
+    async def test_a_look_closes_it_for_nobody(self, desk, sign_in, viewer):
+        row_id = _alert()
+        await (await sign_in(viewer)).see(row_id)
+        stored = _stored(row_id)
+        assert stored["state"] == "open" and stored["seen_at"]
+        assert (await (await sign_in("bob")).row())["seen_at"]
+
+    @pytest.mark.parametrize("viewer", ["alice", DESK])
+    async def test_the_note_does_not_promise_otherwise(self, desk, sign_in, viewer):
+        _alert()
+        row = await (await sign_in(viewer)).row()
+        assert row["status_note"] == "This notice stays until somebody dismisses it."
+        assert row["dismissible"] is True
+
+    async def test_the_viewers_own_rows_still_close(self, desk, sign_in):
+        own, kept = _alert("alice"), _alert()
+        await (await sign_in("alice")).see(own, kept)
+        assert (_stored(own)["state"], _stored(kept)["state"]) == ("resolved", "open")
+
+    @pytest.mark.parametrize("viewer", ["alice", DESK])
+    async def test_a_dismissal_closes_it_for_everybody(self, desk, sign_in, viewer):
+        row_id = _alert()
+        assert await (await sign_in(viewer)).dismiss(row_id) == 200
+        for reader in ("alice", "bob", DESK):
+            assert (await (await sign_in(reader)).count())["open"] == 0
+
+    def test_a_mail_note_goes_with_the_sweep_and_a_private_note_does_not(self, desk):
+        keys = [task_alert.mail_note_key(4), task_alert.mail_quiet_key(5), task_alert.mail_failed_key(6)]
+        swept = [_alert(key=key) for key in keys]
+        kept = _alert("carol", task_alert.private_note_key("4"))
+        for row_id in (*swept, kept):
+            _age(row_id)
+        with db.get_db(_db_path()) as conn:
+            store.sweep_expired_alerts(conn)
+        assert [_stored(i)["state"] for i in (*swept, kept)] == ["resolved"] * 3 + ["open"]
+
+
+class TestTheNumbers:
+    async def _everywhere(self, desk, sign_in, monkeypatch, user):
+        """The open count on each surface that shows one, chat aside."""
+        import istota.webui.app as web
+        from istota import cli
+        from istota.push import apns, devices, dispatch
+
+        reader = await sign_in(user)
+        sent = []
+
+        def send(config, device, payload, **kwargs):
+            badge = json.loads(payload)["aps"]["badge"]
+            sent.append(badge)
+            return apns.ApnsResult(status=200, badge=badge, device_created_at=device["created_at"])
+
+        monkeypatch.setattr(apns, "send", send)
+        with db.get_db(_db_path()) as conn:
+            conn.execute("DELETE FROM push_devices")
+            devices.register_device(conn, user, "ab" * 32, "sandbox", auth_method="nextcloud", auth_epoch=0)
+        dispatch._dispatch_user(desk, user, [], 999999, 2_000_000_000.0)
+        desk.push.enabled = True
+        monkeypatch.setattr(cli, "load_config", lambda *args: desk)
+        assert cli.cmd_push_test(SimpleNamespace(config=None, user=user, message="Test")) == 0
+        counted = await reader.count()
+        return {
+            "list": (await reader.listing())["total_open"], "count": counted["open"],
+            "stream": web._notifications_snapshot(user)["open"], "badge": counted["push_badge"],
+            "dispatch": sent[0], "push test": sent[1],
+        }
+
+    async def test_one_number_on_every_surface(self, desk, sign_in, monkeypatch):
+        _alert("alice", "task:2:note")
+        _question()
+        _alert()
+        _alert("carol")
+        for n in range(3):
+            _quiet(n)
+        for user, expected in (("alice", 3), ("bob", 2), (DESK, 2), ("carol", 1)):
+            numbers = await self._everywhere(desk, sign_in, monkeypatch, user)
+            assert set(numbers.values()) == {expected}, (user, numbers)
+
+    async def test_the_readers_push_categories_apply_to_kept_rows(self, desk, sign_in):
+        user_profiles.update_profile(_db_path(), "alice", push_inbox_categories={"task_alert": False})
+        _question()
+        _alert()
+        counted = await (await sign_in("alice")).count()
+        assert (counted["open"], counted["push_badge"]) == (2, 1)
+        assert (await (await sign_in("bob")).count())["push_badge"] == 2
+
+    async def test_a_quiet_row_is_listed_and_marked(self, desk, sign_in):
+        _quiet()
+        _alert()
+        reader = await sign_in("alice")
+        assert sorted(row["quiet"] for row in await reader.rows()) == [False, True]
+        assert web_counts("alice") == {"open": 1, "actionable": 0}
+
+    async def test_a_failed_lookup_leaves_the_readers_own_bell(self, desk, sign_in, monkeypatch, caplog):
+        own, kept = _alert("alice"), _alert()
+        reader = await sign_in("alice")
+
+        def broken(*args):
+            raise RuntimeError("no such thing")
+
+        monkeypatch.setattr(keepers, "accounts_kept_by", broken)
+        assert [row["id"] for row in await reader.rows()] == [own]
+        assert (await reader.count())["open"] == 1
+        assert await reader.dismiss(kept) == 404
+        # The stream diffs against what it last sent, so it skips the tick.
+        with pytest.raises(RuntimeError):
+            web_counts("alice")
+        assert "RuntimeError" in caplog.text
+
+
+def web_counts(user):
+    import istota.webui.app as web
+
+    return web._notifications_snapshot(user)
+
+
+class TestABusyMailbox:
+    def _flood(self, count, key):
+        with db.get_db(_db_path()) as conn:
+            for n in range(count):
+                task_alert.write(conn, DESK, dedup_key=key(n), title="Mail")
+
+    async def test_600_rows_leave_the_keepers_own_oldest_question(self, desk, sign_in):
+        mine = _question("alice")
+        with db.get_db(_db_path()) as conn:
+            own_row = conn.execute("SELECT id FROM notifications WHERE user_id = 'alice'").fetchone()[0]
+        _age(own_row)
+        self._flood(600, task_alert.mail_note_key)
+        reader = await sign_in("alice")
+        listing = await reader.listing()
+        rows = listing["notifications"]
+        assert any(row["object_id"] == str(mine) and row["from_account"] is None for row in rows)
+        assert sum(row["from_account"] is not None for row in rows) == store.KEPT_RENDER_MAX
+        assert listing["total_open"] == (await reader.count())["open"] == 601
+        assert [r["updated_at"] for r in rows] == sorted((r["updated_at"] for r in rows), reverse=True)
+
+    async def test_nor_the_accounts_own_question(self, desk, sign_in):
+        _question()
+        with db.get_db(_db_path()) as conn:
+            _asked = conn.execute("SELECT id FROM notifications").fetchone()[0]
+        _age(_asked)
+        self._flood(600, task_alert.mail_note_key)
+        assert _asked in {row["id"] for row in await (await sign_in("alice")).rows()}
+
+    @pytest.mark.parametrize("viewer", ["alice", DESK])
+    async def test_quiet_rows_take_no_place_from_a_counted_one(self, desk, sign_in, viewer):
+        counted = _alert()
+        _age(counted)
+        self._flood(600, task_alert.mail_quiet_key)
+        listing = await (await sign_in(viewer)).listing()
+        assert counted in {row["id"] for row in listing["notifications"]}
+        assert listing["total_open"] == 1
+
+    async def test_what_is_listed_fits_one_seen_batch(self, desk, sign_in, monkeypatch):
+        import istota.webui.app as web
+
+        monkeypatch.setattr(store, "LIVENESS_SCAN_MAX", 10)
+        monkeypatch.setattr(web, "_SEEN_BATCH_MAX", 10)
+        for n in range(8):
+            _alert("alice", f"task:{n}:note")
+        self._flood(8, task_alert.mail_note_key)
+        reader = await sign_in("alice")
+        rows = await reader.rows(limit=10)
+        assert sum(row["from_account"] is None for row in rows) == 8 and len(rows) == 10
+        await reader.see(*(row["id"] for row in rows))
+
+    async def test_a_dead_kept_row_is_swept_by_whoever_looks(self, desk, sign_in):
+        """Nobody opens the account's own bell, so nobody else would."""
+        task_id = _question()
+        with db.get_db(_db_path()) as conn:
+            conn.execute("UPDATE tasks SET status = 'completed' WHERE id = ?", (task_id,))
+        reader = await sign_in("alice")
+        assert (await reader.listing())["total_open"] == 0
+        assert (await reader.count())["open"] == 0
+
+
+class TestASilentWrite:
+    def _write(self, conn, **kwargs):
+        return task_alert.write(conn, DESK, dedup_key=task_alert.mail_quiet_key(3), title="Mail", **kwargs)
+
+    def _pending(self, conn):
+        return [row["id"] for row in store.take_pending_pushes(conn)]
+
+    def test_it_reaches_neither_sender(self, desk):
+        with db.get_db(_db_path()) as conn:
+            result = self._write(conn, push=False)
+            assert (result.deliver, self._pending(conn)) == (False, [])
+            conn.execute("UPDATE notifications SET state = 'dismissed'")
+            assert self._write(conn, push=False).deliver is False
+            assert self._pending(conn) == []
+
+    def test_the_default_still_pushes(self, desk):
+        with db.get_db(_db_path()) as conn:
+            result = self._write(conn)
+            assert result.deliver and self._pending(conn) == [result.notification_id]
+
+    def test_a_silent_reopen_drops_the_push_the_last_one_owed(self, desk):
+        with db.get_db(_db_path()) as conn:
+            self._write(conn)
+            conn.execute("UPDATE notifications SET state = 'dismissed'")
+            self._write(conn, push=False)
+            assert self._pending(conn) == []

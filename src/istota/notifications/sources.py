@@ -76,6 +76,11 @@ DELIVERY_PURPOSES = ("reply", "alert", "log", "briefing", "notification")
 DEFAULT_PURPOSE = "alert"
 
 
+# A row under this key is listed and counted nowhere: mail to an account nobody
+# reads (`notifications.keepers`) that the bot found needs nobody.
+QUIET_PREFIX = "mail-quiet:"
+
+
 def is_safe_path(value: object) -> bool:
     """True for a string that is a safe same-origin relative path.
 

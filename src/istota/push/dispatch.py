@@ -15,7 +15,7 @@ from pathlib import Path
 from istota import db, user_profiles
 from istota.config import Config
 from istota.lib.markdown_plain import to_plain_text
-from istota.notifications import sources, store
+from istota.notifications import keepers, sources, store
 from istota.push import delivery, devices, envelope, preferences
 from istota.rooms.private_replies import (
     is_draft_review_reference, is_job_approval_reference, is_relic_share_reference, is_secret_link_reference,
@@ -149,7 +149,10 @@ def _dispatch_user(config: Config, user_id: str, pending: list[dict], ceiling: i
             "SELECT last_pushed_message_id FROM push_state WHERE user_id = ?", (user_id,),
         ).fetchone()
         floor = int(state[0]) if state else ceiling
-        badge = preferences.push_badge_count(conn, user_id, profile=profile or fallback)
+        badge = preferences.push_badge_count(
+            conn, user_id, accounts=keepers.accounts_kept_by(conn, config, user_id),
+            profile=profile or fallback,
+        )
         categories = preferences.stored_inbox_categories(getattr(profile or fallback, "push_inbox_categories", {}))
         chat = [row for row in db.unread_rooms_since(conn, user_id, "web", floor, ceiling)
                 if preferences.effective_room_mode(setting, row["push_notifications"]) == "alerts"]
