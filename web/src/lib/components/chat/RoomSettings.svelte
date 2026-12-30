@@ -102,7 +102,10 @@
     if (managedBy) return `Owners of ${managedBy.display_name} set this.`;
     if (runBy && policyEditable && runBy.is_owner)
       return `You set this, as an owner of ${runBy.display_name}.`;
-    if (runBy && !policyEditable) return `Owners of ${runBy.display_name} set this.`;
+    // With no owner of the group here, its host rules apply instead (the
+    // group still runs it, and an owner decides again once one is back).
+    if (runBy && !policyEditable && runBy.owners_decide)
+      return `Owners of ${runBy.display_name} set this.`;
     if (room.policy?.is_host) return "You set this as the room's host.";
     if (room.policy?.host) return `This room's host, ${room.policy.host}, sets this.`;
     return 'This room has no host, so nobody can change this until a member claims it.';

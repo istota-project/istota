@@ -719,10 +719,12 @@ def run_by(conn: sqlite3.Connection, room: db.Room | None, user_id: str) -> dict
     shape, or None. Its people are its app's, so it has no `managed_by`."""
     if room is None or not db.is_group_run_room(room) or db.is_group_owned_room(room):
         return None
+    owners = governing_owners(conn, room)
     return {
         **_group_label(conn, room),
         "manage_url": manage_url(room.group_id or ""),
-        "is_owner": user_id in governing_owners(conn, room),
+        "is_owner": user_id in owners,
+        "owners_decide": bool(owners),
     }
 
 

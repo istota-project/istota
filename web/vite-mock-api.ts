@@ -2487,7 +2487,11 @@ for (const r of MOCK_GROUP_APP_ROOMS) {
 
 function mockRoomRunBy(room: MockChatRoom) {
   const groupId = mockRoomGroups.get(room.id);
-  return groupId && mockRoomsRunByGroup.has(room.id) ? mockGroupOf(groupId) : null;
+  // The mock never models an owner absent from the group itself, so one is
+  // always deciding here.
+  return groupId && mockRoomsRunByGroup.has(room.id)
+    ? { ...mockGroupOf(groupId), owners_decide: true }
+    : null;
 }
 
 function mockRoomHandover(room: MockChatRoom) {

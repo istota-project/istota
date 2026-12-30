@@ -4712,6 +4712,10 @@ export interface RoomManagedBy {
   /** The Groups page for this group, already under the app's base. */
   manage_url: string;
   is_owner: boolean;
+  /** `run_by` only: whether an owner of the group is in the room now, so the
+   *  host rules apply instead while none is there. Absent on `managed_by`,
+   *  where the group's owners always decide. */
+  owners_decide?: boolean;
 }
 
 export interface RoomOffView {

@@ -295,13 +295,24 @@ class TestWhatTheRoomSays:
         await web.run("alice")
         await web.run("bob")
         for user, is_owner in (("alice", False), ("bob", True), ("carol", False)):
-            expected = {**FAMILY, "is_owner": is_owner}
+            expected = {**FAMILY, "is_owner": is_owner, "owners_decide": True}
             room = await web.room(user)
             members = await web.get(user, "members")
             streamed = web.mod._room_snapshot(user)[linked]
             for shown in (room, members, streamed):
                 assert shown["run_by"] == expected
                 assert shown["managed_by"] is None
+
+    async def test_run_by_says_when_no_owner_is_there(self, web, config, linked):
+        """An owner who later leaves the group's app list no longer decides, and
+        the text must not go on saying one does."""
+        await web.run("alice")
+        await web.run("bob")
+        with db.get_db(config.db_path) as conn:
+            db.end_group_membership(conn, "fam", "bob", ended_by="alice")
+        room = await web.room("carol")
+        assert room["run_by"]["owners_decide"] is False
+        assert room["policy"]["can_edit"] is False
 
     async def test_a_groups_own_room_is_managed_not_run(self, web, config, conn):
         token = group_rooms.create_group_room(

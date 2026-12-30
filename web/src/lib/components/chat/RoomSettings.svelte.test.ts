@@ -1418,6 +1418,7 @@ describe('RoomSettings — a room its group runs', () => {
         display_name: 'Website',
         manage_url: '/istota/groups/?group=website',
         is_owner: true,
+        owners_decide: true,
       },
       policy: {
         host: 'alice',
@@ -1454,6 +1455,29 @@ describe('RoomSettings — a room its group runs', () => {
     expect(screen.queryByText(/You set this/)).toBeNull();
     expect(screen.queryByText(/Leaving this room means leaving/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Hide room' })).toBeTruthy();
+  });
+
+  it('names the host, not the owners, when none of them is there', async () => {
+    await mountSettled(
+      run(
+        {
+          run_by: {
+            group_id: 'website',
+            display_name: 'Website',
+            manage_url: '/x',
+            is_owner: false,
+            owners_decide: false,
+          },
+        },
+        {
+          is_host: false,
+          can_edit: false,
+          settings_refusal: "Only this room's host (bob) can change its settings.",
+        },
+      ),
+    );
+    expect(screen.queryByText(/Owners of Website set this/)).toBeNull();
+    expect(screen.getAllByText(/This room's host, alice, sets this\./).length).toBeGreaterThan(0);
   });
 
   it('sends nothing the caller may no longer change', async () => {
