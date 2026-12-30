@@ -76,7 +76,7 @@ Whether a task gets the notebook, the folder and the stored values:
 
 The room's host links it, to a group the host is in, with `!room group ID` or Group in the room's settings. `!room group none` unlinks. A group that does not exist and one that the host is not in get the same answer. A linked group that is archived, or that no longer covers everyone in the room, stays linked and is not used.
 
-Everyone on the list of a Talk conversation or a WhatsApp group counts, also before they have written anything. A member of the group who is added there changes nothing. While Talk says that the list changed and the new one cannot be read, no group is used.
+Everyone on the list of a Talk conversation or a WhatsApp group counts, also before they have written anything. A member of the group who is added there changes nothing. A Nextcloud group or team that was added to a Talk conversation does not count itself, only the people in it. While Talk says that the list changed and the new one cannot be read, no group is used.
 
 What the notebook and values say reaches the model marked as other people's text, because any member can write there. The notebook is not cut to fit, and above 32 KB the page and the log warn about it.
 
