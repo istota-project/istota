@@ -36,6 +36,7 @@ from tests.test_whatsapp_groups import _room as _whatsapp_room
 from tests.test_whatsapp_groups import config as whatsapp_config  # noqa: F401 — fixture
 
 OFFERED = 'Offered to the group "Family". One of its owners in this room accepts with `!room managed on`.'
+OFFERED_ON_TALK = OFFERED.replace("accepts with", "accepts by mentioning me with")
 RUN = 'The group "Family" now runs this room.'
 
 
@@ -109,7 +110,7 @@ def talk_room(config):
 
 class TestOnTalk:
     def test_the_host_offers_and_an_owner_accepts(self, config, poll, talk_room):
-        assert poll("alice", "!room managed on") == OFFERED
+        assert poll("alice", "!room managed on") == OFFERED_ON_TALK
         with db.get_db(config.db_path) as conn:
             assert _state(conn, talk_room) == (None, "alice")
             before = _revision(conn)
@@ -282,7 +283,7 @@ class TestTaking:
 
     def test_offering_twice_is_one_offer(self, config, conn, linked):
         for _ in range(2):
-            assert _say(config, conn, "alice", "!room managed on") == OFFERED
+            assert _say(config, conn, "alice", "!room managed on") == OFFERED_ON_TALK
         assert _state(conn, linked) == (None, "alice")
         assert _events(conn) == []
 

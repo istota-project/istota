@@ -2374,8 +2374,8 @@ def _room_managed(conn, config, room, user_id: str, value: str) -> str:
     group = room_notice.group_name(conn, room.group_id)
     if outcome == group_rooms.OFFERED:
         return (
-            f'Offered to the group "{group}". One of its owners in this room accepts '
-            "with `!room managed on`."
+            f'Offered to the group "{group}". One of its owners in this room '
+            f"{_how_to_accept(conn, room)}."
         )
     if outcome == group_rooms.WITHDRAWN:
         return f'The offer to the group "{group}" is withdrawn.'
@@ -2397,6 +2397,14 @@ def _room_managed(conn, config, room, user_id: str, value: str) -> str:
     gap = room_policy.audience_gap(conn, room.token, room.group_id)
     why = room_notice.audience_text(conn, config, room.group_id, gap) if gap else None
     return f"{text} {why}" if why else text
+
+
+def _how_to_accept(conn, room) -> str:
+    """What the owner has to send. In a Talk conversation with several people a
+    command counts only in a message that mentions the bot."""
+    if db.get_room_binding(conn, room.token, "talk") is not None:
+        return "accepts by mentioning me with `!room managed on`"
+    return "accepts with `!room managed on`"
 
 
 def _describe_who_runs(conn, room) -> str:
@@ -2427,7 +2435,7 @@ def _describe_who_runs(conn, room) -> str:
     if group_rooms.open_offer(conn, room):
         return (
             f'{host} offered this room to the group "{group}". One of its owners in this '
-            "room accepts with `!room managed on`."
+            f"room {_how_to_accept(conn, room)}."
         )
     return (
         f"No group runs this room, so {decides}. The host can offer it to the group "
