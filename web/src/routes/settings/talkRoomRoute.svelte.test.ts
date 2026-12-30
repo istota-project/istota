@@ -98,7 +98,7 @@ const renderPage = () => render(Harness, { component: Page, layout: SettingsLayo
 const control = (label: string) => screen.queryByRole('button', { name: selectName(label) });
 
 async function settled() {
-  await waitFor(() => expect(screen.getByText('Send alerts to')).toBeInTheDocument());
+  await waitFor(() => expect(control('Alert delivery destination')).toBeInTheDocument());
 }
 
 beforeEach(() => {

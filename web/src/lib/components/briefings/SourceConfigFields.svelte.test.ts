@@ -24,7 +24,10 @@ describe('email sender filters', () => {
   // activated the first labelable descendant: the first chip's remove button.
   it('does not remove a sender when the caption is clicked', async () => {
     const onChange = mountSenders();
-    await fireEvent.click(screen.getByText('Sender filters'));
+    const caption = [...document.querySelectorAll('.field-label')].find((l) =>
+      l.textContent?.startsWith('Sender filters'),
+    );
+    await fireEvent.click(caption!);
     expect(onChange).not.toHaveBeenCalled();
   });
 

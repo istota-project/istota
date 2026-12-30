@@ -95,7 +95,9 @@ const LABEL = 'Questions from other users';
 
 async function mount() {
   render(Harness, { component: Page, layout: SettingsLayout, user: person });
-  await waitFor(() => expect(screen.getByText('Send alerts to')).toBeInTheDocument());
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: selectName(LABEL) })).toBeInTheDocument(),
+  );
 }
 
 async function open() {

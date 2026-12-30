@@ -56,12 +56,12 @@ describe('adding', () => {
   it('shows the access fields only once a site is typed', async () => {
     mount();
     const access = screen.getByTestId('credential-access');
-    expect(within(access).queryByText('Room scope')).toBeNull();
+    expect(within(access).queryByLabelText('Room scope')).toBeNull();
     expect(access.textContent).toContain('Add a site to choose who may use it.');
 
     await type(/^Site/, 'openrouter.ai');
 
-    expect(within(access).getByText('Room scope')).toBeTruthy();
+    expect(within(access).getByLabelText('Room scope')).toBeTruthy();
     expect(
       within(access).getByRole('checkbox', { name: /^Allow scheduled tasks/ }),
     ).not.toBeChecked();
@@ -150,7 +150,7 @@ describe('adding', () => {
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Tasks may read the secret' }));
     // It is read and never sent, so there are rooms to choose and no HTTP override.
     const access = within(screen.getByTestId('credential-access'));
-    expect(access.getByText('Room scope')).toBeTruthy();
+    expect(access.getByLabelText('Room scope')).toBeTruthy();
     expect(access.queryByText(/Allow HTTP/)).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
