@@ -1,0 +1,24 @@
+/** `answers_to` as the admin editor's three choices; the server parses and checks it. */
+export type AnswersToKind = 'self' | 'user' | 'group';
+
+export function answersToKind(value: string | undefined): AnswersToKind {
+  if (value?.startsWith('user:')) return 'user';
+  if (value?.startsWith('group:')) return 'group';
+  return 'self';
+}
+
+/** A person or a group was chosen as the kind, and none picked yet. */
+export function answersToIncomplete(value: string | undefined): boolean {
+  return value === 'user:' || value === 'group:';
+}
+
+/** The room that goes with a pick: the stored one where the stored group is picked again. */
+export function answersToRoom(value: string, stored: { value: string; room: string }): string {
+  return value === stored.value ? stored.room : '';
+}
+
+export function timeoutText(minutes: number): string {
+  const [count, unit] =
+    minutes >= 60 && minutes % 60 === 0 ? [minutes / 60, 'hour'] : [minutes, 'minute'];
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
