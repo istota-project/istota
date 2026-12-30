@@ -145,7 +145,7 @@ class TestEmailOperations:
         sent_msg = mock_server.send_message.call_args[0][0]
         assert sent_msg["To"] == "bob@example.com"
         assert sent_msg["Subject"] == "Hello"
-        assert sent_msg["From"] == "bot@test.com"
+        assert sent_msg["From"] == "Istota <bot@test.com>"
         assert sent_msg["Message-ID"] is not None
 
     @patch("istota.skills.email._save_to_sent")
@@ -337,7 +337,7 @@ class TestCmdSend:
             "envelope_from": None,
         }
         assert msg["To"] == "alice@example.com"
-        assert msg["From"] == "bot@test.com"
+        assert msg["From"] == "Istota <bot@test.com>"
         assert msg["Subject"] == "Hello"
         assert msg["Reply-To"] is None
         assert msg.get_content().strip() == "Test body"

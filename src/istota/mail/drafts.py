@@ -166,7 +166,8 @@ class OutboundDraft:
     account_backend: str | None = None
     # The Gmail thread a Gmail reply or forward goes out on; None otherwise.
     gmail_thread_id: str | None = None
-    # The address at the bot's domain this leaves from; None for `bot_email`.
+    # The address at the bot's domain this leaves from; None for the bot
+    # writing as itself.
     from_addr: str | None = None
     # The name beside it when the draft was held; None for an alias, which has
     # none, and on a draft from before it was stored.
@@ -177,8 +178,8 @@ class OutboundDraft:
     @property
     def from_line(self) -> str | None:
         """``Label (address)`` for an account draft, the name and address for
-        one that leaves the bot box under another, ``None`` for the bot box as
-        itself.
+        one that leaves the bot box under another or is written as the user,
+        ``None`` for the bot box as itself.
 
         Deleting an account discards its pending drafts, so an account draft
         with no account is one whose account went while it was being sent.
@@ -359,8 +360,8 @@ def hold(
     ``None`` for the bot box. :func:`release` re-checks it. ``account_backend``
     is ``"gmail_api"`` for the Gmail account, which has no ``account_id``;
     ``gmail_thread_id`` is the Gmail thread such a draft is released on.
-    ``from_addr`` is the address a bot-box draft leaves from, ``None`` for
-    ``bot_email``; the send seam settled it, and release asks again.
+    ``from_addr`` is the address a bot-box draft leaves from, ``None`` for the
+    bot writing as itself; the send seam settled it, and release asks again.
     ``from_name`` is the name beside it, for the card, and ``as_user`` whether
     it is the user's own: release takes the flag and fills in the name anew.
 

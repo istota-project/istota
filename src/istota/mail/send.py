@@ -102,8 +102,8 @@ class Sender:
     sent_folder: str | None = None      # smtp only
     #: smtp only: the envelope sender, where it is not the From address.
     envelope_from: str | None = None
-    #: bot box only: written as the user, whose name :func:`deliver` then puts
-    #: beside their own address. Refused with any other address.
+    #: bot box only: written as the user, whose name :func:`deliver` then shows
+    #: (`_settled_sender`). Refused with an alias.
     as_user: bool = False
     account_id: int | None = None       # kind == "account"
     gmail_token: str | None = field(default=None, repr=False)  # gmail_api only
@@ -119,7 +119,8 @@ class Sent:
     own_send_address: str | None = None
     #: Gmail's id for the sent message; None off the gmail_api backend.
     gmail_message_id: str | None = None
-    #: The From address where it is not the bot box's own.
+    #: The From address where it is not the bot box's own, and on a mail
+    #: written as the user.
     from_addr: str | None = None
 
 
@@ -135,7 +136,8 @@ class Held:
     draft_id: int
     reason: str
     held_recipients: tuple[str, ...]
-    #: The draft's From (`OutboundDraft.from_line`) where it is not the bot box's own.
+    #: The draft's From (`OutboundDraft.from_line`) where it is not the bot
+    #: box's own, and on a mail written as the user.
     from_line: str | None = None
     notification: "RaiseResult | None" = field(default=None, repr=False, compare=False)
 
@@ -153,13 +155,13 @@ class Refused:
     message: str
 
 
-def bot_sender(email_config: "EmailConfig", *, from_name: str = "") -> Sender:
-    """The bot box over SMTP, with its sent folder."""
+def bot_sender(email_config: "EmailConfig") -> Sender:
+    """The bot box over SMTP, with its sent folder. :func:`deliver` fills in the name."""
     from istota.skills.email import BOT_SENT_FOLDER
 
     return Sender(
         backend="smtp", kind="bot", email_config=email_config,
-        from_addr=email_config.bot_email, from_name=from_name,
+        from_addr=email_config.bot_email,
         sent_folder=BOT_SENT_FOLDER,
     )
 
@@ -205,19 +207,13 @@ def _asked_from(
     )
 
 
-def _not_as_user(config: "Config", given: str, kind: str | None) -> str:
-    """Why a mail from ``given`` cannot carry the user's name."""
+def _user_reply_to(config: "Config", user_id: str) -> str | None:
+    """Where an answer to a mail written as ``user_id`` from the bot's address
+    comes in as theirs, or None where they have no such address."""
     from istota.mail import ownership
+    from istota.mail.support import per_user_address
 
-    refused = "This mail cannot be written as the user"
-    if config.email.send_as == "off":
-        return f"{refused}: [email] send_as is off, so everything leaves from {config.email.bot_email}"
-    if kind == ownership.ALIAS:
-        return f"{refused}: it leaves from an alias, which shows no name"
-    return (
-        f"{refused}: it would leave from {given[:200]}, and the user's name goes only "
-        "with their own address at that domain"
-    )
+    return ownership.domain_address(config.email, per_user_address(config, user_id))
 
 
 def _is_probe(config: "Config", *, user_id: str, sender: Sender, mail: OutboundMail,
@@ -239,10 +235,12 @@ def _is_probe(config: "Config", *, user_id: str, sender: Sender, mail: OutboundM
 @dataclass(frozen=True)
 class _Settled:
     """The sender a bot-box mail leaves with. ``kind`` is None for the bot's
-    own address and for the probe, else what the From address is to the user."""
+    own address and for the probe, else what the From address is to the user.
+    ``reply_to`` is for a mail that names none."""
 
     sender: Sender
     kind: str | None = None
+    reply_to: str | None = None
 
 
 def _settled_sender(
@@ -251,19 +249,26 @@ def _settled_sender(
 ) -> _Settled | Refused:
     """The bot-box ``sender`` a mail leaves with, or why it may not.
 
-    From another address than ``bot_email`` the seam writes the rest of what a
-    recipient is told: the address as `ownership.domain_address` reads it, a
-    name beside a user's address and none beside an alias, and the envelope
-    sender ``[email] send_as`` calls for. The name is the bot's, or the user's
-    own on a mail written as them; a caller's is never used.
+    The seam writes the name, never a caller's: the bot's, or the user's own on
+    a mail written as them, and none beside an alias. Every user shares
+    ``bot_email``, so a mail written as one of them says "<user> via <bot>"
+    there, and answers go to an address that is theirs. From another address
+    than that one the seam also writes the address, as
+    `ownership.domain_address` reads it, and the envelope sender ``[email]
+    send_as`` calls for.
     """
     from istota.mail import ownership
 
     email = config.email
     given = sender.from_addr or (sender.email_config.bot_email if sender.email_config else "")
-    if (given == email.bot_email and not sender.as_user
+    user = config.users.get(user_id) if sender.as_user else None
+    name = (user.display_name or user_id) if user else config.bot_name
+    if (given == email.bot_email and bool(user) == sender.as_user
             and sender.envelope_from in (None, "", email.bot_email)):
-        return _Settled(sender)
+        if user is None:
+            return _Settled(replace(sender, from_name=name))
+        name = f"{name} via {config.bot_name or email.bot_local_part}"
+        return _Settled(replace(sender, from_name=name), reply_to=_user_reply_to(config, user_id))
     if _is_probe(config, user_id=user_id, sender=sender, mail=mail, origin=origin,
                  system_caller=system_caller):
         return _Settled(sender)
@@ -273,18 +278,18 @@ def _settled_sender(
     if refusal is None and (sender.envelope_from or address is None):
         refusal = "The envelope sender of a mail is not a caller's to choose"
     if refusal is None and sender.as_user and kind != ownership.USER:
-        refusal = _not_as_user(config, given, kind)
+        refusal = "This mail cannot be written as the user: " + (
+            "it leaves from an alias, which shows no name" if kind == ownership.ALIAS
+            else "there is no such user"
+        )
     others = (mail.reply_to or "").lower().replace(address or "", "")
     if refusal is None and kind == ownership.ALIAS and f"@{email.bot_domain}" in others:
         refusal = f"Reply-To names another of the assistant's addresses than {address}, so it was not sent"
     if refusal is not None:
         logger.warning("mail.send: refusing for user %s origin=%s: From is not allowed", user_id, origin)
         return Refused(FROM_NOT_ALLOWED, refusal)
-    name = "" if kind == ownership.ALIAS else config.bot_name
-    if sender.as_user:
-        name = config.users[user_id].display_name or user_id
     return _Settled(replace(
-        sender, from_addr=address, from_name=name,
+        sender, from_addr=address, from_name="" if kind == ownership.ALIAS else name,
         envelope_from=address if email.send_as == "full" else email.bot_email,
     ), kind)
 
@@ -489,6 +494,8 @@ def deliver(
         if isinstance(settled, Refused):
             return settled
         sender, kind = settled.sender, settled.kind
+        if settled.reply_to and not mail.reply_to:
+            mail = replace(mail, reply_to=settled.reply_to)
 
     if forced_all is None:
         forced_all = limited
@@ -519,7 +526,7 @@ def deliver(
         if kind is not None and mail.message_id:
             _unmark(config, mail.message_id)
         raise
-    if kind is not None:
+    if kind is not None or sender.as_user:
         sent = replace(sent, from_addr=sender.from_addr)
     if kind == "alias":
         # On no thread, so nothing said on one is granted or refreshed by it.
@@ -802,9 +809,11 @@ def _check_and_hold(
             + ". Copy it into the workspace and attach the copy.",
         )
 
-    # `_settled_sender` has filled in the name beside any other address than the bot's.
+    # Shown on the card unless the bot writes as itself. `_settled_sender` has
+    # filled in the name.
     from_addr = from_name = from_line = None
-    if sender.kind == "bot" and sender.from_addr and sender.from_addr != config.email.bot_email:
+    if sender.kind == "bot" and sender.from_addr and (
+            sender.as_user or sender.from_addr != config.email.bot_email):
         from_addr, from_name = sender.from_addr, sender.from_name or None
         from_line = drafts.named_address(from_addr, from_name)
     try:

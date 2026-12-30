@@ -250,7 +250,7 @@ class TestSend:
         assert sent["recipients"] == ["a@out.com", "c@out.com", "d@out.com"]
         assert _attachment_texts(msg) == ["attachment"]
         assert msg["Reply-To"] == "r@x.com"
-        assert msg["From"] == BOT
+        assert msg["From"] == f"Istota <{BOT}>"
         assert sent["sent_folder"] == "Sent Items"
 
     def test_an_attachment_outside_the_workspace_is_refused(self, skill_env):

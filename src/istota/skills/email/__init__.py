@@ -4604,8 +4604,9 @@ def _sender_from(account: Account, args, recipients: list[str], *, orig: "Email 
     names, else the one `ownership.default_sender` gives. ``orig`` is the mail
     a reply answers.
 
-    A mail written ``--as-user`` leaves from their address whoever it is for.
-    The send seam checks what comes out and refuses the flag with any other.
+    A mail written ``--as-user`` leaves from their address whoever it is for,
+    and from the bot's where they have none. The send seam checks what comes
+    out and writes the name.
     """
     named, as_user = getattr(args, "send_from", None), getattr(args, "as_user", False)
     sender = _sender_for(account)
@@ -4644,7 +4645,8 @@ def _sender_from(account: Account, args, recipients: list[str], *, orig: "Email 
 
 def _sent_fields(account: Account, sent) -> dict:
     """What a send from a connected account adds to its envelope, and the
-    address a bot-box one left from when that is not the bot's own.
+    address a bot-box one left from when that is not the bot's own or the
+    mail was written as the user.
 
     A sent-copy failure is a warning beside a delivered message, not an error.
     Gmail names the thread the message went into. The bot box's envelope
@@ -5297,7 +5299,8 @@ def _add_sender(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--as-user", action="store_true",
-        help="The mail is written as the user: send it from their address with their name",
+        help="The mail is written as the user: send it with their name, from their address "
+             "at the bot's domain or, where they have none, from the bot's",
     )
 
 

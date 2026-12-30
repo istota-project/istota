@@ -472,7 +472,7 @@ def send_invitation(config, conn: sqlite3.Connection, user_id: str,
     try:
         result = mail_send.deliver(
             config, user_id=user_id,
-            sender=mail_send.bot_sender(get_email_config(config), from_name=config.bot_name or ""),
+            sender=mail_send.bot_sender(get_email_config(config)),
             mail=mail, origin="user", limited=limits.limited, forced_all=limits.forced_all,
             on_hold="refuse", conn=conn,
         )
