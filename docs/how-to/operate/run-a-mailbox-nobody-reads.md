@@ -32,7 +32,7 @@ The commands are for a server. On a Mac, leave out `sudo`.
    sudo istota user init frontdesk --init-memory
    ```
 
-3. Open `Users/frontdesk/istota/config/USER.md` in [the workspace](../../reference/files/workspace.md), and write what the bot has to know to answer: opening hours, prices, what it may promise and when a person has to decide. The folder `istota` is named after your bot. On a server with local storage the workspace is `/srv/app/istota/data/workspace`, and `sudo -e` keeps the file's owner. **A sender can ask for whatever is in there.**
+3. Open `Users/frontdesk/istota/config/USER.md` in [the workspace](../../reference/files/workspace.md), and write what the bot has to know to answer: opening hours, prices, what it may promise and when a person has to decide. Say here how it signs its mail, if not with the bot's name. The folder `istota` is named after your bot. On a server with local storage the workspace is `/srv/app/istota/data/workspace`, and `sudo -e` keeps the file's owner. **A sender can ask for whatever is in there.**
 
 ## Point the address at it
 
@@ -47,7 +47,7 @@ The account's own address at Istota is `istota+frontdesk@example.com`, or `front
 1. Open Admin > Users, and choose Edit settings from the account's menu.
 2. Under Email, put the public address into "Email addresses", if there is one. Replies then leave it out, so the bot does not write to itself.
 3. Under "Mail from people they don't know", choose "Answer without asking". Otherwise each new sender's mail waits for a yes, and is dropped after 2 hours if nobody gives one.
-4. Under "Their profile on correspondents' turns", choose "Include my profile". Without it, the bot does not get the `USER.md` that you wrote.
+4. Leave "Their profile on correspondents' turns" at its default. For an account that answers to somebody else, the bot then gets the `USER.md` that you wrote, also for mail from strangers.
 5. Under "Outbound approval", choose whether replies wait. With "Ask first, except for trusted people" the people you choose approve each one, but for replies to people on the account's trusted list. With "Never ask" the bot can agree to a price or a date by itself.
 6. Under "Answers to", set "Notices and questions go to" to "A person" or "A group", and choose who. Neither can be an account that itself answers to somebody else, and All users is not on offer.
 7. With a group, choose one of its rooms under "Post mail notes in", or leave "Notifications only".
@@ -73,6 +73,7 @@ If nothing arrives, look at how the mail is addressed: its To or Cc has to name 
 
 ## Tell the people what they can do
 
+- They answer the sender through the bot: "tell them Friday is fine", written in the chat that has the note. The bot writes the mail and sends it at once, and the sent text appears in the chat. If it is not clear which mail they mean, the bot asks.
 - They approve or decline a question, and send or discard a held reply, under the bell. The first answer counts for all, and Istota records who gave it.
 - They cannot stop or repeat a task, change the account's settings, or open its rooms and files. If someone has to, give the account a login under Edit settings.
 - A note stays in their list until one of them dismisses it, which takes it away for all, or for 14 days.

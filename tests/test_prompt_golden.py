@@ -501,6 +501,8 @@ class Case:
     #: `user_profiles.answers_to`: nobody reads the account, and its mail is
     #: answered for the people named. An admin's is ignored, so it wants `admin=False`.
     answers_to: str = ""
+    #: `tasks.keeper_answer`.
+    keeper_answer: str | None = None
     pins: bool = False
     #: Writes `config/worldview.md`, the layer between emissaries and persona
     #: (#929). Off elsewhere so the other goldens stay small.
@@ -791,6 +793,21 @@ CASES: tuple[Case, ...] = (
         admin=False,
         answers_to=f"user:{OTHER_USER}",
     ),
+    # The turn that passes a keeper's words on (`mail/note_answers.py`): their
+    # words in the system half and never beside the mail, against
+    # `email_thread_unmonitored`.
+    Case(
+        "email_thread_keeper_answer",
+        source_type="email",
+        conversation_token="rm_email_thread_fixture",
+        room=("Dinner plans", "email"),
+        memory=True,
+        email_thread=True,
+        correspondent=True,
+        admin=False,
+        answers_to=f"user:{OTHER_USER}",
+        keeper_answer='{"by": "carol", "task": 7, "words": "Tell them Friday is fine.\\nEight, not seven."}',
+    ),
     # A stranger's held mail approved into no room (ISSUE-874): no card, so the
     # line is in the requester section, and no group notebook, though off a room
     # the user's own mail would load every group, against `source_email`.
@@ -957,6 +974,7 @@ def _build_task(case: Case) -> db.Task:
         is_group_chat=case.shared or case.email_thread,
         host_absent=case.email_thread and case.correspondent,
         precheck_output=case.precheck_output or None,
+        keeper_answer=case.keeper_answer,
     )
     if case.mail_posture_job is not None:
         fields["scheduled_job_id"] = MAIL_JOB_ID

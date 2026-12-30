@@ -33,6 +33,8 @@ The bot has one shared mailbox, and the user may have connected mail accounts of
 - `folders [--account SLUG]`: the folders a mailbox has. The bot mailbox lists only `INBOX`.
 - `watch --account SLUG [--folder F] [--from PATTERN] [--to PATTERN] [--subject TEXT]`: the next new message in a connected account since the job's last run. It runs only as a scheduled job's `precheck` in CRON.md, never from a turn (`reason: "watch_needs_job"`), and never on the bot mailbox (`watch_not_for_bot`). To have a job answer mail in an account, write `precheck = "istota-skill email watch --account SLUG ..."` beside its `prompt`; see the `schedules` skill. `--from` and `--to` are address patterns (`*@example.com`), repeatable; `--to` also matches Cc.
 
+- `answer-note <number> [--with-previous]`: when your prompt lists mail notes in this room and the user's message says what to tell one of those people, this passes the message on. The assistant of that mailbox writes the reply and sends it, and the sent text is posted in the room. You choose the note and never the words: the user's message goes as they wrote it. `--with-previous` adds the message before it, for when you asked which mail they meant and this message only says which. The result names who the reply goes to. Tell the user that, and say that it is being written, not that it was sent.
+
 `list`, `read`, `search`, `thread`, `attachments`, `from-senders` and `newsletters` take `--folder NAME` to read a folder other than the mailbox's default, and `--account SLUG`. `reply`, `reply-all`, `forward` and `mark` take both too: a message id belongs to the folder you read it in, so pass the same `--folder` you listed it with. The bot mailbox is read from `INBOX` only: any other `--folder` without `--account` fails with `reason: "folder_not_supported"`.
 
 ### Connected mail accounts
@@ -130,7 +132,7 @@ The address and the voice are two things.
 
 The user's address at your domain is for mail written as them, so "send it from my address" asks for that. `--from <address>` is for one of the user's aliases. With the user's own address and no `--as-user` it fails with `reason: "from_not_allowed"`.
 
-**The voice** is yours by default. Write as {BOT_NAME}, say to people who do not know you that you are the user's assistant, and sign with your name. The recipient should know they are writing with an agent.
+**The voice** is yours by default. Write as {BOT_NAME}, say to people who do not know you that you are the user's assistant, and sign with your name. The recipient should know they are writing with an agent. Instructions that name another sign-off or tone for this mailbox win over this default.
 
 Write as the user only when they ask for it on this mail: "email them as me", "write it as if it's from me", "send it from my address". Then do all three: write in the first person, sign with the user's name, and pass `--as-user`. It puts the user's name in the sender, the full name from their settings if they set one, and takes no name itself. It sends from the user's address at your domain. It works on `send`, `reply`, `reply-all` and `forward`. It does not go with an alias, which shows no name: that fails with `reason: "from_not_allowed"`.
 

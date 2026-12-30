@@ -1430,7 +1430,11 @@ def _quoted_mail(row, task, cap: int) -> str:
         text = new_text(body).strip()
     if len(text) > cap:
         text = text[:cap].rstrip() + "…"
-    return "\n".join(f"> {line}" if line else ">" for line in text.splitlines()) or ">"
+    return _quote(text) or ">"
+
+
+def _quote(text: str) -> str:
+    return "\n".join(f"> {line}" if line else ">" for line in text.strip().splitlines())
 
 
 def email_note(conn, task, *, outcome: str, remark: str) -> tuple[str, dict]:
@@ -1475,6 +1479,9 @@ def _one_line(text: str | None) -> str:
 def mail_parties(conn, task) -> tuple[str, str]:
     """Who wrote ``task``'s mail and its subject: from the stored turn, or from
     the ledger for a mail that got no room."""
+    from istota.mail.note_answers import mail_task
+
+    task = mail_task(conn, task)
     row = _mail_row(conn, task)
     mail = db.get_email_for_task(conn, task.id) if row is None else None
     if mail is not None:
@@ -1500,15 +1507,27 @@ def _mail_sender(row) -> str:
     return f"{name}, {address}," if name and name.lower() != address.lower() else address
 
 
-def keepers_note(conn, config, task, *, outcome: str, remark: str) -> str:
+def keepers_note(conn, config, task, *, outcome: str, remark: str, mailed: str | None = None) -> str:
     """The note about a mail to an account nobody reads, for its keepers.
 
     Who wrote and what became of it, the bot's remark, and the mail last, so a
     surface that cuts a long message cuts the mail. The sender's address is the
-    stored card's and never the model's: a keeper may write to it.
+    stored card's and never the model's: a keeper may write to it. After a
+    keeper's answer (`mail.note_answers`) it is the reply that comes last, since
+    they know the mail.
     """
+    from istota.mail.note_answers import keeper_answer, mail_task
     from istota.notifications.keepers import account_label
 
+    answer = keeper_answer(task)
+    if answer is not None:
+        label = account_label(config, task.user_id)
+        sender = _mail_sender(_mail_row(conn, mail_task(conn, task))).rstrip(",")
+        if outcome == "sent":
+            header = f"{label} wrote to {sender}, as you said:"
+            return "\n\n".join(part for part in (header, _quote(mailed or ""), remark) if part)
+        return "\n\n".join(part for part in (
+            f"Your answer to {sender} for {label}.", NOTE_OUTCOMES[outcome], remark) if part)
     row = _mail_row(conn, task)
     sender = _mail_sender(row) if row else _one_line(mail_parties(conn, task)[0]) or "Someone"
     header = f"{sender} wrote to {account_label(config, task.user_id)}."
@@ -1533,19 +1552,20 @@ def _keepers_room(conn, config, task, keeping: "Keeping") -> tuple[str, PrivateD
 
 
 def _tell_keepers(conn, config, task, keeping: "Keeping", *, outcome: str, remark: str,
-                  no_action: bool) -> tuple[PrivateDelivery, str]:
+                  no_action: bool, mailed: str | None = None) -> tuple[PrivateDelivery, str]:
     """`deliver_email_note` for an account nobody reads.
 
     One bell row on the account, and the note in a room as well where there is
     one. The room's row does not link to the thread, which its readers are not
     in. A note already written, in whatever room, is this one: a retry writes
-    and sends nothing.
+    and sends nothing. A reply sent as a keeper said asks nobody for anything,
+    so the room's copy is enough where there is one.
     """
     from istota.notifications.keepers import account_label
     from istota.notifications.resolvers import task_alert
 
     account = task.user_id
-    body = keepers_note(conn, config, task, outcome=outcome, remark=remark)
+    body = keepers_note(conn, config, task, outcome=outcome, remark=remark, mailed=mailed)
     reference = f"{NOTE_PREFIX}{task.id}{_NOTE_SUFFIX}"
     delivery = PrivateDelivery(None, None, user_id=account, kind="pass_on",
                                delivery_reference=reference, bell_user_id=account)
@@ -1563,6 +1583,8 @@ def _tell_keepers(conn, config, task, keeping: "Keeping", *, outcome: str, remar
         message_id = db.add_message(conn, dest.room_token, role="system", body=body,
                                     origin_surface=dest.surface, delivery_reference=reference)
         db.set_email_note(conn, message_id, {"account": account})
+        if task.keeper_answer and outcome == "sent":
+            return replace(delivery, dest=dest, message_id=message_id, user_id=reader), body
     notice = task_alert.write_mail_note(
         conn, account, task_id=task.id, label=account_label(config, account), body=body,
         quiet=quiet, push=not (dest is not None and dest.pushes),
@@ -1596,19 +1618,20 @@ def tell_mail_failed(conn, config, task, reason: str) -> "RaiseResult | None":
 
 
 def deliver_email_note(conn, config, task, *, outcome: str, remark: str,
-                       no_action: bool = False) -> tuple[PrivateDelivery, str]:
+                       no_action: bool = False, mailed: str | None = None) -> tuple[PrivateDelivery, str]:
     """Record ``task``'s note in its host's private room, inside the caller's
     transaction, and return it with its body for `send_private`.
 
     Kind `pass_on` under ``<task>:pass-on``, so a second delivery returns the
     first row. With no private room it is a `private_note` bell row. For an
     account nobody reads the keepers are told (`_tell_keepers`), and
-    ``no_action`` says the model found nothing for them to do.
+    ``no_action`` says the model found nothing for them to do. ``mailed`` is the
+    reply's text, which only the note after a keeper's answer shows.
     """
     keeping = _keeping(conn, config, task.user_id)
     if keeping is not None:
         return _tell_keepers(conn, config, task, keeping, outcome=outcome, remark=remark,
-                             no_action=no_action)
+                             no_action=no_action, mailed=mailed)
     body, parts = email_note(conn, task, outcome=outcome, remark=remark)
     delivery = deliver_private(
         conn, config, user_id=task.user_id, about_token=task.conversation_token,

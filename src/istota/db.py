@@ -145,6 +145,9 @@ class Task:
     #: A turn the speech gate let through on its classifier or follow-up rung
     #: in a `friendly` room (#675): `NO_ACTION:` then posts nothing.
     declinable: bool = False
+    #: What a keeper said to answer to this task's mail, as JSON
+    #: (`mail.note_answers.keeper_answer`); None for every other task.
+    keeper_answer: str | None = None
     heartbeat_silent: bool = False
     skip_log_channel: bool = False
     scheduled_job_id: int | None = None
@@ -1554,6 +1557,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "tasks", {"host_absent": "INTEGER NOT NULL DEFAULT 0"})
     # #675. Nothing to backfill: no earlier task could decline.
     _add_columns(conn, "tasks", {"declinable": "INTEGER NOT NULL DEFAULT 0"})
+    _add_columns(conn, "tasks", {"keeper_answer": "TEXT"})
     # ISSUE-1188; see schema.sql. A confirmed row already locked or running
     # has had its re-run's claim, so its next one purges.
     if _add_columns(conn, "tasks", {"confirmed_claims": "INTEGER NOT NULL DEFAULT 0"}):
@@ -1973,6 +1977,8 @@ def create_task(
     # A friendly room's classifier turn the agent may decline (`Task.declinable`).
     # Written only by `record_inbound`, from the speech gate's decision.
     declinable: bool = False,
+    # Written only by `mail.note_answers.pass_on` and a `!retry` of its task.
+    keeper_answer: str | None = None,
     heartbeat_silent: bool = False,
     skip_log_channel: bool = False,
     scheduled_job_id: int | None = None,
@@ -2054,12 +2060,12 @@ def create_task(
             parent_task_id, is_group_chat, attachments, priority, scheduled_for,
             output_target, talk_message_id, reply_to_talk_id, reply_to_content,
             reply_to_message_id, guest_participant_id, audience,
-            about_room_token, host_absent, declinable,
+            about_room_token, host_absent, declinable, keeper_answer,
             heartbeat_silent, skip_log_channel, scheduled_job_id, briefing_name,
             queue, model, effort, brain, model_namespace, provider,
             talk_delivery_token, skill, skill_args, assignment_id, incognito,
             job_phase, precheck_output, trigger_key, trigger_cursor{extra_columns}
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{", ?" * len(extra_values)})
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{", ?" * len(extra_values)})
         RETURNING id
         """,
         (
@@ -2083,6 +2089,7 @@ def create_task(
             about_room_token or None,
             1 if host_absent else 0,
             1 if declinable else 0,
+            keeper_answer,
             1 if heartbeat_silent else 0,
             1 if skip_log_channel else 0,
             scheduled_job_id,
@@ -2123,7 +2130,7 @@ _TASK_COLUMNS = (
     "priority, attempt_count, max_attempts, created_at, completed_at, scheduled_for, "
     "output_target, talk_message_id, talk_response_id, reply_to_talk_id, "
     "reply_to_content, reply_to_message_id, "
-    "guest_participant_id, audience, about_room_token, host_absent, declinable, heartbeat_silent, skip_log_channel, scheduled_job_id, "
+    "guest_participant_id, audience, about_room_token, host_absent, declinable, keeper_answer, heartbeat_silent, skip_log_channel, scheduled_job_id, "
     "briefing_name, queue, confirmed_at, confirmed_claims, selected_skills, model, effort, model_used, "
     "brain, provider, model_namespace, talk_delivery_token, skill, skill_args, whatsapp_confirmation_request_id, "
     "assignment_id, incognito, job_phase, precheck_output, trigger_key, trigger_cursor"
@@ -2172,6 +2179,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         about_room_token=row["about_room_token"],
         host_absent=bool(row["host_absent"]),
         declinable=bool(row["declinable"]),
+        keeper_answer=row["keeper_answer"],
         heartbeat_silent=bool(row["heartbeat_silent"]),
         skip_log_channel=bool(row["skip_log_channel"]),
         scheduled_job_id=row["scheduled_job_id"],

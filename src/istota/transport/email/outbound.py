@@ -22,6 +22,7 @@ from istota.mail.support import get_email_config
 from istota.lib.llm_json import find_fenced_block
 from istota.notifications.resolvers import outbound_draft as draft_source
 from istota.notifications.store import RaiseResult, deliver_pending
+from istota.mail import note_answers
 from istota.mail import send as mail_send
 from istota.mail.send import Held, OutboundMail, Refused, Sent
 from ...skills.email import text_part_is_markdown, plain_part, reply_subject
@@ -747,8 +748,10 @@ async def deliver_email_result(
         # The host asked this, in front of everyone on the thread, from a mail
         # that authenticated: that is their consent for the answer to reach
         # those people, so the outbound gate does not hold it (ISSUE-607).
-        host_asked = thread_reply is not None and email_threads.host_asked(
-            conn, config, thread_room, task, thread_reply,
+        # A keeper's own words about the mail are the same consent.
+        host_asked = thread_reply is not None and (
+            email_threads.host_asked(conn, config, thread_room, task, thread_reply)
+            or note_answers.releases(conn, config, thread_room, task, thread_reply)
         )
         # The answer the scheduler already stored in the room, which the mail
         # is recorded on.

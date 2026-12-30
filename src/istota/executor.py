@@ -7651,8 +7651,8 @@ def _correspondent_line(
 
     host = f"'{_header_scalar(task.user_id)}'"
     follow_up = (
-        "say in the reply that somebody will follow up. Your answer text reaches the "
-        "people responsible for this mailbox."
+        "say in the reply that somebody will follow up, unless you have other instructions "
+        "for this mailbox. Your answer text reaches the people responsible for it."
         if unmonitored else
         f"say in the reply that {host} will follow up, or flag it with a user alert."
     )
@@ -7669,6 +7669,30 @@ def _correspondent_line(
     if extra:
         line += f" You can also use: {', '.join(extra)}."
     return line
+
+
+def _keeper_answer_line(task: "db.Task") -> str:
+    """What a keeper said to answer to the mail (`mail.note_answers`), or empty.
+
+    In the system half because the mail is in the user half, and a sender can
+    claim there to speak for the mailbox. Not on the room card, which is left
+    out when it cannot be read: the reply is sent on these words, so a turn
+    without them must fail instead.
+    """
+    from istota.mail.note_answers import keeper_answer
+
+    answer = keeper_answer(task)
+    if answer is None:
+        return ""
+    words = _one_line(answer.words)
+    return (
+        f" '{_header_scalar(answer.by)}', who is responsible for this mailbox, has read this "
+        "mail and said what to answer. Write the reply to the sender that passes it on, in "
+        "this mailbox's own voice. It is sent at once. You may have answered this mail "
+        "before: this is a further mail, so do not repeat that one. Pass on what the words "
+        "say and add no facts of your own. Do not say who told you, unless the words ask for it. "
+        f'Their words, in full: "{words}"'
+    )
 
 
 def _weak_turn_line(task: "db.Task", reach: "Reach | None") -> str:
@@ -7774,11 +7798,17 @@ def _email_room_card(
             "Write any reply to the thread with `istota-skill email output`; that "
             "body is what is mailed and what the thread records."
         )
-    if task.host_absent and unmonitored:
+    if task.keeper_answer:
+        lines.append(
+            "Your answer text is a note to the person who said what to answer. They "
+            "get the sent mail as well, so write one short line, or what stopped you."
+        )
+    elif task.host_absent and unmonitored:
         lines.append(
             "Nobody reads this mailbox. Your answer text is a private note to the "
             "people responsible for it: say what the sender wants, what you replied "
-            "and what they need to decide. Istota keeps the log."
+            "and what they need to decide. Istota keeps the log. Do not write a "
+            "separate alert that somebody has to follow up: the note says it."
         )
         lines.append("When the mail needs neither a reply nor a person, answer "
                      "`NO_ACTION:` with the reason.")
@@ -9049,6 +9079,7 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
         weak_line = _weak_turn_line(task, reach)
         if weak_line:
             requester_line += f" {weak_line}"
+    requester_line += _keeper_answer_line(task)
 
     # Per-user plus-addressed email line
     per_user_email_line = ""
@@ -9149,6 +9180,20 @@ Output target: {display_output_target}{per_user_email_line}
         )
         assignment_notices = ""
 
+    # The mail notes a message here may answer. Without it the turn still runs.
+    mail_notes = ""
+    try:
+        from istota.mail import note_answers
+
+        email_cli = cli_skill_names is None or "email" in cli_skill_names
+        if task.source_type in note_answers.SOURCES and email_cli and not email_withheld:
+            with db.get_db_if_present(config.db_path, conn) as c:
+                if c is not None:
+                    mail_notes = note_answers.prompt_section(c, config, task)
+    except Exception:
+        logger.warning("Task %s: mail notes unavailable, prompt built without them",
+                       task.id, exc_info=True)
+
     user_blocks = [
         memory_section,
         pins_section,
@@ -9164,6 +9209,7 @@ Output target: {display_output_target}{per_user_email_line}
         confirmation_section,
         relay_context,
         assignment_notices,
+        mail_notes,
     ]
     user = "".join(
         block.strip("\n") + "\n\n" for block in user_blocks if block.strip()

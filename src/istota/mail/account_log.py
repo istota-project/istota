@@ -98,6 +98,7 @@ def queue_turn(
     reply's text, logged only when it went out."""
 
     def write() -> None:
+        from istota.mail.note_answers import keeper_answer
         from istota.rooms.private_replies import NOTE_OUTCOMES, mail_parties
 
         # A held reply is logged without its text, which can still be edited or
@@ -105,8 +106,10 @@ def queue_turn(
         said = {**NOTE_OUTCOMES, "held": "Reply held for approval.",
                 "run_failed": "Not answered: the run failed."}
         sender, subject = mail_parties(conn, task)
+        answer = keeper_answer(task)
+        told = f" {answer.by} said what to answer." if answer else ""
         queue(conn, task.user_id, entry_key=f"mail:{task.id}", task_id=task.id, sender=sender,
-              subject=subject, outcome=said[outcome], remark=remark,
+              subject=subject, outcome=said[outcome] + told, remark=remark,
               reply=mailed if outcome == "sent" else None)
 
     _queue_if_kept(conn, config, task.user_id, write)

@@ -3921,7 +3921,9 @@ async def _resolve_retry_target(ctx: CommandContext) -> "tuple[db.Task | None, s
     return task, ""
 
 
-def _create_retry_task(conn, original: "db.Task", prompt: str) -> int:
+def _create_retry_task(
+    conn, original: "db.Task", prompt: str, *, keeper_answer: str | None = None,
+) -> int:
     """Create a fresh task copying the retry-relevant fields off ``original``.
 
     A new row (not a ``set_task_pending_retry`` flip of the old one) keeps the
@@ -3940,8 +3942,12 @@ def _create_retry_task(conn, original: "db.Task", prompt: str) -> int:
     run them as the host's own turn, at the host's grants. ``host_absent`` too,
     so a retried pass-on still passes on rather than replying. ``declinable``
     is not copied: a retry is somebody asking the bot again, so it answers.
+    ``keeper_answer`` makes the copy pass on what a keeper said
+    (`mail.note_answers.pass_on`), which always owes them a note.
     """
     from istota.rooms.policy import follow_on_audience
+
+    keeper_answer = keeper_answer or original.keeper_answer
 
     return db.create_task(
         conn,
@@ -3953,7 +3959,8 @@ def _create_retry_task(conn, original: "db.Task", prompt: str) -> int:
         is_group_chat=original.is_group_chat,
         guest_participant_id=original.guest_participant_id,
         audience=follow_on_audience(conn, original),
-        host_absent=original.host_absent,
+        host_absent=original.host_absent or keeper_answer is not None,
+        keeper_answer=keeper_answer,
         output_target=original.output_target,
         talk_delivery_token=original.talk_delivery_token,
         model=original.model,

@@ -340,6 +340,21 @@ For all but the mail that needed nothing, each person gets an alert by [their ow
 
 The room has to be one that the group owns. A Talk or WhatsApp room that a group runs does not count, nor one the group is only linked to. When the room is archived, or the bot is switched off in it, the notes are under the bell only. A question about the note, asked as a reply to it, gets the mail as text somebody else wrote.
 
+### Answering the sender through the bot
+
+In the chat that has the note, any of its people can say what to tell the sender, for up to 7 days after the note.
+
+| | |
+|---|---|
+| What is passed on | The person's own message, word for word, up to 4,000 characters. No files, and nothing else the bot knows about them |
+| Who writes the mail | The bot, as the account, with the account's `USER.md` and what [somebody else's mail can reach](#what-somebody-elses-mail-can-reach) |
+| Who gets it | The people on the mail that the note is about |
+| Approval | The message counts as one, so the mail does not wait, whatever the account's outbound approval says |
+| Afterwards | The sent text is posted in the chat, and the mail log says who answered |
+| Where | Web, Talk and WhatsApp. Not by SMS, and not from the bell |
+
+An earlier reply that still waits for approval stays there. Discard it, or the sender gets both.
+
 An answer to held mail or to a held reply [clears people for the thread](#people-cleared-for-a-thread) as the account's own answer would, and can be revoked in the same way.
 
 ### The mail log

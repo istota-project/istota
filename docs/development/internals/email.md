@@ -93,8 +93,11 @@ With `[security] skill_proxy_enabled = false` the skill CLIs do not learn who wr
 | `rooms.scopes._link_author`, `mail.support.addresses_speaking_as` | No mail is the account's own words. Every email turn is a correspondent's |
 | `executor._email_room_card`, `_correspondent_line` | The prompt says that nobody reads the mailbox, that somebody will follow up, and that Istota keeps the log |
 | `private_replies._tell_keepers` | One bell row on the account, and the note in a room as well: a person's private room, or the group's. A mail answered with `NO_ACTION:` is a quiet row, listed and not counted |
+| `mail/note_answers.py` | A keeper's message in the note's room, passed on to a copy of the mail's own task. `tasks.keeper_answer` holds the words |
 | `private_replies.tell_mail_failed` | The row and the log entry for a turn that failed for good. `scheduler.report_interrupted_mail` finds the ones a restart cut off, by the missing log entry |
 | `keepers.alert_without_keepers` | A row for each admin when nobody is left, written where a person or group goes away and once a day in the cleanup |
+
+**A keeper's answer in words.** The keeper's own assistant sees the notes in the room, with sender and subject fenced, and calls `istota-skill email answer-note <number>`. The command takes the words from the transcript and has no argument for them, so the assistant cannot add anything it knows about the keeper. The words reach the account's turn in the system half of the prompt and never beside the mail, where a sender could imitate them. `note_answers.releases` lets that one reply past the outbound gate while the person still answers for the account.
 
 How the bell and the pushes reach several readers is in [Web](web.md#accounts-with-several-readers).
 

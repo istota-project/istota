@@ -4959,6 +4959,26 @@ def _forwarded_body(note: str | None, orig: Email) -> str:
     return "\n".join(lines)
 
 
+def cmd_answer_note(args):
+    """Pass the user's own message on as the answer to a mail note."""
+    from ... import db
+    from ...mail import note_answers
+    from .._turn_access import calling_task_id, calling_turn_passes
+
+    app_config, user_id = _account_settings(), _user_id()
+    if not calling_turn_passes(user_id, config=app_config):
+        fail("only the user's own message can answer a mail note", reason="not_owner_turn")
+    with db.get_db(app_config.db_path) as conn:
+        try:
+            return note_answers.pass_on(
+                conn, app_config, actor_id=user_id, calling_task_id=calling_task_id(),
+                note_id=args.note, with_previous=args.with_previous,
+            )
+        except note_answers.NoteAnswerRefused as exc:
+            conn.rollback()
+            return error_envelope(str(exc), reason=exc.reason)
+
+
 def cmd_forward(args):
     """Forward a message as a new one, held like any send.
 
@@ -5449,6 +5469,13 @@ def build_parser():
         _add_account(p)
         _add_folder(p)
 
+    p_answer = sub.add_parser(
+        "answer-note", help="Pass the user's message on as the answer to a mail note in this room")
+    p_answer.add_argument("note", type=int, help="The note's number, from your prompt")
+    p_answer.add_argument(
+        "--with-previous", action="store_true",
+        help="Pass on the user's message before this one too, when this one only says which note")
+
     # list
     p_list = sub.add_parser("list", help="List mailbox envelopes (scoped)")
     p_list.add_argument("--limit", type=int, default=20, help="Max envelopes to return")
@@ -5752,6 +5779,7 @@ def main(argv=None):
         "reply": cmd_reply,
         "reply-all": cmd_reply,
         "forward": cmd_forward,
+        "answer-note": cmd_answer_note,
         "mark": cmd_mark,
         "delete": cmd_delete,
         "output": cmd_output,

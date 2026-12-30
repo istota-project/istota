@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- follow-up rung of a `friendly` room (#675): the agent may answer
     -- `NO_ACTION:`, and then nothing is stored or posted.
     declinable INTEGER NOT NULL DEFAULT 0,
+    -- What a keeper of an account nobody reads said to answer, as JSON `by`,
+    -- `task` (theirs) and `words`: this task is a copy of the mail's own turn
+    -- that passes it on (`mail/note_answers.py`). NULL for every other task.
+    keeper_answer TEXT,
 
     -- Silent mode (for scheduled jobs with silent_unless_action)
     heartbeat_silent INTEGER DEFAULT 0,  -- Whether to suppress output on no-action
