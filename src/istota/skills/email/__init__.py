@@ -90,6 +90,11 @@ _expunge_warned_hosts: set[str] = set()
 # older than that.
 _MINE_THREAD_MAX_IDS = 25
 
+# The most terms `_any_of` puts in one SEARCH. Stalwart refuses a search of more
+# than 256 keys, ORs and parentheses, and n terms cost 2n + 1 of them. The rest
+# is for what a caller adds: a date, a sender, unread.
+_MAX_ANY_OF_TERMS = 120
+
 # Attachment names a verb's answer lists; the sender chooses how many parts a
 # mail has, so past this they are counted instead (ISSUE-1069).
 _ATTACHMENT_NAMES_LISTED = 50
@@ -116,7 +121,7 @@ _UNTRUSTED_NOTICE = (
 
 try:
     from imap_tools import (
-        AND, OR, H, MailBox, MailboxLoginError, MailBoxStartTls, MailMessage, MailMessageFlags,
+        AND, H, MailBox, MailboxLoginError, MailBoxStartTls, MailMessage, MailMessageFlags,
     )
     # The uid shape validator imap-tools applies inside `mailbox.delete`. The
     # raw `UID STORE`/`UID EXPUNGE` path bypasses that call, so it has to apply
@@ -124,7 +129,6 @@ try:
     from imap_tools.utils import clean_uids
 except ImportError:
     AND = None
-    OR = None
     H = None
     MailBox = None
     MailBoxStartTls = None
@@ -681,7 +685,7 @@ def list_emails(
     """List email envelopes in a folder.
 
     ``criteria`` is an optional imap-tools search criteria (``AND(...)`` /
-    ``OR(...)`` / raw IMAP string); when omitted, lists the most recent mail.
+    `_any_of` / raw IMAP string); when omitted, lists the most recent mail.
 
     ``oldest_first`` walks the matched UIDs in ascending *numeric* order
     instead of descending. It matters because ``limit`` is applied after
@@ -2845,6 +2849,31 @@ def _mine_bare_terms(app_config, user_id):
     return terms
 
 
+def _any_of(terms):
+    """Search criteria matching any of ``terms``.
+
+    Not ``OR(*terms)``: IMAP's ``OR`` takes two keys, and imap-tools writes a
+    chain that nests one level per term, which Stalwart refuses past 32 levels.
+    This is a balanced tree. A term of one key goes in without the parentheses
+    imap-tools puts around it, since a server may count those too
+    (`_MAX_ANY_OF_TERMS`).
+    """
+    if len(terms) == 1:
+        return terms[0]
+
+    def bare(term) -> str:
+        one_key = not term.converted_strings and len(term.converted_params) == 1
+        return str(term)[1:-1] if isinstance(term, AND) and one_key else str(term)
+
+    def tree(keys: list[str]) -> str:
+        if len(keys) == 1:
+            return keys[0]
+        half = (len(keys) + 1) // 2
+        return f"OR {tree(keys[:half])} {tree(keys[half:])}"
+
+    return f"({tree([bare(term) for term in terms])})"
+
+
 def _mine_criteria(app_config, email_config, user_id, conn=None):
     """Server-side criteria matching the caller's *own* mail (every arm).
 
@@ -2875,7 +2904,8 @@ def _mine_criteria(app_config, email_config, user_id, conn=None):
     terms.extend(_mine_thread_terms(conn, user_id))
     if not terms:
         return None
-    return terms[0] if len(terms) == 1 else OR(*terms)
+    # The thread terms are last and newest first, so the oldest threads go first.
+    return _any_of(terms[:_MAX_ANY_OF_TERMS])
 
 
 def _listing(
@@ -3984,17 +4014,19 @@ def cmd_attachments(args):
     }
 
 
-def _senders_criteria(senders: list[str], since):
-    """Build a server-side IMAP criteria matching any of ``senders`` since a date.
+def _senders_criteria(senders: list[str], since) -> list:
+    """Server-side IMAP criteria matching any of ``senders`` since a date.
 
+    One search, or several when there are more senders than one may name.
     IMAP ``FROM`` is a substring match, so a bare domain (``example.com``)
     matches every address at that domain.
     """
-    from_terms = [AND(from_=s) for s in senders]
-    crit = from_terms[0] if len(from_terms) == 1 else OR(*from_terms)
-    if since:
-        crit = AND(crit, date_gte=since)
-    return crit
+    searches = []
+    for start in range(0, len(senders), _MAX_ANY_OF_TERMS):
+        part = senders[start:start + _MAX_ANY_OF_TERMS]
+        crit = _any_of([AND(from_=s) for s in part])
+        searches.append(AND(crit, date_gte=since) if since else crit)
+    return searches
 
 
 def cmd_from_senders(args):
@@ -4010,12 +4042,22 @@ def cmd_from_senders(args):
         return {"status": "error", "error": "--senders requires at least one address"}
     since = _parse_since(getattr(args, "since", None))
     account, scope, folder = _reading(args)
-    criteria = _senders_criteria(senders, since)
+    searches = _senders_criteria(senders, since)
     limit = args.limit if args.limit and args.limit > 0 else None
 
-    return _scoped_listing(account, scope, folder, limit, lambda window: list_emails(
-        folder=folder, limit=window, config=account.config, criteria=criteria,
-    ))
+    def fetch(window):
+        parts = [
+            list_emails(folder=folder, limit=window, config=account.config, criteria=criteria)
+            for criteria in searches
+        ]
+        if len(parts) == 1:
+            return parts[0]
+        # A message can match in two parts: `FROM` is a substring match.
+        found = {envelope.id: envelope for part in parts for envelope in part}
+        newest_first = sorted(found.values(), key=lambda e: _uid_sort_key(e.id), reverse=True)
+        return newest_first[:window]
+
+    return _scoped_listing(account, scope, folder, limit, fetch)
 
 
 def cmd_newsletters(args):

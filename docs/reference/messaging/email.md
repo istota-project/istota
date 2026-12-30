@@ -95,7 +95,7 @@ Setup and Admin > Configuration have a list of providers. Choosing one fills in 
 
 | Provider | Every address into one mailbox | A subdomain as the domain | Sending as other addresses | Know first |
 |---|---|---|---|---|
-| Your own server, such as Stalwart (`self_hosted`) | Yes | Yes | Depends on the server | You run its DNS and see to it that its mail is accepted elsewhere |
+| Your own server, such as Stalwart (`self_hosted`) | Yes | Yes | Depends on the server | You run its DNS and see to it that its mail is accepted elsewhere. Stalwart has to [index mail headers](../../how-to/connect/set-up-the-bot-mailbox.md#prepare-it-at-the-provider) |
 | Purelymail (`purelymail`) | Yes | Not known where the parent domain has its mail elsewhere | Not known | About 3,000 messages a day to addresses outside the account |
 | Migadu (`migadu`) | Yes | Not known | Yes, with Wildcard Sending | The daily limits count incoming mail, so spam uses them up |
 | Fastmail (`fastmail`) | Yes | Not known | Not known. Its help describes it for the web page only | Needs a plan with custom domains and app access |

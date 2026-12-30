@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Listing your own mail on a Stalwart server.** The bot could not list only your mail once you had sent some, and your email was missing from briefings, because the server refused the search. Both work again, and so does reading mail from more than 30 senders at once. Setup now also says to let Stalwart's search read mail headers, which it needs to find every reply.
 - **Resetting a devbox used for Go.** A reset could leave Go's downloaded modules behind, because they are read-only. It now removes them too.
 - **Builds that are too big for a devbox.** The bot now knows how much memory, how many CPUs and how many processes a devbox has. It limits its test and build workers to fit, and tells you when something needs a bigger box.
 - **Order of messages in an email room.** A mail the bot sends while working on something else is now shown at the time it was sent. A quick reply to it used to appear above it. A quick reply from somebody else now also finds its thread.

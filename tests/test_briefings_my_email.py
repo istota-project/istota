@@ -22,6 +22,7 @@ from istota.briefings import models
 from istota.briefings.sources import SourceContext, resolve_source
 from istota.config import Config, EmailConfig, GoogleWorkspaceConfig, UserConfig
 from istota.mail import gmail_api
+from tests.support.imap_search import assert_a_server_takes
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc)
 GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
@@ -123,6 +124,20 @@ class TestBotAccount:
         assert "SINCE" in criteria
         assert captured["full"]["criteria"] is not None
         assert "4" not in str(captured["full"]["criteria"]).split("UID")[-1].split()
+
+    def test_a_busy_users_search_is_one_a_server_takes(self, cfg, conn, monkeypatch):
+        cfg.email.catchall_domain = True
+        for i in range(40):
+            db.record_sent_email(
+                conn, user_id="alice", message_id=f"<s{i}@example.com>", to_addr="c@example.net")
+        conn.commit()
+        searches = []
+        monkeypatch.setattr(
+            "istota.skills.email.list_emails", lambda **kw: searches.append(kw["criteria"]) or [])
+        resolve_source("my_email", {"account": "bot"}, _ctx(cfg, conn))
+        keys = assert_a_server_takes(searches[0]).keys
+        assert 'HEADER "References" "s39@example.com"' in keys
+        assert keys[-1].startswith("SINCE ")
 
     def test_fails_closed_without_the_framework_db(self, cfg, monkeypatch):
         monkeypatch.setattr(

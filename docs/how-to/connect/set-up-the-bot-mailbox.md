@@ -24,12 +24,14 @@ The mailbox needs:
 
 ## Prepare it at the provider
 
-Setup and Admin > Configuration have a list of [providers](../../reference/messaging/email.md#mail-providers). When you choose one, its steps are shown with links to its own help. Any other provider that gives you IMAP, SMTP and a password works too. An account there is not enough: these four steps come first. With a mailbox at an address that already works, or at Gmail, only the last two apply.
+Setup and Admin > Configuration have a list of [providers](../../reference/messaging/email.md#mail-providers). When you choose one, its steps are shown with links to its own help. Any other provider that gives you IMAP, SMTP and a password works too. An account there is not enough: these four steps come first. With a mailbox at an address that already works, or at Gmail, only steps 3 and 4 apply.
 
 1. Add your domain at the provider, and prove that it is yours.
 2. Publish the MX, SPF, DKIM and DMARC records it lists, where your domain's DNS is kept. For a domain that has mail already, do not change the MX. Use a subdomain, such as `bot.example.com`.
 3. Create one mailbox for the bot, with a password that IMAP and SMTP accept.
 4. Turn off sorting into a spam folder for this mailbox, where you can. Istota reads one folder. When an expected mail is missing, look in the spam folder first.
+
+On a Stalwart server, also let its search read mail headers: in its settings under Search, Email Indexing, add Email Headers to the fields to index. Istota searches the headers to list a user's own mail. Without them it misses some replies to mail that the bot sent, and mail that reached a user's address by Bcc. The setting counts for mail that arrives afterwards.
 
 If the install has a public name, setup suggests an address at that name for the bot. [What it looks at](../../reference/setup-questions.md#the-bots-address) is in the reference.
 

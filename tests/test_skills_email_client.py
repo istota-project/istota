@@ -12,6 +12,7 @@ from datetime import date
 from unittest.mock import MagicMock, patch
 
 import pytest
+from imap_tools import AND, OR
 
 from istota import db
 from istota.config import Config
@@ -28,6 +29,7 @@ from istota.skills.email import (
     EmailConfig,
     EmailEnvelope,
     _frame_untrusted,
+    _mine_criteria,
     _msg_to_email,
     _msg_to_envelope,
     _thread_members,
@@ -40,6 +42,7 @@ from istota.skills.email import (
     search_emails,
 )
 from istota.lib.untrusted import MARKER_REDACTION
+from tests.support.imap_search import assert_a_server_takes, parse_search
 
 BOT = "bot@example.com"
 
@@ -553,6 +556,95 @@ class TestListFilters:
         assert 'TO "bot+bob@example.com"' in captured["criteria"]
         assert 'FROM "bob@personal.com"' in captured["criteria"]
         assert "OR" in captured["criteria"]
+
+
+class TestSearchSize:
+    """ISSUE-1628: a chain of ``OR`` nests one level per term, and a server that
+    limits the depth or the number of keys refuses the whole search."""
+
+    def _fill(self, app_config, sends=40):
+        app_config.email.bot_email = "istota@bot.example"
+        app_config.email.catchall_domain = True
+        with db.get_db(app_config.db_path) as conn:
+            for i in range(sends):
+                db.record_sent_email(
+                    conn, user_id="bob", message_id=f"<s{i}@bot.example>", to_addr="c@out.com",
+                )
+
+    def _mine(self, app_config):
+        bot = EmailConfig("h", 993, "u", "p", "h", 587, bot_email="istota@bot.example")
+        with db.get_db(app_config.db_path) as conn:
+            return _mine_criteria(app_config, bot, "bob", conn)
+
+    def test_the_port_agrees_with_the_live_server(self):
+        """Measured on Stalwart 1.2.4: 31 chained terms pass and 32 do not."""
+        def chain(n):
+            return parse_search(OR(*[AND(from_=f"s{i}@x.com") for i in range(n)]))
+        assert (chain(31).depth, chain(31).criteria) == (32, 125)
+        assert chain(32).depth == 33
+
+    def test_scope_mine_with_the_thread_arm_full(self, app_config):
+        self._fill(app_config)
+        found = assert_a_server_takes(
+            AND(self._mine(app_config), date_gte=date(2026, 1, 1), from_="a@x.com", seen=False))
+        assert len(found.keys) == len(set(found.keys))
+        own = {
+            'TO "istota+bob@bot.example"', 'TO "bob@bot.example"', 'CC "bob@bot.example"',
+            'TO "bob+"', 'CC "bob+"', 'FROM "bob@personal.com"',
+        }
+        assert own <= set(found.keys)
+        assert sum(k.startswith('HEADER "References"') for k in found.keys) == 25
+        assert sum(k.startswith('HEADER "In-Reply-To"') for k in found.keys) == 25
+        headers = app_config.email.alias.recipient_headers
+        assert len(found.keys) == len(own) + 2 * len(headers) + 50 + 3
+
+    def test_many_addresses_push_out_the_oldest_threads(self, app_config):
+        self._fill(app_config)
+        addresses = [f"bob{i}@personal.com" for i in range(80)]
+        app_config.users["bob"].email_addresses = addresses
+        keys = assert_a_server_takes(AND(self._mine(app_config), date_gte=date(2026, 1, 1))).keys
+        assert {f'FROM "{a}"' for a in addresses} <= set(keys)
+        assert 'HEADER "References" "s39@bot.example"' in keys
+        assert 'HEADER "References" "s15@bot.example"' not in keys
+
+    def _from_senders(self, senders, *, since=None, limit=0, answer=lambda criteria, limit: []):
+        searches = []
+
+        def fake_list(*, folder, limit, config, criteria):
+            searches.append(str(criteria))
+            return answer(str(criteria), limit)
+
+        args = MagicMock(account=None, folder=None, scope="shared", senders=",".join(senders),
+                         since=since, limit=limit)
+        with patch("istota.skills.email.list_emails", side_effect=fake_list):
+            return searches, cmd_from_senders(args)
+
+    @pytest.mark.parametrize("since", [None, "2026-01-01"])
+    @pytest.mark.parametrize(("count", "searches"), [(2, 1), (32, 1), (100, 1), (120, 1), (121, 2), (300, 3)])
+    def test_from_senders(self, skill_env, count, searches, since):
+        senders = [f"s{i}@x.com" for i in range(count)]
+        sent, _ = self._from_senders(senders, since=since)
+        assert len(sent) == searches
+        keys = [key for criteria in sent for key in assert_a_server_takes(criteria).keys]
+        assert [k for k in keys if k != "SINCE 1-Jan-2026"] == [f'FROM "{s}"' for s in senders]
+        assert keys.count("SINCE 1-Jan-2026") == (searches if since else 0)
+
+    def test_one_sender_is_sent_as_before(self, skill_env):
+        assert self._from_senders(["a@x.com"])[0] == ['(FROM "a@x.com")']
+
+    def test_a_split_search_answers_as_one(self, skill_env):
+        """Newest first across the parts, each message once, and the limit is
+        for the whole answer."""
+        senders = [f"s{i}@x.com" for i in range(121)]
+        parts = {True: ["101", "99", "9"], False: ["100", "99", "8"]}
+
+        def answer(criteria, limit):
+            ids = parts['"s0@x.com"' in criteria]
+            return [_env(i, "s0@x.com", to=[BOT]) for i in ids[:limit]]
+
+        for limit, ids in ((0, ["101", "100", "99", "9", "8"]), (2, ["101", "100"])):
+            _, res = self._from_senders(senders, limit=limit, answer=answer)
+            assert [e["id"] for e in res["emails"]] == ids
 
 
 class TestScopeMineThreadArm:

@@ -68,8 +68,8 @@ class Mailbox:
     def _found(criteria, raw):
         """The search `--scope mine` sends: any of its terms, each a substring
         of one header. Everything else asked here matches every message."""
-        terms = [(name, value) for name, value in re.findall(r'\((TO|CC|FROM) "([^"]*)"\)', criteria)]
-        terms += re.findall(r'\(HEADER "([^"]*)" "([^"]*)"\)', criteria)
+        terms = [(name, value) for name, value in re.findall(r'(?<![^ (])(TO|CC|FROM) "([^"]*)"', criteria)]
+        terms += re.findall(r'HEADER "([^"]*)" "([^"]*)"', criteria)
         message = message_from_bytes(raw)
         return not terms or any(
             value.lower() in found.lower()
