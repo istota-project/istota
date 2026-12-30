@@ -10875,6 +10875,10 @@ def _room_removal(conn, reg, token: str, username: str) -> str | None:
 
     if db.is_group_owned_room(reg):
         return None
+    # It is the group's, so nobody ends it for the others in it. Once the bot
+    # has left, only its transcript is there, and the rules below apply.
+    if db.is_group_run_room(reg) and not reg.archived:
+        return "hide"
     # A Talk-backed room is hidden per-user, not destroyed: deleting from web
     # must not wipe a Nextcloud Talk conversation's mirrored history, and,
     # because the room is shared (ISSUE-134), must not hide it from the other
@@ -11110,19 +11114,22 @@ def _chat_update_room(
                         if reg is not None and reg.origin != "talk":
                             db.set_room_archived(conn, updated.token, False)
                 elif reg is not None and (reg.user_id != username
-                                          or db.is_group_owned_room(reg)):
+                                          or db.is_group_run_room(reg)):
                     # A co-member's archive is their own hide, never the global
                     # flag that hides the room from its creator too. Membership
                     # stays: hiding is not leaving, and they are still someone
-                    # an answer here can reach. In a group-owned room the
+                    # an answer here can reach. In a room its group runs the
                     # creator's hide is the same: the room is the group's, and
-                    # leaving it is leaving the group.
+                    # on WhatsApp the flag would stop the bot answering there.
                     if archived:
                         db.dismiss_room(conn, updated.token, username)
                     else:
                         db.undismiss_room(conn, updated.token, username)
                 else:
                     db.set_room_archived(conn, updated.token, bool(archived))
+                    if not archived:
+                        # A hide from when its group ran the room.
+                        db.undismiss_room(conn, updated.token, username)
         if updated is None:
             return None
         d = _room_to_dict(updated)

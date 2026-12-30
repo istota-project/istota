@@ -2,9 +2,10 @@
 
 Callers supply a trusted actor and authority, never values from a request body.
 Connections must have no open transaction. File seeding happens after commit.
-A membership change reconciles the group's group-owned rooms before commit, and
-an archive stops the tasks in them; the workers of running tasks are signalled
-after the commit, so no lock is held while a process stops.
+A membership change reconciles the group's group-owned rooms before commit and
+stops a removed member's tasks in every room the group runs; an archive stops
+all tasks there. The workers of running tasks are signalled after the commit,
+so no lock is held while a process stops.
 """
 import json
 import logging
@@ -124,12 +125,15 @@ def needs_owner(conn, group) -> bool:
     return not db.live_group_owners(conn, group["group_id"])
 
 
-def _end_membership(conn, group_id, user_id, *, actor_id, old_role, reason=None):
+def _end_membership(conn, group_id, user_id, *, actor_id, old_role, reason=None) -> list[int]:
+    """End it, and stop the member's tasks in the rooms the group runs. Returns
+    the worker pids to signal after the commit."""
     db.end_group_membership(conn, group_id, user_id, ended_by=actor_id)
     details = {"old_role": old_role}
     if reason:
         details["reason"] = reason
     _event(conn, group_id, actor_id, "member_removed", subject=user_id, details=details)
+    return group_rooms.stop_member_tasks(conn, group_id, user_id)
 
 
 def end_memberships_of_removed_account(conn, user_id: str) -> list[int]:
@@ -152,8 +156,8 @@ def end_memberships_of_removed_account(conn, user_id: str) -> list[int]:
     owned = []
     for row in rows:
         group_id = row["group_id"]
-        _end_membership(conn, group_id, user_id, actor_id="__system__",
-                        old_role=row["role"], reason="account_removed")
+        pids.extend(_end_membership(conn, group_id, user_id, actor_id="__system__",
+                                    old_role=row["role"], reason="account_removed"))
         for change in group_rooms.reconcile_group_room_members(conn, group_id):
             pids.extend(change["pids"])
         _finish(conn, group_id)
@@ -320,7 +324,7 @@ def change_membership(conn, config, group_id: str, user_id: str, *, actor_id: st
                    details={"role": role, "acknowledge_history": True, "disclosure": history_disclosure(group_id, conn)})
             changed = True
         elif role is None:
-            _end_membership(conn, group_id, user_id, actor_id=actor_id, old_role=current["role"])
+            pids = _end_membership(conn, group_id, user_id, actor_id=actor_id, old_role=current["role"])
             changed = True
         elif role != current["role"]:
             conn.execute("UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ? AND ended_at IS NULL", (role, group_id, user_id))
@@ -328,7 +332,7 @@ def change_membership(conn, config, group_id: str, user_id: str, *, actor_id: st
                    details={"old_role": current["role"], "new_role": role})
             changed = True
         if changed:
-            pids = reconcile_rooms(conn, group_id, config)
+            pids += reconcile_rooms(conn, group_id, config)
         if losing_owner:
             # Reached only with no enabled member left to appoint.
             alert_ownerless_groups(conn, [group_id], user_id=user_id,

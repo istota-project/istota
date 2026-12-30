@@ -412,12 +412,12 @@ MEMBERS = {
     ("commands.py", "_room_host"): "says that the membership follows the group",
     ("groups/rooms.py", "group_owned_room_tokens"): "rooms whose roster is the group's",
     ("groups/rooms.py", "reconcile_group_room_members"): "makes the roster the group's",
-    ("groups/rooms.py", "suspend_group_rooms"): "rooms an archived group closes",
     ("groups/rooms.py", "managed_by"): "the web app reads it as whose members",
     ("groups/rooms.py", "list_group_rooms"): "the badge and the field on the Groups page",
     ("groups/routes.py", "_create_room"): "the created room's field",
     ("groups/service.py", "history_disclosure"): "rooms a new member can read",
     ("maintenance/removal_archive.py", "archive_own_web_rooms"): "its members outlive its creator",
+    ("webui/app.py", "_room_removal"): "leaving it is leaving the group",
     ("webui/app.py", "_chat_add_member"): "members are added in Groups",
     ("webui/app.py", "_chat_remove_member"): "members are removed in Groups",
     ("webui/app.py", "_group_managed_refusal"): "leaving it is leaving the group",
@@ -439,18 +439,14 @@ GOVERNED = {
     ("rooms/policy.py", "claim_host"): "a held number takes no seat",
     ("rooms/policy.py", "_takes_part"): "an owner may not have written yet",
     ("groups/rooms.py", "governing_owners"): "the owners who are in it",
+    ("groups/rooms.py", "group_run_room_tokens"): "rooms whose tasks a removal or an archive stops",
     ("transport/whatsapp/groups.py", "apply_roster"): "an owner takes over and brings it back",
     ("rooms/scopes.py", "ambient_memory_off"): "no personal memory",
     ("rooms/private_replies.py", "park_about"): "a question is asked in the asker's private chat",
     ("commands.py", "_in_shared_room"): "a personal reply is refused",
     ("confirmations.py", "resolve"): "another room's question is not answered here",
-}
-
-#: Whose room as well, still asking `is_group_owned_room`. Until a stage moves
-#: them, a group-run room is under the rules of a linked one there.
-PENDING = {
-    ("webui/app.py", "_room_removal"): "stage 4: the creator hides it",
-    ("webui/app.py", "_chat_update_room"): "stage 4: the creator hides it",
+    ("webui/app.py", "_room_removal"): "a member hides it and ends it for nobody",
+    ("webui/app.py", "_chat_update_room"): "a member's archive is their own hide",
 }
 
 #: Uses inside one function, where there is more than one.
@@ -524,7 +520,7 @@ class TestEveryUseIsInAColumn:
     `is_group_run_room` and add it to `GOVERNED`."""
 
     def test_no_use_is_unsorted(self):
-        assert _sites(ASKS_MEMBERS) == _times(MEMBERS, PENDING)
+        assert _sites(ASKS_MEMBERS) == _times(MEMBERS)
 
     def test_the_rooms_a_group_runs(self):
         assert _sites({"is_group_run_room"}) == _times(GOVERNED)

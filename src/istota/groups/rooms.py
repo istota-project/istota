@@ -73,8 +73,14 @@ def stop_room_tasks(
     cancel check and startup recovery both honour. Returns the worker pids to
     signal once the caller has committed (`signal_stopped_tasks`); nothing is
     signalled here, so no lock is held while a process stops.
+
+    A job's task or a mail's can hold the room's Talk ref in place of its token
+    and carries the same group material (`scopes.canonical_token`), so every
+    spelling that resolves to the room is looked for, and only those.
     """
-    refs = db.room_ref_tokens(conn, room_token, include_surface_refs=False)
+    token = db._canonical_room_token(conn, room_token)
+    refs = [ref for ref in db.room_ref_tokens(conn, token)
+            if db._canonical_room_token(conn, ref) == token]
     marks = ", ".join("?" for _ in refs)
     sql = (f"SELECT id, status, worker_pid FROM tasks WHERE conversation_token IN ({marks}) "
            f"AND status IN ({', '.join('?' for _ in _STOPPABLE)})")
@@ -112,7 +118,7 @@ def _stop_rows(conn: sqlite3.Connection, rows) -> list[int]:
 
 
 def signal_stopped_tasks(pids: list[int]) -> None:
-    """SIGTERM each pid `stop_room_tasks` returned. Call after the commit.
+    """SIGTERM each pid `stop_room_tasks` returned, once. Call after the commit.
 
     `signal_task_worker` signals only in the scheduler's own process; anywhere
     else (the web container) ``cancel_requested`` carries the stop, as for a
@@ -122,7 +128,7 @@ def signal_stopped_tasks(pids: list[int]) -> None:
 
     from istota.sandbox import process_group
 
-    for pid in pids:
+    for pid in dict.fromkeys(pids):
         process_group.signal_task_worker(pid, signal.SIGTERM)
 
 
@@ -266,6 +272,29 @@ def group_owned_room_tokens(conn: sqlite3.Connection, group_id: str) -> list[str
     return [row["token"] for row in rows]
 
 
+def group_run_room_tokens(conn: sqlite3.Connection, group_id: str) -> list[str]:
+    """The tokens of the rooms ``group_id`` runs, its own and those handed over
+    to it (`db.is_group_run_room`), oldest first."""
+    tokens = [row["token"] for row in conn.execute(
+        "SELECT token FROM rooms WHERE group_id = ? ORDER BY created_at, token", (group_id,),
+    )]
+    return [token for token in tokens if db.is_group_run_room(db.get_room(conn, token))]
+
+
+def stop_member_tasks(conn: sqlite3.Connection, group_id: str, user_id: str) -> list[int]:
+    """Stop ``user_id``'s unfinished tasks in the rooms ``group_id`` runs, when
+    their membership ends. A running one has the group's folder.
+
+    By the user who went, never by who is outside the group: in a room on Talk
+    or WhatsApp an outsider's task has nothing to do with it. Returns the pids
+    to signal after the commit.
+    """
+    pids = []
+    for token in group_run_room_tokens(conn, group_id):
+        pids.extend(stop_room_tasks(conn, token, user_id))
+    return pids
+
+
 def reconcile_group_room_members(
     conn: sqlite3.Connection, group_id: str, display_name: DisplayName | None = None,
 ) -> list[dict]:
@@ -300,14 +329,20 @@ def reconcile_group_room_members(
 
 
 def suspend_group_rooms(conn: sqlite3.Connection, group_id: str) -> list[int]:
-    """Stop every unfinished task in ``group_id``'s group-owned rooms, in the
-    caller's archive transaction. Access needs nothing written: an archived
-    group admits nobody (`db.group_room_admits_sql`), and the rosters and
-    transcripts stay for recovery. Returns the pids to signal after commit.
+    """Stop every unfinished task in the rooms ``group_id`` runs, in the
+    caller's archive transaction. Access to its own rooms needs nothing written:
+    an archived group admits nobody (`db.group_room_admits_sql`), and the
+    rosters and transcripts stay for recovery. A room on Talk or WhatsApp goes
+    on as its host's, with an open offer ended too, so a group brought back
+    would not have them again. Returns the pids to signal after commit.
     """
     pids = []
-    for token in group_owned_room_tokens(conn, group_id):
+    for token in group_run_room_tokens(conn, group_id):
         pids.extend(stop_room_tasks(conn, token))
+    conn.execute(
+        "UPDATE rooms SET run_by_group = NULL, run_offered_by = NULL WHERE group_id = ?",
+        (group_id,),
+    )
     return pids
 
 
