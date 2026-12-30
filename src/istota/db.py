@@ -7221,6 +7221,29 @@ def set_room_group(conn: sqlite3.Connection, token: str, group_id: str | None) -
     )
 
 
+def set_room_run_by(
+    conn: sqlite3.Connection, token: str, group_id: str | None, *,
+    offered_by: str | None = None,
+) -> None:
+    """Record who runs a linked room: its group, or with None its host, who may
+    have an offer to the group open (``offered_by``).
+
+    Stored as given: who may is `groups.rooms`' question (`offer_room`,
+    `accept_room`, `release_room`). Raises ``ValueError`` for a group the room
+    is not linked to, and for a group-owned room, which `membership_source`
+    answers for.
+    """
+    room = get_room(conn, token)
+    if room is None or is_group_owned_room(room):
+        raise ValueError(f"room {token!r} cannot be handed over")
+    if group_id is not None and group_id != room.group_id:
+        raise ValueError(f"room {token!r} is not linked to group {group_id!r}")
+    conn.execute(
+        "UPDATE rooms SET run_by_group = ?, run_offered_by = ? WHERE token = ?",
+        (group_id, None if group_id else offered_by, token),
+    )
+
+
 ROOM_MEMBERSHIP_SOURCES = ("room", "group")
 
 

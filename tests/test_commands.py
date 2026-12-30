@@ -4259,7 +4259,7 @@ _WEAK_CHECKED_REFUSED = [
     "!brain native",
     "!room model opus", "!room effort high", "!room provider x", "!room host",
     "!room guests off", "!room speak off", "!room disposition friendly",
-    "!room group none", "!room notes",
+    "!room group none", "!room managed on", "!room managed off", "!room notes",
     "!cron", "!cron enable paused",
     "!relay show r1", "!relay unblock bob",
     "!drafts", "!drafts list", "!drafts send {draft}",

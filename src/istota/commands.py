@@ -2059,6 +2059,9 @@ async def cmd_room(ctx: CommandContext):
     if sub == "group":
         return _room_group(conn, room, ctx.user_id, rest)
 
+    if sub == "managed":
+        return _room_managed(conn, config, room, ctx.user_id, rest.lower())
+
     if sub in ("share", "unshare"):
         return (
             "Room grants are gone: your turns here use everything you can reach, "
@@ -2072,7 +2075,7 @@ async def cmd_room(ctx: CommandContext):
         "`!room host`, `!room guests <off|held|direct>`, "
         "`!room speak [mention|classifier|off|default]`, "
         "`!room disposition [reserved|friendly|default]`, "
-        "`!room group [<id>|none]`, `!room notes [<room>]`, `!room deleted [on <n>]`. "
+        "`!room group [<id>|none]`, `!room managed [on|off]`, `!room notes [<room>]`, `!room deleted [on <n>]`. "
         "Use `default` to clear."
     )
 
@@ -2347,6 +2350,88 @@ def _room_group(conn, room, user_id: str, value: str) -> str:
     return (
         f"This room is linked to group `{group_id}`. Its memory loads here only "
         "while everyone in the room is a member and no guest is present."
+    )
+
+
+def _room_managed(conn, config, room, user_id: str, value: str) -> str:
+    """`!room managed [on|off]`: hand this linked room to its group, or give it
+    back. Any member may ask who runs it; who may change it is
+    `groups.rooms.handover_refusal`'s question."""
+    from istota.groups import room_notice
+    from istota.groups import rooms as group_rooms
+    from istota.groups.policy import GroupError
+    from istota.rooms import policy as room_policy
+
+    if not value:
+        return _describe_who_runs(conn, room)
+    if value not in ("on", "off"):
+        return "Usage: `!room managed [on|off]`."
+    step = group_rooms.hand_over_room if value == "on" else group_rooms.release_room
+    try:
+        outcome = step(conn, room.token, user_id)
+    except GroupError as refused:
+        return str(refused)
+    group = room_notice.group_name(conn, room.group_id)
+    if outcome == group_rooms.OFFERED:
+        return (
+            f'Offered to the group "{group}". One of its owners in this room accepts '
+            "with `!room managed on`."
+        )
+    if outcome == group_rooms.WITHDRAWN:
+        return f'The offer to the group "{group}" is withdrawn.'
+    if outcome == group_rooms.RELEASED:
+        host = room_policy.seated_host(conn, room.token)
+        if host is None:
+            return (
+                f'The group "{group}" no longer runs this room. It has no host now: a '
+                "member takes over with `!room host`."
+            )
+        return (
+            f'The group "{group}" no longer runs this room. Its host is {host}, who '
+            "decides its settings. The room is still linked to the group."
+        )
+    text = (
+        f'The group "{group}" now runs this room. Its owners here decide the settings, '
+        "and one of them takes over if the host leaves."
+    )
+    gap = room_policy.audience_gap(conn, room.token, room.group_id)
+    why = room_notice.audience_text(conn, config, room.group_id, gap) if gap else None
+    return f"{text} {why}" if why else text
+
+
+def _describe_who_runs(conn, room) -> str:
+    from istota.groups import room_notice
+    from istota.groups import rooms as group_rooms
+    from istota.rooms import policy as room_policy
+
+    if db.is_group_owned_room(room):
+        group = room_notice.group_name(conn, room.group_id)
+        return f'This room\'s membership follows the group "{group}", whose owners decide its settings.'
+    host = room_policy.seated_host(conn, room.token)
+    decides = (
+        f"its host ({host}) decides its settings" if host
+        else "nobody decides its settings until a member takes over with `!room host`"
+    )
+    if db.is_group_run_room(room):
+        group = room_notice.group_name(conn, room.group_id)
+        owners = ", ".join(group_rooms.governing_owners(conn, room))
+        if owners:
+            return (
+                f'The group "{group}" runs this room. Its owners here decide the settings: '
+                f"{owners}."
+            )
+        return f'The group "{group}" runs this room. None of its owners is here, so {decides}.'
+    if not room.group_id or db.get_group(conn, room.group_id) is None:
+        return f"This room is not linked to a group, so {decides}."
+    group = room_notice.group_name(conn, room.group_id)
+    if group_rooms.open_offer(conn, room):
+        return (
+            f'{host} offered this room to the group "{group}". One of its owners in this '
+            "room accepts with `!room managed on`."
+        )
+    return (
+        f"No group runs this room, so {decides}. The host can offer it to the group "
+        f'"{group}" with `!room managed on`.'
     )
 
 

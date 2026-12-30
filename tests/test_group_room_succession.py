@@ -5,7 +5,7 @@ there the host rules of an ordinary shared room apply. An empty host seat goes
 to one of those owners the next time anybody asks for the host. On WhatsApp the
 bot stays when the host leaves the group and an owner can take over.
 
-Nobody can hand a room over yet, so the tests set `rooms.run_by_group`.
+The tests set `rooms.run_by_group`; `test_group_room_handover.py` has the handover.
 """
 
 import asyncio

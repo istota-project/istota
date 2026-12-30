@@ -385,6 +385,10 @@ def claim_host(conn: sqlite3.Connection, room_token: str, user_id: str) -> str:
         "UPDATE room_policy SET host_user_id = ? WHERE room_token = ? AND host_user_id IS NULL",
         (user_id, room_token),
     ).rowcount
+    if claimed:
+        # An offer to the group was the host's who is gone. Left open it would
+        # count again once they came back and claimed the seat.
+        conn.execute("UPDATE rooms SET run_offered_by = NULL WHERE token = ?", (room_token,))
     return "claimed" if claimed else "held_by_another"
 
 

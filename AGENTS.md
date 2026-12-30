@@ -138,7 +138,7 @@ src/istota/
 │   ├── account_removal.py  # A removed account taken out of every room: rosters, handles, host seats; no room or message deleted → transport.md
 │   ├── surfaces.py       # What role each surface plays in the room model, in one table → leaf-modules.md
 │   └── provision.py      # Default Talk rooms (general/logs/alerts) for a user → leaf-modules.md
-├── groups/               # Human groups: policy, service (membership, roles, archive transactions), rooms (group-owned rooms), memory (the notebook), files (web file events), system (All users), routes → web-ui.md, transport.md
+├── groups/               # Human groups: policy, service (membership, roles, archive transactions), rooms (group-owned rooms, and Talk and WhatsApp rooms handed to their group), room_notice (why a room does not get its group's notes and files), memory (the notebook), files (web file events), system (All users), routes → web-ui.md, transport.md
 ├── repl/                 # The `istota repl` terminal session: each line a `repl` task run inline, events rendered to the terminal
 ├── prompts/              # Loaders for the system half's standing instructions
 │   └── persona.py        # The operator persona at `{root}/PERSONA.md`: shipped digests, the conffile sync, the last good copy → prompts.md
