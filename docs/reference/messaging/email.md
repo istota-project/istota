@@ -16,7 +16,7 @@ There are two modes. In the ordinary one, the bot has one mailbox and tells its 
 | The address of the user `alice`. Anyone can write to it | `istota+alice@example.com` | `alice@bot.example.com`. The one with the `+` works too |
 | A signup address, used when the bot opens an account somewhere | `istota+alice+shop@example.com` | A random [alias](#aliases), such as `k7m2q9x4t8wd@bot.example.com` |
 
-Mail the bot writes leaves as the bot's own address. In catch-all mode it can also leave [as a user's address or an alias](#sending-as-another-address).
+Mail the bot writes leaves as the bot's own address. In catch-all mode, mail written as the user can leave from their address, and mail for an alias [from the alias](#sending-as-another-address).
 
 A **signup address** takes mail only while the credential it was made for exists. Such mail is stored and never read as a request. The first one starts one follow-up task, with a text that Istota wrote, if it comes within `signup_task_window_minutes` (30) of the address being opened. Others raise a notification. Mail to an unknown or closed signup address is ignored.
 

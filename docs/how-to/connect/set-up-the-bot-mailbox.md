@@ -173,7 +173,7 @@ This is optional. With it, users have short addresses, such as `alice@bot.exampl
    The mailbox writes to itself, so this says nothing about whether mail from outside finds the domain. Write a mail to it from another account as well.
 
 6. Turn on `catchall_domain`, and submit. The page asks you to type `apply`.
-7. To have mail leave from the other addresses, set `send_as` to what the test found. With `header`, **the bot's address stays in the source of each mail**, where the recipient can find it. `full` changes that one too, but a server can still write the login name into the mail. The [reference](../../reference/messaging/email.md#sending-as-another-address) compares them.
+7. To let users have mail written as them from their own address, or answer from an alias, set `send_as` to what the test found. What the bot writes itself goes on leaving from its own address. With `header`, **the bot's address stays in the source of each mail**, where the recipient can find it. `full` changes that one too, but a server can still write the login name into the mail. The [reference](../../reference/messaging/email.md#sending-as-another-address) compares them.
 8. Run `sudo istota doctor`. The three rows that start with `email.alias` say whether the domain's mail comes here, and which users cannot have a short address.
 
 Tell your users their new address. The one with the plus goes on working.

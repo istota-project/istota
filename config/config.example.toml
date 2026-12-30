@@ -505,7 +505,8 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # bot_email with a domain; without them it is read as false.
 # catchall_domain = false
 # Whether mail may leave from another address at that domain: a user's own
-# (alice@) or one of their aliases. "off" keeps bot_email on everything.
+# (alice@), for mail written as them, or one of their aliases. What the bot
+# writes itself always leaves from bot_email. "off" keeps it on everything.
 # "header" puts the address in From, and bot_email stays visible in the raw
 # message as Return-Path. "full" sends as it there too, which the mail server
 # has to allow. Needs catchall_domain. `istota email probe` says what works.
