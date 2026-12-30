@@ -2253,6 +2253,31 @@ def test_emptying_a_directory_removes_entries_and_follows_no_link(tmp_path):
     assert (outside / "precious").exists()
 
 
+def test_emptying_a_directory_removes_read_only_trees(tmp_path):
+    """Go's module cache is one: every directory in it is 0555."""
+    module = _load_server_module()
+    home = tmp_path / "home"
+    package = home / "go" / "pkg" / "mod" / "example.com@v1.0.0" / "sub"
+    package.mkdir(parents=True)
+    (package / "x.go").write_text("package x")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o555)
+    (package / "link").symlink_to(outside)
+    (package / "x.go").chmod(0o444)
+    package.chmod(0o555)
+    package.parent.chmod(0o555)
+
+    try:
+        assert module.empty_directory(str(home)) == []
+        assert list(home.iterdir()) == []
+        assert outside.stat().st_mode & 0o777 == 0o555
+    finally:
+        for left in (package.parent, package):
+            if left.exists():
+                left.chmod(0o755)
+
+
 # --------------------------------------------------------------------------- #
 # The disk limits
 # --------------------------------------------------------------------------- #

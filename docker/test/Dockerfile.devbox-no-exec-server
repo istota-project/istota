@@ -10,13 +10,6 @@
 # This is that case. The supervisor is intact and still runs; the binary it
 # supervises is not there, so it loops on exit 127 and nothing ever binds.
 #
-# What it deliberately does **not** control for is the /home/dev repair. That
-# test also probes the wire, so it goes red here — for the wrong reason, since
-# the chown happens before the loop and would have run correctly. Its control
-# is `Dockerfile.devbox-no-home-repair`, which is the same distinction
-# `Dockerfile.devbox-stale-wrapper` exists to draw against
-# `Dockerfile.devbox-no-forge`.
-#
 # Usage:
 #
 #   docker build -f docker/test/Dockerfile.devbox-no-exec-server \

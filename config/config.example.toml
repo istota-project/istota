@@ -1446,9 +1446,9 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # be separate keys and the separation only produced states nobody wanted.
 # Both are for the users in `users` alone; an empty list is nobody.
 #
-# What this does NOT bound is what the model may do inside the container: `dev`
-# has passwordless sudo there, so a task with access is already root in it. The
-# boundary is the container, not anything in this block.
+# What this does NOT bound is what the model may run inside the container, though
+# never as root: it has no capabilities and no sudo. The boundary is the
+# container, not anything in this block.
 
 # [devbox]
 # enabled = false

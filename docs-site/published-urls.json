@@ -2042,7 +2042,8 @@
     "check-that-it-worked",
     "related",
     "build-javascript-projects-without-a-devbox",
-    "change-how-much-disk-a-devbox-may-use"
+    "change-how-much-disk-a-devbox-may-use",
+    "if-files-in-a-devbox-belong-to-root"
   ],
   "/how-to/operate/run-the-browser-container/": [
     "turn-it-on",

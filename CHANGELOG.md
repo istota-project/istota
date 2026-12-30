@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Disk limits for devboxes.** A devbox and its user's repositories may take a quarter of the machine's disk, and devbox commands stop when less than a tenth of the disk is free. A command that passes a limit is stopped with the reason, and what is over the limit is never deleted for you. Set `disk_limit` and `disk_min_free` in `[devbox]`, or `"0"` for none. See docs/how-to/operate/run-devboxes.md.
+- **Nothing in a devbox is root.** The code that a build runs there can no longer use `sudo` or hold any of the container's special rights, on every machine. `sudo apt install` stops working in a devbox, and the bot unpacks a Debian package into its home instead. If files in a devbox belong to root from before, give them back once as docs/how-to/operate/run-devboxes.md says.
 - **Mail settings have a page of their own.** Trusted and quiet senders, mail from strangers, approval of outgoing mail and your mail accounts are now under Settings > Email. They were spread over Preferences and Connections.
 - **Setup no longer asks for Git tokens.** It says at the end where each user connects their own account. A token in a secret file or in the management role's variables is still accepted, for the copy at the first start.
 - **Git commands without an account.** Where no account is connected for a server, `gh`, `glab` and `tea` stop with a message that names Settings > Connections, Git accounts. The bot can pass that on, so you know what to connect.
@@ -37,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Resetting a devbox used for Go.** A reset could leave Go's downloaded modules behind, because they are read-only. It now removes them too.
 - **Builds that are too big for a devbox.** The bot now knows how much memory, how many CPUs and how many processes a devbox has. It limits its test and build workers to fit, and tells you when something needs a bigger box.
 - **Order of messages in an email room.** A mail the bot sends while working on something else is now shown at the time it was sent. A quick reply to it used to appear above it. A quick reply from somebody else now also finds its thread.
 - **Approvals under the bell.** The bell shows exactly what the approval card in the chat shows, with its paragraphs and formatting, not the end of the whole answer as raw text. Its buttons are now called Approve and Decline too.

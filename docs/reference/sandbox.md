@@ -336,7 +336,7 @@ Where devboxes are on, a task reaches the user's [devbox](stack.md#devboxes) thr
 | Output and run time of a command | No limit of its own |
 | Memory, processes and CPU | The container's limits, for all of the user's tasks together. A build that runs out of memory exits with 137 |
 
-The server in the container decides all of these when a path is used. Everything in the devbox runs as `dev`, who may use `sudo` without a password.
+The server in the container decides all of these when a path is used. Everything in the devbox runs as `dev`, who has no capabilities and no way to become root.
 
 ## Without the sandbox
 

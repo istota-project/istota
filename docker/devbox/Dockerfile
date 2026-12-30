@@ -3,9 +3,10 @@ FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Layer 1: system + diagnostic toolkit. Kept in one apt invocation so the
-# image stays slim — anything else the agent needs can be installed at
-# runtime with apt-get / pip / cargo / npm. A mirror set here stays in the
-# image's sources, so the runtime installs use it too.
+# image stays slim — anything else the agent needs can be installed into
+# /home/dev at runtime with pip / cargo / npm. apt cannot install there: nothing
+# in the container can become root. A mirror set here stays in the image's
+# sources, so a runtime `apt-get download` uses it too.
 # APT_MIRROR is host.env's, passed by istota-stack: a Debian mirror in place
 # of deb.debian.org, whose CDN stalls some connections. The cache mounts keep
 # downloaded packages between builds; zz-build-cache moves them out of the
@@ -29,7 +30,7 @@ RUN --mount=type=cache,id=devbox-apt-archives,target=/var/cache/apt-build,sharin
         dnsutils whois iputils-ping traceroute mtr-tiny \
         nmap netcat-openbsd openssl httpie iproute2 \
         tcpdump iperf3 netbase \
-        sudo ca-certificates locales \
+        ca-certificates locales \
     && sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen \
     && rm -f /etc/apt/apt.conf.d/zz-build-cache
 
@@ -102,8 +103,9 @@ RUN set -eux; \
     /usr/local/go/bin/go version
 ENV PATH="/usr/local/go/bin:${PATH}"
 
-# Non-root user with passwordless sudo (it's the user's box; sudo unlocks
-# `apt install` at runtime). Home is the persistent volume mount point.
+# Non-root user, with no way to become root: the compose file sets
+# no-new-privileges and drops every capability (#1626), so what a build needs
+# from apt goes in the layer above. Home is the persistent volume mount point.
 #
 # The uid and gid are build args because the daemon and this container share a
 # filesystem — the per-user repos mount — and a shared mount with two different
@@ -143,9 +145,7 @@ RUN set -eux; \
         exit 1; \
     fi; \
     groupadd -g "${DEV_GID}" dev; \
-    useradd -m -s /bin/bash -d /home/dev -u "${DEV_UID}" -g "${DEV_GID}" dev; \
-    echo "dev ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/dev; \
-    chmod 0440 /etc/sudoers.d/dev
+    useradd -m -s /bin/bash -d /home/dev -u "${DEV_UID}" -g "${DEV_GID}" dev
 
 # Layer 4: uv, at a system path.
 #
@@ -181,6 +181,10 @@ WORKDIR /home/dev
 # writes to ~/.cargo, `uv tool install` to ~/.local/bin, and both are inside
 # the volume. Empty on a fresh box, which is correct — see Layer 4.
 ENV PATH="/home/dev/.cargo/bin:/home/dev/.local/bin:${PATH}"
+
+# `pip install` and `npm install -g` go there too. Both would otherwise need
+# root: Debian marks its Python as externally managed, and npm's prefix is /usr.
+ENV PIP_BREAK_SYSTEM_PACKAGES=1 npm_config_prefix=/home/dev/.local
 
 # Layer 5: forge CLIs. The real `gh`, `glab` and `tea` live under
 # /usr/local/lib/istota_forge/ and are reached only through the wrapper — the
@@ -281,15 +285,15 @@ RUN set -eux; \
 # container. Said plainly here because a deny list that silently does not
 # apply reads exactly like one that does.
 #
-# On modes: the container gives `dev` passwordless sudo (above), so nothing
-# here is a boundary — the boundary in the devbox is the token's own scope, as
-# it already is for git. What the modes buy is the accident guard.
+# On modes: `dev` can run the real binaries by path with a config of its own, so
+# nothing here is a boundary — the boundary in the devbox is the token's own
+# scope, as it already is for git. What the modes buy is the accident guard.
 #
 # Only the `config.yml` files are chowned to `dev`, not the directories.
 # glab refuses to start unless config.yml is exactly 0600 *and* readable by
 # the running user, which root ownership cannot satisfy; the directories have
 # no such constraint, so they stay root-owned. Chowning the directories too
-# would let `cp` over the seeded file without sudo, and gh expands `aliases`
+# would let `cp` over the seeded file, and gh expands `aliases`
 # from config.yml before command dispatch — which is the whole reason the file
 # is seeded rather than left absent.
 #
