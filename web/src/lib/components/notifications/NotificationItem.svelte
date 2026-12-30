@@ -85,6 +85,7 @@
         <!-- `updated_at`, not `created_at`: a reopened row refreshes it, and "40 days
              ago" on an alert that fired an hour ago is the wrong answer. -->
         <Timestamp value={item.updated_at} format="relative" />
+        {#if item.from_account}<span class="from-account">From {item.from_account.label}</span>{/if}
         {#if item.occurrences > 1}
           <span class="occurrences" title="Raised {item.occurrences} times"
             >×{item.occurrences}</span
@@ -179,7 +180,12 @@
 
   .item-meta {
     display: flex;
-    gap: var(--space-2);
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+  }
+
+  .from-account {
+    overflow-wrap: anywhere;
   }
 
   .occurrences {

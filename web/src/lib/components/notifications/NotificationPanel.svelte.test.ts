@@ -197,6 +197,18 @@ describe('the list', () => {
     expect(screen.getByText('Question 2')).toBeInTheDocument();
   });
 
+  it("says whose row it is where it is not the reader's own, there and opened", async () => {
+    const from_account = { id: 'frontdesk', label: 'Front desk' };
+    set(notificationItems, [row(1), row(2, { from_account, body: 'the held reply' })]);
+    await openPanel();
+    expect(await screen.findAllByText(/^From /)).toHaveLength(1);
+    expect(screen.queryByText('the held reply')).toBeNull();
+    await fireEvent.click(screen.getByText('Question 2'));
+    const dialog = await screen.findByRole('dialog', { name: 'Question 2' });
+    expect(dialog).toHaveTextContent('From Front desk');
+    expect(dialog).toHaveTextContent('the held reply');
+  });
+
   it('says nothing is waiting when empty', async () => {
     await openPanel();
     expect(await screen.findByText('Nothing waiting on you.')).toBeInTheDocument();
@@ -259,6 +271,18 @@ describe('the filter tabs', () => {
     await openPanel();
     expect(await screen.findByText('All (2)')).toBeInTheDocument();
     expect(screen.getByText('Needs action (1)')).toBeInTheDocument();
+  });
+
+  it('lists a quiet row without counting it in a label or against the total', async () => {
+    set(notificationItems, [row(1), row(2, { quiet: true })]);
+    set(notificationTotalOpen, 1);
+    await openPanel();
+    expect(await screen.findByText('Question 2')).toBeInTheDocument();
+    expect(screen.getByText('All (1)')).toBeInTheDocument();
+    expect(screen.getByText('Needs action (1)')).toBeInTheDocument();
+    expect(screen.queryByText(/Showing/)).toBeNull();
+    set(notificationTotalOpen, 2);
+    expect(await screen.findByText('Showing 1 of 2 open.')).toBeInTheDocument();
   });
 
   it('re-fetches on the selected filter', async () => {

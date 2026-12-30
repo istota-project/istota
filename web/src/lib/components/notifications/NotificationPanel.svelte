@@ -76,6 +76,8 @@
   let open = $state(false);
   let filter = $state<NotificationFilter>('all');
   let detailItem = $state<ResolvedNotification | null>(null);
+  // `total_open` leaves the quiet rows out, so what is held against it does too.
+  const countedRows = $derived($notificationItems.filter((item) => !item.quiet).length);
 
   async function load(next: NotificationFilter) {
     filter = next;
@@ -187,9 +189,9 @@
            way, so on "Needs action" this reads "Showing 4 of 60 open" — which is
            what that tab means. Gated on `all`, the one tab that can hide rows
            without saying so was the filtered one. -->
-      {#if $notificationTotalOpen > $notificationItems.length}
+      {#if $notificationTotalOpen > countedRows}
         <p class="panel-foot caption">
-          Showing {$notificationItems.length} of {$notificationTotalOpen} open.
+          Showing {countedRows} of {$notificationTotalOpen} open.
         </p>
       {/if}
     </Popover.Content>

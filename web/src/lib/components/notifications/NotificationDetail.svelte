@@ -65,6 +65,9 @@
 
 {#if item}
   <Modal {open} {onOpenChange} title={item.title} width="30rem">
+    {#if item.from_account}
+      <p class="detail-from caption">From {item.from_account.label}</p>
+    {/if}
     {#if item.approval}
       <div class="detail-approval">
         <ApprovalText text={item.approval.question} action={item.approval.action} />
@@ -132,6 +135,11 @@
 {/if}
 
 <style>
+  .detail-from {
+    margin: 0 0 var(--space-2);
+    overflow-wrap: anywhere;
+  }
+
   .detail-body {
     margin: 0;
     /* The stored text is what a producer wrote; its line breaks are part of it.
