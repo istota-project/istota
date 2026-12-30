@@ -21,10 +21,10 @@ SOURCE = "whatsapp_hold"
 DEDUP_KEY = "number-hold"
 TITLE = "Your WhatsApp number was set up on another phone"
 BODY = (
-    "Istota stopped answering there until you confirm the number is still yours. "
+    "Istota stopped answering there until you confirm the number is still yours.\n\n"
     "If you changed phones or reinstalled WhatsApp, confirm it here, with "
     "`!whatsapp confirm` in a private Talk room, or by sending a message on "
-    "WhatsApp and replying with the code from your email. If you did not, somebody else "
+    "WhatsApp and replying with the code from your email.\n\nIf you did not, somebody else "
     "may have the number now: do not confirm it, and tell the person who runs "
     "Istota."
 )

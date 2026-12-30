@@ -213,9 +213,8 @@ def body_for(service: str, reason: str = "") -> str:
     label = label_for(service)
     detail = flatten(reason or "")[:200]
     lead = _CONSEQUENCE.get(service, _DEFAULT_CONSEQUENCE).format(label=label)
-    if detail:
-        lead += f" ({detail})"
-    return f"{lead} {_REMEDY.get(service, _DEFAULT_REMEDY)}"
+    parts = [lead, f"Error: {detail}" if detail else "", _REMEDY.get(service, _DEFAULT_REMEDY)]
+    return "\n\n".join(part for part in parts if part)
 
 
 def _row_kwargs(service: str, reason: str) -> dict:

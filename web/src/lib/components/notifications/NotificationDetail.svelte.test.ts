@@ -115,7 +115,9 @@ describe('untrusted content', () => {
     ]) {
       const tags = strip(readFileSync(resolve(here, file), 'utf8')).match(/\{@html[^}]*\}/g) ?? [];
       expect(tags).toEqual(
-        file === 'NotificationDetail.svelte' ? ['{@html renderNotice(item.body)}'] : [],
+        file === 'NotificationDetail.svelte'
+          ? ['{@html renderNotice(item.body)}', '{@html renderNotice(item.status_note)}']
+          : [],
       );
     }
   });
@@ -373,8 +375,17 @@ describe('the text of a notification', () => {
     expect(body().querySelectorAll('blockquote p')).toHaveLength(2);
   });
 
-  it('leaves no line out', () => {
-    open({ body: 'You approve exactly this.\n\n[x]: https://example.com "a hidden line"' });
+  it('leaves nothing out', () => {
+    open({
+      body: 'From: Alice <alice@example.com>\n\n[x]: https://example.com "a hidden line"',
+    });
     expect(body().textContent).toContain('a hidden line');
+    expect(body().textContent).toContain('From: Alice <alice@example.com>');
+    expect(body().querySelector('a[href^="mailto:"]')).toBeNull();
+  });
+
+  it('draws the commands a status note names', () => {
+    open({ actions: [], status_note: 'Re-enable it with `!cron enable digest`.' });
+    expect(document.querySelector('.detail-note code')?.textContent).toBe('!cron enable digest');
   });
 });

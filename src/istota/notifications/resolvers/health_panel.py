@@ -101,7 +101,7 @@ def body_for(drawn_at: str | None, lab_name: str | None) -> str:
     which = " ".join(bits)
     lead = f"An uploaded lab report{' ' + which if which else ''} was read but"
     return (
-        f"{lead} never confirmed, so it is still a draft. Draft panels are left "
+        f"{lead} never confirmed, so it is still a draft.\n\nDraft panels are left "
         f"out of the health dashboard and out of the biomarker trends until the "
         f"extracted values are checked."
     )

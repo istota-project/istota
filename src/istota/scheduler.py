@@ -6045,8 +6045,7 @@ def _process_one_task(
                         "Nothing was sent in reply. Resend the mail to try again."
                     )
                     failure_alert = _with_partial_work(
-                        f"⚠️ **Your emailed request failed** (task #{task.id})\n\n"
-                        f"{_failed_detail}",
+                        _failed_detail,
                         task,
                     )
                     failure_alert_title = f"Your emailed request failed — task #{task.id}"
@@ -6548,7 +6547,6 @@ def _process_one_task(
                 # is exactly what this is recovering.
                 from .transport.email.outbound import email_transcript_body
                 failure_alert = (
-                    f"⚠️ **Could not send the email reply** (task #{task.id})\n\n"
                     "The answer is below so it is not lost:\n\n"
                     f"{email_transcript_body(email_result)}"
                 )
@@ -6818,7 +6816,7 @@ def _process_one_task(
     # row survives. And a long message is posted part by part, so a failure on
     # part 3 of 5 returns None with parts 1 and 2 already in the room; the row
     # then keeps the whole body again, flattened and capped at
-    # `MAX_UNDELIVERED_BODY_CHARS`, and the push carries only a pointer (#638).
+    # `MAX_BELL_ONLY_BODY_CHARS`, and the push carries only a pointer (#638).
     #
     # It never touches the task's status, deliberately unlike the email arm.
     # This runs on three shapes with three different statuses — a completed
@@ -6843,7 +6841,6 @@ def _process_one_task(
             # "message", not "reply": on the permanent-failure path this body is
             # the apology for a task that failed, not an answer to anything.
             failure_alert = (
-                f"⚠️ **Could not post to Talk** (task #{task.id})\n\n"
                 "The message is below so it is not lost:\n\n"
                 f"{post_talk_message}"
             )

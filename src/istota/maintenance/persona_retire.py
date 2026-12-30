@@ -70,9 +70,9 @@ NOTICE_TITLE = "Your persona file was retired"
 NOTICE_BODY = (
     "The bot's character is now set by the operator for everyone. Your edited "
     "copy was kept as {name} in your {bot_dir}/config folder and is no longer "
-    "read. If it held a role or standing instructions rather than character, "
+    "read.\n\nIf it held a role or standing instructions rather than character, "
     "such as what the bot does for you, how it handles your mail or whom to "
-    "escalate to, move those into USER.md. Preferences such as language, "
+    "escalate to, move those into USER.md.\n\nPreferences such as language, "
     "length or tone toward you go there too, or just tell the bot."
 )
 

@@ -215,8 +215,8 @@ function createRenderer(opts: {
   imageAffordance: boolean;
   untrusted?: boolean;
   hideComments?: boolean;
-  /** False draws a link reference definition as the text it is. */
-  references?: boolean;
+  /** Draws a link reference definition, and the brackets of `<name@host>`, as the text they are. */
+  verbatim?: boolean;
 }) {
   const md = new MarkdownIt({
     html: false, // never emit raw HTML from source — safe-by-construction
@@ -480,7 +480,10 @@ function createRenderer(opts: {
       : '<input class="task-list-item-checkbox" type="checkbox" disabled>';
 
   if (opts.hideComments) hideHtmlComments(md);
-  if (opts.references === false) md.block.ruler.disable('reference');
+  if (opts.verbatim) {
+    md.block.ruler.disable('reference');
+    md.inline.ruler.disable('autolink');
+  }
 
   return {
     linkify: md.linkify,
@@ -546,7 +549,7 @@ const renderNoticeText = createRenderer({
   breaks: true,
   imageAffordance: false,
   untrusted: true,
-  references: false,
+  verbatim: true,
 }).render;
 
 /** Render the text of a notification: `renderUntrustedMarkdown`, with nothing

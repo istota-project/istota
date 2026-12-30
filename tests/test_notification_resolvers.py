@@ -899,9 +899,11 @@ class TestModuleJobSuspensionIsNotSilent:
             conn, "alice", job_id=job_id, job_name=_MODULE_JOB, fail_count=5,
             cron_expression="17 3 * * *", last_error="boom",
         )
-        note = store.list_open(config, conn, "alice")[0][0].status_note
-        assert f"`!cron disable {_MODULE_JOB}`" in note
-        assert "<name>" not in note
+        item = store.list_open(config, conn, "alice")[0][0]
+        assert item.body.count(f"`!cron disable {_MODULE_JOB}`") == 1
+        assert "on its schedule, `17 3 * * *`." in item.body
+        # The body, which the push carries, has it: the panel does not say it twice.
+        assert not item.status_note and "<name>" not in item.body
 
     @pytest.mark.parametrize(
         "name",

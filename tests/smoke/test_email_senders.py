@@ -417,10 +417,10 @@ class TestAFlaggedSender:
         push = flatten_body(
             head.replace("Email from held sender", "Email from flagged sender")
             + "\n\nHeld because 3 earlier mails from this address were flagged as "
-            "suspected prompt injection. Reply 'yes' to process it, or 'no' to "
+            "suspected prompt injection.\n\nReply 'yes' to process it, or 'no' to "
             "discard. Approving runs a turn on it, which can answer the sender and "
             "anyone on its thread, and does not clear the flags, so the next mail "
-            f"is asked about too. Send !unflag {address} to clear them.\n"
+            f"is asked about too.\n\nSend !unflag {address} to clear them.\n\n"
             + answer_line
         )
         flow.assert_outcome(stack, sent, flow.Expected(

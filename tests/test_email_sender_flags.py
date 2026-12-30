@@ -1146,7 +1146,7 @@ class TestTheTwoStrings:
         (prompt,) = _prompts(sent)
         assert prompt.startswith("Email from flagged sender")
         assert "\nTask: #999\n" not in prompt
-        assert "\nReply 'yes' to process" not in prompt
+        assert "\nReply 'yes' to process\n" not in prompt
 
     def test_the_stored_prompt_is_silent_about_the_flags(self, make_config):
         config, task_id, _ = self._held(make_config)

@@ -93,6 +93,15 @@ def md_literal(text: str) -> str:
     return "\n".join(lines)
 
 
+def shortened(text: str, limit: int) -> str:
+    """`text` in at most `limit` characters, cut after a word and marked with `…`."""
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    space = max(cut.rfind(" "), cut.rfind("\n"))
+    return (cut[:space] if space > limit // 2 else cut).rstrip() + "…"
+
+
 def md_quote(text: str) -> str:
     """`text` as a markdown quote. Every line is marked, so nothing in it ends the quote."""
     return "\n".join(f"> {line}" if line.strip() else ">" for line in text.strip("\n").splitlines())

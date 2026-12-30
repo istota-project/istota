@@ -177,14 +177,7 @@ def _kept(text: object, limit: int = MODEL_TEXT_CHARS) -> str:
         line = line.strip()
         if line or (lines and lines[-1]):
             lines.append(line)
-    kept = "\n".join(lines).strip()
-    if len(kept) <= limit:
-        return kept
-    cut = kept[:limit]
-    space = max(cut.rfind(" "), cut.rfind("\n"))
-    if space > limit // 2:
-        cut = cut[:space]
-    return cut.rstrip() + "…"
+    return _common.shortened("\n".join(lines).strip(), limit)
 
 
 def _md_words(text: object, limit: int = MODEL_TEXT_CHARS) -> str:
