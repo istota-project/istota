@@ -79,7 +79,7 @@ With `header` or `full`, the address depends on who gets the mail:
 | A reply with anyone else on it | The user's address, when the mail was sent to that one and to no other address of Istota's. Otherwise the bot's |
 
 - The user can ask for another address on a mail: their own, an alias or the bot's.
-- The name beside the user's address is the bot's. When the user asks for a mail written as them, their own display name stands there. This works only with the user's address, not with an alias or the bot's.
+- The name beside the user's address is the bot's. When the user asks for a mail written as them, their own display name stands there. This works only with the user's address, not with an alias or the bot's. For a user with no address at the domain, such a mail is written in their voice and leaves from the bot's address.
 - A user whose ID cannot be a short address, such as one with the name of the bot's mailbox, sends everything from the bot's address.
 - The approval card and `!drafts` show the name and the address when a mail leaves from another address than the bot's.
 - A user's mail can leave only from that user's address or from one of their aliases in use.
