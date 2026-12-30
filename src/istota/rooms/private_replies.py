@@ -781,6 +781,13 @@ def noted_task_for_reference(conn, delivery_reference: str | None, user_id: str)
     return row["id"] if row else None
 
 
+def is_note_of_another(conn, delivery_reference: str | None, user_id: str) -> bool:
+    """Whether this row is a note about mail to an account that is not
+    ``user_id``'s own, as a keeper of that account reads it."""
+    return (_reference_task_id(delivery_reference, (NOTE_PREFIX,), _NOTE_SUFFIX) is not None
+            and noted_task_for_reference(conn, delivery_reference, user_id) is None)
+
+
 def email_note_task_for_reference(conn, delivery_reference: str | None,
                                   user_id: str) -> int | None:
     """The task an email note is about, when it is ``user_id``'s: the pass-on

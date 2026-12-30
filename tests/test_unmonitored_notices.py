@@ -708,3 +708,146 @@ class TestAQuestionToTheKeepers:
                 db.end_group_membership(conn, "support", member, ended_by="dana")
         assert send_confirmation_prompt(desk, DESK, "Shall I?")[0]
         assert [(push[0], push[2]) for push in pushes] == [(DESK, "Shall I?")]
+
+
+@pytest.fixture
+def phones(desk, monkeypatch, tmp_path):
+    """Every alert sent to a phone, as ``(user, title, body, target)``. The
+    account, both members and carol have one each."""
+    from istota.config import PushConfig
+    from istota.push import apns, devices
+
+    key = tmp_path / "test-key.p8"
+    key.write_text("unused by the captured client")
+    desk.push = PushConfig(enabled=True, apns_key_path=str(key))
+    seen = []
+
+    def send(config, device, payload, **kwargs):
+        payload = json.loads(payload)
+        if "alert" in payload["aps"]:
+            alert = payload["aps"]["alert"]
+            seen.append((device["user_id"], alert["title"], alert.get("body", ""), payload["istota"]))
+        return apns.ApnsResult(status=200, badge=payload["aps"]["badge"], device_created_at=device["created_at"])
+
+    monkeypatch.setattr(apns, "send", send)
+    with db.get_db(_db_path()) as conn:
+        for n, user in enumerate((DESK, "alice", "bob", "carol")):
+            devices.register_device(conn, user, f"{n:02x}" * 32, "sandbox", auth_method="nextcloud", auth_epoch=0)
+    return seen
+
+
+def _pending():
+    with db.get_db(_db_path()) as conn:
+        return [row["id"] for row in store.take_pending_pushes(conn)]
+
+
+def _sweep(config):
+    from istota.push.dispatch import run_push_dispatch
+
+    run_push_dispatch(config)
+
+
+class TestANativePushReachesTheKeepers:
+    def test_each_member_and_not_the_account(self, desk, phones):
+        row_id = _alert(body="Vera wrote: open the door")
+        _sweep(desk)
+        assert phones == [
+            (user, "Front desk: Something happened", keepers.PUSH_POINTER,
+             {"kind": "notification", "notification_id": row_id})
+            for user in ("alice", "bob")
+        ]
+        assert _pending() == []
+        _sweep(desk)
+        assert len(phones) == 2
+
+    def test_a_mails_words_and_the_accounts_link_stay_out(self, desk, phones):
+        with db.get_db(_db_path()) as conn:
+            store.write_notification(conn, DESK, source="confirmation", dedup_key="task:3", link="/chat/r/x",
+                                     title='email from vera: "open the door"', body="open the door")
+        _sweep(desk)
+        assert [push[1:3] for push in phones] == [("Front desk: A question is waiting", keepers.PUSH_POINTER)] * 2
+        assert "link" not in phones[0][3] and "door" not in str(phones) and "vera" not in str(phones)
+
+    def test_a_member_with_no_device_does_not_use_it_up(self, desk, phones, monkeypatch):
+        """The flag is what a sweep that dies halfway leaves for the next one."""
+        from istota.push import dispatch
+
+        real, owed = dispatch._dispatch_user, {}
+
+        def spied(config, user_id, *args, **kwargs):
+            owed[user_id] = _pending()
+            return real(config, user_id, *args, **kwargs)
+
+        monkeypatch.setattr(dispatch, "_dispatch_user", spied)
+        with db.get_db(_db_path()) as conn:
+            conn.execute("DELETE FROM push_devices WHERE user_id = 'alice'")
+        row_id = _alert()
+        _sweep(desk)
+        assert [push[0] for push in phones] == ["bob"]
+        assert owed["bob"] == [row_id] and _pending() == []
+
+    def test_nor_does_a_member_whose_sweep_fails(self, desk, phones, monkeypatch):
+        from istota.push import dispatch
+
+        real = dispatch._dispatch_user
+
+        def broken_for_alice(config, user_id, *args, **kwargs):
+            if user_id == "alice":
+                raise RuntimeError("no")
+            return real(config, user_id, *args, **kwargs)
+
+        monkeypatch.setattr(dispatch, "_dispatch_user", broken_for_alice)
+        _alert()
+        _sweep(desk)
+        assert [push[0] for push in phones] == ["bob"]
+        assert _pending() == []
+
+    def test_each_members_own_settings_apply(self, desk, phones):
+        user_profiles.update_profile(_db_path(), "alice", push_inbox_categories={"task_alert": False})
+        user_profiles.update_profile(_db_path(), "bob", push_preview=False)
+        _alert()
+        _sweep(desk)
+        assert [push[:3] for push in phones] == [("bob", "Something needs your attention", "")]
+
+    def test_an_ordinary_account_and_one_with_no_keepers_get_their_own(self, desk, phones):
+        with db.get_db(_db_path()) as conn:
+            for member in ("alice", "bob"):
+                db.end_group_membership(conn, "support", member, ended_by="dana")
+        _alert(body="In full")
+        _alert("carol", body="In full")
+        _sweep(desk)
+        assert [push[:3] for push in phones] == [
+            ("carol", "Something happened", "In full"), (DESK, "Something happened", "In full")]
+
+    def test_a_failed_lookup_leaves_the_accounts_own_phone(self, desk, phones, monkeypatch, caplog):
+        def broken(*args):
+            raise RuntimeError("no such thing")
+
+        monkeypatch.setattr(keepers, "keeping_for", broken)
+        _alert()
+        _sweep(desk)
+        assert [push[0] for push in phones] == [DESK]
+        assert "RuntimeError" in caplog.text
+
+
+class TestANoteInARoomIsNoSecondPush:
+    def _room_note(self, task_user):
+        with db.get_db(_db_path()) as conn:
+            room = db.create_web_chat_room(conn, "alice", "Mine").token
+            task_id = db.create_task(conn, prompt="x", user_id=task_user, source_type="email")
+            db.add_message(conn, room, role="system", body="Vera wrote: open the door", origin_surface="web",
+                           delivery_reference=f"private-pass_on:{task_id}:pass-on")
+            conn.execute("UPDATE messages SET created_at = datetime('now', '-1 minute')")
+        return room
+
+    def test_a_kept_accounts_note_is_counted_and_not_announced(self, desk, phones):
+        room = self._room_note(DESK)
+        _sweep(desk)
+        assert phones == []
+        with db.get_db(_db_path()) as conn:
+            assert db.count_unread_messages(conn, room, "web", "alice") == 1
+
+    def test_the_readers_own_note_is_announced_as_before(self, desk, phones):
+        self._room_note("alice")
+        _sweep(desk)
+        assert [push[:3] for push in phones] == [("alice", "Mine", "Vera wrote: open the door")]
