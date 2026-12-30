@@ -92,8 +92,8 @@ const person: User = {
   },
 };
 
-const DEFAULT_LABEL = 'Use the default for this server (Approve mail to untrusted recipients)';
-const THREADS_LABEL = "Approve mail to untrusted recipients, except on threads I'm part of";
+const DEFAULT_LABEL = 'Use the default for this server (Ask me, except for people I trust)';
+const THREADS_LABEL = "Ask me, except for people I trust and threads I'm part of";
 
 async function mount() {
   render(Harness, { component: EmailPage, layout: SettingsLayout, user: person });
@@ -138,10 +138,10 @@ describe('the Sending mail card', () => {
     await open();
     for (const name of [
       DEFAULT_LABEL,
-      "Don't approve outgoing mail",
+      'Never ask me',
       THREADS_LABEL,
-      'Approve mail to untrusted recipients',
-      'Approve all outgoing mail',
+      'Ask me, except for people I trust',
+      'Ask me before every mail',
     ]) {
       expect(await screen.findByRole('option', { name })).toBeTruthy();
     }
@@ -176,11 +176,11 @@ describe('the Sending mail card', () => {
     });
     await mount();
     expect(
-      screen.getByText('This server requires at least: Approve mail to untrusted recipients.'),
+      screen.getByText('This server requires at least: Ask me, except for people I trust.'),
     ).toBeInTheDocument();
     await open();
-    expect(await screen.findByRole('option', { name: 'Approve all outgoing mail' })).toBeTruthy();
-    expect(screen.queryByRole('option', { name: "Don't approve outgoing mail" })).toBeNull();
+    expect(await screen.findByRole('option', { name: 'Ask me before every mail' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Never ask me' })).toBeNull();
   });
 
   it('shows a stored level below the floor as stored, and does not offer it again', async () => {
@@ -190,18 +190,18 @@ describe('the Sending mail card', () => {
       outbound_approval_floor: 'untrusted',
     });
     await mount();
-    expect(trigger()).toHaveTextContent("Don't approve outgoing mail");
+    expect(trigger()).toHaveTextContent('Never ask me');
     await open();
-    const stored = await screen.findByRole('option', { name: "Don't approve outgoing mail" });
+    const stored = await screen.findByRole('option', { name: 'Never ask me' });
     expect(stored).toHaveAttribute('data-disabled');
     expect(
-      await screen.findByRole('option', { name: 'Approve all outgoing mail' }),
+      await screen.findByRole('option', { name: 'Ask me before every mail' }),
     ).not.toHaveAttribute('data-disabled');
   });
 
   it('saves the choice, and only that field, through the profile PUT', async () => {
     await mount();
-    await pick("Don't approve outgoing mail");
+    await pick('Never ask me');
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() =>
       expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({ outbound_approval: 'off' }),

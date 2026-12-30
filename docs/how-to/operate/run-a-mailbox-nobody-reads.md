@@ -48,7 +48,7 @@ The account's own address at Istota is `istota+frontdesk@example.com`, or `front
 2. Under Email, put the public address into "Email addresses", if there is one. Replies then leave it out, so the bot does not write to itself.
 3. Under "Mail from people they don't know", choose "Answer without asking". Otherwise each new sender's mail waits for a yes, and is dropped after 2 hours if nobody gives one.
 4. Under "Their profile on correspondents' turns", choose "Include my profile". Without it, the bot does not get the `USER.md` that you wrote.
-5. Under "Outbound approval", choose whether replies wait. With "Approve mail to untrusted recipients" the people you choose approve each one. With "Don't approve outgoing mail" the bot can agree to a price or a date by itself.
+5. Under "Outbound approval", choose whether replies wait. With "Ask first, except for trusted people" the people you choose approve each one, but for replies to people on the account's trusted list. With "Never ask" the bot can agree to a price or a date by itself.
 6. Under "Answers to", set "Notices and questions go to" to "A person" or "A group", and choose who. Neither can be an account that itself answers to somebody else, and All users is not on offer.
 7. With a group, choose one of its rooms under "Post mail notes in", or leave "Notifications only".
 8. Save. It counts for the next notice, without a restart.

@@ -206,10 +206,10 @@ Who the mail goes to decides, not what it says. One recipient in To, Cc or Bcc w
 
 | Setting | In Settings > Email | Goes out at once when every recipient is |
 |---|---|---|
-| `all` | Approve all outgoing mail | One of the user's own addresses |
-| `untrusted` | Approve mail to untrusted recipients | An own address, or on the trusted list |
-| `outside_threads` | …except on threads I'm part of | The same, or [cleared for this thread](#people-cleared-for-a-thread) |
-| `off` | Don't approve outgoing mail | Anyone |
+| `all` | Ask me before every mail | One of the user's own addresses |
+| `untrusted` | Ask me, except for people I trust | An own address, or on the trusted list |
+| `outside_threads` | Ask me, except for people I trust and threads I'm part of | The same, or [cleared for this thread](#people-cleared-for-a-thread) |
+| `off` | Never ask me | Anyone |
 
 `outbound_approval_floor` is the least a user can choose, and what a lower stored value counts as. `outbound_approval_default` applies until they choose.
 

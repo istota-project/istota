@@ -83,7 +83,9 @@ it('asks to let a limited job send mail under the setting, and approves its text
   showSending('untrusted', subject({ job: mailJob, refused: [{ entry: 'mail', hits: 1 }] }));
   const view = await card();
   expect(
-    view.getByText(/may send mail under your Sending mail setting \(Approve mail to untrusted/),
+    view.getByText(
+      /may send mail under your Sending mail setting \(Ask me, except for people I trust/,
+    ),
   ).toBeTruthy();
   expect(view.getByText(/every mail it writes waits for you/)).toBeTruthy();
   await fireEvent.click(view.getByRole('button', { name: 'Let it send mail' }));
@@ -100,7 +102,7 @@ it('asks to let a limited job send mail under the setting, and approves its text
 it('takes an approval back by removing its grant', async () => {
   showSending('off', subject({ job: { ...mailJob, mail_approved: true } }));
   const view = await card();
-  expect(view.getByText(/sends mail under your Sending mail setting \(Don't approve/)).toBeTruthy();
+  expect(view.getByText(/sends mail under your Sending mail setting \(Never ask me/)).toBeTruthy();
   await fireEvent.click(view.getByRole('button', { name: 'Hold its mail again' }));
   await waitFor(() =>
     expect(api.removeNetworkGrant).toHaveBeenCalledWith('cron:digest', `mail:${'a'.repeat(64)}`),

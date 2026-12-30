@@ -203,7 +203,7 @@
         label="Trusted email senders"
         badge={managedBadge(profile, 'trusted_email_senders')}
         description="Read without asking you. Separate with commas; *@example.com also works."
-        hint="Mail to them needs no approval either, unless you approve all outgoing mail."
+        hint="Mail to them goes out without asking you too, unless you chose to be asked before every mail."
       >
         <Input
           type="text"

@@ -25,10 +25,10 @@ You can also answer in a chat with the number from the question:
 | You write | What happens |
 |---|---|
 | `!confirm 42` | The bot reads this mail and may answer it. On an email thread, this person's later mail on the thread is read without asking too |
-| `!confirm 42 trust` | The same, and the sender goes on your trusted list. **From then on the bot reads their mail and writes to them without asking you**, unless you approve all outgoing mail |
+| `!confirm 42 trust` | The same, and the sender goes on your trusted list. **From then on the bot reads their mail and writes to them without asking you**, unless you chose "Ask me before every mail" |
 | `!confirm 42 no` | The mail is dropped |
 
-Whether the bot's answer goes out at once is decided separately, by [your setting for outgoing mail](#have-less-mail-held). Under "except on threads I'm part of", your yes also lets the bot write to this person on that thread. The question says so.
+Whether the bot's answer goes out at once is decided separately, by [your setting for outgoing mail](#have-less-mail-held). Under "Ask me, except for people I trust and threads I'm part of", your yes also lets the bot write to this person on that thread. The question says so.
 
 **If the question says that earlier mail from this address was flagged**, the bot has seen signs of manipulation in it before. Decline it unless you were waiting for it. Approving lets the bot answer the sender. If the suspicion was wrong, clear it with `!unflag anna@example.com`.
 
@@ -62,7 +62,7 @@ If your operator has [set up the sender check](../connect/set-up-the-bot-mailbox
 
 ## Have less mail held
 
-**For one person**, trust their address in a private chat: `!trust anna@example.com`. Their mail is then read, and mail to them sent, without asking you. If you approve all outgoing mail, mail to them still waits. `!untrust anna@example.com` takes it back, and `!trust` alone lists everyone.
+**For one person**, trust their address in a private chat: `!trust anna@example.com`. Their mail is then read, and mail to them sent, without asking you. Under "Ask me before every mail", mail to them still waits. `!untrust anna@example.com` takes it back, and `!trust` alone lists everyone.
 
 **For everything that goes out:**
 
@@ -71,10 +71,10 @@ If your operator has [set up the sender check](../connect/set-up-the-bot-mailbox
 
    | Choice | What still waits |
    |---|---|
-   | Approve all outgoing mail | Everything but mail to yourself |
-   | Approve mail to untrusted recipients | Mail to anyone who is not on your trusted list |
-   | Approve mail to untrusted recipients, except on threads I'm part of | The same, but not on a thread you started or approved |
-   | Don't approve outgoing mail | Only the mail of scheduled jobs, assignments and briefings that may not send by your setting |
+   | Ask me before every mail | Everything but mail to yourself |
+   | Ask me, except for people I trust | Mail to anyone who is not on your trusted list |
+   | Ask me, except for people I trust and threads I'm part of | The same, but not on a thread you started or approved |
+   | Never ask me | Only the mail of scheduled jobs, assignments and briefings that may not send by your setting |
 
    One kind of mail never waits, whatever you choose. When you write to the bot yourself on an email thread with others, and the [sender check](../connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours) shows that it was you, **its answer goes to everyone on the thread at once**. To get an answer alone, write to the bot alone, or ask in a private chat.
 

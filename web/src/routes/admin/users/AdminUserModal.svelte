@@ -36,7 +36,7 @@
   import AnswersToFields from './AnswersToFields.svelte';
   import { answersToIncomplete, answersToKind } from './answersTo';
   import ScopeWideningField from './ScopeWideningField.svelte';
-  import { belowFloor, policyLabel } from '$lib/mail/outboundPolicy';
+  import { adminPolicyLabel, belowFloor } from '$lib/mail/outboundPolicy';
   import {
     answersUnknownSenders,
     answerUnknownOptions,
@@ -194,7 +194,7 @@
     const stored = detail.profile.outbound_approval;
     return detail.options.outbound_approval.map((value) => ({
       value: value || DEFAULT_POLICY,
-      label: value ? policyLabel(value) : `Deployment default (${policyLabel(fallback)})`,
+      label: value ? adminPolicyLabel(value) : `Deployment default (${adminPolicyLabel(fallback)})`,
       // Below the floor is refused, unless it is what is already stored.
       disabled: value !== stored && belowFloor(value, floor),
     }));
@@ -594,7 +594,7 @@
             badge={badge('outbound_approval')}
             hint={hint(
               'outbound_approval',
-              `This server requires at least: ${policyLabel(detail.options.outbound_approval_floor)}. Looser values are not available.`,
+              `This server requires at least: ${adminPolicyLabel(detail.options.outbound_approval_floor)}. Looser values are not available.`,
             )}
             error={errors.outbound_approval}
           >

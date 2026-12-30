@@ -248,7 +248,7 @@ A change to the schedule, the model or the delivery ends none, and neither does 
 
 A limited job's mail to anybody but its owner waits as a draft. With `send_mail = "policy"` the job asks to follow the owner's Sending mail setting instead, and does so once that is approved. A job on public or full access follows that setting anyway. A limited job cannot write to the bot's own address.
 
-Under "except on threads I'm part of", the job's first reply on a thread still waits. See [People cleared for a thread](../messaging/email.md#people-cleared-for-a-thread).
+Under "Ask me, except for people I trust and threads I'm part of", the job's first reply on a thread still waits. See [People cleared for a thread](../messaging/email.md#people-cleared-for-a-thread).
 
 `mail_posture` decides what a job has while it reads mail that somebody else wrote:
 

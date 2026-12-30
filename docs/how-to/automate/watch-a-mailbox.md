@@ -57,9 +57,9 @@ An answer now goes by [your setting for outgoing mail](../chat/approve-or-discar
 
 | Your setting | Answers to somebody you have not trusted |
 |---|---|
-| Approve all outgoing mail, or mail to untrusted recipients | Each waits for you |
-| The same, except on threads I'm part of | With Gmail, the first on each thread waits, and after your approval the others go out. With other mailboxes, each waits |
-| Don't approve outgoing mail | Go out at once |
+| Ask me before every mail, or except for people I trust | Each waits for you |
+| Ask me, except for people I trust and threads I'm part of | With Gmail, the first on each thread waits, and after your approval the others go out. With other mailboxes, each waits |
+| Never ask me | Go out at once |
 
 ## Check that it works
 

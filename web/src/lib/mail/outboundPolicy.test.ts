@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { belowFloor, OUTBOUND_POLICIES, policyDescription, policyLabel } from './outboundPolicy';
+import {
+  adminPolicyLabel,
+  belowFloor,
+  OUTBOUND_POLICIES,
+  policyDescription,
+  policyLabel,
+} from './outboundPolicy';
 
 describe('the outbound approval levels', () => {
   it('orders them as mail/outbound_policy.py does', () => {
@@ -12,8 +18,16 @@ describe('the outbound approval levels', () => {
 
   it('labels the thread level', () => {
     expect(policyLabel('outside_threads')).toBe(
-      "Approve mail to untrusted recipients, except on threads I'm part of",
+      "Ask me, except for people I trust and threads I'm part of",
     );
+  });
+
+  it('speaks of the user, not of the reader, to an admin', () => {
+    for (const level of OUTBOUND_POLICIES) {
+      expect(adminPolicyLabel(level)).not.toBe(level);
+      expect(adminPolicyLabel(level)).not.toMatch(/\b(me|I|I'm)\b/);
+    }
+    expect(adminPolicyLabel('later')).toBe('later');
   });
 
   it('names the lapse only for the thread level, and only when it is known', () => {

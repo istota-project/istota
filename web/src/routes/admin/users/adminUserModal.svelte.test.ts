@@ -565,20 +565,20 @@ describe('the admin user editor', () => {
   it('words outbound approval from the table the user sees, and holds the floor', async () => {
     const { dialog } = await open();
     const trigger = within(dialog).getByRole('button', { name: /^Outbound approval/ });
-    expect(trigger).toHaveTextContent('Deployment default (Approve all outgoing mail)');
+    expect(trigger).toHaveTextContent('Deployment default (Ask first for every mail)');
     await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(trigger);
-    const off = await screen.findByRole('option', { name: "Don't approve outgoing mail" });
+    const off = await screen.findByRole('option', { name: 'Never ask' });
     expect(off).toHaveAttribute('data-disabled');
     // Below the untrusted floor too, and worded from the same table.
     expect(
       await screen.findByRole('option', {
-        name: "Approve mail to untrusted recipients, except on threads I'm part of",
+        name: 'Ask first, except for trusted people and threads the user is part of',
       }),
     ).toHaveAttribute('data-disabled');
     expect(
-      await screen.findByRole('option', { name: 'Approve mail to untrusted recipients' }),
+      await screen.findByRole('option', { name: 'Ask first, except for trusted people' }),
     ).not.toHaveAttribute('data-disabled');
     expect(screen.queryByRole('option', { name: /Off: send without approval/ })).toBeNull();
   });

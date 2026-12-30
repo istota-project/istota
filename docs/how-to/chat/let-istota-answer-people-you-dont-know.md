@@ -27,9 +27,9 @@ Ask your operator whether [the sender check](../connect/set-up-the-bot-mailbox.m
 
 ## Decide whether answers go out by themselves
 
-The step above lets the bot read and write. Sending is a second setting. Under "Approve mail to untrusted recipients" each answer to a stranger waits for you, and so it does under "except on threads I'm part of", until you have approved one for that person on that thread.
+The step above lets the bot read and write. Sending is a second setting. Under "Ask me, except for people I trust" each answer to a stranger waits for you, and so it does under "Ask me, except for people I trust and threads I'm part of", until you have approved one for that person on that thread.
 
-For answers that go out at once, choose "Don't approve outgoing mail" under [Sending mail](approve-or-discard-held-mail.md#have-less-mail-held). **That applies to all mail the bot writes for you, not only to strangers**, and it can agree to a price or a date. If your operator does not allow the choice, the answers wait.
+For answers that go out at once, choose "Never ask me" under [Sending mail](approve-or-discard-held-mail.md#have-less-mail-held). **That applies to all mail the bot writes for you, not only to strangers**, and it can agree to a price or a date. If your operator does not allow the choice, the answers wait.
 
 ## Check that it works
 

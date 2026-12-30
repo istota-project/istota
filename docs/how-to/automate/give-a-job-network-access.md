@@ -70,7 +70,7 @@ A limited job's mail to other people waits for you. To have it follow your setti
 1. Open the job. Under "Mail this job sends", choose "Follows my Sending mail setting", and save.
 2. Under Network access, choose "Let it send mail", and confirm the text.
 
-If that setting is "Don't approve outgoing mail", the job now writes to anybody without asking you.
+If that setting is "Never ask me", the job now writes to anybody without asking you.
 
 ## Let it use a stored credential
 
