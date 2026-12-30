@@ -1471,6 +1471,16 @@ def _one_line(text: str | None) -> str:
     return " ".join(flatten_body(text).split())
 
 
+def mail_parties(conn, task) -> tuple[str, str]:
+    """Who wrote ``task``'s mail and its subject: from the stored turn, or from
+    the ledger for a mail that got no room."""
+    row = _mail_row(conn, task)
+    mail = db.get_email_for_task(conn, task.id) if row is None else None
+    if mail is not None:
+        return mail.sender_email or "", mail.subject or ""
+    return _mail_sender(row).rstrip(","), _mail_card(row).get("subject") or ""
+
+
 def _mail_card(row) -> dict:
     from istota.transport.email.mail_card import stored_received_mail
 
@@ -1565,16 +1575,14 @@ def tell_mail_failed(conn, config, task, reason: str) -> "RaiseResult | None":
     has the mail in their own inbox. ``reason`` is fixed text, never the raw
     error. Written in the caller's transaction, for `deliver_pending`.
     """
+    from istota.mail import account_log
     from istota.notifications.keepers import account_label
     from istota.notifications.resolvers import task_alert
 
     if task.source_type != "email" or _keeping(conn, config, task.user_id) is None:
         return None
-    row = _mail_row(conn, task)
-    mail = db.get_email_for_task(conn, task.id)
-    sender, subject = _mail_sender(row).rstrip(","), _mail_card(row).get("subject")
-    if row is None and mail is not None:
-        sender, subject = mail.sender_email, mail.subject
+    account_log.queue_turn(conn, config, task, outcome="run_failed")
+    sender, subject = mail_parties(conn, task)
     label = account_label(config, task.user_id)
     return task_alert.write_mail_failed(
         conn, task.user_id, task_id=task.id, label=label,

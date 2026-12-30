@@ -72,6 +72,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 | `avatar-import` | `avatar_import_interval` (6h) | background |
 | `whatsapp-requests` | every tick | background |
 | `room-notices` | 30s | background |
+| `mail-log` (the log file of each account that answers to somebody else) | 30s | background |
 | `room-offers` (the bell rows of owners a room was offered to) | 30s | background |
 | `phone-room-backfill` | 60s | background |
 | `closed-question-index` | 60s | background |

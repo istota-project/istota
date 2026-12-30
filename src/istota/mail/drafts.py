@@ -670,6 +670,7 @@ def discard(conn: sqlite3.Connection, draft_id: int, *, by: str = "system",
     # The card on the room's row for this mail (ISSUE-612). A view of the
     # decision, so a failure here must not undo the discard.
     from istota import db
+    from istota.mail import account_log
     try:
         room = conn.execute("SELECT room_token FROM outbound_drafts WHERE id = ?",
                             (draft_id,)).fetchone()
@@ -677,6 +678,7 @@ def discard(conn: sqlite3.Connection, draft_id: int, *, by: str = "system",
                              state="discarded")
     except (sqlite3.Error, ValueError) as e:
         logger.warning("discarded draft %d but could not update its card: %s", draft_id, e)
+    account_log.queue_settled_draft(conn, None, user_id, draft_id, state="discarded", actor=actor, by=by)
 
 
 def discard_backend_drafts(
@@ -780,6 +782,7 @@ def dismiss(config: "Config", draft_id: int, *, by: str = "system",
     as in :func:`release`.
     """
     from istota import db
+    from istota.mail import account_log
 
     with db.get_db(config.db_path) as conn:
         current = identity(conn, draft_id)
@@ -819,6 +822,8 @@ def dismiss(config: "Config", draft_id: int, *, by: str = "system",
             except (sqlite3.Error, ValueError) as e:
                 logger.warning("dismissed draft %d but could not update its card: %s",
                                draft_id, e)
+            account_log.queue_settled_draft(conn, config, user_id, draft_id, state="dismissed",
+                                            actor=actor, by=by)
         _drop_send_lock_file(config, draft_id)
     logger.info("draft %d dismissed by %s after an interrupted send", draft_id, by)
 
@@ -941,6 +946,7 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
              by: str, expect_digest: str | None, actor: str | None) -> str:
     """:func:`release`'s body, taking the send lock on ``send_lock``."""
     from istota import db
+    from istota.mail import account_log
     from istota.mail import send as mail_send
     from istota.mail import thread_grants
     from istota.mail.support import get_email_config
@@ -1173,6 +1179,8 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
             except Exception as e:  # noqa: BLE001 — the card is not the send
                 logger.warning("released draft %d but could not update its card: %s",
                                draft_id, e)
+            account_log.queue_settled_draft(conn, config, draft.user_id, draft_id, state="sent",
+                                            actor=actor, by=by)
             # The mail has gone, so the inbox item is answered. On this
             # connection, which already holds the write lock the status update
             # took — and inside the same guarded block, so a failure here reads

@@ -1028,6 +1028,7 @@ def _write_email_note(config, task, *, thread_token: str, result: str,
     own transaction, then the push; a failure is logged and never fails the
     task, since the mail has already gone and the thread row stands.
     """
+    from istota.mail import account_log
     from istota.rooms import private_replies
 
     try:
@@ -1039,6 +1040,8 @@ def _write_email_note(config, task, *, thread_token: str, result: str,
             # answer to them, so on a mail they were on it writes no note.
             no_action = not _strip_action_prefix(result)[0]
             due_remark = "" if no_action and not task.host_absent else remark
+            # Every finished turn of an account nobody reads, a note due or not.
+            account_log.queue_turn(conn, config, task, outcome=outcome, remark=remark, mailed=mailed)
             if not private_replies.email_note_due(host_absent=bool(task.host_absent),
                                                   outcome=outcome, remark=due_remark):
                 return f"no note due ({outcome})"
@@ -10610,6 +10613,10 @@ def run_cleanup_checks(config: Config) -> None:
         )
         if answer_rows > 0:
             logger.info(f"Pruned {answer_rows} reply decision row(s)")
+        from istota.mail import account_log
+        log_rows = account_log.prune(conn)
+        if log_rows > 0:
+            logger.info(f"Pruned {log_rows} mail log queue row(s)")
 
     # 4c. Prune token/cost rows, in a transaction of its own. The block above is
     # one long write transaction and this retention window is 180 days against
@@ -12656,6 +12663,11 @@ def build_interval_gates(
 
         run_coro(drain_room_notices(config))
 
+    def _mail_log(now: float) -> None:
+        from istota.mail import account_log
+
+        account_log.drain(config)
+
     def _room_offers(now: float) -> None:
         check_room_offers(config)
 
@@ -13194,6 +13206,14 @@ def build_interval_gates(
         IntervalGate(
             name="room-notices",
             run=_room_notices,
+            fixed_interval=30,
+            background=True,
+        ),
+        # The mail log of each account nobody reads. One read when nothing is
+        # owed; a thread because the file is on the workspace, which may be a mount.
+        IntervalGate(
+            name="mail-log",
+            run=_mail_log,
             fixed_interval=30,
             background=True,
         ),

@@ -979,6 +979,22 @@ CREATE TABLE IF NOT EXISTS mail_job_sends (
 CREATE INDEX IF NOT EXISTS idx_mail_job_sends_thread
     ON mail_job_sends (user_id, scheduled_job_id, account, gmail_thread_id);
 
+-- Entries owed to the mail log of an account nobody reads
+-- (`user_profiles.answers_to`), written in the transaction that decided what they
+-- say and appended to the file by the scheduler's `mail-log` gate
+-- (mail/account_log.py). The key stops a repeat. `content` is JSON and is cleared
+-- once written. Rows go after 90 days, written or not.
+CREATE TABLE IF NOT EXISTS mail_log_entries (
+    id INTEGER PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    entry_key TEXT NOT NULL,        -- 'mail:<task>' or 'draft:<draft>'
+    task_id INTEGER,
+    content TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    written_at TEXT,
+    UNIQUE (account_id, entry_key)
+);
+
 -- Sent emails (outbound email tracking for emissary thread matching)
 CREATE TABLE IF NOT EXISTS sent_emails (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
