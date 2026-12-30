@@ -178,7 +178,19 @@ This is optional. With it, users have short addresses, such as `alice@bot.exampl
 
 Tell your users their new address. The one with the plus goes on working.
 
-To go back, turn `catchall_domain` off first and then take away the rule at the provider. The short addresses and all aliases stop working at once. The aliases and their mail are kept, and work again when you turn it on again with the same domain. Do take the rule away: until then, mail to an alias of a user you have removed counts as a stranger's mail to the bot, and every user's tasks can find it in the mailbox.
+To go back, turn `catchall_domain` off first and then take away the rule at the provider. The short addresses and all aliases stop working at once. The aliases and their mail are kept, and work again when you turn it on again with the same domain. Do take the rule away: until then, mail to an alias of a user you have removed counts as a stranger's mail to the bot, and an admin's tasks can find it in the mailbox.
+
+## Set an address for newsletters
+
+This is optional. Shared blocks and group briefings read newsletters only at the [shared address](../../reference/messaging/email.md#the-shared-address), and so do the briefings of users who are not admins. **Every user can read what comes there.** Mail to the bot's own address that belongs to nobody is for admins.
+
+1. In Admin > Configuration, set `shared_address` under `[email]` to a name such as `shared`, and submit. It cannot be a user's ID or an alias.
+2. Look up the whole address in Settings > Email, on the card Shared address. It is `istota+shared@example.com`, or `shared@bot.example.com` with a domain of the bot's own.
+3. Write a mail to it from another account. Istota does not answer. After a minute, ask the bot for the mail at the shared address.
+4. Subscribe to the newsletters with that address. Change the address of those that still go to the bot's own.
+5. Run `sudo istota doctor`. The row `email.shared_address` should be OK.
+
+If you turn `catchall_domain` off later, the short form stops working. Subscribe with the one with the plus if you may do that.
 
 ## Decide what goes out without approval
 

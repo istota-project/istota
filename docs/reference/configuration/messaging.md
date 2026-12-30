@@ -110,7 +110,7 @@ Read when `catchall_domain` is true. An alias is a random address at the bot's d
 | `max_body_chars` | `65536` | Longest body that is kept. A longer one keeps its start and its end |
 | `reserved_local_parts` | `["postmaster", "abuse", "hostmaster", "webmaster", "mailer-daemon"]` | Names the mail server answers itself, never the address of a user or an alias. The bot's own name in the list is ignored |
 
-While `catchall_domain` is on, no user can be created whose ID is the bot's own name or one in `reserved_local_parts`. A user who has such an ID already keeps the plus address, and so does one whose ID cannot stand before the `@`, such as `DOMAIN\user`. Turning the setting on names the first kind in a warning.
+While `catchall_domain` is on, no user can be created whose ID is the bot's own name or one in `reserved_local_parts`. A user who has such an ID already keeps the plus address, and so does one whose ID cannot stand before the `@`, such as `DOMAIN\user`. Turning the setting on names the first kind in a warning. The name in `shared_address` can be nobody's ID and no alias, whether `catchall_domain` is on or off.
 
 A value of `catchall_domain` or of this table that cannot be used is replaced with a warning when it is in the file already. Admin > Configuration, `istota apply` and `istota setup` refuse it.
 
