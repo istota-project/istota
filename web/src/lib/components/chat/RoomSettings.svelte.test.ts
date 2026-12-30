@@ -1447,7 +1447,11 @@ describe('RoomSettings — a room its group runs', () => {
     await mountSettled(
       run(
         {},
-        { is_host: true, can_edit: false, settings_refusal: "Only an owner of group 'website'…" },
+        {
+          is_host: true,
+          can_edit: false,
+          settings_refusal: 'Only an owner of the group "Website"…',
+        },
       ),
     );
     expect(button(GUESTS).disabled).toBe(true);
@@ -1503,13 +1507,14 @@ describe('RoomSettings — a room its group runs', () => {
       gap: null,
       handover: { state: 'linked', step: 'offer', host: { user_id: 'bob', display_name: 'Bob' } },
     };
-    api.getRoomGroup.mockResolvedValueOnce(link as never);
+    api.getRoomGroup.mockClear().mockResolvedValueOnce(link as never);
+    api.getRoomMembers.mockClear();
     api.putRoomRun.mockResolvedValueOnce({
       ...link,
       handover: { ...link.handover, state: 'offered', step: 'release' },
     } as never);
     const onMembersChanged = vi.fn();
-    render(RoomSettings, {
+    const { rerender } = render(RoomSettings, {
       props: {
         room: run({ run_by: null }),
         userId: 'bob',
@@ -1519,10 +1524,17 @@ describe('RoomSettings — a room its group runs', () => {
         onMembersChanged,
       },
     });
-    await fireEvent.click(
-      await screen.findByRole('button', { name: 'Let the group run this room' }),
-    );
+    const step = await screen.findByRole('button', { name: 'Let the group run this room' });
+    step.focus();
+    await fireEvent.click(step);
     await waitFor(() => expect(onMembersChanged).toHaveBeenCalledOnce());
+    // The refresh hands over a new object for the same room. Neither pane may
+    // empty itself, or the dialog loses the focus and scrolls to its top.
+    await rerender({ room: run({ run_by: null }) });
+    expect(await screen.findByRole('button', { name: 'Withdraw' })).toBe(step);
+    expect(document.activeElement).toBe(step);
+    expect(api.getRoomGroup).toHaveBeenCalledOnce();
+    expect(api.getRoomMembers).toHaveBeenCalledOnce();
   });
 });
 

@@ -958,7 +958,7 @@
     margin: 0;
   }
 
-  .locked-note {
+  p.locked-note {
     margin: 0 0 var(--space-3);
   }
 

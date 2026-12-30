@@ -160,8 +160,14 @@ describe('RoomGroupLink: who runs the room', () => {
     await fireEvent.click(await step('Accept'));
     expect(putRoomRun).toHaveBeenLastCalledWith(4, true);
     await screen.findByText('Run by the group Website');
-    await fireEvent.click(await step('Give it back to Alice'));
+    // Nothing is left to press after this, and the focus stays in the section.
+    putRoomRun.mockResolvedValueOnce(website({ step: null }));
+    const release = await step('Give it back to Alice');
+    release.focus();
+    await fireEvent.click(release);
     expect(putRoomRun).toHaveBeenLastCalledWith(4, false);
+    await waitFor(() => expect(release).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(document.querySelector('.group-link'));
   });
 
   it.each([

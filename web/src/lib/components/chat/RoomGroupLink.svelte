@@ -16,9 +16,14 @@
   let link = $state<RoomGroupLink | null>(null);
   let error = $state('');
   let saving = $state(false);
+  let pane = $state<HTMLElement | null>(null);
+
+  // The owner's room object is replaced on every refresh. A derived id is the
+  // same value then, so the pane is not emptied under the button just pressed.
+  const shownRoom = $derived(roomId);
 
   $effect(() => {
-    const forRoom = roomId;
+    const forRoom = shownRoom;
     link = null;
     error = '';
     getRoomGroup(forRoom)
@@ -64,6 +69,14 @@
       : `Give it back to ${handover.host.display_name}`;
   });
 
+  // A step can leave none after it. The dialog answers a focused button going
+  // away by focusing its first field, at the top, so the pane takes the focus.
+  function show(next: RoomGroupLink) {
+    if (!next.handover?.step && pane?.querySelector('.run')?.contains(document.activeElement))
+      pane.focus({ preventScroll: true });
+    link = next;
+  }
+
   // Saved at once, like the grants: the link and who runs the room are their
   // own writes, not part of the settings PATCH.
   async function save(write: (id: number) => Promise<RoomGroupLink>) {
@@ -73,14 +86,14 @@
     error = '';
     try {
       const saved = await write(forRoom);
-      if (forRoom === roomId) link = saved;
+      if (forRoom === roomId) show(saved);
       onChanged?.();
     } catch (e) {
       if (forRoom !== roomId) return;
       error = e instanceof Error ? e.message : 'Couldn’t save that.';
       // Somebody else may have moved it on, so the step on offer is read again.
       const now = await getRoomGroup(forRoom).catch(() => null);
-      if (now && forRoom === roomId) link = now;
+      if (now && forRoom === roomId) show(now);
     } finally {
       saving = false;
     }
@@ -92,7 +105,7 @@
   }
 </script>
 
-<div class="group-link">
+<div class="group-link" bind:this={pane} tabindex="-1">
   {#if link?.managed}
     <!-- A group's own room: the link is the room's identity and cannot change. -->
     <p class="caption">
@@ -125,10 +138,10 @@
       <div class="run">
         {#if runLine}<span>{runLine}</span>{/if}
         {#if handover.step}
+          <!-- Not disabled while saving, which would drop the focus; `save` ignores a second press. -->
           <Button
             size="sm"
             variant="secondary"
-            disabled={saving}
             onclick={() => save((id) => putRoomRun(id, handover.step !== 'release'))}
             >{stepLabel}</Button
           >
@@ -156,6 +169,10 @@
 <style>
   p {
     margin: var(--space-1) 0 0;
+  }
+
+  .group-link:focus {
+    outline: none;
   }
 
   .run {
