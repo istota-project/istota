@@ -13150,6 +13150,70 @@ def check_email_address_uniqueness(config: "Config", probe: bool) -> CheckResult
     )
 
 
+_UNMONITORED_SHOWN = 10
+
+
+def check_unmonitored_accounts(config: "Config", probe: bool) -> CheckResult | list[CheckResult]:
+    """Accounts nobody reads (`answers_to`) whose notices or new senders' mail go nowhere.
+
+    WARNs for one that answers to nobody who could read for it, one the setting
+    is stored for and not in force (an admin account, or a value that names
+    nobody), and, with email on, one that holds a new sender's mail for a yes,
+    since that mail is dropped when the hold times out. Accounts are named, as
+    the operator has to know which; nothing else about them is. No result at all
+    on an install without such an account.
+    """
+    import sqlite3
+    from contextlib import closing
+
+    from istota.mail.correspondence import answers_unknown_senders
+    from istota.notifications import keepers
+
+    name = "accounts.unmonitored"
+    if not Path(config.db_path).exists():
+        return CheckResult(name, SKIP, f"no framework database at {config.db_path}")
+    problems = []
+    try:
+        with closing(sqlite_util.connect_read_only(config.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            accounts = keepers.accounts_with_the_setting(conn)
+            for account in accounts:
+                keeping = keepers.keeping_for(conn, config, account)
+                if keeping is None:
+                    problems.append(
+                        f"{account} is an admin, so the setting does nothing" if config.is_admin(account)
+                        else f"{account} answers to neither a user nor a group, so the setting does nothing"
+                    )
+                    continue
+                if not keeping.members:
+                    problems.append(
+                        f"nobody receives the notices of {account}, which go to "
+                        f"{keepers.why_nobody(conn, config, keeping)}"
+                    )
+                if config.email.enabled and not answers_unknown_senders(config, account):
+                    problems.append(f"{account} does not answer unknown senders, so their mail waits for a yes")
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        return CheckResult(
+            name, WARN, f"could not read the accounts ({type(exc).__name__})",
+            remedy="Check `runtime.framework_db`, which reports on the database itself.",
+        )
+    if not accounts:
+        return []
+    if not problems:
+        return CheckResult(name, OK, f"{len(accounts)} account(s) nobody reads, each with somebody who receives its notices")
+    shown = "; ".join(problems[:_UNMONITORED_SHOWN])
+    if len(problems) > _UNMONITORED_SHOWN:
+        shown += f"; and {len(problems) - _UNMONITORED_SHOWN} more"
+    return CheckResult(
+        name, WARN, shown,
+        remedy=(
+            "On Admin > Users, choose an enabled user or a group with members for the account to answer to, "
+            "or clear the setting on an admin account. For a public address, turn on answering unknown "
+            "senders for the account: mail that waits is dropped when the confirmation times out."
+        ),
+    )
+
+
 def check_bare_metal_import(config: "Config", probe: bool) -> CheckResult:
     """Whether this install was imported from a bare-metal one, and as what.
 
@@ -13811,6 +13875,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("skills.plugin_imports", check_skill_plugin_imports),
     ("config.operator_persona", check_operator_persona),
     ("users.email_address_uniqueness", check_email_address_uniqueness),
+    ("accounts.unmonitored", check_unmonitored_accounts),
     ("email.confirmation_answers", check_email_confirmation_answers),
     ("email.sender_match", check_email_sender_match),
     ("email.sender_flags", check_email_sender_flags),
@@ -14034,6 +14099,7 @@ CHECK_SCOPES: dict[str, str] = {
     "runtime.bare_metal_import": DEPLOYMENT,
     # Deployment: it reads the install's own user tables.
     "users.email_address_uniqueness": DEPLOYMENT,
+    "accounts.unmonitored": DEPLOYMENT,
     "email.confirmation_answers": DEPLOYMENT,
     "email.sender_match": DEPLOYMENT,
     "email.sender_flags": DEPLOYMENT,
