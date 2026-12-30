@@ -362,7 +362,7 @@ PRIVATE_NOTE_POINTER = "Open your notifications in the web app to read it."
 
 
 # Rows holding a whole text: an answer that reached nobody, a note with its mail.
-_LONG_BODIES = ("undelivered:", "mail-note:", QUIET_PREFIX)
+_LONG_BODIES = ("undelivered:", "mail-note:", "mail-failed:", QUIET_PREFIX)
 
 
 def _body_cap(dedup_key: str | None) -> int:
@@ -526,6 +526,18 @@ def write_mail_note(
         conn, account_id, dedup_key=mail_quiet_key(task_id) if quiet else mail_note_key(task_id),
         title=title, body=body, severity="info",
         params={"alert_type": "mail_note", "task_id": task_id}, push=push and not quiet,
+    ), PRIVATE_NOTE_POINTER)
+
+
+def write_mail_failed(
+    conn: "sqlite3.Connection", account_id: str, *, task_id: int, label: str, body: str,
+) -> "RaiseResult | None":
+    """A mail to an account nobody reads whose turn failed for good. Pushed like
+    the note it stands in for."""
+    return _common.pushing_only(write(
+        conn, account_id, dedup_key=mail_failed_key(task_id),
+        title=f"Mail to {label} was not answered", body=body,
+        params={"alert_type": "mail_failed", "task_id": task_id},
     ), PRIVATE_NOTE_POINTER)
 
 

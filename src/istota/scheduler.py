@@ -1093,6 +1093,20 @@ def _write_draft_notices(config, task) -> None:
         draft_answers.revoke_links(config, link_ids)
 
 
+def _tell_mail_failed(conn, config, task, result: str):
+    """`private_replies.tell_mail_failed` for an attempt that nothing will run
+    again, on the transaction that failed the task. Never raises."""
+    from istota.rooms import private_replies
+
+    try:
+        return private_replies.tell_mail_failed(
+            conn, config, task, _format_error_for_user(result, task.permanent_api_status))
+    except Exception as exc:
+        logger.warning("Task %d: could not write that its mail was not answered (%s)",
+                       task.id, type(exc).__name__)
+        return None
+
+
 def _record_email_note_step(config, task, decision: str) -> None:
     """Record, as the email task's last `task_logs` line, that its note step
     ran and what it decided (#651). Never fails the task."""
@@ -5843,7 +5857,10 @@ def _process_one_task(
                 )
                 # A wake's failure is recorded on its wake and counted by
                 # `finish_wake`, which owns what the user hears about it.
-                if task.source_type not in NO_DELIVERY_SOURCE_TYPES:
+                _mail_failed = _tell_mail_failed(conn, config, task, result)
+                if _mail_failed is not None:
+                    notification_results.append(_mail_failed)
+                elif task.source_type not in NO_DELIVERY_SOURCE_TYPES:
                     _post_policy_refusal_alert(config, task, result)
                 if task.scheduled_job_id:
                     fail_count = db.increment_scheduled_job_failures(
@@ -5969,6 +5986,8 @@ def _process_one_task(
                     failure_alert_push = task_alert_source.undelivered_push(
                         failure_alert_title, _failed_detail,
                     )
+                if not email_from_the_user:
+                    notification_results.append(_tell_mail_failed(conn, config, task, result))
                 # NOTE: We intentionally do NOT email errors to users.
                 # Failed tasks routed to email/ntfy only log the error.
                 # Receiving error emails is confusing; users can check Talk or retry.

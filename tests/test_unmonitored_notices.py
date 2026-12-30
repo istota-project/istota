@@ -876,12 +876,13 @@ def mailbox(desk):
     return desk
 
 
-def _mail(config, *, result="NOTE: vera needs a call.", mailed="Yes, from nine.", body=WORDS, **kwargs):
+def _mail(config, *, result="NOTE: vera needs a call.", mailed="Yes, from nine.", body=WORDS,
+          message_id="<m1@visitor.example>", **kwargs):
     """A mail from Vera to the desk and its turn, through the poller and the scheduler."""
     from tests import test_unmonitored_mail as mail
 
     (task_id,) = mail._poll(config, sender=mail.VISITOR, names={mail.VISITOR: "Vera"},
-                            to=(mail.PUBLIC, mail.PLUS), body=body)
+                            to=(mail.PUBLIC, mail.PLUS), body=body, message_id=message_id)
     mail.run_turn(config, task_id, result, mailed=mailed, **kwargs)
     return task_id
 
@@ -1218,3 +1219,54 @@ class TestAQuestionAskedWhileAnsweringMail:
         assert {push[1:] for push in pushes} == {
             (f"{LABEL}: A question is waiting", keepers.PUSH_POINTER)}
         assert "gate code" not in str(phones)
+
+
+class TestMailThatWasNotAnswered:
+    REFUSAL = ('API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":'
+               '"Output blocked by content filtering policy"}}')
+
+    def _failed(self, config, error="Something broke", **kwargs):
+        with db.get_db(_db_path()) as conn:
+            conn.execute("CREATE TRIGGER one_attempt AFTER INSERT ON tasks BEGIN "
+                         "UPDATE tasks SET max_attempts = 1 WHERE id = NEW.id; END")
+        task_id = _mail(config, result=error, mailed=None, success=False, **kwargs)
+        with db.get_db(_db_path()) as conn:
+            assert db.get_task(conn, task_id).status == "failed"
+        return task_id
+
+    @pytest.mark.parametrize("error", ["Something broke", REFUSAL])
+    def test_the_keepers_are_told_whom_to_write_to(self, mailbox, pushes, phones, error, caplog):
+        _group_room()
+        task_id = self._failed(mailbox, error)
+        rows = _mail_rows()
+        assert set(rows) == {"mail-failed"}
+        row = rows["mail-failed"]
+        title = f"Mail to {LABEL} was not answered"
+        assert (row["user_id"], row["dedup_key"], row["title"]) == (DESK, f"mail-failed:{task_id}", title)
+        for words in ("Vera, vera@visitor.example", "Opening hours",
+                      f"Write to the sender yourself, or sign in as {LABEL} to try again."):
+            assert words in row["body"]
+        assert _notes() == []
+        _sweep(mailbox)
+        assert pushes == [(user, f"{LABEL}: {title}", keepers.PUSH_POINTER) for user in ("alice", "bob")]
+        assert [push[:3] for push in phones] == pushes
+        assert "vera@" not in caplog.text and "Opening hours" not in caplog.text
+
+    def test_an_attempt_that_runs_again_says_nothing(self, mailbox, pushes):
+        _mail(mailbox, result="Something broke", mailed=None, success=False)
+        assert (_mail_rows(), pushes) == ({}, [])
+
+    def test_nor_does_an_ordinary_accounts_failure(self, mailbox, pushes):
+        from tests import test_unmonitored_mail as mail
+
+        _answers_to("")
+        with patch.object(mail, "PUBLIC", mail.PLUS):
+            self._failed(mailbox)
+        assert (_mail_rows(), pushes) == ({}, [])
+
+    def test_a_mail_kept_out_of_every_room_is_told_of_too(self, mailbox, pushes):
+        self._failed(mailbox, message_id=None)
+        with db.get_db(_db_path()) as conn:
+            assert conn.execute("SELECT 1 FROM messages").fetchone() is None
+        body = _mail_rows()["mail-failed"]["body"]
+        assert "vera@visitor.example" in body and "Opening hours" in body

@@ -1403,22 +1403,25 @@ def email_note_remark(result: str, mailed: str | None) -> str:
     return remark
 
 
-def _stored_mail(conn, task, cap: int) -> tuple[sqlite3.Row | None, str]:
-    """The stored row of ``task``'s mail, and its new text cut to ``cap`` and quoted."""
-    from istota.transport.email.threads import new_text
-
-    row = conn.execute(
+def _mail_row(conn, task) -> sqlite3.Row | None:
+    return conn.execute(
         "SELECT body, author_label, author_user_id, received_mail FROM messages "
         "WHERE task_id = ? AND role = 'user' ORDER BY id LIMIT 1",
         (task.id,),
     ).fetchone()
+
+
+def _quoted_mail(row, task, cap: int) -> str:
+    """The new text of ``task``'s mail, cut to ``cap`` and quoted."""
+    from istota.transport.email.threads import new_text
+
     body = (row["body"] if row else None) or task.prompt or ""
     text = _mail_new_text(body)
     if text is None:
         text = new_text(body).strip()
     if len(text) > cap:
         text = text[:cap].rstrip() + "…"
-    return row, "\n".join(f"> {line}" if line else ">" for line in text.splitlines()) or ">"
+    return "\n".join(f"> {line}" if line else ">" for line in text.splitlines()) or ">"
 
 
 def email_note(conn, task, *, outcome: str, remark: str) -> tuple[str, dict]:
@@ -1437,7 +1440,8 @@ def email_note(conn, task, *, outcome: str, remark: str) -> tuple[str, dict]:
     """
     from istota.confirmations import flatten
 
-    row, quoted = _stored_mail(conn, task, QUOTE_CHARS)
+    row = _mail_row(conn, task)
+    quoted = _quoted_mail(row, task, QUOTE_CHARS)
     label = flatten((row["author_label"] if row else None) or "")[:_LABEL_MAX]
     if not label:
         own = row is not None and row["author_user_id"] in (None, task.user_id)
@@ -1451,17 +1455,27 @@ def email_note(conn, task, *, outcome: str, remark: str) -> tuple[str, dict]:
     return (f"{note}\n\n{remark}" if remark else note), parts
 
 
+def _one_line(text: str | None) -> str:
+    """An address or a subject for a line of its own. `confirmations.flatten`
+    would take the underscores out of an address."""
+    from istota.notifications.resolvers.task_alert import flatten_body
+
+    return " ".join(flatten_body(text).split())
+
+
+def _mail_card(row) -> dict:
+    from istota.transport.email.mail_card import stored_received_mail
+
+    return (stored_received_mail(row["received_mail"]) if row else None) or {}
+
+
 def _mail_sender(row) -> str:
     """Who wrote the mail, with the address its card stored, on one line."""
     from istota.confirmations import flatten
-    from istota.notifications.resolvers.task_alert import flatten_body
-    from istota.transport.email.mail_card import stored_received_mail
 
-    card = (stored_received_mail(row["received_mail"]) if row else None) or {}
-    person = card.get("from") or {}
+    person = _mail_card(row).get("from") or {}
     name = flatten(person.get("name") or "")[:_LABEL_MAX]
-    # `flatten` would take the underscores out of an address.
-    address = " ".join(flatten_body(person.get("address")).split())
+    address = _one_line(person.get("address"))
     if not address:
         return name or flatten((row["author_label"] if row else None) or "")[:_LABEL_MAX] or "Someone"
     return f"{name}, {address}," if name and name.lower() != address.lower() else address
@@ -1476,9 +1490,9 @@ def keepers_note(conn, config, task, *, outcome: str, remark: str) -> str:
     """
     from istota.notifications.keepers import account_label
 
-    row, quoted = _stored_mail(conn, task, KEEPERS_QUOTE_CHARS)
+    row = _mail_row(conn, task)
     header = f"{_mail_sender(row)} wrote to {account_label(config, task.user_id)}."
-    parts = [header, NOTE_OUTCOMES[outcome], remark, quoted]
+    parts = [header, NOTE_OUTCOMES[outcome], remark, _quoted_mail(row, task, KEEPERS_QUOTE_CHARS)]
     return "\n\n".join(part for part in parts if part)
 
 
@@ -1534,6 +1548,33 @@ def _tell_keepers(conn, config, task, keeping: "Keeping", *, outcome: str, remar
         quiet=quiet, push=not (dest is not None and dest.pushes),
     )
     return replace(delivery, dest=dest, message_id=message_id, user_id=reader, notice=notice), body
+
+
+def tell_mail_failed(conn, config, task, reason: str) -> "RaiseResult | None":
+    """Tell the keepers of the account ``task`` ran as that its mail got no answer.
+
+    None for any other account: there the sender is waiting and not the user, who
+    has the mail in their own inbox. ``reason`` is fixed text, never the raw
+    error. Written in the caller's transaction, for `deliver_pending`.
+    """
+    from istota.notifications.keepers import account_label
+    from istota.notifications.resolvers import task_alert
+
+    if task.source_type != "email" or _keeping(conn, config, task.user_id) is None:
+        return None
+    row = _mail_row(conn, task)
+    mail = db.get_email_for_task(conn, task.id)
+    sender, subject = _mail_sender(row).rstrip(","), _mail_card(row).get("subject")
+    if row is None and mail is not None:
+        sender, subject = mail.sender_email, mail.subject
+    label = account_label(config, task.user_id)
+    return task_alert.write_mail_failed(
+        conn, task.user_id, task_id=task.id, label=label,
+        body="\n".join((
+            f"From: {_one_line(sender) or 'unknown sender'}", f"Subject: {_one_line(subject) or 'none'}",
+            reason, f"Write to the sender yourself, or sign in as {label} to try again.",
+        )),
+    )
 
 
 def deliver_email_note(conn, config, task, *, outcome: str, remark: str,
