@@ -23,6 +23,7 @@ import pytest
 from istota import db, executor, storage
 from istota.brain import BrainResult
 from tests import test_shared_room_restriction as harness
+from tests.support.rooms import plain_talk_room
 from tests.test_shared_room_restriction import _binds
 
 config = harness.config
@@ -222,3 +223,53 @@ class TestControlAnOrdinaryPrivateRoom:
             assert canary in seen["prompt"], canary
         assert FAM_NOTEBOOK in seen["prompt"]
         assert CLUB_NOTEBOOK not in seen["prompt"]
+
+
+class TestTheCardOfARoomTheGroupRuns:
+    """The card says whose room it is, and that the notebook is out while
+    somebody outside the group reads along."""
+
+    NAMED = "This is a room of the group `fam`."
+    KEPT_OUT = "The group's notes and files are not loaded"
+
+    def _card(self, config, token):
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, db.create_task(
+                conn, prompt="x", user_id="alice", source_type="talk",
+                conversation_token=token, is_group_chat=True))
+            return executor.room_card(
+                config, task, conn, withheld_scopes=frozenset(), room_cli_available=True)
+
+    def _talk_room(self, config, *, handed_over=True):
+        with db.get_db(config.db_path) as conn:
+            token = plain_talk_room(conn, "alice", name="Weekend").canonical
+            db.set_room_group(conn, token, "fam")
+            if handed_over:
+                db.set_room_run_by(conn, token, "fam")
+        return token
+
+    def test_handed_over_with_everyone_in_the_group(self, world):
+        token = self._talk_room(world)
+        _join(world, token, "bob")
+        card = self._card(world, token)
+        assert self.NAMED in card and self.KEPT_OUT not in card
+
+    def test_with_somebody_outside_it(self, world):
+        token = self._talk_room(world)
+        with db.get_db(world.db_path) as conn:
+            db.add_room_member(conn, token, "bob", acknowledged=True)
+        card = self._card(world, token)
+        assert self.NAMED in card and self.KEPT_OUT in card
+
+    def test_a_linked_rooms_card_names_no_group(self, world):
+        token = self._talk_room(world, handed_over=False)
+        with db.get_db(world.db_path) as conn:
+            db.add_room_member(conn, token, "bob", acknowledged=True)
+        card = self._card(world, token)
+        assert "Shared room" in card
+        assert "of the group" not in card and self.KEPT_OUT not in card
+
+    def test_a_group_owned_rooms_card_names_it_too(self, world):
+        token = _room(world, managed=True)
+        _join(world, token, "bob")
+        assert self.NAMED in self._card(world, token)
