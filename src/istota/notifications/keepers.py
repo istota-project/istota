@@ -383,7 +383,9 @@ def _with_the_whole_text(
 
     if row.source == confirmation.SOURCE and view.approval is not None:
         body, approval = confirmation.whole_question(conn, row)
-        return replace(view, body=body, approval=approval)
+        view = replace(view, body=body, approval=approval)
+    if row.source == confirmation.SOURCE:
+        return replace(view, actions=confirmation.naming_the_question(conn, row, view.actions))
     if row.source == outbound_draft.SOURCE:
         text = outbound_draft.held_text(conn, row, label)
         return replace(view, body=f"{view.body}\n\n{text}") if text else view
@@ -409,9 +411,8 @@ def view_for_keeper(
     if not allowed and (view.actions or view.link):
         return replace(view, actions=(), link=None, dismissible=True,
                        status_note=f"Sign in as {label} to open this.")
-    if allowed:
-        view = _with_the_whole_text(conn, row, view, label)
-    return replace(view, actions=allowed, link=None)
+    view = replace(view, actions=allowed, link=None)
+    return _with_the_whole_text(conn, row, view, label) if allowed else view
 
 
 def validate(

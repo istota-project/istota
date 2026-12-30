@@ -614,6 +614,17 @@ def preview_confirm_digest(conn, task: db.Task) -> str | None:
     return text_hash(preview)
 
 
+def question_digest(task: db.Task) -> str:
+    """Which of ``task``'s questions is parked now. Several people may answer for
+    one account (`notifications.keepers`), and after the first yes the re-run can
+    ask again, so an Approve drawn for the earlier question names it by this.
+    ``confirmed_at`` tells apart two questions in the same words.
+    """
+    from .relay.requests import text_hash
+
+    return text_hash(f"{task.confirmed_at or ''}\n{task.confirmation_prompt or ''}")
+
+
 def describe_title(conn, task: db.Task) -> str:
     """The bell title for a held task, by what it is waiting to send.
 

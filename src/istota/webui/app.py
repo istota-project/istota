@@ -16985,7 +16985,15 @@ def _chat_confirm_task(
         # its preview is shown: a private room showing it, whose card sends the
         # room it rendered in (#624), or, for an owner with no such room, the
         # bell, whose Approve names the digest of the preview it showed (#633).
-        if preview_digest is not None:
+        if (preview_digest is not None and actor_user_id != task.user_id
+                and not task.whatsapp_confirmation_request_id):
+            # A keeper's Approve names the question it was drawn for, since
+            # another keeper's yes may have led to a new one.
+            if preview_digest != confirmations.question_digest(task):
+                from fastapi import HTTPException
+                raise HTTPException(status_code=409, detail=_CONFIRM_PREVIEW_CHANGED)
+            preview_digest = None
+        elif preview_digest is not None:
             if not task.whatsapp_confirmation_request_id or preview_rooms(conn, task):
                 from fastapi import HTTPException
                 logger.info("task %s: bell confirm refused, not a bell-only hold", task_id)
@@ -17610,12 +17618,13 @@ async def chat_confirm_task_from_bell(
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ):
-    """Approve a relay-held task from the bell, which showed its preview (#633).
+    """Approve from the bell what the bell showed, named by ``digest``.
 
-    Only for an owner with no private room showing it; ``digest`` is the
-    preview the bell rendered, so a preview changed since is refused.
+    For an owner, a relay-held task with no private room showing its preview
+    (#633). For a keeper (`notifications.keepers`), an ordinary question. Either
+    is refused once it is no longer what was shown.
     """
-    await _authorize_task_access(task_id, user)
+    await _authorize_task_access(task_id, user, keeper_may_answer=True)
     phone = await asyncio.to_thread(_task_answered_by_text, task_id)
     if phone is not None:
         return _read_only_refusal(phone)

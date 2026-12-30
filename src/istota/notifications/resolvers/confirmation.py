@@ -166,6 +166,23 @@ def _asked(
     return "\n\n".join(line for line in lines if line), approval
 
 
+def naming_the_question(
+    conn: "sqlite3.Connection", row: "NotificationRow", actions: "tuple[NotificationAction, ...]",
+) -> "tuple[NotificationAction, ...]":
+    """``actions`` with an Approve that answers this question and no later one."""
+    from dataclasses import replace
+
+    from istota import confirmations, db
+
+    task_id = _task_id(row)
+    task = db.get_task(conn, task_id) if task_id is not None else None
+    if task is None:
+        return actions
+    endpoint = bell_confirm_endpoint(task.id, confirmations.question_digest(task))
+    return tuple(replace(action, endpoint=endpoint) if action.id == "confirm" else action
+                 for action in actions)
+
+
 def whole_question(
     conn: "sqlite3.Connection", row: "NotificationRow",
 ) -> "tuple[str, ApprovalRequest | None]":
@@ -340,7 +357,8 @@ def _open_action(
 
 
 def bell_confirm_endpoint(task_id: int, digest: str) -> str:
-    """The confirm route the bell posts to: the task and the preview it showed."""
+    """The confirm route the bell posts to: the task and what it showed, a relay
+    hold's preview or, for a keeper, the question."""
     return f"/chat/tasks/{int(task_id)}/confirm/{digest}"
 
 

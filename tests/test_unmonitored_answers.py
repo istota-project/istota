@@ -18,6 +18,7 @@ from istota import confirmations, db, user_profiles
 from istota.config import EmailConfig, UserConfig
 from istota.groups import service
 from istota.notifications import keepers
+from istota.notifications.resolvers import confirmation as confirmation_source
 
 from tests.support.mail_sends import capture_sends
 from tests.test_unmonitored_notices import (  # noqa: F401
@@ -278,7 +279,6 @@ class TestWhatStaysTheAccountsOwn:
                 ("GET", f"/chat/tasks/{task_id}/events"),
                 ("GET", f"/chat/tasks/{task_id}/stream"),
                 ("POST", f"/chat/tasks/{task_id}/retry"),
-                ("POST", f"/chat/tasks/{task_id}/confirm/{'a' * 64}"),
             ]:
                 assert await _send(reader, method, path) == (403, NOT_YOURS), path
             for half in ("question", "answer"):
@@ -313,20 +313,14 @@ class TestWhatStaysTheAccountsOwn:
         assert (await _post(reader, f"/chat/tasks/{running}/cancel"))[1]["status"] == "cancelling"
 
     @pytest.mark.parametrize("path,answer", [
-        ("confirm", SIGN_IN), ("cancel", SIGN_IN), ("confirm/" + "a" * 64, NOT_YOURS)])
+        ("confirm", SIGN_IN), ("cancel", SIGN_IN), ("confirm/" + "a" * 64, SIGN_IN)])
     async def test_a_relay_hold(self, desk, sign_in, path, answer):  # noqa: F811
         """Bound to a preview shown to its owner."""
-        import istota.webui.app as web
-
         task_id = _question()
         _set("tasks", task_id, whatsapp_confirmation_request_id="r1")
         before = _task(task_id)
         room = {"json": {"room": f"room-{DESK}"}} if path == "confirm" else {}
         assert await _post(await sign_in("bob"), f"/chat/tasks/{task_id}/{path}", **room) == (403, answer)
-        # The digest route's own check, for an admin its first one lets past.
-        with pytest.raises(web.HTTPException) as refused:
-            web._chat_confirm_task(task_id, "bob", None, "a" * 64)
-        assert (refused.value.status_code, refused.value.detail) == (403, SIGN_IN["detail"])
         assert _task(task_id) == before
 
     async def test_a_jobs_network_request(self, desk, sign_in):  # noqa: F811
@@ -360,6 +354,27 @@ class TestTwoAnswers:
         assert (status, body["outcome"]) == (200, "declined")
         assert _task(task_id)["status"] == "cancelled"
         assert _answered_by(task_id) == [f"Answered by alice for {DESK}"]
+
+    @pytest.mark.parametrize("asked", ["Shall I tell Vera too?", "Shall I proceed?"])
+    async def test_an_approve_drawn_for_an_earlier_question(self, desk, sign_in, asked):  # noqa: F811
+        """Alice's yes ran the task and it asked again, once in the same words."""
+        def approve(rows):
+            row, = rows
+            return next(a["endpoint"] for a in row["actions"] if a["id"] == "confirm")
+
+        task_id = _question()
+        alice, bob = await sign_in("alice"), await sign_in("bob")
+        stale = approve(await bob.rows())
+        assert (await _post(alice, approve(await alice.rows())))[0] == 200
+        with db.get_db(_db_path()) as conn:
+            db.set_task_confirmation(
+                conn, task_id, asked, execution_trace=confirmations.trace_with_gate(None, "[]", prompt=asked))
+            confirmation_source.write(conn, DESK, task_id=task_id, title="A question")
+        status, body = await _post(bob, stale)
+        assert status == 409 and body["detail"].startswith("This changed since it was shown.")
+        assert _task(task_id)["status"] == "pending_confirmation"
+        assert (await _post(bob, approve(await bob.rows())))[1]["outcome"] == "approved"
+        assert _answered_by(task_id) == [f"Answered by {who} for {DESK}" for who in ("alice", "bob")]
 
     async def test_a_no_after_a_yes_stops_nothing_and_says_so(self, desk, sign_in):  # noqa: F811
         task_id = _question()
