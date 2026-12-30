@@ -144,15 +144,15 @@ class TestHandoff:
         assert row["occurrences"] == 2
         assert notify.call_count == 1
 
-    def test_model_text_in_the_body_is_flattened_and_capped(self, config, notify):
+    def test_model_text_in_the_body_is_inert_and_capped(self, config, notify):
         a = _live(config)
         made = _start(config, a)
         _handoff(config, made, step="[click](http://example.invalid) " + "x" * 900)
         _end(config, made)
         [row] = _rows(config, "handoff")
         step_line = row["body"].splitlines()[0]
-        assert "](" not in step_line
-        assert len(step_line) <= len("Step: ") + notices.MODEL_TEXT_CHARS
+        assert step_line.startswith("**Step:** \\[click\\](http\\:/\\/example.invalid)")
+        assert len(step_line.replace("\\", "")) <= len("**Step:** ") + notices.MODEL_TEXT_CHARS + 1
 
 
 class TestPaused:
@@ -1161,8 +1161,8 @@ class TestEachSurfaceGetsWhatItRenders:
         assert row.splitlines()[-1].endswith("· by SMS you can pause it")
 
 
-class TestTheBellIsUnchanged:
-    def test_the_bell_row_keeps_its_flattened_body(self, config, notify):
+class TestTheBellRow:
+    def test_is_paragraphs_with_the_wakes_words_as_written(self, config, notify):
         a = _live(config)
         _web_home(config, a)
         made = _start(config, a)
@@ -1172,8 +1172,9 @@ class TestTheBellIsUnchanged:
                                   files=["options.csv"])
         _end(config, made)
         [row] = _rows(config, "handoff")
-        lines = row["body"].splitlines()
-        assert lines[0].startswith("Step: Pick one option from options.csv v4, 15 rows to pursue.")
-        assert lines[-1] == "Say so on its page or in chat when it is done."
+        parts = row["body"].split("\n\n")
+        assert parts[0].startswith("**Step:** Pick one option from ")
+        assert "**Report back:** the pick" in parts
+        assert parts[-1] == "Say so on its page or in chat when it is done."
         [pushed] = _pushed_texts(notify)
         assert "options" not in pushed and pushed.endswith(notices.PUSH_POINTER)

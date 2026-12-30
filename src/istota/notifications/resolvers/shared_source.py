@@ -123,7 +123,7 @@ class SharedSourceResolver:
             actions = (accept, review)
         return NotificationView(
             title=TITLE,
-            body="\n".join(lines),
+            body="\n".join(f"- {line}" for line in lines) if len(lines) > 1 else "".join(lines),
             severity="info",
             link=LINK,
             actions=actions,

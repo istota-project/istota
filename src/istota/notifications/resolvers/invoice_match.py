@@ -31,7 +31,7 @@ def write(conn, user_id, match, *, client=""):
     else:
         number = match["invoice_number"]
         title = f"{number} marked paid ({client}, {amount})"
-        body = (f"Credit on {match['txn_date']} from {match['payee']}. "
+        body = (f"Credit on {match['txn_date']} from {match['payee']}.\n\n"
                 f"If this is wrong, use invoice unpaid {number}.")
     result = write_notification(
         conn, user_id,
@@ -162,8 +162,8 @@ class InvoiceMatchResolver:
         ))
         from istota.money.core.invoicing import format_money
 
-        body = (f"Credit from {match['payee']}. {len(candidates)} candidate invoices: "
-                + "; ".join(f"{i.number} ({i.client}, {format_money(i.total, i.currency)})"
+        body = (f"Credit from {match['payee']}. {len(candidates)} candidate invoices:\n\n"
+                + "\n".join(f"- {i.number}: {i.client}, {format_money(i.total, i.currency)}"
                             for i in candidates))
         # A candidate is only ever in the credit's own currency.
         amount = format_money(match["amount"], candidates[0].currency)

@@ -1188,8 +1188,8 @@ def _process_deferred_user_alerts(
         if not isinstance(entry, dict):
             continue
         raw = entry.get("message")
-        message = task_alert.flatten(raw if isinstance(raw, str) else "")
-        if not message:
+        message = raw.strip() if isinstance(raw, str) else ""
+        if not task_alert.flatten_body(message):
             continue
         if count >= task_alert.MAX_DEFERRED_ALERTS_PER_TASK:
             dropped += 1
@@ -1291,10 +1291,10 @@ def _process_deferred_user_alerts(
 
 
 def _deferred_alert_body(messages: list[str]) -> str:
-    """One message on its own, several as a list."""
-    if len(messages) > 1:
-        return "\n".join(f"- {m}" for m in messages)
-    return messages[0]
+    """What a push carries of the messages, which the bell shows as written."""
+    from istota.notifications.resolvers import task_alert
+
+    return task_alert.messages_text([task_alert.flatten_body(m) for m in messages])
 
 
 def _send_deferred_alerts_unrecorded(

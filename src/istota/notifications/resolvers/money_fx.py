@@ -20,11 +20,11 @@ PUSH = "Exchange rates were not fetched. Open the notification bell for the deta
 
 def _spec(source: str, errors: list[dict], day: str):
     lines = [
-        f"{e.get('currency', '?')} {e.get('start', '')}..{e.get('end', '')}: {e.get('error', '')}"
+        f"- {e.get('currency', '?')} {e.get('start', '')}..{e.get('end', '')}: {e.get('error', '')}"
         for e in errors
     ]
     body = "\n".join(lines) + (
-        "\nStored rates are kept, and the next run fetches the missed days again."
+        "\n\nStored rates are kept, and the next run fetches the missed days again."
     )
     return f"fetch:{source}:{day}", f"Exchange rates from {source} were not fetched", body
 

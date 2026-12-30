@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Notifications are easier to read.** The text of every notification under the bell now has its paragraphs, lists, quotes and other formatting. Before, many of them were one block of plain text.
 - **Clearer choices for outgoing mail.** The setting under Settings > Email now says when Istota asks you: "Approve all outgoing mail", the strictest one, is "Ask me before every mail", and "Don't approve outgoing mail" is "Never ask me". What you chose stays as it was.
 - **Disk limits for devboxes.** A devbox and its user's repositories may take a quarter of the machine's disk, and devbox commands stop when less than a tenth of the disk is free. A command that passes a limit is stopped with the reason, and what is over the limit is never deleted for you. Set `disk_limit` and `disk_min_free` in `[devbox]`, or `"0"` for none. See docs/how-to/operate/run-devboxes.md.
 - **Nothing in a devbox is root.** The code that a build runs there can no longer use `sudo` or hold any of the container's special rights, on every machine. `sudo apt install` stops working in a devbox, and the bot unpacks a Debian package into its home instead. If files in a devbox belong to root from before, give them back once as docs/how-to/operate/run-devboxes.md says.

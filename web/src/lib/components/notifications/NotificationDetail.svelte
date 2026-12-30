@@ -16,11 +16,11 @@
    * The server says `false` for a held mail that is being sent: the row has no
    * actions, and clearing it would lose the question if the send fails (#1379).
    *
-   * **No `{@html}` here.** `title` and `body` carry
-   * a stranger's subject line and a bot-composed question built from it, so both
-   * are text nodes. The body additionally sets `white-space: pre-wrap`, which
-   * renders its line breaks without turning any of it into markup. A question of
-   * the bot's own comes as `approval` instead, drawn by the chat card's `ApprovalText`.
+   * **The body is markdown, for every source, and drawn here alone**, through
+   * `renderNotice`: raw HTML is shown as text, an image is a link, and a labelled
+   * link names where it goes, since a body can quote a stranger. The title is a
+   * text node. A question of the bot's own comes as `approval` instead, drawn by
+   * the chat card's `ApprovalText`.
    */
   import { base } from '$app/paths';
   import {
@@ -31,6 +31,7 @@
   } from '$lib/api';
   import { Alert, Button, Modal } from '@minot/ui';
   import ApprovalText from '$lib/components/chat/ApprovalText.svelte';
+  import { renderNotice } from '$lib/markdown';
 
   interface Props {
     item: ResolvedNotification | null;
@@ -61,25 +62,6 @@
         (a.method === 'LINK' && isSafeActionPath(a.href)),
     ),
   );
-
-  /** The body cut into runs of `> ` lines and everything else, both still text. */
-  const bodyParts = $derived.by(() => {
-    const parts: { quote: boolean; lines: string[] }[] = [];
-    for (const line of (item?.body ?? '').split('\n')) {
-      const quote = /^>( |$)/.test(line);
-      const last = parts[parts.length - 1];
-      if (last?.quote === quote) last.lines.push(line);
-      else parts.push({ quote, lines: [line] });
-    }
-    return parts
-      .map(({ quote, lines }) => ({
-        quote,
-        text: (quote ? lines.map((line) => line.slice(2)) : lines)
-          .join('\n')
-          .replace(/^\n+|\n+$/g, ''),
-      }))
-      .filter((part) => part.text);
-  });
 </script>
 
 {#if item}
@@ -92,11 +74,7 @@
         <ApprovalText text={item.approval.question} action={item.approval.action} />
       </div>
     {:else if item.body}
-      <div class="detail-body">
-        {#each bodyParts as part, i (i)}
-          {#if part.quote}<blockquote>{part.text}</blockquote>{:else}<p>{part.text}</p>{/if}
-        {/each}
-      </div>
+      <div class="detail-body markdown">{@html renderNotice(item.body)}</div>
     {/if}
     {#if item.status_note}
       <!-- Says *why* there are no actions. An empty action list on its own
@@ -163,27 +141,12 @@
     overflow-wrap: anywhere;
   }
 
+  /* As `ApprovalText` sets its text, so one row reads like the next. */
   .detail-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    /* The stored text is what a producer wrote; its line breaks are part of it.
-       pre-wrap renders them without any of it becoming markup. */
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
-    color: var(--text-secondary);
-    font-size: var(--text-sm);
+    color: var(--text-primary);
+    font-size: var(--text-base);
     line-height: var(--leading-normal);
-  }
-
-  .detail-body p,
-  .detail-body blockquote {
-    margin: 0;
-  }
-
-  .detail-body blockquote {
-    padding-left: var(--space-3);
-    border-left: 2px solid var(--border-default);
   }
 
   .detail-approval {

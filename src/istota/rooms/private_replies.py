@@ -1434,7 +1434,9 @@ def _quoted_mail(row, task, cap: int) -> str:
 
 
 def _quote(text: str) -> str:
-    return "\n".join(f"> {line}" if line else ">" for line in text.strip().splitlines())
+    from istota.notifications.resolvers import _common
+
+    return _common.md_quote(text.strip())
 
 
 def email_note(conn, task, *, outcome: str, remark: str) -> tuple[str, dict]:
@@ -1610,8 +1612,8 @@ def tell_mail_failed(conn, config, task, reason: str) -> "RaiseResult | None":
     label = account_label(config, task.user_id)
     return task_alert.write_mail_failed(
         conn, task.user_id, task_id=task.id, label=label,
-        body="\n".join((
-            f"From: {_one_line(sender) or 'unknown sender'}", f"Subject: {_one_line(subject) or 'none'}",
+        body="\n\n".join((
+            f"From: {_one_line(sender) or 'unknown sender'}\nSubject: {_one_line(subject) or 'none'}",
             reason, f"Write to the sender yourself, or sign in as {label} to try again.",
         )),
     )

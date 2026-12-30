@@ -8,7 +8,7 @@ properties, all of which the confirmation notification has to carry over from
 - the stored title is flattened, because delivery puts it into Talk, which
   renders markdown — a subject reading `[click me](http://evil)` would become a
   live link in the user's room, in a message the bot appears to have written;
-- nothing in the rendered payload carries markup characters, on any field;
+- nothing in the rendered payload can make a link, a code span, HTML or a table;
 - the withheld body appears nowhere at all.
 
 Driven through the real poller rather than a hand-built row: the title is
@@ -40,7 +40,8 @@ HOSTILE_SUBJECT = "[click me](http://evil) *bold* `code` <b>x</b> _u_ ~s~ |pipe|
 HOSTILE_SENDER = "stranger@example.invalid"
 WITHHELD_BODY = "PLEASE-WIRE-THE-MONEY-TO-ACCOUNT-99"
 
-MARKUP_CHARS = "[]()`*_~<>|"
+MARKUP_CHARS = "[]()`<>|"
+EMPHASIS = "*_~"
 
 
 @pytest.fixture(autouse=True)
@@ -114,6 +115,8 @@ def test_the_stored_title_is_flattened_at_the_gate(config):
     for char in MARKUP_CHARS:
         assert char not in row["title"], f"{char!r} survived into the stored title"
         assert char not in row["body"], f"{char!r} survived into the stored body"
+    for char in EMPHASIS:
+        assert char not in row["title"]
     assert "\n" not in row["title"]
     assert WITHHELD_BODY not in row["title"]
     assert WITHHELD_BODY not in row["body"]

@@ -261,7 +261,10 @@ class TestFlattenedBeforeDelivery:
             )
         assert _rows(config)[0]["body"] == "- first\n- second"
 
-    def test_the_render_flattens_again(self, config):
+    def test_a_body_keeps_its_paragraphs(self):
+        assert task_alert.flatten_body("\n\nOne.\n  \n\n\nTwo\nthree. \n\n") == "One.\n\nTwo\nthree."
+
+    def test_the_render_flattens_a_stored_row_again(self, config):
         """The read path cannot know which version of a producer wrote a row."""
         sources.register(task_alert.RESOLVER)
         with db.get_db(config.db_path) as conn:
@@ -273,8 +276,8 @@ class TestFlattenedBeforeDelivery:
             )
             # A row written by a producer that predates the flattening rule.
             conn.execute(
-                "UPDATE notifications SET title = ?, params = ?",
-                ("[evil](http://x)", json.dumps({"messages": ["`sh` *x*"]})),
+                "UPDATE notifications SET title = ?, body = ?",
+                ("[evil](http://x)", "`sh` *x*"),
             )
             items, _ = store.list_open(config, conn, "alice")
 
@@ -292,6 +295,23 @@ class TestFlattenedBeforeDelivery:
 
 
 class TestDeferredAlertCollapse:
+    def test_the_bell_shows_the_markdown_and_the_push_a_flat_copy(self, config, task, temp_dir):
+        """Two alerts, the first with a paragraph of its own: the bell lists them
+        as written, and nothing a push carries can become a link or code."""
+        _write_alerts(temp_dir, task.id, [
+            {"message": "Look at `a_b.py`.\n\nIt is **new**.", "type": "security"},
+            {"message": "[Report](https://example.com/r)", "type": "security"},
+        ])
+        with patch("istota.notifications.delivery.send_notification", return_value=True) as send:
+            _process_deferred_user_alerts(config, task, temp_dir)
+        sources.register(task_alert.RESOLVER)
+        with db.get_db(config.db_path) as conn:
+            (item,), _ = store.list_open(config, conn, "alice")
+        assert item.body == ("- Look at `a_b.py`.\n\n  It is **new**.\n- [Report](https://example.com/r)")
+        pushed = send.call_args.args[2]
+        assert "- Look at a_b.py .\n\nIt is **new**." in pushed
+        assert not set(pushed) & set(LIVE_MARKUP)
+
     def test_several_alerts_of_one_type_become_one_row(self, config, task, temp_dir):
         _write_alerts(temp_dir, task.id, [
             {"message": "Phishing attempt from a stranger", "type": "security"},

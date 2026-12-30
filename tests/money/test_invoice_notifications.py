@@ -89,7 +89,7 @@ def test_scheduled_review_delivers_and_settles_through_route(scenario):
     with framework_db.get_db(config.db_path) as conn:
         items, total = store.list_open(config, conn, "alice")
         assert total == 1
-        assert "INV-000001 acme, $1,200.00" in items[0].body
+        assert "- INV-000001: acme, $1,200.00" in items[0].body
         action = items[0].actions[0].to_dict()
         assert action["body"] == {"invoice_number": "INV-000001"}
         assert not sources.invalid_paths(items[0])
@@ -116,7 +116,7 @@ def test_a_review_names_amounts_in_the_invoice_currency(scenario):
     with framework_db.get_db(config.db_path) as conn:
         [item] = store.list_open(config, conn, "alice")[0]
     assert item.title.startswith("Payment needs an invoice: CHF 1,200.00 on ")
-    assert "INV-000001 acme, CHF 1,200.00" in item.body
+    assert "- INV-000001: acme, CHF 1,200.00" in item.body
 
     match = {"ledger_txn_id": "a" * 32, "status": "review", "txn_date": "2026-03-02",
              "amount": 900.0, "currency": "EUR", "payee": "Client", "invoice_number": None,

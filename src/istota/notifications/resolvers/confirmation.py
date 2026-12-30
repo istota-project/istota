@@ -116,7 +116,7 @@ def dedup_key(task_id: int | str) -> str:
 
 def body_for(confirmation_prompt: str | None) -> str:
     """The notification body for mail the inbound gate holds: its own message,
-    flattened as a label is, since it quotes a stranger's sender and subject.
+    with no link or code of its own, since it quotes a stranger's sender and subject.
 
     `tasks.confirmation_prompt` is right for both producers: the gate's own
     message for a hold, the model's answer for a park. `source_type` is not a
@@ -124,9 +124,9 @@ def body_for(confirmation_prompt: str | None) -> str:
     whose answer asks a question parks like any other; the gate marks its row
     (`held_mail`), and :func:`approval_for` reads the rest.
     """
-    from istota.confirmations import flatten
+    from .task_alert import flatten_body
 
-    return flatten(confirmation_prompt or "")[:_BODY_CHARS]
+    return flatten_body(confirmation_prompt)[:_BODY_CHARS]
 
 
 def approval_for(
@@ -378,12 +378,11 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
     read, so it shows the whole of it and offers an Approve in the detail view
     only, whose path carries the digest of the preview shown; the route refuses
     it once the preview has changed or a private room has appeared. The preview
-    is fenced, as `relay_question` fences a question: this view reaches only
+    is quoted, as `relay_question` quotes a question: this view reaches only
     the authenticated web session, while the stored title and body a push
     carries stay the producer's fixed text.
     """
     from istota import confirmations
-    from istota.lib.untrusted import frame_untrusted
     from istota.notifications.sources import NotificationAction, NotificationView
     from istota.rooms.private_replies import preview_rooms
 
@@ -406,7 +405,7 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
     if rooms:
         body = f"For {label}. Open your private chat to review and approve it."
         if lines:
-            body += "\n\n" + frame_untrusted("\n".join(lines[:_PREVIEW_LINES]), "APPROVAL PREVIEW")
+            body += "\n\n" + _common.md_quote("\n".join(lines[:_PREVIEW_LINES]))
         href = deep_link(rooms[0], task.id)
         if href is not None:
             actions.append(NotificationAction(
@@ -415,7 +414,7 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
     else:
         body = f"For {label}. You approve exactly the preview below."
         if lines:
-            body += "\n\n" + frame_untrusted(preview, "APPROVAL PREVIEW")
+            body += "\n\n" + _common.md_quote(preview)
         digest = confirmations.preview_confirm_digest(conn, task)
         if digest is not None:
             actions.append(NotificationAction(

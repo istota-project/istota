@@ -99,8 +99,9 @@ def test_count_prefix_is_added_after_stripping():
     assert _chat_body("**hi** snake_case_name", count=2) == "2 new messages: hi snake_case_name"
 
 
-def test_notification_body_passes_through_unchanged():
+def test_notification_body_is_plain_text():
     row = {"id": 1, "state": "open", "updated_at": "2033-05-18T03:33:20Z", "title": "Notice",
-           "body": "**literal** `text`", "source": "confirmation", "link": "/chat"}
+           "body": "**First** `text`\n\n- [a link](https://example.com)", "source": "confirmation", "link": "/chat"}
     payload = legacy(next(dispatch._notification_pushes([row], 0, True, 0)))
-    assert payload["aps"]["alert"]["body"] == "**literal** `text`"
+    body = payload["aps"]["alert"]["body"]
+    assert body == "First text a link"

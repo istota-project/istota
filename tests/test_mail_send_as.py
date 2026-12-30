@@ -865,9 +865,9 @@ class TestAHeldDraft:
             assert alias in draft_answers.link_only_body(draft, "https://x.example/l", "noon")
             assert alias in draft_answers.multi_notice_body([(draft, "https://x.example/l")], "noon")
             [item] = [i for i in list_open(config, conn, "alice")[0] if i.source == "outbound_draft"]
-            assert f"From: {alias}." in item.body
+            assert f"From: {alias}\n" in item.body
             [stored] = conn.execute("SELECT body FROM notifications WHERE source = 'outbound_draft'").fetchall()
-            assert f"From: {alias}." in stored["body"]
+            assert f"From: {alias}\n" in stored["body"]
 
     @pytest.mark.parametrize("flag, line", [
         ((), None), (("--as-user",), AS_USER), (("--as-user", "--from", BOX), VIA),
@@ -888,7 +888,7 @@ class TestAHeldDraft:
             [item] = [i for i in list_open(config, conn, "alice")[0] if i.source == "outbound_draft"]
             [stored] = conn.execute("SELECT body FROM notifications WHERE source = 'outbound_draft'").fetchall()
             for body in (item.body, stored["body"]):
-                assert f"From: {line}." in body if line else "From:" not in body
+                assert f"From: {line}\n" in body if line else "From:" not in body
         drafts.release(config, answer["draft_id"])
         assert server.last["message"]["From"] == (line or AS_BOX)
         assert server.last["message"]["Reply-To"] == (None if line == AS_USER else USERS)
