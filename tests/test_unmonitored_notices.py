@@ -1442,7 +1442,12 @@ class TestAQuotedNoteIsAStrangersWords:
             db.update_task_status(conn, earlier, "completed", result="At nine.")
         text = self._prompt(mailbox, monkeypatch, room, "bob")
         assert "when do we open?" in text and "At nine." in text
-        assert WORDS not in text and "vera@visitor.example" not in text
+        assert WORDS not in text
+        # Named once, fenced, in the list of mails bob can answer.
+        listed = text[text.index("## Mail notes in this room"):]
+        assert text.count("vera@visitor.example") == 1
+        assert (listed.index("[UNTRUSTED MAIL SENDER") < listed.index("vera@visitor.example")
+                < listed.index("[END UNTRUSTED MAIL SENDER]"))
 
     def test_the_groups_room_read_from_a_linked_turn_is_fenced(self, mailbox, monkeypatch):
         room = _group_room()

@@ -22987,6 +22987,7 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
     from istota import user_profiles
     from istota.i18n import document_languages
     from istota.i18n import languages as i18n_languages
+    from istota.notifications import keepers
     from istota.mail.outbound_policy import (
         VALID_POLICIES, below_floor, install_default, resolve_policy,
     )
@@ -23004,6 +23005,7 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         )
     with _db.get_db(_config.db_path) as conn:
         managed = sorted(user_profiles.managed_fields(conn, user["username"]))
+        unmonitored = keepers.is_kept(conn, _config, user["username"])
     floor = _config.email.outbound_approval_floor
     answers_unknown = correspondence.resolve_answer_unknown_senders(
         _config, profile.answer_unknown_senders, user["username"],
@@ -23071,12 +23073,13 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "answer_unknown_senders_default": bool(_config.email.answer_unknown_senders_default),
         "answer_unknown_senders_effective": answers_unknown,
         "correspondent_user_md": profile.correspondent_user_md or "",
-        "correspondent_user_md_default": not answers_unknown,
+        "correspondent_user_md_default": unmonitored or not answers_unknown,
+        "unmonitored": unmonitored,
         "correspondent_user_md_effective": correspondence.correspondent_loads_user_md(
             _config,
             answer_unknown_senders=profile.answer_unknown_senders,
             correspondent_user_md=profile.correspondent_user_md,
-            user_id=user["username"],
+            user_id=user["username"], unmonitored=unmonitored,
         ),
         # The SMS control is shown only with a number bound; the number itself
         # is an operator-bound identity this page does not show.

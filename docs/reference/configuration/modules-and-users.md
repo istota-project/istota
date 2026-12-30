@@ -90,7 +90,7 @@ A user, by id. `istota setup` writes one for the first admin. The table seeds a 
 | `quiet_email_senders` | `[]` | Address patterns. Their mail is filed and starts no task |
 | `outbound_approval` | `""` | The user's [approval policy](messaging.md#approval-policies). Empty follows `[email] outbound_approval_default` |
 | `answer_unknown_senders` | `""` | `on` or `off`. Empty follows `[email] answer_unknown_senders_default` |
-| `correspondent_user_md` | `""` | `on` or `off`: whether `USER.md` is loaded when Istota answers somebody else's mail. Empty is on, unless the user answers unknown senders |
+| `correspondent_user_md` | `""` | `on` or `off`: whether `USER.md` is loaded when Istota answers somebody else's mail. Empty is on, unless the user answers unknown senders. For an [account nobody reads](../messaging/email.md#accounts-nobody-reads), empty is always on |
 | `correspondent_scopes` | `[]` | More skills that such a mail may reach, or `web` for the web tools. An invalid entry fails the load ([what someone else's mail can reach](../messaging/email.md#what-somebody-elses-mail-can-reach)) |
 | `answers_to` | `""` | For an account nobody signs in to: who receives what it reports and may answer for it, `user:<user id>` or `group:<group id>`. Ignored for an admin. An invalid entry is ignored with a warning |
 | `answers_to_room` | `""` | With a group in `answers_to`: the token of one of that group's own rooms, for notes about the account's mail |

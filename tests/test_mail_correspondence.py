@@ -100,6 +100,18 @@ class TestUserMdOnCorrespondentTurns:
         assert correspondence.resolve_correspondent_user_md(config, "on", answers_unknown=True) is True
 
 
+class TestAnAccountNobodyReads:
+    """Its ``USER.md`` holds the instructions for answering its mail."""
+
+    @pytest.mark.parametrize("answered_unknown", [False, True])
+    @pytest.mark.parametrize(("user_md", "loads"), [("", True), ("on", True), ("off", False)])
+    def test_only_a_choice_leaves_the_profile_out(self, answered_unknown, user_md, loads):
+        assert correspondence.correspondent_loads_user_md(
+            _config(True), answer_unknown_senders="on", correspondent_user_md=user_md,
+            user_id="alice", answered_unknown=answered_unknown, unmonitored=True,
+        ) is loads
+
+
 class TestCase:
     """A stored value in another case is the choice it spells, not unset: an
     unset `correspondent_user_md` loads the profile (#1325 review, finding 4)."""

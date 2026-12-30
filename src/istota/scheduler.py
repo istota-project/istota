@@ -1069,7 +1069,7 @@ def _write_email_note(config, task, *, thread_token: str | None, result: str,
                     outcome=outcome, remark=due_remark):
                 return f"no note due ({outcome})"
             note, body = private_replies.deliver_email_note(
-                conn, config, task, outcome=outcome, remark=remark, no_action=no_action,
+                conn, config, task, outcome=outcome, remark=remark, no_action=no_action, mailed=mailed,
             )
             db.log_task(conn, task.id, "info", f"Private note to the host: {outcome}")
     except Exception as exc:
@@ -1378,6 +1378,9 @@ def _room_turn_belongs_here(
     starts writing `room_body` for those turns, which is a different body from
     the `result` that path stores.
 
+    A copy of a mail's turn (a re-run, or a keeper's answer) is a new task whose
+    question is stored under the original's id, so the chain is asked.
+
     ``room_token`` is the resolved transcript room, not
     ``task.conversation_token`` — see `_store_room_turn`.
     """
@@ -1385,7 +1388,14 @@ def _room_turn_belongs_here(
         return False
     if delivering_into_room:
         return True
-    return db.get_turn_message_id(conn, room_token, task_id, "user") is not None
+    if db.get_turn_message_id(conn, room_token, task_id, "user") is not None:
+        return True
+    if task.source_type != "email":
+        return False
+    from .transport.email.threads import retried_tasks
+
+    return any(db.get_turn_message_id(conn, room_token, link, "user") is not None
+               for link in retried_tasks(conn, task_id))
 
 
 def _canonical_talk_room(conn, talk_token: str) -> str:

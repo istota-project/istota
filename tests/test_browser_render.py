@@ -275,17 +275,12 @@ class TestTheFrameSplice:
 class TestTheFrameCensusWalk:
     """The always-on half of ISSUE-516, which had no istota-side guard at all.
 
-    ``browsing`` imports ``xdotool`` at module scope, which is container-only —
-    stubbed the way ``markdownify`` is above, and never called, since nothing
-    here drives a browser.
+    ``browsing`` imports the browser image's ``xdotool`` module at module
+    scope, which only starts the program when called; nothing here calls it.
     """
 
     @staticmethod
     def _browsing():
-        if "xdotool" not in sys.modules:
-            stub = types.ModuleType("xdotool")
-            stub.xdo = stub.xdo_key = lambda *a, **k: None
-            sys.modules["xdotool"] = stub
         return pytest.importorskip("browsing", reason="container module")
 
     class _Element:

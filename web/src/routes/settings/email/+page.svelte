@@ -86,7 +86,7 @@
     ),
   );
   const profileOnTurnOptions = $derived(
-    correspondentUserMdOptions(!answeringUnknown, 'Use the default'),
+    correspondentUserMdOptions(!!profile?.unmonitored || !answeringUnknown, 'Use the default'),
   );
 
   // Connected mail accounts have their own switch, `[mail_accounts] enabled`:

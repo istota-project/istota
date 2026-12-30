@@ -5,7 +5,9 @@ Both are tri-state profile columns stored the way ``outbound_approval`` is:
 ``""`` is unset, ``"on"`` and ``"off"`` are a choice. Unset answering follows
 ``[email] answer_unknown_senders_default``; unset ``correspondent_user_md`` is on
 unless answering resolves on for that user, because once strangers reach a turn
-without the user's ``yes`` the profile should stay out by default.
+without the user's ``yes`` the profile should stay out by default. An account
+nobody reads (`notifications.keepers`) is the exception: its ``USER.md`` holds
+the instructions for answering its mail, so unset is always on.
 
 Neither belongs to :mod:`istota.mail.outbound_policy` (they change nothing
 outbound), to ``Config.is_trusted_email_sender`` (trust) or to
@@ -80,6 +82,7 @@ def correspondent_loads_user_md(
     correspondent_user_md: object,
     user_id: str = "",
     answered_unknown: bool = False,
+    unmonitored: bool = False,
 ) -> bool:
     """Whether a correspondent's turn loads ``USER.md`` and overlays, from the
     two values stored on the profile row.
@@ -90,7 +93,11 @@ def correspondent_loads_user_md(
     which can only leave the profile out. ``answered_unknown`` is a turn in a
     thread a stranger's first mail opened without a yes: only an explicit
     ``on`` loads there, since answering may have been turned off since.
+    ``unmonitored`` is that nobody reads the account: only an explicit ``off``
+    leaves its profile out.
     """
+    if unmonitored:
+        return _choice("correspondent_user_md", correspondent_user_md, user_id) != "off"
     if answered_unknown:
         return _choice("correspondent_user_md", correspondent_user_md, user_id) == "on"
     if config is None:

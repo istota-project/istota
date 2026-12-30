@@ -1988,7 +1988,8 @@ timezone = "America/New_York"  # IANA timezone for briefing scheduling
                                # Read only before the user has a profile row.
 # correspondent_user_md = "off"  # load USER.md and skill notes when answering
                                # someone else's mail: on | off. Omit for on, unless
-                               # unknown senders are answered for this user.
+                               # unknown senders are answered for this user and the
+                               # account does not answer to somebody else.
                                # Read only before the user has a profile row.
 # answers_to = "group:support"  # for an account nobody signs in to: who receives
                                # what it reports and may answer for it,

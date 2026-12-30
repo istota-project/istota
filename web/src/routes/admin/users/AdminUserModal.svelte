@@ -226,10 +226,11 @@
   );
   const profileOnTurnOptions = $derived(
     correspondentUserMdOptions(
-      !answersUnknownSenders(
-        form?.answer_unknown_senders,
-        detail?.options.answer_unknown_senders_default ?? false,
-      ),
+      !!form?.answers_to ||
+        !answersUnknownSenders(
+          form?.answer_unknown_senders,
+          detail?.options.answer_unknown_senders_default ?? false,
+        ),
       'Default',
     ),
   );

@@ -916,6 +916,7 @@ class TestACorrespondentsTurn:
         ["alias", "new", "--service", "x"],
         ["alias", "inbox", "x@example.com"],
         ["alias", "revoke", "x@example.com"],
+        ["answer-note", "1"],
     ]
 
     @pytest.fixture

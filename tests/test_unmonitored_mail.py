@@ -216,6 +216,20 @@ class TestEveryMailIsMeantForTheBot:
         assert withheld == _withheld(kept, _task(kept, normal))
 
 
+    @pytest.mark.parametrize("answers_to", ["user:alice", ""])
+    def test_its_instructions_are_loaded_for_a_stranger(self, config, answers_to):
+        """Unset leaves the profile of a person out once strangers are answered."""
+        _set(config, answers_to)
+        user_profiles.update_profile(config.db_path, DESK, answer_unknown_senders="on")
+        config.users[DESK].answer_unknown_senders = "on"
+        (task_id,) = _poll(config, sender="someone@nowhere.example", to=(PLUS,))
+        with db.get_db(config.db_path) as conn:
+            reach = reach_for_task(conn, db.get_task(conn, task_id), config=config,
+                                   skill_index=load_skill_index(config.skills_dir))
+        assert reach.author == "correspondent"
+        assert reach.standing_memory_loads is bool(answers_to)
+
+
 class TestTheReplyLeavesOutTheAccountsOwnAddress:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("answers_to", "cc"), [

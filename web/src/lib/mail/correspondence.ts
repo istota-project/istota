@@ -46,7 +46,10 @@ export function answerUnknownOptions(
   ];
 }
 
-/** `resolvedDefault` is what unset means now: on unless strangers are answered. */
+/**
+ * `resolvedDefault` is what unset means now: on unless strangers are answered,
+ * and always on for an account that answers to somebody else.
+ */
 export function correspondentUserMdOptions(
   resolvedDefault: boolean,
   defaultLabel: string,
