@@ -35,7 +35,7 @@
 # with it every concurrent build of that user's other tasks. A respawn keeps
 # the container's liveness independent of the server's and costs a second.
 #
-# The one other thing it does is the `/home/dev` chown, described where it
+# The one other thing it does is check who owns `/home/dev`, described where it
 # happens.
 #
 # POSIX `sh`, not bash: it pipes nothing, and the smaller interpreter is one
@@ -51,11 +51,10 @@ SERVER=/usr/local/bin/istota-exec-serve
 # `RESTART_EXIT_STATUS` in the exec protocol module; a test holds the two equal.
 RESTART_EXIT_STATUS=99
 
-# Constants, not settings. Design 6 names `/home/dev` as the directory to
-# repair and the server compiles the same path in as its own `--home` default,
-# so there is nothing here to configure and a recursive chown has a target
-# nobody can move. `--home` is deliberately not passed at all: one copy of that
-# default, in the server, is what stops the two disagreeing.
+# Constants, not settings. The server compiles the same path in as its own
+# `--home` default, so there is nothing here to configure. `--home` is
+# deliberately not passed at all: one copy of that default, in the server, is
+# what stops the two disagreeing.
 HOME_DIR=/home/dev
 
 # The devbox skill's ad-hoc file verbs stage here, and the server treats it as
@@ -121,32 +120,6 @@ MAX_RESPAWN_PAUSE="$(positive_int_or ISTOTA_EXEC_MAX_RESPAWN_PAUSE_SECONDS "$MAX
 HEALTHY_RUN_SECONDS="$(positive_int_or ISTOTA_EXEC_HEALTHY_RUN_SECONDS "$HEALTHY_RUN_SECONDS" 10)"
 UNCONFIGURED_PAUSE="$(positive_int_or ISTOTA_EXEC_UNCONFIGURED_PAUSE_SECONDS "$UNCONFIGURED_PAUSE" 300)"
 
-# The image gives `dev` passwordless sudo. Preferring a direct call when
-# already root keeps the common path free of sudo and keeps this working on a
-# container started with `--user root` for debugging.
-#
-# **The sudoers grant is not a guarantee that root is reachable.** A deployment
-# can set `no-new-privileges` daemon-wide in `/etc/docker/daemon.json` or per
-# service through `security_opt`, and that makes sudo refuse whatever the
-# sudoers file says — `sudo: The "no new privileges" flag is set, which
-# prevents sudo from running as root`. Measured on a live host, where it turned
-# the one self-healing step in this script into a no-op that reported failure
-# in misleading terms. `can_be_root` is what callers ask before assuming.
-as_root() {
-    if [ "$(id -u)" -eq 0 ]; then
-        "$@"
-    else
-        sudo -n "$@"
-    fi
-}
-
-can_be_root() {
-    if [ "$(id -u)" -eq 0 ]; then
-        return 0
-    fi
-    sudo -n true 2>/dev/null
-}
-
 # --- Stopping ---------------------------------------------------------------
 #
 # Without a trap the server's whole graceful shutdown is unreachable, and the
@@ -175,91 +148,26 @@ on_stop() {
 
 trap on_stop TERM INT
 
-# --- The /home/dev chown ----------------------------------------------------
+# --- The owner of /home/dev --------------------------------------------------
 #
 # The daemon and this container run as the same numeric uid, because they share
-# a filesystem. Where they do not, it fails in both directions: a worktree the
-# daemon created is one `dev` cannot write a `node_modules/` into, and — the
-# expensive one — a tree the container created is one the daemon's
-# `git worktree remove` cannot unlink, so every worktree that ever ran a build
-# becomes permanently unreapable.
+# a filesystem, and the image makes `/home/dev` for that uid. A volume that was
+# filled by an image with another uid masks it and keeps its old owner, and then
+# every build fails with EACCES and nothing says why.
 #
-# The image satisfies that by construction: `useradd -u ${DEV_UID}` and a
-# `/home/dev` created at build time. What does not is a *pre-existing volume*,
-# whose files were created at uid 1000 by an earlier image and which masks the
-# build-time directory when it is mounted.
-#
-# So: one self-healing step, here, rather than an Ansible-side check of a
-# volume's uid that an operator has to have read a release note to run.
-#
-# **Guarded by a stat of the directory itself**, which is what bounds it. A
-# recursive chown sets the top directory too, so the very walk that repairs the
-# volume is what stops the next boot from walking it again. The guard tests
-# both halves the chown sets — a guard narrower than its own remedy would leave
-# a volume it could see was wrong and never fix.
-#
-# **A partial failure is undone rather than left half-applied**, and that is
-# the subtle half. `chown -R` sets the top directory even when it errors on a
-# descendant, so without the revert the guard would read the repaired top
-# directory on the next boot, conclude the volume was fixed, and never try
-# again — turning one bad boot into a permanent half-broken home whose only
-# record is a log line in a container that has since been recreated. Putting
-# the top directory back is what makes the next start retry.
-repair_home_ownership() {
-    if [ ! -d "$HOME_DIR" ]; then
-        log "no ${HOME_DIR} to check ownership of; skipping the chown"
+# Said here and not repaired: nothing in this container can become root. `id -u
+# dev` rather than `id -u`, because the passwd entry is where DEV_UID was
+# written at build time, whoever started this script.
+check_home_ownership() {
+    want="$(id -u dev 2>/dev/null):$(id -g dev 2>/dev/null)"
+    have="$(stat -c %u "$HOME_DIR" 2>/dev/null):$(stat -c %g "$HOME_DIR" 2>/dev/null)"
+    if [ "$have" = "$want" ]; then
         return
     fi
-
-    # `id -u dev` rather than `id -u`: the passwd entry is where DEV_UID was
-    # written at build time, and it is the answer even when this script was
-    # started as somebody else.
-    want_uid="$(id -u dev 2>/dev/null || echo "")"
-    want_gid="$(id -g dev 2>/dev/null || echo "")"
-    if [ -z "$want_uid" ] || [ -z "$want_gid" ]; then
-        log "cannot resolve the 'dev' account; skipping the ${HOME_DIR} chown"
-        return
-    fi
-
-    have_uid="$(stat -c %u "$HOME_DIR" 2>/dev/null || echo "")"
-    have_gid="$(stat -c %g "$HOME_DIR" 2>/dev/null || echo "")"
-    if [ "$have_uid" = "$want_uid" ] && [ "$have_gid" = "$want_gid" ]; then
-        return
-    fi
-
-    log "chown ${HOME_DIR}: owned by ${have_uid}:${have_gid}, dev is ${want_uid}:${want_gid}"
-
-    # Asked before the attempt rather than inferred from its failure, because
-    # the two failures need different words. A `chown -R` that dies part-way
-    # has changed the top directory and must be reverted or the next start
-    # reads the volume as repaired; a `chown -R` that could never run has
-    # changed nothing, so the next start retries on its own and saying
-    # otherwise sends an operator looking for damage that is not there. The
-    # second is what a `no-new-privileges` deployment gets, every boot.
-    if ! can_be_root; then
-        log "chown ${HOME_DIR}: no route to root — sudo is refused, which is" \
-            "what 'no-new-privileges' does to a container. Nothing was" \
-            "changed and the next start will try again, but nothing inside" \
-            "this container can fix it. Repair the volume from the host:" \
-            "docker run --rm --user 0:0 -v <home-volume>:/mnt <image>" \
-            "chown -R ${want_uid}:${want_gid} /mnt — which the Ansible role" \
-            "now does on every deploy."
-        return
-    fi
-
-    if as_root chown -R "${want_uid}:${want_gid}" "$HOME_DIR"; then
-        log "chown ${HOME_DIR}: done"
-        return
-    fi
-
-    log "chown ${HOME_DIR}: FAILED; parts of the volume stay unwritable by dev"
-    if [ -n "$have_uid" ] && [ -n "$have_gid" ] \
-        && as_root chown "${have_uid}:${have_gid}" "$HOME_DIR"; then
-        log "chown ${HOME_DIR}: top directory put back, so the next start retries"
-    else
-        log "chown ${HOME_DIR}: could not put the top directory back;" \
-            "the next start will read it as repaired and not retry"
-    fi
+    log "${HOME_DIR} is owned by ${have}, dev is ${want}: dev cannot write its" \
+        "own home. Nothing in this container can change that. As root on the" \
+        "machine, run chown -R ${want} on the mountpoint of this devbox's home" \
+        "volume (docker volume inspect shows it)."
 }
 
 ensure_staging_dir() {
@@ -331,7 +239,7 @@ run_server_once() {
 }
 
 main() {
-    repair_home_ownership
+    check_home_ownership
     ensure_staging_dir
 
     if [ -z "$SOCKET" ] || [ -z "$REPOS_ROOT" ]; then

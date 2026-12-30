@@ -217,11 +217,12 @@ def build_document(config, state_dir: str | None = None) -> dict:
             # daemon healthcheck can pass, so the server here can bind in them.
             "depends_on": {DAEMON_SERVICE: {"condition": "service_healthy"}},
             "networks": [NETWORK],
-            # In Docker's default set, and `dev` has sudo: a raw packet with a
-            # made-up source address passes the egress rules, which match on
-            # the devbox subnet (#1349). The other defaults are what sudo, apt
-            # and a chown need.
-            "cap_drop": ["NET_RAW"],
+            # A build runs strangers' code on the daemon's kernel, so nothing in
+            # the box can become root (#1626), whatever the machine's daemon.json
+            # says. NET_RAW on its own would also get past the egress rules,
+            # which match on the source address (#1349).
+            "security_opt": ["no-new-privileges:true"],
+            "cap_drop": ["ALL"],
             "mem_limit": devbox.mem_limit,
             "cpus": devbox.cpus,
             "pids_limit": devbox.pids_limit,

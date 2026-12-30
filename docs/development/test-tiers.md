@@ -159,7 +159,7 @@ A control that passes with a green tier has found a test that cannot fail.
 | Name | Breaks |
 | --- | --- |
 | `amd64` | The first two images and the `devbox` group, built for that platform |
-| `devbox` | The eleven devbox controls below |
+| `devbox` | The ten devbox controls below |
 | `run-contract` | Each line of the container's run contract in the compose file, one at a time |
 | `secrets` | The rule that no credential is in a container's settings: one is passed through `environment:`, where `docker inspect` shows it |
 | `rendered-config` | The rule that the entrypoint leaves the operator's config as it is: this one appends to the file |
@@ -176,7 +176,7 @@ A control that passes with a green tier has found a test that cannot fail.
 
 The script's header says more about each.
 
-The devbox needs eleven because its tests assert separate things, and no single broken image reaches all of them:
+The devbox needs ten because its tests assert separate things, and no single broken image reaches all of them:
 
 | Control | Turns red | Why it is separate |
 | --- | --- | --- |
@@ -188,7 +188,6 @@ The devbox needs eleven because its tests assert separate things, and no single 
 | `Dockerfile.devbox-home-owned-by-a-stranger` | `test_the_home_directory_belongs_to_the_dev_account` | The build argument moves the account and its directory together, and leaves this test green |
 | `Dockerfile.devbox-stale-exec-protocol` | The exec protocol's byte comparison | The second file that `scripts/sync-devbox-lib.sh` copies |
 | `Dockerfile.devbox-no-exec-server` | `test_the_exec_server_is_installed_and_executable` and both start assertions | The supervisor runs and nothing listens |
-| `Dockerfile.devbox-no-home-repair` | `test_the_supervisor_repairs_a_home_directory_with_the_wrong_owner` | The transport works and only the repair is missing |
 | `Dockerfile.devbox-restart-respawns` | `test_a_restart_request_stops_the_supervisor` | The supervisor reads the restart status wrongly and starts the server again |
 | `Dockerfile.devbox-workspace-present` | `test_the_image_has_no_workspace_directory` | An assertion that something is absent passes on any image that never had it |
 

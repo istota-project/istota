@@ -57,6 +57,16 @@ Memory is in bytes, and `cpu.max` of `200000 100000` means 2 CPUs.
 - **Decide first whether the work fits.** Compiling a browser or an LLVM, training or running a large model, loading a dataset bigger than the memory, and downloading one bigger than the disk limit do not. There is no GPU and no Docker in the box either. Say so and offer a smaller way (a prebuilt package, a sample, a stream) rather than starting it.
 - **Out of memory is `exit_code: 137`, or `Killed` in `stderr`**, when you did not hit `--timeout`. `grep oom_kill /sys/fs/cgroup/memory.events` counts the kills since the container started. `fork: Resource temporarily unavailable` is the process limit. The same command fails the same way again: run it with fewer workers or less data, or tell the user that the box is too small and that the operator can raise `mem_limit`, `cpus` and `pids_limit` in `[devbox]`.
 
+## Installing things
+
+**You are not root in there and cannot become root.** There is no `sudo`, and `apt install` fails with "Permission denied". `pip install --user`, `npm install -g`, `uv`, `go` and `cargo` install under `/home/dev` or in a project and work as usual, so look there first. For a program that exists only as a Debian package, unpack it instead of installing it:
+
+```bash
+istota-skill devbox exec 'mkdir -p ~/apt/lists/partial ~/apt/root && cd ~/apt && apt="apt-get -q -o Dir::State::lists=$HOME/apt/lists" && $apt update && $apt download tree && dpkg -x tree_*.deb root && root/usr/bin/tree --version'
+```
+
+That fetches the one package and none of its dependencies: name those in `download` too, and set `LD_LIBRARY_PATH` to their directory under `~/apt/root/usr/lib`. A package that needs its install scripts or a system service does not work this way. Then tell the user that the operator has to add it to the devbox image.
+
 ## What works inside the devbox
 
 This skill appears only where an operator has configured a devbox container for you, one per user.
@@ -111,4 +121,4 @@ Where a token is provided at all, it enters the container, and any process there
 - Reading a file that's already in your workspace → use `Read` directly.
 - Calling an HTTP API → use `Bash` with `curl` (works in the main sandbox via the CONNECT proxy).
 - Running a one-line `python -c '...'` → main sandbox has Python; only reach for the devbox when you need extra packages or freedom.
-- Network diagnostics needing raw sockets, such as `tcpdump`, `mtr` and an `nmap` SYN scan. The container does not hold `CAP_NET_RAW`, so those do not work, with `sudo` either. Tools that use ordinary sockets (`dig`, `curl`, `nc`, `openssl s_client`) are unaffected.
+- Network diagnostics needing raw sockets, such as `tcpdump`, `mtr` and an `nmap` SYN scan. The container does not hold `CAP_NET_RAW`, so those do not work. Tools that use ordinary sockets (`dig`, `curl`, `nc`, `openssl s_client`) are unaffected.

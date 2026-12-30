@@ -152,14 +152,15 @@ An install can read chosen websites through a VPN, so that they see the VPN's ad
 A [devbox](../reference/stack.md#devboxes) is a container where one user's builds and tests run. A build runs code that strangers published, and needs hosts that nobody can list in advance. So the devbox is open where the sandbox is closed, and is kept apart in other ways.
 
 - **It is one user's.** It holds that user's repositories, home and sockets, and no one else's. The network list does not apply in it, so only tasks that may use the developer skill reach it, and a job with limited access needs its owner's approval.
-- **It is not a limit on the model.** The model can be root in there and run anything.
+- **It is not a limit on what the model runs.** The model can run any program in there, but not as root.
+- **Nothing in it can become root.** The container has no capabilities, and a program cannot gain rights when it starts. That closes the easiest ways out of a container. It still shares the machine's kernel with everything else, so a hole in the kernel is a way out. Install kernel updates, and restart the machine when one asks for it.
 - **It has no forge credentials** unless you list the user. Then any code in that box can read the tokens of that user's own Git accounts. The tokens' own rights are the only limit left, so give them few.
 - **It cannot ask for containers.** Nothing in Istota can talk to Docker, and no task sees its socket.
-- **It has open access to the internet.** A firewall on the machine drops what it sends to private networks, cloud metadata and the machine itself. Treat those rules as a limit on ordinary programs, not on a determined attacker who is root in the container.
+- **It has open access to the internet.** A firewall on the machine drops what it sends to private networks, cloud metadata and the machine itself.
 - **Its memory and processor limits are the container's**, for all of that user's tasks together. One runaway build can take another of the same user's tasks down, and not another user's.
-- **Its disk limits are for accidents.** A command that fills the disk is stopped, but root in the container can switch that off.
+- **Its disk limits are for accidents.** A command that fills the disk is stopped, but a program can stop the server that does it.
 
-The box's root can also replace the program that answers Istota there. That gains little: the daemon uses one fixed path and nothing else in that directory, the directory belongs to that same user, and a server that does not answer is given up on.
+A program in the box can also take the place of the one that answers Istota there. That gains little: the daemon uses one fixed path and nothing else in that directory, the directory belongs to that same user, and a server that does not answer is given up on.
 
 ## The local VM
 
@@ -252,7 +253,7 @@ These risks remain on an install that is set up as intended:
 - A scheduled job that can write its owner's `CRON.md` can put what it holds into the text of a new public job, which may then send it anywhere. `[security] scheduled_job_max_unapproved = "limited"` closes that way. It does not close the next: rewriting a job that already has a host or a skill approved keeps that approval.
 - Users of one install share a browser container, and an escape from Chrome reaches all of their signed-in sites.
 - With a VPN for web reads, its sites see the server's own address while the VPN is suspended, unless you choose to block those reads.
-- A devbox is root and open internet for whatever a build runs, Istota's own public address included. Its firewall stops ordinary programs only.
+- A devbox is open internet for whatever a build runs, Istota's own public address included.
 - The daemon itself reads all users' data, and so can any skill plugin you add. The limits here are on what the model can make it do.
 - Admins of an install, and anyone with root on its machine, can read everything on it. On a Mac, that is any program that runs as you.
 - Whoever holds the release key, or can push to `main` on an install that follows it, can run code on the machine.

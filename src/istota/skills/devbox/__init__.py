@@ -866,8 +866,9 @@ def cmd_reset(args) -> dict:
     if result["not_removed"]:
         result["note"] = (
             f"{result['not_removed']} entr{'y' if result['not_removed'] == 1 else 'ies'} "
-            "in /home/dev could not be removed (owned by root, and sudo was "
-            "refused); the box restarted anyway"
+            "in /home/dev could not be removed, most likely because another "
+            "user owns them; the operator can remove them on the machine. The "
+            "box restarted anyway"
         )
     return result
 

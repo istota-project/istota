@@ -4,7 +4,7 @@ sidebar_label: Run devboxes
 
 # How to run devboxes
 
-This guide shows you how to give a user a devbox, a Linux container of their own where the bot installs packages and builds projects, and how to take it away again.
+This guide shows you how to give a user a devbox, a Linux container of their own where the bot builds and tests projects, and how to take it away again.
 
 ## Before you start
 
@@ -72,6 +72,17 @@ A command in a devbox is stopped when the user's home volume and repositories pa
 2. Run the same `update` as when you [gave the user the devbox](#give-a-user-a-devbox). It starts the devboxes again, which ends what runs in them.
 
 Lowering a limit deletes nothing. A user who is over it can still run commands that free space.
+
+## If files in a devbox belong to root
+
+Nothing in a devbox can become root. Older releases allowed `sudo` there, so files from that time can belong to root. A build then fails with "Permission denied", or the bot says after a reset that some entries could not be removed. Give the files back to the devbox once:
+
+```bash
+home=$(sudo docker volume inspect -f '{{ .Mountpoint }}' istota_devbox-home-alice)
+sudo chown -R 10001:10001 "$home" /srv/app/istota/data/repos/alice
+```
+
+On a Mac, run this in the VM's shell, `istota-stack shell`.
 
 ## If the network range is taken
 
