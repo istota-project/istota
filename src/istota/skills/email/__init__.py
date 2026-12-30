@@ -4697,14 +4697,13 @@ def _sender_for(account: Account):
     )
 
 
-def _sender_from(account: Account, args, recipients: list[str], *, orig: "Email | None" = None):
-    """The `Sender` of a mail to ``recipients``: from the address ``--from``
-    names, else the one `ownership.default_sender` gives. ``orig`` is the mail
-    a reply answers.
+def _sender_from(account: Account, args):
+    """The `Sender` of a mail: from the address ``--from`` names, else the
+    bot's.
 
-    A mail written ``--as-user`` leaves from their address whoever it is for,
-    and from the bot's where they have none. The send seam checks what comes
-    out and writes the name.
+    A mail written ``--as-user`` leaves from the user's address, and from the
+    bot's where they have none. The send seam checks what comes out, writes the
+    name and says where answers go.
     """
     named, as_user = getattr(args, "send_from", None), getattr(args, "as_user", False)
     sender = _sender_for(account)
@@ -4720,6 +4719,8 @@ def _sender_from(account: Account, args, recipients: list[str], *, orig: "Email 
         named = named.strip()
         bot = (sender.from_addr or "").lower()
         return sender if named.lower() == bot else replace(sender, from_addr=named)
+    if not as_user:
+        return sender
     try:
         app_config, user_id = _scope_context()
     except Exception:  # noqa: BLE001 - the gate reads both again and refuses the send itself
@@ -4727,17 +4728,10 @@ def _sender_from(account: Account, args, recipients: list[str], *, orig: "Email 
     if app_config.email.send_as == "off":
         return sender
     from ... import db
-    from ...mail.ownership import classify_recipient, default_sender, user_address
+    from ...mail.ownership import user_address
 
     with db.get_db(app_config.db_path) as conn:
-        if as_user:
-            address = user_address(app_config, conn, user_id)
-        else:
-            answered = None
-            if orig is not None:
-                recipient = classify_recipient(app_config, conn, orig)
-                answered = (recipient.address if recipient else None, [*orig.to, *orig.cc])
-            address = default_sender(app_config, conn, user_id, recipients, answered=answered)
+        address = user_address(app_config, conn, user_id)
     return replace(sender, from_addr=address) if address else sender
 
 
@@ -4784,7 +4778,7 @@ def cmd_send(args):
     args.resolved_account = account
     cc = _split_csv(getattr(args, "cc", None))
     bcc = _split_csv(getattr(args, "bcc", None))
-    sender = _sender_from(account, args, [args.to, *cc, *bcc])
+    sender = _sender_from(account, args)
     body = _read_body(args)
     content_type = "html" if args.html else "plain"
     # Already resolved, and narrowed to what the user owns: `--attach` is
@@ -4906,7 +4900,7 @@ def cmd_reply(args):
     # An IMAP account's reply has no thread key (no server-assigned thread),
     # so only trust clears it under `outside_threads`; Gmail's is its thread.
     result = _deliver_user_mail(
-        _sender_from(account, args, [to_addr, *cc], orig=orig),
+        _sender_from(account, args),
         mail, replying_to=orig if account.is_bot else None,
     )
     if isinstance(result, dict):
@@ -4993,7 +4987,7 @@ def cmd_forward(args):
         attachments=tuple(Path(a) for a in attachments),
         gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
     )
-    sender = _sender_from(account, args, [args.to, *cc, *bcc])
+    sender = _sender_from(account, args)
     result = _deliver_user_mail(sender, mail)
     if isinstance(result, dict):
         return result
@@ -5414,8 +5408,8 @@ def _run_watch(args) -> None:
 def _add_sender(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--from", dest="send_from", metavar="ADDRESS",
-        help="Send from this address instead of the usual one: the user's own at the "
-             "bot's domain, one of their aliases, or the bot's",
+        help="Send from this address instead of the bot's: one of the user's aliases, or "
+             "with --as-user their own at the bot's domain",
     )
     p.add_argument(
         "--as-user", action="store_true",

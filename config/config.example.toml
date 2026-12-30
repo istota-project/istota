@@ -1969,6 +1969,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 
 [users.alice]
 display_name = "Alice"
+# full_name = "Alice Example"  # on mail written as the user; unset uses display_name
 # show_nav_unread_badges = false  # unread counts beside Chat, Briefings and Feeds; saved profile wins
 # chat_read_on_view = true  # rows seen in web chat's All, Unread and Starred mark them read; saved profile wins
 email_addresses = ["alice@example.com", "alice.work@company.com"]

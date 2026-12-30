@@ -8467,6 +8467,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
   if (!row) return undefined;
   const profile = (mockAdminUserProfiles[userId] ??= {
     display_name: row.display_name,
+    full_name: '',
     timezone: 'Europe/Warsaw',
     email_addresses: row.identity ? [row.identity.email] : [],
     trusted_email_senders: [],

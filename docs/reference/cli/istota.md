@@ -218,6 +218,7 @@ Only the options you give are written. A repeatable option replaces the stored l
 | Option | Sets |
 |---|---|
 | `--display-name NAME` | The name the bot uses |
+| `--full-name NAME` | The name on mail written as the user. Empty uses the display name |
 | `--tz ZONE`, `--timezone ZONE` | The time zone, such as `Europe/Berlin`. Unset is read as UTC |
 | `--timezone-follow-location`, `--no-timezone-follow-location` | Whether the time zone follows the user's position once they settle somewhere else. Off by default; needs the location module |
 | `--language TAG` | The language of Istota's own messages, such as `pl` or `pt-BR`. `''` is English. See [Languages](../languages.md) |

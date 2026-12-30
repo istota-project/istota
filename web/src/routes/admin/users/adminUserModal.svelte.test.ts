@@ -111,13 +111,23 @@ beforeEach(() => {
 
 describe('the admin user editor', () => {
   it('loads the user and sends only the changed keys on save', async () => {
-    const { dialog, onChanged, onClose } = await open();
+    const { dialog, onChanged, onClose } = await open(
+      detail({ profile: { ...detail().profile, full_name: '' } }),
+    );
     expect(api.getAdminUser).toHaveBeenCalledWith('bob');
-    const name = within(dialog).getByRole('textbox', { name: /Display name/ });
-    await fireEvent.input(name, { target: { value: 'Robert' } });
+    for (const [label, value] of [
+      [/Display name/, 'Robert'],
+      [/Full name/, 'Robert Example'],
+    ] as const) {
+      const name = within(dialog).getByRole('textbox', { name: label });
+      await fireEvent.input(name, { target: { value } });
+    }
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
-      expect(api.updateAdminUser).toHaveBeenCalledWith('bob', { display_name: 'Robert' }),
+      expect(api.updateAdminUser).toHaveBeenCalledWith('bob', {
+        display_name: 'Robert',
+        full_name: 'Robert Example',
+      }),
     );
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onChanged).toHaveBeenCalled();
