@@ -4350,11 +4350,16 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
     # Ways to reach the bot outside the web UI. Surfaced so the dashboard can
     # tell the user their actual plus-address rather than a generic "you can
     # email me"; null/false when the surface isn't deployed.
-    contact = {"email": None, "talk": False}
+    contact = {"email": None, "talk": False, "shared_address": None, "bot_address": None}
     if _config:
+        from istota.mail.ownership import shared_mail_address  # noqa: PLC0415
         from istota.mail.support import per_user_address  # noqa: PLC0415
         contact["email"] = per_user_address(_config, username)
         contact["talk"] = bool(_config.talk.enabled and _config.nextcloud.url)
+        contact["shared_address"] = shared_mail_address(_config.email)
+        # The address a briefing of an admin's reads beside the shared one.
+        if _config.email.enabled and _config.is_admin(username):
+            contact["bot_address"] = _config.email.bot_email or None
     return {
         "username": username,
         "display_name": user.get("display_name", username),

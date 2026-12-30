@@ -43,7 +43,7 @@ def econf():
 def skill_env(monkeypatch, tmp_path):
     dbp = tmp_path / "istota.db"
     db.init_db(dbp)
-    cfg = Config()
+    cfg = Config(admin_users={"alice"})
     cfg.db_path = dbp
     # The outbound approval gate runs for real on `send` / `reply`, and the
     # default floor (`untrusted`) would hold every recipient below. These are

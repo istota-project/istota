@@ -8,7 +8,7 @@ it at save and at gather. Accounts are named by id rather than address:
   ``mine`` scope (plus-address, the user's own sender addresses, replies in
   their threads). The server-side criteria only narrow the fetch; the
   ownership filter decides what is returned. Fails closed without the
-  framework DB, as the shared-pool ``email`` source does.
+  framework DB, as the ``email`` source does.
 - ``google``: the user's Gmail inbox through their Google Workspace
   connection, read only with a ``gmail`` grant.
 - ``imap:<id>``: one of the user's connected mail accounts (`mail.accounts`).

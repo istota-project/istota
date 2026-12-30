@@ -42,6 +42,7 @@
     fileOptions?: string[];
     calendarOptions?: SelectOption[];
     emailAccounts?: EmailAccount[];
+    newsletterAddresses?: string[];
     onSave: (payload: BriefingBlockSave) => Promise<void>;
     onCancel: () => void;
   }
@@ -62,6 +63,7 @@
     fileOptions = [],
     calendarOptions = [],
     emailAccounts = [],
+    newsletterAddresses,
     onSave,
     onCancel,
   }: Props = $props();
@@ -200,6 +202,7 @@
       {fileOptions}
       {calendarOptions}
       {emailAccounts}
+      {newsletterAddresses}
     />
     {#if feedsFailed && sourceKinds.includes('rss')}
       <p class="caption">Feeds could not be loaded, so a feed source cannot be added.</p>

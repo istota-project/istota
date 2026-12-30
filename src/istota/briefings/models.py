@@ -313,8 +313,8 @@ def validate_shared_block_payload(payload: dict, *, stored_cron: str | None = No
     }
 
 
-# `email` is the shared newsletter pool: unowned mail only, read under no user's
-# identity, so it is public to the installation rather than personal.
+# `email` is mail to the shared address, which every user can read anyway, so it
+# is public to the installation rather than personal.
 GROUP_SOURCE_KINDS = frozenset({
     "browse", "markets", "email", "group_memory", "group_file", "shared_block",
     "personal_file", "personal_calendar",

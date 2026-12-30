@@ -107,7 +107,8 @@ class Mailbox:
         with (db.get_db(self.config.db_path) as conn,
               patch.object(skill, "list_emails", return_value=[e for e, _ in self.mails]),
               patch.object(skill, "fetch_emails_full", return_value=[m for _, m in self.mails])):
-            ctx = SourceContext(user_id=user, app_config=self.config, conn=conn)
+            ctx = SourceContext(
+                user_id=user, app_config=self.config, conn=conn, reads_bot_mail=True)
             return [item["subject"] for item in source.resolve({}, ctx).items]
 
 
@@ -123,8 +124,8 @@ def _owner(config, email):
 
 def _nobody_reads(config, email):
     owner = _owner(config, email)
-    return not any(owner_in_scope(owner, scope, user)
-                   for scope in ("mine", "shared", "all") for user in config.users)
+    return not any(owner_in_scope(owner, scope, user, reads_bot_mail=True)
+                   for scope in ("mine", "shared", "bot", "all") for user in config.users)
 
 
 def _start_thread(box):
@@ -389,14 +390,15 @@ class TestARemovedAccount:
 
 
 class TestMailThatNeverHadAnOwner:
-    def test_a_strangers_mail_to_the_bare_address_is_shared(self, config, box):
+    def test_a_strangers_mail_to_the_bare_address_is_the_admins(self, config, box):
+        config.admin_users = {"alice"}
         news = box.deliver(sender=STRANGER, mid="<n@elsewhere.example>", subject="News")
         box.deliver(sender=STRANGER, mid="<n2@elsewhere.example>",
                     refs="<n@elsewhere.example> <unseen@elsewhere.example>", subject="Re: News")
 
-        assert box.listed("bob") == box.listed("alice") == ["News", "Re: News"]
+        assert (box.listed("alice"), box.listed("bob")) == (["News", "Re: News"], [])
         assert box.briefing() == ["News", "Re: News"]
-        assert box.reads("bob", news)
+        assert (box.reads("alice", news), box.reads("bob", news)) == (True, False)
 
 
 class TestIdsTheSenderWrote:
@@ -414,7 +416,7 @@ class TestIdsTheSenderWrote:
         assert [_owner(config, mail) for _, mail in box.mails[:2]] == ["alice", "alice"]
         assert _owner(config, later) == "alice"
 
-    def test_a_known_id_hides_no_shared_mail(self, config, box):
+    def test_a_known_id_hides_no_unowned_mail(self, config, box):
         news = box.deliver(sender=STRANGER, mid="<n@elsewhere.example>", subject="News")
         box.deliver(sender=STRANGER, to=("bot+bob@example.com",),
                     mid="<n@elsewhere.example>", subject="taken")

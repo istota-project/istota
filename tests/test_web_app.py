@@ -237,6 +237,20 @@ class TestCallbackRoute:
         await client.get("/istota/callback", follow_redirects=False)
         assert (await client.get("/istota/api/me")).json()["contact"]["email"] == address
 
+    @pytest.mark.parametrize("admin", [True, False])
+    async def test_the_contact_card_has_the_addresses_a_briefing_reads(self, client, app, config, admin):
+        import istota.webui.app as mod
+
+        config.email.enabled = True
+        config.email.bot_email = "istota@bot.example.com"
+        config.email.shared_address = "shared"
+        config.admin_users = {"alice" if admin else "somebody"}
+        mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": "alice"})
+        await client.get("/istota/callback", follow_redirects=False)
+        contact = (await client.get("/istota/api/me")).json()["contact"]
+        assert contact["shared_address"] == "istota+shared@bot.example.com"
+        assert contact["bot_address"] == ("istota@bot.example.com" if admin else None)
+
     async def test_callback_unknown_user_is_sent_to_the_error_page(self, client, app):
         import istota.webui.app as mod
 

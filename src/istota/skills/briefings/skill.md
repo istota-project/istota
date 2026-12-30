@@ -71,7 +71,7 @@ Block and source ids stay the same across `blocks set` and `sources set`, and so
 Run `options --kind KIND` before `sources add` for any kind that names something the user has (a feed, a mail account, a shared block, a file), and use a value it returns. A source that could never read anything is refused with `invalid_source`, and `field` names the config key at fault.
 
 - **rss**: a Feeds subscription or category, `{"feed_ref": {"kind": "subscription" or "category", "value": <id>}, "limit": 10}`. The id must be one `options --kind rss` lists.
-- **email**: newsletters from the shared pool (`{"mode": "shared"}`) or from listed senders (`{"mode": "senders", "senders": ["*@example.com"]}`), with an optional `lookback_hours` up to 720.
+- **email**: newsletters sent to the shared mail address (`{"mode": "shared"}`), or those of them from listed senders (`{"mode": "senders", "senders": ["*@example.com"]}`), with an optional `lookback_hours` up to 720. An admin's own briefing also reads newsletters sent to the bot's address.
 - **my_email**: the user's own mail from one account: `{"account": "bot"}`, `"google"` or `"imap:<id>"`. Pick the account from `options --kind my_email`. An account the user may not use is refused with `mail_account_refused`. Leaving a source's stored account as it is always passes.
 - **browse**: a front page, by `{"preset": "ap"}` (`options --kind browse` lists the presets) or `{"url": "https://…"}`. Exactly one of the two.
 - **markets** / **calendar**: structured built-ins with no required keys. Use `--render-mode structured` for them.

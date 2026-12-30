@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
 import SourceConfigFields from './SourceConfigFields.svelte';
+import { newsletterAddresses } from '$lib/mail/newsletterAddresses';
 
 afterEach(cleanup);
 
@@ -36,6 +37,44 @@ describe('email sender filters', () => {
   it('names the add field without the caption', () => {
     mountSenders();
     expect(screen.getByRole('textbox', { name: 'Add a sender pattern' })).toBeTruthy();
+  });
+});
+
+describe('what an email source reads', () => {
+  const contact = {
+    email: null,
+    talk: false,
+    shared_address: 'shared@bot.example.com',
+    bot_address: 'istota@bot.example.com',
+  };
+  const mount = (addresses?: string[]) =>
+    render(SourceConfigFields, {
+      kind: 'email',
+      config: {},
+      onChange: vi.fn(),
+      newsletterAddresses: addresses,
+    });
+
+  it('names both addresses in an admin’s own briefing', () => {
+    mount(newsletterAddresses(contact, { own: true }));
+    expect(
+      screen.getByText('Reads mail sent to shared@bot.example.com and istota@bot.example.com.'),
+    ).toBeTruthy();
+  });
+
+  it('names the shared address alone where others read the briefing', () => {
+    mount(newsletterAddresses(contact, { own: false }));
+    expect(screen.getByText('Reads mail sent to shared@bot.example.com.')).toBeTruthy();
+  });
+
+  it('says that nothing arrives when there is no address to read', () => {
+    mount(newsletterAddresses({ ...contact, shared_address: null }, { own: false }));
+    expect(screen.getByText(/finds nothing: there is no shared mail address/)).toBeTruthy();
+  });
+
+  it('says nothing on a server that does not name them', () => {
+    mount(newsletterAddresses({ email: null, talk: false }, { own: true }));
+    expect(screen.queryByText(/Reads mail sent to|finds nothing/)).toBeNull();
   });
 });
 

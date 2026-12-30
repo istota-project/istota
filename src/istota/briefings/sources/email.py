@@ -1,11 +1,14 @@
-"""Email source resolver — the shared/unowned mail pool (zero-config newsletters).
+"""Email source resolver: newsletters sent to the bot's mailbox.
 
 Default ``mode="shared"``: a server-side ``date_gte`` INBOX fetch within
 ``lookback_hours`` (no fixed message cap — the prior 100-message truncation is
 gone), each message's owner resolved via
-:func:`istota.mail.ownership.resolve_email_owner`, keeping only *unowned*
-(shared-pool) mail. ``mode="senders"`` additionally narrows the shared pool to
-an fnmatch sender allowlist (for noisy shared mailboxes).
+:func:`istota.mail.ownership.resolve_email_owner`, keeping mail to the shared
+address (``[email] shared_address``) and, for an admin's own briefing
+(``ctx.reads_bot_mail``), mail to the bot's address that belongs to nobody. A
+shared block and a group briefing are read by others, so they never get the
+second. ``mode="senders"`` additionally narrows either to an fnmatch sender
+allowlist.
 
 **Fail closed**: if the framework DB can't be opened for ownership resolution,
 the source is dropped (empty) rather than risk summarizing owned mail. Bodies
@@ -86,7 +89,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         from imap_tools import AND
 
         from istota.mail.marks import is_auth_mail
-        from istota.mail.ownership import resolve_email_owner
+        from istota.mail.ownership import owner_in_scope, resolve_email_owner, shared_mail_address
         from istota.mail.support import get_email_config
         from istota.skills.email import fetch_emails_full, list_emails
         from istota.transport.email.threads import in_switched_off_thread
@@ -95,6 +98,14 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         return GatheredSource(
             kind="email", title=title,
             provenance="(email source unavailable — email deps missing)", ok=False,
+        )
+
+    if not ctx.reads_bot_mail and shared_mail_address(ctx.app_config.email) is None:
+        return GatheredSource(
+            kind="email", title=title,
+            provenance="(no newsletters — there is no shared mail address, "
+                       "which an admin sets as [email] shared_address)",
+            ok=False,
         )
 
     email_config = get_email_config(ctx.app_config)
@@ -125,8 +136,11 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
     kept = []
     for env in envelopes:
         owner = resolve_email_owner(ctx.app_config, ctx.conn, env)
-        if owner is not None:
-            continue  # owned by a configured user — never in the shared pool
+        if not any(
+            owner_in_scope(owner, scope, "", reads_bot_mail=ctx.reads_bot_mail)
+            for scope in ("shared", "bot")
+        ):
+            continue
         if is_auth_mail(ctx.conn, env):
             continue
         if in_switched_off_thread(ctx.conn, ctx.app_config, env):
@@ -140,7 +154,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
     if not kept:
         return GatheredSource(
             kind="email", title=title,
-            provenance=f"(no shared newsletters in the last {int(lookback_hours)}h)",
+            provenance=f"(no newsletters in the last {int(lookback_hours)}h)",
             ok=False, quiet=True,
         )
 

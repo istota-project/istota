@@ -13,7 +13,7 @@ section's content (not the ``{subject, body}`` briefing envelope).
 
 Only user-agnostic source kinds are allowed — ``browse`` (a frontpage is
 byte-identical for everyone), ``markets`` (same quotes for everyone), and
-``email`` (the *shared/unowned* pool). All other kinds — the personal built-ins
+``email`` (mail to the shared address). All other kinds — the personal built-ins
 (``calendar``/``todos``/``reminders``/``notes``), ``kv``/``shared_block`` (no
 chaining), and **``rss``** (which needs a real feeds user; a shared rss block
 would disseminate one person's subscriptions to everyone) — are dropped with a
@@ -92,7 +92,7 @@ def _gather_shared(config, sources: list[dict], now: datetime | None) -> list[Ga
     """Gather the block's user-agnostic sources concurrently, fail-soft.
 
     Each worker opens its own framework connection (SQLite conns aren't
-    thread-safe) so the email shared-pool resolver has DB access for ownership
+    thread-safe) so the email source has DB access for ownership
     resolution. ``SourceContext.user_id`` is the reserved system identity — none
     of the allowed kinds needs a real user.
     """

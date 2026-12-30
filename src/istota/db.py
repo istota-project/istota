@@ -262,6 +262,7 @@ class ProcessedEmail:
     # The rest: sender_match, thread_room, discarded, quiet, read_error, throttled,
     # and for no user's mail (`mail.ownership.PRIVATE_ROUTES`) alias, alias_unknown,
     # alias_revoked, alias_orphaned, alias_off, alias_throttled, reserved, own_domain, probe.
+    # `shared` is mail to `[email] shared_address`, which every user reads.
     routing_method: str | None = None
     # The namespace `email_id` counts in; the two together are the key
     # (ISSUE-250). 0 means the server never reported a UIDVALIDITY.

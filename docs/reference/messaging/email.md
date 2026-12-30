@@ -22,6 +22,16 @@ A **signup address** takes mail only while the credential it was made for exists
 
 In catch-all mode a new signup address is an alias. The same rules hold for it. It counts against `max_aliases_per_user`, and when no alias can be made the bot stores no credential. A signup address made before the mode was turned on goes on as it was.
 
+### The shared address
+
+The operator can set one address for mail that is meant for everybody, such as newsletters: [`shared_address`](../configuration/messaging.md#email). There is none until then. Users see it in Settings > Email.
+
+- Every user can read the mail sent there, by asking the bot. Any user can mark it as read or unread, and only an admin can have it deleted.
+- It never starts a task and gets no answer.
+- A delivery report sent there is not shared.
+- Shared blocks and group briefings take their newsletters from this address alone. So does a user's own briefing, and an admin's also reads mail to the bot's address that belongs to nobody.
+- When the setting is changed or removed, mail to the old address, new or already in the mailbox, is not read for anybody.
+
 ## Catch-all mode
 
 [`catchall_domain`](../configuration/messaging.md#email) turns it on. **Istota then takes all mail for the domain of `bot_email`, whoever it is for.** The only exceptions are the addresses the mail server answers itself, such as `postmaster@` and `abuse@`. So nobody else may have mail at that domain: a colleague's `anna@bot.example.com` would arrive at Istota and be thrown away. A subdomain that is only for the bot is the usual choice.
@@ -33,6 +43,7 @@ Setup and Admin > Configuration offer the mode and never turn it on by themselve
 | The bot, or a user's address | It is handled [as in the ordinary mode](#which-user-a-mail-belongs-to) |
 | An alias in use | It is stored for the alias's owner, or only counted |
 | An alias that was turned off, or an address nobody has | Ignored. `istota doctor` counts it |
+| The [shared address](#the-shared-address) | It is kept for every user to read |
 | A name in `reserved_local_parts` | Ignored. The mail server should answer these itself |
 
 Mail from a sender at the bot's own domain is ignored too, apart from the mail server's delivery reports, since nobody has a mailbox there.
@@ -119,7 +130,17 @@ In [catch-all mode](#catch-all-mode), mail from the bot's own domain and mail to
 
 **An address can come from the user's Nextcloud account.** This happens once, when Istota starts and finds a user in `config.toml` who is not in its database yet and has no address there. The address of the Nextcloud account with the same ID is then saved in the user's settings. The bot's account can read it only where it may see other accounts' addresses, and nothing is saved while Nextcloud gives no answer about a user who has no address in Istota either. An address that is another user's, or that two of these Nextcloud accounts have, is saved for nobody. The log then has a warning that names the users, and the address can be added in the settings of the user it belongs to. After that the settings alone count: a new address in Nextcloud changes nothing, and one the user removes stays removed.
 
-When a user asks the bot about its mailbox, it finds that user's mail and the mail that belongs to nobody. That is mail from a stranger to the bot's plain address. Newsletters in a briefing are taken from it too.
+Mail to the [shared address](#the-shared-address) is taken out before a sender is matched, so it starts no task whoever wrote it. An alias, a user's address or a thread that the mail names as well still decides.
+
+When a user asks the bot about its mailbox, it finds this mail:
+
+| Mail | Who can read it |
+|---|---|
+| That belongs to a user | That user |
+| To the shared address | Every user |
+| From a stranger to the bot's plain address | Admins |
+
+With one user and no admins file, that user is an admin. With several users and no admins file, nobody reads the third kind.
 
 Mail keeps the user it came in for. It stays theirs in the mailbox when they change their address or delete the thread's room, and so do later replies on that thread. Three kinds of mail are shown to nobody: mail of an account that was removed, also to an account made later with the same ID, mail to a plus address that names no user, and some delivery reports.
 
@@ -328,7 +349,7 @@ A sender can write a server's verdict into the mail themselves. The bot gets a v
 
 `pass` means that the server confirmed the domain in From (DMARC). It does not say which person there wrote the mail, nor that the domain is the one you think of. `fail`, `none` and `misaligned` mean that the domain was not confirmed. Other words mostly mean that the header gives no clear answer, and a note says so. Real mail can end there too, when it was forwarded or its domain has no DMARC policy.
 
-The headers of a mail that belongs to nobody can name the address it was delivered to, and every user can read such mail. A job that [answers one message](#watching-an-account) as a correspondent has neither option.
+The headers of a mail that belongs to nobody can name the address it was delivered to, and admins can read such mail. A job that [answers one message](#watching-an-account) as a correspondent has neither option.
 
 ## Mail the bot does not read
 
@@ -398,6 +419,7 @@ Stored mail stays in the mailbox, and the user can ask the bot to read it.
 | `email.sender_flags` | A user trusts a pattern, and flags are off |
 | `email.answer_unknown_senders_auth` | A user answers strangers, and flags are off |
 | `email.catch_all_trust` | A user trusts everybody |
+| `email.shared_address` | The shared address cannot be used, or a shared block or group briefing reads mail and there is none |
 | `email.alias_config` | In catch-all mode, something around it is not in place: where the domain's mail goes, a user ID or address that cannot work there, or a setting that is read as off |
 | `email.alias_recipient_header` | In catch-all mode, the last mails to aliases named them only in To or Cc |
 | `email.alias_volume` | In catch-all mode, an alias went over its hourly limit, or 1,000 mails in a day went to addresses not in use |

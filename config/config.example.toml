@@ -510,6 +510,12 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # message as Return-Path. "full" sends as it there too, which the mail server
 # has to allow. Needs catchall_domain. `istota email probe` says what works.
 # send_as = "off"
+# The part before the @ of an address whose mail every user can read, for the
+# newsletters of shared blocks and group briefings: "shared" is
+# istota+shared@example.com, and shared@ the domain with catchall_domain. Mail
+# there starts no task. Without it, mail to bot_email that belongs to no user is
+# read by admins only and nothing is for everybody.
+# shared_address = ""
 # imap_timeout_seconds = 30  # socket timeout for IMAP connections (fail fast on a dead host)
 # "tls" (implicit) or "starttls". Blank infers from the port: 993 and 465 are
 # implicit TLS, anything else STARTTLS. Every mode verifies the certificate; a

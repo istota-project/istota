@@ -38,6 +38,7 @@
 
   // Null on an install with no mailbox, which has no such address.
   const botAddress = $derived(identity.user.contact?.email ?? null);
+  const sharedAddress = $derived(identity.user.contact?.shared_address ?? null);
   const ownAddresses = $derived(profile?.email_addresses ?? []);
 
   // Sending mail. `''` is bits-ui's "nothing picked", so unset gets a key of
@@ -146,6 +147,15 @@
         {:else}
           Istota does not know your own address yet. <a href="{base}/settings">Add it</a>
         {/if}
+      </p>
+    </Card>
+  {/if}
+
+  {#if sharedAddress}
+    <Card title="Shared address">
+      <CopyField label="Address" value={sharedAddress} />
+      <p class="caption">
+        For newsletters. Every user can read the mail sent here, and Istota does not answer it.
       </p>
     </Card>
   {/if}

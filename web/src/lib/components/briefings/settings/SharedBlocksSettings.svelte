@@ -42,7 +42,10 @@
   import ScheduleText from './ScheduleText.svelte';
   import { uniqueName } from './briefingSettings';
 
-  let { browseOptions }: { browseOptions: SelectOption[] } = $props();
+  let {
+    browseOptions,
+    newsletterAddresses,
+  }: { browseOptions: SelectOption[]; newsletterAddresses?: string[] } = $props();
 
   // --- Admin: shared blocks (generated once globally, read by any user) ---
   type SharedDraft = {
@@ -477,7 +480,12 @@
           <TextArea rows={16} bind:value={draft.directive} />
         </Field>
       {:else}
-        <SourceList bind:sources={draft.sources} kinds={sharedAllowedKinds} {browseOptions} />
+        <SourceList
+          bind:sources={draft.sources}
+          kinds={sharedAllowedKinds}
+          {browseOptions}
+          {newsletterAddresses}
+        />
         {#if draft.render_mode === 'synthesis'}
           <Field label="Instructions" hint="How to treat the sources. Optional.">
             <TextArea rows={3} bind:value={draft.directive} />

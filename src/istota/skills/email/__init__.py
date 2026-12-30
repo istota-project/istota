@@ -63,7 +63,7 @@ logger = logging.getLogger("istota.skills.email")
 _DEFAULT_FOLDER = "INBOX"
 # Where the bot box keeps a copy of what it sent. A connected account names its own.
 BOT_SENT_FOLDER = "Sent Items"
-_SCOPES = ("mine", "shared", "all")
+_SCOPES = ("mine", "shared", "bot", "all")
 
 # Most messages one retention sweep will remove. `run_cleanup_checks` calls the
 # sweep synchronously on the scheduler's dispatch loop, so its wall clock is
@@ -2020,6 +2020,8 @@ ACCOUNT_REASONS = (
     "mail_accounts_disabled", "folder_not_found", "folder_not_supported",
     "gmail_not_connected", "gmail_not_granted_to_task", "gmail_read_only",
     "reconnect_needed",
+    # Mail to the bot's address that is nobody's, or deleting what everybody reads.
+    "admin_only", "no_shared_address",
     # A Gmail call that failed (`mail.gmail_api.GmailError`, its `reconnect`
     # read as `reconnect_needed`).
     "gmail_refused", "not_found", "message_too_large", "gmail_unavailable",
@@ -2470,7 +2472,39 @@ def _reading(args, *, purpose: str = "read", changes: bool = False) -> tuple[Acc
     if posture and trigger is not None and trigger["kind"] == "imap" and account.config:
         account.config = replace(account.config, expected_uidvalidity=trigger["uidvalidity"])
     args.resolved_account = account
-    return account, getattr(args, "scope", None) or "all", _folder_arg(args, account)
+    scope = getattr(args, "scope", None) or "all"
+    if account.is_bot and scope == "bot":
+        _require_bot_mail_reader()
+    if account.is_bot and scope == "shared":
+        _require_shared_address()
+    return account, scope, _folder_arg(args, account)
+
+
+def _require_bot_mail_reader() -> None:
+    from istota.mail.ownership import reads_bot_mail
+
+    app_config, user_id = _scope_context()
+    with _scope_conn(app_config) as conn:
+        # Without a database the verb says so itself.
+        if conn is not None and not reads_bot_mail(app_config, conn, user_id):
+            raise AccountError(
+                "admin_only",
+                "--scope bot is mail sent to the bot's own address that belongs "
+                "to nobody, which only an admin can read. Use --scope shared for "
+                "the mail everybody can read.",
+            )
+
+
+def _require_shared_address() -> None:
+    from istota.mail.ownership import shared_mail_address
+
+    if shared_mail_address(_scope_context()[0].email) is None:
+        raise AccountError(
+            "no_shared_address",
+            "--scope shared is mail sent to the shared address, and this install "
+            "has none. An admin sets it as [email] shared_address. Mail to the "
+            "bot's own address that belongs to nobody is --scope bot.",
+        )
 
 
 def _refuse_account(args, verb: str) -> None:
@@ -2709,19 +2743,20 @@ def _shown(fetch, limit: int | None, withheld) -> list:
 
 
 def _scope_filter(app_config, user_id, scope, conn, items):
-    """Keep only items owned by ``user_id`` (mine) / nobody (shared) / both (all).
+    """Keep only the items of ``scope`` (`ownership.owner_in_scope`).
 
     Mail owned by another user is dropped in every scope, and so is mail on a
     thread the bot is switched off in (#1377) and Istota's own auth mail.
     ``items`` may be EmailEnvelope or Email — both duck-type for ownership
     resolution.
     """
-    from istota.mail.ownership import owner_in_scope, resolve_email_owner
+    from istota.mail.ownership import owner_in_scope, reads_bot_mail, resolve_email_owner
     from istota.transport.email.threads import in_switched_off_thread
+    bot_mail = reads_bot_mail(app_config, conn, user_id)
     kept = []
     for item in items:
         owner = resolve_email_owner(app_config, conn, item)
-        if not owner_in_scope(owner, scope, user_id):
+        if not owner_in_scope(owner, scope, user_id, reads_bot_mail=bot_mail):
             continue
         if is_auth_mail(conn, item) or in_switched_off_thread(conn, app_config, item):
             continue
@@ -2732,8 +2767,8 @@ def _scope_filter(app_config, user_id, scope, conn, items):
 def _threads_left_out(conn, user_id: str, scope: str) -> dict:
     """What a listing did not cover because the bot is switched off there."""
     from istota.transport.email.threads import switched_off_threads
-    # A thread room's mail is its host's, so `shared` never holds any.
-    tokens = switched_off_threads(conn, user_id) if scope != "shared" else []
+    # A thread room's mail is its host's, so neither of the others holds any.
+    tokens = switched_off_threads(conn, user_id) if scope in ("mine", "all") else []
     if not tokens:
         return {}
     return {
@@ -2849,6 +2884,23 @@ def _mine_bare_terms(app_config, user_id):
     return terms
 
 
+def _shared_criteria(app_config):
+    """Server-side criteria for mail that names the shared address, or None.
+    As with `_mine_criteria`, the client-side filter decides."""
+    from istota.mail.ownership import shared_mail_address
+
+    email = app_config.email
+    address = shared_mail_address(email)
+    if address is None:
+        return None
+    plus = f"{email.bot_local_part}+{email.shared_address}@{email.bot_domain}"
+    terms = []
+    for spelling in dict.fromkeys((address, plus)):
+        terms += [AND(to=spelling), AND(cc=spelling)]
+        terms += [AND(header=H(name, spelling)) for name in email.alias.recipient_headers]
+    return _any_of(terms[:_MAX_ANY_OF_TERMS])
+
+
 def _any_of(terms):
     """Search criteria matching any of ``terms``.
 
@@ -2880,7 +2932,7 @@ def _mine_criteria(app_config, email_config, user_id, conn=None):
     ``--scope mine`` is pushed down to the server so a shared box whose newest N
     messages are other users' traffic doesn't truncate the caller's mail out of
     the window before the client-side ownership filter even sees it. Each of the
-    ownership routes gets a term: ``TO bot+<user>@…`` for the plus arm, the
+    ownership routes gets a term: ``bot+<user>@…`` in To and Cc for the plus arm, the
     bare address in catch-all mode (see ``_mine_bare_terms``), ``FROM <each of
     the user's addresses>`` for the sender arm, and a capped set of ``HEADER
     References/In-Reply-To <id>`` for the thread and thread-room arms (see
@@ -2896,7 +2948,8 @@ def _mine_criteria(app_config, email_config, user_id, conn=None):
     bot = email_config.bot_email or ""
     if bot and "@" in bot:
         local, domain = bot.split("@", 1)
-        terms.append(AND(to=f"{local}+{user_id}@{domain}"))
+        plus = f"{local}+{user_id}@{domain}"
+        terms += [AND(to=plus), AND(cc=plus)]
     terms.extend(_mine_bare_terms(app_config, user_id))
     uc = app_config.users.get(user_id)
     for addr in (uc.email_addresses if uc else []):
@@ -3231,14 +3284,15 @@ def cmd_list(args):
         if conn is None:
             return _ownership_unavailable_error()
 
-        # For --scope mine, push the ownership down to the server so the fetch
-        # window isn't dominated by other users' / stranger mail on the shared box.
-        mine_crit = (
-            _mine_criteria(app_config, email_config, user_id, conn=conn)
-            if scope == "mine" else None
-        )
-        if mine_crit is not None:
-            criteria = AND(mine_crit, **crit_terms) if crit_terms else mine_crit
+        # Push the ownership down to the server where it can be searched for, so
+        # the fetch window isn't dominated by other mail on the same box.
+        scope_crit = None
+        if scope == "mine":
+            scope_crit = _mine_criteria(app_config, email_config, user_id, conn=conn)
+        elif scope == "shared":
+            scope_crit = _shared_criteria(app_config)
+        if scope_crit is not None:
+            criteria = AND(scope_crit, **crit_terms) if crit_terms else scope_crit
         else:
             criteria = AND(**crit_terms) if crit_terms else None
 
@@ -3269,10 +3323,12 @@ def _read_scoped(app_config, user_id, scope, email_config, email_id, folder=_DEF
     with _scope_conn(app_config) as conn:
         if conn is None:
             return None, _ownership_unavailable_error()
-        from istota.mail.ownership import owner_in_scope, resolve_email_owner
+        from istota.mail.ownership import owner_in_scope, reads_bot_mail, resolve_email_owner
         from istota.transport.email.threads import in_switched_off_thread
         owner = resolve_email_owner(app_config, conn, email)
-        if not owner_in_scope(owner, scope, user_id):
+        if not owner_in_scope(
+            owner, scope, user_id, reads_bot_mail=reads_bot_mail(app_config, conn, user_id),
+        ):
             # Never reveal that another user's mail exists.
             return None, {"status": "not_found", "id": email_id}
         if shows_text and is_auth_mail(conn, email):
@@ -4989,7 +5045,7 @@ def cmd_mark(args):
     account, _, folder = _reading(args, changes=True)
     if account.is_bot:
         app_config, user_id = _scope_context()
-        # Only act on mail you can read (yours or shared) — never another user's.
+        # Only act on mail you can read — never another user's.
         _, err = _read_scoped(app_config, user_id, "all", account.config, args.id,
                               folder=folder, shows_text=False)
         if err is not None:
@@ -4999,6 +5055,26 @@ def cmd_mark(args):
     mark_email(args.id, args.action, folder=folder, config=account.config)
     return {"status": "ok", "id": args.id, "action": args.action,
             "account": account.slug, "folder": folder}
+
+
+def _shared_delete_refusal(app_config, user_id, email_config, email_id) -> dict | None:
+    """Refuse to delete what every user reads, unless the caller is an admin."""
+    from istota.mail.ownership import reads_bot_mail
+
+    with _scope_conn(app_config) as conn:
+        if conn is None:
+            return _ownership_unavailable_error()
+        if reads_bot_mail(app_config, conn, user_id):
+            return None
+    _, not_shared = _read_scoped(
+        app_config, user_id, "mine", email_config, email_id, shows_text=False,
+    )
+    if not_shared is None:
+        return None
+    return error_envelope(
+        "This mail was sent to the shared address, where every user reads it. "
+        "Only an admin can delete it.", reason="admin_only", id=email_id,
+    )
 
 
 def cmd_delete(args):
@@ -5014,6 +5090,8 @@ def cmd_delete(args):
     app_config, user_id = _scope_context()
     email_config = _bot_box()
     _, err = _read_scoped(app_config, user_id, "all", email_config, args.id, shows_text=False)
+    if err is None:
+        err = _shared_delete_refusal(app_config, user_id, email_config, args.id)
     if err is not None:
         return err
     ok = delete_email(args.id, folder=_DEFAULT_FOLDER, config=email_config)
@@ -5352,8 +5430,9 @@ def build_parser():
         # connected account can be told apart and refused.
         p.add_argument(
             "--scope", choices=_SCOPES, default=None,
-            help="Bot mailbox only. mine = your mail; shared = unowned base-box "
-                 "mail; all = both (default)",
+            help="Bot mailbox only. mine = your mail; shared = mail to the "
+                 "shared address; bot = mail to the bot's address that is "
+                 "nobody's (admins only); all = everything you may read (default)",
         )
 
     def _add_account(p):
