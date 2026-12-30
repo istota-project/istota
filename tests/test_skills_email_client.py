@@ -19,6 +19,7 @@ from istota.config import Config
 from istota.config import EmailConfig as AppEmailConfig
 from istota.config import UserConfig
 from istota.mail.ownership import (
+    SHARED_OWNER,
     extract_user_from_recipient,
     owner_in_scope,
     parse_message_ids,
@@ -168,11 +169,19 @@ class TestOwnership:
 
     @pytest.mark.parametrize("scope,owner,expected", [
         ("mine", "bob", True), ("mine", "dana", False), ("mine", None, False),
-        ("shared", None, True), ("shared", "bob", False), ("shared", "dana", False),
-        ("all", "bob", True), ("all", None, True), ("all", "dana", False),
+        ("mine", SHARED_OWNER, False),
+        ("shared", SHARED_OWNER, True), ("shared", None, False), ("shared", "bob", False),
+        ("bot", "bob", False), ("bot", "dana", False), ("bot", SHARED_OWNER, False),
+        ("all", "bob", True), ("all", SHARED_OWNER, True), ("all", "dana", False),
     ])
     def test_owner_in_scope(self, scope, owner, expected):
-        assert owner_in_scope(owner, scope, "bob") is expected
+        for admin in (True, False):
+            assert owner_in_scope(owner, scope, "bob", reads_bot_mail=admin) is expected
+
+    @pytest.mark.parametrize("scope, admin", [("bot", True), ("all", True), ("mine", False)])
+    def test_unowned_mail_is_an_admins(self, scope, admin):
+        assert owner_in_scope(None, scope, "bob", reads_bot_mail=True) is admin
+        assert owner_in_scope(None, scope, "bob", reads_bot_mail=False) is False
 
 
 # --------------------------------------------------------------------------
@@ -200,8 +209,9 @@ class TestScopeLeak:
         assert res["status"] == "ok"
         assert self._ids(res) == {"mine-plus", "mine-sender"}
 
-    def test_scope_shared(self, skill_env):
-        args = MagicMock(account=None, folder=None, scope="shared", limit=20, since=None, from_addr=None, unread=False)
+    def test_scope_bot(self, skill_env, app_config):
+        app_config.admin_users = {"bob"}
+        args = MagicMock(account=None, folder=None, scope="bot", limit=20, since=None, from_addr=None, unread=False)
         with patch("istota.skills.email.list_emails", return_value=self._inbox()):
             res = cmd_list(args)
         assert self._ids(res) == {"bare"}
@@ -211,7 +221,7 @@ class TestScopeLeak:
         with patch("istota.skills.email.list_emails", return_value=self._inbox()):
             res = cmd_list(args)
         ids = self._ids(res)
-        assert ids == {"mine-plus", "mine-sender", "bare"}
+        assert ids == {"mine-plus", "mine-sender"}
         assert "dana-plus" not in ids
         assert "dana-sender" not in ids
 
@@ -589,7 +599,7 @@ class TestSearchSize:
             AND(self._mine(app_config), date_gte=date(2026, 1, 1), from_="a@x.com", seen=False))
         assert len(found.keys) == len(set(found.keys))
         own = {
-            'TO "istota+bob@bot.example"', 'TO "bob@bot.example"', 'CC "bob@bot.example"',
+            'TO "istota+bob@bot.example"', 'CC "istota+bob@bot.example"', 'TO "bob@bot.example"', 'CC "bob@bot.example"',
             'TO "bob+"', 'CC "bob+"', 'FROM "bob@personal.com"',
         }
         assert own <= set(found.keys)
@@ -614,7 +624,7 @@ class TestSearchSize:
             searches.append(str(criteria))
             return answer(str(criteria), limit)
 
-        args = MagicMock(account=None, folder=None, scope="shared", senders=",".join(senders),
+        args = MagicMock(account=None, folder=None, scope="all", senders=",".join(senders),
                          since=since, limit=limit)
         with patch("istota.skills.email.list_emails", side_effect=fake_list):
             return searches, cmd_from_senders(args)
@@ -632,9 +642,10 @@ class TestSearchSize:
     def test_one_sender_is_sent_as_before(self, skill_env):
         assert self._from_senders(["a@x.com"])[0] == ['(FROM "a@x.com")']
 
-    def test_a_split_search_answers_as_one(self, skill_env):
+    def test_a_split_search_answers_as_one(self, skill_env, app_config):
         """Newest first across the parts, each message once, and the limit is
         for the whole answer."""
+        app_config.admin_users = {"bob"}
         senders = [f"s{i}@x.com" for i in range(121)]
         parts = {True: ["101", "99", "9"], False: ["100", "99", "8"]}
 
@@ -929,7 +940,7 @@ class TestFromSenders:
             captured["criteria"] = str(criteria)
             return [_env("1", "news@stratechery.com", to=[BOT])]
 
-        args = MagicMock(account=None, folder=None, scope="shared", senders="news@stratechery.com,bloomberg.com",
+        args = MagicMock(account=None, folder=None, scope="all", senders="news@stratechery.com,bloomberg.com",
                          since="7d", limit=0)
         with patch("istota.skills.email.list_emails", side_effect=fake_list):
             res = cmd_from_senders(args)
@@ -951,7 +962,7 @@ class TestNewsletters:
         assert res["status"] == "error"
 
     def test_delegates_to_from_senders(self, skill_env):
-        args = MagicMock(account=None, folder=None, scope="shared", sources="a@x.com", since=None, limit=0)
+        args = MagicMock(account=None, folder=None, scope="mine", sources="a@x.com", since=None, limit=0)
         with patch("istota.skills.email.list_emails", return_value=[]):
             res = cmd_newsletters(args)
         assert res["status"] == "ok"

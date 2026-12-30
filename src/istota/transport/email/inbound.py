@@ -25,6 +25,9 @@ from istota.mail.ownership import (
     ALIAS,
     BOT,
     RESERVED,
+    SHARED,
+    SHARED_OWNER,
+    SHARED_ROUTE,
     USER,
     Recipient,
     bot_addressed_in_to,
@@ -35,6 +38,7 @@ from istota.mail.ownership import (
     match_thread,
     parse_message_ids,
     recorded_owner,
+    resolve_email_owner,
     sent_from_own_domain,
     signup_recipient_tails,
     thread_reply_from_correspondent,
@@ -2132,7 +2136,8 @@ def poll_emails(config: Config) -> list[int]:
                         "recipient": recipient.address if recipient else None,
                         "recipient_source": recipient.source if recipient else None,
                     }
-                    if recipient is not None and recipient.kind not in (USER, BOT):
+                    to_shared = recipient is not None and recipient.kind == SHARED
+                    if recipient is not None and recipient.kind not in (USER, BOT, SHARED):
                         route, alias, filed_id = _file_alias_mail(conn, config, email, recipient)
                         # What a filed mail starts, by its alias's purpose: a task here,
                         # or the notice below.
@@ -2222,6 +2227,18 @@ def poll_emails(config: Config) -> list[int]:
                                 severity="warning", actionable=True,
                                 params={"status": "signup_mail", "slug": tag["slug"]},
                             ))
+                        continue
+
+                    # Mail to the shared address is there to be read and asks
+                    # nothing, whoever sent it. One that is somebody's thread
+                    # goes on as theirs, by the reads' own rule.
+                    if to_shared and resolve_email_owner(config, conn, email) == SHARED_OWNER:
+                        db.mark_email_processed(
+                            conn, email_id=envelope.id, sender_email=envelope.sender,
+                            subject=envelope.subject, message_id=ledger_id,
+                            routing_method=SHARED_ROUTE, uidvalidity=uidvalidity,
+                            **sent_to,
+                        )
                         continue
 
                     # An answer to a held task (ISSUE-649) or a held draft
@@ -2419,8 +2436,9 @@ def poll_emails(config: Config) -> list[int]:
                         if user_id:
                             routing_method = "plus_address"
 
-                    # 2. Sender match
-                    if not user_id:
+                    # 2. Sender match. Mail to the shared address is never a
+                    #    request of its sender's.
+                    if not user_id and not to_shared:
                         user_id = config.find_user_by_email(envelope.sender)
                         if user_id:
                             routing_method = "sender_match"

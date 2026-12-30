@@ -24,8 +24,8 @@ becomes shared (ISSUE-1488); ``resolve_email_owner`` has the order.
 
 In catch-all mode every address at the bot's domain is Istota's, and
 ``classify_recipient`` says which kind a message was sent to: an alias, a user,
-the bot, or an address nobody has. It is the one reading of those rules, for
-the poll and the reads alike.
+the bot, the shared address, or an address nobody has. It is the one reading of
+those rules, for the poll and the reads alike.
 
 The email object passed to these helpers is duck-typed: it only needs
 ``sender`` (str), ``to`` / ``cc`` (iterables of address strings), and
@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from email.utils import getaddresses, parseaddr
 
 from istota import db
-from istota.config import Config, EmailConfig
+from istota.config import Config, EmailConfig, is_admin_with_stored_users, stored_user_ids
 from istota.mail.aliases import get_alias_by_address, sent_as_alias
 from istota.mail.probe import is_probe_message
 
@@ -57,12 +57,19 @@ _UNKNOWN_TAG_PRIVATE_OWNER = "\x00unknown-plus-tag"
 _ALIAS_PRIVATE_OWNER = "\x00alias"
 _OWN_DOMAIN_PRIVATE_OWNER = "\x00own-domain"
 _UNNAMED_PRIVATE_OWNER = "\x00unnamed-recipient"
+_UNSHARED_PRIVATE_OWNER = "\x00not-shared"
+
+#: `resolve_email_owner` of mail every user reads: sent to `[email]
+#: shared_address`. Said outright, so that None never means it.
+SHARED_OWNER = "\x00shared"
 
 _REPORT_SENDERS = ("mailer-daemon", "postmaster")
 
 #: `Recipient.kind`. An alias (whatever its status) and an unknown address are
-#: alias traffic; the bot's address and a user's are where a request is sent.
+#: alias traffic; the bot's address and a user's are where a request is sent;
+#: mail to the shared one is for everybody to read and asks nothing.
 ALIAS, USER, BOT, RESERVED, UNKNOWN = "alias", "user", "bot", "reserved", "unknown"
+SHARED = "shared"
 #: `Recipient.source` for an address found in To or Cc rather than in a header
 #: the server wrote.
 TO_CC = "to_cc"
@@ -73,6 +80,8 @@ PRIVATE_ROUTES = frozenset({
     "alias", "alias_unknown", "alias_revoked", "alias_orphaned", "alias_off",
     "alias_throttled", "reserved", "own_domain", "probe",
 })
+#: `processed_emails.routing_method` of mail filed as everybody's.
+SHARED_ROUTE = "shared"
 
 
 @dataclass(frozen=True)
@@ -99,12 +108,39 @@ def _bare_address_holder(email: EmailConfig, user_id: str) -> str | None:
     return None
 
 
+def shared_mail_address(email: EmailConfig) -> str | None:
+    """The address whose mail every user can read, or None when there is none."""
+    bot = email.bot_local_part
+    if not email.shared_address or not bot or not email.bot_domain:
+        return None
+    if email.catchall_domain:
+        return f"{email.shared_address}@{email.bot_domain}"
+    return None if "+" in bot else f"{bot}+{email.shared_address}@{email.bot_domain}"
+
+
+def is_shared_address(email: EmailConfig, address: str | None) -> bool:
+    """Whether an addr-spec is the shared address. In catch-all mode the plus
+    spelling is too, as it is for a user."""
+    shared = shared_mail_address(email)
+    if shared is None or not address:
+        return False
+    return address.lower() in (
+        shared, f"{email.bot_local_part}+{email.shared_address}@{email.bot_domain}",
+    )
+
+
 def user_id_refusal(email: EmailConfig, user_id: str) -> str | None:
     """Why a user may not be created under ``user_id``, or None.
 
     Every path that creates a user asks this. One who exists already is never
-    refused: they keep the plus address (`taken_user_ids_warning`).
+    refused: they keep the plus address (`taken_user_ids_warning`), and the
+    shared address is what the loader drops (`config._drop_taken_shared_address`).
     """
+    if email.shared_address and user_id.lower() == email.shared_address:
+        return (
+            f"{user_id!r} cannot be a user ID: it is [email] shared_address, "
+            "and every user can read the mail sent there"
+        )
     holder = _bare_address_holder(email, user_id) if email.catchall_domain else None
     if holder is None:
         return None
@@ -116,7 +152,10 @@ def user_id_refusal(email: EmailConfig, user_id: str) -> str | None:
 
 def taken_user_ids_warning(email: EmailConfig, user_ids: Iterable[str]) -> str | None:
     """Names the users whose id `user_id_refusal` would refuse today, or None."""
-    taken = sorted(user_id for user_id in user_ids if user_id_refusal(email, user_id))
+    taken = sorted(
+        user_id for user_id in user_ids
+        if email.catchall_domain and _bare_address_holder(email, user_id)
+    )
     if not taken:
         return None
     return (
@@ -244,10 +283,15 @@ def _domain_recipient(config: Config, source: str, address: str) -> Recipient | 
     if local == bot:
         return Recipient(BOT, address, source)
     if local.startswith(bot + "+"):
-        return Recipient(BOT, address, source, config.resolve_user_id(local[len(bot) + 1:]))
+        user_id = config.resolve_user_id(local[len(bot) + 1:])
+        if user_id is None and is_shared_address(config.email, address):
+            return Recipient(SHARED, address, source)
+        return Recipient(BOT, address, source, user_id)
     user_id = _user_at(config, local)
     if user_id is not None:
         return Recipient(USER, address, source, user_id)
+    if is_shared_address(config.email, address):
+        return Recipient(SHARED, address, source)
     reserved = local in config.email.alias.reserved_local_parts
     return Recipient(RESERVED if reserved else UNKNOWN, address, source)
 
@@ -269,23 +313,27 @@ def classify_recipient(config: Config, conn, email) -> Recipient | None:
 
     1. An alias, wherever it is named and whatever its status.
     2. A user's address in one of the server's headers.
-    3. The bot's or a user's address in To or Cc: the first that names a user,
+    3. The shared address, wherever it is named, when no address names a user.
+    4. The bot's or a user's address in To or Cc: the first that names a user,
        else the bot's.
-    4. A reserved address, then any other at the domain.
-    5. The bot, with a header or nothing as the source. The mail reached the
+    5. A reserved address, then any other at the domain.
+    6. The bot, with a header or nothing as the source. The mail reached the
        box and does not say how, so it may have been sent to an alias.
 
-    With catch-all mode off only the first is asked, and None is every other
-    mail: the server may still deliver an alias's, and the domain is not
-    Istota's. ``conn`` None leaves the first out.
+    With catch-all mode off only the first and the third are asked, and None is
+    every other mail: the server may still deliver an alias's, and the domain
+    is not Istota's. ``conn`` None leaves the first out.
     """
     named = list(_named_addresses(email))
     if conn is not None:
         for source, address in named:
             if get_alias_by_address(conn, address) is not None:
                 return Recipient(ALIAS, address, source)
-    if not config.email.catchall_domain:
-        return None
+    catchall = config.email.catchall_domain
+    if not catchall:
+        if shared_mail_address(config.email) is None:
+            return None
+        named = [(s, a) for s, a in named if same_mailbox(a, config.email.bot_email)]
 
     found = [
         recipient for source, address in named
@@ -295,6 +343,16 @@ def classify_recipient(config: Config, conn, email) -> Recipient | None:
     for recipient in in_headers:
         if recipient.kind == USER:
             return recipient
+    shared = next((r for r in found if r.kind == SHARED), None)
+    if shared is not None:
+        in_to = [r for r in found if r.user_id is not None and r.source == TO_CC]
+        # A header names an owner by the bare address only (`exact_recipient_users`).
+        user = next(iter(in_to), None) or next((r for r in found if r.kind == USER), None)
+        if user is None:
+            return shared
+        return user if catchall else None
+    if not catchall:
+        return None
     addressed = [r for r in found if r.source == TO_CC and r.kind in (USER, BOT)]
     if addressed:
         return next((r for r in addressed if r.user_id is not None), addressed[0])
@@ -343,11 +401,11 @@ def bot_addressed_in_to(config: Config, email) -> bool:
     """Whether an address of the bot's (`is_bot_address`) is in the To line.
 
     Email's explicit address for the speech gate: in To the bot is being asked,
-    in Cc it is only listening. A display-name form is parsed, and local part
-    and domain compare case-insensitively.
+    in Cc it is only listening. The shared address asks nothing. A display-name
+    form is parsed, and local part and domain compare case-insensitively.
     """
     return any(
-        is_bot_address(config, address)
+        is_bot_address(config, address) and not is_shared_address(config.email, address)
         for _, address in getaddresses(list(getattr(email, "to", ()) or ()))
     )
 
@@ -373,7 +431,7 @@ def is_bot_address(config: Config, address: str) -> bool:
 def extract_user_from_recipient(config: Config, email) -> str | None:
     """The user a message was addressed to, or None: the first of
     `exact_recipient_users`. An unknown plus tag is logged and names no owner;
-    `resolve_email_owner` keeps such mail out of the shared pool.
+    `resolve_email_owner` keeps such mail from everybody.
     """
     users = exact_recipient_users(config, email)
     return users[0] if users else None
@@ -402,6 +460,10 @@ def exact_recipient_users(config: Config, email) -> list[str]:
         users.append(delivered.user_id)
     for addr in list(getattr(email, "to", ()) or ()) + list(getattr(email, "cc", ()) or ()):
         match = pattern.match(addr)
+        if match and is_shared_address(config.email, addr) and (
+            config.resolve_user_id(match.group(1)) is None
+        ):
+            continue
         if match:
             candidate = config.resolve_user_id(match.group(1))
             if candidate is not None:
@@ -644,6 +706,22 @@ def _filed_private(conn, email) -> bool:
     return any(row["routing_method"] in PRIVATE_ROUTES for row in rows)
 
 
+def _filed_shared(conn, email) -> bool | None:
+    """Whether the poll filed this message as sent to the shared address, or
+    None when it has not filed it or could not read it.
+
+    Another copy's row in the same namespace says nothing about this one. A row
+    from before the mailbox was renumbered does.
+    """
+    filed, same_id = _own_rows(conn, email)
+    uidvalidity = getattr(email, "uidvalidity", 0)
+    rows = [filed] if filed is not None else [
+        row for row in same_id if row["uidvalidity"] != uidvalidity
+    ]
+    routes = {row["routing_method"] for row in rows} - {"read_error"}
+    return SHARED_ROUTE in routes if routes else None
+
+
 def _own_record(conn, email, *, filing: bool = False) -> str | None:
     """The user the poll filed this very message under, or None.
 
@@ -709,6 +787,21 @@ def _hostless_thread(conn, config: Config, email) -> str | None:
     return room.host or db.REMOVED_MAIL_OWNER
 
 
+def _thread_owner(conn, config: Config, email) -> str | None:
+    """Whose the thread is that a mail names by its ids, or None: the sender of
+    the mail it answers, a private sentinel for one sent as an alias, else the
+    user an earlier mail was filed under."""
+    match = match_thread(conn, email)
+    if match:
+        return match.user_id
+    if _answers_alias(conn, email):
+        return _ALIAS_PRIVATE_OWNER
+    recorded = _referenced_record(conn, email) or _hostless_thread(conn, config, email)
+    if recorded:
+        return recorded if recorded in config.users else _FORMER_PRIVATE_OWNER
+    return None
+
+
 def answers_removed_mail(conn, email) -> bool:
     """Whether a mail answers one the bot sent for an account that is gone.
 
@@ -748,10 +841,10 @@ def _has_plus_tag(config: Config, email) -> bool:
 def resolve_email_owner(config: Config, conn, email) -> str | None:
     """Resolve the owning user_id for an inbound email, or None if unowned.
 
-    ``None`` is the *shared pool*, which every user reads: mail a stranger sent
-    to the bare bot address that never had an owner. A private sentinel, in no
-    user's scope, is mail that had one who is gone, or that nobody can be named
-    for.
+    ``None`` is mail to the bot's address that never had an owner, which only an
+    admin reads. `SHARED_OWNER` is mail to the shared address, which every user
+    reads. A private sentinel, in no user's scope, is mail that had an owner who
+    is gone, or that nobody can be named for.
 
     Before every rule below: mail to an alias, a reserved address or an unknown
     one (`classify_recipient`), mail the poll filed as such, a probe's
@@ -771,6 +864,12 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
        since the sender writes those ids.
     5. Private: a thread room whose host is no user, a plus tag that names none,
        and in catch-all mode all that does not name the bot in To or Cc.
+
+    Mail to the shared address (`SHARED`) goes by the same order, less the
+    sender: whoever sends it there shares it. That holds for a mail between a
+    user and Istota alone even on a thread of the user's own. What the poll
+    filed as shared stays so while the address is; once it is gone, nobody
+    else gets to read that mail.
 
     ``conn`` may be ``None`` (e.g. a caller without DB access); the arms that
     read the database are skipped in that case. A database error propagates: a
@@ -800,6 +899,9 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
 
     sender = getattr(email, "sender", "") or ""
     sender_user = config.find_user_by_email(sender)
+    shared = recipient is not None and recipient.kind == SHARED
+    if shared and (conn is None or same_mailbox(parseaddr(sender)[1], config.email.bot_email)):
+        return _UNSHARED_PRIVATE_OWNER
     marks = getattr(email, "marks", None)
     # A `multipart/report` counts whoever sent it, since a mail server may write
     # one under a user's own address. The other two signs do not: a user's
@@ -808,15 +910,18 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
         getattr(marks, "null_path", False)
         or parseaddr(sender)[1].split("@")[0].lower() in _REPORT_SENDERS
     ))
-    own = _own_record(conn, email) if conn is not None else None
+    own = _own_record(conn, email, filing=shared) if conn is not None else None
     if own and not is_report:
         return still_a_user(own)
+    filed_shared = _filed_shared(conn, email) if conn is not None else None
+    if shared and filed_shared and not is_report:
+        return SHARED_OWNER
 
     if conn is not None:
-        from istota.transport.email.threads import routed_thread_room
+        from istota.transport.email.threads import is_private_mail, routed_thread_room
 
         routed = routed_thread_room(conn, config, email, getattr(email, "sender", None))
-        if routed is not None:
+        if routed is not None and not (shared and routed.aside):
             return routed.user_id
     uid = extract_user_from_recipient(config, email)
     if uid:
@@ -830,18 +935,18 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
         return _SIGNUP_PRIVATE_OWNER
     if is_report:
         return _report_owner(conn, email)
-    if sender_user:
+    if sender_user and not shared:
         return sender_user
 
-    if conn is not None:
-        match = match_thread(conn, email)
-        if match:
-            return match.user_id
-        if _answers_alias(conn, email):
-            return _ALIAS_PRIVATE_OWNER
-        recorded = _referenced_record(conn, email) or _hostless_thread(conn, config, email)
-        if recorded:
-            return still_a_user(recorded)
+    thread_owner = _thread_owner(conn, config, email) if conn is not None else None
+    if thread_owner is not None and not (
+        shared and thread_owner == sender_user and is_private_mail(config, email, sender_user)
+    ):
+        return thread_owner
+    if shared:
+        return _UNSHARED_PRIVATE_OWNER if filed_shared is False else SHARED_OWNER
+    if filed_shared:
+        return _UNSHARED_PRIVATE_OWNER
 
     if _has_plus_tag(config, email):
         return _UNKNOWN_TAG_PRIVATE_OWNER
@@ -850,19 +955,33 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
     return None
 
 
-def owner_in_scope(owner: str | None, scope: str, user_id: str) -> bool:
+def reads_bot_mail(config: Config, conn, user_id: str) -> bool:
+    """Whether ``user_id`` may read mail to the bot's address that belongs to
+    nobody: an admin. The stored users are counted too, so that a config whose
+    user registry did not load takes nobody for an install's only user."""
+    return is_admin_with_stored_users(
+        config, user_id, None if conn is None else stored_user_ids(conn),
+    )
+
+
+def owner_in_scope(
+    owner: str | None, scope: str, user_id: str, *, reads_bot_mail: bool,
+) -> bool:
     """Scope-membership test.
 
     - ``mine``:   the mail is owned by ``user_id``.
-    - ``shared``: the mail is owned by nobody (the shared pool).
-    - ``all``:    ``mine`` ∪ ``shared``.
+    - ``shared``: the mail was sent to the shared address.
+    - ``bot``:    the mail was sent to the bot's address and is owned by nobody.
+    - ``all``:    every one of these.
 
-    Mail owned by *another* user is never in scope, in any mode. There is no
-    scope value that returns another user's mail.
+    ``reads_bot_mail`` is whether the reader may have what ``bot`` holds, which
+    is an admin's. The caller says so, since not every reader is a user: under
+    ``SYSTEM_IDENTITY`` a config with one user and no admins file would answer
+    yes. Mail owned by *another* user is never in scope, in any mode.
     """
-    if scope == "mine":
-        return owner == user_id
-    if scope == "shared":
-        return owner is None
-    # "all" (default)
-    return owner is None or owner == user_id
+    in_scope = {
+        "mine": owner == user_id,
+        "shared": owner == SHARED_OWNER,
+        "bot": owner is None and reads_bot_mail,
+    }
+    return in_scope[scope] if scope in in_scope else any(in_scope.values())

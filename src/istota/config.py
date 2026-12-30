@@ -247,6 +247,10 @@ class EmailConfig:
     # server keeps for itself, and nobody else has an address there. It says so
     # of this account, and names no second one.
     catchall_domain: bool = False
+    # What stands before the @ of the address whose mail every user can read:
+    # "shared" is shared@ the domain in catch-all mode and bot+shared@ without
+    # it. Empty is no such address. See `mail.ownership.shared_mail_address`.
+    shared_address: str = ""
     # Whether mail may leave from another address at that domain: "header" puts
     # it in From and keeps bot_email as the envelope sender, which the recipient
     # sees in the raw message; "full" sends as it in both. See
@@ -5841,6 +5845,21 @@ def _alias_reserved_local_parts(raw: object, key: str) -> object:
     return names
 
 
+def _shared_address(raw: object, key: str) -> object:
+    """``[email] shared_address``: an unquoted local part with no plus tag, lowercased."""
+    name = raw.strip().lower() if isinstance(raw, str) else None
+    if name is None or (name and not re.fullmatch(
+        r"(?=.{1,64}\Z)[\w!#$%&'*/=?^`{|}~-]+(?:\.[\w!#$%&'*/=?^`{|}~-]+)*", name, re.ASCII,
+    )):
+        report_problem(
+            "discarded", key_path(key),
+            '[config] %s=%s must be the part of an address before the @, such as "shared", '
+            "with no plus sign; there is no shared address", key, Value(raw),
+        )
+        return ""
+    return name
+
+
 def _known_mail_provider(raw: object, key: str) -> object:
     """``[email] provider``, kept as written when this release has no such entry:
     it is only shown, and an older release may read a newer one's config."""
@@ -5890,6 +5909,44 @@ def _settle_catchall(data: dict, config: Config) -> None:
             "[email.alias] reserved_local_parts holds %r, the bot's own address; ignoring it",
             email.bot_local_part,
         )
+
+
+def _drop_shared_address(config: Config, why: str) -> None:
+    report_problem(
+        "discarded", ("email", "shared_address"),
+        "[email] shared_address=%s %s; there is no shared address", config.email.shared_address, why,
+    )
+    config.email.shared_address = ""
+
+
+def _settle_shared_address(config: Config) -> None:
+    """Drop a shared address the rest of ``[email]`` has no place for."""
+    email = config.email
+    if not email.shared_address:
+        return
+    if not (email.enabled and email.bot_domain):
+        _drop_shared_address(config, "needs [email] enabled and a bot_email with a domain")
+    elif email.shared_address == email.bot_local_part:
+        _drop_shared_address(config, "is the bot's own address")
+    elif email.shared_address in email.alias.reserved_local_parts:
+        _drop_shared_address(config, "is in [email.alias] reserved_local_parts")
+    elif "+" in email.bot_local_part and not email.catchall_domain:
+        _drop_shared_address(config, "needs a bot_email with no plus sign")
+
+
+def _drop_taken_shared_address(config: Config, *, read_db: bool) -> None:
+    """Drop a shared address that is a user's ID or an alias: what is sent
+    there is one person's. A database that cannot answer drops nothing, since
+    an alias comes first wherever mail is placed."""
+    from .mail.aliases import is_alias_local_part  # avoid an import cycle at module load
+
+    name = config.email.shared_address
+    if not name:
+        return
+    if any(user_id.lower() == name for user_id in config.users):
+        _drop_shared_address(config, "is a user's ID")
+    elif read_db and is_alias_local_part(config.db_path, name, config.email.bot_domain):
+        _drop_shared_address(config, "is an alias of a user's")
 
 
 FX_SOURCES = ("NBP", "ECB")
@@ -6896,6 +6953,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,
     "email.thread_grant_idle_days": _thread_grant_idle_days,
+    "email.shared_address": _shared_address,
     "email.alias.recipient_headers": _alias_recipient_headers,
     "email.alias.local_part_length": _alias_local_part_length,
     # 0 is unlimited, so a negative value cannot be clamped to it.
@@ -7147,6 +7205,7 @@ def _map_document(data: dict, config: Config) -> list[str]:
     _default_broker_to_boundary(data, config)
     _default_warn_on_missing_to_authserv_id(data, config)
     _settle_catchall(data, config)
+    _settle_shared_address(config)
     # The walk sets fields after construction, so `__post_init__` saw the default.
     config.web.chat.attachment_extensions = admit_weba(config.web.chat.attachment_extensions)
     return unknown
@@ -7939,6 +7998,8 @@ def load_config(
         # operator re-runs); ``check_shared_blocks`` reads the table itself on
         # each pass.
         _apply_shared_blocks(config)
+
+    _drop_taken_shared_address(config, read_db=apply_db_overlays)
 
     # Apply operator role-alias overrides globally so every downstream call
     # to ``brain.resolve_model_name`` / ``brain.resolve_alias`` picks up the

@@ -8,7 +8,7 @@ authorization and local-read refusals, which gathering rejects before rendering.
 Four ingestion paths under one typed abstraction:
 
 * ``rss`` — recent entries from a Feeds subscription/category (soft dep).
-* ``email`` — the shared/unowned mail pool (zero-config) or a sender allowlist.
+* ``email`` — mail to the shared address, all of it or by a sender allowlist.
 * ``browse`` — a user-defined URL (or preset) fetched via the browse skill.
 * ``markets`` / ``calendar`` / ``todos`` / ``reminders`` / ``notes`` — the
   existing structured built-ins wrapped as source kinds.
@@ -76,7 +76,10 @@ class SourceContext:
     ``conn`` is a framework-DB connection (for email ownership / Feeds gating);
     it may be ``None`` when a caller has no DB access (an email source then
     fails closed — see ``email.py``). ``now`` is injectable for deterministic
-    tests.
+    tests. ``reads_bot_mail`` is whether the reader of this briefing may have
+    mail to the bot's address that is nobody's. Whoever builds the context for
+    an admin's own briefing sets it: asked of the user id it would say yes for
+    ``SYSTEM_IDENTITY`` on a config with one user.
     """
 
     app_config: Any
@@ -84,6 +87,7 @@ class SourceContext:
     conn: sqlite3.Connection | None = None
     now: datetime | None = None
     timezone: str | None = None
+    reads_bot_mail: bool = False
 
     @property
     def module_config(self):

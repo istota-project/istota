@@ -62,6 +62,7 @@
     fileOptions?: string[];
     calendarOptions?: SelectOption[];
     emailAccounts?: EmailAccount[];
+    newsletterAddresses?: string[];
     onChange: (briefingName: string, blocks: BriefingBlock[]) => void | Promise<void>;
   }
   let {
@@ -90,6 +91,7 @@
     fileOptions = [],
     calendarOptions = [],
     emailAccounts = [],
+    newsletterAddresses,
   }: Props = $props();
   const noun = $derived(sourcesOnly ? 'source' : 'block');
   const Noun = $derived(sourcesOnly ? 'Source' : 'Block');
@@ -511,6 +513,7 @@
     {fileOptions}
     {calendarOptions}
     {emailAccounts}
+    {newsletterAddresses}
     onSave={save}
     onCancel={() => {
       draft = null;

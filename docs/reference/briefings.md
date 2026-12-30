@@ -61,7 +61,7 @@ What Add block offers. Each is a block to start from.
 | Kind | Reads | Settings |
 |---|---|---|
 | `rss` | New entries of a feed or a category, from the last 12 hours unless set. If the feed is gone, nothing | Feed or category, Max entries (10), Unread only |
-| `email` | Newsletters to the bot's address that belong to no user | All of them or chosen senders, and how many hours back, up to 720 |
+| `email` | Newsletters sent to the [shared address](messaging/email.md#the-shared-address). An admin's own briefing also reads mail to the bot's address that belongs to no user | All of them or chosen senders, and how many hours back, up to 720 |
 | `my_email` | One mailbox of the user: mail that is theirs at the bot's address, Gmail, or a connected account. At most 50 messages, read without marking them. Istota's [sign-in mail](messaging/email.md#mail-the-bot-does-not-read) is left out | Account, and how many hours back (24) |
 | `browse` | A web page, with the browser | A preset or an address |
 | `markets` | Indices and futures, labelled with the hours of the New York exchange. A market overview after the close, if there is a browser | Which ones |

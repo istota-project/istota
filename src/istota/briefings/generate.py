@@ -117,10 +117,9 @@ def _now_in_tz(app_config, user_id: str, now: datetime | None):
     return resolved, tz_str
 
 
-# The shared-pool email source keeps *all* unowned mail — it has no
-# newsletter classifier, only an ownership boundary. So the pool can carry
-# receipts, shipping notices, account alerts, and spam sent to the bare bot
-# address alongside genuine newsletters. This note asks the model to drop the
+# The email source has no newsletter classifier, only a rule for whose mail it
+# may read. So it can carry receipts, shipping notices, account alerts, and spam
+# sent to the same address alongside genuine newsletters. This note asks the model to drop the
 # non-newsletter mail at synthesis time. Fail-open: an ambiguous item is kept,
 # so precision-tuning here never silently loses editorial content.
 _EMAIL_DISCRIMINATION_NOTE = (
@@ -280,10 +279,14 @@ def assemble_briefing_input(
                 )
                 return resolve_source(kind, source_config, tctx)
             from istota import db as framework_db
+            from istota.mail.ownership import reads_bot_mail
 
             with framework_db.get_db(app_config.db_path) as tconn:
                 tctx = SourceContext(
                     app_config=app_config, user_id=ctx.user_id, conn=tconn, now=now,
+                    reads_bot_mail=(
+                        kind == "email" and reads_bot_mail(app_config, tconn, ctx.user_id)
+                    ),
                 )
                 return resolve_source(kind, source_config, tctx)
         except Exception as e:  # noqa: BLE001 — fail-soft, mirrors resolve_source

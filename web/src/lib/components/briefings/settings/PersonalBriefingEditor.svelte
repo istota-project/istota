@@ -29,6 +29,7 @@
     feedsAvailable,
     feedsFailed = false,
     emailAccounts = [],
+    newsletterAddresses,
     outputs,
     rooms,
     editBlockId = null,
@@ -46,6 +47,7 @@
     feedsAvailable: boolean;
     feedsFailed?: boolean;
     emailAccounts?: EmailAccount[];
+    newsletterAddresses?: string[];
     outputs: string[];
     rooms: BriefingRoomOption[];
     editBlockId?: number | null;
@@ -175,6 +177,7 @@
     {feedsAvailable}
     {feedsFailed}
     {emailAccounts}
+    {newsletterAddresses}
     onChange={onBlocksChange}
   />
 {/key}

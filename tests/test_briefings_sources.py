@@ -238,7 +238,8 @@ class TestEmail:
             email=EmailConfig(enabled=True, imap_host="imap.x", bot_email="bot@x.com"),
             users={"alice": UserConfig(email_addresses=["alice@x.com"])},
         )
-        ctx = SourceContext(app_config=cfg, user_id="alice", conn=object())
+        ctx = SourceContext(
+            app_config=cfg, user_id="alice", conn=object(), reads_bot_mail=True)
 
         shared = _Env("1", "news@semafor.com")
         owned = _Env("2", "alice@x.com")  # owned by a configured user
@@ -274,7 +275,8 @@ class TestEmail:
             email=EmailConfig(enabled=True, imap_host="imap.x", bot_email="bot@x.com"),
             users={"alice": UserConfig()},
         )
-        ctx = SourceContext(app_config=cfg, user_id="alice", conn=object())
+        ctx = SourceContext(
+            app_config=cfg, user_id="alice", conn=object(), reads_bot_mail=True)
         e1 = _Env("1", "news@semafor.com")
         e2 = _Env("2", "digest@axios.com")
 
@@ -310,7 +312,8 @@ class TestEmail:
             email=EmailConfig(enabled=True, imap_host="imap.x", bot_email="bot@x.com"),
             users={"alice": UserConfig()},
         )
-        ctx = SourceContext(app_config=cfg, user_id="alice", conn=object())
+        ctx = SourceContext(
+            app_config=cfg, user_id="alice", conn=object(), reads_bot_mail=True)
 
         many = [_Env(str(i), f"n{i}@x.com") for i in range(150)]
 
@@ -348,7 +351,8 @@ class TestEmail:
             users={"alice": UserConfig()},
         )
         now = datetime(2026, 7, 20, 8, 0, tzinfo=timezone.utc)
-        ctx = SourceContext(app_config=cfg, user_id="alice", conn=object(), now=now)
+        ctx = SourceContext(app_config=cfg, user_id="alice", conn=object(), now=now,
+                            reads_bot_mail=True)
 
         recent = _Env("1", "fresh@x.com")
         recent.date = datetime(2026, 7, 20, 6, 0, tzinfo=timezone.utc)  # within 12h
@@ -1628,7 +1632,8 @@ class TestCleanBody:
             users={"alice": UserConfig()},
         )
         cfg.briefings = BriefingsModuleConfig(newsletter_max_links_per_source=1)
-        ctx = SourceContext(app_config=cfg, user_id="alice", conn=object())
+        ctx = SourceContext(
+            app_config=cfg, user_id="alice", conn=object(), reads_bot_mail=True)
 
         html = "<html><body>" + "".join(
             f'<div><a href="https://x.com/{i}">item {i}</a></div>' for i in range(4)

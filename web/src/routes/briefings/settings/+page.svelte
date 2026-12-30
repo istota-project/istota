@@ -45,6 +45,7 @@
   import { briefingsRefreshNonce } from '$lib/stores/briefings';
   import { notifyError } from '@minot/ui/stores/notices';
   import { getCurrentUser } from '$lib/userContext';
+  import { newsletterAddresses } from '$lib/mail/newsletterAddresses';
   import { MANAGED_BADGE, isManaged } from '$lib/settings/managed';
   import GroupBriefingEditor from '$lib/components/briefings/GroupBriefingEditor.svelte';
   import GroupDeliveryPreferences from '$lib/components/briefings/GroupDeliveryPreferences.svelte';
@@ -536,7 +537,10 @@
     </Card>
     <GroupDeliveryPreferences />
   {:else if view === 'shared'}
-    {#if isAdmin}<SharedBlocksSettings {browseOptions} />{/if}
+    {#if isAdmin}<SharedBlocksSettings
+        {browseOptions}
+        newsletterAddresses={newsletterAddresses(identity.user.contact, { own: false })}
+      />{/if}
   {:else if creating}
     <NewBriefing
       {targets}
@@ -576,6 +580,7 @@
         feedsAvailable={!!feedOptions?.available && rssOptions.length > 0}
         feedsFailed={missingOptions.includes('feeds') && rssOptions.length === 0}
         {emailAccounts}
+        newsletterAddresses={newsletterAddresses(identity.user.contact, { own: true })}
         {outputs}
         {rooms}
         editBlockId={params.get('name') === personalName

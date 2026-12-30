@@ -2054,7 +2054,7 @@ class TestTheMailboxQuestions:
         assert setup_wizard.validate_container_answers(a) == []
 
     _KEPT = {
-        "catchall_domain": True, "send_as": "header",
+        "catchall_domain": True, "send_as": "header", "shared_address": "shared",
         "alias": {"recipient_headers": ["X-Original-To"], "reserved_local_parts": ["postmaster", "sales"]},
     }
 
@@ -2079,7 +2079,7 @@ class TestTheMailboxQuestions:
         text = (tmp_path / "data" / "config" / "config.toml").read_text()
         email = _load(tmp_path, text, monkeypatch).email
         assert email.catchall_domain is True and email.alias.recipient_headers == ["X-Original-To"]
-        assert email.send_as == "header"
+        assert email.send_as == "header" and email.shared_address == "shared"
 
     @pytest.mark.parametrize("change", [
         dict(bot_email="istota@other.example.com"), dict(imap_user="bot", bot_email="bot"),

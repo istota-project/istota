@@ -149,6 +149,11 @@ export interface UserContact {
   // The user's own address at the bot, or null when email is off.
   email: string | null;
   talk: boolean;
+  // The address whose mail every user can read; null when there is none.
+  shared_address?: string | null;
+  // The bot's own address, sent only to whoever may read mail there that is
+  // nobody's (an admin).
+  bot_address?: string | null;
 }
 
 export interface UserAuth {

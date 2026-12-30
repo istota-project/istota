@@ -27,7 +27,7 @@ Under Content, choose Edit. "Write instructions" makes one text from your instru
 
 With instructions, add sources under Sources. With blocks, each block has its own, and there has to be at least one source before you can switch to blocks. The sources can be:
 
-- **Public ones**, such as web pages, markets and the newsletters that reach the bot's shared address.
+- **Public ones**, such as web pages, markets and the newsletters that reach the [shared address](../../reference/messaging/email.md#the-shared-address). An operator has to set that address first.
 - **The group's own**, its notebook or a file in its folder.
 - **A member's file or calendar.** Its owner has to approve it, also when that is you.
 
