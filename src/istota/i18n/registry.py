@@ -176,6 +176,73 @@ _TEMPLATES: tuple[Template, ...] = (
         english="(+{count} more)",
         note="After that notice's list when it was cut short: how many more it asks for. {count} is a number.",
     ),
+    # Why a room its group runs does not get the group's notes and files
+    # (`groups.room_notice`). A name is the person's own text from the app, and
+    # `room_notice.usable_name` decides whether it is shown at all.
+    Template(
+        id="room_audience.user.one",
+        english=('I\'m not using the notes and files of the group "{group}" here, because {name} '
+                 "isn't in that group. An owner can add {name} on the Groups page."),
+        note=("Chat message to a group conversation. {group} is a group's name, {name} a person's. "
+              "The Groups page is a page of the web app."),
+    ),
+    Template(
+        id="room_audience.user.many",
+        english=('I\'m not using the notes and files of the group "{group}" here, because these '
+                 "people aren't in that group: {names}. An owner can add them on the Groups page."),
+        note="The same message about several people. {names} is a list of names.",
+    ),
+    Template(
+        id="room_audience.user.unnamed",
+        english=('I\'m not using the notes and files of the group "{group}" here, because someone '
+                 "here isn't in that group. An owner can add them on the Groups page."),
+        note="The same message when no name can be shown, about one person or several.",
+    ),
+    Template(
+        id="room_audience.guest.named",
+        english=('I\'m not using the notes and files of the group "{group}" here, because I can\'t '
+                 "match {names} to anyone in that group."),
+        note=("The same message about people in the conversation who have no account known here. "
+              "{names} is one name or a list of names."),
+    ),
+    Template(
+        id="room_audience.guest.unnamed",
+        english=('I\'m not using the notes and files of the group "{group}" here, because there is '
+                 "someone here I can't identify."),
+        note="The same message when no name can be shown, about one person or several.",
+    ),
+    Template(
+        id="room_audience.bot",
+        english=('I\'m not using the notes and files of the group "{group}" here, because another '
+                 "bot reads this room. A new conversation without it would work."),
+        note="The same message when the only one in the way is another chat bot.",
+    ),
+    Template(
+        id="room_audience.also.guest_named",
+        english="I also can't match {names} to anyone in that group.",
+        note=("A sentence after the message about people who are not in the group. {names} is one "
+              "name or a list of names of further people."),
+    ),
+    Template(
+        id="room_audience.also.guest_unnamed",
+        english="There is also someone here I can't identify.",
+        note="The same further sentence when no name can be shown, about one person or several.",
+    ),
+    Template(
+        id="room_audience.also.bot",
+        english="Another bot reads this room too. A new conversation without it would work.",
+        note="Last sentence of the message when another chat bot is in the way as well.",
+    ),
+    Template(
+        id="room_audience.names.one_more",
+        english="{names} and one other",
+        note="A list of names in those messages that leaves out one person.",
+    ),
+    Template(
+        id="room_audience.names.more",
+        english="{names} and {count} others",
+        note="A list of names in those messages that leaves people out. {count} is a number of two or more.",
+    ),
     # The signed-out review page a held-draft link opens (`DraftReviewLink.svelte`),
     # the card it draws the draft with (`DraftCard.svelte`), the hold reason
     # (`holdReason.ts`) and the page frame (`PublicPage.svelte`). The page keeps

@@ -1091,15 +1091,15 @@ def resolve(
                 return asked_here
             task = asked_here.task
     # Path C would answer another room's question here and record its
-    # description in this room: not in an incognito room, nor in a group room,
-    # whose history the group's later members read (ISSUE-1248).
+    # description in this room: not in an incognito room, nor in a room its
+    # group runs, whose history later members read (ISSUE-1248).
     here_only = False
     if conversation_token:
         from istota.rooms.scopes import canonical_token
 
         here = canonical_token(conn, conversation_token)
         here_only = db.room_is_incognito(conn, conversation_token) or (
-            here is not None and db.is_group_owned_room(db.get_room(conn, here))
+            here is not None and db.is_group_run_room(db.get_room(conn, here))
         )
     if task is None and not here_only and any_room:
         open_for_user = pending_for_user(conn, user_id)

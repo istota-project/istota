@@ -44,7 +44,7 @@ This needs an install that is connected to WhatsApp [by pairing](../connect/conn
 
 A group in which nobody has an account is ignored. By default you approve each answer to a guest before it is posted.
 
-If you, the host, leave the group, the bot leaves it too. The room then goes from everyone's list in web chat.
+If you, the host, leave the group, the bot leaves it too. The room then goes from everyone's list in web chat. To have it stay, [let a group run the room](set-up-a-group.md#let-the-group-run-a-talk-or-whatsapp-room).
 
 The people in the room are the people in the group. Nobody can be added from web chat.
 
@@ -76,7 +76,7 @@ The room of an email thread or a WhatsApp group can be deleted in the same way. 
 
 The room's text leaves the search index with it. The transcripts of tasks, backups and what the bot noted in a member's own memory can still hold text from the room afterwards. See [Web chat](../../reference/web-chat.md#what-deleting-removes).
 
-Only the creator can delete a room. Anyone else is offered Leave room there, which takes only them out of it. A room that is open in Talk has Hide room instead. That takes it off your own list, and it comes back when you write in it.
+Only the creator can delete a room. Anyone else is offered Leave room there, which takes only them out of it. A room that is open in Talk has Hide room instead, and so has a WhatsApp group's room that a group runs. That takes it off your own list, and it comes back when you write in it.
 
 ## Check that it worked
 

@@ -243,7 +243,8 @@ class TestClaimingTheHost:
         assert resp.status_code == 409
         assert resp.json()["reason"] == "group_managed"
         with db.get_db(db_path) as conn:
-            assert room_policy.get_policy(conn, token).host_user_id is None
+            # The seat was empty, so it went to the group's owner.
+            assert room_policy.get_policy(conn, token).host_user_id == "alice"
 
     async def test_someone_elses_room_is_not_found(self, client, db_path):
         room = _shared_room(db_path)

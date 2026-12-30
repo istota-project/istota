@@ -561,7 +561,7 @@ def linked_room(conn, task) -> str | None:
     if not is_current_member(conn, parent, task.user_id):
         return None
     own = canonical_token(conn, task.conversation_token) if task.conversation_token else None
-    if not own or own == parent or db.room_is_shared(conn, own):
+    if not own or own == parent or db.others_read_room(conn, own):
         return None
     return parent
 
@@ -612,7 +612,7 @@ def my_notes_room(conn, task) -> str | None:
     if token is None or room is None:
         return None
     if getattr(task, "guest_participant_id", None) is not None:
-        if _host_of(conn, token) != task.user_id:
+        if room_policy.seated_host(conn, token) != task.user_id:
             return None
         policy = room_policy.get_policy(conn, token)
         if policy is None or policy.guest_reply == room_policy.DIRECT:
@@ -651,8 +651,8 @@ def park_about(conn, task) -> str | None:
     second member reads: the guest is the audience it must not reach (D2).
     An email thread room does too with one correspondent and the host as its
     only member, which `room_is_shared` reads as unshared: the thread's only
-    leg is the reply-all, and the correspondent reads it. A group-owned room
-    does too at any headcount: the group's later members read its history
+    leg is the reply-all, and the correspondent reads it. A room its group
+    runs does too at any headcount: later members read its history
     (ISSUE-1248).
     """
     from istota.rooms.scopes import is_email_thread_room
@@ -663,7 +663,7 @@ def park_about(conn, task) -> str | None:
         return None
     if (getattr(task, "guest_participant_id", None) is None
             and not (task.is_group_chat or db.room_is_shared(conn, parent)
-                     or db.is_group_owned_room(room)
+                     or db.is_group_run_room(room)
                      or is_email_thread_room(conn, parent))):
         return None
     return parent
@@ -1258,17 +1258,6 @@ def whatsapp_confirmation_body(prompt: str, task_id: int, *, bare: bool = True,
 # ---------------------------------------------------------------------------
 
 
-def _host_of(conn, room_token: str) -> str | None:
-    """The room's host while present, read without recording a loss."""
-    from istota.rooms import policy as room_policy
-
-    policy = room_policy.get_policy(conn, room_token)
-    host = policy.host_user_id if policy is not None else None
-    if host and room_policy.host_present(conn, room_token, host):
-        return host
-    return None
-
-
 def guest_reply_mode(conn, task) -> str | None:
     """``direct`` or ``held`` for a guest's task at completion, or None.
 
@@ -1286,7 +1275,7 @@ def guest_reply_mode(conn, task) -> str | None:
     from istota.rooms.scopes import is_email_thread_room
 
     token = canonical_token(conn, task.conversation_token)
-    if not token or _host_of(conn, token) != task.user_id:
+    if not token or room_policy.seated_host(conn, token) != task.user_id:
         return None
     if is_email_thread_room(conn, token):
         return "direct"

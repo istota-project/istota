@@ -604,12 +604,21 @@ it('opens group briefings through Groups when personal Briefings is disabled', a
   expect(screen.queryByRole('checkbox')).toBeNull();
 });
 
-it('labels the group’s own rooms apart from linked ones', async () => {
+it('labels the group’s rooms apart from linked ones, and says which app they are on', async () => {
   api.getGroup.mockResolvedValue({
     ...group,
     rooms: [
       { token: 'own', name: 'Planning', origin: 'web', membership_source: 'group', room_id: 7 },
       { token: 'linked', name: 'Side room', origin: 'web', membership_source: 'room', room_id: 8 },
+      ...(['talk', 'whatsapp'] as const).map((surface, i) => ({
+        token: surface,
+        name: `Family on ${surface}`,
+        origin: surface,
+        membership_source: 'room' as const,
+        group_run: true,
+        surface,
+        room_id: 9 + i,
+      })),
     ],
   });
   render(Groups);
@@ -619,6 +628,12 @@ it('labels the group’s own rooms apart from linked ones', async () => {
   const linked = within(card).getByText('Side room').closest('li')!;
   expect(badgesBesideName(own)).toEqual(['Group room']);
   expect(badgesBesideName(linked)).toEqual(['Linked']);
+  const run = (surface: string) => within(card).getByText(`Family on ${surface}`).closest('li')!;
+  expect(badgesBesideName(run('talk'))).toEqual(['Group room', 'Talk']);
+  expect(badgesBesideName(run('whatsapp'))).toEqual(['Group room', 'WhatsApp']);
+  expect(
+    within(card).getByText(/One on Talk or WhatsApp has the people who are in it/),
+  ).toBeTruthy();
   // Only an owner creates a room.
   expect(within(card).queryByRole('button', { name: 'Create room' })).toBeNull();
 });

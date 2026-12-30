@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Collection, Iterable, Iterator, Mapping, Sequence
 
 from istota.lib import sqlite_util
 from istota.sandbox.user_scope import is_scopable_user_id
@@ -1523,6 +1523,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _migrate_group_owned_rooms(conn)
     _migrate_room_incognito(conn)
     _migrate_room_answered_unknown(conn)
+    _migrate_group_run_rooms(conn)
     # After every migration that shapes a room, since the backfill reads them
     # all through `default_web_room`: membership (a shared room judged private
     # is the one ISSUE-473 keeps out), `room_participants` and
@@ -3640,7 +3641,7 @@ def _asks_in_private(conn: sqlite3.Connection, room_token: str) -> bool:
     from .rooms.scopes import is_email_thread_room
 
     return (room_was_ever_shared(conn, room_token)
-            or is_group_owned_room(get_room(conn, room_token))
+            or is_group_run_room(get_room(conn, room_token))
             or is_email_thread_room(conn, room_token))
 
 
@@ -5013,7 +5014,7 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
     dismissal arm sits where it does (ISSUE-479).
 
     What is left is the room being unusable: gone, archived, not the user's, or
-    **read by somebody else** (`room_is_shared`). That last arm was once in the
+    **read by somebody else** (`others_read_room`). That last arm was once in the
     first group, and it moved because a shared room is not a destination for
     personal content at all (multiplayer Stage 15, SG 10): a pin is a choice
     about where the user's own deliveries go, and it cannot make that choice for
@@ -5054,7 +5055,7 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
         return None
     if not is_room_member(conn, token, user_id):
         return None
-    if room_is_shared(conn, token):
+    if others_read_room(conn, token):
         return None
     return token
 
@@ -5235,15 +5236,15 @@ def _usable_as_delivery_default(
       user reads only from web and answers only by text. Any phone binding
       excludes, not only a private one: a WhatsApp group is shared and the
       arm below refuses it anyway.
-    - **A group-owned room.** Its history is read by every future member of
-      the group, so a one-member group room is not private either.
+    - **A room its group runs** (`is_group_run_room`). Later members read its
+      history, so one with a single member is not private either.
     """
     if room_is_incognito(conn, token):
         return False
     if token in channels:
         return False
     room = visible_room(conn, user_id, token)
-    if room is None or is_group_owned_room(room):
+    if room is None or is_group_run_room(room):
         return False
     if room_has_phone_binding(conn, token):
         return False
@@ -5482,7 +5483,8 @@ def _keep_switch(conn: sqlite3.Connection, token: str) -> str | None:
     surface = row[0]
     conn.execute(
         "UPDATE room_policy SET vetoed_by = NULL, speech_mode = NULL, "
-        "disposition = NULL, host_user_id = COALESCE(host_user_id, "
+        "disposition = NULL, audience_told = NULL, "
+        "host_user_id = COALESCE(host_user_id, "
         "(SELECT user_id FROM rooms WHERE token = room_policy.room_token)) "
         "WHERE room_token = ?", (token,),
     )
@@ -5693,6 +5695,12 @@ class Room:
     membership_source: str = "room"
     #: Set at creation and never changed (ISSUE-892). See `room_is_incognito`.
     incognito: bool = False
+    #: The group that runs the room, counted only while it is ``group_id``. Ask
+    #: `is_group_run_room`.
+    run_by_group: str | None = None
+    #: The host who made an open offer to the group, counted only while they
+    #: are the host.
+    run_offered_by: str | None = None
 
 
 @dataclass
@@ -5761,6 +5769,8 @@ def _row_to_room(row: sqlite3.Row) -> Room:
             row["membership_source"] if "membership_source" in keys else "room"
         ),
         incognito=bool(row["incognito"]) if "incognito" in keys else False,
+        run_by_group=row["run_by_group"] if "run_by_group" in keys else None,
+        run_offered_by=row["run_offered_by"] if "run_offered_by" in keys else None,
     )
 
 
@@ -6250,7 +6260,8 @@ def respell_audience_person(
     """A present participant's `audience_persons` spelling changed.
 
     Every table keyed on that spelling moves with them: their recorded joins
-    (ISSUE-995) and the veto they hold (ISSUE-1147). A veto left on the old
+    (ISSUE-995), the veto they hold (ISSUE-1147) and whom the room was told
+    about, so nobody is announced twice. A veto left on the old
     spelling matches nobody present, so a vetoer still in the room reads as
     having left. A veto row already under the new spelling is merged into, and
     the merge stays an objection if either row was one.
@@ -6261,6 +6272,12 @@ def respell_audience_person(
         "UPDATE room_epochs SET person = ? WHERE room_token = ? AND person = ?",
         (new, room_token, old),
     )
+    row = conn.execute(
+        "SELECT audience_told FROM room_policy WHERE room_token = ?", (room_token,),
+    ).fetchone()
+    group_id, told = audience_told(row[0] if row is not None else None)
+    if old in told:
+        set_audience_told(conn, room_token, group_id, told - {old} | {new})
     conn.execute(
         "INSERT INTO room_vetoes "
         "(room_token, person, participant_id, vetoed_at, agreed_at) "
@@ -6381,11 +6398,11 @@ def clear_roster_unknown(
 def others_read_room(conn: sqlite3.Connection, room_token: str) -> bool:
     """Whether what one person alone was given must stay out of this room.
 
-    `room_is_shared`, and a group's own room at any headcount, since the
-    group's later members read its history.
+    `room_is_shared`, and a room its group runs at any headcount, since later
+    members read its history.
     """
     room = get_room(conn, _canonical_room_token(conn, room_token, cross_surface=False))
-    return is_group_owned_room(room) or room_is_shared(conn, room_token)
+    return is_group_run_room(room) or room_is_shared(conn, room_token)
 
 
 def room_was_ever_shared(conn: sqlite3.Connection, room_token: str) -> bool:
@@ -6412,10 +6429,13 @@ def room_was_ever_shared(conn: sqlite3.Connection, room_token: str) -> bool:
 # Who reads a room, and what a room shows of its own past
 # ---------------------------------------------------------------------------
 
+_PERSON_SQL = (
+    "CASE WHEN user_id IS NOT NULL THEN 'u:' || user_id "
+    "ELSE surface || ':' || surface_ref END"
+)
+
 _AUDIENCE_PERSONS_SQL = (
-    "SELECT CASE WHEN user_id IS NOT NULL THEN 'u:' || user_id "
-    "  ELSE surface || ':' || surface_ref END "
-    "FROM room_participants "
+    f"SELECT {_PERSON_SQL} FROM room_participants "
     "WHERE room_token = ? AND left_at IS NULL AND kind != 'agent' "
     "UNION SELECT 'u:' || user_id FROM room_members WHERE room_token = ?"
 )
@@ -6432,6 +6452,43 @@ def audience_persons(conn: sqlite3.Connection, room_token: str) -> set[str]:
     return {
         r[0] for r in conn.execute(_AUDIENCE_PERSONS_SQL, (room_token, room_token))
     }
+
+
+def participant_persons(conn: sqlite3.Connection, ids: Collection[int]) -> set[str]:
+    """These `room_participants` rows as `audience_persons` spells people,
+    another bot's included."""
+    marks = ", ".join("?" for _ in ids)
+    return {row[0] for row in conn.execute(
+        f"SELECT {_PERSON_SQL} FROM room_participants WHERE id IN ({marks})", tuple(ids))}
+
+
+def audience_told(stored: str | None) -> tuple[str, set[str]]:
+    """``room_policy.audience_told`` read back: the group a room was last told
+    about, and the people who kept its material out, as `audience_persons`
+    spells them. No group and nobody for a value that says neither."""
+    try:
+        told = json.loads(stored or "")
+        return str(told["group"]), set(told["people"])
+    except (ValueError, KeyError, TypeError):
+        return "", set()
+
+
+def set_audience_told(
+    conn: sqlite3.Connection, room_token: str, group_id: str, people: Collection[str],
+) -> None:
+    """The writer beside `audience_told`. NULL is a room told nothing yet."""
+    conn.execute(
+        "UPDATE room_policy SET audience_told = ? WHERE room_token = ?",
+        (json.dumps({"group": group_id, "people": sorted(people)}), room_token),
+    )
+
+
+def clear_audience_told(conn: sqlite3.Connection, room_token: str) -> None:
+    """Whoever is in the way next is announced, whoever was told before."""
+    conn.execute(
+        "UPDATE room_policy SET audience_told = NULL "
+        "WHERE room_token = ? AND audience_told IS NOT NULL", (room_token,),
+    )
 
 
 def _only_reader(conn: sqlite3.Connection, room_token: str) -> str | None:
@@ -7227,15 +7284,42 @@ def set_room_group(conn: sqlite3.Connection, token: str, group_id: str | None) -
     Stored as given: who may write it is `room_policy.group_link_refusal`'s
     question, and whether it loads anything is asked per turn by
     `room_scopes.task_group_ids`, so a link outlives a membership change
-    without being trusted across it. Raises ``ValueError`` for a change to a
-    group-owned room's link, since there the link is the membership.
+    without being trusted across it. A new link ends the room's handover and
+    an open offer, so linking it back does not bring either back. Raises
+    ``ValueError`` for a change to a group-owned room's link, since there the
+    link is the membership.
     """
     room = get_room(conn, token)
     if is_group_owned_room(room) and room.group_id != group_id:
         raise ValueError(f"room {token!r} is group-owned; its group link is fixed")
     conn.execute(
-        "UPDATE rooms SET group_id = ? WHERE token = ?", (group_id, token)
+        "UPDATE rooms SET group_id = ?, run_by_group = NULL, run_offered_by = NULL "
+        "WHERE token = ? AND group_id IS NOT ?", (group_id, token, group_id),
     )
+
+
+def set_room_run_by(
+    conn: sqlite3.Connection, token: str, group_id: str | None, *,
+    offered_by: str | None = None,
+) -> None:
+    """Record who runs a linked room: its group, or with None its host, who may
+    have an offer to the group open (``offered_by``).
+
+    Stored as given: who may is `groups.rooms`' question (`offer_room`,
+    `accept_room`, `release_room`). Raises ``ValueError`` for a group the room
+    is not linked to, and for a group-owned room, which `membership_source`
+    answers for. Every step starts afresh with whom the room was told about.
+    """
+    room = get_room(conn, token)
+    if room is None or is_group_owned_room(room):
+        raise ValueError(f"room {token!r} cannot be handed over")
+    if group_id is not None and group_id != room.group_id:
+        raise ValueError(f"room {token!r} is not linked to group {group_id!r}")
+    conn.execute(
+        "UPDATE rooms SET run_by_group = ?, run_offered_by = ? WHERE token = ?",
+        (group_id, None if group_id else offered_by, token),
+    )
+    clear_audience_told(conn, token)
 
 
 ROOM_MEMBERSHIP_SOURCES = ("room", "group")
@@ -7248,6 +7332,18 @@ def is_group_owned_room(room: Room | None) -> bool:
     `set_room_membership_source` fails toward the stricter relationship.
     """
     return room is not None and room.membership_source != "room"
+
+
+def is_group_run_room(room: Room | None) -> bool:
+    """Whether the room's group governs it: group-owned, or handed over.
+
+    `is_group_owned_room` asks whose members the room has and this asks whose
+    room it is. A room that was handed over keeps the members its app lists.
+    `tests/test_group_run_rooms.py` holds every caller to one of the two.
+    """
+    return is_group_owned_room(room) or (
+        room is not None and bool(room.group_id) and room.run_by_group == room.group_id
+    )
 
 
 def _live_group_member_sql(group: str, user: str) -> str:
@@ -7609,13 +7705,13 @@ def is_private_room_of(
     default-room destination and the private-reply resolver. Not archived,
     members exactly ``[user_id]``, and no SMS or WhatsApp binding unless
     ``allow_phone``: a phone room is a read-only transcript in web, so only a
-    caller that sends on the phone surface itself may choose one. Never a
-    group-owned room, whatever its headcount: every future member reads it.
+    caller that sends on the phone surface itself may choose one. Never a room
+    its group runs, whatever its headcount: every future member reads it.
     """
     room = get_room(conn, token) if token else None
     # An incognito room takes nothing from outside itself, and what lands there
     # would go when it is deleted.
-    if room is None or room.archived or room.incognito or is_group_owned_room(room):
+    if room is None or room.archived or room.incognito or is_group_run_room(room):
         return False
     if list_room_members(conn, room.token) != [user_id]:
         return False
@@ -10986,6 +11082,23 @@ def _migrate_group_owned_rooms(conn: sqlite3.Connection) -> None:
         return  # marker table not created yet
 
 
+def _migrate_group_run_rooms(conn: sqlite3.Connection) -> None:
+    """Add `rooms.run_by_group`, `rooms.run_offered_by` and
+    `room_policy.audience_told`.
+
+    Markered (`group_run_rooms_v1`). Nothing is backfilled: every linked room
+    stays its host's until the host hands it over.
+    """
+    _add_columns(conn, "rooms", {"run_by_group": "TEXT", "run_offered_by": "TEXT"})
+    _add_columns(conn, "room_policy", {"audience_told": "TEXT"})
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO _migration_state (name) VALUES ('group_run_rooms_v1')"
+        )
+    except sqlite3.OperationalError:
+        return  # marker table not created yet
+
+
 def _migrate_egress_seed_open(conn: sqlite3.Connection) -> None:
     """Bring each existing scheduled job in as `open`, once (unified egress policy).
 
@@ -11135,7 +11248,8 @@ CREATE TABLE IF NOT EXISTS room_policy (
     vetoed_at    TEXT,
     veto_on_by   TEXT,
     announced_at TEXT,
-    disposition  TEXT
+    disposition  TEXT,
+    audience_told TEXT
 )
 """
 

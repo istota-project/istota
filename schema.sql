@@ -1769,7 +1769,16 @@ CREATE TABLE IF NOT EXISTS rooms (
     -- correspondent's turn here loads USER.md only on an explicit
     -- `correspondent_user_md = on`, whatever answering says later.
     -- db._migrate_room_answered_unknown adds it.
-    answered_unknown INTEGER NOT NULL DEFAULT 0
+    answered_unknown INTEGER NOT NULL DEFAULT 0,
+    -- The group that runs a linked Talk or WhatsApp room its host handed over,
+    -- or NULL. Counts only while it equals `group_id` (db.is_group_run_room),
+    -- so another link ends it, also under a release that ignores the column.
+    -- NULL on a group-owned room, where membership_source answers.
+    -- db._migrate_group_run_rooms adds it and the next one.
+    run_by_group TEXT,
+    -- The host who offered the room to its group, until an owner accepts, or
+    -- NULL. Counts only while they are still the host.
+    run_offered_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_rooms_user ON rooms (user_id, archived);
 CREATE INDEX IF NOT EXISTS idx_rooms_group_source ON rooms (group_id, membership_source);
@@ -2091,7 +2100,9 @@ INSERT OR IGNORE INTO db_creation (id, creation_id) VALUES (1, lower(hex(randomb
 -- switched off by being removed from a WhatsApp group; `veto_on_by` is the
 -- member who asked to switch it back on before every vetoer agreed; everyone
 -- who switched it off is in `room_vetoes`. `announced_at` is when the bot
--- announced itself to the room's guests. There is no switch to stop
+-- announced itself to the room's guests. `audience_told` is whom a group-run
+-- room was last told keep the group's material out, as JSON: the group's id and
+-- the people as `db.audience_persons` spells them. There is no switch to stop
 -- recording guests: D1 needs every turn, and a room that is off records
 -- nothing (D12). The FK
 -- cascade is decorative (foreign_keys unset); room deletion hand-deletes from
@@ -2108,7 +2119,8 @@ CREATE TABLE IF NOT EXISTS room_policy (
     vetoed_at    TEXT,
     veto_on_by   TEXT,
     announced_at TEXT,
-    disposition  TEXT
+    disposition  TEXT,
+    audience_told TEXT
 );
 
 -- Everyone who switched the bot off in a room (Stage 20, D12), one row per
@@ -2126,9 +2138,11 @@ CREATE TABLE IF NOT EXISTS room_vetoes (
     PRIMARY KEY (room_token, person)
 );
 
--- Veto replies owed to a room's Talk conversation and WhatsApp group, written
--- by a process that cannot post there itself (the web app holds no WhatsApp
--- bridge) and posted by the scheduler's `room-notices` gate. `posted_at` is
+-- Notices owed to a room's Talk conversation and WhatsApp group: a veto reply,
+-- written by a process that cannot post there itself (the web app holds no
+-- WhatsApp bridge), or why the room does not get its group's notes, written in
+-- the turn's own transaction. Posted by the scheduler's `room-notices` gate, or
+-- by the worker about to answer in the room. `posted_at` is
 -- stamped before the post: at most once. Kept equal to
 -- `db._ROOM_NOTICES_DDL` by tests/test_room_veto.py.
 CREATE TABLE IF NOT EXISTS room_notices (

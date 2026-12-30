@@ -448,9 +448,19 @@ def _report_poll_txn(hold: "_TxnHold", held_seconds: float) -> None:
         pass
 
 
+#: Actor types on a Talk list that are nobody: an added Nextcloud group or team.
+#: Talk lists each person in it as a ``users`` entry of their own beside it, and
+#: keeps those current as people join and leave (seen on Talk 20.1 and 25.0).
+_NOT_PEOPLE = frozenset({"groups", "circles"})
+
+
+def _people(roster: list[dict]) -> list[dict]:
+    return [p for p in roster if p.get("actorType") not in _NOT_PEOPLE]
+
+
 def _is_multi_user(participants: list[dict]) -> bool:
-    """Return True if 3+ participants (an unmentioned turn is only recorded)."""
-    return len(participants) >= 3
+    """Return True if 3+ people (an unmentioned turn is only recorded)."""
+    return len(_people(participants)) >= 3
 
 
 def _reads_as_group(participants: list[dict], conv_type: int | None) -> bool:
@@ -1842,7 +1852,8 @@ def _sync_talk_roster(
     Everyone on the roster is upserted as present, classified as any author
     would be. Called only with a roster that was actually fetched: an empty
     list means the fetch failed or the room is a DM, never that everyone left.
-    The bot itself is not recorded.
+    The bot itself is not recorded, nor is a Nextcloud group or team (`_people`);
+    a row from when one was ends like that of anybody else the roster lacks.
 
     Anybody new on a roster is recorded as a join (`db.note_audience_join`).
     `current` says the roster holds everybody known to have come since it was
@@ -1866,7 +1877,7 @@ def _sync_talk_roster(
     baseline = baseline or db.audience_baseline_pending(conn, room_token, "talk")
     present: list[str] = []
     present_users: set[str] = set()
-    for entry in roster:
+    for entry in _people(roster):
         actor_id = entry.get("actorId") or ""
         if not actor_id or actor_id.casefold() == config.talk.bot_username.casefold():
             continue

@@ -41,6 +41,7 @@ The category is its name in Settings > Notifications.
 | Connected services | `connected_service` | Garmin, Nextcloud or Google no longer accepts the stored sign-in | Reconnect | It is connected again, or disconnected |
 | Shared source | `shared_source` | A folder that somebody [offered from another server](sharing.md) | Review. Accept too, when there is one | No offer waits |
 | Shared relics | `relic_share` | A [relic](../how-to/chat/make-a-small-app.md) that somebody on this server shared with you, by name or with a group you are in. Not one that is shared with All users | Open relics | You see it, or you can no longer open the relic |
+| Rooms offered to your group | `room_offer` | The host of a Talk or WhatsApp room [offered it to a group](groups.md) that you own, and you are in the room | Accept, Open room | The offer is accepted, withdrawn or over, or you leave the group or the room |
 | Assignments | `assignment` | A step for you, a pause, a proposed end, a low budget, a report, or the end of an [assignment](assignments.md) | Open assignment, Open in chat, Open folder | Its condition ends. A report, and the news that it ended, when you see it |
 | Health reviews | `health_panel` | A lab report whose values were read and not checked | Review | It is checked or deleted |
 | Group briefings | `group_briefing` | A new edition, or a source that waits for your approval | Open | You open the edition, or the request is decided |

@@ -582,6 +582,8 @@ interface MockChatRoom {
   email_thread?: boolean;
   listed?: boolean;
   read_only?: boolean;
+  phone_surface?: 'whatsapp';
+  phone_group?: boolean;
 }
 const MOCK_PRIVATE_PARK_ID = 230;
 interface MockGate {
@@ -770,6 +772,45 @@ const mockNotifications = [
       },
     ],
     status_note: null,
+    dismissed: false,
+  },
+  // Room 73 of `MOCK_GROUP_APP_ROOMS`, which Dave offered to a group Carol owns.
+  {
+    id: 143,
+    source: 'room_offer',
+    severity: 'info' as const,
+    actionable: true,
+    title: 'Dave offered “Website launch” to the group Team',
+    body: "If you accept, the group's owners in the room decide its settings, and one of them takes over if the host leaves.",
+    link: null,
+    occurrences: 1,
+    created_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+    updated_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+    seen_at: null,
+    object_type: 'room',
+    object_id: 'whatsapp-website-launch',
+    actions: [
+      {
+        id: 'accept',
+        label: 'Accept',
+        kind: 'primary' as const,
+        method: 'POST' as const,
+        endpoint: '/chat/room-offers/whatsapp-website-launch/accept',
+        href: null,
+        body: { group_id: 'team' },
+        detail_only: true,
+      },
+      {
+        id: 'open',
+        label: 'Open room',
+        kind: 'default' as const,
+        method: 'LINK' as const,
+        endpoint: null,
+        href: '/chat/r/whatsapp-website-launch',
+      },
+    ],
+    status_note: null,
+    dismissible: true,
     dismissed: false,
   },
   // Erin's "Weekend shopping" of `MOCK_RELICS_READ`, which is in the user's
@@ -996,6 +1037,33 @@ const mockChatRooms: MockChatRoom[] = [
     updated_at: new Date().toISOString(),
     group_id: 'reading-circle',
   },
+  // Rooms on Talk and WhatsApp that are linked to a group, one per step of
+  // handing one over; `MOCK_GROUP_APP_ROOMS` holds who is there and who runs it.
+  ...(
+    [
+      [71, 'Swap shelf', 'talk'],
+      [72, 'Reading list ideas', 'talk'],
+      [73, 'Website launch', 'whatsapp'],
+      [74, 'Website build', 'talk'],
+      [75, 'Book club', 'whatsapp'],
+      [76, 'Client calls', 'talk'],
+      [77, 'Suppliers', 'whatsapp'],
+    ] as const
+  ).map(([id, name, origin]): MockChatRoom => ({
+    id,
+    token: `${origin}-${name.toLowerCase().replaceAll(' ', '-')}`,
+    name,
+    archived: false,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    origin,
+    created_by: 'dave',
+    ...(origin === 'whatsapp' && {
+      phone_surface: 'whatsapp',
+      phone_group: true,
+      read_only: true,
+    }),
+  })),
 ];
 // Room memory (`CHANNEL.md`), keyed by room token. `general` starts with
 // content and `design review` starts empty, so the editor and the
@@ -2390,7 +2458,11 @@ const MOCK_DIRECTORY = [
   { user_id: 'dave', display_name: 'Dave' },
   { user_id: 'erin', display_name: 'Erin' },
 ];
-const MOCK_GROUPS = [{ group_id: 'family', display_name: 'Family' }];
+const MOCK_GROUPS = [
+  { group_id: 'family', display_name: 'Family' },
+  { group_id: 'reading-circle', display_name: 'Reading circle' },
+  { group_id: 'team', display_name: 'Team' },
+];
 const mockRoomMembers = new Map<number, string[]>([
   [2, ['carol', 'dave']],
   [3, ['carol', 'dave']],
@@ -2409,6 +2481,112 @@ const MOCK_DEPLOYMENT_DISPOSITION = 'reserved';
 const mockRoomGroups = new Map<number, string | null>();
 const mockRoomsWithGuests = new Set<number>([2]);
 const mockRoomsOff = new Set<number>([2]);
+
+// Rooms on Talk and WhatsApp linked to a group (`groups.rooms.handover_view`).
+// Carol owns Team and is only a member of Reading circle. `gap` is what
+// `room_notice.gap_view` answers.
+interface MockGap {
+  users: { names: string[]; count: number };
+  guests: { names: string[]; count: number };
+  bots: number;
+  list_unknown: boolean;
+}
+const NOBODY = { names: [] as string[], count: 0 };
+const mockRoomOffers = new Map<number, string>();
+const mockRoomsRunByGroup = new Set<number>();
+const mockRoomGaps = new Map<number, MockGap>();
+const MOCK_GROUP_APP_ROOMS: {
+  id: number;
+  group: string;
+  host: string;
+  state?: 'offered' | 'run';
+  gap?: Partial<MockGap>;
+}[] = [
+  { id: 71, group: 'reading-circle', host: 'carol' },
+  { id: 72, group: 'reading-circle', host: 'carol', state: 'offered' },
+  { id: 73, group: 'team', host: 'dave', state: 'offered' },
+  { id: 74, group: 'team', host: 'dave', state: 'run' },
+  { id: 75, group: 'reading-circle', host: 'dave', state: 'run' },
+  {
+    id: 76,
+    group: 'team',
+    host: 'carol',
+    gap: { users: { names: ['Erin'], count: 1 }, guests: { names: ['Max Rossi'], count: 2 } },
+  },
+  {
+    id: 77,
+    group: 'team',
+    host: 'dave',
+    state: 'run',
+    gap: { guests: { names: [], count: 1 }, bots: 1 },
+  },
+];
+for (const r of MOCK_GROUP_APP_ROOMS) {
+  mockRoomMembers.set(r.id, r.id === 76 ? ['carol', 'dave', 'erin'] : ['carol', 'dave']);
+  mockRoomHosts.set(r.id, r.host);
+  mockRoomGroups.set(r.id, r.group);
+  if (r.state === 'offered') mockRoomOffers.set(r.id, r.host);
+  if (r.state === 'run') mockRoomsRunByGroup.add(r.id);
+  if (r.gap)
+    mockRoomGaps.set(r.id, {
+      users: NOBODY,
+      guests: NOBODY,
+      bots: 0,
+      list_unknown: false,
+      ...r.gap,
+    });
+}
+
+function mockRoomRunBy(room: MockChatRoom) {
+  const groupId = mockRoomGroups.get(room.id);
+  // The mock never models an owner absent from the group itself, so one is
+  // always deciding here.
+  return groupId && mockRoomsRunByGroup.has(room.id)
+    ? { ...mockGroupOf(groupId), owners_decide: true }
+    : null;
+}
+
+function mockRoomHandover(room: MockChatRoom) {
+  const groupId = mockRoomGroups.get(room.id);
+  if (!groupId) return null;
+  const host = mockRoomHosts.get(room.id) ?? null;
+  const owns = mockIsGroupOwner(groupId);
+  const state = mockRoomsRunByGroup.has(room.id)
+    ? 'run'
+    : host && mockRoomOffers.get(room.id) === host
+      ? 'offered'
+      : 'linked';
+  let step: 'offer' | 'accept' | 'release' | null = null;
+  if (state === 'run') step = owns ? 'release' : null;
+  else if (state === 'offered') step = owns ? 'accept' : host === 'carol' ? 'release' : null;
+  else if (host === 'carol' && (room.origin === 'talk' || room.phone_group)) step = 'offer';
+  return {
+    state,
+    step,
+    host: host && (MOCK_DIRECTORY.find((d) => d.user_id === host) ?? null),
+    // Nobody in the mock's rooms owns Reading circle.
+    owner_here: groupId !== 'reading-circle',
+  };
+}
+
+/** `PUT /chat/rooms/{id}/group` with `{run}`. */
+function mockRunRoom(room: MockChatRoom, run: boolean) {
+  const step = mockRoomHandover(room)?.step;
+  if (!step || run === (step === 'release'))
+    return { __status: 409, error: 'This room has moved on. Look again.', reason: 'not_offered' };
+  if (!run) {
+    mockRoomOffers.delete(room.id);
+    mockRoomsRunByGroup.delete(room.id);
+  } else if (mockIsGroupOwner(mockRoomGroups.get(room.id) ?? '')) {
+    mockRoomOffers.delete(room.id);
+    mockRoomsRunByGroup.add(room.id);
+  } else {
+    mockRoomOffers.set(room.id, 'carol');
+  }
+  for (const row of mockNotifications)
+    if (row.source === 'room_offer' && row.object_id === room.token) row.dismissed = true;
+  return mockRoomGroupView(room.id);
+}
 
 function mockRoomMembersOf(id: number): string[] {
   return mockRoomMembers.get(id) ?? ['carol'];
@@ -2485,8 +2663,9 @@ function mockRoomModel(roomId: string | null) {
 
 function mockSettingsRefusal(id: number): string | null {
   const groupRoom = mockChatRooms.find((r) => r.id === id && r.group_id);
-  if (groupRoom) return mockGroupRoomOwnerRefusal(groupRoom);
+  if (groupRoom) return mockGroupOwnerRefusal(groupRoom.group_id);
   if (!mockRoomShared(id)) return null;
+  if (mockRoomsRunByGroup.has(id)) return mockGroupOwnerRefusal(mockRoomGroups.get(id) ?? null);
   const host = mockRoomHosts.get(id) ?? null;
   if (host === 'carol') return null;
   if (host === null) {
@@ -2501,7 +2680,7 @@ function mockSettingsRefusal(id: number): string | null {
 /** `webui.app._room_removal` for carol. */
 function mockRoomRemoval(room: MockChatRoom): 'hide' | 'leave' | 'delete' | null {
   if (room.group_id) return null;
-  if (room.origin === 'talk') return 'hide';
+  if (room.origin === 'talk' || mockRoomsRunByGroup.has(room.id)) return 'hide';
   return (room.created_by ?? 'carol') === 'carol' ? 'delete' : 'leave';
 }
 
@@ -2516,15 +2695,18 @@ function mockRoomSharing(room: MockChatRoom) {
       }
     : null;
   const managed_by = mockGroupRoomManagedBy(room);
-  if (!mockRoomShared(room.id)) return { shared: false, policy: null, off, managed_by };
+  const run_by = mockRoomRunBy(room);
+  if (!mockRoomShared(room.id)) return { shared: false, policy: null, off, managed_by, run_by };
   const host = mockRoomHosts.get(room.id) ?? null;
   return {
     shared: true,
     off,
     managed_by,
+    run_by,
     policy: {
       host,
       is_host: host === 'carol',
+      can_edit: mockSettingsRefusal(room.id) === null,
       guest_reply: mockRoomGuestReply.get(room.id) ?? 'direct',
       speech_mode: mockRoomSpeechMode.get(room.id) ?? null,
       effective_speech_mode: mockRoomSpeechMode.get(room.id) ?? MOCK_DEPLOYMENT_SPEECH_MODE,
@@ -2538,6 +2720,7 @@ function mockRoomSharing(room: MockChatRoom) {
 }
 
 function mockRoomGroupView(id: number) {
+  const room = mockChatRooms.find((r) => r.id === id);
   const groupId = mockRoomGroups.get(id) ?? null;
   const refusal = mockSettingsRefusal(id);
   return {
@@ -2546,6 +2729,8 @@ function mockRoomGroupView(id: number) {
     can_set: refusal === null,
     refusal,
     choices: refusal === null ? MOCK_GROUPS : [],
+    handover: room ? mockRoomHandover(room) : null,
+    gap: groupId ? (mockRoomGaps.get(id) ?? null) : null,
   };
 }
 
@@ -2862,6 +3047,13 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     mockChatRooms.push(room);
     return { ...room, removal: 'delete' };
   }
+  const offered = path.match(/^\/istota\/api\/chat\/room-offers\/([^/]+)\/accept$/);
+  if (offered && method === 'POST') {
+    const room = mockChatRooms.find((r) => r.token === offered[1]);
+    if (!room) return { __status: 404, error: 'room not found' };
+    const ran = mockRunRoom(room, true);
+    return '__status' in ran ? ran : { status: 'ok' };
+  }
   if (path === '/istota/api/chat/users' && method === 'GET') {
     return { users: MOCK_DIRECTORY };
   }
@@ -2918,8 +3110,11 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
             display_name: MOCK_DIRECTORY.find((d) => d.user_id === u)?.display_name ?? u,
             is_owner: u === (room.created_by ?? 'carol') && !talkBacked,
           })),
-          can_manage: !talkBacked && (room.created_by ?? 'carol') === 'carol',
+          can_manage: !talkBacked && !room.phone_group && (room.created_by ?? 'carol') === 'carol',
           message_count: 42,
+          whatsapp_group: !!room.phone_group,
+          managed_by: null,
+          run_by: mockRoomRunBy(room),
         };
       }
       if (m[2] === 'members' && method === 'POST' && !m[3]) {
@@ -2954,12 +3149,15 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       }
       if (m[2] === 'group' && method === 'GET') return mockRoomGroupView(id);
       if (m[2] === 'group' && method === 'PUT') {
+        if (typeof body?.run === 'boolean') return mockRunRoom(room, body.run);
         const view = mockRoomGroupView(id);
         if (!view.can_set) return { __status: 403, error: view.refusal };
         const groupId = body?.group_id ?? null;
         if (groupId !== null && !MOCK_GROUPS.some((g) => g.group_id === groupId))
           return { __status: 403, error: `You are not a member of group '${groupId}'.` };
         mockRoomGroups.set(id, groupId);
+        mockRoomOffers.delete(id);
+        mockRoomsRunByGroup.delete(id);
         return mockRoomGroupView(id);
       }
     }
@@ -12335,7 +12533,8 @@ const mockRoomGroupDirectory: Record<
   'all-users': { group: mockAllUsersGroup, members: mockAllUsersMembers },
 };
 // Rooms linked to a group that keep their own roster, as the Team detail lists
-// them. A static table: it does not follow the Chat group link (`mockRoomGroups`).
+// them beside the rooms linked in Chat (`mockRoomGroups`). A static table, so a
+// room in it stays listed when its Chat link changes.
 const mockLinkedGroupRooms: Record<string, { token: string; name: string; origin: string }[]> = {
   team: [
     { token: 'web-carol-general', name: 'general', origin: 'web' },
@@ -12374,20 +12573,24 @@ function mockGroupManageUrl(groupId: string): string {
   return `/istota/groups/?group=${encodeURIComponent(groupId)}`;
 }
 
-/** `groups.rooms.managed_by`: the room's group, or null for its own roster. */
-function mockGroupRoomManagedBy(room: MockChatRoom) {
-  if (!room.group_id) return null;
+function mockGroupOf(groupId: string) {
   return {
-    ...mockGroupLabel(room.group_id),
-    manage_url: mockGroupManageUrl(room.group_id),
-    is_owner: mockIsGroupOwner(room.group_id),
+    ...mockGroupLabel(groupId),
+    manage_url: mockGroupManageUrl(groupId),
+    is_owner: mockIsGroupOwner(groupId),
   };
 }
 
+/** `groups.rooms.managed_by`: the room's group, or null for its own roster. */
+function mockGroupRoomManagedBy(room: MockChatRoom) {
+  return room.group_id ? mockGroupOf(room.group_id) : null;
+}
+
 /** `groups.rooms.owner_settings_refusal`. */
-function mockGroupRoomOwnerRefusal(room: MockChatRoom): string | null {
-  if (room.group_id && mockIsGroupOwner(room.group_id)) return null;
-  return `Only an owner of group '${room.group_id || 'its group'}' can change this room's settings.`;
+function mockGroupOwnerRefusal(groupId: string | null | undefined): string | null {
+  if (groupId && mockIsGroupOwner(groupId)) return null;
+  const name = groupId ? `the group "${mockGroupOf(groupId).display_name}"` : 'its group';
+  return `Only an owner of ${name} can change this room's settings.`;
 }
 
 /** `groups.rooms.managed_refusal`: the 409 body for a membership change. */
@@ -12478,13 +12681,26 @@ function mockGroupRoomList(groupId: string) {
       name: r.name,
       origin: r.origin ?? 'web',
       membership_source: 'group' as const,
+      group_run: false,
+      surface: 'web',
       room_id: r.id,
     }));
-  const linked = (mockLinkedGroupRooms[groupId] ?? []).map((r) => ({
-    ...r,
-    membership_source: 'room' as const,
-    room_id: mockChatRooms.find((c) => c.token === r.token)?.id ?? null,
-  }));
+  const fixed = mockLinkedGroupRooms[groupId] ?? [];
+  const linkedInChat = mockChatRooms.filter(
+    (r) => mockRoomGroups.get(r.id) === groupId && !fixed.some((f) => f.token === r.token),
+  );
+  const linked = [...fixed, ...linkedInChat].map(({ token, name, origin }) => {
+    const id = mockChatRooms.find((c) => c.token === token)?.id ?? null;
+    return {
+      token,
+      name,
+      origin: origin ?? 'web',
+      membership_source: 'room' as const,
+      group_run: id !== null && mockRoomsRunByGroup.has(id),
+      surface: origin ?? 'web',
+      room_id: id,
+    };
+  });
   return [...owned, ...linked];
 }
 

@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { invalidateNavUnreadCounts } from '$lib/stores/navUnread';
   import {
     getChatUsers,
@@ -73,12 +74,16 @@
     }
   }
 
+  // Derived, so that a refresh replacing the owner's room object with the same
+  // room does not empty the pane.
+  const shownRoom = $derived(roomId);
+
   $effect(() => {
-    void roomId;
+    void shownRoom;
     data = null;
     directory = [];
     pick = '';
-    load();
+    untrack(() => void load());
   });
 
   function canDrop(m: RoomMember): boolean {

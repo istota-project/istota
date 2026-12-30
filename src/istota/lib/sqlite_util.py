@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Iterator
 from urllib.parse import quote
 
-__all__ = ["add_columns", "connect", "connect_read_only", "is_locked_error", "open_db", "schema_is_current"]
+__all__ = ["add_columns", "connect", "connect_read_only", "is_locked_error", "is_read_only_error", "open_db", "schema_is_current"]
 
 
 def connect(
@@ -278,14 +278,21 @@ def open_db(
 
 
 def is_locked_error(exc: BaseException) -> bool:
-    """Whether ``exc`` says another connection holds the lock.
+    """Whether ``exc`` says another connection holds the lock."""
+    return _primary_code(exc) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
-    Masked to the primary code, so ``SQLITE_BUSY_SNAPSHOT`` and the other
-    extended codes count too.
-    """
-    code = getattr(exc, "sqlite_errorcode", None) or 0
-    return isinstance(exc, sqlite3.OperationalError) and (code & 0xFF) in (
-        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+def is_read_only_error(exc: BaseException) -> bool:
+    """Whether ``exc`` says the connection may not write at all."""
+    return _primary_code(exc) == sqlite3.SQLITE_READONLY
+
+
+def _primary_code(exc: BaseException) -> int | None:
+    """Masked, so ``SQLITE_BUSY_SNAPSHOT`` and the other extended codes count
+    as their primary one."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return None
+    return (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF
 
 
 def schema_is_current(path: Path | str, version: int) -> bool:

@@ -111,7 +111,7 @@ it('serves a group room the caller does not own, locked to the group', async () 
   const club = chat.find((r: any) => r.managed_by?.group_id === 'reading-circle');
   expect(club.managed_by).toMatchObject({ display_name: 'Reading circle', is_owner: false });
   expect(club.policy.settings_refusal).toBe(
-    "Only an owner of group 'reading-circle' can change this room's settings.",
+    `Only an owner of the group "Reading circle" can change this room's settings.`,
   );
 
   const members = (await request('GET', `/chat/rooms/${club.id}/members`)).body;
@@ -144,4 +144,53 @@ it('serves a group room the caller does not own, locked to the group', async () 
   expect(create.status).toBe(403);
   expect(create.body.error).toBe('group_forbidden');
   expect((await request('GET', '/groups/reading-circle/rooms')).body.can_create).toBe(false);
+});
+
+it('serves a room at each step of handing it to its group', async () => {
+  const request = mockServer();
+  const rooms = (await request('GET', '/chat/rooms')).body.rooms;
+  const id = (name: string) => rooms.find((r: any) => r.name === name).id;
+  const link = async (name: string) => (await request('GET', `/chat/rooms/${id(name)}/group`)).body;
+  const policy = (name: string) => rooms.find((r: any) => r.name === name).policy;
+
+  expect((await link('Swap shelf')).handover).toMatchObject({ state: 'linked', step: 'offer' });
+  expect((await link('Reading list ideas')).handover).toMatchObject({
+    state: 'offered',
+    step: 'release',
+  });
+  expect((await link('Website launch')).handover).toEqual({
+    state: 'offered',
+    step: 'accept',
+    host: { user_id: 'dave', display_name: 'Dave' },
+  });
+  expect((await link('Website build')).handover).toMatchObject({ state: 'run', step: 'release' });
+  expect(policy('Website build')).toMatchObject({ is_host: false, can_edit: true });
+  expect((await link('Book club')).handover).toMatchObject({ state: 'run', step: null });
+  expect(policy('Book club')).toMatchObject({ is_host: false, can_edit: false });
+  expect((await link('Client calls')).gap.users).toEqual({ names: ['Erin'], count: 1 });
+  expect((await link('Suppliers')).gap.bots).toBe(1);
+
+  const build = rooms.find((r: any) => r.name === 'Website build');
+  expect(build).toMatchObject({ managed_by: null, run_by: { group_id: 'team', is_owner: true } });
+
+  const team = (await request('GET', '/groups/team')).body.rooms;
+  const listed = (name: string) => team.find((r: any) => r.name === name);
+  expect(listed('Planning')).toMatchObject({ membership_source: 'group', surface: 'web' });
+  expect(listed('Website build')).toMatchObject({ group_run: true, surface: 'talk' });
+  expect(listed('Suppliers')).toMatchObject({ group_run: true, surface: 'whatsapp' });
+  expect(listed('Client calls')).toMatchObject({ membership_source: 'room', group_run: false });
+});
+
+it('hands a room over and gives it back', async () => {
+  const request = mockServer();
+  const find = async () =>
+    (await request('GET', '/chat/rooms')).body.rooms.find((r: any) => r.name === 'Website launch');
+  const { id } = await find();
+  const put = (run: boolean) => request('PUT', `/chat/rooms/${id}/group`, { run });
+
+  expect((await put(true)).body.handover.state).toBe('run');
+  expect(await find()).toMatchObject({ run_by: { group_id: 'team' }, removal: 'hide' });
+  expect((await put(true)).status).toBe(409);
+  expect((await put(false)).body.handover).toMatchObject({ state: 'linked', step: null });
+  expect((await find()).run_by).toBeNull();
 });

@@ -332,6 +332,7 @@ def _register_all() -> None:
             "cron_entry",
             "whatsapp_hold",
             "relic_share",
+            "room_offer",
         ):
             try:
                 module = importlib.import_module(

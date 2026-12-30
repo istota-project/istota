@@ -787,7 +787,7 @@ def record_inbound(
         not room_surface
         and bool(transcript_token)
         and not suppress_transcript_mirror
-        and not db.room_is_shared(conn, transcript_token)
+        and not db.others_read_room(conn, transcript_token)
         and not room_veto.is_vetoed(conn, transcript_token)
     )
 
@@ -1130,6 +1130,10 @@ def record_inbound(
         conn.execute(
             "UPDATE messages SET task_id = ? WHERE id = ?", (task_id, message_id),
         )
+    if room_surface and message_id is not None:
+        from istota.groups.room_notice import tell_audience
+
+        tell_audience(conn, config, room_token)
     return InboundResult(
         room_token, task_id, message_id, "created", held_for_reaction=held,
         ack_type=decision.ack_type if held else None,

@@ -23,24 +23,33 @@ rule below is a no-op for it.
   a principal last spoke, after which a guest's turn is recorded only.
 - **The audience class** (D3): `private` for one human, `principals` when
   every present human is a member, `mixed` once a guest is present.
-- **A group-owned room** (`db.is_group_owned_room`) takes its settings
-  authority from the linked group's current owners rather than the host, and
-  its group link never changes (`groups.rooms`).
+- **The audience gap** (`audience_gap`): who in the room is not in a given
+  group, and so keeps that group's material out of it.
+- **A room its group runs** (`db.is_group_run_room`) takes its settings
+  authority from the group's current owners rather than the host
+  (`groups.rooms.owners_decide`), and one of them takes an empty host seat the
+  next time the host is asked for. A group-owned room's link never changes.
 
 Every function takes the caller's connection and writes nothing the caller did
-not ask for, apart from the sticky host loss, which is a fact about the room
-and is recorded the first time it is observed.
+not ask for, apart from the sticky host loss and a group's succession to the
+seat, which are facts about the room and are recorded the first time they are
+observed. `seated_host` answers the same without writing.
 """
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from istota import db
+from istota.lib import sqlite_util
 from .speech_gate import DISPOSITIONS as _DISPOSITIONS
 from .speech_gate import MODES as _SPEECH_MODES
 from .speech_gate import normalize_disposition, normalize_mode
+
+logger = logging.getLogger(__name__)
 
 GUEST_REPLY_VALUES = ("off", "held", "direct")
 OFF, HELD, DIRECT = GUEST_REPLY_VALUES
@@ -76,6 +85,8 @@ class RoomPolicy:
     veto_on_by: str | None = None
     announced_at: str | None = None
     disposition: str | None = None
+    #: Whom the room was last told keep its group's material out, as JSON.
+    audience_told: str | None = None
 
 
 def default_guest_reply(surface: object) -> str:
@@ -177,6 +188,7 @@ def _row_to_policy(row) -> RoomPolicy:
         veto_on_by=row["veto_on_by"],
         announced_at=row["announced_at"],
         disposition=row["disposition"],
+        audience_told=row["audience_told"],
     )
 
 
@@ -206,6 +218,27 @@ def host_present(conn: sqlite3.Connection, room_token: str, user_id: str) -> boo
         (room_token, user_id),
     ).fetchall()
     return not rows or any(row["left_at"] is None for row in rows)
+
+
+def in_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> bool:
+    """Whether ``user_id`` is in the room now, by its app's list.
+
+    `host_present`, or on the list and yet to write. In a WhatsApp group's room
+    WhatsApp's own rows decide first: somebody who left can still have a
+    membership and a web presence (`transport.whatsapp.groups._departed`).
+    """
+    room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
+    rows = conn.execute(
+        "SELECT kind, user_id, surface, surface_ref, left_at FROM room_participants "
+        "WHERE room_token = ? AND user_id = ?",
+        (room_token, user_id),
+    ).fetchall()
+    on_whatsapp = [row["left_at"] is None for row in rows if row["surface"] == "whatsapp"]
+    if on_whatsapp and not any(on_whatsapp):
+        return False
+    return host_present(conn, room_token, user_id) or any(
+        row["left_at"] is None and row["kind"] == "guest" and _is_silent_user(conn, row)
+        for row in rows)
 
 
 def _first_present_member(conn: sqlite3.Connection, room: db.Room) -> str | None:
@@ -246,21 +279,65 @@ def current_host(conn: sqlite3.Connection, policy: RoomPolicy | None) -> str | N
     """The host, or None when there is none. A host found to have left is
     cleared on the row, so a later return does not restore them (D14).
 
-    A group-owned room appoints the successor owner then and there: the host
-    can drop out with no membership change (a disabled identity), and the
-    succession otherwise runs only when the group's membership is reconciled.
+    In a room its group runs an owner takes an empty seat then and there. The
+    seat empties in several places and an owner can turn up in as many ways
+    (joining the room, being appointed, an account enabled again), and this is
+    the one place all of them pass. Reading the host therefore writes; where
+    the write cannot be made the answer is the same and the seat waits for the
+    next read.
     """
-    if policy is None or not policy.host_user_id:
+    if policy is None:
+        return None
+    if db.is_group_run_room(db.get_room(conn, policy.room_token)):
+        from istota.groups.rooms import succeed_host
+
+        already_writing = conn.in_transaction
+        try:
+            return succeed_host(conn, policy.room_token)
+        except sqlite3.OperationalError as exc:
+            if not (sqlite_util.is_locked_error(exc) or sqlite_util.is_read_only_error(exc)):
+                raise
+            if not already_writing:
+                # The refused write left a transaction open, and with it a
+                # snapshot the caller's own next write could not get past.
+                conn.rollback()
+            logger.warning("room.host.not_recorded room=%s: %s", policy.room_token, exc)
+            return seated_host(conn, policy.room_token)
+    if not policy.host_user_id:
         return None
     if host_present(conn, policy.room_token, policy.host_user_id):
         return policy.host_user_id
     lose_host(conn, policy.room_token, policy.host_user_id)
-    room = db.get_room(conn, policy.room_token)
-    if room is not None and db.is_group_owned_room(room) and room.group_id:
-        from istota.groups.rooms import succeed_host
-
-        return succeed_host(conn, room.token, room.group_id)
     return None
+
+
+def seated_host(
+    conn: sqlite3.Connection, room_token: str, *, listed: Collection[str] | None = None,
+) -> str | None:
+    """The host `current_host` answers with, and nothing written.
+
+    A room with no policy row answers the host `ensure_policy` would fix. In a
+    room its group runs, a host who is gone, or who is no longer in the group,
+    gives way to the owner next in line; with no owner to give way to, a host
+    from outside the group keeps the seat. ``listed`` is `groups.rooms.next_host`'s.
+    """
+    room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
+    room = db.get_room(conn, room_token)
+    policy = get_policy(conn, room_token)
+    if policy is not None:
+        host = policy.host_user_id or None
+        if host and not host_present(conn, room_token, host):
+            host = None
+    else:
+        host = _first_present_member(conn, room) if room is not None else None
+    if room is None or not db.is_group_run_room(room):
+        return host
+    if (host and room.group_id and db.is_group_member(conn, room.group_id, host)
+            and in_room(conn, room_token, host)):
+        return host
+    from istota.groups.rooms import next_host
+
+    return next_host(conn, room, listed) or host
 
 
 def lose_host(conn: sqlite3.Connection, room_token: str, user_id: str) -> None:
@@ -277,30 +354,41 @@ def claim_host(conn: sqlite3.Connection, room_token: str, user_id: str) -> str:
     """``!room host``: a member claims a room with no host.
 
     Returns ``claimed``, ``already_host``, ``held_by_another`` (a present host
-    is never displaced), ``not_a_member``, or ``group_managed`` for anyone but
-    a current owner of a group-owned room's group, whose successor host
-    `groups.rooms` appoints.
+    is never displaced), ``not_a_member``, ``group_managed`` for anyone but a
+    current owner where the group's owners decide, or ``number_on_hold`` for a
+    WhatsApp number that takes no seat in a room its group runs
+    (`groups.rooms.next_host`).
     """
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
-    if not host_present(conn, room_token, user_id):
-        return "not_a_member"
     room = db.get_room(conn, room_token)
-    if room is not None and db.is_group_owned_room(room) and not (
-        room.group_id and db.is_group_owner(conn, room.group_id, user_id)
-    ):
+    if room is None or not _takes_part(conn, room, user_id):
+        return "not_a_member"
+    if _group_owner_refusal(conn, room, user_id):
         return "group_managed"
     policy = ensure_policy(conn, room_token)
     if policy is None:
         return "not_a_member"
     host = current_host(conn, policy)
     if host == user_id:
-        return "already_host"
+        return "already_host" if policy.host_user_id == user_id else "claimed"
     if host is not None:
         return "held_by_another"
+    if db.is_group_run_room(room):
+        from istota.transport.routing import is_whatsapp_group_room
+        from istota.transport.whatsapp.identity import number_on_hold
+
+        if is_whatsapp_group_room(conn, room_token) and number_on_hold(conn, user_id):
+            return "number_on_hold"
+        # A listed user who never wrote would lose the seat at the next read.
+        db.add_room_member(conn, room_token, user_id)
     claimed = conn.execute(
         "UPDATE room_policy SET host_user_id = ? WHERE room_token = ? AND host_user_id IS NULL",
         (user_id, room_token),
     ).rowcount
+    if claimed:
+        # An offer to the group was the host's who is gone. Left open it would
+        # count again once they came back and claimed the seat.
+        conn.execute("UPDATE rooms SET run_offered_by = NULL WHERE token = ?", (room_token,))
     return "claimed" if claimed else "held_by_another"
 
 
@@ -315,8 +403,8 @@ def settings_refusal(conn: sqlite3.Connection, room_token: str, user_id: str) ->
     reads they are therefore the host's, the same authority `!room guests`
     takes; in a private room the one member changes them freely.
     Per-member choices (a colour, hiding the room) and the room's notes are not
-    settings: every member has those. In a group-owned room they are the
-    group's current owners', at any headcount (`groups.rooms`).
+    settings: every member has those. In a room its group runs they are the
+    group's current owners', at any headcount (`groups.rooms.owners_decide`).
 
     A room that reads as private is its host's while the host is present, a
     host who hid it included (`host_present`), and otherwise its one member's;
@@ -324,10 +412,10 @@ def settings_refusal(conn: sqlite3.Connection, room_token: str, user_id: str) ->
     """
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
     room = db.get_room(conn, room_token)
-    if room is not None and db.is_group_owned_room(room):
-        return _group_owner_refusal(conn, room, user_id)
     if room is None:
         return None
+    if _owners_decide(conn, room):
+        return _group_owner_refusal(conn, room, user_id)
     if not db.room_is_shared(conn, room_token):
         policy = get_policy(conn, room_token)
         host = current_host(conn, policy) if policy is not None else _first_present_member(conn, room)
@@ -353,10 +441,25 @@ def _host_only_refusal(host: str) -> str:
     return f"Only this room's host ({host}) can change its settings."
 
 
+def _owners_decide(conn: sqlite3.Connection, room: db.Room | None) -> bool:
+    from istota.groups.rooms import owners_decide
+
+    return owners_decide(conn, room)
+
+
 def _group_owner_refusal(conn: sqlite3.Connection, room: db.Room, user_id: str) -> str | None:
+    """`groups.rooms.owner_settings_refusal` where the owners decide, else None."""
     from istota.groups.rooms import owner_settings_refusal
 
-    return owner_settings_refusal(conn, room, user_id)
+    return owner_settings_refusal(conn, room, user_id) if _owners_decide(conn, room) else None
+
+
+def _takes_part(conn: sqlite3.Connection, room: db.Room, user_id: str) -> bool:
+    """Who may claim or link the room: a member, and in a room its group runs
+    whoever its app lists, since an owner there may not have written yet."""
+    if db.is_group_run_room(room):
+        return in_room(conn, room.token, user_id)
+    return host_present(conn, room.token, user_id)
 
 
 def guest_reply_refusal(conn: sqlite3.Connection, room_token: str, user_id: str) -> str | None:
@@ -364,11 +467,11 @@ def guest_reply_refusal(conn: sqlite3.Connection, room_token: str, user_id: str)
 
     Host only, in a private room as in a shared one: the host is who a guest's
     turn runs as, so the choice is theirs. `!room guests` and the web PATCH
-    both ask this. A group-owned room's group owners decide instead.
+    both ask this. A group's owners decide instead (`groups.rooms.owners_decide`).
     """
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
     room = db.get_room(conn, room_token)
-    if room is not None and db.is_group_owned_room(room):
+    if room is not None and _owners_decide(conn, room):
         return _group_owner_refusal(conn, room, user_id)
     policy = ensure_policy(conn, room_token)
     if policy is None:
@@ -404,7 +507,7 @@ def group_link_refusal(
         return "An incognito room cannot be linked to a group."
     if db.is_group_owned_room(room):
         return link_refusal(room)
-    if not host_present(conn, room_token, user_id):
+    if not _takes_part(conn, room, user_id):
         return "Only a member of this room can link it to a group."
     refusal = settings_refusal(conn, room_token, user_id)
     if refusal:
@@ -444,7 +547,7 @@ def speech_mode_refusal(conn: sqlite3.Connection, room_token: str, user_id: str)
     room, where speaking is a reply-all to everyone on the thread, so only the
     bot in To makes it speak. `!room speak`, `!room disposition` and the web
     PATCH all ask this, since the disposition is part of the same decision.
-    A group-owned room's group owners decide instead of its host.
+    A group's owners decide instead (`groups.rooms.owners_decide`).
     """
     from .scopes import is_email_thread_room
 
@@ -455,7 +558,7 @@ def speech_mode_refusal(conn: sqlite3.Connection, room_token: str, user_id: str)
             "addressed to me, and that is not a setting."
         )
     room = db.get_room(conn, room_token)
-    if room is not None and db.is_group_owned_room(room):
+    if room is not None and _owners_decide(conn, room):
         return _group_owner_refusal(conn, room, user_id)
     policy = ensure_policy(conn, room_token)
     if policy is None:
@@ -562,6 +665,51 @@ def follow_on_audience(conn: sqlite3.Connection, task: "db.Task") -> str | None:
 
 
 @dataclass(frozen=True)
+class _PresentPeople:
+    """A room's members and present participants, by what is known of them.
+    All but ``users`` are `room_participants` ids."""
+    users: frozenset[str]
+    guests: tuple[int, ...]
+    unmapped: tuple[int, ...]   # a principal row that stands for no known user
+    agents: tuple[int, ...]
+
+
+def _present_people(conn: sqlite3.Connection, room_token: str) -> _PresentPeople:
+    """The one reading of who is in a room, for `room_readers` and
+    `audience_gap`. Takes a canonical token.
+
+    A WhatsApp number on hold is nobody known, however often its user wrote
+    from it before. The user themselves stays a reader through their membership.
+    """
+    from istota.transport.whatsapp.identity import number_on_hold
+
+    users = set(db.list_room_members(conn, room_token))
+    guests: list[int] = []
+    unmapped: list[int] = []
+    agents: list[int] = []
+    rows = conn.execute(
+        "SELECT id, kind, user_id, surface, surface_ref FROM room_participants "
+        "WHERE room_token = ? AND left_at IS NULL ORDER BY id",
+        (room_token,),
+    ).fetchall()
+    for row in rows:
+        if row["kind"] == "agent":
+            agents.append(row["id"])
+        elif row["kind"] == "guest":
+            if _is_silent_user(conn, row):
+                users.add(row["user_id"])
+            else:
+                guests.append(row["id"])
+        elif row["user_id"] and not (
+                row["surface"] == "whatsapp" and number_on_hold(conn, row["user_id"])):
+            users.add(row["user_id"])
+        else:
+            unmapped.append(row["id"])
+    return _PresentPeople(
+        frozenset(users), tuple(guests), tuple(unmapped), tuple(agents))
+
+
+@dataclass(frozen=True)
 class RoomReaders:
     """Who reads a shared room now, for the room card (D7). Ids and a count only.
 
@@ -571,9 +719,9 @@ class RoomReaders:
     the card is in the system half.
 
     ``others`` counts the present participants that are neither: agents, and
-    a principal row no user id was mapped onto. The card does not show them;
-    the group gate (``room_scopes.task_group_ids``) treats any of them as a
-    reader who is not a group member.
+    a principal row that stands for no known user (`_present_people`). The card does not show them;
+    `audience_gap` says which they are and treats each as a reader who is not
+    in the group.
     """
     members: tuple[str, ...]
     guests: int
@@ -582,35 +730,51 @@ class RoomReaders:
 
 
 def room_readers(conn: sqlite3.Connection, room_token: str) -> RoomReaders:
-    """Read-only: unlike `current_host`, a host found gone is reported, not cleared."""
+    """Read-only. The host is `seated_host`: the one the next turn runs under,
+    also where that owner's seat is not written yet."""
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
-    members = set(db.list_room_members(conn, room_token))
-    rows = conn.execute(
-        "SELECT kind, user_id, surface, surface_ref FROM room_participants "
-        "WHERE room_token = ? AND left_at IS NULL",
-        (room_token,),
-    ).fetchall()
-    guests = set()
-    others = set()
-    for row in rows:
-        if row["kind"] == "principal" and row["user_id"]:
-            members.add(row["user_id"])
-        elif row["kind"] == "guest" and _is_silent_user(conn, row):
-            members.add(row["user_id"])
-        elif row["kind"] == "guest":
-            guests.add((row["surface"], row["surface_ref"]))
-        else:
-            others.add((row["surface"], row["surface_ref"]))
-    policy = get_policy(conn, room_token)
-    if policy is None:
-        # No row yet: the host `ensure_policy` would fix, without writing it.
-        room = db.get_room(conn, room_token)
-        host = _first_present_member(conn, room) if room is not None else None
-    else:
-        host = policy.host_user_id
-        if host and not host_present(conn, room_token, host):
-            host = None
-    return RoomReaders(tuple(sorted(members)), len(guests), host, len(others))
+    present = _present_people(conn, room_token)
+    return RoomReaders(
+        tuple(sorted(present.users)), len(present.guests), seated_host(conn, room_token),
+        len(present.unmapped) + len(present.agents),
+    )
+
+
+@dataclass(frozen=True)
+class AudienceGap:
+    """Who keeps a group's material out of a room. The ids are
+    `room_participants` rows."""
+    users: tuple[str, ...]          # istota users in the room and not in the group
+    unidentified: tuple[int, ...]   # people who match no istota user
+    bots: tuple[int, ...]           # other agents
+    list_unknown: bool              # the app's list changed and could not be read
+    no_readers: bool                # nobody is recorded in the room
+
+
+def audience_gap(
+    conn: sqlite3.Connection, room_token: str, group_id: str,
+) -> AudienceGap | None:
+    """Why ``group_id``'s material may not be used in this room, or None when
+    everyone who reads the room is in the group.
+
+    About the room and the group's member list only. Whether the group is live
+    and whether a task may carry it is `room_scopes.task_group_ids`'.
+    """
+    room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
+    present = _present_people(conn, room_token)
+    unidentified = present.guests + present.unmapped
+    gap = AudienceGap(
+        users=tuple(sorted(
+            present.users - set(db.list_group_members(conn, group_id)))),
+        unidentified=tuple(sorted(unidentified)),
+        bots=present.agents,
+        list_unknown=db.roster_unknown(conn, room_token),
+        no_readers=not (present.users or unidentified),
+    )
+    if (gap.users or gap.unidentified or gap.bots or gap.list_unknown
+            or gap.no_readers):
+        return gap
+    return None
 
 
 def bot_turns_since_principal(conn: sqlite3.Connection, room_token: str) -> int:

@@ -124,6 +124,7 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     # clock-bypass reason. See `tests/test_whatsapp_pairing_poll.py`.
     ("whatsapp-requests", None),
     ("room-notices", None),
+    ("room-offers", None),
     ("phone-room-backfill", None),
     # Turns that ended on a question nobody approved (ISSUE-1543).
     ("closed-question-index", None),
@@ -171,6 +172,7 @@ EXPECTED_BACKGROUND = {
     "relics-reconcile",
     "whatsapp-requests",
     "room-notices",
+    "room-offers",
     "phone-room-backfill",
     "closed-question-index",
     "i18n-translate",

@@ -372,6 +372,26 @@ it('keeps automatic groups ownerless without management controls', async () => {
   expect(screen.getByText(/current and future installation users/)).toBeTruthy();
 });
 
+it('labels what happened to the rooms of the group', async () => {
+  const events = ['room_created', 'room_managed', 'room_released'].map((event_type, index) => ({
+    id: 10 + index,
+    actor_id: 'alice',
+    event_type,
+    subject_user_id: null,
+    created_at: '2026-11-01',
+    details: { room_token: 'r1' },
+  }));
+  api.getAdminGroup.mockResolvedValue({ ...group, events });
+  render(Groups);
+  await screen.findByRole('heading', { name: 'Team' });
+  for (const title of [
+    'Group room created',
+    'Room handed to the group',
+    'Room given back to its host',
+  ])
+    expect(screen.getByText(title)).toBeTruthy();
+});
+
 it('labels file events without their paths and says when the event list is cut', async () => {
   const fileEvents = ['file_uploaded', 'folder_created', 'file_edited', 'file_deleted'].map(
     (event_type, index) => ({

@@ -2,7 +2,7 @@
 
 This page covers how Istota models a conversation that more than one person can read, and how one inbound turn becomes a decision about who speaks, whose authority a task carries, who will read the answer, and what the task may reach. The user-facing behaviour is in [Shared rooms](../../reference/shared-rooms.md), [Groups](../../reference/groups.md) and [Relay questions](../../reference/relay.md). This page is the mechanism behind them. Those pages carry no source paths, so a change to the code below has to be carried to them by hand.
 
-With one human in the room, most rules here change nothing. The exception is a group room, which withholds ambient memory at any headcount.
+With one human in the room, most rules here change nothing. The exception is a room its group runs, which withholds ambient memory at any headcount.
 
 ## The room model
 
@@ -89,7 +89,7 @@ The room's mode is its own `room_policy.speech_mode` if set, else the deployment
 
 A room that is shared, or that a guest writes in, gets one `room_policy` row, created the first time it is needed (`rooms.policy.ensure_policy`). It holds:
 
-- **`host_user_id`**: the creator (`rooms.origin`'s registering user) if still present, else the first present member. The host is fixed at creation. If the host leaves, the field is cleared and the room records without answering until a member runs `!room host`. A returning host has to claim it like anyone else. On WhatsApp, a host who leaves makes the bot leave the group. A group room is the one exception: when its host leaves the group, `groups.rooms` hands the role to the group's first current owner by membership row id in the same transaction, and only a current owner may claim it (see [group rooms](#group-rooms)).
+- **`host_user_id`**: the creator (`rooms.origin`'s registering user) if still present, else the first present member. The host is fixed at creation. If the host leaves, the field is cleared and the room records without answering until a member runs `!room host`. A returning host has to claim it like anyone else. On WhatsApp, a host who leaves makes the bot leave the group. A room its group runs is the exception: the seat goes to one of the group's owners in the room (see [who decides and who hosts](#who-decides-and-who-hosts)).
 - **`guest_reply`**: `direct` (answer in the room), `held` (propose the answer to the host privately) or `off` (record only). It defaults by surface: `direct` on Talk and web, `held` on WhatsApp and for anything else. An email thread room ignores it.
 - **`max_bot_turns_without_human`** (default 3): the loop cap for guest turns.
 - The veto state and the one-time announcement (below).
@@ -143,7 +143,7 @@ The withheld set is applied at every seam that grants reach: the skill index and
 
 Without bubblewrap (`istota serve` on macOS), withholding removes the scope from the prompt, the skill list and the environment, but the task's own file tools can still reach the host's workspace. `istota doctor` reports this as `security.room_scope_confinement`.
 
-**Ambient memory is left out of every shared room**, whatever the turn. A member's turn there does not load `USER.md`, dated memories, recall, knowledge facts or playbooks into the prompt (`executor._ambient_memory_off`), since those arrive without being asked for. The memory skill still works when asked. A group room (`rooms.membership_source = 'group'`) leaves ambient memory out at any headcount, one member included, because its history is read by future members (`rooms.scopes.ambient_memory_off`); the task's `is_group_chat` flag and the group set are left as they are, so a one-member group room still loads its own group's notebook.
+**Ambient memory is left out of every shared room**, whatever the turn. A member's turn there does not load `USER.md`, dated memories, recall, knowledge facts or playbooks into the prompt (`executor._ambient_memory_off`), since those arrive without being asked for. The memory skill still works when asked. A room its group runs (`db.is_group_run_room`) leaves ambient memory out at any headcount, one member included, because its history is read by future members (`rooms.scopes.ambient_memory_off`); the task's `is_group_chat` flag and the group set are left as they are, so a one-member group room still loads its own group's notebook.
 
 ## What the model is told
 
@@ -202,11 +202,11 @@ What a shared room has for one member (a confirmation, a whisper, a held guest p
 
 ## The veto
 
-`rooms/veto.py` handles `!<bot name> off` and `on`. Any participant can switch the bot off; it then records nothing in the room, cancels its `pending` tasks (one parked for a confirmation is left) and drops a running task's answer. It comes back on when a member has sent `on` and every person who switched it off has agreed or left. Each vetoer is a row in `room_vetoes`. Removing the bot from a WhatsApp group is a veto with no named vetoer.
+`rooms/veto.py` handles `!<bot name> off` and `on`. Any participant can switch the bot off; it then records nothing in the room, cancels its `pending` tasks (one parked for a confirmation is left) and drops a running task's answer. It comes back on when a member has sent `on` and every person who switched it off has agreed or left. Each vetoer is a row in `room_vetoes`. Removing the bot from a WhatsApp group is a veto with no named vetoer. The bot leaving because the host did is none.
 
 The veto of an email thread or a WhatsApp group outlives its room. When a room is deleted, `db._keep_switch` leaves its binding, `room_policy` row, `room_vetoes` rows and people as digests (everyone on a thread, only the vetoers of a group), with no `rooms` row. `threads.find_thread_room` still answers for such a thread, marked `deleted`, so the poll drops its mail and the email skill refuses to read it. There is no web view left to switch it on from, so the host does it with `!room deleted on` in a private chat (`commands._room_deleted`, `veto._apply_after_delete`). For a group, `whatsapp/groups.py` makes no room from its roster while the switch is there, and still hears `!<bot> on` from its members. Talk needs none of this, because web hides a Talk room and never deletes it.
 
-The web process cannot post into Talk or a WhatsApp group itself, so it writes owed replies to `room_notices`, and the scheduler's `room-notices` gate posts them, along with the one-time announcement made the first time a guest is present in a room with a host. The announcement is a persona-voiced opening, overridable by the operator with `config/room-announcement.md`, followed by two fixed sentences that always render: what happens to a guest's message under the room's `guest_reply`, and the off switch with the way back. An email thread room is never announced. When the operator turns on `[email] thread_disclosure_footer`, every mail the bot sends into a thread carries one plain disclosure line instead (`rooms.veto.with_email_footer`), so nothing tracks whether the thread was told.
+The web process cannot post into Talk or a WhatsApp group itself, so it writes owed replies to `room_notices` (`veto.queue_notice`), and the scheduler's `room-notices` gate posts them, along with the one-time announcement made the first time a guest is present in a room with a host. The announcement is a persona-voiced opening, overridable by the operator with `config/room-announcement.md`, followed by two fixed sentences that always render: what happens to a guest's message under the room's `guest_reply`, and the off switch with the way back. An email thread room is never announced. When the operator turns on `[email] thread_disclosure_footer`, every mail the bot sends into a thread carries one plain disclosure line instead (`rooms.veto.with_email_footer`), so nothing tracks whether the thread was told.
 
 ## Delivery never targets a shared room
 
@@ -218,7 +218,7 @@ Personal memory is not extracted from shared rooms: a guest turn is extracted in
 
 Two surfaces bring rooms that are not created by a member turn.
 
-- **WhatsApp groups** (Baileys only) are registered from the roster frame the sidecar sends before the first message, by `transport/whatsapp/groups.py`. The token is `whatsapp-group-` plus a hash of the group JID, never the JID itself. The host is whoever added the bot. A group with no Istota member is not registered. See [WhatsApp groups](../../reference/messaging/whatsapp.md#groups).
+- **WhatsApp groups** (Baileys only) are registered from the roster frame the sidecar sends before the first message, by `transport/whatsapp/groups.py`. The token is `whatsapp-group-` plus a hash of the group JID, never the JID itself. The host is whoever added the bot. A group with no Istota member is not registered. WhatsApp reports the bot's own leave and its removal by somebody else in the same way. `apply_roster` takes the report for the bot's own leave when the room is group-run, archived and without a host, and then leaves the switch as it was (`veto.switch_off_by_removal(own_leaving=True)`), so an owner who adds the bot again finds the room on. Any other removal switches the room off. See [WhatsApp groups](../../reference/messaging/whatsapp.md#groups).
 - **Email thread rooms** (`transport/email/threads.py`) are minted at the send for a thread the bot starts (`threads.register_sent_thread`, called from every place a sent mail is recorded: the task result, the `email` skill at the send, with a deferred record when the database could not be written, a released draft) whenever a recipient is not the user's own address, with the sent mail as the room's first row. A received thread mints when it has two or more humans besides the bot, belongs to a user, and passed the untrusted-sender gate, or with one human when it reached the bot at that user's plus address (stranger first contact, `resolve_thread(plus_address=True)`); a held mail mints at approval instead (`threads.admit_approved_mail`, called by `confirmations.approve`); a reply on a thread sent before minting at send existed mints there, before its prompt is built, with the `sent_emails` row as the first row. The token is `email-thread-` plus a hash of the root Message-ID. The host is the room's only member; the web refuses to add anyone else, since another Istota user on the thread is a correspondent. Every admitted turn runs as the host: `record_inbound` skips the guest branch for an email-bound room (no `guest_participant_id`, no guest fence; the sender is still a guest participant and the row's author), `ambient_memory_off` answers False and `guest_reply_mode` answers `direct`. What it reaches follows `rooms.scopes.turn_author`: the host's own turn withholds nothing, and a correspondent's withholds all but its allowlist, with the deferred replay narrowed to the reply, user alerts, a sender flag and allowed calendar events. The room card is the email one (`executor._email_room_card`). The thread's assistant row is the mailed body, never the model's report, and a turn that mailed nothing adds none. The answer is a reply-all to the mail that started the task, less anyone a later mail dropped (`threads.reply_all`), and goes through the outbound approval gate; a held one is a draft. After delivery the scheduler reads the outcome off the thread row (sent, held, failed, or none) and writes one note into the host's private room when `private_replies.email_note_due` says so: always when `host_absent`, otherwise only when something needs the host. `deliver_email_note` builds its header, quote and outcome line from the stored turn and appends the model's remark; a parked question on a thread is the note itself, and the thread room shows no card for it: its history renders no `pending_confirmation` turn and the confirm route refuses a `room` naming it. The room is hidden from the host's main web room list unless they list it (`web_chat_rooms.listed`), and web never writes a turn into it. `room post` and guest proposals refuse an email-bound room (`private_replies._post_destination`, `email_thread`), so mail waiting for approval is always a draft. The host's own addressed question, from a mail that passed DMARC, is answered without the gate while the reply goes to exactly that mail's people (`processed_emails.host_asked`, `threads.host_asked`). The D9 loop cap is not applied on an email thread room (`ingest._ask_policy`).
 
 Mail between the user and the bot alone is not a thread: it is the user's **private email room**, bound `surface='email'`, `surface_ref=email_conversation_token(user)` (`transport/email/private_room.py`), minted through `ingest.record_phone_turn` like an SMS room. Email stays a `guest` surface in `rooms.surfaces`, so the private room takes the container path. An email binding is a thread only when its ref is not the creator's private token (`threads.thread_binding`, `scopes.is_email_thread_room`), so no message threads into the private room and its turns are the user's own. The host's mail to the bot alone that names a thread is an aside (`threads.is_aside`) and goes to the private room; `threads.routed_thread_room` decides it for the poll and for mailbox reads. `routing.phone_room` and `phone_transcript_surface` answer `email` for it, which makes it read-only in web. See [your private email room](../../reference/messaging/email.md#the-private-email-room).
@@ -233,6 +233,30 @@ A room's `group_id` is a filter: it decides which group's notebook a turn may lo
 - **Removal is revocation.** The removed member's handles go in the same transaction; their pending tasks are cancelled and running ones flagged, the process groups signalled after the commit. The room and task streams recheck on each batch, and `scheduler.process_one_task` drops the result of a task whose author has left (`groups.rooms.task_delivery_refused`).
 - **Refused on a group room**, in the backend operations: member add and remove, leave, delete, group link changes, promote to Talk, any non-web binding (`db._refuses_external_binding`) and a guest participant. Hiding is a per-member dismissal that keeps the roster row. The web routes answer 409 with `reason: "group_managed"` and the group's Groups URL.
 - **Settings are the owners'**: `rooms.policy.settings_refusal` and its siblings route a group room to `db.is_group_owner`.
+
+### Rooms handed over on Talk and WhatsApp
+
+A linked Talk or WhatsApp room can be run by its group and keep the app's roster. `rooms.run_by_group` holds the id of the group that accepted it and counts only while it equals `group_id`. `rooms.run_offered_by` holds the host whose offer is open and counts only while they are the host. A changed link or a new host therefore ends either one without a reset, and `db.set_room_group` clears both.
+
+Two predicates answer two questions. `db.is_group_owned_room` says whose members the room has, and decides web admission, guests and bindings. `db.is_group_run_room` says whose room it is, is true for both kinds, and decides settings, the host, ambient memory, personal deliveries and where a question is asked. `tests/test_group_run_rooms.py` holds every use of either in a table and fails on one that is not in it.
+
+`groups.rooms.offer_room`, `accept_room` and `release_room` are the steps, `handover_refusal` says why a caller may not take one, and `!room managed` and `PUT /chat/rooms/{id}/group` both go through them. The owners who can accept (`offered_to`) are told in the bell by `notifications/resolvers/room_offer.py`, whose `sync` runs on the scheduler's `room-offers` gate and compares its rows with the open offers. Its Accept posts to `/chat/room-offers/{token}/accept`. Each step runs in `relay.requests.write_transaction` and leaves the commit to the caller, since a Talk command runs inside the poll batch's transaction. Accepting and giving back write `room_managed` and `room_released` to `group_events`.
+
+- **Membership changes.** `groups.service._end_membership` stops the member's unfinished tasks in every room the group runs (`stop_member_tasks`), by the user who went, never by who is outside the group. `suspend_group_rooms` stops everyone's when the group is archived and clears both columns.
+- **In web chat** `_room_removal` answers `hide` to everyone while the bot is in the room, and the creator's archive is their own hide, since the room's `archived` flag would silence the bot in the WhatsApp group.
+- **In the web payload** `managed_by` stays null, because the app reads it as "membership follows this group". `run_by` has the same shape, and `policy.can_edit` says whether the caller may change the guest and speech settings.
+
+### Who decides and who hosts
+
+`groups.rooms.governing_owners` is the group's enabled owners who are in the room (`policy.in_room`, by the app's list and not by `room_members`). While there are any, the settings functions ask them. While there are none, the rules of an ordinary shared room apply (`owners_decide`), because the conversation goes on and somebody has to be able to manage it. A group-owned room refuses everyone in that case.
+
+The seat is filled when it is read. `policy.current_host` calls `groups.rooms.succeed_host` for every group-run room, which appoints the owner in the room with the oldest membership row when the seat is empty or held by somebody outside the group. `policy.seated_host` gives the same answer and writes nothing. No read seats anybody in an archived WhatsApp group's room, and a number on hold is never seated. When the host leaves a WhatsApp group, `apply_roster` asks for a successor among the owners on the new list before it archives the room and has the bot leave. An archived group-run room comes back when a later list names an owner.
+
+### Who keeps the group's material out
+
+`policy.audience_gap(conn, room, group)` returns the users outside the group, the participants nobody can match, the bots, and whether the list is unknown, or None when everyone is a member. `scopes.task_group_ids`, the room settings and the notice all read it.
+
+`record_inbound` calls `groups.room_notice.tell_audience` for each turn that gets a task in a group-run room. A notice is due when somebody in the gap is not in `room_policy.audience_told`, which then becomes the current gap. A turn without a gap clears it, a list that could not be read leaves it. The text is a template (`room_audience.*` in `i18n.registry`), and `usable_name` drops a name that could act or identify. It is stored as a system row and queued in `room_notices`, and `process_one_task` posts the queue of its own room before the acknowledgement, so the reason comes before the answer. A notice for a room that is off by then is dropped, and the room is told once it is back on.
 
 ## Group stores
 
@@ -251,15 +275,15 @@ A room's `group_id` is a filter: it decides which group's notebook a turn may lo
 
 | Table | Role here |
 |---|---|
-| `rooms` | One row per room; `group_id` for a group link, `membership_source` (`room` or `group`) for who decides its members |
+| `rooms` | One row per room; `group_id` for a group link, `membership_source` (`room` or `group`) for who decides its members, `run_by_group` and `run_offered_by` for a handover |
 | `group_room_requests` | The request id each group room was created under, so a retried create returns the same room |
 | `room_bindings` | Which surfaces expose the room, and each surface's own ref |
 | `room_members` | Sidebar membership |
 | `room_participants` | Everyone seen in the room, with kind and join/leave history |
 | `messages` | The transcript, with author columns; `about_room_token` tags a private reply with the shared room it is about |
-| `room_policy` | Host, `guest_reply`, speech mode, loop cap, veto and announcement state |
+| `room_policy` | Host, `guest_reply`, speech mode, loop cap, veto and announcement state, whom the room was told about |
 | `room_vetoes` | Who switched the bot off, and who has agreed to switch it back on |
-| `room_notices` | Replies owed to Talk or WhatsApp, posted by the scheduler |
+| `room_notices` | Replies and notices owed to Talk or WhatsApp, posted by the scheduler |
 | `room_epochs` | Who joined a room others already read, and the audience version a location share is tied to |
 | `speech_gate_decisions` | The gate's audit log |
 | `tasks.audience`, `tasks.guest_participant_id`, `tasks.is_group_chat` | Per-task record of who read the room and whose turn it answered |
@@ -275,13 +299,14 @@ Column-level detail is in [database](database.md) and `schema.sql`.
 | `transport/ingest.py` | `record_inbound`, `classify_ahead`, phone-room recording |
 | `transport/participants.py` | Participant kind and the multi-human predicate |
 | `rooms/speech_gate.py` | The speech gate ladder and the classifier call |
-| `rooms/policy.py` | Host, `guest_reply`, audience class, room readers |
+| `rooms/policy.py` | Host, `guest_reply`, audience class, room readers, who keeps a group's material out |
 | `rooms/scopes.py` | What a task withholds, ambient memory, a task's groups |
 | `rooms/private_replies.py` | The private-room resolver, private delivery and the bell fallback, linking, whispers, private answers, guest proposals, held posts, My notes loading |
 | `rooms/lookup.py` | Resolving a room a person named |
 | `rooms/catch_up.py` | Folding an outage's late turns into one held catch-up task per room, and refusing a late answer |
 | `rooms/veto.py` | The veto, notices and the announcement |
 | `executor.py` | The room card, fencing, ambient memory in prompt assembly |
+| `groups/rooms.py`, `groups/room_notice.py` | Rooms a group owns or runs: rosters, handover, owners and succession; what a room is told about its audience |
 | `transport/routing.py` | Refusing shared rooms as delivery destinations |
 | `transport/whatsapp/groups.py`, `transport/email/threads.py` | The two room containers |
 

@@ -7,9 +7,15 @@ holds every current member of the linked group and nobody else, and the
 group's current owners govern its settings. The room's host stays an
 operational role for guest-policy and task plumbing, never an authority.
 
+A room on Talk or WhatsApp whose host handed it over (`db.is_group_run_room`)
+keeps the members its app lists. The group's owners who are in it
+(`governing_owners`) govern it, and with none of them there its host does. The
+host offers it and an owner accepts (`offer_room`, `accept_room`), and
+`release_room` gives it back.
+
 This module answers the group half of every question about such a room. The
 roster half stays with `db` (`add_web_room_member`, `drop_web_room_member`) and
-the room rules with `rooms.policy`, which calls in here for a group-owned room.
+the room rules with `rooms.policy`, which calls in here for a group's room.
 
 Creation (`create_group_room`) owns one immediate transaction, like the
 `groups.service` mutations. Reconciliation (`reconcile_group_room_members`)
@@ -22,14 +28,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 from urllib.parse import quote
 
 from istota import db
 from istota.groups.policy import GroupError, require_group_member
 from istota.rooms import policy as room_policy
+
+logger = logging.getLogger(__name__)
 
 #: A user id to the display name a participant row records, or None.
 DisplayName = Callable[[str], "str | None"]
@@ -69,8 +79,14 @@ def stop_room_tasks(
     cancel check and startup recovery both honour. Returns the worker pids to
     signal once the caller has committed (`signal_stopped_tasks`); nothing is
     signalled here, so no lock is held while a process stops.
+
+    A job's task or a mail's can hold the room's Talk ref in place of its token
+    and carries the same group material (`scopes.canonical_token`), so every
+    spelling that resolves to the room is looked for, and only those.
     """
-    refs = db.room_ref_tokens(conn, room_token, include_surface_refs=False)
+    token = db._canonical_room_token(conn, room_token)
+    refs = [ref for ref in db.room_ref_tokens(conn, token)
+            if db._canonical_room_token(conn, ref) == token]
     marks = ", ".join("?" for _ in refs)
     sql = (f"SELECT id, status, worker_pid FROM tasks WHERE conversation_token IN ({marks}) "
            f"AND status IN ({', '.join('?' for _ in _STOPPABLE)})")
@@ -108,7 +124,7 @@ def _stop_rows(conn: sqlite3.Connection, rows) -> list[int]:
 
 
 def signal_stopped_tasks(pids: list[int]) -> None:
-    """SIGTERM each pid `stop_room_tasks` returned. Call after the commit.
+    """SIGTERM each pid `stop_room_tasks` returned, once. Call after the commit.
 
     `signal_task_worker` signals only in the scheduler's own process; anywhere
     else (the web container) ``cancel_requested`` carries the stop, as for a
@@ -118,24 +134,311 @@ def signal_stopped_tasks(pids: list[int]) -> None:
 
     from istota.sandbox import process_group
 
-    for pid in pids:
+    for pid in dict.fromkeys(pids):
         process_group.signal_task_worker(pid, signal.SIGTERM)
+
+
+def governing_owners(conn: sqlite3.Connection, room: db.Room | None) -> tuple[str, ...]:
+    """The owners of the group that runs ``room`` who are in it now, sorted.
+
+    In it by the app's own list (`room_policy.in_room`), not by membership: on
+    WhatsApp somebody who left keeps theirs while the list has an entry nobody
+    can name, and would go on holding everyone else's settings shut.
+    """
+    if room is None or not db.is_group_run_room(room):
+        return ()
+    return _owners_in_room(conn, room)
+
+
+def _owners_in_room(conn: sqlite3.Connection, room: db.Room) -> tuple[str, ...]:
+    if not room.group_id:
+        return ()
+    return tuple(user for user in db.live_group_owners(conn, room.group_id)
+                 if room_policy.in_room(conn, room.token, user))
+
+
+def owners_decide(conn: sqlite3.Connection, room: db.Room | None) -> bool:
+    """Whether the group's owners decide this room's settings, not its host.
+
+    Always in a group-owned room, which nobody but the group can be in. A room
+    that was handed over goes on without its owners, so with none of them there
+    the host rules of an ordinary shared room apply: refusing everyone would
+    leave a live conversation nobody can manage.
+    """
+    return db.is_group_owned_room(room) or bool(governing_owners(conn, room))
 
 
 def owner_settings_refusal(
     conn: sqlite3.Connection, room: db.Room, user_id: str,
 ) -> str | None:
-    """Why ``user_id`` may not change a group-owned room's settings, or None.
+    """Why ``user_id`` may not change this group's room's settings, or None.
+    Asked where `owners_decide`.
 
     The group's current owners decide, whatever the headcount: a group room's
     history is read by every future member, so even its one present member is
-    not its sole reader. The host is not consulted. A room whose group is gone
-    or archived refuses everyone.
+    not its sole reader. The host is not consulted. A group-owned room whose
+    group is gone or archived refuses everyone.
     """
-    if room.group_id and db.is_group_owner(conn, room.group_id, user_id):
+    if room.group_id and db.is_group_owner(conn, room.group_id, user_id) and (
+            db.is_group_owned_room(room) or user_id in governing_owners(conn, room)):
         return None
-    group = room.group_id or "its group"
-    return f"Only an owner of group '{group}' can change this room's settings."
+    return f"Only an owner of {_named(conn, room)} can change this room's settings."
+
+
+def _named(conn: sqlite3.Connection, room: db.Room) -> str:
+    """The room's group as a refusal names it."""
+    from istota.groups.room_notice import group_name
+
+    name = group_name(conn, room.group_id)
+    return f'the group "{name}"' if name else "its group"
+
+
+# ---------------------------------------------------------------------------
+# Handing a Talk or WhatsApp room over to its group, and giving it back
+# ---------------------------------------------------------------------------
+
+OFFERED, RUN, WITHDRAWN, RELEASED = "offered", "run", "withdrawn", "released"
+
+
+@contextmanager
+def _handover(conn: sqlite3.Connection) -> Iterator[None]:
+    """One handover step, all of it or nothing, with the commit left to the
+    caller. A Talk command runs inside the poll batch's transaction, so this
+    cannot be `groups.service._transaction`."""
+    from istota.relay.requests import write_transaction
+
+    try:
+        with write_transaction(conn):
+            yield
+    except sqlite3.Error as exc:
+        logger.warning("Room handover failed: %s", type(exc).__name__)
+        raise GroupError(503, "handover_unavailable",
+                         "Who runs this room could not be changed; try again.",
+                         retryable=True) from exc
+
+
+def open_offer(conn: sqlite3.Connection, room: db.Room) -> str | None:
+    """The host whose offer of ``room`` to its group is open, or None. An offer
+    counts only while whoever made it is still the host."""
+    if db.is_group_run_room(room) or not room.run_offered_by:
+        return None
+    host = room_policy.seated_host(conn, room.token)
+    return host if host == room.run_offered_by else None
+
+
+def offered_to(conn: sqlite3.Connection, room: db.Room) -> tuple[str, ...]:
+    """The owners who can accept the open offer of ``room`` now, sorted; none
+    without one. The host is left out, since a host who owns the group needs
+    nobody to accept."""
+    host = open_offer(conn, room)
+    if host is None:
+        return ()
+    return tuple(user for user in _owners_in_room(conn, room)
+                 if user != host and handover_refusal(conn, room, user, "accept") is None)
+
+
+def owner_here(conn: sqlite3.Connection, room: db.Room) -> bool:
+    """Whether an owner of the group ``room`` is linked to is in it."""
+    return bool(_owners_in_room(conn, room))
+
+
+def _host_or_claim(host: str | None, what: str) -> str:
+    if host is None:
+        return (f"This room has no host, and only a host can {what}. A member takes "
+                "over with `!room host`.")
+    return f"Only this room's host ({host}) can {what}."
+
+
+def _unfit_for_a_group(conn: sqlite3.Connection, room: db.Room) -> str | None:
+    """Why no group can run this room, whoever asks, or None."""
+    from istota.transport.routing import PhoneRoom, phone_room
+
+    if db.is_group_owned_room(room):
+        return "This room already belongs to its group."
+    if room.incognito:
+        return "An incognito room cannot be run by a group."
+    group = db.get_group(conn, room.group_id) if room.group_id else None
+    if group is None:
+        return "This room is not linked to a group. Its host links it with `!room group <id>`."
+    if group["system_key"]:
+        return "This group has no owners, so it cannot run a room."
+    phone = phone_room(conn, room.token)
+    talks = db.get_room_binding(conn, room.token, "talk") is not None
+    if (db.get_room_binding(conn, room.token, "email") is not None
+            or not (phone == PhoneRoom("whatsapp", True) or (talks and phone is None))):
+        return "Only a Talk conversation or a WhatsApp group can be run by a group."
+    if room.archived:
+        return "This room is archived, so it cannot be handed over."
+    if not db.room_is_shared(conn, room.token):
+        return "There is nobody else in this room, so it cannot be handed over."
+    return None
+
+
+def handover_refusal(
+    conn: sqlite3.Connection, room: db.Room, user_id: str, step: str,
+) -> tuple[int, str] | None:
+    """Why ``user_id`` may not take ``step``, as a status and a sentence, or None.
+
+    ``step`` is ``offer`` (the host), ``accept`` (an owner of the group who is
+    in the room) or ``release`` (whoever decides the settings of a room its
+    group runs, and the host who made an open offer). Offering or accepting
+    what the group already runs is no change and refused to nobody who could
+    have done it. Who is in the way of the group's material is no reason to
+    refuse: `room_notice.audience_text` says that.
+    """
+    host = room_policy.seated_host(conn, room.token)
+    if step == "release":
+        return _release_refusal(conn, room, user_id, host)
+    owner = user_id in _owners_in_room(conn, room)
+    handed_over = db.is_group_run_room(room) and not db.is_group_owned_room(room)
+    if not handed_over:
+        unfit = _unfit_for_a_group(conn, room)
+        if unfit:
+            return 409, unfit
+    if step == "offer":
+        if user_id != host:
+            return 403, _host_or_claim(host, "offer it to the group")
+        if not (handed_over or db.is_group_member(conn, room.group_id or "", user_id)):
+            return 409, f"You are not in {_named(conn, room)}, so you cannot offer it a room."
+        return None
+    if not handed_over and open_offer(conn, room) is None:
+        return 409, _host_or_claim(host, "offer it to the group")
+    if not owner:
+        return 403, f"Only an owner of {_named(conn, room)} who is in this room can accept it."
+    if handed_over:
+        return None
+    if not db.is_group_member(conn, room.group_id or "", host or ""):
+        return 409, (f"This room's host ({host}) is not in {_named(conn, room)} any "
+                     "more, so the offer does not count.")
+    return None
+
+
+def _release_refusal(
+    conn: sqlite3.Connection, room: db.Room, user_id: str, host: str | None,
+) -> tuple[int, str] | None:
+    if db.is_group_owned_room(room):
+        return 409, ("This room's membership follows its group, so it cannot be given to "
+                     "one person.")
+    if not db.is_group_run_room(room):
+        offered_by = open_offer(conn, room)
+        if offered_by is None:
+            return 409, "This room is not run by a group."
+        if user_id != offered_by:
+            return 403, _host_or_claim(host, "withdraw the offer")
+        return None
+    if room.archived:
+        # The bot is out of the WhatsApp group. An owner who adds it again
+        # brings the group's room back; a room with no host stays gone.
+        return 409, "This room is archived, so it cannot be given back."
+    refusal = room_policy.settings_refusal(conn, room.token, user_id)
+    return (403, refusal) if refusal else None
+
+
+def handover_view(conn: sqlite3.Connection, room: db.Room, user_id: str) -> dict | None:
+    """Who runs a linked room and the one step ``user_id`` can take, for the web
+    app's room settings. None for a room linked to no group, or a group's own.
+
+    ``state`` is ``linked``, ``offered`` or ``run``; ``step`` is
+    `handover_refusal`'s word or None. ``host`` is who has the room once it is
+    given back, None when a member would have to claim it. ``owner_here`` is
+    False while an offer has nobody in the room to accept it.
+    """
+    if not room.group_id or db.is_group_owned_room(room):
+        return None
+    if db.is_group_run_room(room):
+        state, steps = "run", ("release",)
+    elif open_offer(conn, room) is not None:
+        state, steps = "offered", ("accept", "release")
+    else:
+        state, steps = "linked", ("offer",)
+    allowed = [step for step in steps if handover_refusal(conn, room, user_id, step) is None]
+    return {"state": state, "step": allowed[0] if allowed else None,
+            "host": room_policy.seated_host(conn, room.token),
+            "owner_here": owner_here(conn, room)}
+
+
+def _allowed_step(conn: sqlite3.Connection, room_token: str, user_id: str, step: str) -> db.Room:
+    """The room, read inside the step's own transaction. Raises the refusal."""
+    room = db.get_room(conn, db._canonical_room_token(conn, room_token, cross_surface=False))
+    if room is None:
+        raise GroupError(404, "room_not_found", "This room isn't registered yet.")
+    refusal = handover_refusal(conn, room, user_id, step)
+    if refusal is not None:
+        raise GroupError(refusal[0], "handover_refused", refusal[1])
+    return room
+
+
+def _record_handover(conn: sqlite3.Connection, room: db.Room, actor_id: str, event: str) -> None:
+    """The event names the room by its token alone: admins read it, and the
+    room's name is its people's."""
+    from istota.groups.service import _event, _finish
+
+    group_id = room.group_id or ""
+    _event(conn, group_id, actor_id, event, details={
+        "room_token": room.token, "host": room_policy.seated_host(conn, room.token)})
+    _finish(conn, group_id)
+
+
+def offer_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> str:
+    """The host hands their linked room to its group: ``RUN`` when they own the
+    group themselves, else ``OFFERED``, for an owner in the room to accept.
+    Raises `GroupError`, and so do the other steps."""
+    with _handover(conn):
+        room = _allowed_step(conn, room_token, user_id, "offer")
+        if db.is_group_run_room(room):
+            return RUN
+        if user_id not in _owners_in_room(conn, room):
+            db.set_room_run_by(conn, room.token, None, offered_by=user_id)
+            return OFFERED
+        db.set_room_run_by(conn, room.token, room.group_id)
+        _record_handover(conn, room, user_id, "room_managed")
+        return RUN
+
+
+def accept_room(
+    conn: sqlite3.Connection, room_token: str, user_id: str, *, group_id: str | None = None,
+) -> str:
+    """An owner takes the room its host offered. ``RUN``, also for the second of
+    two who accept at once. ``group_id`` is the group a notice named, refused
+    once the room is linked to another."""
+    with _handover(conn):
+        room = _allowed_step(conn, room_token, user_id, "accept")
+        if group_id is not None and group_id != room.group_id:
+            raise GroupError(409, "handover_refused",
+                             "This room was offered to another group since. Look again.")
+        if not db.is_group_run_room(room):
+            db.set_room_run_by(conn, room.token, room.group_id)
+            _record_handover(conn, room, user_id, "room_managed")
+        return RUN
+
+
+def hand_over_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> str:
+    """The step ``user_id`` can take towards the group running the room: offer
+    it as its host, or accept it."""
+    token = db._canonical_room_token(conn, room_token, cross_surface=False)
+    step = offer_room if room_policy.seated_host(conn, token) == user_id else accept_room
+    return step(conn, token, user_id)
+
+
+def release_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> str:
+    """Give the room back to its host (``RELEASED``), or withdraw the open offer
+    (``WITHDRAWN``). The link stays.
+
+    An owner in the room gives it back; with none there the host rules decide
+    who may, as for every setting. The host is settled first, by the group's
+    rules: a seat that is empty, or held by somebody outside the group, goes to
+    an owner while one is there, who then keeps the room as its host. Only when
+    nobody could take it is the room left with no host, for a member to claim.
+    """
+    with _handover(conn):
+        room = _allowed_step(conn, room_token, user_id, "release")
+        if not db.is_group_run_room(room):
+            db.set_room_run_by(conn, room.token, None)
+            return WITHDRAWN
+        succeed_host(conn, room.token)
+        db.set_room_run_by(conn, room.token, None)
+        _record_handover(conn, room, user_id, "room_released")
+        return RELEASED
 
 
 def link_refusal(room: db.Room) -> str:
@@ -236,6 +539,29 @@ def group_owned_room_tokens(conn: sqlite3.Connection, group_id: str) -> list[str
     return [row["token"] for row in rows]
 
 
+def group_run_room_tokens(conn: sqlite3.Connection, group_id: str) -> list[str]:
+    """The tokens of the rooms ``group_id`` runs, its own and those handed over
+    to it (`db.is_group_run_room`), oldest first."""
+    tokens = [row["token"] for row in conn.execute(
+        "SELECT token FROM rooms WHERE group_id = ? ORDER BY created_at, token", (group_id,),
+    )]
+    return [token for token in tokens if db.is_group_run_room(db.get_room(conn, token))]
+
+
+def stop_member_tasks(conn: sqlite3.Connection, group_id: str, user_id: str) -> list[int]:
+    """Stop ``user_id``'s unfinished tasks in the rooms ``group_id`` runs, when
+    their membership ends. A running one has the group's folder.
+
+    By the user who went, never by who is outside the group: in a room on Talk
+    or WhatsApp an outsider's task has nothing to do with it. Returns the pids
+    to signal after the commit.
+    """
+    pids = []
+    for token in group_run_room_tokens(conn, group_id):
+        pids.extend(stop_room_tasks(conn, token, user_id))
+    return pids
+
+
 def reconcile_group_room_members(
     conn: sqlite3.Connection, group_id: str, display_name: DisplayName | None = None,
 ) -> list[dict]:
@@ -264,20 +590,26 @@ def reconcile_group_room_members(
     for token in group_owned_room_tokens(conn, group_id):
         room = db.get_room(conn, token)
         change = _reconcile_roster(conn, room, members, display_name)
-        change["host"] = succeed_host(conn, token, group_id)
+        change["host"] = succeed_host(conn, token)
         changes.append(change)
     return changes
 
 
 def suspend_group_rooms(conn: sqlite3.Connection, group_id: str) -> list[int]:
-    """Stop every unfinished task in ``group_id``'s group-owned rooms, in the
-    caller's archive transaction. Access needs nothing written: an archived
-    group admits nobody (`db.group_room_admits_sql`), and the rosters and
-    transcripts stay for recovery. Returns the pids to signal after commit.
+    """Stop every unfinished task in the rooms ``group_id`` runs, in the
+    caller's archive transaction. Access to its own rooms needs nothing written:
+    an archived group admits nobody (`db.group_room_admits_sql`), and the
+    rosters and transcripts stay for recovery. A room on Talk or WhatsApp goes
+    on as its host's, with an open offer ended too, so a group brought back
+    would not have them again. Returns the pids to signal after commit.
     """
     pids = []
-    for token in group_owned_room_tokens(conn, group_id):
+    for token in group_run_room_tokens(conn, group_id):
         pids.extend(stop_room_tasks(conn, token))
+    conn.execute(
+        "UPDATE rooms SET run_by_group = NULL, run_offered_by = NULL WHERE group_id = ?",
+        (group_id,),
+    )
     return pids
 
 
@@ -310,34 +642,70 @@ def _reconcile_roster(
     return {"room_token": token, "added": added, "removed": removed, "pids": pids}
 
 
-def succeed_host(conn: sqlite3.Connection, room_token: str, group_id: str) -> str | None:
-    """The room's host, appointing one when the last has left.
+def next_host(
+    conn: sqlite3.Connection, room: db.Room, listed: Collection[str] | None = None,
+) -> str | None:
+    """Who takes the room's empty host seat, or None. Reads only.
 
-    A present host stays, owner or not: hosting is an operational role and a
-    present host is never displaced. A room with none takes the current owner
-    with the oldest membership row who is in the room, so the choice does not
-    depend on who asks or when. None when no owner is in the room.
+    The current owner in the room with the oldest membership row, so the choice
+    does not depend on who asks or when. In a WhatsApp group's room a number on
+    hold takes no seat, since a guest's turn would run as whoever has the
+    number now, and an archived one seats nobody by a read: the bot is out of
+    the group, and only a new list says who is in it. ``listed`` is that list,
+    the users on a roster being applied, and is then what "in the room" means.
     """
-    host = room_policy.current_host(conn, room_policy.ensure_policy(conn, room_token))
-    if host is not None:
-        return host
-    owners = conn.execute(
-        "SELECT user_id FROM group_members WHERE group_id = ? AND role = 'owner' "
-        "AND ended_at IS NULL ORDER BY id",
-        (group_id,),
+    from istota.transport.routing import is_whatsapp_group_room
+    from istota.transport.whatsapp.identity import number_on_hold
+
+    if not room.group_id:
+        return None
+    whatsapp = is_whatsapp_group_room(conn, room.token)
+    if listed is not None:
+        owners = set(listed) & set(db.live_group_owners(conn, room.group_id))
+    elif whatsapp and room.archived:
+        return None
+    else:
+        owners = set(governing_owners(conn, room))
+    if whatsapp:
+        owners = {user for user in owners if not number_on_hold(conn, user)}
+    if not owners:
+        return None
+    rows = conn.execute(
+        "SELECT user_id FROM group_members WHERE group_id = ? AND ended_at IS NULL "
+        "ORDER BY id",
+        (room.group_id,),
     ).fetchall()
-    for row in owners:
-        user_id = row["user_id"]
-        if not (db.is_group_owner(conn, group_id, user_id)
-                and room_policy.host_present(conn, room_token, user_id)):
-            continue
-        conn.execute(
-            "UPDATE room_policy SET host_user_id = ? "
-            "WHERE room_token = ? AND host_user_id IS NULL",
-            (user_id, room_token),
-        )
-        return user_id
-    return None
+    return next((row["user_id"] for row in rows if row["user_id"] in owners), None)
+
+
+def succeed_host(
+    conn: sqlite3.Connection, room_token: str, *, listed: Collection[str] | None = None,
+) -> str | None:
+    """The host of a room its group runs, appointing an owner to an empty seat.
+
+    What `room_policy.seated_host` answers, written down. `room_policy.current_host`
+    calls this for every such room, so it may not call that. A lost host is
+    cleared, and a new one gets the member row they lack if they never wrote
+    here, without which `room_policy.host_present` drops them at the next read.
+    None when no owner is in the room.
+    """
+    room = db.get_room(conn, db._canonical_room_token(conn, room_token, cross_surface=False))
+    policy = room_policy.ensure_policy(conn, room_token)
+    if room is None or policy is None:
+        return None
+    host = room_policy.seated_host(conn, room.token, listed=listed)
+    if host == policy.host_user_id:
+        return host
+    seated = conn.execute(
+        "UPDATE room_policy SET host_user_id = ? WHERE room_token = ? AND host_user_id IS ?",
+        (host, room.token, policy.host_user_id),
+    ).rowcount
+    if not seated:
+        # Another connection settled the seat between the read and the write.
+        return room_policy.seated_host(conn, room.token)
+    if host is not None:
+        db.add_room_member(conn, room.token, host)
+    return host
 
 
 def display_names(config) -> DisplayName:
@@ -377,6 +745,20 @@ def managed_by(conn: sqlite3.Connection, room: db.Room | None, user_id: str) -> 
     }
 
 
+def run_by(conn: sqlite3.Connection, room: db.Room | None, user_id: str) -> dict | None:
+    """The group a Talk or WhatsApp room was handed over to, in `managed_by`'s
+    shape, or None. Its people are its app's, so it has no `managed_by`."""
+    if room is None or not db.is_group_run_room(room) or db.is_group_owned_room(room):
+        return None
+    owners = governing_owners(conn, room)
+    return {
+        **_group_label(conn, room),
+        "manage_url": manage_url(room.group_id or ""),
+        "is_owner": user_id in owners,
+        "owners_decide": bool(owners),
+    }
+
+
 def managed_refusal(conn: sqlite3.Connection, room: db.Room, error: str | None = None) -> dict:
     """The 409 body for a Chat action on a group-owned room that belongs to
     the group's membership: ``reason="group_managed"`` and where in Groups to
@@ -389,9 +771,22 @@ def managed_refusal(conn: sqlite3.Connection, room: db.Room, error: str | None =
     }
 
 
+def _surface(conn: sqlite3.Connection, room: db.Room) -> str:
+    from istota.transport.routing import phone_room
+
+    phone = phone_room(conn, room.token)
+    if phone is not None:
+        return phone.surface
+    for surface in ("talk", "email"):
+        if db.get_room_binding(conn, room.token, surface) is not None:
+            return surface
+    return "web"
+
+
 def list_group_rooms(conn: sqlite3.Connection, group_id: str, user_id: str) -> list[dict]:
     """The rooms linked to ``group_id`` that ``user_id`` can open, each labelled
-    with its ``membership_source``.
+    with its ``membership_source``, whether it was handed over to the group
+    (``group_run``) and the ``surface`` its people are on.
 
     The group's own rooms and the linked rooms whose roster has the user; a
     linked room they are not in is left out, name included. A hidden room is
@@ -414,6 +809,8 @@ def list_group_rooms(conn: sqlite3.Connection, group_id: str, user_id: str) -> l
             "name": room.name or "",
             "origin": room.origin,
             "membership_source": "group" if db.is_group_owned_room(room) else "room",
+            "group_run": run_by(conn, room, user_id) is not None,
+            "surface": _surface(conn, room),
             "room_id": handle["id"] if handle else None,
         })
     return rooms

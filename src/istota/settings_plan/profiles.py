@@ -100,7 +100,7 @@ def validate_destination(conn, config, user, descriptor, *, channels=(), stored=
                 if stored:
                     continue
                 raise ValueError("unavailable room")
-            if db.room_is_shared(conn, room_token) and room_token != own_room:
+            if db.others_read_room(conn, room_token) and room_token != own_room:
                 raise ValueError("shared destination")
 
 

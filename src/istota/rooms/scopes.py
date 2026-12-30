@@ -1128,8 +1128,8 @@ def ambient_memory_off(conn: sqlite3.Connection | None, task: "db.Task") -> bool
 
     True in a room more than one human reads now: a guest's turn, a turn whose
     stored audience is ``mixed``, a surface roster saying "group", or a
-    registered room with more than one member. True as well in a group-owned
-    room at any headcount (`db.is_group_owned_room`), one member included,
+    registered room with more than one member. True as well in a room its
+    group runs at any headcount (`db.is_group_run_room`), one member included,
     without the turn being a group chat: `task_group_ids` still loads that
     group's notebook and the member's reach is unchanged. `USER.md`, dated and recalled
     memories, knowledge-graph facts and playbooks reach the prompt without the
@@ -1167,7 +1167,7 @@ def ambient_memory_off(conn: sqlite3.Connection | None, task: "db.Task") -> bool
             return False
         # Headcount is not the rule here: a group room's history is read by
         # every future member, so a lone member's turn is no more private.
-        if db.is_group_owned_room(db.get_room(conn, token)):
+        if db.is_group_run_room(db.get_room(conn, token)):
             return True
         return db.room_is_shared(conn, token)
     except Exception as exc:
@@ -1259,9 +1259,8 @@ def task_group_ids(
     who reads the answer is too (groups spec D6). Off a room that is every
     group of the user, since the answer goes to the user alone (a shared room
     is refused as a delivery target, multiplayer Stage 15). In a room, only the
-    groups whose current members cover the room's members and present
-    principal participants; in a room linked to a group (``rooms.group_id``),
-    that group alone, under the same rule.
+    groups `rooms.policy.audience_gap` finds nobody outside of; in a room linked
+    to a group (``rooms.group_id``), that group alone, under the same rule.
 
     Nothing at all on a turn the user did not write (`turn_author`: a guest's,
     or a correspondent's, which off a room would otherwise be every group),
@@ -1339,25 +1338,9 @@ def task_group_ids(
         if _is_own_push_token(task.user_id, task.conversation_token):
             return groups
         room_token = task.conversation_token
-    if db.roster_unknown(conn, room_token):
-        logger.debug(
-            "group_memory_skipped reason=roster_unknown token=%s",
-            task.conversation_token,
-        )
-        return []
-    room = room_policy.room_readers(conn, room_token)
-    if room.guests or room.others:
-        logger.debug(
-            "group_memory_skipped reason=non_member_reader token=%s",
-            task.conversation_token,
-        )
-        return []
-    readers = set(room.members)
-    if not readers or (task.is_group_chat and len(readers) < 2):
-        logger.debug(
-            "group_memory_skipped reason=room_members_unknown token=%s",
-            task.conversation_token,
-        )
+    if (task.is_group_chat
+            and len(room_policy.room_readers(conn, room_token).members) < 2):
+        _log_groups_skipped("room_members_unknown", task)
         return []
     # A room linked to a group (multiplayer Stage 27) carries that group and no
     # other, still under the rule below: the link narrows the candidates, it
@@ -1365,6 +1348,21 @@ def task_group_ids(
     registered = db.get_room(conn, room_token)
     if registered is not None and registered.group_id:
         groups = [g for g in [*groups, *automatic] if g == registered.group_id]
-    return [
-        g for g in groups if readers <= set(db.list_group_members(conn, g))
-    ]
+    covering: list[str] = []
+    for group_id in groups:
+        gap = room_policy.audience_gap(conn, room_token, group_id)
+        if gap is None:
+            covering.append(group_id)
+        elif gap.list_unknown:
+            _log_groups_skipped("roster_unknown", task)
+        elif gap.no_readers:
+            _log_groups_skipped("room_members_unknown", task)
+        else:
+            _log_groups_skipped("non_member_reader", task)
+    return covering
+
+
+def _log_groups_skipped(reason: str, task: "db.Task") -> None:
+    logger.debug(
+        "group_memory_skipped reason=%s token=%s", reason, task.conversation_token,
+    )

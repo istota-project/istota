@@ -230,38 +230,48 @@ describe('chat store — phone rooms', () => {
     s.teardown();
   });
 
-  it('carries managed_by and shared through the room stream (ISSUE-819)', async () => {
-    const es = installFakeEventSource();
-    const plain = { ...room(1), origin: 'web', phone_surface: null, read_only: false };
-    api.getChatRooms.mockResolvedValue({ rooms: [{ ...plain, shared: false, managed_by: null }] });
-    const s = await freshSession();
-    await s.init();
-    const managed = {
-      group_id: 'fam',
-      display_name: 'Fam',
-      manage_url: '/istota/groups/?group=fam',
-      is_owner: false,
-    };
-    es.current!.emit('room', {
-      action: 'upsert',
-      room: { ...plain, shared: true, managed_by: managed },
-    });
-    expect(get(s.rooms)[0].managed_by).toEqual(managed);
-    expect(get(s.rooms)[0].shared).toBe(true);
-    // A frame without the keys (an older server) leaves the stored values.
-    es.current!.emit('room', { action: 'upsert', room: { ...plain, name: 'Planning' } });
-    expect(get(s.rooms)[0].name).toBe('Planning');
-    expect(get(s.rooms)[0].managed_by).toEqual(managed);
-    expect(get(s.rooms)[0].shared).toBe(true);
-    // An explicit null is a room whose membership is its own again.
-    es.current!.emit('room', {
-      action: 'upsert',
-      room: { ...plain, shared: false, managed_by: null },
-    });
-    expect(get(s.rooms)[0].managed_by).toBeNull();
-    expect(get(s.rooms)[0].shared).toBe(false);
-    s.teardown();
-  });
+  it.each(['managed_by', 'run_by'] as const)(
+    'carries %s and shared through the room stream (ISSUE-819)',
+    async (key) => {
+      const es = installFakeEventSource();
+      const plain = { ...room(1), origin: 'web', phone_surface: null, read_only: false };
+      api.getChatRooms.mockResolvedValue({ rooms: [{ ...plain, shared: false, [key]: null }] });
+      const s = await freshSession();
+      await s.init();
+      const group = {
+        group_id: 'fam',
+        display_name: 'Fam',
+        manage_url: '/istota/groups/?group=fam',
+        is_owner: false,
+      };
+      es.current!.emit('room', {
+        action: 'upsert',
+        room: { ...plain, shared: true, [key]: group },
+      });
+      expect(get(s.rooms)[0][key]).toEqual(group);
+      expect(get(s.rooms)[0].shared).toBe(true);
+      // A frame without the keys (an older server) leaves the stored values.
+      es.current!.emit('room', { action: 'upsert', room: { ...plain, name: 'Planning' } });
+      expect(get(s.rooms)[0].name).toBe('Planning');
+      expect(get(s.rooms)[0][key]).toEqual(group);
+      expect(get(s.rooms)[0].shared).toBe(true);
+      // The poll is authoritative, and a stream frame's null is a room that is
+      // its own again.
+      await s.refreshRooms();
+      expect(get(s.rooms)[0][key]).toBeNull();
+      es.current!.emit('room', {
+        action: 'upsert',
+        room: { ...plain, shared: true, [key]: group },
+      });
+      es.current!.emit('room', {
+        action: 'upsert',
+        room: { ...plain, shared: false, [key]: null },
+      });
+      expect(get(s.rooms)[0][key]).toBeNull();
+      expect(get(s.rooms)[0].shared).toBe(false);
+      s.teardown();
+    },
+  );
 
   it('carries the texted surface and the read-only flag', async () => {
     installFakeEventSource();

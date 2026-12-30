@@ -478,6 +478,9 @@ class Case:
     #: With `group`, empties that group's `GROUP.md`, as a member who moved its
     #: content into a file in the group's folder leaves it (#1117).
     group_empty: bool = False
+    #: With `group` and a `shared` Talk room: hands the room to that group and
+    #: puts one guest in it, who keeps the group's notebook out.
+    group_run: bool = False
     #: Binds that room to an email thread (email on rooms, stage 2) with one
     #: correspondent on it, and makes the task the host's own turn there: full
     #: reach, the email card and the host's memory.
@@ -710,6 +713,18 @@ CASES: tuple[Case, ...] = (
     # `group_memory`: the system half still names the group's folder, and the
     # user half still names the group, with no notebook under it.
     Case("group_folder_empty", group=True, group_empty=True),
+    # A Talk room its group runs, on a member's turn while a guest is there,
+    # against `shared_room`: the card names the group by id and says its notes
+    # are not loaded, and they are not.
+    Case(
+        "group_run_room",
+        source_type="talk",
+        conversation_token="room-token",
+        room=("family", "talk"),
+        shared=True,
+        group=True,
+        group_run=True,
+    ),
     # A shared room's CHANNEL.md (multiplayer D24), against `shared_room`,
     # which it differs from in the seeded memory: several people write a
     # shared room's notes, so they arrive fenced as untrusted content.
@@ -1236,6 +1251,14 @@ def _seed_groups(config: Config, case: Case) -> None:
         db.create_group(conn, "neighbours", kind="group",
                         display_name="Neighbours", created_by="operator")
         db.add_group_member(conn, "neighbours", OTHER_USER, added_by="operator")
+        if case.group_run:
+            db.set_room_group(conn, case.conversation_token, "family")
+            db.set_room_run_by(conn, case.conversation_token, "family")
+            db.upsert_room_participant(
+                conn, room_token=case.conversation_token, surface="talk",
+                surface_ref="guests/max", kind="guest",
+                display_name="Max GUEST_DISPLAY_NAME",
+            )
         conn.commit()
     storage.ensure_group_directories(config, "family", display_name="Example Family")
     path = config.workspace_path / "Groups" / "family" / "GROUP.md"
@@ -2277,6 +2300,15 @@ class TestGroupMemoryThroughAssembly:
         assert "## Group memory" not in system
         assert "The plumber is Ana." not in system
         assert NOT_MY_GROUP_SENTINEL not in system + user
+
+    def test_a_room_the_group_runs_names_it_by_id_and_nobody_by_name(self, tmp_path, monkeypatch):
+        rendered = assemble(CASES_BY_NAME["group_run_room"], tmp_path, monkeypatch)
+        system, _user = split_halves(rendered)
+        assert "\nThis is a room of the group `family`.\n" in system
+        assert "The group's notes and files are not loaded" in system
+        assert "The plumber is Ana." not in rendered
+        assert "Example Family" not in system
+        assert "GUEST_DISPLAY_NAME" not in rendered
 
     def test_the_system_half_names_the_groups_folder(self, tmp_path, monkeypatch):
         # #1117: the folder is the group's shared files, and the line says to

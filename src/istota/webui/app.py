@@ -7145,7 +7145,7 @@ def _room_snapshot(username: str) -> dict[str, dict]:
     Nor is `policy`: reading it can record a lost host, a write (ISSUE-819).
     """
     from istota import db
-    from istota.groups.rooms import managed_by as group_managed_by
+    from istota.groups.rooms import managed_by as group_managed_by, run_by
     with db.get_db(
         _config.db_path, busy_timeout_ms=_ROOM_STREAM_BUSY_TIMEOUT_MS,
     ) as conn:
@@ -7195,10 +7195,12 @@ def _room_snapshot(username: str) -> dict[str, dict]:
                 # Per-user like `color`, and carried for the same reason: a
                 # thread listed or hidden in one tab has to reach the other.
                 "listed": handle.listed,
-                # The two plain reads of `_room_sharing`, so a group room made
-                # on another device shows its group without the 30s poll.
+                # The plain reads of `_room_sharing`, so a group room made on
+                # another device, or a room handed to its group there, shows
+                # the group without the 30s poll.
                 "shared": db.room_is_shared(conn, r.token),
                 "managed_by": group_managed_by(conn, r, username),
+                "run_by": run_by(conn, r, username),
                 "removal": _room_removal(conn, r, r.token, username),
             }
     return out
@@ -10880,6 +10882,10 @@ def _room_removal(conn, reg, token: str, username: str) -> str | None:
 
     if db.is_group_owned_room(reg):
         return None
+    # It is the group's, so nobody ends it for the others in it. Once the bot
+    # has left, only its transcript is there, and the rules below apply.
+    if db.is_group_run_room(reg) and not reg.archived:
+        return "hide"
     # A Talk-backed room is hidden per-user, not destroyed: deleting from web
     # must not wipe a Nextcloud Talk conversation's mirrored history, and,
     # because the room is shared (ISSUE-134), must not hide it from the other
@@ -11115,19 +11121,22 @@ def _chat_update_room(
                         if reg is not None and reg.origin != "talk":
                             db.set_room_archived(conn, updated.token, False)
                 elif reg is not None and (reg.user_id != username
-                                          or db.is_group_owned_room(reg)):
+                                          or db.is_group_run_room(reg)):
                     # A co-member's archive is their own hide, never the global
                     # flag that hides the room from its creator too. Membership
                     # stays: hiding is not leaving, and they are still someone
-                    # an answer here can reach. In a group-owned room the
+                    # an answer here can reach. In a room its group runs the
                     # creator's hide is the same: the room is the group's, and
-                    # leaving it is leaving the group.
+                    # on WhatsApp the flag would stop the bot answering there.
                     if archived:
                         db.dismiss_room(conn, updated.token, username)
                     else:
                         db.undismiss_room(conn, updated.token, username)
                 else:
                     db.set_room_archived(conn, updated.token, bool(archived))
+                    if not archived:
+                        # A hide from when its group ran the room.
+                        db.undismiss_room(conn, updated.token, username)
         if updated is None:
             return None
         d = _room_to_dict(updated)
@@ -11459,34 +11468,42 @@ def _room_sharing(conn, reg, username: str) -> dict:
     """``shared`` and ``policy`` for one room, as the settings modal reads them.
 
     ``managed_by`` names the group a group-owned room's membership follows
-    (`groups.rooms.managed_by`), else None, whatever the headcount.
+    (`groups.rooms.managed_by`) and ``run_by`` the group a Talk or WhatsApp room
+    was handed over to (`groups.rooms.run_by`), else None, whatever the headcount.
 
     ``policy`` is None for a room one human reads. For a
     shared room it carries the host, the guest reply mode and
     ``settings_refusal``, which is `room_policy.settings_refusal`'s own answer,
-    so the modal's read-only state and the PATCH's 403 are one rule. Asking it
-    records a host found gone, the sticky loss D14 describes; ``host`` None is
-    what the chat page shows as a hostless room.
+    so the modal's read-only state and the PATCH's 403 are one rule;
+    ``can_edit`` is the same for how the bot answers here
+    (`room_policy.guest_reply_refusal`). Asking for
+    the host records one found gone (D14) or an owner who takes the seat;
+    ``host`` None is what the chat page shows as a hostless room.
     """
     from istota import db
-    from istota.groups.rooms import managed_by as group_managed_by
+    from istota.groups.rooms import managed_by as group_managed_by, run_by
     from istota.rooms import policy as room_policy
 
-    off = _room_off(conn, reg)
-    managed_by = group_managed_by(conn, reg, username)
+    group = {
+        "off": _room_off(conn, reg),
+        "managed_by": group_managed_by(conn, reg, username),
+        "run_by": run_by(conn, reg, username),
+    }
     if reg is None or not db.room_is_shared(conn, reg.token):
-        return {"shared": False, "policy": None, "off": off, "managed_by": managed_by}
+        return {"shared": False, "policy": None, **group}
     refusal = room_policy.settings_refusal(conn, reg.token, username)
-    policy = room_policy.get_policy(conn, reg.token)
+    # Where a group's owners decide, the refusal asked for no policy or host.
+    policy = room_policy.ensure_policy(conn, reg.token)
+    host = room_policy.current_host(conn, policy)
     if policy is None:
-        return {"shared": True, "policy": None, "off": off, "managed_by": managed_by}
+        return {"shared": True, "policy": None, **group}
     return {
         "shared": True,
-        "off": off,
-        "managed_by": managed_by,
+        **group,
         "policy": {
-            "host": policy.host_user_id,
-            "is_host": policy.host_user_id == username,
+            "host": host,
+            "is_host": host == username,
+            "can_edit": room_policy.guest_reply_refusal(conn, reg.token, username) is None,
             "guest_reply": policy.guest_reply,
             # An email thread room has no guest mode, so the modal hides the
             # guest reply setting (`private_replies.guest_reply_mode`).
@@ -11572,8 +11589,9 @@ def _chat_list_members(username: str, room_id: int) -> dict | None:
                 )
         # A group-owned room's people are its group's, so nobody manages them
         # here: the pane links to Groups instead.
-        from istota.groups.rooms import managed_by
+        from istota.groups.rooms import managed_by, run_by
         managed = managed_by(conn, reg, username)
+        run = run_by(conn, reg, username)
         can_manage = (
             managed is None and reg.user_id == username and not whatsapp_group
             and not _is_talk_backed(conn, reg, handle.token)
@@ -11587,7 +11605,7 @@ def _chat_list_members(username: str, room_id: int) -> dict | None:
     members.sort(key=lambda m: (not m["is_owner"], m["user_id"]))
     return {"members": members, "can_manage": can_manage, "message_count": message_count,
             "email_thread": email_thread, "whatsapp_group": whatsapp_group,
-            "managed_by": managed}
+            "managed_by": managed, "run_by": run}
 
 
 _WHATSAPP_GROUP_MEMBERS = "membership of a WhatsApp group is managed in WhatsApp"
@@ -11788,6 +11806,9 @@ def _chat_claim_host(username: str, room_id: int) -> tuple[int, dict]:
     if outcome == "held_by_another":
         payload["error"] = "this room has a host, and a present host is never replaced"
         return 409, payload
+    if outcome == "number_on_hold":
+        payload["error"] = "your WhatsApp number is on hold, so you cannot host this room yet"
+        return 409, payload
     if outcome == "group_managed":
         from istota.groups.rooms import manage_url
         payload["error"] = "only an owner of this room's group can host it"
@@ -11798,17 +11819,25 @@ def _chat_claim_host(username: str, room_id: int) -> tuple[int, dict]:
 
 
 def _chat_room_group(
-    username: str, room_id: int, group_id=_UNSET,
+    username: str, room_id: int, group_id=_UNSET, *, run: bool | None = None,
 ) -> tuple[int, dict]:
     """The room's group link (multiplayer Stage 27); with ``group_id``, set first.
+    With ``run``, first handed to its group, or given back.
 
     Every member reads the link. ``choices`` are the caller's own live groups,
     and only for a caller who may set it, so a member who is not the host is
     shown nothing of anyone's groups. The write asks
     `room_policy.group_link_refusal`, the rule `!room group` asks, and a
     refused body changes nothing.
+
+    ``handover`` is who runs the room and the caller's one step
+    (`groups.rooms.handover_view`), and ``gap`` who keeps the group's material
+    out, for every member (`room_notice.gap_view`). No command is read in a room
+    that is switched off, so this is the only way to hand one over there.
     """
     from istota import db
+    from istota.groups import room_notice
+    from istota.groups import rooms as group_rooms
     from istota.rooms import policy as room_policy
 
     with db.get_db(_config.db_path) as conn:
@@ -11816,10 +11845,14 @@ def _chat_room_group(
         if found is None:
             return 404, {"error": "room not found"}
         _handle, reg = found
+        if run is not None:
+            step = group_rooms.hand_over_room if run else group_rooms.release_room
+            step(conn, reg.token, username)
+            reg = db.get_room(conn, reg.token)
         if group_id is not _UNSET:
             if db.is_group_owned_room(reg):
-                from istota.groups.rooms import link_refusal, managed_refusal
-                return 409, managed_refusal(conn, reg, link_refusal(reg))
+                return 409, group_rooms.managed_refusal(
+                    conn, reg, group_rooms.link_refusal(reg))
             refusal = room_policy.group_link_refusal(conn, reg.token, username, group_id)
             if refusal:
                 return 403, {"error": refusal}
@@ -11835,7 +11868,12 @@ def _chat_room_group(
                     "display_name": (group or {}).get("display_name") or gid,
                 })
         linked = db.get_group(conn, reg.group_id) if reg.group_id else None
-    from istota.groups.rooms import manage_url
+        handover = group_rooms.handover_view(conn, reg, username) if linked else None
+        gap = room_policy.audience_gap(conn, reg.token, reg.group_id) if linked else None
+        in_the_way = room_notice.gap_view(conn, _config, gap)
+    if handover is not None and handover["host"] is not None:
+        handover["host"] = {"user_id": handover["host"],
+                            "display_name": _display_name_for(handover["host"])}
     managed = db.is_group_owned_room(reg)
     return 200, {
         "group_id": reg.group_id,
@@ -11846,7 +11884,10 @@ def _chat_room_group(
         # The room's membership follows the group, so the link is fixed and
         # membership is managed in Groups.
         "managed": managed,
-        "manage_url": manage_url(reg.group_id) if managed and reg.group_id else None,
+        "manage_url": (group_rooms.manage_url(reg.group_id)
+                       if managed and reg.group_id else None),
+        "handover": handover,
+        "gap": in_the_way,
     }
 
 
@@ -13940,7 +13981,7 @@ def _chat_room_veto(username: str, token: str, verb: str):
             author=ParticipantRef(surface="web", surface_ref=username, user_id=username),
         )
         if outcome is not None:
-            room_veto.queue_notice(conn, token, outcome)
+            room_veto.queue_notice(conn, token, outcome.text, outcome.reference)
         return outcome
 
 
@@ -15469,12 +15510,26 @@ async def chat_put_room_group(
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ):
+    from istota.groups.policy import GroupError
+
     try:
         data = await request.json()
     except ValueError:
         data = None
-    if not isinstance(data, dict) or "group_id" not in data:
-        return JSONResponse({"error": "group_id is required (null unlinks)"}, status_code=400)
+    if not isinstance(data, dict) or ("group_id" in data) == ("run" in data):
+        return JSONResponse({"error": "group_id (null unlinks) or run is required"},
+                            status_code=400)
+    if "run" in data:
+        if not isinstance(data["run"], bool):
+            return JSONResponse({"error": "run: true or false"}, status_code=400)
+        try:
+            status, payload = await asyncio.to_thread(
+                _chat_room_group, user["username"], room_id, run=data["run"],
+            )
+        except GroupError as exc:
+            status, payload = exc.status_code, {
+                "error": str(exc), "reason": exc.code, **exc.details}
+        return JSONResponse(payload, status_code=status)
     group_id = data["group_id"]
     if group_id is not None and not isinstance(group_id, str):
         return JSONResponse({"error": "group_id: a string or null"}, status_code=400)
@@ -15482,6 +15537,46 @@ async def chat_put_room_group(
         _chat_room_group, user["username"], room_id, group_id.strip() if group_id else None,
     )
     return JSONResponse(payload, status_code=status)
+
+
+@api_router.post("/chat/room-offers/{room_token}/accept")
+async def chat_accept_room_offer(
+    room_token: str,
+    request: Request,
+    user: dict = Depends(_require_api_auth),
+    _csrf: None = Depends(_verify_origin),
+):
+    """An owner accepts a room for their group from the bell. By token, since an
+    owner who has written nothing in the room has no handle for it yet."""
+    from istota.groups.policy import GroupError
+
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("group_id"), str):
+        return JSONResponse({"error": "group_id is required"}, status_code=400)
+
+    def accept() -> bool:
+        from istota import db
+        from istota.groups import rooms as group_rooms
+        from istota.rooms import policy as room_policy
+
+        with db.get_db(_config.db_path) as conn:
+            # Not in the room and no such room are one answer.
+            if not room_policy.in_room(conn, room_token, user["username"]):
+                return False
+            group_rooms.accept_room(
+                conn, room_token, user["username"], group_id=data["group_id"])
+        return True
+
+    try:
+        if not await asyncio.to_thread(accept):
+            return JSONResponse({"error": "room not found"}, status_code=404)
+    except GroupError as exc:
+        return JSONResponse({"error": str(exc), "reason": exc.code, **exc.details},
+                            status_code=exc.status_code)
+    return JSONResponse({"status": "ok"})
 
 
 @api_router.get("/chat/rooms/{room_id}/memory")
@@ -22064,7 +22159,7 @@ def _user_talk_rooms(user_id: str) -> list[dict]:
             # the save would refuse (`_refuse_shared_destination`).
             shared = {
                 t for t in {*refs, *(t for _, t in channels)}
-                if (room := _talk_ref_room(conn, t)) and db.room_is_shared(conn, room)
+                if (room := _talk_ref_room(conn, t)) and db.others_read_room(conn, room)
             }
     except Exception as e:
         logger.warning("talk room lookup failed for user %s: %s", user_id, e)
@@ -22155,7 +22250,7 @@ def _user_web_rooms(user_id: str) -> list[dict]:
                     "name": db.room_display_name(room, r) or r.token,
                     "default": r.token == default_token,
                     # The predicate delivery refuses on, so a Talk guest counts.
-                    "shared": db.room_is_shared(conn, r.token),
+                    "shared": db.others_read_room(conn, r.token),
                     "channel": r.token in channels,
                 })
             return out

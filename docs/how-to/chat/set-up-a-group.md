@@ -51,6 +51,18 @@ An owner can create a room that always has the group's members in it:
 
 Who joins the group later is in this room too and can read all of it. Who leaves the group is out of it. It exists in web chat only, and nobody can be added to it alone.
 
+## Let the group run a Talk or WhatsApp room
+
+If the group already talks in a Talk conversation or a WhatsApp group, its owners can decide that room's settings, and one of them takes over when the host leaves. The people in it are still the ones on Talk or WhatsApp.
+
+1. If you are the host, open the room's menu in web chat and choose Settings. Under Group, choose the group.
+2. Press "Let the group run this room". If you own the group, you are done.
+3. Otherwise an owner who is in the room gets a notification, and accepts there or in the same settings. If the settings say that an owner has to join, add one to the room first.
+
+In the room itself, `!room group family` and then `!room managed on` do the same, and the owner sends `!room managed on` too. In a Talk conversation, mention the bot in front of each command. In a WhatsApp group the answers go to each person's private chat with the bot.
+
+An owner gives the room back with the button in the same place, or with `!room managed off`.
+
 ## Remove a member, or leave
 
 - **Remove somebody:** open the menu of the member and choose "Remove member".
@@ -58,11 +70,11 @@ Who joins the group later is in this room too and can read all of it. Who leaves
 
 The last owner has to name another member as "Replacement owner" first.
 
-The person loses the notebook, the files and the group's rooms at once. Their tasks in those rooms are stopped and nothing more is posted from them. This does not take back what they have read, downloaded or got by mail. In rooms that are only linked to the group they stay, and there the bot stops using the group's notebook while they are present.
+The person loses the notebook, the files and the group's rooms at once. Their tasks in those rooms are stopped and nothing more is posted from them. This does not take back what they have read, downloaded or got by mail. In rooms that are only linked to the group they stay, and there the bot stops using the group's notebook while they are present. The same holds for a Talk or WhatsApp room that the group runs, but their tasks there are stopped. Remove them in the app if they should be out of it.
 
 ## Archive the group (admins)
 
-**This cannot be undone, and there is no way to delete a group.** Archiving takes the notebook, the files and the group's rooms away from all members, and stops tasks that run in those rooms. The data stays on the server.
+**This cannot be undone, and there is no way to delete a group.** Archiving takes the notebook, the files and the group's rooms in web chat away from all members, and stops tasks that run in those rooms. A Talk or WhatsApp room that the group ran goes on as its host's. The data stays on the server.
 
 Have the members save what they need first. Then choose "Archive group" on the group's page in Admin → Groups.
 
@@ -70,7 +82,7 @@ Have the members save what they need first. Then choose "Archive group" on the g
 
 Ask the bot in a private chat: "what is in the family notebook?" It should know the lines you wrote. Then have another member do the same.
 
-If it knows nothing in a shared room, look at who is in the room. One person outside the group is enough.
+If it knows nothing in a shared room, look under Group in the room's settings. It names who is not in the group, and one person is enough. An owner can add them on the Groups page.
 
 ## Related
 

@@ -666,6 +666,262 @@ class TestAudienceEpochs:
 
 
 # ---------------------------------------------------------------------------
+# A Talk or WhatsApp room the group runs
+# ---------------------------------------------------------------------------
+
+
+def _app_room(config, surface="talk", *, linked="team", run=True, creator="alice", ref=None):
+    """A room on ``surface`` with alice and bob of the team and carol, who is
+    outside it. Returns the room's token and its ref on the surface."""
+    ref = ref or {"talk": "teamtalk1", "whatsapp": "12036304@g.us"}[surface]
+    with db.get_db(config.db_path) as conn:
+        token = db.register_bound_room(
+            conn, creator, origin=surface, name="Team chat",
+            surface=surface, surface_ref=ref).token
+        for user in ("alice", "bob", "carol"):
+            db.add_room_member(conn, token, user, acknowledged=True)
+            db.ensure_web_chat_handle(conn, user, token, "Team chat")
+        db.set_room_group(conn, token, linked)
+        if run:
+            conn.execute("UPDATE rooms SET run_by_group = group_id WHERE token = ?", (token,))
+    return token, ref
+
+
+def _room_row(config, token):
+    with db.get_db(config.db_path) as conn:
+        return db.get_room(conn, token)
+
+
+def _delete_account(config, user="bob"):
+    from istota import user_profiles
+
+    user_profiles.delete_profile(config.db_path, user)
+
+
+def _leave(config, user="bob"):
+    with db.get_db(config.db_path) as conn:
+        _change(conn, config, user, actor=user, role=None)
+
+
+ENDINGS = {"removed by an owner": _remove, "left": _leave, "account removed": _delete_account}
+
+
+def _stopped(config, task_id):
+    """Cancelled, moved to a removed account's archive, or told to stop."""
+    with db.get_db(config.db_path) as conn:
+        row = conn.execute("SELECT status, cancel_requested FROM tasks WHERE id = ?",
+                           (task_id,)).fetchone()
+    return row is None or row["status"] == "cancelled" or bool(row["cancel_requested"])
+
+
+@pytest.fixture
+def signals(config, monkeypatch):
+    """The pids signalled, each with whether the database was unlocked then."""
+    from istota.sandbox import process_group
+
+    seen = []
+
+    def record(pid, sig=signal.SIGTERM):
+        probe = sqlite3.connect(config.db_path, timeout=0)
+        try:
+            probe.execute("BEGIN IMMEDIATE")
+            probe.rollback()
+            seen.append((pid, True))
+        except sqlite3.OperationalError:
+            seen.append((pid, False))
+        finally:
+            probe.close()
+
+    monkeypatch.setattr(process_group, "signal_task_worker", record)
+    return seen
+
+
+class TestARoomTheGroupRuns:
+    @pytest.mark.parametrize("ending", ENDINGS)
+    @pytest.mark.parametrize("surface", ["talk", "whatsapp"])
+    def test_a_member_who_goes_has_their_tasks_there_stopped(self, config, room, surface, ending):
+        from istota.transport.ingest import record_inbound
+
+        token, ref = _app_room(config, surface)
+        with db.get_db(config.db_path) as conn:
+            from_the_app = record_inbound(
+                conn, config, surface=surface, surface_ref=ref, user_id="bob", text="hello",
+                source_type=surface, output_target="room", addressed_to_bot=True,
+            ).task_id
+            guest = db.upsert_room_participant(
+                conn, room_token=token, surface=surface, surface_ref="guest-1", kind="guest")
+        assert from_the_app
+        theirs = [
+            from_the_app,
+            _task(config, token, "bob"),
+            _task(config, token, "bob", status="pending_confirmation"),
+            _task(config, token, "bob", status="running"),
+            # A job's room, or a mail's, can be written as the app's own ref.
+            _task(config, ref, "bob", source_type="scheduled"),
+            # A guest is answered in the host's name.
+            _task(config, token, "bob", guest_participant_id=guest),
+        ]
+        others = [_task(config, token, user, status=status)
+                  for user in ("alice", "carol") for status in ("pending", "running")]
+        ENDINGS[ending](config)
+        assert [_stopped(config, t) for t in theirs] == [True] * len(theirs)
+        assert not any(_stopped(config, t) for t in others)
+        assert db.is_group_run_room(_room_row(config, token))
+        if ending != "account removed":
+            # The app says who is in the room.
+            with db.get_db(config.db_path) as conn:
+                assert db.is_room_member(conn, token, "bob")
+
+    @pytest.mark.parametrize("ending", ENDINGS)
+    def test_the_workers_of_both_kinds_of_room_are_signalled_once(
+        self, config, room, signals, ending,
+    ):
+        token, _ = _app_room(config)
+        _task(config, room, "bob", status="running", worker_pid=101)
+        _task(config, token, "bob", status="running", worker_pid=202)
+        _task(config, token, "carol", status="running", worker_pid=303)
+        ENDINGS[ending](config)
+        assert sorted(signals) == [(101, True), (202, True)]
+
+    def test_a_task_whose_ref_names_another_room_goes_on(self, config, room):
+        with db.get_db(config.db_path) as conn:
+            other = db.create_web_chat_room(conn, "bob", "Mine").token
+        _app_room(config, ref=other)
+        task_id = _task(config, other, "bob")
+        _remove(config)
+        assert not _stopped(config, task_id)
+
+    @pytest.mark.parametrize("event", [_remove, _archive])
+    def test_a_linked_room_is_left_alone(self, config, room, event):
+        token, _ = _app_room(config, run=False)
+        task_id = _task(config, token, "bob")
+        event(config)
+        assert not _stopped(config, task_id)
+
+    @pytest.mark.parametrize("change", [
+        {"user": "bob", "role": "owner"},
+        {"user": "carol", "role": "member", "acknowledge_history": True},
+    ])
+    def test_joining_or_a_new_role_stops_nothing(self, config, room, change):
+        token, _ = _app_room(config)
+        tasks = [_task(config, token, user) for user in ("alice", "bob", "carol")]
+        with db.get_db(config.db_path) as conn:
+            _change(conn, config, change.pop("user"), **change)
+        assert not any(_stopped(config, t) for t in tasks)
+
+    def test_an_archive_stops_everything_and_gives_the_rooms_back(self, config, room, signals):
+        from istota.rooms import policy as room_policy
+
+        token, _ = _app_room(config)
+        offered, _ = _app_room(config, "whatsapp", run=False)
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE rooms SET run_offered_by = 'alice' WHERE token = ?", (offered,))
+            room_policy.ensure_policy(conn, token)
+            conn.execute("UPDATE room_policy SET host_user_id = 'bob' WHERE room_token = ?",
+                         (token,))
+            assert room_policy.settings_refusal(conn, token, "bob")
+        tasks = [_task(config, token, user) for user in ("alice", "bob", "carol")]
+        running = _task(config, token, "carol", status="running", worker_pid=303)
+        waiting = _task(config, offered, "alice")
+        _archive(config)
+        assert all(_stopped(config, t) for t in [*tasks, running])
+        assert signals == [(303, True)]
+        # Only offered, so it was never the group's to stop.
+        assert not _stopped(config, waiting)
+        with db.get_db(config.db_path) as conn:
+            for given_back in (token, offered):
+                row = db.get_room(conn, given_back)
+                assert (row.group_id, row.run_by_group, row.run_offered_by, row.archived) == (
+                    "team", None, None, False)
+            assert room_policy.settings_refusal(conn, token, "bob") is None
+            # A group brought back does not get its rooms with it.
+            conn.execute("UPDATE groups SET archived_at = NULL")
+            assert not db.is_group_run_room(db.get_room(conn, token))
+
+    def test_an_archive_leaves_another_groups_room_alone(self, config, room):
+        with db.get_db(config.db_path) as conn:
+            service.create_group(conn, config, "club", actor_id="admin", is_admin=True,
+                                 expected_revision=0, owners=["alice"],
+                                 display_name="Club", kind="team")
+        token, _ = _app_room(config, linked="club")
+        task_id = _task(config, token, "bob")
+        _archive(config)
+        assert not _stopped(config, task_id)
+        assert db.is_group_run_room(_room_row(config, token))
+
+
+@_needs_web
+class TestHidingARoomTheGroupRuns:
+    """A WhatsApp group's room has no Talk conversation, so its creator could
+    delete it for everybody, or archive it so that the bot answers nobody."""
+
+    async def _request(self, client, config, token, user, method, **kwargs):
+        cookies = await _login(client, user)
+        room_id = _handle_id(config, token, user)
+        return await client.request(method, f"/istota/api/chat/rooms/{room_id}",
+                                    cookies=cookies, headers=ORIGIN, **kwargs)
+
+    @pytest.mark.parametrize("user", ["alice", "bob", "carol"])
+    @pytest.mark.parametrize("how", ["delete", "archive"])
+    async def test_it_goes_for_the_one_who_asks(self, client, config, room, user, how):
+        token, _ = _app_room(config, "whatsapp")
+        with db.get_db(config.db_path) as conn:
+            readers = db.audience_persons(conn, token)
+        cookies = await _login(client, user)
+        listed = (await client.get("/istota/api/chat/rooms", cookies=cookies)).json()["rooms"]
+        assert [r["removal"] for r in listed if r["token"] == token] == ["hide"]
+        if how == "delete":
+            resp = await self._request(client, config, token, user, "DELETE")
+        else:
+            resp = await self._request(client, config, token, user, "PATCH",
+                                       json={"archived": True})
+        assert resp.status_code == 200
+        with db.get_db(config.db_path) as conn:
+            assert not db.get_room(conn, token).archived
+            assert db.audience_persons(conn, token) == readers
+            for member in ("alice", "bob", "carol"):
+                assert db.is_room_member(conn, token, member)
+                assert db.is_room_dismissed(conn, token, member) is (member == user)
+
+    @pytest.mark.parametrize("user", ["alice", "bob"])
+    async def test_showing_it_again(self, client, config, room, user):
+        token, _ = _app_room(config, "whatsapp")
+        for archived in (True, False):
+            await self._request(client, config, token, user, "PATCH", json={"archived": archived})
+        with db.get_db(config.db_path) as conn:
+            assert token in [r.token for r in db.list_member_rooms(conn, user)]
+
+    async def test_showing_it_again_once_it_is_no_longer_the_groups(self, client, config, room):
+        token, _ = _app_room(config, "whatsapp")
+        await self._request(client, config, token, "alice", "PATCH", json={"archived": True})
+        _archive(config)
+        await self._request(client, config, token, "alice", "PATCH", json={"archived": False})
+        with db.get_db(config.db_path) as conn:
+            assert token in [r.token for r in db.list_member_rooms(conn, "alice")]
+
+    async def test_one_the_bot_has_left_is_the_creators_to_delete(self, client, config, room):
+        token, _ = _app_room(config, "whatsapp")
+        with db.get_db(config.db_path) as conn:
+            db.set_room_archived(conn, token, True)
+        resp = await self._request(client, config, token, "bob", "DELETE")
+        assert resp.status_code == 200
+        assert _room_row(config, token) is not None
+        resp = await self._request(client, config, token, "alice", "DELETE")
+        assert resp.status_code == 200
+        assert _room_row(config, token) is None
+
+    @pytest.mark.parametrize("how", ["delete", "archive"])
+    async def test_a_linked_room_is_still_the_creators(self, client, config, room, how):
+        token, _ = _app_room(config, "whatsapp", run=False)
+        if how == "delete":
+            await self._request(client, config, token, "alice", "DELETE")
+            assert _room_row(config, token) is None
+        else:
+            await self._request(client, config, token, "alice", "PATCH", json={"archived": True})
+            assert _room_row(config, token).archived
+
+
+# ---------------------------------------------------------------------------
 # A group room is never anyone's private room
 # ---------------------------------------------------------------------------
 

@@ -6,7 +6,7 @@ sidebar_label: Set when Istota answers
 
 This guide shows you how to make the bot speak less or more in a room with several people, and how it treats guests.
 
-Only the host of the room can change this. In a [group's room](../../reference/groups.md#group-rooms) it is the owners of the group. Everybody else can look. An email thread has fixed rules, and in a room where you are alone the bot answers everything.
+Only the host of the room can change this. In a [group's room](../../reference/groups.md#group-rooms) it is the owners of the group, and in one on Talk or WhatsApp those who are in it. Everybody else can look. An email thread has fixed rules, and in a room where you are alone the bot answers everything.
 
 Send the commands in the room, or use Settings in the room's menu in web chat.
 

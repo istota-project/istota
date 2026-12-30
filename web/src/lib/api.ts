@@ -4703,6 +4703,10 @@ export interface ChatRoom {
   /** The group whose current members are this room's members, or null for a
    * room with its own roster. Membership is managed in Groups. */
   managed_by?: RoomManagedBy | null;
+  /** The group a Talk or WhatsApp room was handed over to, or null. Its owners
+   * decide the settings; its people stay the app's, so never read this as
+   * `managed_by`. */
+  run_by?: RoomManagedBy | null;
   /** What removing the room does for the viewer, as the server decides it:
    *  hide it from their list, take them out of it, or delete it for everyone.
    *  null for a group's room, which is left in Groups. */
@@ -4711,7 +4715,7 @@ export interface ChatRoom {
 
 export type RoomRemoval = 'hide' | 'leave' | 'delete';
 
-/** A group-owned room's group, as the Chat panes show it. `is_owner` is
+/** The group of a group room, as the Chat panes show it. `is_owner` is
  * display data; the server decides every write. */
 export interface RoomManagedBy {
   group_id: string;
@@ -4719,6 +4723,10 @@ export interface RoomManagedBy {
   /** The Groups page for this group, already under the app's base. */
   manage_url: string;
   is_owner: boolean;
+  /** `run_by` only: whether an owner of the group is in the room now, so the
+   *  host rules apply instead while none is there. Absent on `managed_by`,
+   *  where the group's owners always decide. */
+  owners_decide?: boolean;
 }
 
 export interface RoomOffView {
@@ -4744,6 +4752,9 @@ export interface RoomPolicyView {
   /** The host's user id, or null once the room has lost its host. */
   host: string | null;
   is_host: boolean;
+  /** Whether the caller may change how the bot answers here: the host, or an
+   * owner of the group where the group decides. */
+  can_edit: boolean;
   guest_reply: GuestReply;
   /** The room's own speech mode, or null when it follows the deployment. */
   speech_mode?: SpeechMode | null;
@@ -5455,6 +5466,7 @@ export interface RoomMembers {
   whatsapp_group?: boolean;
   /** A group-owned room's people are its group's, managed in Groups. */
   managed_by?: RoomManagedBy | null;
+  run_by?: RoomManagedBy | null;
 }
 
 export function getRoomMembers(id: number): Promise<RoomMembers> {
@@ -5535,6 +5547,31 @@ export interface RoomGroupLink {
   managed?: boolean;
   /** The Groups page for a managed room's group. */
   manage_url?: string | null;
+  /** Who runs a linked room; null for a room linked to no group. */
+  handover?: RoomHandover | null;
+  /** Who keeps the group's notes and files out of the room; null when nobody
+   * is in the way. */
+  gap?: RoomAudienceGap | null;
+}
+
+export interface RoomHandover {
+  state: 'linked' | 'offered' | 'run';
+  /** The one step the caller can take: hand it over, accept it, or withdraw
+   * the offer or give the room back. */
+  step: 'offer' | 'accept' | 'release' | null;
+  /** Who hosts the room, and has it once it is given back. */
+  host: { user_id: string; display_name: string } | null;
+  /** False while no owner of the group is in the room to accept an offer. */
+  owner_here?: boolean;
+}
+
+export interface RoomAudienceGap {
+  /** `names` is who can be named, so it may be shorter than `count`. */
+  users: { names: string[]; count: number };
+  guests: { names: string[]; count: number };
+  bots: number;
+  /** Who is in the room could not be read, so nobody was checked. */
+  list_unknown: boolean;
 }
 
 export function getRoomGroup(id: number): Promise<RoomGroupLink> {
@@ -5547,6 +5584,16 @@ export function putRoomGroup(id: number, groupId: string | null): Promise<RoomGr
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ group_id: groupId }),
+  });
+}
+
+/** Hand the room to the group it is linked to (`true`: offer it, or accept the
+ * offer), or give it back or withdraw the offer (`false`). */
+export function putRoomRun(id: number, run: boolean): Promise<RoomGroupLink> {
+  return apiFetch<RoomGroupLink>(`/chat/rooms/${id}/group`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ run }),
   });
 }
 
@@ -9241,6 +9288,10 @@ export interface GroupRoom {
   name: string;
   origin: string;
   membership_source?: 'group' | 'room';
+  /** A room on Talk or WhatsApp that was handed over to the group. */
+  group_run?: boolean;
+  /** Where the room's people are. */
+  surface?: 'web' | 'talk' | 'whatsapp' | 'email' | 'sms';
   room_id?: number | null;
 }
 export interface GroupDetail extends GroupSummary {

@@ -7771,6 +7771,22 @@ INCOGNITO_ROOM_LINE = (
 )
 
 
+def _group_room_lines(conn, room_token: str) -> list[str]:
+    """What the room card says of a room its group runs: which group, by id, and
+    that its notes and files are not here while somebody outside it reads along.
+    Never who, since a display name is that person's own text."""
+    from istota.rooms import policy as room_policy
+
+    room = db.get_room(conn, room_token)
+    if not db.is_group_run_room(room) or not room.group_id:
+        return []
+    lines = [f"This is a room of the group `{_header_scalar(room.group_id)}`."]
+    if room_policy.audience_gap(conn, room_token, room.group_id) is not None:
+        lines.append("The group's notes and files are not loaded, because not everyone "
+                     "here is in the group.")
+    return lines
+
+
 def room_card(
     config: Config,
     task: "db.Task",
@@ -7821,13 +7837,14 @@ def room_card(
                 # A surface roster that says "group" before any room is
                 # registered: shared, with nobody recorded yet.
                 if guest_turn or task.is_group_chat:
-                    return room_policy.RoomReaders((), 0, None), None
+                    return room_policy.RoomReaders((), 0, None), None, []
                 return None
             if not (guest_turn or task.is_group_chat or db.room_is_shared(c, token)):
                 return None
             policy = room_policy.get_policy(c, token)
             return (room_policy.room_readers(c, token),
-                    policy.guest_reply if policy is not None else None)
+                    policy.guest_reply if policy is not None else None,
+                    _group_room_lines(c, token))
 
         with db.get_db_if_present(config.db_path, conn) as c:
             read = _read(c) if c is not None else None
@@ -7835,10 +7852,10 @@ def room_card(
                 read is not None and not guest_turn and task.id is not None
                 and speech_gate.reply_kind_for_task(c, task.id) == speech_gate.KIND_ACK
             )
-        readers, guest_reply = read if read is not None else (None, None)
+        readers, guest_reply, group_lines = read if read is not None else (None, None, [])
     except Exception as exc:
         logger.warning("room card for task %s failed: %s", task.id, exc)
-        readers, guest_reply, ack = None, None, False
+        readers, guest_reply, group_lines, ack = None, None, [], False
     principal = _header_scalar(task.user_id)
     emissary = (
         "This turn was written by a guest, not by a member. You are acting "
@@ -7870,6 +7887,7 @@ def room_card(
     lines = [
         f"Shared room: everything you post here is read by everyone in it{who}.",
         _room_rule_line(guest_reply, registered=bool(readers.members)),
+        *group_lines,
     ]
 
     if guest_turn:

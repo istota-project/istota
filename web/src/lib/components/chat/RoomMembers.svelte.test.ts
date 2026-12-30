@@ -213,3 +213,25 @@ describe('RoomMembers in a group-owned room', () => {
     expect(getChatUsers).not.toHaveBeenCalled();
   });
 });
+
+describe('RoomMembers in a room its group runs', () => {
+  it('leaves membership to the app the room is on', async () => {
+    getRoomMembers.mockResolvedValue(
+      listing({
+        members: [ALICE, BOB],
+        can_manage: false,
+        whatsapp_group: true,
+        managed_by: null,
+        run_by: {
+          group_id: 'team',
+          display_name: 'Team',
+          manage_url: '/istota/groups/?group=team',
+          is_owner: true,
+        },
+      }),
+    );
+    render(RoomMembers, { roomId: 1, userId: 'bob' });
+    await screen.findByText(/changed in WhatsApp/);
+    expect(screen.queryByText(/Membership follows/)).toBeNull();
+  });
+});

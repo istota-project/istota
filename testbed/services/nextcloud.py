@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import shlex
 import time
 from collections.abc import Sequence
@@ -455,6 +456,21 @@ class NextcloudService:
             raise NextcloudError(f"listing users: {answer.message}")
         return list((answer.data or {}).get("users") or [])
 
+    def add_user(self, uid: str, *, display_name: str) -> None:
+        """Another account, which this object can then act as.
+
+        Made once and kept for the session: `reset()` does not delete it, since
+        an Istota user of the same id outlives a reset too.
+        """
+        if uid in self._passwords:
+            return
+        password = secrets.token_urlsafe(24)
+        self._ocs(
+            "/ocs/v2.php/cloud/users", method="POST",
+            body={"userid": uid, "password": password, "displayName": display_name},
+        )
+        self._passwords[uid] = password
+
     def rooms(self, *, user: str = "") -> list[dict]:
         """The Talk rooms one user participates in.
 
@@ -609,22 +625,43 @@ class NextcloudService:
     def remove(self, token: str, participant: str, *, actor: str = "") -> None:
         """Take one user out of a room, as the room's owner."""
         owner = actor or self.test_user
-        attendee = next(
-            (row.get("attendeeId") for row in self.participant_rows(token, user=owner)
-             if row.get("actorType") == "users" and row.get("actorId") == participant),
-            None,
-        )
-        if attendee is None:
-            raise NextcloudError(f"{participant} is not in {token}")
         answer = self._ocs(
             f"/ocs/v2.php/apps/spreed/api/v4/room/{token}/attendees",
-            user=owner, method="DELETE", body={"attendeeId": attendee},
+            user=owner, method="DELETE",
+            body={"attendeeId": self._attendee(token, participant, user=owner)},
         )
         if answer.status_code not in (100, 200):
             raise NextcloudError(
                 f"removing {participant} from {token}: {answer.status_code} "
                 f"{answer.message}"
             )
+
+    def _attendee(self, token: str, participant: str, *, user: str) -> int:
+        for row in self.participant_rows(token, user=user):
+            if row.get("actorType") == "users" and row.get("actorId") == participant:
+                return int(row["attendeeId"])
+        raise NextcloudError(f"{participant} is not in {token}")
+
+    def leave(self, token: str, *, successor: str) -> None:
+        """The room's owner leaves it for good, with `successor` as moderator.
+
+        Talk refuses its last moderator, and `reset()` deletes the room as the
+        user recorded here, who has to be one that is still in it.
+        """
+        owner = dict(self._created_rooms)[token]
+        self._ocs(
+            f"/ocs/v2.php/apps/spreed/api/v4/room/{token}/moderators",
+            user=owner, method="POST",
+            body={"attendeeId": self._attendee(token, successor, user=owner)},
+        )
+        self._ocs(
+            f"/ocs/v2.php/apps/spreed/api/v4/room/{token}/participants/self",
+            user=owner, method="DELETE",
+        )
+        self._created_rooms = [
+            (room, successor if room == token else actor)
+            for room, actor in self._created_rooms
+        ]
 
     def post_message(
         self, token: str, *, actor: str = "", message: str, reply_to: int = 0

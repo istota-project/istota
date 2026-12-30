@@ -54,7 +54,7 @@ If the past is not for them, start a new room.
 
 Whoever leaves no longer sees the room here. What they wrote stays with the others, and what they read stays with them. Nothing is taken back from anyone's phone or mailbox. The room also keeps a location you shared, and the answers the bot gave with your data.
 
-If the host goes, the bot falls silent in a Talk room until a member takes over. It does not choose one, since answers to guests run on the host's behalf, and nobody should find themselves in that place without having said so. A WhatsApp group it leaves.
+If the host goes, the bot falls silent in a Talk room until a member takes over. It does not choose one, since answers to guests run on the host's behalf, and nobody should find themselves in that place without having said so. A WhatsApp group it leaves. A room that a group runs is different, because the owners said so beforehand: one of those in the room takes the place at once, and the bot stays.
 
 ## Groups
 
@@ -65,6 +65,12 @@ The notebook has one rule: everything in it may be said in front of every member
 The bot follows the rule from its side. In a room where one person is not in the group, it is not given the notebook at all. It is not asked to keep quiet about it. Neither does it write there by itself, since only a person can say what everyone may know.
 
 A group's own room goes with the group in the same way. Whoever is in the group is in the room, and reads all of it.
+
+That works in web chat, where Istota decides who is in a room. Talk and WhatsApp keep their own lists, and other people change them. Istota could make such a list follow the group, but then the bot would have to be an admin of every WhatsApp group, and a mistake here would throw somebody out of a conversation there. So it leaves the list alone and looks at it before each answer. While everyone on it is in the group, the notebook is used. As soon as one person is not, it is not, for anybody's question. Letting the members go on using it would show a client or a neighbour the group's notes without anyone having decided that.
+
+A group can still run such a room. Its host gives up the settings, and an owner takes on a room in whose name guests may be answered, so it takes the word of both. From then on the owners who are there decide. If none of them is there, the host does, because the conversation goes on without them and somebody has to be able to manage it.
+
+In a room that its group runs, the bot says who is in the way, by name. Everyone in the room can see who is there, and "someone" would only send people looking. It also tells an outsider the group's name, which the owners accept with the room. In a room that is only linked it says nothing, since nobody asked it to speak up there, and the reason is in the room's settings.
 
 ## Who else can read it
 

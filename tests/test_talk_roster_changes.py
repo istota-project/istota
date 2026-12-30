@@ -25,6 +25,10 @@ ALICE = {"actorType": "users", "actorId": "alice", "displayName": "Alice"}
 BOB = {"actorType": "users", "actorId": "bob", "displayName": "Bob"}
 BOT = {"actorType": "users", "actorId": "bot", "displayName": "Bot"}
 GUEST = {"actorType": "guests", "actorId": "g1", "displayName": "Visitor"}
+# Talk lists an added Nextcloud group or team beside each person in it.
+NC_GROUP = {"actorType": "groups", "actorId": "family", "displayName": "Family"}
+NC_TEAM = {"actorType": "circles", "actorId": "bwYGq2XVtX9l", "displayName": "Crew"}
+CAROL = {"actorType": "users", "actorId": "carol", "displayName": "Carol"}
 TOKEN = "alicealerts1"
 
 
@@ -193,10 +197,40 @@ async def _ask_after_a_join(config, roster):
 @pytest.mark.parametrize(("roster", "groups"), [
     ([ALICE, BOB, BOT], ["fam"]),
     ([ALICE, BOB, GUEST, BOT], []),
+    ([ALICE, BOB, NC_GROUP, NC_TEAM, BOT], ["fam"]),
+    # Carol came with the Nextcloud group and has no account here.
+    ([ALICE, BOB, CAROL, NC_GROUP, BOT], []),
     (httpx.ReadTimeout("slow"), []),
 ])
 async def test_what_a_join_does_to_a_linked_rooms_group(config, roster, groups):
     assert await _ask_after_a_join(config, roster) == groups
+
+
+@pytest.mark.parametrize("entry", [
+    NC_GROUP, NC_TEAM, {**NC_GROUP, "actorId": "alice", "displayName": "Alice"},
+])
+async def test_a_nextcloud_group_on_the_list_is_nobody(config, entry):
+    """Rows recorded for one before it was left out end with the next list."""
+    room = register(config, [ALICE, BOT])
+    ref = f"{entry['actorType']}/{entry['actorId']}"
+    with db.get_db(config.db_path) as conn:
+        db.upsert_room_participant(conn, room_token=room, surface="talk",
+                                   surface_ref=ref, kind="guest")
+    assert is_shared(config, room)
+
+    client = client_with([ALICE, entry, BOT])
+    created = await process(config, client, turn(11, "what is on this week?"))
+
+    assert not is_shared(config, room)
+    assert delivers(config)
+    with db.get_db(config.db_path) as conn:
+        present = [r["surface_ref"] for r in conn.execute(
+            "SELECT surface_ref FROM room_participants WHERE surface = 'talk' "
+            "AND left_at IS NULL")]
+        # No third person, so she need not mention the bot.
+        task = db.get_task(conn, created[-1])
+    assert present == ["alice"]
+    assert (task.audience, task.is_group_chat) == ("private", False)
 
 
 @pytest.mark.parametrize("driver", ["fetch", "payload", "catch_up"])

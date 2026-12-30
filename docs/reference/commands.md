@@ -31,6 +31,7 @@ In the [`istota repl`](cli/istota.md#interactive-repl) session only `!stop` and 
 | `!room speak [mention\|classifier\|off\|default]` | Shows or sets [when the bot answers](shared-rooms.md#when-a-message-is-answered) what nobody addressed to it |
 | `!room disposition [reserved\|friendly\|default]` | Shows or sets how ready it is to do so |
 | `!room group [ID\|none]` | Shows or sets the [group](groups.md#where-a-group-is-used) of the room |
+| `!room managed [on\|off]` | Shows who runs a Talk or WhatsApp room, [hands it to its group](groups.md#handing-a-room-over), or gives it back |
 | `!room notes [ROOM]` | Lists your shared rooms, or shows [your notes](shared-rooms.md#my-notes) on one, by name or number |
 | `!room deleted [on N]` | Lists your email threads and WhatsApp groups that are [switched off and whose room you deleted](shared-rooms.md#while-the-bot-is-off), or switches one on |
 | `!brain` | Shows which [brain](#room-brain) the room runs on, and why |
@@ -100,8 +101,9 @@ The room's model and effort hold for everyone in the room and on every channel o
 
 In a room with several people, where the [reference on shared rooms](shared-rooms.md) has the rules:
 
-- `!room model`, `!room effort`, `!room guests`, `!room speak`, `!room disposition`, `!room group` and `!brain` can be changed by the host only, and `!brain` only by a host who is an admin. The others can look.
-- `!room host` makes you the host of a room that has none. A host who is present stays.
+- `!room model`, `!room effort`, `!room guests`, `!room speak`, `!room disposition`, `!room group` and `!brain` can be changed by the host only, and `!brain` only by a host who is an admin. In a room that a group runs, that is the group's owners who are in it, while any is. The others can look.
+- `!room managed on` offers the room to the group it is linked to, or accepts the offer. `!room managed off` gives it back, or withdraws the offer. In a WhatsApp group the answer goes to your private chat. The group's owners who are in the room get a notification of the offer.
+- `!room host` makes you the host of a room that has none. A host who is present stays. While an owner of the group that runs a room is there, only an owner can be its host.
 - `!stop`, `!steer`, `!retry`, `!resume` and `!confirm` are for your own tasks. An admin can also stop, retry, resume and look at (`!more`) another user's task by its id. `!more` then shows that approval was asked for, not the question. In the room of a group they are not in, they can only stop it. A guest's commands are ignored.
 - `!stop` with an id works from any room. In a shared room, the answer to it names a task of another room, or one from before somebody joined, only by its id. The same goes for an incognito room, for a task of one, and for a task in the room of a group that you or its author are not in.
 - `!retry` and `!resume` answer into the room the task was asked in, so they are refused for a room its author has left and for one where the bot is switched off. A guest's request that the host runs again keeps the reach of a guest.
