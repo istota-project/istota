@@ -29,6 +29,7 @@ _CATEGORY_LABELS = {
     "money_vat_limit": "VAT exemption limit",
     "assignment": "Assignments",
     "relic_share": "Shared relics",
+    "room_offer": "Rooms offered to your group",
 }
 
 

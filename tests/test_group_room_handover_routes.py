@@ -134,19 +134,19 @@ ALICE = {"user_id": "alice", "display_name": "Alice"}
 class TestTheHandover:
     async def test_the_host_offers_an_owner_accepts_and_gives_it_back(self, web, config, linked):
         assert (await web.group("alice"))["handover"] == {
-            "state": "linked", "step": "offer", "host": ALICE}
+            "state": "linked", "step": "offer", "host": ALICE, "owner_here": True}
         assert (await web.group("bob"))["handover"]["step"] is None
 
-        assert await web.run("alice") == {"state": "offered", "step": "release", "host": ALICE}
+        assert await web.run("alice") == {"state": "offered", "step": "release", "host": ALICE, "owner_here": True}
         assert (await web.group("bob"))["handover"]["step"] == "accept"
         assert (await web.group("carol"))["handover"] == {
-            "state": "offered", "step": None, "host": ALICE}
+            "state": "offered", "step": None, "host": ALICE, "owner_here": True}
 
-        assert await web.run("bob") == {"state": "run", "step": "release", "host": ALICE}
+        assert await web.run("bob") == {"state": "run", "step": "release", "host": ALICE, "owner_here": True}
         assert _who_runs(config, linked) == ("fam", None)
         assert (await web.group("alice"))["handover"]["step"] is None
 
-        assert await web.run("bob", False) == {"state": "linked", "step": None, "host": ALICE}
+        assert await web.run("bob", False) == {"state": "linked", "step": None, "host": ALICE, "owner_here": True}
         assert _who_runs(config, linked) == (None, None)
 
     async def test_the_host_withdraws(self, web, config, linked):
@@ -230,7 +230,7 @@ class TestTheHandover:
             room_policy.lose_host(later, linked, "alice")
             _leave_the_group(later, "bob")
         assert (await web.group("carol"))["handover"] == {
-            "state": "run", "step": None, "host": None}
+            "state": "run", "step": None, "host": None, "owner_here": False}
 
 
 class TestOnWhatsApp:

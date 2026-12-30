@@ -226,6 +226,22 @@ def open_offer(conn: sqlite3.Connection, room: db.Room) -> str | None:
     return host if host == room.run_offered_by else None
 
 
+def offered_to(conn: sqlite3.Connection, room: db.Room) -> tuple[str, ...]:
+    """The owners who can accept the open offer of ``room`` now, sorted; none
+    without one. The host is left out, since a host who owns the group needs
+    nobody to accept."""
+    host = open_offer(conn, room)
+    if host is None:
+        return ()
+    return tuple(user for user in _owners_in_room(conn, room)
+                 if user != host and handover_refusal(conn, room, user, "accept") is None)
+
+
+def owner_here(conn: sqlite3.Connection, room: db.Room) -> bool:
+    """Whether an owner of the group ``room`` is linked to is in it."""
+    return bool(_owners_in_room(conn, room))
+
+
 def _host_or_claim(host: str | None, what: str) -> str:
     if host is None:
         return (f"This room has no host, and only a host can {what}. A member takes "
@@ -324,7 +340,8 @@ def handover_view(conn: sqlite3.Connection, room: db.Room, user_id: str) -> dict
 
     ``state`` is ``linked``, ``offered`` or ``run``; ``step`` is
     `handover_refusal`'s word or None. ``host`` is who has the room once it is
-    given back, None when a member would have to claim it.
+    given back, None when a member would have to claim it. ``owner_here`` is
+    False while an offer has nobody in the room to accept it.
     """
     if not room.group_id or db.is_group_owned_room(room):
         return None
@@ -336,7 +353,8 @@ def handover_view(conn: sqlite3.Connection, room: db.Room, user_id: str) -> dict
         state, steps = "linked", ("offer",)
     allowed = [step for step in steps if handover_refusal(conn, room, user_id, step) is None]
     return {"state": state, "step": allowed[0] if allowed else None,
-            "host": room_policy.seated_host(conn, room.token)}
+            "host": room_policy.seated_host(conn, room.token),
+            "owner_here": owner_here(conn, room)}
 
 
 def _allowed_step(conn: sqlite3.Connection, room_token: str, user_id: str, step: str) -> db.Room:
@@ -377,11 +395,17 @@ def offer_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> str:
         return RUN
 
 
-def accept_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> str:
+def accept_room(
+    conn: sqlite3.Connection, room_token: str, user_id: str, *, group_id: str | None = None,
+) -> str:
     """An owner takes the room its host offered. ``RUN``, also for the second of
-    two who accept at once."""
+    two who accept at once. ``group_id`` is the group a notice named, refused
+    once the room is linked to another."""
     with _handover(conn):
         room = _allowed_step(conn, room_token, user_id, "accept")
+        if group_id is not None and group_id != room.group_id:
+            raise GroupError(409, "handover_refused",
+                             "This room was offered to another group since. Look again.")
         if not db.is_group_run_room(room):
             db.set_room_run_by(conn, room.token, room.group_id)
             _record_handover(conn, room, user_id, "room_managed")

@@ -8766,6 +8766,20 @@ MEMORY_MAINTENANCE_INTERVAL = 86400
 _closed_questions_tried: dict[Path, set[int]] = {}
 
 
+def check_room_offers(config: Config) -> None:
+    """Tell the owners in a room that its host offered it to their group, and
+    close what is no longer on offer. Never raises."""
+    from .notifications import store
+    from .notifications.resolvers import room_offer
+
+    try:
+        with db.get_db(config.db_path) as conn:
+            results = room_offer.sync(conn)
+        store.deliver_pending(config, results)
+    except Exception as e:
+        logger.warning("Telling owners of offered rooms failed: %s", type(e).__name__)
+
+
 def check_closed_question_index(config: Config) -> None:
     """Index the turns that ended on a question nobody approved (ISSUE-1543).
 
@@ -12611,6 +12625,9 @@ def build_interval_gates(
 
         run_coro(drain_room_notices(config))
 
+    def _room_offers(now: float) -> None:
+        check_room_offers(config)
+
     def _phone_room_backfill(now: float) -> None:
         backfill_phone_rooms(config)
 
@@ -13146,6 +13163,14 @@ def build_interval_gates(
         IntervalGate(
             name="room-notices",
             run=_room_notices,
+            fixed_interval=30,
+            background=True,
+        ),
+        # The bell rows of the owners a room was offered to. Two reads when
+        # nothing changed.
+        IntervalGate(
+            name="room-offers",
+            run=_room_offers,
             fixed_interval=30,
             background=True,
         ),

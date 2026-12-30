@@ -5561,6 +5561,8 @@ export interface RoomHandover {
   step: 'offer' | 'accept' | 'release' | null;
   /** Who hosts the room, and has it once it is given back. */
   host: { user_id: string; display_name: string } | null;
+  /** False while no owner of the group is in the room to accept an offer. */
+  owner_here?: boolean;
 }
 
 export interface RoomAudienceGap {

@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Your full name on mail.** Set a full name under Settings, and mail written as you carries it. It is used nowhere else. With none, your display name is there as before.
 - **A shared mail address.** An operator can set one address whose mail every user can read, for newsletters. It is shown in Settings > Email, starts no task, and is where shared blocks and group briefings find their newsletters. See docs/reference/messaging/email.md.
 - **Help with the bot's mailbox.** Setup and Admin > Configuration know six mail providers, fill in their servers and list what to do there. Setup also suggests an address for the bot after a look at DNS. "Test the mail server", or `istota email probe`, says whether a server can be used for a domain of the bot's own.
-- **Group rooms on Talk and WhatsApp.** The host of a Talk conversation or a WhatsApp group can hand it to a group, whose owners there then decide its settings, and one of them takes over when the host leaves. If somebody outside the group is in the room, the bot says once why it is not using the group's notes and files. See docs/how-to/chat/set-up-a-group.md.
+- **Group rooms on Talk and WhatsApp.** The host of a Talk conversation or a WhatsApp group can hand it to a group, whose owners there then decide its settings, and one of them takes over when the host leaves. The owners are told of the offer in their notifications. If somebody outside the group is in the room, the bot says once why it is not using the group's notes and files. See docs/how-to/chat/set-up-a-group.md.
 
 ### Changed
 

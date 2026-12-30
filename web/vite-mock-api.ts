@@ -774,6 +774,45 @@ const mockNotifications = [
     status_note: null,
     dismissed: false,
   },
+  // Room 73 of `MOCK_GROUP_APP_ROOMS`, which Dave offered to a group Carol owns.
+  {
+    id: 143,
+    source: 'room_offer',
+    severity: 'info' as const,
+    actionable: true,
+    title: 'Dave offered “Website launch” to the group Team',
+    body: "If you accept, the group's owners in the room decide its settings, and one of them takes over if the host leaves.",
+    link: null,
+    occurrences: 1,
+    created_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+    updated_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+    seen_at: null,
+    object_type: 'room',
+    object_id: 'whatsapp-website-launch',
+    actions: [
+      {
+        id: 'accept',
+        label: 'Accept',
+        kind: 'primary' as const,
+        method: 'POST' as const,
+        endpoint: '/chat/room-offers/whatsapp-website-launch/accept',
+        href: null,
+        body: { group_id: 'team' },
+        detail_only: true,
+      },
+      {
+        id: 'open',
+        label: 'Open room',
+        kind: 'default' as const,
+        method: 'LINK' as const,
+        endpoint: null,
+        href: '/chat/r/whatsapp-website-launch',
+      },
+    ],
+    status_note: null,
+    dismissible: true,
+    dismissed: false,
+  },
   // Erin's "Weekend shopping" of `MOCK_RELICS_READ`, which is in the user's
   // "Shared with you". `mockRedirects` sends its link on, as the server does.
   {
@@ -2525,6 +2564,8 @@ function mockRoomHandover(room: MockChatRoom) {
     state,
     step,
     host: host && (MOCK_DIRECTORY.find((d) => d.user_id === host) ?? null),
+    // Nobody in the mock's rooms owns Reading circle.
+    owner_here: groupId !== 'reading-circle',
   };
 }
 
@@ -2542,6 +2583,8 @@ function mockRunRoom(room: MockChatRoom, run: boolean) {
   } else {
     mockRoomOffers.set(room.id, 'carol');
   }
+  for (const row of mockNotifications)
+    if (row.source === 'room_offer' && row.object_id === room.token) row.dismissed = true;
   return mockRoomGroupView(room.id);
 }
 
@@ -3003,6 +3046,13 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     };
     mockChatRooms.push(room);
     return { ...room, removal: 'delete' };
+  }
+  const offered = path.match(/^\/istota\/api\/chat\/room-offers\/([^/]+)\/accept$/);
+  if (offered && method === 'POST') {
+    const room = mockChatRooms.find((r) => r.token === offered[1]);
+    if (!room) return { __status: 404, error: 'room not found' };
+    const ran = mockRunRoom(room, true);
+    return '__status' in ran ? ran : { status: 'ok' };
   }
   if (path === '/istota/api/chat/users' && method === 'GET') {
     return { users: MOCK_DIRECTORY };

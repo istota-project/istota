@@ -57,7 +57,7 @@ If the group already talks in a Talk conversation or a WhatsApp group, its owner
 
 1. If you are the host, open the room's menu in web chat and choose Settings. Under Group, choose the group.
 2. Press "Let the group run this room". If you own the group, you are done.
-3. Otherwise ask an owner who is in the room to open the same settings and press "Accept".
+3. Otherwise an owner who is in the room gets a notification, and accepts there or in the same settings. If the settings say that an owner has to join, add one to the room first.
 
 In the room itself, `!room group family` and then `!room managed on` do the same, and the owner sends `!room managed on` too. In a Talk conversation, mention the bot in front of each command. In a WhatsApp group the answers go to each person's private chat with the bot.
 

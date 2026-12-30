@@ -172,6 +172,10 @@ describe('RoomGroupLink: who runs the room', () => {
 
   it.each([
     [{ state: 'offered' }, 'Waiting for an owner of Website to accept'],
+    [
+      { state: 'offered', owner_here: false },
+      'Waiting for an owner of Website to join this room and accept',
+    ],
     [{ state: 'run' }, 'Run by the group Website'],
   ])('tells a member and offers them no step', async (handover, line) => {
     show(handover, 'carol');

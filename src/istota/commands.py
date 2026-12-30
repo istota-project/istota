@@ -2373,10 +2373,7 @@ def _room_managed(conn, config, room, user_id: str, value: str) -> str:
         return str(refused)
     group = room_notice.group_name(conn, room.group_id)
     if outcome == group_rooms.OFFERED:
-        return (
-            f'Offered to the group "{group}". One of its owners in this room '
-            f"{_how_to_accept(conn, room)}."
-        )
+        return f'Offered to the group "{group}". {_who_accepts(conn, room)}'
     if outcome == group_rooms.WITHDRAWN:
         return f'The offer to the group "{group}" is withdrawn.'
     if outcome == group_rooms.RELEASED:
@@ -2397,6 +2394,15 @@ def _room_managed(conn, config, room, user_id: str, value: str) -> str:
     gap = room_policy.audience_gap(conn, room.token, room.group_id)
     why = room_notice.audience_text(conn, config, room.group_id, gap) if gap else None
     return f"{text} {why}" if why else text
+
+
+def _who_accepts(conn, room) -> str:
+    from istota.groups import rooms as group_rooms
+
+    how = _how_to_accept(conn, room)
+    if group_rooms.owner_here(conn, room):
+        return f"One of its owners in this room {how}."
+    return f"None of its owners is in this room, so one has to join first, and then {how}."
 
 
 def _how_to_accept(conn, room) -> str:
@@ -2433,10 +2439,7 @@ def _describe_who_runs(conn, room) -> str:
         return f"This room is not linked to a group, so {decides}."
     group = room_notice.group_name(conn, room.group_id)
     if group_rooms.open_offer(conn, room):
-        return (
-            f'{host} offered this room to the group "{group}". One of its owners in this '
-            f"room {_how_to_accept(conn, room)}."
-        )
+        return f'{host} offered this room to the group "{group}". {_who_accepts(conn, room)}'
     return (
         f"No group runs this room, so {decides}. The host can offer it to the group "
         f'"{group}" with `!room managed on`.'

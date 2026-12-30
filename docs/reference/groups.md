@@ -147,6 +147,8 @@ By [`!room managed`](commands.md#shared-rooms), or under Group in the room's set
 | Withdraw the offer | The host | `!room managed off` | "Withdraw" |
 | Give it back | Whoever decides the settings | `!room managed off` | "Give it back to" and the host's name, or "Take it back" for the host |
 
+The owners who are in the room get a [notification](notifications.md) of the offer, and can accept it there. If no owner is in the room, the bot says so, and an owner who joins later gets the notification then.
+
 An offer ends when the host changes, when the room is linked to another group and when the group is archived. After a room is given back, the link stays. A host from outside the group then makes way for an owner who is in the room.
 
 Refused for a room that

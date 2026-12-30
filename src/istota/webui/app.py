@@ -15539,6 +15539,46 @@ async def chat_put_room_group(
     return JSONResponse(payload, status_code=status)
 
 
+@api_router.post("/chat/room-offers/{room_token}/accept")
+async def chat_accept_room_offer(
+    room_token: str,
+    request: Request,
+    user: dict = Depends(_require_api_auth),
+    _csrf: None = Depends(_verify_origin),
+):
+    """An owner accepts a room for their group from the bell. By token, since an
+    owner who has written nothing in the room has no handle for it yet."""
+    from istota.groups.policy import GroupError
+
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("group_id"), str):
+        return JSONResponse({"error": "group_id is required"}, status_code=400)
+
+    def accept() -> bool:
+        from istota import db
+        from istota.groups import rooms as group_rooms
+        from istota.rooms import policy as room_policy
+
+        with db.get_db(_config.db_path) as conn:
+            # Not in the room and no such room are one answer.
+            if not room_policy.in_room(conn, room_token, user["username"]):
+                return False
+            group_rooms.accept_room(
+                conn, room_token, user["username"], group_id=data["group_id"])
+        return True
+
+    try:
+        if not await asyncio.to_thread(accept):
+            return JSONResponse({"error": "room not found"}, status_code=404)
+    except GroupError as exc:
+        return JSONResponse({"error": str(exc), "reason": exc.code, **exc.details},
+                            status_code=exc.status_code)
+    return JSONResponse({"status": "ok"})
+
+
 @api_router.get("/chat/rooms/{room_id}/memory")
 async def chat_room_memory(
     room_id: int,

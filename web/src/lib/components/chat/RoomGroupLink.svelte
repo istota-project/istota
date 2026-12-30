@@ -53,8 +53,10 @@
   const runLine = $derived.by(() => {
     if (handover?.state === 'run') return `Run by the group ${group}`;
     if (handover?.state !== 'offered') return '';
-    return handover.step === 'accept' && handover.host
-      ? `${handover.host.display_name} offered this room to ${group}`
+    if (handover.step === 'accept' && handover.host)
+      return `${handover.host.display_name} offered this room to ${group}`;
+    return handover.owner_here === false
+      ? `Waiting for an owner of ${group} to join this room and accept`
       : `Waiting for an owner of ${group} to accept`;
   });
 
