@@ -354,3 +354,14 @@ describe('mounting', () => {
     expect(container.ownerDocument.querySelector('.ui-modal-content')).toBeNull();
   });
 });
+
+describe('a quoted body', () => {
+  it('sets the quote apart and keeps all of it text', () => {
+    open({ body: 'A visitor wrote.\n\n> <b>Hello</b>\n>\n> > older\n\nAttached: a.pdf' });
+    const quote = screen.getByRole('dialog').querySelector('blockquote');
+    expect(quote?.textContent).toBe('<b>Hello</b>\n\n> older');
+    expect(quote?.children).toHaveLength(0);
+    expect(screen.getByText('A visitor wrote.').tagName).toBe('P');
+    expect(screen.getByText('Attached: a.pdf').tagName).toBe('P');
+  });
+});

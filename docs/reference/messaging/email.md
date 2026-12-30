@@ -123,7 +123,7 @@ In [catch-all mode](#catch-all-mode), mail from the bot's own domain and mail to
 1. Mail to a signup address is stored.
 2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../sharing.md), are handled at once. They start no task.
 3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host. The host's own mail to the bot alone goes to [their private email room](#the-private-email-room) and not to the thread.
-4. Mail to a plus address belongs to that user. In catch-all mode so does mail to the user ID at the bot's domain, such as `alice@bot.example.com`, with or without a tag (`alice+news@`). A user the mail server names in a header comes before the addresses in To and Cc.
+4. Mail with a user's plus address in To or Cc belongs to that user. In catch-all mode so does mail to the user ID at the bot's domain, such as `alice@bot.example.com`, with or without a tag (`alice+news@`). A user the mail server names in a header comes before the addresses in To and Cc. In the ordinary mode no such header is read, so mail that was forwarded with another address in To does not reach the user this way.
 5. Mail from an address in a user's settings belongs to that user.
 6. A reply to a mail the bot sent belongs to the user it was sent for.
 7. Anything else is ignored. It stays in the mailbox until it is deleted there.
@@ -283,6 +283,8 @@ Everyone in From, To and Cc is a participant. Mail between the host and the bot 
 
 ### When the bot replies
 
+For a user's mail. An [account nobody reads](#accounts-nobody-reads) answers all of it.
+
 | Mail from | The bot replies when |
 |---|---|
 | The host | It is in To, or the new text names it. In Cc it only listens |
@@ -308,6 +310,55 @@ It gives the sender, the thread, the start of the new text, and what happened. A
 ## The private email room
 
 Mail between a user and the bot alone is one room of the user's. Their first mail makes it. A user can write to the bot alone from a thread they host: the question and the answer stay in this room, and nobody else on the thread gets them. The bot then has only what the mail quotes of the thread, and can look the thread up when asked. Another user's mail to the bot alone from the thread is still the thread's. In web chat it is read-only: write a mail to go on. Mail that the bot sends to the user's own addresses is added to it. A scheduled job delivers there with `target = "email"`.
+
+## Accounts nobody reads
+
+An account can have no person behind it, such as a front desk. An admin then sets who it [answers to](../configuration/modules-and-users.md#usersid): one user, or a group. [The guide](../../how-to/operate/run-a-mailbox-nobody-reads.md) sets one up. An admin's account always answers for itself, whatever is stored. The people are the group's members who can sign in, without the account itself and without any who themselves answer to somebody.
+
+What is different with its mail:
+
+| | |
+|---|---|
+| All mail that is let in | Counts as meant for the bot, whichever address it went to. The rules on [when the bot replies](#when-the-bot-replies) do not apply |
+| Mail from one of the account's own addresses, such as from a contact form | Somebody else's mail, with [that reach](#what-somebody-elses-mail-can-reach). Whether it waits follows [`confirm_sender_match`](../configuration/messaging.md#mail-from-a-users-own-address) as for anybody |
+| Replies | Leave out the account's own addresses. When nobody else is on the mail, none is sent |
+| Its public address is not in its settings | Each reply goes there as well |
+| `!confirm` and `!drafts` mailed from its own address | Do nothing |
+
+Which mail waits, the limits, the quiet list and flags are the same as for any account.
+
+### What its people get
+
+| | Under the bell | Elsewhere |
+|---|---|---|
+| A note for every mail the bot dealt with: who wrote, what happened, and the start of the mail | Yes | For a person, in their private chat. For a group, in the room the admin chose, if there is one |
+| Mail the bot found nothing to do for | Yes, not counted | |
+| Mail that was not answered because the run failed or was cut off by a restart | Yes, with sender, subject and reason | |
+| Held replies, questions, held mail and other alerts | Yes | |
+
+For all but the mail that needed nothing, each person gets an alert by [their own settings](../delivery-routing.md), with the account's name in front. It says what kind of thing it is and to look under the bell, without the mail's text. How items of another account look and close is in [Notifications](../notifications.md#items-of-another-account).
+
+The room has to be one that the group owns. A Talk or WhatsApp room that a group runs does not count, nor one the group is only linked to. When the room is archived, or the bot is switched off in it, the notes are under the bell only. A question about the note, asked as a reply to it, gets the mail as text somebody else wrote.
+
+An answer to held mail or to a held reply [clears people for the thread](#people-cleared-for-a-thread) as the account's own answer would, and can be revoked in the same way.
+
+### The mail log
+
+Istota keeps one file a month in the account's folder in the workspace, `mail-log/YYYY-MM.md` in the bot's folder, by the account's time zone. The bot does not write it, and the task that answers a mail cannot read or change it.
+
+| Logged | |
+|---|---|
+| Each mail the bot dealt with | Time, task, sender, subject, outcome, the bot's note, and the reply that was sent |
+| A reply that waits | "Reply held for approval", without the text. When it is sent, discarded or dismissed, a second entry says by whom, with the text unless it was discarded |
+| A run that failed | "Not answered: the run failed." |
+
+Not logged: mail that was stored without a task, held mail that was declined or timed out, and a run that somebody stopped. An entry that cannot be written is tried again for 90 days. Istota never deletes the files.
+
+A mail without a Message-ID has no thread, so the bot normally cannot reply to it. The note and the log say so, with the mail and what the bot made of it.
+
+### When nobody is left
+
+The account may lose all its people: the user is disabled or removed, the last member leaves, or the group is archived. Mail is still answered and logged. Its notices go where the account's own settings send them. Every admin gets a notification, again each day until somebody is chosen, and `istota doctor` warns.
 
 ## Connected accounts
 
@@ -419,6 +470,7 @@ Stored mail stays in the mailbox, and the user can ask the bot to read it.
 | `email.sender_flags` | A user trusts a pattern, and flags are off |
 | `email.answer_unknown_senders_auth` | A user answers strangers, and flags are off |
 | `email.catch_all_trust` | A user trusts everybody |
+| `accounts.unmonitored` | An [account nobody reads](#accounts-nobody-reads) has nobody left to receive its notices, is an admin's, or does not answer strangers |
 | `email.shared_address` | The shared address cannot be used, or a shared block or group briefing reads mail and there is none |
 | `email.alias_config` | In catch-all mode, something around it is not in place: where the domain's mail goes, a user ID or address that cannot work there, or a setting that is read as off |
 | `email.alias_recipient_header` | In catch-all mode, the last mails to aliases named them only in To or Cc |
@@ -432,4 +484,5 @@ Istota also sends an alert when mail that names a user's own address arrives wit
 
 - [How to set up the bot's mailbox](../../how-to/connect/set-up-the-bot-mailbox.md)
 - [How to approve or discard held mail](../../how-to/chat/approve-or-discard-held-mail.md)
+- [How to run a mailbox nobody reads](../../how-to/operate/run-a-mailbox-nobody-reads.md)
 - [About trust in email](../../explanation/email-trust.md)

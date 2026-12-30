@@ -53,6 +53,11 @@ a task on a thread hash, mirrored into a room only by the existing routing.
   own addressed question, from a mail that authenticated, is answered with no
   outbound hold while those people are the ones it was asked in front of
   (`host_asked`).
+- **An account nobody reads** (`notifications.keepers.is_kept`) has no holder to
+  be on a mail or to write one. Its addresses on a mail say nothing, so every
+  admitted mail is addressed and `host_absent`. Mail from one of them is a
+  correspondent's, on a thread room even alone with the bot, never an aside and
+  never in the private email room. The reply leaves those addresses out.
 """
 
 from __future__ import annotations
@@ -73,6 +78,7 @@ from istota.mail.aliases import sent_as_alias
 from istota.mail.ownership import (
     bot_addressed_in_to, is_bot_address, match_thread, parse_message_ids,
 )
+from istota.notifications.keepers import is_kept
 from .. import participants
 from .._types import ParticipantRef
 from .mail_card import stored_received_mail
@@ -294,7 +300,7 @@ def in_switched_off_thread(conn, config: "Config", email) -> bool:
     from istota.rooms.veto import is_vetoed
 
     room = find_thread_room(conn, config, email)
-    return (room is not None and not is_aside(config, email, room.host)
+    return (room is not None and not is_aside(conn, config, email, room.host)
             and is_vetoed(conn, room.token))
 
 
@@ -336,7 +342,7 @@ def routed_thread_room(
     room = find_thread_room(conn, config, email)
     if room is None or room.host not in config.users:
         return None
-    if is_aside(config, email, room.host):
+    if is_aside(conn, config, email, room.host):
         return RoutedMail(room, room.host, aside=True)
     user_id = speaking_user(conn, config, room.token, sender) or room.host
     return RoutedMail(room, user_id, aside=False)
@@ -406,9 +412,11 @@ def speaking_user(conn, config: "Config", room_token: str, sender: str | None) -
     """The istota user a turn speaks as: the sender's user, only if a member.
 
     A thread's one member is its host, who stays that when the room is deleted
-    while switched off.
+    while switched off. Nobody speaks as an account nobody reads.
     """
     user = config.find_user_by_email(fold(parseaddr(sender or "")[1]))
+    if user and is_kept(conn, config, user):
+        return None
     if user and db.is_room_member(conn, room_token, user):
         return user
     room = _thread_at(conn, room_token) if user else None
@@ -442,28 +450,37 @@ def _room_name(subject: str | None) -> str | None:
     return name[:_NAME_MAX] or None
 
 
-def is_private_mail(config: "Config", email, user_id: str) -> bool:
+def is_private_mail(conn, config: "Config", email, user_id: str) -> bool:
     """Whether every human on this message is ``user_id`` themselves.
 
     From, To and Cc, folded, the bot's addresses dropped. Such a mail is a turn
-    in the user's private email room rather than a thread (section 7).
+    in the user's private email room rather than a thread (section 7). Never
+    for an account nobody reads, whose own address is somebody else writing.
     """
+    return _names_only(config, email, user_id) and not is_kept(conn, config, user_id)
+
+
+def _names_only(config: "Config", email, user_id: str) -> bool:
     owner = config.users.get(user_id)
     owned = {fold(a) for a in (owner.email_addresses if owner else [])}
     people = thread_people(config, email)
     return bool(people) and all(address in owned for address, _ in people)
 
 
-def is_aside(config: "Config", email, host: str | None) -> bool:
+def is_aside(conn, config: "Config", email, host: str | None) -> bool:
     """Whether a mail naming one of ``host``'s threads is from them to the bot
     alone (ISSUE-1495). Nobody else on the thread got it, so it is no part of
     the thread.
 
     The From is a claim, as on any mail between a user and the bot: the
-    own-address gate decides whether it runs.
+    own-address gate decides whether it runs. Never for an account nobody reads.
     """
+    return _from_host_alone(config, email, host) and not is_kept(conn, config, host)
+
+
+def _from_host_alone(config: "Config", email, host: str | None) -> bool:
     return bool(host) and _wrote(config, host, getattr(email, "sender", None)) and (
-        is_private_mail(config, email, host)
+        _names_only(config, email, host)
     )
 
 
@@ -478,7 +495,8 @@ def aside_turns(conn, config: "Config", room_token: str | None, task_ids) -> set
     """Which of a thread room's ``task_ids`` answered an aside, which was
     stored here before `is_aside` was asked, or are a `!retry` copy of such a
     task. None in any other room. A mail stored without its recipients is not
-    taken for one."""
+    taken for one. Read off the mail alone, so an account that has since stopped
+    being read keeps its earlier asides out of the thread's history."""
     room_token = (db._canonical_room_token(conn, room_token, cross_surface=False)
                   if room_token else None)
     if thread_binding(conn, room_token) is None:
@@ -502,7 +520,7 @@ def aside_turns(conn, config: "Config", room_token: str | None, task_ids) -> set
                 break
             mail = SimpleNamespace(
                 sender=row["sender_email"], to=[str(a) for a in listed], cc=())
-            if is_aside(config, mail, host):
+            if _from_host_alone(config, mail, host):
                 found.add(task_id)
             break
     return found
@@ -524,14 +542,16 @@ def resolve_thread(
     ``owner_user_id`` by their plus-address. Either is evidence enough the
     thread is theirs, and then one person on it is enough: a correspondent's
     reply to a mail the bot sent, or stranger first contact (the ``office``
-    case).
+    case). One is enough for an account nobody reads too: mail from its own
+    address alone has no private room to go to.
     """
     people = thread_people(config, email)
     if existing is not None:
         _sync(conn, config, existing.token, people, acknowledged=False)
         return existing
     ids = _thread_ids(conn, email)
-    if not ids or len(people) < (1 if (ours or plus_address) else MIN_HUMANS):
+    one_is_enough = ours or plus_address or is_kept(conn, config, owner_user_id)
+    if not ids or len(people) < (1 if one_is_enough else MIN_HUMANS):
         return None
     owner = config.users.get(owner_user_id)
     owned = {fold(a) for a in (owner.email_addresses if owner else [])}
@@ -919,20 +939,24 @@ class IntakeFacts:
         return not self.author_is_host and not self.host_on_message
 
 
-def intake_facts(config: "Config", email, host_user_id: str) -> IntakeFacts:
+def intake_facts(
+    config: "Config", email, host_user_id: str, *, unmonitored: bool = False,
+) -> IntakeFacts:
     """The three facts the intake decision on a thread room is made from.
 
     Read from this message's headers alone. Missing To and Cc mean the host is
-    not on the message, which fails toward telling them.
+    not on the message, which fails toward telling them. ``unmonitored`` is
+    that nobody reads the host's account: it is then neither the author nor on
+    the message, whatever the headers name.
     """
     from istota.mail.support import own_addresses, sender_claims_to_be_user
 
     own = {fold(a) for a in own_addresses(config, host_user_id)}
     listed = list(getattr(email, "to", ()) or ()) + list(getattr(email, "cc", ()) or ())
     return IntakeFacts(
-        author_is_host=sender_claims_to_be_user(
+        author_is_host=not unmonitored and sender_claims_to_be_user(
             config, host_user_id, getattr(email, "sender", None)),
-        host_on_message=any(
+        host_on_message=not unmonitored and any(
             fold(address) in own for _, address in getaddresses([str(v) for v in listed if v])
         ),
         named=addressed_in_new_text(config, getattr(email, "body", None)),
@@ -1026,7 +1050,7 @@ def held_mail_room_vetoed(conn, config: "Config", task) -> bool:
     if config is None or getattr(task, "source_type", None) != SURFACE:
         return False
     held = _held_mail(conn, task)
-    if held is None or is_private_mail(config, held[1], task.user_id):
+    if held is None or is_private_mail(conn, config, held[1], task.user_id):
         return False
     return in_switched_off_thread(conn, config, held[1])
 
@@ -1046,7 +1070,7 @@ def _admit_approved_mail(conn, config: "Config", task) -> str | None:
     # row renders as it would have on receipt.
     mail_meta = stored_received_mail(row["mail_meta"])
     user_id = task.user_id
-    if is_private_mail(config, email, user_id):
+    if is_private_mail(conn, config, email, user_id):
         result = record_phone_turn(
             conn, config, surface=SURFACE, surface_ref=email_conversation_token(user_id),
             user_id=user_id, text=task.prompt, channel_name="Email", record_only=True,
@@ -1102,8 +1126,10 @@ def _admit_approved_mail(conn, config: "Config", task) -> str | None:
         for address in thread_grants.grantable(config, user_id, [row["sender_email"]]):
             thread_grants.grant(conn, user_id=user_id, thread_key=room.token,
                                 address=address, source="inbound_admit", task_id=task.id)
+    facts = intake_facts(config, email, room.host,
+                         unmonitored=is_kept(conn, config, room.host))
     _point_task_at(conn, task, room.token, result.message_id,
-                   host_absent=intake_facts(config, email, room.host).host_absent)
+                   host_absent=facts.host_absent)
     return room.token
 
 
@@ -1300,17 +1326,13 @@ def _still_on_thread(
     return cc
 
 
-def reply_all(
-    conn, config: "Config", room_token: str, *, task_id: int | None = None,
-) -> ReplyAll | None:
-    """Reply-all on the thread, or None with no message stored for it.
+def _answered_mail(
+    conn, config: "Config", room_token: str, task_id: int | None,
+):
+    """The stored mail a reply-all on the thread answers and the addresses it
+    goes to, the sender first; None with no message to answer.
 
-    A task answers the mail that started it (`_trigger_mail`): To is that
-    mail's sender, Cc its other recipients less anyone dropped from the thread
-    since (`_still_on_thread`), and the threading headers are its own (D5). A
-    mail that arrives while the task runs adds nobody. A task no mail on this
-    thread started answers the latest message. Only mail admitted to the room
-    is stored under its token, so a held message never decides either.
+    The list is empty when an account nobody reads would answer only itself.
     """
     row = _trigger_mail(conn, room_token, task_id) if task_id is not None else None
     if row is not None:
@@ -1326,7 +1348,46 @@ def reply_all(
         people = _reply_recipients(config, row) if row is not None else None
     if people is None:
         return None
-    to, cc = people
+    addresses = [people[0], *people[1]]
+    host = find_host(conn, room_token)
+    if host and is_kept(conn, config, host):
+        from istota.mail.support import own_addresses
+
+        # A forwarding address among them would bring the reply back to the bot.
+        own = {fold(a) for a in own_addresses(config, host)}
+        addresses = [address for address in addresses if address not in own]
+    return row, addresses
+
+
+def only_own_address_to_answer(
+    conn, config: "Config", room_token: str, *, task_id: int | None = None,
+) -> bool:
+    """Whether `reply_all` is None because the mail came from the account's own
+    address with nobody else on it, and nobody reads that account."""
+    answered = _answered_mail(conn, config, room_token, task_id)
+    return answered is not None and not answered[1]
+
+
+def reply_all(
+    conn, config: "Config", room_token: str, *, task_id: int | None = None,
+) -> ReplyAll | None:
+    """Reply-all on the thread, or None with no message stored for it or nobody
+    to send it to (`only_own_address_to_answer`).
+
+    A task answers the mail that started it (`_trigger_mail`): To is that
+    mail's sender, Cc its other recipients less anyone dropped from the thread
+    since (`_still_on_thread`), and the threading headers are its own (D5). A
+    mail that arrives while the task runs adds nobody. A task no mail on this
+    thread started answers the latest message. Only mail admitted to the room
+    is stored under its token, so a held message never decides either.
+
+    An account nobody reads leaves its own addresses out, and the first person
+    left takes To when the sender was one of them.
+    """
+    answered = _answered_mail(conn, config, room_token, task_id)
+    if answered is None or not answered[1]:
+        return None
+    row, (to, *cc) = answered
     message_id = row["message_id"]
     references = row["references"]
     subject = row["subject"] or ""
@@ -1363,6 +1424,7 @@ __all__ = [
     "is_present",
     "is_private_mail",
     "new_text",
+    "only_own_address_to_answer",
     "split_new_text",
     "recipients_json",
     "record_sent_mail",

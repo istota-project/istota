@@ -507,6 +507,10 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
             f"UPDATE {table} SET user_id = ? WHERE user_id = ?", (db.REMOVED_USER, user_id),
         )
     moved["sent_emails"] = archive_sent_mail(conn, archive, user_id)
+    # What the drafts discarded above added is among them.
+    moved["mail_log_entries"] = archive_rows(
+        conn, archive, "mail_log_entries", "account_id = ?", (user_id,),
+    )
     # Before the requests, which a share names. A card's position stays in the
     # message it went out with.
     moved["location_shares"] = archive_rows(

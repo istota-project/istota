@@ -424,6 +424,7 @@ MEMBERS = {
     ("groups/routes.py", "_create_room"): "the created room's field",
     ("groups/service.py", "history_disclosure"): "rooms a new member can read",
     ("maintenance/removal_archive.py", "archive_own_web_rooms"): "its members outlive its creator",
+    ("notifications/keepers.py", "_is_groups_own_room"): "its readers are the group's members",
     ("webui/app.py", "_room_removal"): "leaving it is leaving the group",
     ("webui/app.py", "_chat_add_member"): "members are added in Groups",
     ("webui/app.py", "_chat_remove_member"): "members are removed in Groups",

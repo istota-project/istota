@@ -61,16 +61,42 @@
         (a.method === 'LINK' && isSafeActionPath(a.href)),
     ),
   );
+
+  /** The body cut into runs of `> ` lines and everything else, both still text. */
+  const bodyParts = $derived.by(() => {
+    const parts: { quote: boolean; lines: string[] }[] = [];
+    for (const line of (item?.body ?? '').split('\n')) {
+      const quote = /^>( |$)/.test(line);
+      const last = parts[parts.length - 1];
+      if (last?.quote === quote) last.lines.push(line);
+      else parts.push({ quote, lines: [line] });
+    }
+    return parts
+      .map(({ quote, lines }) => ({
+        quote,
+        text: (quote ? lines.map((line) => line.slice(2)) : lines)
+          .join('\n')
+          .replace(/^\n+|\n+$/g, ''),
+      }))
+      .filter((part) => part.text);
+  });
 </script>
 
 {#if item}
   <Modal {open} {onOpenChange} title={item.title} width="30rem">
+    {#if item.from_account}
+      <p class="detail-from caption">From {item.from_account.label}</p>
+    {/if}
     {#if item.approval}
       <div class="detail-approval">
         <ApprovalText text={item.approval.question} action={item.approval.action} />
       </div>
     {:else if item.body}
-      <p class="detail-body">{item.body}</p>
+      <div class="detail-body">
+        {#each bodyParts as part, i (i)}
+          {#if part.quote}<blockquote>{part.text}</blockquote>{:else}<p>{part.text}</p>{/if}
+        {/each}
+      </div>
     {/if}
     {#if item.status_note}
       <!-- Says *why* there are no actions. An empty action list on its own
@@ -132,8 +158,15 @@
 {/if}
 
 <style>
+  .detail-from {
+    margin: 0 0 var(--space-2);
+    overflow-wrap: anywhere;
+  }
+
   .detail-body {
-    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
     /* The stored text is what a producer wrote; its line breaks are part of it.
        pre-wrap renders them without any of it becoming markup. */
     white-space: pre-wrap;
@@ -141,6 +174,16 @@
     color: var(--text-secondary);
     font-size: var(--text-sm);
     line-height: var(--leading-normal);
+  }
+
+  .detail-body p,
+  .detail-body blockquote {
+    margin: 0;
+  }
+
+  .detail-body blockquote {
+    padding-left: var(--space-3);
+    border-left: 2px solid var(--border-default);
   }
 
   .detail-approval {

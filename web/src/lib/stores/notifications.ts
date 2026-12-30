@@ -33,9 +33,10 @@ import {
   type NotificationSeen,
   type ResolvedNotification,
 } from '$lib/api';
-import { notifyError } from '@minot/ui/stores/notices';
+import { notifyError, notifyWarning } from '@minot/ui/stores/notices';
 import { onDocumentVisible } from '@minot/ui/ui/visibility';
 import { latest } from '@minot/ui/ui/latest';
+import { otherAnswer, refusalMessage } from './notificationRefusal';
 
 export type NotificationFilter = 'all' | 'action';
 
@@ -307,16 +308,21 @@ export async function runAction(id: number, action: NotificationAction): Promise
     } else {
       answer = await runNotificationAction(action.endpoint);
     }
-  } catch {
-    notifyError('That action could not be completed. Try again.', {
-      key: 'notifications:action',
-    });
-    // No optimistic removal on a failure: the item is still waiting, and this
-    // panel is where the user can see that it is.
+  } catch (e) {
+    const refused = refusalMessage(e);
+    if (refused) notifyWarning(refused, { key: 'notifications:action' });
+    else
+      notifyError('That action could not be completed. Try again.', {
+        key: 'notifications:action',
+      });
+    // No optimistic removal on a failure: the item may still be waiting, and
+    // the refresh is what knows.
     void refreshItems();
     return false;
   }
   for (const listener of actionListeners) listener(action.endpoint, answer);
+  const others = otherAnswer(action.endpoint, answer);
+  if (others) notifyWarning(others, { key: 'notifications:action' });
   dropItem(id);
   invalidateNotificationCounts();
   void refreshItems();
@@ -439,8 +445,8 @@ export function seenPairs(items: ResolvedNotification[]): NotificationSeen[] {
  * `total_open` is the post-sweep total and the rows are what actually rendered,
  * so "Needs action (3)" can never sit above a visibly shorter list. The badge is
  * allowed to be briefly stale precisely because nothing is next to it to
- * contradict it; a label is.
+ * contradict it; a label is. A quiet row is listed and not counted, as in both.
  */
 export function actionableCount(items: ResolvedNotification[]): number {
-  return items.filter((item) => item.actionable).length;
+  return items.filter((item) => item.actionable && !item.quiet).length;
 }

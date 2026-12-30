@@ -1,6 +1,7 @@
 """Personal push filtering; ordinary inbox and room counts stay unfiltered."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 from istota.notifications import sources
@@ -68,15 +69,19 @@ def effective_room_mode(account_default: str, override: str | None) -> str:
     return override if override in ("alerts", "badge", "off") else account_default
 
 
-def push_badge_count(conn, user_id: str, *, profile=None) -> int:
+def push_badge_count(conn, user_id: str, *, accounts: Sequence[str] = (), profile=None) -> int:
+    """The app badge: what `store.counts` counts, less the categories the reader
+    turned off, and their unread chat. ``accounts`` are those they read for now
+    (`keepers.accounts_kept_by`)."""
     from istota import db, user_profiles
+    from istota.notifications.store import counted_rows
 
     if profile is None:
         profile = user_profiles.get_profile(Path(), user_id, conn=conn)
     categories = stored_inbox_categories(getattr(profile, "push_inbox_categories", {}))
     disabled = [source for source, enabled in categories.items() if not enabled]
-    sql = "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND state = 'open'"
-    params = [user_id]
+    counted, params = counted_rows(user_id, accounts)
+    sql = f"SELECT COUNT(*) FROM notifications WHERE {counted}"
     if disabled:
         sql += " AND source NOT IN (" + ",".join("?" for _ in disabled) + ")"
         params.extend(disabled)

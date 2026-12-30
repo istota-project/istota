@@ -326,7 +326,7 @@ export interface ChatMessage {
   taskGone?: boolean;
   // The shared room a private reply in the viewer's own room is about
   // (ISSUE-608). `name` is null when the viewer has left that room.
-  aboutRoom?: { token: string; name: string | null };
+  aboutRoom?: { token: string | null; name: string | null };
   // Assistant rows only: the mail this answer sent into an email thread room
   // (ISSUE-612), rendered as an outgoing-mail card. Same shape as the
   // server's `mail` field.

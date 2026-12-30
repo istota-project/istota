@@ -83,6 +83,23 @@ A held self-claim and a flagged sender are offered `yes` and `no`, not `yes trus
 
 With `[security] skill_proxy_enabled = false` the skill CLIs do not learn who wrote the turn, and this refusal does not apply. The sandbox requires the proxy.
 
+## Accounts nobody reads
+
+`user_profiles.answers_to` names the user or group an account answers to, and `answers_to_room` one of that group's own rooms. `notifications/keepers.py` is the only reader of the two columns. The people named are the account's **keepers**, a word the interface and the user docs do not use. `is_kept` says whether an account has the setting in force, and `keeping_for` who its keepers are now. Both read the row and not the `config.users` snapshot, so a change counts at the next notice. An admin's account and a malformed value are normal accounts.
+
+| Seam | What it does for such an account |
+|---|---|
+| `threads.intake_facts`, `reply_all` | Every admitted mail is addressed and `host_absent`. The account's own addresses are left out of the reply |
+| `rooms.scopes._link_author`, `mail.support.addresses_speaking_as` | No mail is the account's own words. Every email turn is a correspondent's |
+| `executor._email_room_card`, `_correspondent_line` | The prompt says that nobody reads the mailbox, that somebody will follow up, and that Istota keeps the log |
+| `private_replies._tell_keepers` | One bell row on the account, and the note in a room as well: a person's private room, or the group's. A mail answered with `NO_ACTION:` is a quiet row, listed and not counted |
+| `private_replies.tell_mail_failed` | The row and the log entry for a turn that failed for good. `scheduler.report_interrupted_mail` finds the ones a restart cut off, by the missing log entry |
+| `keepers.alert_without_keepers` | A row for each admin when nobody is left, written where a person or group goes away and once a day in the cleanup |
+
+How the bell and the pushes reach several readers is in [Web](web.md#accounts-with-several-readers).
+
+**The log** (`mail/account_log.py`). Entries are queued in `mail_log_entries` in the transaction that decides what they say, and the scheduler's `mail-log` gate appends them to `mail-log/YYYY-MM.md` in the account's bot folder. The row's key, `mail:<task>` or `draft:<draft>`, stops a repeat. The file is never read to decide anything, since it holds text a sender chose, and it is opened through `sandbox.confined`, since the account's own tasks can write there. A mail with no Message-ID has no thread room, so its turn writes no note and only a failure is logged. A run stopped with `!stop` is not logged.
+
 ## Sending
 
 `mail.send.deliver` is the one function every outgoing mail goes through, whichever mailbox it leaves from. `tests/test_mail_send_seam.py` fails on a send around it. Its `origin` is one of three:

@@ -897,7 +897,8 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
 
     thread_owner = _thread_owner(conn, config, email) if conn is not None else None
     if thread_owner is not None and not (
-        shared and thread_owner == sender_user and is_private_mail(config, email, sender_user)
+        shared and thread_owner == sender_user
+        and is_private_mail(conn, config, email, sender_user)
     ):
         return thread_owner
     if shared:

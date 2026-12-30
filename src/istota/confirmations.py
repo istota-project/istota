@@ -614,6 +614,17 @@ def preview_confirm_digest(conn, task: db.Task) -> str | None:
     return text_hash(preview)
 
 
+def question_digest(task: db.Task) -> str:
+    """Which of ``task``'s questions is parked now. Several people may answer for
+    one account (`notifications.keepers`), and after the first yes the re-run can
+    ask again, so an Approve drawn for the earlier question names it by this.
+    ``confirmed_at`` tells apart two questions in the same words.
+    """
+    from .relay.requests import text_hash
+
+    return text_hash(f"{task.confirmed_at or ''}\n{task.confirmation_prompt or ''}")
+
+
 def describe_title(conn, task: db.Task) -> str:
     """The bell title for a held task, by what it is waiting to send.
 
@@ -1307,6 +1318,8 @@ def _restore_transcript_mirror(conn, task: db.Task, config=None) -> None:
         ).fetchone()
         if already:
             return
+        from istota.notifications.keepers import is_kept
+
         own = None
         if config is not None:
             user_config = config.users.get(task.user_id or "")
@@ -1314,6 +1327,7 @@ def _restore_transcript_mirror(conn, task: db.Task, config=None) -> None:
                 own = list(user_config.email_addresses or [])
         author_user_id, author_label = db.author_for_email_task(
             conn, task.id, task.user_id, own,
+            unmonitored=is_kept(conn, config, task.user_id),
         )
         db.add_message(
             conn, room_token, role="user", body=task.prompt,

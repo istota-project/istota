@@ -38,11 +38,21 @@ Each producer writes here under its own key:
                                      or a disabled login
                                      (``groups.service``), naming the
                                      group and the account
+``account-needs-keeper:{user_id}``   for each admin: an account nobody
+                                     reads answers to nobody who could
+                                     (``notifications.keepers``)
 ``whatsapp-group-unlisted:{room}``   a user taken out of a WhatsApp
                                      group's room because the group does
                                      not list them
 ``alias-mail:{message}:{service}``   mail filed under one of the user's
                                      alias addresses, one row for each
+``mail-note:{task_id}``              the note about a mail to an account
+                                     nobody reads, for its keepers
+                                     (``notifications.keepers``)
+``mail-quiet:{task_id}``             the same for a mail that needs nobody:
+                                     listed, never counted or pushed
+``mail-failed:{task_id}``            a mail to such an account whose turn
+                                     failed for good
 ===================================  ==================================
 
 ``vault-unscoped`` is a fixed key, like ``room-migration:partial`` — one row
@@ -104,6 +114,8 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
+
+from istota.notifications.sources import QUIET_PREFIX
 
 from . import _common
 
@@ -352,8 +364,12 @@ def undelivered_push(title: str, detail: str = "") -> str:
 PRIVATE_NOTE_POINTER = "Open your notifications in the web app to read it."
 
 
+# Rows holding a whole text: an answer that reached nobody, a note with its mail.
+_LONG_BODIES = ("undelivered:", "mail-note:", "mail-failed:", QUIET_PREFIX)
+
+
 def _body_cap(dedup_key: str | None) -> int:
-    if (dedup_key or "").startswith("undelivered:"):
+    if (dedup_key or "").startswith(_LONG_BODIES):
         return MAX_UNDELIVERED_BODY_CHARS
     return MAX_ALERT_BODY_CHARS
 
@@ -361,6 +377,22 @@ def _body_cap(dedup_key: str | None) -> int:
 def private_note_key(reference: str) -> str:
     """A private note for a member with no private room (`rooms.private_replies`)."""
     return f"private-note:{_slug(reference, limit=64, fallback='0')}"
+
+
+def mail_note_key(task_id: int | str) -> str:
+    """The note about a mail to an account nobody reads. Not a `private-note:`,
+    which stays until dismissed: every mail writes one of these."""
+    return f"mail-note:{_slug(task_id, limit=24, fallback='0')}"
+
+
+def mail_quiet_key(task_id: int | str) -> str:
+    """The same for a mail that needs nobody (`sources.QUIET_PREFIX`)."""
+    return f"{QUIET_PREFIX}{_slug(task_id, limit=24, fallback='0')}"
+
+
+def mail_failed_key(task_id: int | str) -> str:
+    """A mail to an account nobody reads whose turn failed for good."""
+    return f"mail-failed:{_slug(task_id, limit=24, fallback='0')}"
 
 
 def room_migration_key() -> str:
@@ -393,6 +425,19 @@ def admin_readers(config: "Config") -> list[str]:
     return sorted(config.users)
 
 
+def named_admins(conn: "sqlite3.Connection") -> list[str]:
+    """The admins file's users with a profile row, for an alert that names a
+    person, which never takes `admin_readers`' everyone fallback."""
+    from istota.config import load_admin_users  # noqa: PLC0415
+
+    try:
+        admins = load_admin_users()
+    except Exception:
+        logger.warning("task_alert.admins_unreadable", exc_info=True)
+        return []
+    return sorted(admins & {row[0] for row in conn.execute("SELECT user_id FROM user_profiles")})
+
+
 def user_and_admins(user_id: str) -> list[str]:
     """Who an alert about one user goes to when only an admin can act on it.
 
@@ -412,6 +457,12 @@ def user_and_admins(user_id: str) -> list[str]:
 def group_needs_owner_key(group_id: str) -> str:
     """One per group: it was left with no enabled owner (`groups.service`)."""
     return f"group-needs-owner:{_slug(group_id, limit=64, fallback='0')}"
+
+
+def account_needs_keeper_key(account_id: str) -> str:
+    """One per account (`notifications.keepers`). Not `_slug`, which would give
+    two ids that differ in a dot and a hyphen one row."""
+    return f"account-needs-keeper:{account_id}"
 
 
 def whatsapp_group_unlisted_key(room_token: str) -> str:
@@ -444,6 +495,7 @@ def write(
     actionable: bool = False,
     params: dict | None = None,
     room_token: str | None = None,
+    push: bool = True,
 ) -> "RaiseResult | None":
     """Write one fire-and-forget row, on the caller's connection.
 
@@ -478,7 +530,51 @@ def write(
             params=params or {},
             room_token=room_token,
         ),
+        push=push,
     )
+
+
+_MAIL_TITLE_CHARS = 200
+
+
+def write_mail_note(
+    conn: "sqlite3.Connection", account_id: str, *, task_id: int, label: str, body: str,
+    quiet: bool = False, push: bool = True,
+) -> "RaiseResult | None":
+    """The note about a mail to an account nobody reads, on that account.
+
+    The mail is quoted in the row and never in the title or the push. ``quiet``
+    is a mail that needs nobody: listed, not counted and not pushed.
+    """
+    title = f"Mail to {label}, no action taken" if quiet else "A note about mail"
+    return _common.pushing_only(write(
+        conn, account_id, dedup_key=mail_quiet_key(task_id) if quiet else mail_note_key(task_id),
+        title=title, body=body, severity="info",
+        params={"alert_type": "mail_note", "task_id": task_id}, push=push and not quiet,
+    ), PRIVATE_NOTE_POINTER)
+
+
+def mail_note_title(row: "NotificationRow") -> str | None:
+    """A mail note named by who wrote, for the signed-in list, where a fixed
+    title would make every note look alike. None for any other row. The stored
+    title is what a push carries, and stays fixed."""
+    quiet = row.dedup_key.startswith(QUIET_PREFIX)
+    if not quiet and not row.dedup_key.startswith("mail-note:"):
+        return None
+    who = row.body.partition("\n")[0].rstrip(".")[:_MAIL_TITLE_CHARS]
+    return f"{who}, no action taken" if quiet and who else who or None
+
+
+def write_mail_failed(
+    conn: "sqlite3.Connection", account_id: str, *, task_id: int, label: str, body: str,
+) -> "RaiseResult | None":
+    """A mail to an account nobody reads whose turn failed for good. Pushed like
+    the note it stands in for."""
+    return _common.pushing_only(write(
+        conn, account_id, dedup_key=mail_failed_key(task_id),
+        title=f"Mail to {label} was not answered", body=body,
+        params={"alert_type": "mail_failed", "task_id": task_id},
+    ), PRIVATE_NOTE_POINTER)
 
 
 ALIAS_MAIL_PUSH = (

@@ -337,6 +337,22 @@ describe('chat store — live room stream', () => {
     s.teardown();
   });
 
+  it('carries the account a note without a room to open is about', async () => {
+    vi.useFakeTimers();
+    api.getChatRooms.mockResolvedValue({ rooms: [room(1)] });
+    api.getRoomEvents.mockResolvedValue({ events: [], cursor: 0, gap: false });
+    const s = await freshSession();
+    await s.init();
+    queueEvents(
+      [row(10, 't1', { text: 'They ask', about_room: { token: null, name: 'Front desk' } })],
+      10,
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    const shown = get(s.messages).find((m) => m.text === 'They ask');
+    expect(shown?.aboutRoom).toEqual({ token: null, name: 'Front desk' });
+    s.teardown();
+  });
+
   // ISSUE-612: a bot answer that went out as a mail into an email thread room
   // carries the mail, which the message renders as an outgoing-mail card.
   it('carries the mail a streamed answer sent into a thread', async () => {

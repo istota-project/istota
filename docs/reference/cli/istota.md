@@ -239,6 +239,8 @@ Only the options you give are written. A repeatable option replaces the stored l
 | `--answer-unknown-senders on\|off` | Whether a stranger's first mail is answered without asking the user. `""` follows the install. See [answering people you don't know](../../how-to/chat/let-istota-answer-people-you-dont-know.md) |
 | `--correspondent-user-md on\|off` | Whether `USER.md` is read when the bot answers someone else's mail. `""` is the default: on, unless strangers are answered |
 | `--correspondent-scope NAME`, `--clear-correspondent-scopes` | Repeatable. A skill, or `web`, that someone else's mail may reach beyond the default. `files`, `memory`, `recall`, `memory_search` and `developer` are refused. See [what it can reach](../messaging/email.md#what-somebody-elses-mail-can-reach) |
+| `--answers-to HOLDER` | For an account nobody signs in to: who receives what it reports and may answer for it, `user:<user id>` or `group:<group id>`. `""` is a normal account. Refused for an admin, and for a holder who could receive nothing |
+| `--answers-to-room TOKEN` | With a group in `--answers-to`: one of that group's own rooms, for notes about the account's mail. `""` is none |
 | `--external-turn-display full\|collapsed\|hidden` | How much of a mail from outside is shown in web chat. `collapsed` is the default |
 | `--briefing-email-html`, `--no-briefing-email-html` | Whether briefings by mail are HTML. On by default |
 | `--disabled-module NAME` | Repeatable: `feeds`, `money`, `location`, `health`, `briefings`. `''` turns all on |

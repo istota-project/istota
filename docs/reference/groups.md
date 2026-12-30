@@ -16,6 +16,7 @@ A group is a named set of users of one install, with a notebook, a folder, store
 | Rooms | [The group's own](#group-rooms) in web chat, [Talk and WhatsApp rooms](#rooms-on-talk-and-whatsapp) that it runs, and rooms that are only linked to it |
 | Briefings | [Group briefings](briefings.md#sources-for-a-group) |
 | Relics | [Relics](../how-to/chat/make-a-small-app.md#share-it-with-other-people) that members share with the group, on the Groups page as Relics. Each stays its owner's, who can take it back |
+| Accounts | [Mailboxes nobody reads](messaging/email.md#accounts-nobody-reads) that answer to the group, on the Groups page as Accounts. Every member gets their notes, alerts and questions, and can answer for them |
 
 **The rule for all of it:** everything in a group may be said in front of every member, present and future, in any room where the group is used. No single line can be kept from a member.
 

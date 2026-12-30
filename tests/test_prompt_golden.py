@@ -498,6 +498,9 @@ class Case:
     #: correspondent's turn (mail-answer-unknown-senders, Stage 3). The row is
     #: what the task reads, so no `UserConfig` field is set beside it.
     answer_unknown_senders: str = ""
+    #: `user_profiles.answers_to`: nobody reads the account, and its mail is
+    #: answered for the people named. An admin's is ignored, so it wants `admin=False`.
+    answers_to: str = ""
     pins: bool = False
     #: Writes `config/worldview.md`, the layer between emissaries and persona
     #: (#929). Off elsewhere so the other goldens stay small.
@@ -773,6 +776,20 @@ CASES: tuple[Case, ...] = (
         email_thread=True,
         correspondent=True,
         answer_unknown_senders="on",
+    ),
+    # The same turn for an account nobody reads: the card says who gets the
+    # answer text without naming them, and no line promises that the account
+    # follows up, against `email_thread_correspondent`.
+    Case(
+        "email_thread_unmonitored",
+        source_type="email",
+        conversation_token="rm_email_thread_fixture",
+        room=("Dinner plans", "email"),
+        memory=True,
+        email_thread=True,
+        correspondent=True,
+        admin=False,
+        answers_to=f"user:{OTHER_USER}",
     ),
     # A stranger's held mail approved into no room (ISSUE-874): no card, so the
     # line is in the requester section, and no group notebook, though off a room
@@ -1098,13 +1115,14 @@ def _seed_shared_credentials(config: Config, case: Case, monkeypatch) -> None:
 
 
 def _seed_profile(config: Config, case: Case) -> None:
-    if not case.answer_unknown_senders:
+    if not (case.answer_unknown_senders or case.answers_to):
         return
     from istota import user_profiles
 
     user_profiles.ensure_profile(config.db_path, USER)
     user_profiles.update_profile(
         config.db_path, USER, answer_unknown_senders=case.answer_unknown_senders,
+        answers_to=case.answers_to,
     )
 
 

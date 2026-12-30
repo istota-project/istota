@@ -176,6 +176,7 @@ These skip when `[developer]` is off. The first three also skip while no user ha
 | `skills.plugin_imports` | With `--deep` only: each loaded plugin's package imports in a child process, one result per plugin (`skills.plugin_imports.<skill>`) |
 | `config.operator_persona` | Which persona is in force, and whether a shipped update is waiting to be merged |
 | `users.email_address_uniqueness` | No email address is held by more than one user |
+| `accounts.unmonitored` | Warns when an account that answers to a user or a group has nobody left to receive its notices, is an admin account, or does not answer unknown senders while email is on. Names the accounts. Absent when no account has the setting |
 | `i18n.catalog` | How far system messages are translated into each language users chose, in counts; warns for strings the translator gave up on, which go out in English |
 
 Checks report names and counts, never credential values.

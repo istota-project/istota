@@ -10,6 +10,7 @@ ntfy POST lives in ``transport.ntfy`` (the single ntfy delivery path); the
 
 import logging
 import threading
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 # Re-exported so existing references (and the is_channel_configured probe) keep
@@ -292,6 +293,48 @@ def alert_route_is_email_only(config: "Config", user_id: str) -> bool:
     return {d.surface for d in resolve_destinations(config, user_id, "alert")} == {"email"}
 
 
+def _keepers_of(config: "Config", user_id: str) -> tuple[str, tuple[str, ...]] | None:
+    """The account's label and who gets its notices instead, or None to use its
+    own routes: a normal account, one nobody keeps now, or a failed read."""
+    from istota import db
+    from istota.notifications import keepers
+
+    try:
+        if not db.database_present(config.db_path):
+            return None
+        # Some callers hold the write lock on a connection of their own.
+        with db.get_db(config.db_path, busy_timeout_ms=_MIRROR_LOCK_WAIT_MS) as conn:
+            keeping = keepers.keeping_for(conn, config, user_id)
+        if keeping is None or not keeping.members:
+            return None
+        return keepers.account_label(config, user_id), keeping.members
+    except Exception as exc:
+        logger.warning("Could not read who answers for %s (%s); using its own routes",
+                       user_id, type(exc).__name__)
+        return None
+
+
+def _to_each(user_id: str, members: tuple[str, ...], send: Callable[[str], bool]) -> bool:
+    """Send to every keeper of ``user_id``. True when one was reached."""
+    reached = False
+    for member in members:
+        try:
+            reached = bool(send(member)) or reached
+        except Exception as exc:
+            logger.warning("A notification of %s could not be sent to %s (%s)",
+                           user_id, member, type(exc).__name__)
+    return reached
+
+
+def _labelled(message: str, title: str | None, label: str) -> str:
+    """``message`` saying whose it is, its own leading copy of the title included,
+    so that `strip_leading_title` still finds it."""
+    bold = f"**{title}**"
+    if title and message.startswith(bold):
+        return f"**{label}: {title}**{message[len(bold):]}"
+    return f"{label}: {message}"
+
+
 def send_confirmation_prompt(
     config: "Config",
     user_id: str,
@@ -328,8 +371,23 @@ def send_confirmation_prompt(
     route is email alone, and when the route reached nobody: the default route
     is Talk, and a user of an install without it would mail the bot and never
     hear that their mail waits (#1412).
+
+    For an account with keepers (`notifications.keepers`) each of them is told
+    where to answer and not what is asked: their "yes" in a chat of their own
+    would answer nothing, since the question is not theirs.
     """
     from istota.confirmations import record_request_message_id, request_subject
+    from istota.notifications.keepers import push_title
+
+    kept = _keepers_of(config, user_id)
+    if kept is not None:
+        label, members = kept
+        title = f"{label}: {push_title('confirmation', '')}"
+        text = f"{label} has a question waiting. Open your notifications in Istota to answer it."
+        return _to_each(user_id, members, lambda member: send_notification(
+            config, member, f"{title}\n\n{text}", purpose="alert", title=title,
+            reference_id=f"keeper-question:{task_id}:{member}" if task_id else None,
+        )), None
 
     dests = resolve_destinations(config, user_id, "alert")
     mailed: list[str] = []
@@ -954,6 +1012,7 @@ def send_notification(
     task_room: str | None = None,
     only_surfaces: tuple[str, ...] | None = None,
     skip_surfaces: tuple[str, ...] = (),
+    keeper_title: str | None = None,
 ) -> bool:
     """Send a notification via an explicit surface or the user's routing table.
 
@@ -977,8 +1036,34 @@ def send_notification(
             surfaces. A list that empties sends nothing and returns False.
         skip_surfaces: surfaces dropped from the resolved destinations, applied
             after ``only_surfaces``; an empty result sends nothing either.
+        keeper_title: what a keeper reads in place of ``title`` and ``message``,
+            before a fixed pointer to the bell. For a sender whose text can
+            quote a mail; the bell row has it in full.
+
+    An account with keepers (`notifications.keepers`) has nobody to read its own
+    routes, so an alert or a notification is sent once to each of them, by their
+    own routes and under the account's name. The rooms named here are the
+    account's and are left out. An explicit ``surface`` is somebody's choice and
+    stands.
     """
+    from istota.notifications.keepers import PUSH_POINTER
     from istota.transport import parse_output_target
+
+    if surface is None and purpose in (None, "alert", "notification"):
+        kept = _keepers_of(config, user_id)
+        if kept is not None:
+            label, members = kept
+            if keeper_title is not None:
+                title, message = keeper_title, f"{keeper_title}\n\n{PUSH_POINTER}"
+            text = _labelled(message, title, label)
+            # The phone ledgers answer a repeated reference with the first
+            # send's record, so each member's send has its own.
+            return _to_each(user_id, members, lambda member: send_notification(
+                config, member, text, purpose=purpose, priority=priority, tags=tags,
+                title=f"{label}: {title}" if title else None,
+                reference_id=f"{reference_id}:{member}" if reference_id else None,
+                only_surfaces=only_surfaces, skip_surfaces=skip_surfaces,
+            ))
 
     if surface is not None:
         dests = parse_output_target(surface)

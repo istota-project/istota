@@ -32,6 +32,7 @@ Users/
     │   │   └── HEARTBEAT.md     # monitoring checks
     │   ├── exports/             # files the bot makes
     │   ├── notes/               # notes the bot keeps for the user
+    │   ├── mail-log/            # only for a mailbox nobody reads: its mail, one file a month
     │   ├── scripts/             # reusable scripts
     │   └── examples/            # documented examples, rewritten by each release
     ├── inbox/               # files from email attachments

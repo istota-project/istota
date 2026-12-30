@@ -13,6 +13,7 @@ treats list-shaped columns).
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -391,6 +392,59 @@ class TestUserEnsureCorrespondence:
         out = capsys.readouterr().out
         assert "answer_unknown_senders: on" in out
         assert "correspondent_user_md: off" in out
+
+
+class TestUserEnsureAnswersTo:
+    """`--answers-to` and `--answers-to-room`; the refusals themselves are in
+    `test_unmonitored_keepers.py`."""
+
+    @pytest.fixture
+    def desk(self, cfg_with_db, tmp_path, monkeypatch):
+        cfg, db_path = cfg_with_db
+        monkeypatch.setenv("ISTOTA_ADMINS_FILE", str(tmp_path / "admins"))
+        (tmp_path / "admins").write_text("dana\n")
+        user_profiles.ensure_profile(db_path, "alice")
+        return cfg, db_path
+
+    def _run(self, monkeypatch, cfg, *flags, name="frontdesk"):
+        import istota.cli as cli
+
+        monkeypatch.setattr("sys.argv", ["istota", "-c", str(cfg), "user", *flags, "--name", name])
+        try:
+            cli.main()
+        except SystemExit as exc:
+            return exc.code or 0
+        return 0
+
+    def test_set_shown_kept_and_cleared(self, desk, monkeypatch, capsys):
+        cfg, db_path = desk
+        assert self._run(monkeypatch, cfg, "ensure", "--answers-to", "user:alice") == 0
+        assert "answers_to: user:alice" in capsys.readouterr().out
+        assert self._run(monkeypatch, cfg, "ensure", "--display-name", "Front desk") == 0
+        capsys.readouterr()
+        assert self._run(monkeypatch, cfg, "show") == 0
+        shown = json.loads(capsys.readouterr().out)
+        assert (shown["answers_to"], shown["answers_to_room"]) == ("user:alice", "")
+        assert self._run(monkeypatch, cfg, "ensure", "--answers-to", "") == 0
+        assert user_profiles.get_profile(db_path, "frontdesk").answers_to == ""
+
+    @pytest.mark.parametrize(("name", "flags", "field"), [
+        ("frontdesk", ("--answers-to", "alice"), "answers_to"),
+        ("frontdesk", ("--answers-to", "user:nobody"), "answers_to"),
+        ("frontdesk", ("--answers-to", "user:alice", "--answers-to-room", "tok"), "answers_to_room"),
+        ("dana", ("--answers-to", "user:alice"), "answers_to"),
+    ])
+    def test_a_refusal_names_the_flag_and_writes_nothing(self, desk, monkeypatch, capsys, name, flags, field):
+        cfg, db_path = desk
+        assert self._run(monkeypatch, cfg, "ensure", *flags, name=name) == 1
+        assert field in capsys.readouterr().err
+        assert user_profiles.get_profile(db_path, name) is None
+
+    def test_a_seed_does_not_judge_what_it_will_not_write(self, desk, monkeypatch):
+        cfg, db_path = desk
+        user_profiles.ensure_profile(db_path, "frontdesk")
+        assert self._run(monkeypatch, cfg, "ensure", "--seed", "--answers-to", "user:nobody") == 0
+        assert user_profiles.get_profile(db_path, "frontdesk").answers_to == ""
 
 
 class TestUserEnsureExternalTurnDisplay:

@@ -435,7 +435,8 @@
     "sending",
     "threads-and-notes",
     "connected-accounts-and-watching",
-    "istotas-own-auth-mail"
+    "istotas-own-auth-mail",
+    "accounts-nobody-reads"
   ],
   "/development/internals/executor/": [
     "prompt-assembly",
@@ -2035,6 +2036,16 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/run-a-mailbox-nobody-reads/": [
+    "before-you-start",
+    "make-the-account",
+    "point-the-address-at-it",
+    "set-who-it-answers-to",
+    "check-that-it-works",
+    "tell-the-people-what-they-can-do",
+    "when-people-change",
+    "related"
+  ],
   "/how-to/operate/run-devboxes/": [
     "before-you-start",
     "give-a-user-a-devbox",
@@ -2793,7 +2804,8 @@
     "mail-the-bot-does-not-read",
     "checking-where-a-mail-came-from",
     "catch-all-mode",
-    "mail-providers"
+    "mail-providers",
+    "accounts-nobody-reads"
   ],
   "/reference/messaging/sms/": [
     "who-can-text-the-bot",
@@ -2959,7 +2971,8 @@
     "push-settings",
     "push-delivery",
     "devices",
-    "used-by"
+    "used-by",
+    "items-of-another-account"
   ],
   "/reference/plugin-packages/": [
     "the-package",

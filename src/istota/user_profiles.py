@@ -34,6 +34,7 @@ from istota.webui import avatars
 from istota.lib import sqlite_util
 
 if TYPE_CHECKING:
+    from .config import Config
     from .db import WhatsAppBinding
 
 logger = logging.getLogger(__name__)
@@ -168,6 +169,10 @@ class UserProfile:
     # Scopes a weak-surface (SMS) turn keeps beyond the default. Read at a task
     # by `rooms.scopes.weak_turn_scopes`, from the row.
     weak_turn_scopes: list[str] = field(default_factory=list)
+    # Who reads for an account nobody signs in to: '' | user:<id> | group:<id>,
+    # and one of that group's own rooms. Read only by `notifications.keepers`.
+    answers_to: str = ""
+    answers_to_room: str = ""
 
 
 _PROFILE_COLUMNS = (
@@ -184,7 +189,7 @@ _PROFILE_COLUMNS = (
     "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
     "push_chat_alerts", "push_preview", "push_inbox_categories",
     "google_scopes", "quick_notes_folder", "correspondent_scopes",
-    "weak_turn_scopes",
+    "weak_turn_scopes", "answers_to", "answers_to_room",
 )
 
 # Columns whose value is a JSON-encoded dict (vs the JSON-list columns).
@@ -217,6 +222,8 @@ _E164_PATTERN = re.compile(r"^\+[1-9][0-9]{7,14}$")
 # WhatsApp number and the login email are not profile columns and are handled
 # beside these tuples, not in them. `correspondent_scopes` is admin-only too: a
 # user widening their own correspondents' reach is the wrong direction.
+# So are `answers_to` and `answers_to_room`: they name who reads the account's
+# mail and answers its questions, which nobody holding the account decides.
 # `weak_turn_scopes` is in both: the risk is to the user's own number, and the
 # self PUT is a web session, a strong surface. `outbound_approval` is in both:
 # whether the user's own mail waits for them is their choice, and the operator
@@ -242,6 +249,7 @@ ADMIN_EDITABLE_FIELDS = (
     "disabled_skills", "disabled_modules",
     "max_foreground_workers", "max_background_workers", "sms_phone_number",
     "correspondent_scopes", "weak_turn_scopes", "language", "document_languages",
+    "answers_to", "answers_to_room",
 )
 
 
@@ -664,6 +672,8 @@ def _row_to_profile(row: sqlite3.Row, *, strict: bool = False) -> UserProfile:
         quick_notes_folder=_row_get(row, "quick_notes_folder") or None,
         correspondent_scopes=_parse_json_list(_row_get(row, "correspondent_scopes")),
         weak_turn_scopes=_parse_json_list(_row_get(row, "weak_turn_scopes")),
+        answers_to=str(_row_get(row, "answers_to") or ""),
+        answers_to_room=str(_row_get(row, "answers_to_room") or ""),
     )
 
 
@@ -856,6 +866,8 @@ def _seeded_profile(
         disabled_skills=list(_attr(seed_from, "disabled_skills") or []),
         disabled_modules=list(_attr(seed_from, "disabled_modules") or []),
         correspondent_scopes=list(_attr(seed_from, "correspondent_scopes") or []),
+        answers_to=str(_attr(seed_from, "answers_to") or ""),
+        answers_to_room=str(_attr(seed_from, "answers_to_room") or ""),
         routing=dict(_attr(seed_from, "routing") or {}),
         default_destination=_attr(seed_from, "default_destination") or "talk",
         outbound_approval=str(_attr(seed_from, "outbound_approval") or ""),
@@ -1056,6 +1068,9 @@ def update_profile(
             _raise_phone_conflict(exc)
         if cur.rowcount == 0:
             raise ValueError(f"no user_profile row for {user_id!r}")
+        if fields.get("answers_to"):
+            from .notifications.keepers import alert_without_keepers  # noqa: PLC0415
+            alert_without_keepers(target, None, person=user_id)
 
     if conn is not None:
         _apply(conn)
@@ -1326,8 +1341,11 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         ) > 0
         from .groups.system import sync_account_membership
         sync_account_membership(conn, user_id, enabled=False)
-        # After the profile row, so the admin alert for an ownerless group is
-        # not written to the account being removed (#1250).
+        # After the profile row, so neither admin alert is written to the
+        # account being removed (#1250), and before its memberships end.
+        from .notifications.keepers import alert_without_keepers, forget_person  # noqa: PLC0415
+        alert_without_keepers(conn, None, person=user_id)
+        forget_person(conn, user_id)
         from .groups.service import end_memberships_of_removed_account  # noqa: PLC0415
         from .rooms.account_removal import leave_every_room  # noqa: PLC0415
 
@@ -1414,6 +1432,8 @@ def insert_profile(conn: sqlite3.Connection, profile: UserProfile, *, replace: b
         _normalized_profile_value("quick_notes_folder", profile.quick_notes_folder),
         json.dumps(_normalized_profile_value("correspondent_scopes", profile.correspondent_scopes)),
         json.dumps(_normalized_profile_value("weak_turn_scopes", profile.weak_turn_scopes)),
+        _normalized_profile_value("answers_to", profile.answers_to),
+        _normalized_profile_value("answers_to_room", profile.answers_to_room),
     )
     cols_sql = ", ".join(insert_cols)
     if replace:
@@ -1481,6 +1501,8 @@ def import_from_user_configs(
             quiet_email_senders=list(getattr(user_config, "quiet_email_senders", []) or []),
             disabled_modules=list(getattr(user_config, "disabled_modules", []) or []),
             correspondent_scopes=list(getattr(user_config, "correspondent_scopes", []) or []),
+            answers_to=str(getattr(user_config, "answers_to", "") or ""),
+            answers_to_room=str(getattr(user_config, "answers_to_room", "") or ""),
             routing=dict(getattr(user_config, "routing", {}) or {}),
             default_destination=getattr(user_config, "default_destination", "") or "talk",
             outbound_approval=str(getattr(user_config, "outbound_approval", "") or ""),
@@ -1619,6 +1641,8 @@ def merge_into_user_config(profile: UserProfile, user_config: "object") -> "obje
     setattr(user_config, "outbound_approval", profile.outbound_approval or "")
     setattr(user_config, "answer_unknown_senders", profile.answer_unknown_senders or "")
     setattr(user_config, "correspondent_user_md", profile.correspondent_user_md or "")
+    setattr(user_config, "answers_to", profile.answers_to or "")
+    setattr(user_config, "answers_to_room", profile.answers_to_room or "")
     setattr(
         user_config, "external_turn_display",
         profile.external_turn_display or "collapsed",
@@ -1713,11 +1737,14 @@ def whatsapp_binding_state(binding) -> tuple | None:
 
 
 class ProvisioningRefused(Exception):
-    """A `user ensure` refusal raised inside its transaction, so it rolls back."""
+    """A `user ensure` refusal raised inside its transaction, so it rolls back.
 
-    def __init__(self, lines: list[str]):
+    ``field`` is the profile column refused, where the check named one."""
+
+    def __init__(self, lines: list[str], *, field: str | None = None):
         super().__init__("; ".join(lines))
         self.lines = lines
+        self.field = field
 
 
 def _whatsapp_binding_on(conn, user_id: str):
@@ -1792,6 +1819,8 @@ def _normalized_profile_value(col: str, value: object) -> object:
         return str(value) if value else "talk"
     if col == "external_turn_display":
         return str(value) if value else "collapsed"
+    if col in ("answers_to", "answers_to_room"):
+        return str(value or "").strip()
     if col == "language":
         # Shape only: whether the operator lists the tag is the web PUT's check,
         # and a tag no longer listed reads as English rather than being refused.
@@ -1903,6 +1932,7 @@ def plan_user_provisioning(
     whatsapp_op: str | None = None,
     whatsapp_number: str | None = None,
     whatsapp_bsuid: str | None = None,
+    config: Config | None = None,
 ) -> UserProvisioningPlan:
     """Read-only ensure validation, including seed filtering and identity ownership.
 
@@ -1910,8 +1940,12 @@ def plan_user_provisioning(
     read-only SQLite connection.
     Execution calls this again under its write transaction; a plan does not
     grant permission to write a later, potentially changed database state.
+    ``config`` is needed only to change `answers_to` or `answers_to_room`, whose
+    check asks who is an admin and who is enabled.
     """
     from . import db
+    from .config import stored_user_ids, with_stored_users
+    from .notifications import keepers
 
     try:
         if mode not in {"update", "managed", "seed"}:
@@ -1929,6 +1963,11 @@ def plan_user_provisioning(
         seed_kept = []
         if mode == "seed" and existing is not None:
             fields, whatsapp_op, seed_kept = _seed_only_empty(fields, whatsapp_op, existing, before)
+        if any(name in fields for name in keepers.FIELDS):
+            # The account itself is counted too: a config with one user in it
+            # and no admins file calls everybody an admin.
+            everyone = config and with_stored_users(config, {*stored_user_ids(conn), user_id})
+            keepers.validate_update(conn, everyone, user_id, fields, existing)
         number = None
         if whatsapp_op == "set":
             number, bsuid = db.prospective_whatsapp_identity(
@@ -1967,7 +2006,7 @@ def plan_user_provisioning(
             whatsapp_number, whatsapp_bsuid, seed_kept,
         )
     except ValueError as exc:
-        raise ProvisioningRefused([str(exc)]) from None
+        raise ProvisioningRefused([str(exc)], field=getattr(exc, "field", None)) from None
 
 
 def provision_user(
@@ -1980,6 +2019,7 @@ def provision_user(
     whatsapp_number: str | None = None,
     whatsapp_bsuid: str | None = None,
     conn: sqlite3.Connection | None = None,
+    config: Config | None = None,
 ) -> UserProvisioningResult:
     """Ensure the profile, enrollment and managed fields in one transaction.
 
@@ -1994,13 +2034,14 @@ def provision_user(
             return provision_user(
                 db_path, user_id, updates, mode=mode, whatsapp_op=whatsapp_op,
                 whatsapp_number=whatsapp_number, whatsapp_bsuid=whatsapp_bsuid, conn=own,
+                config=config,
             )
     if not conn.in_transaction:
         raise ValueError("provision_user requires a caller-owned write transaction")
     try:
         plan = plan_user_provisioning(
             conn, user_id, updates, mode=mode, whatsapp_op=whatsapp_op,
-            whatsapp_number=whatsapp_number, whatsapp_bsuid=whatsapp_bsuid,
+            whatsapp_number=whatsapp_number, whatsapp_bsuid=whatsapp_bsuid, config=config,
         )
         before = _whatsapp_binding_on(conn, user_id)
         profile, state = update_profile_with_status(db_path, user_id, conn=conn, **plan.updates)

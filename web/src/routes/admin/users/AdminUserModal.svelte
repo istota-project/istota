@@ -33,6 +33,8 @@
   import { timezoneOptions } from '$lib/settings/timezones';
   import { signInStateLabel } from '$lib/admin/signInState';
   import { StepUpDialog, isStepUpRefusal } from '$lib/components/settings';
+  import AnswersToFields from './AnswersToFields.svelte';
+  import { answersToIncomplete, answersToKind } from './answersTo';
   import ScopeWideningField from './ScopeWideningField.svelte';
   import { belowFloor, policyLabel } from '$lib/mail/outboundPolicy';
   import {
@@ -198,6 +200,20 @@
     }));
   });
 
+  const waitsMinutes = $derived(
+    detail &&
+      form &&
+      !answersUnknownSenders(
+        form.answer_unknown_senders,
+        detail.options.answer_unknown_senders_default ?? false,
+      )
+      ? (detail.options.confirmation_timeout_minutes ?? null)
+      : null,
+  );
+  const unfinished = $derived(
+    smsInvalid || whatsappInvalid || answersToIncomplete(form?.answers_to),
+  );
+
   // Absent on a backend that predates the two correspondence settings.
   const showCorrespondence = $derived(
     !!detail?.options.answer_unknown_senders && !!detail?.options.correspondent_user_md,
@@ -252,6 +268,13 @@
     if (field === 'sms_phone_number' || field === 'weak_turn_scopes') return showSms;
     if (field === 'whatsapp_number') return showWhatsApp;
     if (field === 'develop') return showDevelop;
+    if (field === 'answers_to') return !!detail?.options.answers_to;
+    if (field === 'answers_to_room')
+      return (
+        !!detail?.options.answers_to &&
+        !alwaysDevelops &&
+        answersToKind(form?.answers_to) === 'group'
+      );
     if (field === 'disabled_modules') return !!detail?.options.modules.length;
     if (field === 'disabled_skills') return !!detail?.options.skills.length;
     return !!form && field in form;
@@ -278,11 +301,16 @@
   }
 
   async function save() {
-    if (!form || busy || !dirty || smsInvalid || whatsappInvalid) return;
+    if (!form || busy || !dirty || unfinished) return;
     busy = true;
     banner = '';
     errors = {};
     const body = { ...patch };
+    // The room is one of the group's, so the server takes the two together.
+    if ('answers_to' in body || 'answers_to_room' in body) {
+      body.answers_to = form.answers_to;
+      body.answers_to_room = form.answers_to_room;
+    }
     if (typeof body.sms_phone_number === 'string')
       body.sms_phone_number = body.sms_phone_number.trim();
     if (typeof body.whatsapp_number === 'string')
@@ -643,6 +671,32 @@
           />
         </section>
 
+        {#if detail.options.answers_to}
+          <section class="editor-section vstack" aria-labelledby="admin-user-answers-to">
+            <h3 id="admin-user-answers-to" class="micro-label">Answers to</h3>
+            <AnswersToFields
+              value={form.answers_to ?? ''}
+              room={form.answers_to_room ?? ''}
+              stored={{
+                value: detail.profile.answers_to ?? '',
+                room: detail.profile.answers_to_room ?? '',
+              }}
+              choices={detail.options.answers_to}
+              onChange={(value, room) => {
+                if (!form) return;
+                form.answers_to = value;
+                form.answers_to_room = room;
+              }}
+              admin={alwaysDevelops}
+              {waitsMinutes}
+              badge={badge('answers_to')}
+              hint={hint('answers_to')}
+              locked={locked('answers_to') || locked('answers_to_room')}
+              {errors}
+            />
+          </section>
+        {/if}
+
         {#if showSms || showWhatsApp}
           <section class="editor-section vstack" aria-labelledby="admin-user-phone">
             <h3 id="admin-user-phone" class="micro-label">Phone</h3>
@@ -849,11 +903,8 @@
 
   {#snippet footer()}
     <Button variant="secondary" onclick={requestClose} disabled={busy}>Cancel</Button>
-    <Button
-      variant="primary"
-      onclick={save}
-      loading={busy}
-      disabled={!dirty || smsInvalid || whatsappInvalid}>Save</Button
+    <Button variant="primary" onclick={save} loading={busy} disabled={!dirty || unfinished}
+      >Save</Button
     >
   {/snippet}
 </Modal>

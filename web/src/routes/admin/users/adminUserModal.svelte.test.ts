@@ -605,6 +605,135 @@ describe('the admin user editor', () => {
     );
   });
 
+  describe('who the account answers to', () => {
+    const choices = {
+      users: [{ user_id: 'carol', display_name: 'Carol' }],
+      groups: [
+        {
+          group_id: 'support',
+          display_name: 'Support',
+          rooms: [{ token: 'intake', name: 'Intake' }],
+        },
+        { group_id: 'office', display_name: 'Office', rooms: [] },
+      ],
+    };
+    function kept(answers_to = '', answers_to_room = '', more: Partial<AdminUserDetail> = {}) {
+      const d = detail(more);
+      d.profile = { ...d.profile, answers_to, answers_to_room };
+      d.options = { ...d.options, answers_to: choices, confirmation_timeout_minutes: 120 };
+      return d;
+    }
+    const control = (dialog: HTMLElement, name: string) =>
+      within(dialog).queryByRole('button', { name: new RegExp(`^${name}`) });
+    const WHO = 'Notices and questions go to';
+    async function pick(dialog: HTMLElement, name: string, option: string) {
+      const trigger = control(dialog, name)!;
+      await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
+      await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
+      await fireEvent.click(trigger);
+      const choice = await screen.findByRole('option', { name: option });
+      await fireEvent.pointerUp(choice, { pointerType: 'mouse', button: 0 });
+      await fireEvent.click(choice);
+    }
+    const save = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: 'Save' });
+
+    it('picks a person, and saves nothing while none is picked', async () => {
+      const { dialog } = await open(kept());
+      expect(control(dialog, WHO)).toHaveTextContent('Its own user');
+      expect(control(dialog, 'Person')).toBeNull();
+      expect(within(dialog).queryByText(/New senders wait/)).toBeNull();
+      await pick(dialog, WHO, 'A person');
+      expect(save(dialog)).toBeDisabled();
+      await pick(dialog, 'Person', 'Carol');
+      expect(control(dialog, 'Post mail notes in')).toBeNull();
+      await fireEvent.click(save(dialog));
+      await waitFor(() =>
+        expect(api.updateAdminUser).toHaveBeenCalledWith('bob', {
+          answers_to: 'user:carol',
+          answers_to_room: '',
+        }),
+      );
+    });
+
+    it('picks a group and one of its rooms, and drops the room with the group', async () => {
+      const { dialog } = await open(kept('user:carol'));
+      await pick(dialog, WHO, 'A group');
+      await pick(dialog, 'Group', 'Support');
+      expect(control(dialog, 'Post mail notes in')).toHaveTextContent('Notifications only');
+      await pick(dialog, 'Post mail notes in', 'Intake');
+      await fireEvent.click(save(dialog));
+      const sent = { answers_to: 'group:support', answers_to_room: 'intake' };
+      await waitFor(() => expect(api.updateAdminUser).toHaveBeenCalledWith('bob', sent));
+      cleanup();
+
+      const second = await open(kept('group:support', 'intake'));
+      await pick(second.dialog, 'Group', 'Office');
+      expect(control(second.dialog, 'Post mail notes in')).toHaveTextContent('Notifications only');
+      // Picked again, the stored group brings its room back.
+      await pick(second.dialog, 'Group', 'Support');
+      expect(save(second.dialog)).toBeDisabled();
+      await pick(second.dialog, WHO, 'Its own user');
+      await fireEvent.click(save(second.dialog));
+      await waitFor(() =>
+        expect(api.updateAdminUser).toHaveBeenLastCalledWith('bob', {
+          answers_to: '',
+          answers_to_room: '',
+        }),
+      );
+    });
+
+    it('sends the pair when only the room changes, and puts a refusal beside its field', async () => {
+      api.updateAdminUser.mockRejectedValueOnce(
+        new api.AdminUserWriteError('Not one of the rooms of this group.', ['answers_to_room']),
+      );
+      const { dialog } = await open(kept('group:support'));
+      await pick(dialog, 'Post mail notes in', 'Intake');
+      await fireEvent.click(save(dialog));
+      await within(dialog).findByText('Not one of the rooms of this group.');
+      expect(within(dialog).queryByRole('alert', { name: /Not one/ })).toBeNull();
+      expect(api.updateAdminUser).toHaveBeenCalledWith('bob', {
+        answers_to: 'group:support',
+        answers_to_room: 'intake',
+      });
+    });
+
+    it('keeps a room and a group that are gone, and says so', async () => {
+      const first = await open(kept('group:support', 'old'));
+      expect(within(first.dialog).getByText(/This room is no longer available/)).toBeTruthy();
+      expect(save(first.dialog)).toBeDisabled();
+      cleanup();
+      const { dialog } = await open(kept('group:closed'));
+      expect(control(dialog, 'Group')).toHaveTextContent('closed');
+      expect(within(dialog).getByText('This group is no longer available.')).toBeTruthy();
+    });
+
+    it("warns while a stranger waits for approval, by the server's own time", async () => {
+      const d = kept('user:carol');
+      d.options.confirmation_timeout_minutes = 45;
+      const { dialog } = await open(d);
+      expect(within(dialog).getByText(/dropped after 45 minutes/)).toBeTruthy();
+      await pick(dialog, "Mail from people they don't know", 'Answer without asking');
+      expect(within(dialog).queryByText(/New senders wait/)).toBeNull();
+    });
+
+    it('is off for an admin account, whatever is stored', async () => {
+      const { dialog } = await open(
+        kept('user:carol', '', { is_admin: true, holds_every_permission: true }),
+      );
+      expect(control(dialog, WHO)).toBeDisabled();
+      expect(control(dialog, WHO)).toHaveTextContent('Its own user');
+      expect(control(dialog, 'Person')).toBeNull();
+      expect(within(dialog).getByText('An admin account always answers for itself.')).toBeTruthy();
+    });
+
+    it('never shows the internal word, and is absent on an older backend', async () => {
+      const { dialog } = await open(kept('group:support', 'intake'));
+      expect(dialog.textContent?.toLowerCase()).not.toContain('keeper');
+      cleanup();
+      expect(control((await open()).dialog, WHO)).toBeNull();
+    });
+  });
+
   it('leaves the correspondence fields out for a backend that predates them', async () => {
     const d = detail();
     d.options.answer_unknown_senders = undefined;

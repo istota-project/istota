@@ -424,6 +424,56 @@ describe('actions', () => {
     expect(get(store.notificationItems)).toHaveLength(1);
   });
 
+  const refusal = (status: number, body: object) =>
+    Object.assign(new Error('refused'), { status, body });
+  const answered = { task_id: 1, answered_at: '2026-08-01T12:00:00Z' };
+
+  it.each([
+    [
+      refusal(403, { detail: 'not your task', ...answered, outcome: 'approved' }),
+      /^Already approved, .+2026/,
+    ],
+    [refusal(409, { detail: 'x', ...answered, outcome: 'declined' }), /^Already declined, /],
+    [
+      refusal(409, { detail: 'x', task_id: 1, outcome: 'expired' }),
+      /expired before it was answered\.$/,
+    ],
+    [refusal(403, { detail: 'Sign in as Front desk to answer this.' }), /^Sign in as Front desk/],
+    [refusal(403, { detail: 'not your task' }), /can no longer be answered here/],
+    [refusal(404, { error: 'not found' }), /can no longer be answered here/],
+    [
+      refusal(409, { error: 'draft 5 is sent, not pending', state: 'sent' }),
+      /reply was already sent/,
+    ],
+    [
+      refusal(500, { error: 'The reply was sent, but recording it failed.', sent: true }),
+      /^The reply was sent/,
+    ],
+  ])('says what became of a refused answer and reads the list again', async (error, said) => {
+    api.listNotifications.mockResolvedValue({ notifications: [], total_open: 0 });
+    api.runNotificationAction.mockRejectedValue(error);
+    expect(await store.runAction(1, row(1).actions[0] as never)).toBe(false);
+    expect(notices.notifyError).not.toHaveBeenCalled();
+    expect(notices.notifyWarning).toHaveBeenCalledWith(expect.stringMatching(said), {
+      key: 'notifications:action',
+    });
+    expect(api.listNotifications).toHaveBeenCalled();
+  });
+
+  it('says so when somebody else gave another answer first', async () => {
+    api.listNotifications.mockResolvedValue({ notifications: [], total_open: 0 });
+    api.runNotificationAction.mockResolvedValue({ status: 'ok', ...answered, outcome: 'declined' });
+    await store.runAction(1, row(1).actions[0] as never);
+    expect(notices.notifyWarning).toHaveBeenCalledWith(
+      expect.stringMatching(/^Already declined/),
+      expect.anything(),
+    );
+    notices.notifyWarning.mockClear();
+    api.runNotificationAction.mockResolvedValue({ status: 'ok', ...answered, outcome: 'approved' });
+    await store.runAction(1, row(1).actions[0] as never);
+    expect(notices.notifyWarning).not.toHaveBeenCalled();
+  });
+
   it('refuses a LINK action rather than POSTing its href', async () => {
     const ok = await store.runAction(1, {
       id: 'open',

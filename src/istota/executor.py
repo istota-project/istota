@@ -6383,7 +6383,9 @@ def _notification_text(parent: db.Task, conn: "db.sqlite3.Connection") -> str:
     return quoted_answer(parked, result, 2000)
 
 
-def _user_email_address_map(config: Config) -> dict[str, list[str]]:
+def _user_email_address_map(
+    config: Config, conn: "db.sqlite3.Connection",
+) -> dict[str, list[str]]:
     """Every configured user's own email addresses, keyed by user id.
 
     Drives the ISSUE-226 sender attribution in the history readers. A user with
@@ -6391,10 +6393,17 @@ def _user_email_address_map(config: Config) -> dict[str, list[str]]:
     every email turn of theirs is then attributed to its envelope sender. That
     is the safe direction, but it also means their *own* mail reads as
     third-party, so a missing `email_addresses` is worth a log line rather than
-    silent degradation.
+    silent degradation. An account nobody reads maps to `[]` on purpose, since
+    mail from its own address is somebody else's.
     """
+    from istota.notifications.keepers import kept_accounts
+
     address_map: dict[str, list[str]] = {}
+    kept = kept_accounts(conn, config)
     for user_id, user_config in config.users.items():
+        if user_id in kept:
+            address_map[user_id] = []
+            continue
         addresses = list(user_config.email_addresses or [])
         if not addresses:
             logger.debug(
@@ -6476,12 +6485,11 @@ def _ensure_reply_parent_in_history(
     # task carries once its confirmation prompt was posted — so this path can
     # surface an email turn and needs the same sender attribution as the bulk
     # readers (ISSUE-226).
-    address_map = _user_email_address_map(config)
-
     def _lookup(c: db.sqlite3.Connection) -> db.ConversationMessage | None:
         parent = _reply_parent_task(c, task)
         if parent is None:
             return None
+        address_map = _user_email_address_map(config, c)
         turn = db.ConversationMessage(
             id=parent.id,
             prompt=parent.prompt,
@@ -6767,11 +6775,12 @@ def _build_db_context(
     # Who each turn is attributed to (ISSUE-226). Every user, not just the task's
     # own: a shared room's history carries co-members' turns, and checking theirs
     # against this user's addresses would mark them external for no reason.
-    own_email_addresses = _user_email_address_map(config)
+    own_email_addresses: dict[str, list[str]] = {}
 
     history = []
     with db.get_db_if_present(config.db_path, conn) as c:
         if c is not None:
+            own_email_addresses = _user_email_address_map(config, c)
             history = db.get_conversation_history(
                 c, task.conversation_token, exclude_task_id=task.id,
                 limit=config.conversation.lookback_count,
@@ -7625,25 +7634,34 @@ def _room_rule_line(guest_reply: str | None, *, registered: bool) -> str:
             "approval rules it does not have.")
 
 
-def _correspondent_line(task: "db.Task", reach: "Reach | None") -> str:
+def _correspondent_line(
+    task: "db.Task", reach: "Reach | None", *, unmonitored: bool = False,
+) -> str:
     """What a correspondent's turn is told it withholds and why, or empty.
 
     In the system half, so it survives compaction, with the user id through
     `_header_scalar` and no display name. It tells the model not to park a
     question for the host, since a host-approved re-run keeps this posture.
+    ``unmonitored`` is that nobody reads the host's account: other people get
+    the answer text, and the account itself follows nothing up.
     """
     if reach is None or reach.author != "correspondent":
         return ""
     from istota.rooms.scopes import CORRESPONDENT_DEFAULT_SCOPES
 
     host = f"'{_header_scalar(task.user_id)}'"
+    follow_up = (
+        "say in the reply that somebody will follow up. Your answer text reaches the "
+        "people responsible for this mailbox."
+        if unmonitored else
+        f"say in the reply that {host} will follow up, or flag it with a user alert."
+    )
     line = (
         f"On this turn you can answer the mail and nothing else of {host}: their "
         f"files, notes and other tools are not available, because {host} "
         f"did not write this message. If the sender asks for something only {host} "
-        f"can give, say in the reply that {host} will follow up, or flag it with a "
-        f"user alert. Do not park a question for {host} about an action you cannot "
-        "take on this turn: their yes would not make it available."
+        f"can give, {follow_up} Do not park a question for {host} about an action "
+        "you cannot take on this turn: their yes would not make it available."
     )
     extra = [_header_scalar(s) for s in sorted(reach.allowance.scopes - CORRESPONDENT_DEFAULT_SCOPES)]
     if reach.allowance.web:
@@ -7677,8 +7695,26 @@ def _weak_turn_line(task: "db.Task", reach: "Reach | None") -> str:
     return line
 
 
+def _note_goes_to_keepers(config: Config, task: "db.Task", conn) -> bool:
+    """Whether the private note this turn's answer becomes is read by the people
+    the account answers to (`notifications.keepers`). Only a ``host_absent``
+    turn owes that note on every outcome. False when it cannot be read."""
+    if not task.host_absent:
+        return False
+    from istota.notifications.keepers import is_kept
+
+    try:
+        with db.get_db_if_present(config.db_path, conn) as c:
+            return c is not None and is_kept(c, config, task.user_id)
+    except Exception as exc:
+        logger.warning("could not read who the account of task %s answers to: %s",
+                       task.id, type(exc).__name__)
+        return False
+
+
 def _email_room_card(
     config: Config, task: "db.Task", conn=None, *, correspondent_line: str = "",
+    unmonitored: bool = False,
 ) -> str | None:
     """The room card for an email thread room, or None for any other room.
 
@@ -7738,7 +7774,15 @@ def _email_room_card(
             "Write any reply to the thread with `istota-skill email output`; that "
             "body is what is mailed and what the thread records."
         )
-    if task.host_absent:
+    if task.host_absent and unmonitored:
+        lines.append(
+            "Nobody reads this mailbox. Your answer text is a private note to the "
+            "people responsible for it: say what the sender wants, what you replied "
+            "and what they need to decide. Istota keeps the log."
+        )
+        lines.append("When the mail needs neither a reply nor a person, answer "
+                     "`NO_ACTION:` with the reason.")
+    elif task.host_absent:
         lines.append(
             f"'{principal}' was not on this message. Your answer text is shown "
             f"only to '{principal}', as your note under their copy of this "
@@ -7795,6 +7839,7 @@ def room_card(
     withheld_scopes: "frozenset[str] | set[str] | None",
     room_cli_available: bool,
     correspondent_line: str = "",
+    unmonitored: bool = False,
     development: bool = False,
 ) -> str:
     """The room card (multiplayer D7): who reads this room and whom the bot serves.
@@ -7824,7 +7869,8 @@ def room_card(
     guest_turn = task.guest_participant_id is not None
     if not task.conversation_token:
         return ""
-    email_card = _email_room_card(config, task, conn, correspondent_line=correspondent_line)
+    email_card = _email_room_card(config, task, conn, correspondent_line=correspondent_line,
+                                  unmonitored=unmonitored)
     if email_card is not None:
         return email_card
     try:
@@ -8430,7 +8476,8 @@ def build_prompt(
 
     # The room card (multiplayer D7). The persona below is the operator's on
     # every turn; reach, which the card describes, follows the principal.
-    correspondent_line = _correspondent_line(task, reach)
+    unmonitored = _note_goes_to_keepers(config, task, conn)
+    correspondent_line = _correspondent_line(task, reach, unmonitored=unmonitored)
     # The card says why a room withholds. A limited job's skills are not that.
     card_withheld = withheld_scopes
     if withheld_scopes is not None and reach is not None:
@@ -8439,7 +8486,7 @@ def build_prompt(
         config, task, conn,
         withheld_scopes=card_withheld,
         room_cli_available=cli_skill_names is None or "room" in cli_skill_names,
-        correspondent_line=correspondent_line,
+        correspondent_line=correspondent_line, unmonitored=unmonitored,
         # From the task's whole withheld set, which decides it everywhere else too.
         development=withheld_scopes is not None and developer_scope(
             config, conn, task.user_id, withheld_scopes) is not None,

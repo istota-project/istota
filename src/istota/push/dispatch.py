@@ -15,10 +15,11 @@ from pathlib import Path
 from istota import db, user_profiles
 from istota.config import Config
 from istota.lib.markdown_plain import to_plain_text
-from istota.notifications import sources, store
+from istota.notifications import keepers, sources, store
 from istota.push import delivery, devices, envelope, preferences
 from istota.rooms.private_replies import (
-    is_draft_review_reference, is_job_approval_reference, is_relic_share_reference, is_secret_link_reference,
+    is_draft_review_reference, is_job_approval_reference, is_note_of_another, is_relic_share_reference,
+    is_secret_link_reference,
 )
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,8 @@ SECRET_LINK_PUSH_BODY = "A link you asked for is in the chat"
 RELIC_SHARE_PUSH_BODY = "The link to a page you shared is in the chat"
 DRAFT_REVIEW_PUSH_BODY = "An email is waiting for your approval"
 JOB_APPROVAL_PUSH_BODY = "A scheduled job is waiting for your approval"
+# On a keeper's copy of a pending row: the name of the account the row is on.
+_KEPT_LABEL = "kept_label"
 _warned_unavailable = False
 _warned_signing_key = False
 _dispatch_lock = threading.Lock()
@@ -38,10 +41,16 @@ def _notification_pushes(rows: list[dict], badge: int, preview: bool, oldest: fl
         if row["state"] != "open" or _timestamp(row["updated_at"]) < oldest:
             continue
         target = {"kind": "notification", "notification_id": row["id"]}
-        if sources.is_safe_path(row["link"]):
+        title, body = row["title"], row["body"]
+        account = row.get(_KEPT_LABEL)
+        if account is not None:
+            # A stranger's mail can be in the row, and its link leads into the account's own rooms.
+            title = f"{account}: {keepers.push_title(row['source'], title)}"
+            body = keepers.PUSH_POINTER
+        elif sources.is_safe_path(row["link"]):
             target["link"] = row["link"]
-        title = row["title"] if preview else "Something needs your attention"
-        body = row["body"] if preview else ""
+        if not preview:
+            title, body = "Something needs your attention", ""
         yield delivery.alert(title, body, badge, thread="notif:" + row["source"], group=None, target=target)
 
 
@@ -134,12 +143,14 @@ def _send(config: Config, device: dict, prepared):
 
 def _dispatch_user(config: Config, user_id: str, pending: list[dict], ceiling: int, now: float,
                    signing_key=None):
+    # The rows of an account the user keeps have other readers still to come (`run_push_dispatch`).
+    own = [row for row in pending if _KEPT_LABEL not in row]
     with db.get_db(config.db_path) as conn:
         # Under relay delivery a device in repair is skipped until it registers again.
         registered = [device for device in devices.devices_for_user(conn, user_id)
                       if not devices.held_for_repair(config.push.delivery, device)]
         if not registered:
-            store.clear_push_pending(conn, [], snapshots=pending)
+            store.clear_push_pending(conn, [], snapshots=own)
             return
         profile = user_profiles.get_profile(config.db_path, user_id, conn=conn)
         fallback = config.users.get(user_id)
@@ -149,10 +160,15 @@ def _dispatch_user(config: Config, user_id: str, pending: list[dict], ceiling: i
             "SELECT last_pushed_message_id FROM push_state WHERE user_id = ?", (user_id,),
         ).fetchone()
         floor = int(state[0]) if state else ceiling
-        badge = preferences.push_badge_count(conn, user_id, profile=profile or fallback)
+        badge = preferences.push_badge_count(
+            conn, user_id, accounts=keepers.accounts_kept_by(conn, config, user_id),
+            profile=profile or fallback,
+        )
         categories = preferences.stored_inbox_categories(getattr(profile or fallback, "push_inbox_categories", {}))
         chat = [row for row in db.unread_rooms_since(conn, user_id, "web", floor, ceiling)
-                if preferences.effective_room_mode(setting, row["push_notifications"]) == "alerts"]
+                if preferences.effective_room_mode(setting, row["push_notifications"]) == "alerts"
+                # Its own notice announces it, and the body is a stranger's mail.
+                and not is_note_of_another(conn, row["delivery_reference"], user_id)]
         if chat:
             handles = {}
             for row in chat:
@@ -182,7 +198,7 @@ def _dispatch_user(config: Config, user_id: str, pending: list[dict], ceiling: i
         for prepared in builds:
             _send(config, device, prepared)
     with db.get_db(config.db_path) as conn:
-        store.clear_push_pending(conn, [], snapshots=pending)
+        store.clear_push_pending(conn, [], snapshots=own)
         conn.execute(
             "INSERT INTO push_state (user_id, last_pushed_message_id, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET last_pushed_message_id = "
@@ -206,6 +222,31 @@ def _signing_key(config: Config):
         return None
     _warned_signing_key = False
     return key
+
+
+def _by_reader(conn, config: Config, pending: list[dict]) -> tuple[dict[str, list[dict]], list[dict]]:
+    """The batch under whoever is told of each row, and the rows told to keepers."""
+    grouped: dict[str, list[dict]] = {}
+    kept: list[dict] = []
+    keepings: dict[str, keepers.Keeping | None] = {}
+    for row in pending:
+        account = row["user_id"]
+        if account not in keepings:
+            try:
+                keepings[account] = keepers.keeping_for(conn, config, account)
+            except Exception as exc:
+                logger.warning("Could not read who answers for %s (%s); pushing to the account",
+                               account, type(exc).__name__)
+                keepings[account] = None
+        keeping = keepings[account]
+        if keeping is None or not keeping.members:
+            grouped.setdefault(account, []).append(row)
+            continue
+        kept.append(row)
+        copy = {**row, _KEPT_LABEL: keepers.account_label(config, account)}
+        for member in keeping.members:
+            grouped.setdefault(member, []).append(copy)
+    return grouped, kept
 
 
 def run_push_dispatch(config: Config) -> None:
@@ -236,14 +277,15 @@ def run_push_dispatch(config: Config) -> None:
             ceiling = _tick_ceiling(conn, config.push.chat_delay_seconds, now=now)
             pending = store.take_pending_pushes(conn, config.push.alert_batch_limit)
             users = {row[0] for row in conn.execute("SELECT DISTINCT user_id FROM push_devices")}
-        grouped = {}
-        for row in pending:
-            grouped.setdefault(row["user_id"], []).append(row)
+            grouped, kept = _by_reader(conn, config, pending)
         for user_id in sorted(users | grouped.keys()):
             try:
                 _dispatch_user(config, user_id, grouped.get(user_id, []), ceiling, now, signing_key)
             except Exception as exc:
                 logger.warning("Native push user sweep failed user=%s: %s", user_id, type(exc).__name__)
+        if kept:
+            with db.get_db(config.db_path) as conn:
+                store.clear_push_pending(conn, [], snapshots=kept)
     except Exception as exc:
         logger.warning("Native push sweep failed: %s", type(exc).__name__)
     finally:

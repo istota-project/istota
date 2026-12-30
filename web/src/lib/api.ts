@@ -1230,6 +1230,21 @@ export interface AdminUserProfile {
   correspondent_scopes: string[];
   /** Skills a text message may use beyond `options.weak_turn_options.defaults`. */
   weak_turn_scopes: string[];
+  /** Who receives this account's notices where nobody signs in to it: `''` its
+   *  own user, `user:<id>` or `group:<id>`. Absent on a backend that predates it. */
+  answers_to?: string;
+  /** The token of the group's room its mail notes go to, `''` for the bell alone. */
+  answers_to_room?: string;
+}
+
+/** Whom an account can answer to, and each group's own rooms for the notes. */
+export interface AnswersToChoices {
+  users: { user_id: string; display_name: string }[];
+  groups: {
+    group_id: string;
+    display_name: string;
+    rooms: { token: string; name: string }[];
+  }[];
 }
 
 export type AdminWhatsAppStatus =
@@ -1287,6 +1302,10 @@ export interface AdminUserDetail {
     correspondent_user_md?: CorrespondenceSetting[];
     /** `[email] answer_unknown_senders_default`: what unset answering resolves to. */
     answer_unknown_senders_default?: boolean;
+    /** Absent on a backend that predates the setting. */
+    answers_to?: AnswersToChoices;
+    /** How long a mail held for approval waits before it is dropped. */
+    confirmation_timeout_minutes?: number;
     /** The `[email]` transport. */
     email_enabled: boolean;
     /** Email sign-in for the web UI — what the Login section needs. */
@@ -4936,8 +4955,10 @@ export interface ChatHistoryMessage {
   task_gone?: boolean;
   // A private reply about a shared room (ISSUE-608), in the viewer's own
   // private room. `name` is null when the viewer is no longer in that room,
-  // and the chip then names nothing and opens nothing.
-  about_room?: { token: string; name: string | null };
+  // and the chip then names nothing and opens nothing. `token` is null on a
+  // note about the mail of an account that answers to the viewer: `name` is
+  // the account's, whose rooms the viewer cannot open.
+  about_room?: { token: string | null; name: string | null };
   // On an assistant row, the mail this answer sent into an email thread room
   // (ISSUE-612); `body` is present only when the mailed text differs from
   // `text`. On an email note (a system row), the thread row's mail, read
@@ -7000,6 +7021,11 @@ export interface ResolvedNotification {
   dismissible?: boolean | null;
   /** What a parked answer asks for, drawn in place of `body`. */
   approval?: NotificationApproval | null;
+  /** The account the row is about, where it is not the viewer's own but one
+   *  that answers to them. */
+  from_account?: { id: string; label: string } | null;
+  /** Listed and not counted: `total_open` and the badge leave it out. */
+  quiet?: boolean;
 }
 
 /** What the chat's approval card holds for a parked answer. */
@@ -9302,6 +9328,8 @@ export interface GroupDetail extends GroupSummary {
   file_activity?: GroupFileEvent[];
   /** What is shared with the group, the caller's own included; members only, and absent while relics are off. */
   relics?: SharedRelic[];
+  /** The accounts whose notices go to the group's members; members only. */
+  accounts?: { account_id: string; label: string }[];
 }
 export interface GroupRoomCreated {
   group_id: string;

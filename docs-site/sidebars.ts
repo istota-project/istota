@@ -101,6 +101,7 @@ const sidebars: SidebarsConfig = {
               },
               items: [
                 'how-to/operate/manage-users',
+                'how-to/operate/run-a-mailbox-nobody-reads',
                 'how-to/operate/set-up-sign-in',
                 'how-to/operate/move-sign-in-to-email',
                 'how-to/operate/set-up-ingress-and-tls',

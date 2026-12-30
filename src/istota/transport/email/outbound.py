@@ -339,6 +339,7 @@ def _announce_hold(
     — the notice predates the inbox (ISSUE-246) and must not be lost with it.
     """
     from istota.notifications.delivery import send_notification
+    from istota.notifications.keepers import push_title
 
     if notification is not None:
         deliver_pending(config, [notification])
@@ -355,7 +356,7 @@ def _announce_hold(
                 subject, draft_id, draft_source.visible_recipients([to_addr]),
                 config=config, from_line=from_line,
             ),
-            purpose="alert",
+            purpose="alert", keeper_title=push_title(draft_source.SOURCE, ""),
         )
     except Exception as e:  # noqa: BLE001 — the draft is already safely stored
         logger.warning(
@@ -731,6 +732,11 @@ async def deliver_email_result(
                 conn, config, thread_room, task_id=task.id)
             if thread_room else None
         )
+        unanswerable = (
+            thread_room is not None and thread_reply is None
+            and email_threads.only_own_address_to_answer(
+                conn, config, thread_room, task_id=task.id)
+        )
         if thread_reply is None and processed_email is not None:
             # The user's private email room: a reply to the message, with the
             # user's own address as the only recipient.
@@ -763,6 +769,12 @@ async def deliver_email_result(
             room_token=thread_room,
             message_id=answer_row["id"] if answer_row is not None else None,
         )
+
+    if unanswerable:
+        # The keepers' note says so (`scheduler._thread_reply_outcome`).
+        logger.info("Task %d: its mail has nobody to reply to", task.id)
+        _consume_deferred_email_output(config, task)
+        return True
 
     if processed_email:
         # Every admitted inbound mail is a turn in a room. One with none was

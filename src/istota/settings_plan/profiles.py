@@ -6,11 +6,12 @@ import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from istota import db, user_profiles
-from istota.config import UserConfig, load_config
+from istota.config import UserConfig, load_admin_users, load_config, with_stored_users
 from istota.lib import toml_write
 from istota.lib.sqlite_util import connect_read_only
 from istota.mail.ownership import user_id_refusal
@@ -200,7 +201,9 @@ def plan_profile(plan, user, context, options):
     config = context.config
     sections = plan.users[user].sections
     fields = deepcopy(sections.get("profile", {}))
-    arguments = _enrollment_args(sections)
+    # A keeper may be declared in the same plan, before or after the account.
+    everyone = with_stored_users(replace(config, admin_users=load_admin_users()), plan.users)
+    arguments = {**_enrollment_args(sections), "config": everyone}
     path = ["users", user, "profile"]
     try:
         with closing(connect_read_only(config.db_path)) as conn:
@@ -218,8 +221,8 @@ def plan_profile(plan, user, context, options):
             provision = user_profiles.plan_user_provisioning(conn, user, fields, **arguments)
             _claim_identities(context, user, provision, before, binding)
             managed_before = user_profiles.managed_fields(conn, user)
-    except user_profiles.ProvisioningRefused:
-        raise ExecutionError("profile_refused", path) from None
+    except user_profiles.ProvisioningRefused as refused:
+        raise ExecutionError("profile_refused", [*path, refused.field] if refused.field else path) from None
     except (sqlite3.Error, OSError):
         raise ExecutionError("profile_store_unavailable_run_istota_init", path) from None
 

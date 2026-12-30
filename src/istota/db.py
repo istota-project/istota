@@ -957,6 +957,10 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # The name on mail written as the user; '' is their display name, as
         # before the column existed.
         "full_name": "TEXT NOT NULL DEFAULT ''",
+        # Who reads for an account nobody signs in to (`notifications.keepers`).
+        # '' for existing rows: every account has its own user.
+        "answers_to": "TEXT NOT NULL DEFAULT ''",
+        "answers_to_room": "TEXT NOT NULL DEFAULT ''",
         # On for existing rows too: the behaviour is the default after upgrade.
         "chat_read_on_view": "INTEGER NOT NULL DEFAULT 1",
         "push_chat_alerts": "TEXT NOT NULL DEFAULT 'alerts'",
@@ -3493,6 +3497,8 @@ def author_for_email_task(
     task_id: int,
     user_id: str | None,
     own_addresses: Sequence[str] | None = None,
+    *,
+    unmonitored: bool = False,
 ) -> tuple[str | None, str | None]:
     """`(author_user_id, author_label)` for a turn, resolved from the DB.
 
@@ -3510,6 +3516,10 @@ def author_for_email_task(
     comparison either way, because that route is defined by the own-address
     match, so it is already the answer.
 
+    `unmonitored` is that nobody reads the user's account
+    (`notifications.keepers.is_kept`): no mail to it is the user's own, whatever
+    address or route it came by.
+
     A task with no `processed_emails` row is not an email turn (or predates the
     ledger); it belongs to its user. Raises nothing that `own_addresses` would —
     a missing `processed_emails` table propagates `sqlite3.OperationalError` to
@@ -3522,6 +3532,8 @@ def author_for_email_task(
     ).fetchone()
     if row is None:
         return (user_id or None), None
+    if unmonitored:
+        return None, external_email_sender(row["sender_email"], ()) or UNATTRIBUTED_SENDER
     if (row["routing_method"] or "") == "sender_match":
         return (user_id or None), None
     if own_addresses is None:

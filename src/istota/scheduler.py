@@ -23,6 +23,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from email.utils import getaddresses, parseaddr
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 from zoneinfo import ZoneInfo
@@ -108,6 +109,7 @@ def _warn_once(key: str, message: str) -> None:
 from istota import confirmations, db
 from istota.mail import aliases as mail_aliases, job_posture, sender_flags, thread_grants
 from istota.mail.support import sender_claims_to_be_user
+from istota.notifications.keepers import is_kept
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
 from .brain import (
@@ -982,9 +984,14 @@ def _strip_action_prefix(result: str) -> tuple[bool, str]:
     return True, body
 
 
-def _thread_reply_outcome(conn, task, thread_token: str, *, delivery_failed: bool) -> str:
+def _thread_reply_outcome(
+    conn, config, task, thread_token: str, *, delivery_failed: bool,
+) -> str:
     """What became of an email thread task's reply, from its row's card:
-    ``sent``, ``held``, ``failed`` or, with no card, ``none``."""
+    ``sent``, ``held``, ``failed`` or, with no card, ``none``, or
+    ``own_address`` where the account had nobody but itself to answer."""
+    from .transport.email.threads import only_own_address_to_answer
+
     row = conn.execute(
         "SELECT outgoing_mail FROM messages WHERE room_token = ? AND task_id = ? "
         "AND role = 'assistant' ORDER BY id LIMIT 1",
@@ -1002,6 +1009,8 @@ def _thread_reply_outcome(conn, task, thread_token: str, *, delivery_failed: boo
         return "failed"
     if row is None:
         logger.info("Task %d: no mail row in its thread room; note outcome is none", task.id)
+    if only_own_address_to_answer(conn, config, thread_token, task_id=task.id):
+        return "own_address"
     return "none"
 
 
@@ -1010,7 +1019,21 @@ def _thread_reply_outcome(conn, task, thread_token: str, *, delivery_failed: boo
 EMAIL_NOTE_STEP_LOG = "Email note step:"
 
 
-def _write_email_note(config, task, *, thread_token: str, result: str,
+def _threadless_reply_outcome(conn, task) -> str:
+    """`_thread_reply_outcome` for a mail that got no room, such as one with no
+    Message-ID: nothing carries an answer to it but a mail the model sent."""
+    held = conn.execute(
+        "SELECT 1 FROM outbound_drafts WHERE task_id = ? AND status = 'pending'", (task.id,)).fetchone()
+    if held:
+        return "held"
+    mail = db.get_email_for_task(conn, task.id)
+    sender = parseaddr(mail.sender_email or "")[1].lower() if mail is not None else ""
+    sent_to = conn.execute("SELECT to_addr FROM sent_emails WHERE task_id = ?", (task.id,)).fetchall()
+    answered = any(sender == address.lower() for _, address in getaddresses([row[0] for row in sent_to]))
+    return "sent" if sender and answered else "no_thread"
+
+
+def _write_email_note(config, task, *, thread_token: str | None, result: str,
                       mailed: str | None, delivery_failed: bool) -> str:
     """Write the host's private note for one mail on an email thread, after
     delivery, when one is due (hidden email threads, section 2), and return
@@ -1020,22 +1043,33 @@ def _write_email_note(config, task, *, thread_token: str, result: str,
     own transaction, then the push; a failure is logged and never fails the
     task, since the mail has already gone and the thread row stands.
     """
+    from istota.mail import account_log
+    from istota.notifications.keepers import is_kept
     from istota.rooms import private_replies
 
     try:
         with db.get_db(config.db_path) as conn:
-            outcome = _thread_reply_outcome(conn, task, thread_token,
-                                            delivery_failed=delivery_failed)
+            if thread_token is None:
+                # Only where nobody reads the mailbox is the mail itself news.
+                if not is_kept(conn, config, task.user_id):
+                    return "not an email thread"
+                outcome = _threadless_reply_outcome(conn, task)
+            else:
+                outcome = _thread_reply_outcome(conn, config, task, thread_token,
+                                                delivery_failed=delivery_failed)
             remark = private_replies.email_note_remark(result, mailed)
             # `NO_ACTION:` says nothing needs the host; its reason is not an
             # answer to them, so on a mail they were on it writes no note.
             no_action = not _strip_action_prefix(result)[0]
             due_remark = "" if no_action and not task.host_absent else remark
-            if not private_replies.email_note_due(host_absent=bool(task.host_absent),
-                                                  outcome=outcome, remark=due_remark):
+            # Every finished turn of an account nobody reads, a note due or not.
+            account_log.queue_turn(conn, config, task, outcome=outcome, remark=remark, mailed=mailed)
+            if not private_replies.email_note_due(
+                    host_absent=bool(task.host_absent) or thread_token is None,
+                    outcome=outcome, remark=due_remark):
                 return f"no note due ({outcome})"
             note, body = private_replies.deliver_email_note(
-                conn, config, task, outcome=outcome, remark=remark,
+                conn, config, task, outcome=outcome, remark=remark, no_action=no_action,
             )
             db.log_task(conn, task.id, "info", f"Private note to the host: {outcome}")
     except Exception as exc:
@@ -1083,6 +1117,52 @@ def _write_draft_notices(config, task) -> None:
         logger.warning("Task %d: the held mail notice reached nobody; its links are revoked",
                        task.id)
         draft_answers.revoke_links(config, link_ids)
+
+
+def _tell_mail_failed(conn, config, task, result: str):
+    """`private_replies.tell_mail_failed` for an attempt that nothing will run
+    again, on the transaction that failed the task. Never raises."""
+    from istota.rooms import private_replies
+
+    try:
+        return private_replies.tell_mail_failed(
+            conn, config, task, _format_error_for_user(result, task.permanent_api_status))
+    except Exception as exc:
+        logger.warning("Task %d: could not write that its mail was not answered (%s)",
+                       task.id, type(exc).__name__)
+        return None
+
+
+def report_interrupted_mail(config: Config) -> int:
+    """Tell the keepers of mail whose run ended without `_process_one_task`:
+    the start-up, stuck-worker and too-old recoveries in `db` fail a task with
+    nobody left to say so. Returns how many were told.
+
+    A failed run that was told has its log entry, written with the notice, so
+    a missing one is what marks these. The window keeps a setting turned on
+    today from reporting the past.
+    """
+    from istota.notifications.keepers import kept_accounts
+    from istota.notifications.store import deliver_pending
+    from istota.rooms import private_replies
+
+    told = []
+    with db.get_db(config.db_path) as conn:
+        kept = sorted(kept_accounts(conn, config))
+        for account in kept:
+            rows = conn.execute(
+                "SELECT id FROM tasks WHERE user_id = ? AND source_type = 'email' AND status = 'failed' "
+                "AND completed_at > datetime('now', '-1 hour') AND NOT EXISTS (SELECT 1 FROM mail_log_entries e "
+                "WHERE e.account_id = tasks.user_id AND e.entry_key = 'mail:' || tasks.id) ORDER BY id",
+                (account,),
+            ).fetchall()
+            for row in rows:
+                task = db.get_task(conn, row["id"])
+                if task is not None:
+                    told.append(private_replies.tell_mail_failed(
+                        conn, config, task, "The run was interrupted and will not be tried again."))
+    deliver_pending(config, told)
+    return len(told)
 
 
 def _record_email_note_step(config, task, decision: str) -> None:
@@ -5835,7 +5915,10 @@ def _process_one_task(
                 )
                 # A wake's failure is recorded on its wake and counted by
                 # `finish_wake`, which owns what the user hears about it.
-                if task.source_type not in NO_DELIVERY_SOURCE_TYPES:
+                _mail_failed = _tell_mail_failed(conn, config, task, result)
+                if _mail_failed is not None:
+                    notification_results.append(_mail_failed)
+                elif task.source_type not in NO_DELIVERY_SOURCE_TYPES:
                     _post_policy_refusal_alert(config, task, result)
                 if task.scheduled_job_id:
                     fail_count = db.increment_scheduled_job_failures(
@@ -5961,6 +6044,8 @@ def _process_one_task(
                     failure_alert_push = task_alert_source.undelivered_push(
                         failure_alert_title, _failed_detail,
                     )
+                if not email_from_the_user:
+                    notification_results.append(_tell_mail_failed(conn, config, task, result))
                 # NOTE: We intentionally do NOT email errors to users.
                 # Failed tasks routed to email/ntfy only log the error.
                 # Receiving error emails is confusing; users can check Talk or retry.
@@ -6460,9 +6545,7 @@ def _process_one_task(
                 failure_alert_title = f"Could not send the email reply — task #{task.id}"
                 failure_alert_push = task_alert_source.undelivered_push(failure_alert_title)
     if (success and task.source_type == "email" and not is_confirmation_request):
-        if _thread_token is None:
-            note_step = "not an email thread"
-        elif task.guest_participant_id is not None:
+        if task.guest_participant_id is not None:
             # A thread room has no guest mode; kept from the old guard.
             note_step = "no note for a guest turn"
         else:
@@ -6862,6 +6945,8 @@ def _format_email_user_repost(
             uc = config.get_user(task.user_id)
             if uc and uc.email_addresses:
                 own = list(uc.email_addresses)
+            if is_kept(conn, config, task.user_id):
+                own = []
             sender = db.external_email_sender(record.sender_email, own)
             subject = (record.subject or "").strip()
     except Exception as e:
@@ -10500,6 +10585,7 @@ def run_cleanup_checks(config: Config) -> None:
             )
 
         # 3. Fail ancient pending tasks and notify users
+        from istota.notifications.keepers import is_kept
         failed = db.fail_ancient_pending_tasks(conn, sched.stale_pending_fail_hours)
         for task_info in failed:
             logger.warning(
@@ -10512,6 +10598,10 @@ def run_cleanup_checks(config: Config) -> None:
             # stuck worker into a per-minute "task cancelled" flood — the message
             # ("A task you submitted…") isn't even true for them.
             if task_info["source_type"] in _AUTOMATED_SOURCE_TYPES:
+                continue
+            # Nobody submitted these either, and `report_interrupted_mail` below
+            # tells the people the account answers to.
+            if task_info["source_type"] == "email" and is_kept(conn, config, task_info["user_id"]):
                 continue
             # Buffered, not sent here — same rule as `expiry_notices` above, and
             # now for the same reason on *both* legs of the route. A `web`
@@ -10581,6 +10671,10 @@ def run_cleanup_checks(config: Config) -> None:
         )
         if answer_rows > 0:
             logger.info(f"Pruned {answer_rows} reply decision row(s)")
+        from istota.mail import account_log
+        log_rows = account_log.prune(conn)
+        if log_rows > 0:
+            logger.info(f"Pruned {log_rows} mail log queue row(s)")
 
     # 4c. Prune token/cost rows, in a transaction of its own. The block above is
     # one long write transaction and this retention window is 180 days against
@@ -10642,6 +10736,20 @@ def run_cleanup_checks(config: Config) -> None:
         # like one that is working.
         logger.warning(f"Notification sweeps skipped: {e}")
 
+    # 4f. Accounts nobody reads that have nobody left to answer to, once a day each.
+    try:
+        from istota.notifications.keepers import alert_without_keepers
+        with db.get_db(config.db_path) as conn:
+            alert_without_keepers(conn, config)
+    except Exception as e:
+        logger.warning("Check for accounts without keepers skipped: %s", type(e).__name__)
+
+    # 4g. Their mail whose run was cut off.
+    try:
+        report_interrupted_mail(config)
+    except Exception as e:
+        logger.warning("Check for interrupted mail skipped: %s", type(e).__name__)
+
     # 4d. Tell users about the confirmations that just expired. Outside the
     # transaction on purpose — see `expiry_notices` above.
     expiry_delivered: list[int] = []
@@ -10650,6 +10758,7 @@ def run_cleanup_checks(config: Config) -> None:
             delivered = send_notification(
                 config, user_id, message,
                 purpose="alert", conversation_token=token,
+                keeper_title="A request timed out",
             )
         except Exception as e:
             logger.error(f"Failed to notify user about expired confirmation: {e}")
@@ -10858,6 +10967,7 @@ def nag_stale_outbound_drafts(config: Config) -> int:
         try:
             sent = send_notification(
                 config, draft.user_id, message, purpose="alert",
+                keeper_title="A reply is still waiting for approval",
             )
         except Exception as e:
             logger.error(
@@ -12625,6 +12735,11 @@ def build_interval_gates(
 
         run_coro(drain_room_notices(config))
 
+    def _mail_log(now: float) -> None:
+        from istota.mail import account_log
+
+        account_log.drain(config)
+
     def _room_offers(now: float) -> None:
         check_room_offers(config)
 
@@ -13163,6 +13278,14 @@ def build_interval_gates(
         IntervalGate(
             name="room-notices",
             run=_room_notices,
+            fixed_interval=30,
+            background=True,
+        ),
+        # The mail log of each account nobody reads. One read when nothing is
+        # owed; a thread because the file is on the workspace, which may be a mount.
+        IntervalGate(
+            name="mail-log",
+            run=_mail_log,
             fixed_interval=30,
             background=True,
         ),

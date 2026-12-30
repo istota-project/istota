@@ -319,6 +319,51 @@ def test_correspondence_settings_plan_refuses_another_value(install, field):
     assert database.read_bytes() == before
 
 
+@pytest.fixture
+def admins(tmp_path, monkeypatch):
+    path = tmp_path / "admins"
+    path.write_text("dana\n")
+    monkeypatch.setenv("ISTOTA_ADMINS_FILE", str(path))
+
+
+def test_answers_to_snapshot_apply_with_a_keeper_from_the_same_plan(install, admins):
+    from istota.settings_plan.profiles import snapshot_profile
+
+    _, database = install
+    assert snapshot_profile(user_profiles.UserProfile("desk"))["profile"]["answers_to"] == ""
+    # `desk` is planned and written before the keeper it names.
+    declared = {"desk": {"profile": {"answers_to": "user:wren"}}, "wren": {"profile": {"display_name": "Wren"}}}
+    context, operations = preview(install, declared)
+    assert engine.execute_plan(operations, context).exit_code == 2
+    desk = user_profiles.get_profile(database, "desk")
+    assert desk.answers_to == "user:wren"
+    context, operations = preview(install, {"desk": snapshot_profile(desk)})
+    assert engine.execute_plan(operations, context).exit_code == 0
+
+
+@pytest.mark.parametrize(("user", "fields", "refused"), [
+    ("desk", {"answers_to": "user:nobody"}, "answers_to"),
+    ("desk", {"answers_to": "user:alice", "answers_to_room": "tok"}, "answers_to_room"),
+    ("dana", {"answers_to": "user:alice"}, "answers_to"),
+])
+def test_answers_to_plan_refusal_names_the_field(install, admins, user, fields, refused):
+    _, database = install
+    user_profiles.provision_user(database, "alice", {})
+    before = database.read_bytes()
+    with pytest.raises(engine.ExecutionError) as raised:
+        preview(install, {user: {"profile": fields}})
+    assert raised.value.path == ["users", user, "profile", refused]
+    assert database.read_bytes() == before
+
+
+def test_a_stored_answers_to_counts_users_the_config_file_does_not_list(install, admins):
+    _, database = install
+    user_profiles.provision_user(database, "alice", {})
+    context, operations = preview(install, {"desk": {"profile": {"answers_to": "user:alice"}}})
+    assert engine.execute_plan(operations, context).exit_code == 2
+    assert user_profiles.get_profile(database, "desk").answers_to == "user:alice"
+
+
 def test_chat_read_on_view_plan_rejects_a_non_boolean():
     from istota.settings_plan.schema import SchemaError
     with pytest.raises(SchemaError):

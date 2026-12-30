@@ -211,6 +211,18 @@ Titles and bodies carry text somebody else wrote — an email subject, a sender'
 
 Keys are bounded on every axis they are built from, so a value an attacker chooses cannot mint one durable row per value, each firing a push.
 
+### Accounts with several readers
+
+An account that nobody signs in to can answer to a user or a group ([email internals](email.md#accounts-nobody-reads)). It still has one row for each thing. The routes ask `keepers.accounts_kept_by` whose rows the reader sees beside their own, and pass them to `list_open`, `counts`, `dismiss` and `mark_seen` as `accounts`.
+
+- Each account is scanned by itself and renders at most 20 rows (`KEPT_RENDER_MAX`), questions first, so a flood there costs the reader's own rows nothing.
+- Being seen closes no row that has other readers. Dismiss closes it for all of them.
+- `keepers.view_for_keeper` takes out every link and every action whose route does not accept a keeper. What is left, an answer to a question or a held reply, shows the whole text it approves.
+- Approve and Decline carry a digest of the question (`confirmations.question_digest`) and Send one of the reply (`drafts.review_digest`), and the route answers 409 when it changed.
+- A row whose key starts `mail-quiet:` is listed and left out of every count and push.
+
+`send_notification` sends an alert of such an account to each keeper by their own routes, and `push/dispatch.py` does the same on phones. Both carry a title and a pointer to the bell, since the row can hold a stranger's mail.
+
 ### Counting
 
 The retention windows, the 500-row scan ceiling and the panel's 50-row page are constants in the code. The bell polls every 30 seconds from whatever page you are on, backing off after repeated failures. On a page that already holds a room's event stream open, the count also rides that stream, so an item parked while you are reading a room lights the bell in about a second rather than up to thirty. That fast path is an optimization, not the contract: turning the room stream's tick off (`room_stream_room_check_seconds = 0`) leaves the 30-second poll doing the job.
@@ -365,6 +377,7 @@ Column-level detail is in [database](database.md) and `schema.sql`.
 | `webui/auth.py` | Email identities, passwords, links and epochs |
 | `webui/chat_files.py` | Which files chat serves |
 | `notifications/store.py`, `sources.py`, `resolvers/` | The inbox |
+| `notifications/keepers.py` | Who reads and answers for an account nobody signs in to |
 | `notifications/delivery.py` | Sending a message out |
 | `push/` | Registration, dispatch, badges, Apple and the relay |
 | `search/` | The search dialog's sources |

@@ -4405,14 +4405,16 @@ async def _search_talk_api(
     return out
 
 
-def _talk_hit_text(conn, hit: dict) -> str:
+def _talk_hit_text(conn, hit: dict, user_id: str) -> str:
     """A Talk hit's preview as a model may read it.
 
     The reply is a post in the room, so a later task reads it as history.
     """
-    from istota.rooms.private_replies import text_for_model
+    from istota.rooms.private_replies import is_note_of_another, text_for_model
 
     reference = db.talk_message_reference(conn, hit.get("talk_ref") or "", hit.get("talk_hit_id"))
+    if is_note_of_another(conn, reference, user_id):
+        return "a note about a mail; open the message to read it"
     return text_for_model(hit["summary"], reference)
 
 
@@ -4648,7 +4650,7 @@ async def cmd_search(ctx: CommandContext):
         if _talk_hit_visible(conn, user_id, conversation_token, r.get("conversation_token"))
     ]
     for r in talk_results:
-        r["summary"] = _talk_hit_text(conn, r)
+        r["summary"] = _talk_hit_text(conn, r, user_id)
     scope = parsed.scope
     if scope and scope != "all":
         scope = db.resolve_room_token(conn, ctx.surface, scope) or db._canonical_room_token(conn, scope)

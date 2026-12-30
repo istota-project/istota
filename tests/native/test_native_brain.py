@@ -1214,7 +1214,7 @@ class TestLiveCancellation:
                 import istota.webui.app as web_app
 
                 monkeypatch.setattr(web_app, "_config", config)
-                web_app._chat_cancel_task(task_id)
+                web_app._chat_cancel_task(task_id, "alice")
 
             try:
                 result = future.result(timeout=2)

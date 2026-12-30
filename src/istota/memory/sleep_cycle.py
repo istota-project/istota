@@ -16,7 +16,7 @@ from .. import db
 from ..brain import BrainRequest, make_brain
 from ..brain import primary_brain_unavailable, report_brain_result
 from ..config import Config
-from ..mail.support import own_addresses
+from ..mail.support import addresses_speaking_as, own_addresses
 from ..rooms.scopes import in_job_mail_posture, turn_author
 from istota.transport.registry import PERSON_SOURCE_TYPES
 from istota.usage.telemetry import SYSTEM_USER_ID
@@ -435,8 +435,7 @@ def speaker_labels(
     for task in tasks:
         if task.source_type != "email":
             continue
-        user_config = config.users.get(task.user_id or "")
-        own = list(user_config.email_addresses or []) if user_config else []
+        own = addresses_speaking_as(conn, config, task.user_id)
         external = db.external_email_sender(
             db.email_sender_for_task(conn, task.id), own,
         )

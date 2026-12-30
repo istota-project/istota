@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 
 def resolve_author(
-    config: "Config", user_id: str, sender_address: str | None,
+    config: "Config", user_id: str, sender_address: str | None, *, conn=None,
 ) -> tuple[str | None, str | None]:
     """`(author_user_id, author_label)` for an inbound turn. Never raises.
 
@@ -49,7 +49,9 @@ def resolve_author(
     the turn is theirs. Email reports an envelope sender, which may be the user
     mailing themselves — `external_email_sender` answers None for that, and the
     turn is again theirs — or someone else, in which case the *sanitized* label
-    is the author and no user id applies.
+    is the author and no user id applies. Nobody mails themselves from an
+    account nobody reads, so with ``conn`` such an account's own address is
+    someone else too (`mail.support.addresses_speaking_as`).
 
     Sanitizing here rather than at any reader is the point of the split: the
     label reaches the store as an addr-spec or the fixed unattributed sentinel,
@@ -70,8 +72,13 @@ def resolve_author(
     try:
         if not sender_address:
             return (user_id or None), None
-        user_config = config.users.get(user_id or "")
-        own = list(user_config.email_addresses or []) if user_config else []
+        if conn is not None:
+            from istota.mail.support import addresses_speaking_as
+
+            own = addresses_speaking_as(conn, config, user_id)
+        else:
+            user_config = config.users.get(user_id or "")
+            own = list(user_config.email_addresses or []) if user_config else []
         label = db.external_email_sender(sender_address, own)
         if label:
             return None, label
@@ -989,7 +996,7 @@ def record_inbound(
                 )
         if user_author:
             author_user_id, author_label = resolve_author(
-                config, user_id, sender_address,
+                config, user_id, sender_address, conn=conn,
             )
         else:
             author_user_id, author_label = None, participants.guest_label(author)

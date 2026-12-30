@@ -76,6 +76,22 @@ An alert that the bot writes itself has one of three levels:
 
 These times cannot be set.
 
+## Items of another account
+
+A mailbox nobody signs in to can [answer to you or to a group you are in](messaging/email.md#accounts-nobody-reads). Its items are then under your bell too, marked "From" with its name.
+
+| | |
+|---|---|
+| Shown | Up to 20 of each account, questions first |
+| Buttons | Approve and Decline for a question, Send, Discard and Dismiss for a held reply. The question is there in full, and the reply up to 12,000 characters. Anything else says "Sign in as" and the account's name, and can be dismissed |
+| An answer | The first one counts for everybody. If the question or the reply changed since you opened it, Approve, Decline and Send do nothing and say so |
+| Seen | Closes nothing. One person's Dismiss takes the item away for all |
+| After 14 days | Notes and other news close |
+| "no action taken" in the title | Mail the bot found nothing to do for. Not in the number, and not sent |
+| Not possible | Stopping or repeating a task, opening the account's rooms, approving a job's network access or a post to a room |
+
+You get the alerts by your own settings, with the account's name in front. The number on the app's icon counts these items by your own categories.
+
 ## Which items are sent as alerts
 
 | Item | Sent |
