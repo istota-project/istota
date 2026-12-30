@@ -232,6 +232,7 @@ Admin > Users > Edit settings. [How to manage users](../how-to/operate/manage-us
 | Identity | Display name, full name, timezone. Whether they are an admin, to read only |
 | Login | The login address. It has a Save of its own, which asks for the admin's own password or a mailed code. "Also add to email addresses" lists it for mail to the bot as well |
 | Email | Addresses, trusted and quiet senders, and whether outgoing mail waits for approval. "Deployment default" follows [`outbound_approval_default`](configuration/messaging.md#email). A level below `outbound_approval_floor` is refused |
+| Answers to | For a [mailbox nobody reads](messaging/email.md#accounts-nobody-reads): the person or group who gets its notes, alerts and questions, and the room for notes about its mail. Locked for an admin |
 | Phone | SMS and WhatsApp numbers, as `+` with country code, shown where that service is on. "Reset identity" forgets the phone and keeps the number, for a user who moved it to a new phone |
 | Access and limits | Whether the bot may [write code](skills.md#repositories) for them, shown where `[developer]` is on; it is always on for an admin. Modules and skills to turn off, how many tasks run at once (empty for the server's value), and the first briefings |
 | Channels | Rooms for logs and alerts, to read only |

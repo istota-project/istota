@@ -44,6 +44,8 @@ Open Admin > Users, and choose the user. Users change most of this themselves in
 
 To set or change a login email there, confirm with your own password or a mailed code. If you sign in with Nextcloud only, you have neither: give yourself a login email in the terminal once, with `sudo istota auth add <you> --email <address> --print-link`, or use that command for the user.
 
+For an address that no person reads, such as a front desk, [make an account that answers to somebody else](run-a-mailbox-nobody-reads.md).
+
 A few settings are not on that page, or you may want to set them before the user first signs in. Use `istota user ensure`:
 
 ```bash
