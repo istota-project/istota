@@ -399,3 +399,16 @@ class TestMailFromTheAccountsOwnAddress:
             assert speaker_labels(conn, kept, [task]) == {task.id: f"External sender <{PUBLIC}>"}
         assert addresses[DESK] == [] and addresses["alice"] == ["alice@example.com"]
         assert PUBLIC in _format_email_user_repost(kept, task, "talk-room")
+
+    @pytest.mark.parametrize("answers_to, named", [("user:alice", None), ("", "you")])
+    def test_a_mail_card_does_not_call_it_you(self, config, monkeypatch, answers_to, named):
+        """To somebody signed in as the account: the words are a stranger's."""
+        import istota.webui.app as web_app
+
+        _set(config, answers_to)
+        task = _admitted_at_once(config)
+        monkeypatch.setattr(web_app, "_config", config)
+        page = web_app._chat_room_messages(DESK, task.conversation_token, 50)
+        (mail,) = [m["received_mail"] for m in page["messages"] if m.get("received_mail")]
+        assert mail["from"]["address"] == PUBLIC
+        assert mail["labels"].get(PUBLIC) == named

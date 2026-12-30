@@ -221,6 +221,13 @@ class TestAnswersTo:
             service.create_group(conn, configured._config, "support", actor_id="alice", is_admin=True,
                                  expected_revision=0, owners=["carol"], display_name="Support")
             token = create_group_room(conn, "carol", "support", "Intake", "request-0001")["room"].token
+        options = (await client.get(URL + "/bob")).json()["options"]
+        assert options["answers_to"] == {
+            "users": [{"user_id": "alice", "display_name": "Alice"}, {"user_id": "carol", "display_name": "Carol"}],
+            "groups": [{"group_id": "support", "display_name": "Support",
+                        "rooms": [{"token": token, "name": "Intake"}]}],
+        }
+        assert options["confirmation_timeout_minutes"] == 120
         body = {"answers_to": "group:support", "answers_to_room": token}
         response = await client.patch(URL + "/bob", json=body)
         assert response.status_code == 200, response.text
@@ -246,6 +253,7 @@ class TestAnswersTo:
         assert response.status_code == 400
         assert response.json()["error"] == "invalid_field"
         assert response.json()["fields"] == [field]
+        assert "answers_to" not in response.json()["detail"] or not isinstance(body["answers_to"], str)
         profile = _profile(configured, target)
         assert (profile.answers_to, profile.display_name) == ("", target.title())
 

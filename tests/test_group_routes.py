@@ -433,3 +433,18 @@ async def test_admin_detail_does_not_say_what_is_shared(client, configured, lent
 async def test_member_detail_has_no_relics_where_they_are_switched_off(client, configured, lent):
     configured._config.relics.enabled = False
     assert "relics" not in (await client.get(BASE + "/groups/family")).json()
+
+
+async def test_member_detail_lists_the_accounts_the_group_answers_for(client, configured):
+    path = configured._config.db_path
+    user_profiles.ensure_profile(path, "frontdesk", display_name="Front desk")
+    user_profiles.update_profile(path, "frontdesk", answers_to="group:family")
+    for member in ("alice", "bob"):
+        session(client, configured, member)
+        detail = (await client.get(BASE + "/groups/family")).json()
+        assert detail["accounts"] == [{"account_id": "frontdesk", "label": "Front desk"}]
+    session(client, configured, "carol")
+    answer = await client.get(BASE + "/groups/private")
+    assert answer.json()["accounts"] == [] and "frontdesk" not in answer.text
+    session(client, configured, "admin")
+    assert "frontdesk" not in (await client.get(BASE + "/admin/groups/family")).text

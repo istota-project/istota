@@ -69,6 +69,7 @@ class KeeperRefused(ValueError):
     def __init__(self, field: str, message: str):
         super().__init__(f"{field}: {message}")
         self.field = field
+        self.message = message
 
 
 @dataclass(frozen=True)
@@ -224,6 +225,17 @@ def accounts_kept_by(conn: sqlite3.Connection, config: Config, user_id: str) -> 
     return [
         row[0] for row in rows
         if row[1] in named and row[0] != user_id and may_answer_for(conn, config, user_id, row[0])
+    ]
+
+
+def accounts_of_group(conn: sqlite3.Connection, config: Config, group_id: str) -> list[dict]:
+    """The accounts that answer to ``group_id``, for its members: a name each and no setting."""
+    rows = conn.execute(
+        "SELECT user_id FROM user_profiles WHERE answers_to = ? ORDER BY user_id", (f"group:{group_id}",),
+    ).fetchall()
+    return [
+        {"account_id": row[0], "label": account_label(config, row[0])}
+        for row in rows if is_kept(conn, config, row[0])
     ]
 
 
@@ -461,6 +473,34 @@ def _check_user(conn: sqlite3.Connection, config: Config, account_id: str, holde
         raise KeeperRefused("answers_to", f"{holder_id!r} is not an enabled user")
     if _holder(conn, config, holder_id)[0] is not None:
         raise KeeperRefused("answers_to", f"{holder_id!r} answers to somebody else, so nobody would read it")
+
+
+def choices(conn: sqlite3.Connection, config: Config, account_id: str) -> dict:
+    """The people and the groups `validate` takes for ``account_id``, each group
+    with the rooms that can hold its notes."""
+    from istota.groups.policy import user_label
+
+    users = []
+    for user_id in sorted(config.users):
+        try:
+            _check_user(conn, config, account_id, user_id)
+        except KeeperRefused:
+            continue
+        users.append(user_label(config, user_id))
+    groups = []
+    for group in db.list_groups(conn):
+        group_id = group["group_id"]
+        if not _is_keeping_group(conn, group_id):
+            continue
+        rooms = conn.execute(
+            "SELECT token, name FROM rooms WHERE group_id = ? ORDER BY name, token", (group_id,),
+        ).fetchall()
+        groups.append({
+            "group_id": group_id, "display_name": group["display_name"] or group_id,
+            "rooms": [{"token": room["token"], "name": room["name"] or ""}
+                      for room in rooms if _is_groups_own_room(conn, group_id, room["token"])],
+        })
+    return {"users": users, "groups": groups}
 
 
 def validate_update(

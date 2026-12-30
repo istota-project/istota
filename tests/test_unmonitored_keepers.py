@@ -544,3 +544,38 @@ class TestTheDailyCheck:
         config.admin_users = {"dana", "frontdesk"}
         run_cleanup_checks(config)
         assert _rows(config) == []
+
+
+def test_the_choices_are_what_the_writers_take(conn, config):
+    """The picker offers an admin nothing that saving would refuse."""
+    _group(conn, config)
+    _group(conn, config, "closed")
+    room, old = _room(conn), _room(conn, name="Old")
+    db.set_room_archived(conn, old, True)
+    linked = db.create_web_chat_room(conn, "alice", "Linked").token
+    db.set_room_group(conn, linked, "support")
+    db.archive_group(conn, "closed")
+    _all_users(conn, config)
+    _write(conn, config, "bookings", "group:support")
+    _disable(conn, "bob")
+
+    offered = keepers.choices(conn, config, "frontdesk")
+
+    assert offered == {
+        "users": [{"user_id": u, "display_name": u.title()} for u in ("alice", "carol", "dana")],
+        "groups": [{"group_id": "support", "display_name": "Support",
+                    "rooms": [{"token": room, "name": "Intake"}]}],
+    }
+    for user in offered["users"]:
+        keepers.validate(conn, config, "frontdesk", f"user:{user['user_id']}", "")
+    keepers.validate(conn, config, "frontdesk", "group:support", room)
+
+
+def test_the_accounts_a_group_receives_for(conn, config):
+    _group(conn, config)
+    _write(conn, config, "bookings", "group:support")
+    _write(conn, config, "frontdesk", "user:alice")
+    _write(conn, config, "dana", "group:support")  # an admin account is a normal one
+    assert keepers.accounts_of_group(conn, config, "support") == [
+        {"account_id": "bookings", "label": "Bookings"}]
+    assert keepers.accounts_of_group(conn, config, "closed") == []

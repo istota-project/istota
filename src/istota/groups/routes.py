@@ -16,6 +16,7 @@ from istota.groups.policy import (
 )
 from istota.groups.policy import user_label as _user
 from istota.lib.date_parse import iso_utc
+from istota.notifications import keepers
 from istota.relics import store as relic_store
 from istota.relics.routes import listed_share
 from istota.webui.request_guards import BodyError, read_bounded_body
@@ -147,6 +148,7 @@ def _detail(conn, config, actor, group_id, *, admin=False):
         result["needs_owner"] = service.needs_owner(conn, group)
     else:
         result["rooms"] = group_rooms.list_group_rooms(conn, group_id, actor)
+        result["accounts"] = keepers.accounts_of_group(conn, config, group_id)
         result["file_activity"] = _file_activity(conn, config, group_id)
         # Titles are what members show each other, so the admin's detail has none of it.
         if config.relics.enabled:

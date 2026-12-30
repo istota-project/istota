@@ -4699,6 +4699,7 @@ def _admin_user_options(config) -> dict:
         "answer_unknown_senders": list(correspondence.SETTING_VALUES),
         "answer_unknown_senders_default": bool(config.email.answer_unknown_senders_default),
         "correspondent_user_md": list(correspondence.SETTING_VALUES),
+        "confirmation_timeout_minutes": config.scheduler.confirmation_timeout_minutes,
         "email_enabled": config.email.enabled,
         "email_login_enabled": config.web.has_method("email"),
         "sms_enabled": config.sms.enabled,
@@ -4731,7 +4732,11 @@ def _admin_user_detail(conn, config, user_id: str) -> dict | None:
 
 
 def _with_options(config, detail: dict) -> dict:
+    from istota.notifications import keepers
+
     detail["options"] = _admin_user_options(config)
+    with _db.get_db(config.db_path) as conn:
+        detail["options"]["answers_to"] = keepers.choices(conn, config, detail["user_id"])
     # The user's own skill set, as their Text messages card reads it, so the two
     # editors offer the same names.
     detail["options"]["weak_turn_options"] = _weak_turn_options(config, detail["user_id"])
@@ -4810,7 +4815,7 @@ def _write_admin_profile(config, admin: dict, user_id: str, updates: dict) -> tu
         try:
             keepers.validate_update(conn, config, user_id, updates, stored)
         except keepers.KeeperRefused as exc:
-            raise _FieldRefusal(400, "invalid_field", [exc.field], str(exc)) from None
+            raise _FieldRefusal(400, "invalid_field", [exc.field], exc.message[:1].upper() + exc.message[1:]) from None
         _check_admin_conflicts(conn, admin_id, user_id, updates,
                                whatsapp if whatsapp_changed else None)
 
@@ -12745,6 +12750,9 @@ class _MailView:
     #: has a web composer to link it from, else None (the private email room,
     #: a private WhatsApp room): only a thread is a send's ``about_room``.
     thread: str | None = None
+    #: Whether nobody reads the viewer's account. A mail from its own address is
+    #: then somebody else's (a contact form's), so its From is not "you".
+    kept: bool = False
 
 
 def _mail_views(conn, username: str, tokens, task_ids=()) -> dict:
@@ -12754,17 +12762,20 @@ def _mail_views(conn, username: str, tokens, task_ids=()) -> dict:
     every other room's rows render as they did.
     """
     from istota.mail.support import own_addresses  # noqa: PLC0415
+    from istota.notifications import keepers  # noqa: PLC0415
     from istota.rooms.private_replies import private_room_for  # noqa: PLC0415
     from istota.rooms.scopes import is_email_thread_room  # noqa: PLC0415
 
     out: dict = {}
     own = None
     notes = None
+    kept = False
     for token in {t for t in tokens if t}:
         if _db.get_room_binding(conn, token, "email") is None:
             continue
         if own is None:
             own = frozenset(own_addresses(_config, username))
+            kept = keepers.is_kept(conn, _config, username)
             notes = _note_rooms(conn, username, task_ids)
         try:
             dest = private_room_for(conn, _config, username, token)
@@ -12777,7 +12788,7 @@ def _mail_views(conn, username: str, tokens, task_ids=()) -> dict:
         thread = (token if dest is not None and dest.surface != "whatsapp"
                   and is_email_thread_room(conn, token) else None)
         out[token] = _MailView(own=own, private_room=private,
-                               note_rooms=notes, thread=thread)
+                               note_rooms=notes, thread=thread, kept=kept)
     return out
 
 
@@ -12904,6 +12915,9 @@ def _received_mail_field(
     out["rest"] = rest
     addresses = [out["from"]["address"]] + [p["address"] for p in out["to"] + out["cc"]]
     out["labels"] = _mail_labels(view, addresses)
+    sender = out["from"]["address"].strip().lower()
+    if view.kept and out["labels"].get(sender) == "you":
+        del out["labels"][sender]
     note = _mail_note_path(view, _row_get(row, "task_id"))
     if note is not None:
         out["note_path"] = note
@@ -16260,6 +16274,7 @@ def _note_parts_rows(conn, username: str, rows) -> dict[int, dict]:
     from before the parts, has no entry and renders from its body.
     """
     from istota.mail.support import own_addresses, parse_email_prompt  # noqa: PLC0415
+    from istota.notifications import keepers  # noqa: PLC0415
     from istota.rooms.private_replies import email_note_task_for_reference  # noqa: PLC0415
 
     out: dict[int, dict] = {}
@@ -16284,7 +16299,7 @@ def _note_parts_rows(conn, username: str, rows) -> dict[int, dict]:
         if row is not None:
             if view is None:
                 view = _MailView(own=frozenset(own_addresses(_config, username)),
-                                 private_room=None)
+                                 private_room=None, kept=keepers.is_kept(conn, _config, username))
             received = _received_mail_field(
                 row, parse_email_prompt(row["body"] or ""), view, username)
             if received is not None:
