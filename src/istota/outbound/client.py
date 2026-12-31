@@ -8,8 +8,8 @@ sender inside the daemon calls `checkpoint.Checkpoint`, which has the same `ask`
 2. `ask` before anything leaves, the DNS lookup included.
 3. A verdict that is not allowed: do not send, and give your usual refusal with the
    reason `outbound_refused`. The checkpoint has counted it already.
-4. `done` with the byte counts you have. Leave out what you cannot count, and a URL
-   you asked with: the checkpoint counts that itself, unless it was given.
+4. `done` with the byte counts you have. Leave out what you cannot count, and the URL
+   and the text you asked with: `ask` has counted those, except for a URL that was given.
 
 One JSON line in and one out, on a connection of its own. Asking never stops a
 sender: whatever goes wrong here is `ON_FAILURE` and one WARNING per process, which
@@ -81,9 +81,13 @@ def _failed(path: str, exc: Exception) -> None:
         logger.warning("outbound_checkpoint_unavailable path=%s: %s", path, type(exc).__name__)
 
 
+def _encoded(value: object) -> bytes:
+    return json.dumps(value, ensure_ascii=False).encode("utf-8", "surrogatepass")
+
+
 def _cut(value: str, budget: int) -> str:
     """The longest easy prefix of ``value`` that takes ``budget`` bytes as JSON."""
-    while (size := len(json.dumps(value))) > budget:
+    while (size := len(_encoded(value))) > budget:
         value = value[:len(value) * budget // size]
     return value
 
@@ -102,7 +106,7 @@ def _fields(out: Outgoing) -> dict[str, Any]:
 def _that_fit(urls: Iterable[str], budget: int) -> list[str]:
     kept = []
     for url in urls:
-        budget -= len(json.dumps(url)) + 2
+        budget -= len(_encoded(url)) + 2
         if budget < 0:
             break
         kept.append(url)
@@ -129,13 +133,16 @@ class Client:
     def done(
         self, path: str, destination: str, *, port: int = 443,
         bytes_sent: int | None = None, bytes_received: int | None = None,
-        refused: bool = False, other_key: bool = False, given_urls: Iterable[str] = (),
+        refused: bool = False, other_key: bool = False,
+        given_urls: Iterable[str] = (), given_text: str = "",
     ) -> None:
+        """``given_urls`` and ``given_text`` are what a page the browser read had on it."""
         try:
             message: dict[str, Any] = {
                 "op": "done", "path": path, "destination": destination[:MAX_DESTINATION_CHARS],
                 "port": port, "refused": refused, "other_key": other_key,
-                "given_urls": _that_fit(given_urls, 2 * _MAX_FIELD_BYTES),
+                "given_urls": _that_fit(given_urls, _MAX_FIELD_BYTES),
+                "given_text": _cut(given_text, _MAX_FIELD_BYTES),
             }
             if bytes_sent is not None:
                 message["bytes_sent"] = bytes_sent
@@ -151,7 +158,7 @@ class Client:
             _arm(sock, deadline)
             sock.connect(self.socket_path)
             _arm(sock, deadline)
-            sock.sendall(json.dumps(message).encode("ascii") + b"\n")
+            sock.sendall(_encoded(message) + b"\n")
             answer = json.loads(read_line(sock, deadline))
         if not isinstance(answer, dict):
             raise ValueError("not an answer")

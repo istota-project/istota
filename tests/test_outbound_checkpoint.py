@@ -379,10 +379,26 @@ class TestTheSocket:
         assert (whole.url, whole.text) == ("https://news.example/", "hello")
         assert whole.url_length is None and whole.text_length is None
 
+    def test_typed_text_counts_whole_and_a_given_url_not_at_all(self, config, served):
+        """Text goes out whoever named the site, and at its full length when it was cut."""
+        checkpoint, client = served
+        checkpoint.user_said("open https://news.example/form")
+        text = "\u0142" * 200_000
+        client.ask(Outgoing("browser", SITE, url="https://news.example/form", text=text))
+        client.ask(Outgoing("browser", SITE, text="hello"))
+        client.ask(Outgoing("browser", SITE))
+        checkpoint.close()
+        [row] = _rows(config)
+        assert (row["count"], row["composed"]) == (3, 0)
+        assert row["bytes_sent"] == len(text.encode()) + 5
+
     def test_more_given_urls_than_fit(self, config, served):
         checkpoint, client = served
         client.done("browser", SITE, bytes_received=1,
-                    given_urls=[f"https://news.example/{n}/{'x' * 1000}" for n in range(1000)])
+                    given_urls=[f"https://news.example/{n}/{'x' * 1000}" for n in range(1000)],
+                    given_text="\u0142\n" * 200_000)
+        assert not checkpoint._known().is_composed(f"https://news.example/0/{'x' * 1000}")
+        assert len(checkpoint._known().texts) == 1
         checkpoint.close()
         [row] = _rows(config)
         assert (row["note"], row["bytes_received"]) == (None, 1)

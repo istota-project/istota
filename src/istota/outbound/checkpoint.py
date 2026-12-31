@@ -60,7 +60,7 @@ _ASK_FIELDS = {
 }
 _DONE_FIELDS = {
     "path": str, "destination": str, "port": int, "bytes_sent": int, "bytes_received": int,
-    "refused": bool, "other_key": bool, "given_urls": list,
+    "refused": bool, "other_key": bool, "given_urls": list, "given_text": str,
 }
 
 
@@ -145,8 +145,9 @@ class Checkpoint:
                         row.read_first = sorted(origins.kinds)
                 row.count += 1
                 row.composed += facts.composed
-                if out.url:
-                    row.bytes_sent = (row.bytes_sent or 0) + (_size(out) if facts.composed else 0)
+                if out.url or out.text:
+                    size = _size(out.url, out.url_length) if facts.composed else 0
+                    row.bytes_sent = (row.bytes_sent or 0) + size + _size(out.text, out.text_length)
                 # A given URL can fail `many_requests`, so this can pass `composed`.
                 row.would_stop += bool(facts.checks)
                 for name in facts.checks:
@@ -159,7 +160,8 @@ class Checkpoint:
     def done(
         self, path: str, destination: str, *, port: int = 443,
         bytes_sent: int | None = None, bytes_received: int | None = None,
-        refused: bool = False, other_key: bool = False, given_urls: Iterable[str] = (),
+        refused: bool = False, other_key: bool = False,
+        given_urls: Iterable[str] = (), given_text: str = "",
     ) -> None:
         try:
             _listed(path)
@@ -171,10 +173,11 @@ class Checkpoint:
                     row.bytes_received = (row.bytes_received or 0) + bytes_received
                 row.refusals += refused
                 row.other_keys += other_key
-            if given_urls:
+            if given_urls or given_text:
                 origins = self._known()
                 with self._lock:
                     origins.outside("\n".join(given_urls))
+                    origins.page(given_text)
         except Exception as exc:  # noqa: BLE001 - recording never decides
             self._failed(path, exc)
 
@@ -238,7 +241,7 @@ class Checkpoint:
             # A redirect can carry on only what the first request sent.
             composed = bool(out.url) and not out.redirect and origins.is_composed(out.url)
             urls_to_host = self._count_url(out)
-            private = tuple(origins.private_texts) if composed or out.text else ()
+            texts = tuple(origins.texts) if composed or out.text else ()
 
         def known() -> list[str]:
             with self._lock:
@@ -247,7 +250,8 @@ class Checkpoint:
         # Without the lock: a search of all the private text holds up no other sender.
         checks = url_checks.failed(
             out.url if composed else "", out.text,
-            private=private, known=known, urls_to_host=urls_to_host,
+            private=[text for text, on_page in texts if not on_page], known=known,
+            from_page=lambda value: origin.first_on_page(texts, value), urls_to_host=urls_to_host,
         )
         return Facts(named_by=named or self._unseen, composed=composed, checks=checks)
 
@@ -344,10 +348,9 @@ def _listed(path: str) -> None:
         raise LookupError("not in PATHS")
 
 
-def _size(out: Outgoing) -> int:
-    if out.url_length is not None:
-        return out.url_length
-    return len(out.url.encode("utf-8", "surrogatepass"))
+def _size(sent: str, length: int | None) -> int:
+    """``length`` is the client's, for what it had to cut."""
+    return len(sent.encode("utf-8", "surrogatepass")) if length is None else length
 
 
 def _written(path: str, destination: str, port: int) -> str:

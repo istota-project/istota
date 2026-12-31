@@ -23,7 +23,7 @@ from istota.llm.types import AssistantMessage, TextContent, ToolCallContent
 from istota.outbound import origin
 from istota.outbound.checkpoint import Checkpoint, for_finished_task
 from istota.outbound.client import Outgoing, Verdict
-from istota.outbound.origin import Origins, url_key
+from istota.outbound.origin import Origins, first_on_page, url_key
 from tests.native._mock_provider import MockProvider
 from tests.native.test_native_brain import _brain, _req
 from tests.test_claude_code_harness import _Harnessed
@@ -216,6 +216,20 @@ class TestWhatWasRead:
         assert [t.decode() for t in origins.private_texts] == ["żółw", "xyz"]
         origins.returned("Read", "0123456789abc")
         assert list(origins.private_texts) == [b"3456789abc"]
+        origins.page("fourteen chars")
+        assert list(origins.private_texts) == [b"3456789abc"], "a page pushes nothing private out"
+        assert sum(on_page for _, on_page in origins.texts) == 1
+
+    def test_a_page_makes_nothing_public_that_a_result_had_first(self):
+        origins = Origins()
+        origins.returned("Read", "from a file")
+        origins.page("from a file and from a page, see https://site.example/a")
+        origins.returned("Bash", "from a page")
+        assert not first_on_page(origins.texts, "from a file")
+        assert first_on_page(origins.texts, "from a page")
+        assert not first_on_page(origins.texts, "from nowhere")
+        assert not origins.is_composed("https://site.example/a")
+        assert origins.kinds == {"web content"}
 
     def test_fences_are_told_from_the_text_around_them(self):
         inner = "[UNTRUSTED B — x]\nin b\n[END UNTRUSTED B]"

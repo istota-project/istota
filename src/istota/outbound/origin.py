@@ -57,11 +57,13 @@ FENCE_KINDS = frozenset({
 })
 _OTHER_KIND = "other"
 _MAIL_KIND = "email content"
+_PAGE_KIND = "web content"
 _PRECHECK_KIND = "job precheck output"
 
 #: The user's messages in the room before the turn that count as their words.
 ROOM_MESSAGES = 200
-#: Results that are not from the web, kept to look for private values. In UTF-8 bytes.
+#: Results that are not from the web, kept to look for private values, and as much page
+#: text beside them. In UTF-8 bytes.
 PRIVATE_BYTES = 4 * 1024 * 1024
 
 # What a hostile result can make an attempt hold and scan. Past a limit a host is `model`
@@ -195,9 +197,11 @@ class Origins:
         self.user_texts: list[str] = []
         #: The kinds of outside content read so far.
         self.kinds: set[str] = set()
-        #: Results that are not from the web, as UTF-8, the oldest first.
-        self.private_texts: deque[bytes] = deque()
-        self._private_bytes = 0
+        #: What the task read, as UTF-8 and the oldest first, and whether it stood on a
+        #: page the browser read. Such a page comes back as a command's result too, which
+        #: alone would make every word of it private: see `first_on_page`.
+        self.texts: deque[tuple[bytes, bool]] = deque()
+        self._kept_bytes = {True: 0, False: 0}
         self._user_names: set[str] = set()
         self._approved: frozenset[str] = frozenset()
         self._first: dict[str, str] = {}
@@ -224,6 +228,14 @@ class Origins:
     def outside(self, text: str) -> None:
         """Text the model read and neither it nor the user wrote."""
         self._read(_unescaped(text[:_MAX_SCAN_CHARS]), CONTENT, given=True)
+
+    def page(self, text: str) -> None:
+        """What stood on a page, from the command that read it and not from its result,
+        in which a program the model ran could claim anything."""
+        if text:
+            self.kinds.add(_PAGE_KIND)
+            self.outside(text)
+            self._keep(text, on_page=True)
 
     def called(self, args: object) -> None:
         """The arguments of one call."""
@@ -291,11 +303,26 @@ class Origins:
             self._urls[key] = given
             self._url_chars += len(key)
 
-    def _keep(self, text: str) -> None:
-        self.private_texts.append(text.encode("utf-8", "surrogatepass")[-PRIVATE_BYTES:])
-        self._private_bytes += len(self.private_texts[-1])
-        while self._private_bytes > PRIVATE_BYTES:
-            self._private_bytes -= len(self.private_texts.popleft())
+    @property
+    def private_texts(self) -> list[bytes]:
+        """Results that are not from the web."""
+        return [text for text, on_page in self.texts if not on_page]
+
+    def _keep(self, text: str, *, on_page: bool = False) -> None:
+        self.texts.append((text.encode("utf-8", "surrogatepass")[-PRIVATE_BYTES:], on_page))
+        self._kept_bytes[on_page] += len(self.texts[-1][0])
+        # Each kind drops its own oldest, or a long page would push out what is private.
+        while self._kept_bytes[on_page] > PRIVATE_BYTES:
+            at = next(at for at, kept in enumerate(self.texts) if kept[1] == on_page)
+            self._kept_bytes[on_page] -= len(self.texts[at][0])
+            del self.texts[at]
+
+
+def first_on_page(texts: Iterable[tuple[bytes, bool]], value: str) -> bool:
+    """Whether ``value`` stood on a page before a result had it. In that order, so that a
+    page repeating what was typed into it makes nothing public."""
+    wanted = value.encode("utf-8", "surrogatepass")
+    return next((on_page for text, on_page in texts if wanted in text), False)
 
 
 def _host_of(url: str) -> str:

@@ -62,14 +62,16 @@ class _Part:
 
 def failed(
     url: str, text: str = "", *, private: Iterable[bytes] = (),
-    known: Callable[[], Iterable[str]] = tuple, urls_to_host: int = 0,
+    known: Callable[[], Iterable[str]] = tuple,
+    from_page: Callable[[str], bool] = lambda _value: False, urls_to_host: int = 0,
 ) -> tuple[str, ...]:
     """The names of the checks that ``url`` and ``text`` fail.
 
     ``url`` is empty for one the model was given. ``private`` is what the task read that
     is not from the web, as UTF-8. ``known`` is asked only once a value was found there:
-    the user's words and the URLs that were given, which may name it. ``urls_to_host``
-    is how many different URLs went to this host, this one included.
+    the user's words and the URLs that were given, which may name it. ``from_page`` says
+    of such a value that a page had it first. ``urls_to_host`` is how many different URLs
+    went to this host, this one included.
     """
     labels, segments, query, rest = _taken_apart(url)
     parts = [
@@ -83,7 +85,7 @@ def failed(
         "long_host": len(labels) > MAX_LABELS
         or any(len(label) > MAX_LABEL_CHARS for label in labels),
         "encoded": any(map(_is_encoded, parts)),
-        "private_value": _holds_private(parts, private, known),
+        "private_value": _holds_private(parts, private, known, from_page),
         "many_requests": urls_to_host > MAX_URLS_PER_HOST,
     }
     return tuple(name for name, fail in fails.items() if fail)
@@ -173,6 +175,7 @@ def _values(parts: Iterable[_Part]) -> Iterator[tuple[str, str]]:
 
 def _holds_private(
     parts: Iterable[_Part], private: Iterable[bytes], known: Callable[[], Iterable[str]],
+    from_page: Callable[[str], bool],
 ) -> bool:
     texts = b"\0".join(private)
     if not texts:
@@ -186,4 +189,7 @@ def _holds_private(
     if not hits:
         return False
     said = "\n".join(known())
-    return any(value not in said and written not in said for value, written in hits)
+    return any(
+        value not in said and written not in said and not from_page(value)
+        for value, written in hits
+    )
