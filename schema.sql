@@ -2494,7 +2494,7 @@ CREATE TABLE IF NOT EXISTS traffic_findings (
     user_id TEXT NOT NULL,
     path TEXT NOT NULL,                -- '*' for refusal_burst
     destination TEXT NOT NULL,         -- '*' for rules 3 and 4
-    task_ids TEXT NOT NULL,            -- JSON, the newest 20
+    task_ids TEXT NOT NULL,            -- JSON, the newest 20, the newest first
     hits INTEGER NOT NULL DEFAULT 1,
     evidence TEXT NOT NULL,            -- JSON: the numbers the rule looked at, newest hit
     state TEXT NOT NULL DEFAULT 'open', -- open | expected | real
@@ -2506,6 +2506,7 @@ CREATE TABLE IF NOT EXISTS traffic_findings (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_traffic_findings_live
     ON traffic_findings (rule, user_id, path, destination) WHERE state != 'expected';
+CREATE INDEX IF NOT EXISTS idx_traffic_findings_dest ON traffic_findings (user_id, destination);
 
 -- The notification inbox: what is currently waiting on a user.
 --

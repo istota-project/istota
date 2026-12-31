@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import socket
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -26,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from istota import db
-from istota.outbound import client, origin, store, url_checks
+from istota.outbound import client, origin, rules, store, url_checks
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
 from istota.sandbox.net_guard import is_own_host, normal_host
@@ -92,6 +93,7 @@ class Checkpoint:
     def __init__(
         self, config: Config, task: db.Task, *,
         socket_path: Path | None = None, policy: Policy = allow_all, finished: bool = False,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.config = config
         self.task = task
@@ -108,6 +110,8 @@ class Checkpoint:
         # The hosts WebFetch asked about, and what each host was asked for with a URL.
         self._fetched: set[str] = set()
         self._urls: dict[str, set[int]] = {}
+        self._clock = clock
+        self._refusals = rules.RefusalWindow()
         self._closed = False
         self._warned = False
         self._server = None if socket_path is None else UnixSocketServer(
@@ -139,6 +143,7 @@ class Checkpoint:
                 row = self._row(out.path, written)
                 if not verdict.allowed:
                     row.refusals += 1
+                    self._refusals.add(_host(out.path, out.destination), self._clock())
                     return verdict
                 if row.note is None:
                     row.named_by = row.named_by or facts.named_by
@@ -174,7 +179,9 @@ class Checkpoint:
                     row.bytes_sent = (row.bytes_sent or 0) + bytes_sent
                 if bytes_received is not None:
                     row.bytes_received = (row.bytes_received or 0) + bytes_received
-                row.refusals += refused
+                if refused:
+                    row.refusals += 1
+                    self._refusals.add(_host(path, destination), self._clock())
                 row.other_keys += other_key
             if given_urls or given_text:
                 origins = self._known()
@@ -212,8 +219,8 @@ class Checkpoint:
             self._warn("observer", exc)
 
     def close(self) -> None:
-        """Stop the socket, write the rows and drop them. Never raises. On a
-        connection of its own, since this follows the task on every way out."""
+        """Stop the socket, write the rows, ask the rules about them and drop them. Never
+        raises. On a connection of its own, since this follows the task on every way out."""
         try:
             if self._server is not None:
                 self._server.stop()
@@ -221,14 +228,34 @@ class Checkpoint:
                 self._closed = True
                 rows, self._rows = list(self._rows.values()), {}
                 self._origins = origin.Origins()
+                refusals = self._refusals.peak
             if not rows:
                 return
             if not db.database_present(self.config.db_path):
                 raise FileNotFoundError("no database")
             with db.get_db(self.config.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS) as conn:
-                store.write(conn, self.task, rows)
+                self._find(conn, store.write(conn, self.task, rows), refusals)
         except Exception as exc:  # noqa: BLE001 - recording never decides
             logger.warning("outbound_record_failed task=%s: %s", self.task.id, type(exc).__name__)
+
+    def _find(
+        self, conn: sqlite3.Connection, changes: list[store.Change], refusals: rules.Refusals,
+    ) -> None:
+        """Turn what the rules hit into findings, in the transaction of the rows, so that
+        two tasks that end together see each other's. A failure here costs the findings
+        and leaves the rows."""
+        user, now = self.task.user_id, db.iso_utc_now()
+        conn.execute("SAVEPOINT outbound_findings")
+        try:
+            sends = {hit.destination for hit in rules.unasked_sends(changes)}
+            known = store.known(conn, user, self.task.id, sends)
+            for hit in rules.evaluate(changes, known, refusals):
+                store.add_hit(conn, user, self.task.id, hit, now)
+            store.still_expected(conn, user, known, now)
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            conn.execute("ROLLBACK TO SAVEPOINT outbound_findings")
+            logger.warning("outbound_rules_failed task=%s: %s", self.task.id, type(exc).__name__)
+        conn.execute("RELEASE SAVEPOINT outbound_findings")
 
     def _facts(self, out: Outgoing) -> Facts:
         origins = self._known()
@@ -369,6 +396,11 @@ def _written(path: str, destination: str, port: int) -> str:
     if not name:
         raise ValueError("no destination")
     return name[:client.MAX_DESTINATION_CHARS]
+
+
+def _host(path: str, destination: str) -> str:
+    """What a refusal counts as a host: without a port, and of a mail its server's name."""
+    return normal_host(destination.rpartition("@")[2] if path == "mail" else destination)
 
 
 def _checked(message: dict[str, Any], fields: dict[str, type]) -> dict[str, Any]:

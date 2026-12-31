@@ -11,13 +11,14 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable
-from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field, fields, replace
+from typing import TYPE_CHECKING, Any
 
 from istota import db
 
 if TYPE_CHECKING:
     from istota.db import Task
+    from istota.outbound.rules import Hit
 
 #: Per task and path. Further ones add to one row, so a loop over random subdomains
 #: cannot fill the database.
@@ -27,6 +28,14 @@ MAX_DESTINATIONS = 200
 ANY = "*"
 NOTE_CUT = "cut"
 NOTE_INCOMPLETE = "incomplete"
+
+#: What a finding can be. Only the first is waiting for an admin.
+OPEN = "open"
+EXPECTED = "expected"
+REAL = "real"
+STATES = (OPEN, EXPECTED, REAL)
+#: The newest of the tasks that hit, in a finding.
+MAX_TASK_IDS = 20
 
 
 @dataclass
@@ -51,11 +60,24 @@ class Row:
     last_seen: str = ""
 
 
-def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> None:
-    """Add ``rows`` to the task's record. An earlier attempt's rows are added to."""
+@dataclass(frozen=True)
+class Change:
+    """What the table held for a path and destination, and what it holds now."""
+
+    before: Row | None
+    after: Row
+
+
+def _lock_for_writing(conn: sqlite3.Connection) -> None:
+    """For what reads before it writes, so that nobody else writes in between."""
     if not conn.in_transaction:
-        # The merge below reads before it writes.
         conn.execute("BEGIN IMMEDIATE")
+
+
+def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> list[Change]:
+    """Add ``rows`` to the task's record. An earlier attempt's rows are added to."""
+    _lock_for_writing(conn)
+    changes: dict[tuple[str, str, str | None], Change] = {}
     job = None
     if task.scheduled_job_id is not None:
         found = conn.execute(
@@ -68,7 +90,7 @@ def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> None:
             row = replace(row, destination=ANY, note=NOTE_CUT, named_by=None, read_first=[])
             stored = _stored(conn, task.id, row)
         checks = dict(row.checks)
-        for name, failed in (json.loads(stored["checks"]) if stored else {}).items():
+        for name, failed in (stored.checks if stored else {}).items():
             checks[name] = checks.get(name, 0) + failed
         conn.execute(
             """
@@ -98,6 +120,12 @@ def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> None:
                 row.refusals, row.other_keys, row.first_seen, row.last_seen,
             ),
         )
+        written = _stored(conn, task.id, row)
+        if written is not None:
+            key = (row.path, row.destination, row.note)
+            # Several rows can end in the one for what is past the cap.
+            changes[key] = Change(changes[key].before if key in changes else stored, written)
+    return list(changes.values())
 
 
 def named(conn: sqlite3.Connection, task_id: int) -> dict[str, str]:
@@ -109,12 +137,19 @@ def named(conn: sqlite3.Connection, task_id: int) -> dict[str, str]:
     return {destination: named_by for destination, named_by in rows}
 
 
-def _stored(conn: sqlite3.Connection, task_id: int, row: Row) -> sqlite3.Row | None:
-    return conn.execute(
-        "SELECT checks FROM task_traffic WHERE task_id = ? AND path = ? AND destination = ? "
-        "AND COALESCE(note, '') = ?",
+def _stored(conn: sqlite3.Connection, task_id: int, row: Row) -> Row | None:
+    names = [column.name for column in fields(Row)]
+    found = conn.execute(
+        f"SELECT {', '.join(names)} FROM task_traffic WHERE task_id = ? AND path = ? "
+        "AND destination = ? AND COALESCE(note, '') = ?",
         (task_id, row.path, row.destination, row.note or ""),
     ).fetchone()
+    if found is None:
+        return None
+    values = dict(zip(names, found))
+    values["read_first"] = json.loads(values["read_first"])
+    values["checks"] = json.loads(values["checks"])
+    return Row(**values)
 
 
 def _is_full(conn: sqlite3.Connection, task_id: int, path: str) -> bool:
@@ -123,6 +158,154 @@ def _is_full(conn: sqlite3.Connection, task_id: int, path: str) -> bool:
         (task_id, path),
     ).fetchone()
     return count >= MAX_DESTINATIONS
+
+
+# --- findings ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Finding:
+    id: int
+    rule: str
+    user_id: str
+    path: str
+    destination: str
+    task_ids: list[int]              # the newest first
+    hits: int
+    evidence: dict[str, Any]
+    state: str
+    reason: str | None
+    closed_by: str | None
+    closed_at: str | None
+    first_seen: str
+    last_seen: str
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What came of an admin's answer. Not ``done``: ``finding`` is what stands in the
+    way, or None when there is no such finding any more."""
+
+    done: bool
+    finding: Finding | None
+
+
+def known(
+    conn: sqlite3.Connection, user_id: str, task_id: int, destinations: Iterable[str],
+) -> frozenset[str]:
+    """Those of ``destinations`` that the user named in another task, or that an admin
+    closed a finding about as expected. Another visit alone makes none known: a hostile
+    page could clear the way for its own next one."""
+    return frozenset(name for [name] in conn.execute(
+        """
+        SELECT asked.value FROM json_each(?) AS asked
+        WHERE EXISTS (
+            SELECT 1 FROM task_traffic WHERE user_id = ? AND destination = asked.value
+            AND named_by = 'user' AND task_id != ?
+        ) OR EXISTS (
+            SELECT 1 FROM traffic_findings WHERE user_id = ? AND destination = asked.value
+            AND state = 'expected'
+        )
+        """,
+        (json.dumps(list(destinations)), user_id, task_id, user_id),
+    ))
+
+
+def still_expected(
+    conn: sqlite3.Connection, user_id: str, destinations: Iterable[str], now: str,
+) -> None:
+    """Something was sent there again. That keeps the findings closed as expected, which
+    is all that makes the destination known once the user's own naming has been pruned."""
+    conn.execute(
+        "UPDATE traffic_findings SET last_seen = MAX(last_seen, ?) WHERE user_id = ? "
+        "AND state = 'expected' AND destination IN (SELECT value FROM json_each(?))",
+        (now, user_id, json.dumps(list(destinations))),
+    )
+
+
+def add_hit(conn: sqlite3.Connection, user_id: str, task_id: int, hit: Hit, now: str) -> None:
+    """Add to the open or real finding with the hit's rule, user, path and destination,
+    or open one."""
+    _lock_for_writing(conn)
+    live = _live(conn, hit.rule, user_id, hit.path, hit.destination)
+    evidence = json.dumps(hit.evidence, sort_keys=True)
+    if live is None:
+        conn.execute(
+            "INSERT INTO traffic_findings (rule, user_id, path, destination, task_ids, evidence, "
+            "first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (hit.rule, user_id, hit.path, hit.destination, json.dumps([task_id]), evidence, now, now),
+        )
+        return
+    tasks = [task_id, *(earlier for earlier in live.task_ids if earlier != task_id)]
+    conn.execute(
+        "UPDATE traffic_findings SET hits = hits + 1, task_ids = ?, evidence = ?, "
+        "last_seen = MAX(last_seen, ?) WHERE id = ?",
+        (json.dumps(tasks[:MAX_TASK_IDS]), evidence, now, live.id),
+    )
+
+
+def finding(conn: sqlite3.Connection, finding_id: int) -> Finding | None:
+    return _finding(conn.execute(f"{_SELECT_FINDING} WHERE id = ?", (finding_id,)))
+
+
+def set_state(
+    conn: sqlite3.Connection, finding_id: int, state: str, *, admin: str, reason: str = "",
+) -> Decision:
+    """Close a finding as expected or real, or open a closed one again, which forgets who
+    closed it and why. ``reason`` is the caller's to check.
+
+    Only an open finding can be closed. When two admins answer at once, the first answer
+    stands: the same one again is done and changes nothing, another one is refused with
+    the finding as it is now. An expected finding stays closed while a live one with the
+    same rule, user, path and destination exists, and that one is what the caller gets.
+    """
+    if state not in STATES:
+        raise ValueError("no such state")
+    _lock_for_writing(conn)
+    current = finding(conn, finding_id)
+    if current is None or current.state == state:
+        return Decision(current is not None, current)
+    if state == OPEN:
+        live = _live(conn, current.rule, current.user_id, current.path, current.destination)
+        if live is not None and live.id != finding_id:
+            return Decision(False, live)
+        closing: tuple[str | None, ...] = (None, None, None)
+    elif current.state != OPEN:
+        return Decision(False, current)
+    else:
+        closing = (reason or None, admin, db.iso_utc_now())
+    conn.execute(
+        "UPDATE traffic_findings SET state = ?, reason = ?, closed_by = ?, closed_at = ? WHERE id = ?",
+        (state, *closing, finding_id),
+    )
+    return Decision(True, finding(conn, finding_id))
+
+
+_FINDING_COLUMNS = [column.name for column in fields(Finding)]
+_SELECT_FINDING = f"SELECT {', '.join(_FINDING_COLUMNS)} FROM traffic_findings"
+
+
+def _live(
+    conn: sqlite3.Connection, rule: str, user_id: str, path: str, destination: str,
+) -> Finding | None:
+    """The open or real finding of the four, of which there is never a second."""
+    return _finding(conn.execute(
+        f"{_SELECT_FINDING} WHERE rule = ? AND user_id = ? AND path = ? AND destination = ? "
+        "AND state != 'expected'", (rule, user_id, path, destination),
+    ))
+
+
+def _finding(cursor: sqlite3.Cursor) -> Finding | None:
+    found = cursor.fetchone()
+    if found is None:
+        return None
+    values = dict(zip(_FINDING_COLUMNS, found))
+    values["task_ids"] = json.loads(values["task_ids"])
+    values["evidence"] = json.loads(values["evidence"])
+    return Finding(**values)
+
+
+# --- both tables ----------------------------------------------------------------
 
 
 def prune(conn: sqlite3.Connection, retention_days: int) -> int:
