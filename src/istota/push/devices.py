@@ -30,7 +30,6 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -42,6 +41,7 @@ if TYPE_CHECKING:
 from istota.db import iso_utc_now
 from istota.push.envelope import b64url_decode
 from istota.lib.atomic_write import write_bytes_atomic
+from istota.lib.sqlite_util import savepoint
 
 logger = logging.getLogger(__name__)
 
@@ -120,24 +120,6 @@ def remove_relay_capability(directory: Path, ref: str | None) -> None:
         (Path(directory) / ref).unlink(missing_ok=True)
     except OSError as exc:
         logger.warning("Push relay credential removal failed: %s", type(exc).__name__)
-
-
-@contextmanager
-def _savepoint(conn: sqlite3.Connection, name: str):
-    """One savepoint, so the statements inside are atomic within the caller's transaction too."""
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
-    conn.execute(f"SAVEPOINT {name}")
-    try:
-        yield
-    except BaseException:
-        try:
-            conn.execute(f"ROLLBACK TO {name}")
-            conn.execute(f"RELEASE {name}")
-        except sqlite3.Error:
-            pass
-        raise
-    conn.execute(f"RELEASE {name}")
 
 
 class RegistrationRefused(Exception):
@@ -438,7 +420,7 @@ def delete_device(conn: sqlite3.Connection, device_id: int, user_id: str, *, cre
     is deleted from `credentials_dir` instead.
     """
     try:
-        with _savepoint(conn, "delete_push_device"):
+        with savepoint(conn, "delete_push_device"):
             removed = conn.execute(
                 "DELETE FROM push_devices WHERE id = ? AND user_id = ? AND (? IS NULL OR created_at = ?)"
                 " RETURNING relay_route_id, relay_credential_ref, relay_url",
@@ -457,7 +439,7 @@ def delete_session_devices(conn: sqlite3.Connection, user_id: str, session_id: s
     """A logout's registrations, their relay routes queued in the same savepoint; errors propagate."""
     if not session_id:
         return
-    with _savepoint(conn, "delete_session_push_devices"):
+    with savepoint(conn, "delete_session_push_devices"):
         removed = conn.execute(
             "DELETE FROM push_devices WHERE user_id = ? AND auth_session_id = ?"
             " RETURNING relay_route_id, relay_credential_ref, relay_url",
@@ -470,7 +452,7 @@ def delete_session_devices(conn: sqlite3.Connection, user_id: str, session_id: s
 def delete_user_devices(conn: sqlite3.Connection, user_id: str, *,
                         credentials_dir: Path | None = None) -> None:
     """Every registration of a removed user, their relay routes queued in the same savepoint; errors propagate."""
-    with _savepoint(conn, "delete_user_push_devices"):
+    with savepoint(conn, "delete_user_push_devices"):
         removed = conn.execute(
             "DELETE FROM push_devices WHERE user_id = ?"
             " RETURNING relay_route_id, relay_credential_ref, relay_url",

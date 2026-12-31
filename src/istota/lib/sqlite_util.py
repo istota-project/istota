@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Iterator
 from urllib.parse import quote
 
-__all__ = ["add_columns", "connect", "connect_read_only", "is_locked_error", "is_read_only_error", "open_db", "schema_is_current"]
+__all__ = ["add_columns", "connect", "connect_read_only", "is_locked_error", "is_read_only_error", "open_db", "savepoint", "schema_is_current"]
 
 
 def connect(
@@ -275,6 +275,29 @@ def open_db(
         raise
     finally:
         conn.close()
+
+
+@contextmanager
+def savepoint(conn: sqlite3.Connection, name: str) -> Iterator[None]:
+    """One savepoint, so the statements inside are atomic within the caller's transaction too.
+
+    With no transaction open it begins one, and the commit stays the caller's:
+    a bare ``SAVEPOINT`` would commit on its own ``RELEASE``, and would read
+    before it holds the write lock. ``name`` goes into the SQL as it is.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    conn.execute(f"SAVEPOINT {name}")
+    try:
+        yield
+    except BaseException:
+        try:
+            conn.execute(f"ROLLBACK TO {name}")
+            conn.execute(f"RELEASE {name}")
+        except sqlite3.Error:
+            pass
+        raise
+    conn.execute(f"RELEASE {name}")
 
 
 def is_locked_error(exc: BaseException) -> bool:
