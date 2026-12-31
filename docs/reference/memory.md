@@ -57,7 +57,7 @@ The notes of a room that was ever shared, group notebooks, and passages recalled
 | Kind | What is loaded |
 |---|---|
 | `USER.md`, room notes, group notebooks | The whole file |
-| Facts | Those about you, and those whose person or thing is named in the request. Up to [`max_knowledge_facts`](configuration/core.md#top-level-settings), 50. Facts about you are never cut, so there can be more, and then none about others. Decisions, interests, purchases and other events only when they are named |
+| Facts | Always: [the lasting ones about you](#which-facts-are-loaded). Of the others, those that share a word with the request, best first, up to [`max_knowledge_facts`](configuration/core.md#top-level-settings), 50, in all. At least half of that number is kept for them, so there can be more than 50 |
 | Dated memories | Yours, of the last [`auto_load_dated_days`](configuration/memory-and-skills.md#sleep_cycle), 3. Older ones, and all those of rooms, only when the bot searches |
 | Recalled passages | None, unless the operator turned on [`auto_recall`](configuration/memory-and-skills.md#memory_search) |
 | Playbooks | The three that fit best, if they are on |
@@ -119,7 +119,27 @@ A pin ends at the next `## ` heading, so use `### ` inside. A `### ` heading of 
 | Stays and visits | Staying in, visiting | Kept beside the lasting ones |
 | Everything else | Allergies, family, languages, tools, status notes | Several at a time |
 
-A fact that ended is no longer loaded into prompts, but is kept. The bot finds it when it looks at the history of a person or thing. A deleted fact is gone from there too.
+A fact that ended is loaded only as one that is no longer true, and is kept. The bot finds it when it looks at the history of a person or thing. A deleted fact is gone from there too.
+
+### Which facts are loaded
+
+Lasting facts about you are in every request that gets your memory: home, employer, role, family, allergies, conditions, languages, where you were born and grew up, citizenship, preferences, and where you are staying or visiting. A stay that nobody mentioned for 30 days, or a visit for 14, is no longer one of them.
+
+Every other fact has to share a word with your request, in the person or thing it is about or in what it says. Case and accents make no difference, and small English words such as "the" do not count. A word that few facts have counts for more. Of two that fit as well, the one said more recently comes first.
+
+Each fact is shown to the bot with its number and its dates:
+
+```
+- [#12] alice lives_in warsaw (since 2026-12-01, confirmed 2026-12-20)
+- [#31] bob lives_in lisbon (until 2027-03-01, confirmed 2026-11-02)
+- [#58] bob lives_in porto (from 2027-03-01, confirmed 2026-12-14)
+```
+
+`confirmed` is the day the fact was last said. `unconfirmed` is added when that was long ago: 14 to 120 days for things that change, such as projects and status notes, and 180 for most others. A lasting fact, such as your home, never gets it.
+
+The bot is told that what you say now comes first, then the fact confirmed last, then older passages. It is also told how many stored facts it does not see. Up to five facts that ended in the last 180 days are listed as no longer true, with what replaced them, when your request or a recalled passage mentions them.
+
+### How facts change
 
 The same fact is stored once, with the date it was last said. What happens to a fact that is only close to a stored one depends on who writes it:
 

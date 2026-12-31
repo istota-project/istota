@@ -41,14 +41,17 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from istota.lib.date_parse import parse_loose_date
 from istota.lib.sqlite_util import add_columns, savepoint
+from istota.lib.text_match import fold_text
 
 logger = logging.getLogger("istota.knowledge_graph")
 
@@ -63,28 +66,12 @@ TEMPORARY_PREDICATES = frozenset({
     "visiting",
 })
 
-# ISSUE-109 — predicates describing time-bound decisions, interests, and
-# one-off events rather than durable identity attributes.
-#
-# Lever 2 (load gate, select_relevant_facts): user-subject facts with these
-# predicates are NOT auto-loaded as always-on "identity"; they go through the
-# prompt-relevance gate like any third-party fact, so a shopping decision only
-# surfaces when the current task is actually about it.
-EPHEMERAL_PREDICATES = frozenset({
-    "decided",
-    "interested_in",
-    "completed",
-    "acquired",
-    "disposed_of",
-    "traveled_to",
-})
-
-# Lever 1 (write/aging, write_fact): a subset that names a point-in-time event.
-# When the caller supplies no valid_until and the fact isn't temporary, stamp a
-# default expiry so the event ages out of the current-fact view automatically.
-# `decided` is deliberately excluded — durable decisions (lifestyle, direction,
-# policy) legitimately persist, and the extractor prompt sets valid_until
-# case-by-case for the short-lived ones.
+# Predicates that name a point-in-time event (ISSUE-109). When the caller
+# supplies no valid_until and the fact isn't temporary, stamp a default expiry
+# so the event ages out of the current-fact view automatically. `decided` is
+# deliberately excluded — durable decisions (lifestyle, direction, policy)
+# legitimately persist, and the extractor prompt sets valid_until case-by-case
+# for the short-lived ones.
 AUTO_EXPIRE_PREDICATES = frozenset({
     "interested_in",
     "completed",
@@ -113,7 +100,8 @@ REVIEW_AFTER_DAYS = {
 }
 DEFAULT_REVIEW_AFTER_DAYS = 180
 
-# Lasting attributes of a person. Never due for review, unless named above.
+# Lasting attributes of a person. The user's own load into every prompt with
+# personal memory, until due for review, which they are only if named above.
 CORE_PREDICATES = frozenset({
     "lives_in",
     "works_at",
@@ -130,6 +118,22 @@ CORE_PREDICATES = frozenset({
     "visiting",
 })
 
+# English words of three letters or more that say nothing about a subject.
+# `will` and `may` are left out, being names too; a common word in another
+# language counts for little through its frequency.
+_FUNCTION_WORDS = frozenset("""
+    about after all also and any are been before being but can could did does
+    doing don for from had has have her here him his how into its just let like
+    more not now our out over please she should some than that the their them
+    then there these they this those too was were what when where which while
+    who why with would you your
+""".split())
+
+# The "No longer true" list of a prompt: how many facts, and how long after
+# their end one is still listed.
+MAX_ENDED_FACTS = 5
+ENDED_FACT_DAYS = 180
+
 # Word-level Jaccard score at or above which two objects of one subject and
 # predicate are reported as similar. Module level so that the tests can pin it:
 # some are built on object pairs that straddle this value.
@@ -139,7 +143,12 @@ SIMILAR_OBJECT_THRESHOLD = 0.6
 # to its single `?`. Every reader and writer of "current" uses it, so none can
 # drift the way the counter (ISSUE-472), `invalidate_fact` (ISSUE-1080) and
 # supersession (ISSUE-1081) did by asking `valid_until IS NULL` alone.
-CURRENT_FACT_SQL = "(valid_until IS NULL OR valid_until > ?)"
+# A fact whose start is still ahead is current. One replaced before it began,
+# and so left with no day on which it holds, is not.
+CURRENT_FACT_SQL = (
+    "(valid_until IS NULL OR (valid_until > ? AND NOT "
+    "COALESCE(superseded_by IS NOT NULL AND date(valid_from) >= valid_until, 0)))"
+)
 
 # When a fact was last confirmed; one never confirmed counts from its creation.
 CONFIRMED_SQL = "COALESCE(last_confirmed_at, created_at)"
@@ -1259,10 +1268,35 @@ def get_fact_count(conn: sqlite3.Connection, user_id: str) -> dict:
     }
 
 
-def _tokenize(text: str) -> set[str]:
-    """Extract lowercase word tokens from text, splitting on non-alphanumeric."""
-    import re
-    return set(re.findall(r"[a-z0-9]+(?:_[a-z0-9]+)*", text.lower()))
+def _match_tokens(text: str) -> set[str]:
+    """The words of a request or a fact that one is matched to the other by."""
+    return {
+        word for word in re.findall(r"\w+", fold_text(text))
+        if (len(word) >= 3 or any(c.isdigit() for c in word)) and word not in _FUNCTION_WORDS
+    }
+
+
+def _best_matches(
+    facts: Sequence[KnowledgeFact], request: str, pool: Sequence[KnowledgeFact],
+) -> list[KnowledgeFact]:
+    """The facts that share a word with the request, best first.
+
+    Compared with the subject and the object, not the predicate. A shared word
+    counts for more the fewer facts of `pool` have it. A tie goes to the more
+    recently confirmed fact.
+    """
+    wanted = _match_tokens(request)
+    if not wanted:
+        return []
+    shared = {f.id: wanted & _match_tokens(f"{f.subject} {f.object}") for f in pool}
+    counts = Counter(word for words in shared.values() for word in words)
+    scored = []
+    for fact in facts:
+        if words := shared[fact.id]:
+            score = math.fsum(math.log(1 + len(pool) / counts[word]) for word in words)
+            scored.append((score, fact.last_confirmed_at or fact.created_at or "", fact.id, fact))
+    scored.sort(key=lambda row: row[:3], reverse=True)
+    return [row[-1] for row in scored]
 
 
 def select_relevant_facts(
@@ -1271,85 +1305,163 @@ def select_relevant_facts(
     user_id: str,
     max_facts: int = 0,
 ) -> list[KnowledgeFact]:
-    """Filter facts to those relevant to the prompt.
+    """The facts a prompt loads: the user's core facts, then the best matches.
 
-    Always includes durable facts where the subject matches user_id (identity
-    facts). User-subject facts whose predicate is in EPHEMERAL_PREDICATES
-    (decisions, interests, one-off events — ISSUE-109) are demoted out of the
-    always-on tier: they're included only if they match the prompt, like any
-    third-party fact. Remaining facts are included if their subject or object
-    appears as a token in the prompt text.
-
-    When `max_facts > 0`, identity facts are kept whole — they are anchors and
-    truncating them silently is the worst outcome. Up to `max_facts // 2`
-    slots are reserved for identity facts when filling alongside matched
-    facts; if identity alone exceeds the cap, identity wins and matched
-    facts are dropped. Within matched, sort by `updated_at` desc so the most
-    recently changed facts surface first; ties broken by `created_at` desc.
+    Core facts are the user's own under `CORE_PREDICATES`, unless due for
+    review. They are never cut. Every other fact has to share a word with the
+    request, and gets the places the core leaves, at least half of
+    `max_facts`. `max_facts <= 0` is no limit.
     """
-    if not facts:
-        return []
-
-    prompt_tokens = _tokenize(prompt)
-    user_id_lower = user_id.lower()
-
-    identity: list[KnowledgeFact] = []
-    matched: list[KnowledgeFact] = []
-
-    for fact in facts:
-        if fact.subject == user_id_lower and fact.predicate not in EPHEMERAL_PREDICATES:
-            identity.append(fact)
-            continue
-
-        # Ephemeral user-subject facts and all third-party facts must earn
-        # their place: included only if subject or object tokens appear in the
-        # prompt.
-        subject_tokens = _tokenize(fact.subject)
-        object_tokens = _tokenize(fact.object)
-
-        if subject_tokens & prompt_tokens or object_tokens & prompt_tokens:
-            matched.append(fact)
-
-    if max_facts <= 0:
-        return identity + matched
-
-    # Identity is sacred — never truncate it. If identity alone exceeds the
-    # cap, return identity in full and drop everything else; the user's KG
-    # state is over-budget and should be audited rather than silently clipped.
-    if len(identity) >= max_facts:
-        if matched:
+    today = date.today().isoformat()
+    owner = _normalize(user_id)
+    core = [
+        f for f in facts
+        if f.subject == owner and f.predicate in CORE_PREDICATES and not review_due(f, today)
+    ]
+    core_ids = {f.id for f in core}
+    matched = _best_matches([f for f in facts if f.id not in core_ids], prompt, facts)
+    if max_facts > 0:
+        places = max(max_facts - len(core), max_facts // 2)
+        if len(matched) > places:
             logger.debug(
-                "KG facts truncated from prompt: %d matched dropped (identity at cap)",
-                len(matched),
+                "KG facts truncated from prompt: %d matched dropped (cap=%d)",
+                len(matched) - places, max_facts,
             )
-        return identity
+        matched = matched[:places]
+    return core + matched
 
-    # Otherwise, reserve up to half the cap for identity but use what's
-    # actually there, and fill the rest with matched facts sorted by recency.
-    matched.sort(
-        key=lambda f: (f.updated_at or "", f.created_at or ""),
-        reverse=True,
+
+def _flat(value: object) -> str:
+    """A stored value on one line. Its text can be a stranger's, and rows from
+    earlier releases keep the line breaks they were given."""
+    return " ".join(str(value or "").split())
+
+
+def _fact_line(fact: KnowledgeFact, today: str) -> str:
+    notes = []
+    start, end = _iso_day(fact.valid_from), _iso_day(fact.valid_until)
+    if fact.valid_from:
+        notes.append(f"{'from' if start and start > today else 'since'} {start or _flat(fact.valid_from)}")
+    if fact.valid_until:
+        notes.append(f"until {end or _flat(fact.valid_until)}")
+    if confirmed := confirmed_day(fact):
+        notes.append(f"confirmed {confirmed}")
+    if review_due(fact, today):
+        notes.append("unconfirmed")
+    line = f"- [#{fact.id}] {_flat(fact.subject)} {_flat(fact.predicate)} {_flat(fact.object)}"
+    if notes:
+        line += f" ({', '.join(notes)})"
+    return line + " [temporary]" if fact.temporary else line
+
+
+def format_facts_for_prompt(facts: Sequence[KnowledgeFact], today: str | None = None) -> str:
+    """One line per fact, the same for every reader.
+
+    `unconfirmed` marks a fact due for review.
+    """
+    today = today or date.today().isoformat()
+    return "\n".join(_fact_line(f, today) for f in facts)
+
+
+def ended_facts(conn: sqlite3.Connection, user_id: str, since: str) -> list[KnowledgeFact]:
+    """Facts that somebody ended or replaced since that day, latest first.
+
+    Not the ones that ran out by themselves or were stored as history, and
+    not a statement that is current again.
+    """
+    today = date.today().isoformat()
+    rows = conn.execute(
+        "SELECT * FROM knowledge_facts "
+        "WHERE user_id = ? AND valid_until >= ? AND valid_until <= ? "
+        "AND (superseded_by IS NOT NULL OR id IN ("
+        "SELECT fact_id FROM knowledge_facts_audit "
+        "WHERE user_id = ? AND op IN ('invalidate', 'supersede'))) "
+        "AND (subject, predicate, object) NOT IN ("
+        "SELECT subject, predicate, object FROM knowledge_facts "
+        f"WHERE user_id = ? AND {CURRENT_FACT_SQL}) "
+        "ORDER BY valid_until DESC, id DESC",
+        (user_id, since, today, user_id, user_id, today),
     )
-    remaining = max_facts - len(identity)
-    if len(matched) > remaining:
-        logger.debug(
-            "KG facts truncated from prompt: %d matched dropped (cap=%d)",
-            len(matched) - remaining, max_facts,
+    latest: dict[tuple[str, str, str], KnowledgeFact] = {}
+    for fact in map(_row_to_fact, rows):
+        latest.setdefault((fact.subject, fact.predicate, fact.object), fact)
+    return list(latest.values())
+
+
+def _holds_instead(
+    conn: sqlite3.Connection, fact: KnowledgeFact, today: str,
+) -> KnowledgeFact | None:
+    """The fact that holds in this one's place, through later replacements."""
+    seen: set[int] = set()
+    while (next_id := fact.superseded_by) is not None and next_id not in seen:
+        seen.add(next_id)
+        successor = get_user_fact(conn, fact.user_id, next_id)
+        if successor is None:
+            return None
+        if _open_on(successor.valid_until, today):
+            started = (_iso_day(successor.valid_from) or "") <= today
+            return successor if started else None
+        fact = successor
+    return None
+
+
+def _ended_line(conn: sqlite3.Connection, fact: KnowledgeFact, today: str) -> str:
+    ended = _iso_day(fact.valid_until) or _flat(fact.valid_until)
+    line = f"- {_flat(fact.subject)} {_flat(fact.predicate)} {_flat(fact.object)}, ended {ended}"
+    now = _holds_instead(conn, fact, today)
+    if now is None:
+        return line
+    subject = "" if now.subject == fact.subject else f"{_flat(now.subject)} "
+    return f"{line}, now: {subject}{_flat(now.predicate)} {_flat(now.object)}"
+
+
+def known_facts_block(
+    conn: sqlite3.Connection,
+    user_id: str,
+    request: str,
+    *,
+    max_facts: int,
+    recalled: str | None = None,
+    can_edit: bool = True,
+) -> str | None:
+    """The body of a prompt's `## Known facts`, or None with nothing stored.
+
+    The order is rules, core, matched, ended, since a prompt over its memory
+    cap loses the end first. `recalled` is the text of the passages in the
+    same prompt: an ended fact whose object they mention is listed after those
+    the request names. `can_edit` is whether the task has the `memory_search` CLI.
+    """
+    today = date.today()
+    current = get_current_facts(conn, user_id)
+    shown = select_relevant_facts(current, request, user_id, max_facts)
+    over = ended_facts(conn, user_id, (today - timedelta(days=ENDED_FACT_DAYS)).isoformat())
+    ended = _best_matches(over, request, over)
+    if recalled:
+        told = _match_tokens(recalled)
+        named = {f.id for f in ended}
+        ended += [
+            f for f in over
+            if f.id not in named and (words := _match_tokens(f.object)) and words <= told
+        ]
+    ended = ended[:MAX_ENDED_FACTS]
+
+    rules = []
+    if shown or ended:
+        rules.append(
+            "What the user says now comes first, then the most recently confirmed fact, "
+            "then recalled passages."
         )
-    return identity + matched[:remaining]
-
-
-def format_facts_for_prompt(facts: list[KnowledgeFact], *, with_ids: bool = False) -> str:
-    """Format facts as a prompt section."""
-    if not facts:
-        return ""
-    lines = []
-    for f in facts:
-        line = f"- [#{f.id}] " if with_ids else "- "
-        line += f"{f.subject} {f.predicate} {f.object}"
-        if f.valid_from:
-            line += f" (since {f.valid_from})"
-        if f.temporary:
-            line += " [temporary]"
-        lines.append(line)
-    return "\n".join(lines)
+    if shown and can_edit:
+        rules.append("If the user contradicts a fact below, correct it by its id.")
+    if hidden := len(current) - len(shown):
+        one = hidden == 1
+        rules.append(
+            f"{hidden} stored {'fact is' if one else 'facts are'} not shown here"
+            + (f"; `istota-skill memory_search facts` lists {'it' if one else 'them'}." if can_edit else ".")
+        )
+    parts = [" ".join(rules), format_facts_for_prompt(shown, today.isoformat())]
+    if ended:
+        parts.append("No longer true, whatever an older passage says:\n" + "\n".join(
+            _ended_line(conn, f, today.isoformat()) for f in ended
+        ))
+    return "\n\n".join(part for part in parts if part) or None

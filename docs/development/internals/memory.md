@@ -26,7 +26,7 @@ src/istota/memory/
 During prompt assembly (see [executor](executor.md)) it injects memory in this fixed order:
 
 1. **User memory** (USER.md) — `read_user_memory_v2(config, user_id)` from `storage.py`. Auto-loaded into every interactive prompt, skipped for briefings.
-2. **Knowledge graph facts**: `select_relevant_facts()` returns identity facts (subject == user_id) plus any fact whose subject or object appears in the prompt. User-subject facts whose predicate is *ephemeral* (`decided`, `interested_in`, `completed`, `acquired`, `disposed_of`, `traveled_to`) are **not** auto-loaded as always-on identity — they pass through the same prompt-relevance gate as third-party facts, so a one-off shopping decision only surfaces when the current task is about it. Capped by `max_knowledge_facts`. Skipped for briefings.
+2. **Knowledge graph facts**: `known_facts_block()` writes the section's body: rules, core facts, matched facts, facts that are no longer true. See [What a prompt loads](#what-a-prompt-loads). Skipped for briefings.
 3. **Group memory** (GROUP.md) — `read_group_memory(config, group_id)` for each group the task resolves to, under a heading per group and fenced, since several members write it. Skipped for briefings and for a task with public web reach.
 4. **Channel memory** (CHANNEL.md) — `read_channel_memory(config, conversation_token)` when a token is set.
 5. **Dated memories**: `read_dated_memories()` reads the last `auto_load_dated_days` files from `memories/YYYY-MM-DD.md`. Skipped for briefings.
@@ -271,10 +271,27 @@ The child copies the vectors whose row exists into a new table of the same defin
    - Everything else is multi-valued and coexists.
 
    See [Writing a fact](#writing-a-fact) for the rules.
-2. **Executor read path.** `select_relevant_facts()` filters by relevance to the prompt and `format_facts_for_prompt()` renders them into the prompt's "Known facts" section.
+2. **Executor read path.** `known_facts_block()` fills the prompt's "Known facts" section. See [What a prompt loads](#what-a-prompt-loads).
 3. **Curation prompt.** `_load_kg_facts_text()` includes current facts in the USER.md curation prompt so that the model does not repeat them in `USER.md`.
 
 The graph stores temporal validity in dedicated columns and not in the object string. `invalidate_fact()` sets `valid_until`, today by default, and takes the replacing fact's id and a reason for the audit row; `delete_fact()` is a hard delete.
+
+### What a prompt loads
+
+`select_relevant_facts()` returns two tiers:
+
+- **Core**: the user's own facts under `CORE_PREDICATES` that `review_due()` does not name. Never cut.
+- **Matched**: every other fact that shares a word with the request. They get `max(max_knowledge_facts - core, max_knowledge_facts // 2)` places.
+
+`_match_tokens()` takes the words of the request, and of a fact's subject and object. Case and accents are folded, and a word needs three characters or a digit. A fact's score is the sum over the shared words of `log(1 + facts / facts with that word)`, so the short English list `_FUNCTION_WORDS` is all the tree needs in the way of stopwords. A tie goes to the more recently confirmed fact.
+
+`format_facts_for_prompt()` prints one line per fact, with its id, dates and confirmation day. The prompt, the nightly pass, the curation prompt and `!memory facts` all use it. Each field is put on one line first, since a fact's text can come from somebody else's mail and rows from older releases may hold line breaks.
+
+`ended_facts()` returns what somebody ended or replaced since a day. It leaves out facts that ran out by themselves and statements that are current again. The block lists up to `MAX_ENDED_FACTS` (5) from the last `ENDED_FACT_DAYS` (180): those that match the request, then those whose object a recalled passage mentions. `now:` follows `superseded_by` to the fact that holds today, and is left out when there is none.
+
+The block's order matters to `_apply_memory_cap()`, which cuts from the end.
+
+A fact is current under `CURRENT_FACT_SQL`: no end, or an end after the day. A fact whose start is ahead is current, and its line says `from`. One replaced before it began holds on no day and is not current.
 
 ### Writing a fact
 

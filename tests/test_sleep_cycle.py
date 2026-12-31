@@ -2440,7 +2440,7 @@ class TestANightEditsFacts:
                 {"op": "confirm", "id": speaks, "source_ref": chat},
                 {"op": "end", "id": theirs + 40, "source_ref": chat},
             ], memories=f"- Alice picked up the kayak (ref:{chat})")
-            assert f"- [#{order}] alice relates_to waiting for the kayak" in prompt
+            assert f"- [#{order}] alice relates_to waiting for the kayak (confirmed " in prompt
 
             assert self._row(conn, order).valid_until == "2026-01-05"
             replaced = self._row(conn, errand)

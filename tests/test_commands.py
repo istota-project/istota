@@ -1286,8 +1286,8 @@ class TestCmdMemory:
         result = await _memory(config, "facts")
         assert "Knowledge graph" in result
         assert "2 facts" in result
-        assert "works_at" in result
-        assert "python" in result
+        assert "- [#1] alice works_at acme (confirmed " in result
+        assert "- [#2] alice knows python (confirmed " in result
 
     async def test_facts_large_set_summarizes(self, make_config):
         """Large fact sets show entity summary instead of all facts."""
@@ -1327,7 +1327,7 @@ class TestCmdMemory:
         _add_facts(config, [("alice", "works_at", "acme"), ("bob", "works_at", "globex")])
         result = await _memory(config, "facts alice")
         assert "Facts about alice" in result
-        assert "works_at" in result
+        assert f"- [#1] alice works_at acme (confirmed {date.today().isoformat()})" in result
         assert "globex" not in result
 
     async def test_facts_entity_not_found(self, make_config):

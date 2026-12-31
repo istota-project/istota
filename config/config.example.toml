@@ -69,8 +69,9 @@ temp_dir = "/tmp/istota"
 # Cap on the characters of recalled memory in one task prompt; 0 is unlimited.
 # Lowering it drops the weakest matches first.
 # max_memory_chars = 0
-# `max_knowledge_facts` caps how many knowledge-graph facts a single prompt
-# carries; 0 is unlimited.
+# `max_knowledge_facts` is how many knowledge-graph facts a prompt carries.
+# Lasting facts about the user are always loaded, and at least half the number
+# is kept for facts that match the request; 0 is unlimited.
 # max_knowledge_facts = 50
 
 # Operator opt-in flags for rough features that ship off by default.

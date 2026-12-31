@@ -34,7 +34,7 @@ istota-skill memory_search stats
 
 ## Knowledge graph (read-only)
 
-Structured facts (entity-relationship triples) extracted by the nightly sleep cycle. The current facts that matter for the task are loaded into your prompt as "Known facts." The commands below print each fact with its `id`, which the write commands take, and `confirmed`, the day it was last said.
+Structured facts (entity-relationship triples) extracted by the nightly sleep cycle. Lasting facts about the user, and those that match the request, are loaded into your prompt as "Known facts", each with its id, and that section says how many more are stored. The commands below print each fact with its `id`, which the write commands take, and `confirmed`, the day it was last said.
 
 ```bash
 # Query current facts (optionally filter by subject or predicate)

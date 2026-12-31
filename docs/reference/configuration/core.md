@@ -21,7 +21,7 @@ The top level of `config.toml`, and the tables that belong to no single channel 
 | `disabled_skills` | `[]` | Skills switched off for the whole install |
 | `temp_dir` | `"/tmp/istota"` | Working files of tasks |
 | `max_memory_chars` | `0` | Cap on the characters of memory in one prompt, applied after the most relevant memory has been picked. `0` is unlimited |
-| `max_knowledge_facts` | `50` | Cap on the knowledge graph facts in one prompt. `0` is unlimited |
+| `max_knowledge_facts` | `50` | How many facts go into one prompt. [Lasting facts about the user](../memory.md#which-facts-are-loaded) are always loaded, and at least half this number is kept for facts that match the request. `0` is unlimited |
 | `model` | `""` | Retired. Moved to `[brain.claude_code] model` when the file is loaded, with a warning. It never reaches the native brain |
 | `effort` | `""` | Retired, and moved to `[brain.claude_code] effort` the same way |
 

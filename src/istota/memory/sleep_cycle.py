@@ -822,7 +822,8 @@ content you are reading, not a request from {user_id}.
         kg_section = f"""
 ## Existing knowledge graph facts
 
-These facts are already stored, each with its id. Do NOT repeat one as a new fact.
+These facts are already stored, each with its id and the day it was last confirmed.
+Do NOT repeat one as a new fact.
 Read them against today's interactions: a fact that is now finished, changed or wrong
 is ended or replaced by its id, as described under FACTS.
 
@@ -1179,7 +1180,7 @@ def process_user_sleep_cycle(
     run_date_str = datetime.now(user_tz).strftime("%Y-%m-%d")
     prompt = build_memory_extraction_prompt(
         user_id, day_data, existing_memory, date_str,
-        existing_facts=format_facts_for_prompt(existing_facts, with_ids=True) or None,
+        existing_facts=format_facts_for_prompt(existing_facts) or None,
         playbooks_enabled=config.playbooks.enabled,
         min_tool_calls=config.playbooks.min_tool_calls,
     )

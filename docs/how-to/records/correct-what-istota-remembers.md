@@ -13,7 +13,7 @@ Do this in a private room. A shared room does not show your memory with these co
 ## See what is there
 
 1. Send `!memory user`. It shows `USER.md`, which tells the bot how to act for you.
-2. Send `!memory facts`. With more than 20 facts it lists only names. Send `!memory facts` with a name from the list, such as `!memory facts alice`.
+2. Send `!memory facts`. With more than 20 facts it lists only names. Send `!memory facts` with a name from the list, such as `!memory facts alice`. Each fact has a number and the day it was last confirmed.
 3. **Facts that ended or were replaced are in neither list, and the bot can still find them.** Ask: "Show me the history of the facts about …, ended ones included."
 4. Open Search in the web app and enter a word you want to be rid of. Look under Memory, Facts and Chats. This finds it in dated memories, notes and messages.
 
@@ -30,7 +30,7 @@ It counts from the next message on. To keep a section as you wrote it, end its h
 
 ## Correct or delete a fact
 
-Facts have no page. Tell the bot what to do, and whether to replace, end or delete it:
+Facts have no page. Tell the bot what to do, and whether to replace, end or delete it. If several facts look alike, name the number that `!memory facts` shows, such as "end fact 12".
 
 - "I like long replies in the morning now, not short ones. Correct that fact." The new one is used from the next task on, and the old one is kept as history.
 - "I no longer work at Acme. End that fact." The bot stops using it and keeps it as history.

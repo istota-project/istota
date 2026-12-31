@@ -25,7 +25,7 @@ An assignment wake adds a `## Assignment` section after the persona (its guideli
 
 1. **User memory**: `USER.md` content (skipped for briefings)
 2. **Pinned files**: the user's workspace pins, listed by reference
-3. **Knowledge graph facts**: relevance-filtered entity-relationship triples from `knowledge_facts` table, capped by `max_knowledge_facts` (skipped for briefings)
+3. **Knowledge graph facts**: the user's lasting facts, the ones that match the request, and recently ended ones that the request or a recalled passage mentions, from `known_facts_block()`, under `max_knowledge_facts` (skipped for briefings)
 4. **Group memory**: `GROUP.md` for each of the task's groups
 5. **Channel memory**: `CHANNEL.md` content (when `conversation_token` is set); fenced as other people's text in a shared room
 6. **My notes**: in a shared room, the principal's private notes about it (`config/rooms/<token>.md` in their own workspace)

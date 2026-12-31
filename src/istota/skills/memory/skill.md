@@ -9,7 +9,7 @@ egress: local
 You have three persistent memory targets for each user:
 
 - **USER.md**, behavioral instructions: how I should act, communication style, defaults, persistent preferences. Loaded automatically into your prompt as the "User memory" section.
-- **Knowledge graph**, entity-relationship triples for facts: temporal events (date-stamped) and stable factual claims (identity, family, biography, medical). Loaded automatically as the "Known facts" section.
+- **Knowledge graph**, entity-relationship triples for facts: temporal events (date-stamped) and stable factual claims (identity, family, biography, medical). The lasting ones, and those that match the request, are loaded as the "Known facts" section.
 - **Per-skill overlays**: a behavioral rule scoped to one skill, appended to that skill's own instructions whenever it loads. Only reaches the prompt when the skill does. Written by the *user*, as an ordinary file, not through this CLI. See "Per-skill overlays" below.
 
 Reading is automatic. You never need to `cat` USER.md or query the KG before writing. Write through the CLI commands below, never `echo >>`.
@@ -68,7 +68,7 @@ istota-skill memory_search add-fact alice grew_up_in Lisbon
 
 ### When a fact is wrong or over
 
-Correct it in the same turn the user says so. Get its id first, from `istota-skill memory_search facts --subject alice`.
+Correct it in the same turn the user says so. "Known facts" shows each fact with its id, as `[#12]`. For one that is not there, `istota-skill memory_search facts --subject alice` lists the ids.
 
 ```bash
 # It changed, or was wrong: store the right one and end the old one

@@ -3312,7 +3312,7 @@ class Config:
     model: str = ""  # deprecated alias for [brain.claude_code] model
     effort: str = ""  # deprecated alias for [brain.claude_code] effort
     max_memory_chars: int = 0  # cap total memory in prompts (0 = unlimited)
-    max_knowledge_facts: int = 50  # cap knowledge graph facts per prompt (0 = unlimited)
+    max_knowledge_facts: int = 50  # facts per prompt; core ones never cut, half kept for matches (0 = unlimited)
     db_path: Path = field(default_factory=lambda: Path("data/istota.db"))
     nextcloud: NextcloudConfig = field(default_factory=NextcloudConfig)
     talk: TalkConfig = field(default_factory=TalkConfig)

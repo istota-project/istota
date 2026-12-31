@@ -165,7 +165,7 @@ def _ambient(config) -> None:
     (memories / f"{today}.md").write_text(f"{DATED_SENTINEL}\n", encoding="utf-8")
     with db.get_db(config.db_path) as conn:
         ensure_table(conn)
-        add_fact(conn, "alice", "alice", "knows", FACT_SENTINEL)
+        add_fact(conn, "alice", "alice", "prefers", FACT_SENTINEL)
         db.add_pin(conn, "alice", "workspace", f"/Users/alice/{PIN_SENTINEL}.md", "Plan")
         conn.commit()
 
