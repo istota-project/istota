@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Facts from every night.** Each fact that the nightly pass finds is stored for itself: on a day with nothing else to remember, beside a fact that is badly written, and when the day's memory file cannot be written.
+- **Memory of a busy day.** The nightly pass reads something of every conversation of the day, up to about 130, and shortens the long ones. Scheduled jobs no longer take room from your conversations.
 - **Facts that fit the request.** There is always room for facts that match what you ask, however many the bot has about you. Words are compared without accents, and small words such as "to" or "the" do not count. Lasting facts about you, such as home, family and allergies, are in every request; the others, such as the tools you use, come in when they fit.
 - **Old and new facts told apart.** The bot sees when each fact began, ends and was last confirmed, and that what you say now comes first. A fact that ended lately is listed as no longer true, with what replaced it, when an old note still mentions it. `!memory facts` shows the same dates, and a number for each fact.
 - **Old notes show their age.** The bot sees the day of each older note or conversation it finds, so a plan from January is not taken for today's. The day stays right after a note is changed or the search index is rebuilt, and notes that had the day of a rebuild get their own back.

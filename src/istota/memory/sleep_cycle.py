@@ -6,7 +6,7 @@ import os
 import stat
 import re
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -59,7 +59,7 @@ logger = logging.getLogger("istota.sleep_cycle")
 MAX_DAY_DATA_CHARS = 50000
 
 # Minimum per-task budget to avoid tiny fragments
-_MIN_TASK_BUDGET = 500
+_MIN_TASK_BUDGET = 300
 
 # Source types where the user wrote the turn, which get the interactive budget
 # and framing; everything else is bot output.
@@ -553,51 +553,76 @@ def _task_timestamp(created_at: str | None, tz: ZoneInfo) -> str:
     return parsed.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
+def _fair_share(sizes: list[int], budget: int) -> int:
+    """The most characters one text may take so that all of them fit.
+
+    A text shorter than an even share leaves the rest of it to the longer ones.
+    """
+    left = budget
+    for position, size in enumerate(sorted(sizes)):
+        share = left // (len(sizes) - position)
+        if size > share:
+            return share
+        left -= size
+    return max(sizes, default=0)
+
+
+def _format_task(task, speaker: str, tz: ZoneInfo, share: int | None = None) -> str:
+    """One task of a day, in at most ``share`` characters.
+
+    The words come first: the tool list gets a quarter, and what the prompt
+    does not use goes to the result. A share under `_MIN_TASK_BUDGET` is raised
+    to it, and the section's own cut then drops whole tasks.
+    """
+    head = (
+        f"{_task_mark(task.id)}{task.source_type}, "
+        f"{_task_timestamp(task.created_at, tz)}) ---\n{speaker}: "
+    )
+    prompt, result = task.prompt or "", task.result or ""
+    tool_count, tool_labels = tool_summary(getattr(task, "execution_trace", None))
+    tools = f"Tools ({tool_count}): " + " | ".join(tool_labels) if tool_count else ""
+    if share is not None:
+        frame = len(head) + len("\nBot: \n") + (1 if tools else 0)
+        room = max(share, _MIN_TASK_BUDGET) - frame
+        if len(prompt) + len(result) + len(tools) > room:
+            tools = _excerpt(tools, max(room // 4, room - len(prompt) - len(result)))
+            room -= len(tools)
+            prompt = _excerpt(prompt, max(int(room * 0.4), room - len(result)))
+            result = _excerpt(result, room - len(prompt))
+    return f"{head}{prompt}\nBot: {result}\n" + (f"{tools}\n" if tools else "")
+
+
 def _format_task_section(
-    tasks: list,
-    per_task_budget: int,
-    speakers: dict[int, str] | None = None,
-    tz: ZoneInfo | None = None,
+    tasks: list, budget: int, speakers: dict[int, str], tz: ZoneInfo,
 ) -> list[str]:
-    """Format a group of tasks with conversation grouping and budget control.
+    """A section's tasks, grouped by conversation, within ``budget`` characters.
 
     Each task carries a compact tool summary (count + ordered tool labels from
     ``execution_trace``) so the extraction LLM can judge whether a task was a
-    non-trivial, reusable procedure worth distilling into a playbook.
+    non-trivial, reusable procedure worth distilling into a playbook. It counts
+    against the task's share like its words do.
     """
-    from collections import defaultdict
-
     groups: dict[str | None, list] = defaultdict(list)
     for task in tasks:
         groups[task.conversation_token].append(task)
+    headings = {
+        token: f"=== Conversation {token} ({len(group)} messages) ==="
+        for token, group in groups.items() if token and len(group) > 1
+    }
 
+    def text(task, share: int | None = None) -> str:
+        return _format_task(task, speakers.get(task.id, "User"), tz, share)
+
+    newlines = len(tasks) + len(headings)
+    share = _fair_share(
+        [len(text(task)) for task in tasks],
+        budget - sum(map(len, headings.values())) - newlines,
+    )
     parts = []
-    for conv_token, conv_tasks in groups.items():
-        if conv_token and len(conv_tasks) > 1:
-            parts.append(
-                f"=== Conversation {conv_token} ({len(conv_tasks)} messages) ==="
-            )
-        for task in conv_tasks:
-            prompt_budget = int(per_task_budget * 0.4)
-            result_budget = per_task_budget - prompt_budget
-            prompt_text = _excerpt(task.prompt or "", prompt_budget)
-            result_text = _excerpt(task.result or "", result_budget)
-            tool_count, tool_labels = tool_summary(
-                getattr(task, "execution_trace", None)
-            )
-            tools_line = ""
-            if tool_count:
-                tools_line = (
-                    f"Tools ({tool_count}): " + " | ".join(tool_labels) + "\n"
-                )
-            speaker = (speakers or {}).get(task.id, "User")
-            parts.append(
-                f"{_task_mark(task.id)}{task.source_type}, "
-                f"{_task_timestamp(task.created_at, tz or ZoneInfo('UTC'))}) ---\n"
-                f"{speaker}: {prompt_text}\n"
-                f"Bot: {result_text}\n"
-                f"{tools_line}"
-            )
+    for token, group in groups.items():
+        if token in headings:
+            parts.append(headings[token])
+        parts.extend(text(task, share) for task in group)
     return parts
 
 
@@ -735,36 +760,34 @@ def _format_personal_tasks(
         interactive_budget = 0
         automated_budget = MAX_DAY_DATA_CHARS
 
-    parts = []
     speakers = speaker_labels(conn, config, tasks)
     try:
         user_tz = ZoneInfo(config.resolve_user_timezone(user_id, conn=conn))
     except Exception:
         user_tz = ZoneInfo("UTC")
 
+    def section(header: str, section_tasks: list, budget: int) -> str:
+        parts = _format_task_section(
+            section_tasks, budget - len(header) - 1, speakers, user_tz,
+        )
+        # Only a day with too many tasks for the smallest share is cut here, and
+        # each section by itself, so that jobs never push out a conversation.
+        return _excerpt("\n".join([header, *parts]), budget)
+
+    sections = []
     if interactive:
-        interactive_per_task = max(_MIN_TASK_BUDGET, interactive_budget // len(interactive))
-        parts.append(
+        sections.append(section(
             "======== INTERACTIVE CONVERSATIONS ========\n"
-            "(User spoke directly; primary source for fact extraction)\n"
-        )
-        parts.extend(
-            _format_task_section(interactive, interactive_per_task, speakers, user_tz)
-        )
-
+            "(User spoke directly; primary source for fact extraction)\n",
+            interactive, interactive_budget,
+        ))
     if automated:
-        automated_per_task = max(_MIN_TASK_BUDGET, automated_budget // len(automated))
-        parts.append(
-            "\n======== AUTOMATED/SCHEDULED OUTPUT ========\n"
-            "(Bot-generated; do not attribute facts to people merely mentioned here)\n"
-        )
-        parts.extend(_format_task_section(automated, automated_per_task, speakers, user_tz))
-
-    combined = "\n".join(parts)
-    if len(combined) > MAX_DAY_DATA_CHARS:
-        combined = _excerpt(combined, MAX_DAY_DATA_CHARS)
-
-    return combined
+        sections.append(section(
+            "======== AUTOMATED/SCHEDULED OUTPUT ========\n"
+            "(Bot-generated; do not attribute facts to people merely mentioned here)\n",
+            automated, automated_budget - len("\n\n"),
+        ))
+    return "\n\n".join(sections)
 
 
 def build_memory_extraction_prompt(

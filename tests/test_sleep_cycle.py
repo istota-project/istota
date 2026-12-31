@@ -144,6 +144,40 @@ class TestGatherDayData:
         assert len(result) <= MAX_DAY_DATA_CHARS + 100  # some margin for truncation marker
         assert "truncated" in result
 
+    def test_a_busy_day_keeps_every_conversation(self, mount_config, db_path):
+        """The tools a task ran count in its share, and jobs only shorten jobs."""
+        trace = json.dumps([
+            {"type": "tool", "text": "Bash", "raw": "istota-skill search\n" * 9}
+        ] * 9)
+        with db.get_db(db_path) as conn:
+            for i in range(300):
+                source = "web" if i % 5 == 0 else "scheduled"
+                t = db.create_task(
+                    conn, prompt=f"{source}-{i}. " + "x" * 400, user_id="alice",
+                    source_type=source,
+                )
+                db.update_task_status(conn, t, "running")
+                db.update_task_status(
+                    conn, t, "completed", result="y" * 800, execution_trace=trace)
+
+            result = gather_day_data(mount_config, conn, "alice", 24, None)
+
+        assert len(result) <= MAX_DAY_DATA_CHARS
+        assert [i for i in range(0, 300, 5) if f"web-{i}." not in result] == []
+        assert result.count("Tools (9): istota-skill") >= 60
+        assert "AUTOMATED/SCHEDULED OUTPUT" in result and "scheduled-299." in result
+
+    def test_a_short_turn_leaves_its_room_to_a_long_one(self, mount_config, db_path):
+        with db.get_db(db_path) as conn:
+            for prompt, answer in [("Sold the kayak.", "Noted.")] * 50 + [("Report", "z" * 30000)]:
+                t = db.create_task(conn, prompt=prompt, user_id="alice", source_type="web")
+                db.update_task_status(conn, t, "running")
+                db.update_task_status(conn, t, "completed", result=answer)
+
+            result = gather_day_data(mount_config, conn, "alice", 24, None)
+
+        assert result.count("Sold the kayak.") == 50 and "z" * 30000 in result
+
     def test_small_tasks_not_truncated(self, mount_config, db_path):
         """Two small tasks should appear in full with no trimming."""
         with db.get_db(db_path) as conn:
