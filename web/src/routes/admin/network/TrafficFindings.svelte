@@ -129,7 +129,13 @@
 
   const columns: DataTableColumn<TrafficFinding>[] = [
     { key: 'rule', label: 'Finding', value: ruleLabel, width: '13rem', primary: true },
-    { key: 'destination', label: 'Destination', value: findingDestination, grow: true },
+    {
+      key: 'destination',
+      label: 'Destination',
+      value: findingDestination,
+      grow: true,
+      cardHidden: true,
+    },
     {
       key: 'user',
       label: 'User',
@@ -175,11 +181,15 @@
       <span class="title-card">{ruleLabel(finding)}</span>
       <span class="card-only">{@render stateBadge(finding)}</span>
     </span>
-  {:else if col.key === 'destination'}
-    <span class:muted={finding.destination === '*'}>{findingDestination(finding)}</span>
+    <!-- On a phone all of it is in one cell, so that it lines up under the name. -->
+    {#if finding.destination !== '*'}
+      <div class="card-only destination">{finding.destination}</div>
+    {/if}
     <div class="caption card-only">
       {finding.user.display_name} · <Timestamp value={finding.last_seen} format="relative" />
     </div>
+  {:else if col.key === 'destination'}
+    <span class:muted={finding.destination === '*'}>{findingDestination(finding)}</span>
   {:else if col.key === 'seen'}
     <Timestamp value={finding.last_seen} format="relative" />
   {:else if col.key === 'state'}
@@ -195,7 +205,7 @@
 {/snippet}
 
 {#snippet detail(finding: TrafficFinding)}
-  <dl class="kv-stacked">
+  <dl class="kv-stacked facts">
     <div>
       <dt>User</dt>
       <dd>{finding.user.display_name}</dd>
@@ -209,17 +219,19 @@
     {#each evidenceOf(finding) as pair (pair.label)}
       <div>
         <dt>{pair.label}</dt>
-        <dd class="num">{pair.value}</dd>
+        <dd>{pair.value}</dd>
       </div>
     {/each}
     <div>
       <dt>Found</dt>
       <dd>{finding.hits === 1 ? 'Once' : `${finding.hits.toLocaleString()} times`}</dd>
     </div>
-    <div>
-      <dt>First</dt>
-      <dd><Timestamp value={finding.first_seen} format="datetime" /></dd>
-    </div>
+    {#if finding.first_seen !== finding.last_seen}
+      <div>
+        <dt>First</dt>
+        <dd><Timestamp value={finding.first_seen} format="datetime" /></dd>
+      </div>
+    {/if}
     <div>
       <dt>Last</dt>
       <dd><Timestamp value={finding.last_seen} format="datetime" /></dd>
@@ -294,8 +306,10 @@
     <dl class="kv subject">
       <dt>Finding</dt>
       <dd>{ruleLabel(finding)}</dd>
-      <dt>Destination</dt>
-      <dd>{findingDestination(finding)}</dd>
+      {#if finding.destination !== '*'}
+        <dt>Destination</dt>
+        <dd>{finding.destination}</dd>
+      {/if}
       <dt>User</dt>
       <dd>{finding.user.display_name}</dd>
     </dl>
@@ -321,11 +335,21 @@
   .findings {
     display: contents;
   }
+  /* The notice that says why it is pointed at lies over the top of the pane. */
+  .findings :global(tr.is-selected) {
+    scroll-margin-top: calc(3 * var(--space-8));
+  }
   .name {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1) var(--space-2);
+  }
+  .destination {
+    overflow-wrap: anywhere;
+  }
+  .facts {
+    padding-top: var(--space-2);
   }
   .wide {
     grid-column: 1 / -1;

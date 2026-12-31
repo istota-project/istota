@@ -8,7 +8,7 @@
     destinationOf,
     flagged,
     pathLabel,
-    readFirst,
+    readBefore,
     size,
     startedBy,
     taskLog,
@@ -31,8 +31,7 @@
   const nameOf = (row: TrafficRow) =>
     group === 'task' ? `Task ${row.task_id}` : destinationOf(row);
   /** The kinds of outside content read before, in the rows shown. */
-  const kindsOf = (row: TrafficRow) =>
-    [...new Set(row.entries.flatMap((entry) => entry.read_first.map(readFirst)))].join(', ');
+  const kindsOf = (row: TrafficRow) => readBefore(row.entries.flatMap((entry) => entry.read_first));
   const failedChecks = (row: TrafficRow) => URL_CHECKS.filter((check) => row.checks[check.key]);
 
   const FLAGGED = 'Contacts that failed at least one URL check';
@@ -100,8 +99,8 @@
         key: 'named',
         label: 'Named by',
         value: namedBy,
-        width: '6.5rem',
-        class: 'traffic-wide',
+        width: '7.5rem',
+        class: 'traffic-named',
         cardHidden: true,
       },
       ...shared,
@@ -137,7 +136,7 @@
       key: 'named',
       label: 'Named by',
       value: (entry) => (entry.note ? null : NAMED_BY[entry.named_by ?? 'unknown']),
-      width: '6.5rem',
+      width: '7.5rem',
       class: 'traffic-mid',
       cardHidden: true,
     },
@@ -164,10 +163,15 @@
 </script>
 
 {#snippet summary(row: TrafficRow | TrafficEntry)}
-  {counted(row.count, 'contact')}{#if row.bytes_sent !== null}
-    · {size(row.bytes_sent)}{/if}{#if row.would_stop}
-    · {row.would_stop.toLocaleString()} flagged{/if} ·
-  <Timestamp value={row.last_seen} format="relative" />
+  {[
+    row.count || !row.refusals
+      ? counted(row.count, 'contact')
+      : `${row.refusals.toLocaleString()} refused`,
+    row.bytes_sent !== null && size(row.bytes_sent),
+    row.would_stop && `${row.would_stop.toLocaleString()} flagged`,
+  ]
+    .filter(Boolean)
+    .join(' · ')} · <Timestamp value={row.last_seen} format="relative" />
 {/snippet}
 
 {#snippet badges(row: TrafficRow)}
@@ -180,7 +184,7 @@
 {#snippet cell(row: TrafficRow, col: DataTableColumn<TrafficRow>)}
   {#if col.key === 'name'}
     <span class="name">
-      <span class="title-card num" class:muted={row.note}>
+      <span class="title-card" class:muted={row.note}>
         {#if group === 'task'}#{row.task_id}{:else}{destinationOf(row)}{/if}
       </span>
       {@render badges(row)}
@@ -227,23 +231,29 @@
   </div>
 {/snippet}
 
+<!-- What neither the row nor the table under it says. -->
 {#snippet detail(row: TrafficRow)}
   {@const failing = flagged(row)}
   <div class="vstack detail">
     <dl class="kv-stacked">
-      {@render pair(row.users.length === 1 ? 'User' : 'Users', names(row))}
-      {@render pair(row.paths.length === 1 ? 'Path' : 'Paths', pathNames(row))}
-      {#if namedBy(row)}{@render pair('Named by', namedBy(row)!)}{/if}
-      {@render pair('Sent', size(row.bytes_sent))}
+      {#if group === 'destination' && namedBy(row)}{@render pair('Named by', namedBy(row)!)}{/if}
       {@render pair('Received', size(row.bytes_received))}
       {#if failing !== null}
         {@render pair('Flagged', `${failing.toLocaleString()} of ${counted(row.count, 'contact')}`)}
       {/if}
       {#if row.refusals}{@render pair('Refused', row.refusals.toLocaleString())}{/if}
       {#if row.other_keys}
-        {@render pair("With a key not the user's", row.other_keys.toLocaleString())}
+        {@render pair('With another key', row.other_keys.toLocaleString())}
       {/if}
       {#if kindsOf(row)}{@render pair('Had read', kindsOf(row))}{/if}
+      {#if group === 'task'}
+        <div>
+          <dt>Log</dt>
+          <dd>
+            <a href={taskLog(row.task_id!)} aria-label="Log of task {row.task_id}">Open</a>
+          </dd>
+        </div>
+      {/if}
       {#if failedChecks(row).length}
         <div class="wide">
           <dt>Checks failed</dt>
@@ -251,16 +261,6 @@
             {#each failedChecks(row) as check (check.key)}
               <span>{check.label} <span class="num muted">{row.checks[check.key]}</span></span>
             {/each}
-          </dd>
-        </div>
-      {/if}
-      {#if group === 'task'}
-        <div class="wide">
-          <dt>Log</dt>
-          <dd>
-            <a class="num" href={taskLog(row.task_id!)} aria-label="Log of task {row.task_id}"
-              >#{row.task_id}</a
-            >
           </dd>
         </div>
       {/if}
@@ -336,14 +336,31 @@
   .detail {
     padding-top: var(--space-2);
   }
+  /* A flush table inside a bleeding one takes the outer one's edge padding. */
+  .detail :global(.table--flush :is(th, td):first-child) {
+    padding-inline-start: 0;
+  }
+  .detail :global(.table.table--flush tr) {
+    padding-inline: 0;
+  }
+  /* The row under the detail draws the line. */
+  .detail :global(.table--flush > tbody > tr:last-child),
+  .detail :global(.table--flush > tbody > tr:last-child > td) {
+    border-bottom: 0;
+  }
   .checks {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-1) var(--space-4);
   }
   /* The detail has these too, and the destination needs the room. */
-  @container (max-width: 62rem) {
+  @container (max-width: 70rem) {
     .rows :global(.traffic-wide) {
+      display: none;
+    }
+  }
+  @container (max-width: 56rem) {
+    .rows :global(.traffic-named) {
       display: none;
     }
   }

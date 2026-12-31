@@ -342,9 +342,7 @@ describe('traffic', () => {
   it('says what the page does not do, and that nothing is recorded yet', async () => {
     render(Page);
     expect(await screen.findByText('No findings.')).toBeInTheDocument();
-    expect(
-      screen.getByText(/Nothing is blocked here, and nobody is notified of a finding/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Nothing is blocked, and nobody is notified/)).toBeInTheDocument();
     expect(screen.getByText('Nothing is recorded yet.')).toBeInTheDocument();
     expect(screen.getByText('No web pages were fetched.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Period/ })).toBeInTheDocument();
@@ -382,13 +380,13 @@ describe('traffic', () => {
     const table = await screen.findByRole('table', { name: 'Findings' });
     for (const text of [
       'Sent to a site nobody asked for',
-      'Mail to an address nobody asked for',
+      'Mail nobody asked for',
       'Many refusals in a few minutes',
       'Several',
     ])
       expect(within(table).getByText(text)).toBeInTheDocument();
     await fireEvent.click(within(table).getByRole('button', { name: /drop\.example, Dave/ }));
-    expect(table).toHaveTextContent(/Named by\s*Content/);
+    expect(table).toHaveTextContent(/Named by\s*What it read/);
     expect(table).toHaveTextContent(/Sent\s*1\.3 MB/);
     expect(table).toHaveTextContent(/Limit\s*4 KB, after 2 KB for each contact/);
     expect(within(table).getByRole('link', { name: 'Log of task 790' })).toHaveAttribute(
@@ -493,7 +491,7 @@ describe('traffic', () => {
     expect(cells(/drop\.example/).slice(2, 8)).toEqual([
       'Dave',
       'WebFetch',
-      'Content',
+      'What it read',
       '4',
       '5',
       '1 KB',
@@ -509,7 +507,7 @@ describe('traffic', () => {
     // A given URL can fail a check, so this is out of the contacts.
     expect(table).toHaveTextContent('5 of 4 contacts');
     expect(table).toHaveTextContent(/Checks failed\s*Encoded data 5/);
-    expect(table).toHaveTextContent('email content');
+    expect(table).toHaveTextContent(/Had read\s*Email content/);
     expect(table).toHaveTextContent('The newest 1 of 34.');
     expect(within(table).getByRole('link', { name: 'Log of task 812' })).toBeInTheDocument();
   });

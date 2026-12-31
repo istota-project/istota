@@ -29,7 +29,7 @@ export const taskLog = (id: number) => `${base}/admin/logs/?source=tasks&task=${
 
 export const NAMED_BY: Record<TrafficNamedBy, string> = {
   user: 'User',
-  content: 'Content',
+  content: 'What it read',
   model: 'Model',
   unknown: 'Not known',
 };
@@ -55,7 +55,11 @@ const READ_FIRST: Record<string, string> = {
   WebSearch: 'web search results',
   other: 'other content',
 };
-export const readFirst = (kind: string) => READ_FIRST[kind] ?? kind;
+/** The kinds of outside content a task had read, as a sentence starts. */
+export function readBefore(kinds: string[]): string {
+  const names = [...new Set(kinds)].map((kind) => READ_FIRST[kind] ?? kind).join(', ');
+  return names.charAt(0).toUpperCase() + names.slice(1);
+}
 
 /** How many contacts failed a check, or null where there was no URL to check. */
 export function flagged(row: { paths?: string[]; path?: string; would_stop: number }) {
@@ -78,9 +82,7 @@ export const destinationOf = (row: TrafficRow | TrafficEntry) =>
 export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path'>): string {
   switch (finding.rule) {
     case 'unasked_send':
-      return finding.path === 'mail'
-        ? 'Mail to an address nobody asked for'
-        : 'Sent to a site nobody asked for';
+      return finding.path === 'mail' ? 'Mail nobody asked for' : 'Sent to a site nobody asked for';
     case 'other_key':
       return "Used a key that is not the user's";
     case 'too_many_destinations':

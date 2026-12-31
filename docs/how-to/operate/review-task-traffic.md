@@ -35,7 +35,7 @@ To take a mark back, choose Reopen. Expected findings are under Expected finding
 
 A password or a token is small, and stays below the limits of the rules. Look for it in the table:
 
-1. Set the period, and choose "Named by content" or "Named by model".
+1. Set the period, and choose "Named by what it read" or "Named by the model".
 2. Sort by Flagged. The number is how many contacts failed a check on their address.
 3. Open a row. It names the checks that failed, the tasks, and what kind of outside content each had read before.
 

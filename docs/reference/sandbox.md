@@ -306,7 +306,7 @@ At most 200 destinations are kept for a task and way out. The rest are added up 
 | | |
 |---|---|
 | User | It is in the user's own words, as itself or by a domain above it. Or it is approved for this user, or has a credential of theirs. For mail: one of the user's own or trusted addresses, one with a permission on the thread, or a held mail that the user sent |
-| Content | It stood first in something the task read, such as a page or a mail, or a server sent the task on to it |
+| What it read | It stood first in something the task read, such as a page or a mail, or a server sent the task on to it |
 | Model | It stood first in what the model wrote |
 | Not known | None of these can be said, as for the hosts of skill commands, which mostly come from settings |
 
@@ -317,7 +317,7 @@ An address that the user or a page gave counts as no data sent. One that the mod
 | Finding | When |
 |---|---|
 | Sent to a site nobody asked for | The user did not name it, and enough was sent: 256 bytes by WebFetch or the browser, 4 KB by a program, less 2 KB for each connection, or 1 KB for each request through the broker |
-| Mail to an address nobody asked for | One message |
+| Mail nobody asked for | One message |
 | Used a key that is not the user's | A request through the broker had a key that is none of the user's own for that site |
 | Too many destinations | More than 200, for one task and way out |
 | Many refusals in a few minutes | 25 refusals of at least 10 hosts within 6 minutes |

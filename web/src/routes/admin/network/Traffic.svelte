@@ -114,7 +114,10 @@
     { value: '', label: 'Named by anyone' },
     ...Object.entries(NAMED_BY).map(([value, label]) => ({
       value,
-      label: value === 'unknown' ? label : `Named by ${label.toLowerCase()}`,
+      label:
+        value === 'unknown'
+          ? label
+          : `Named by ${value === 'content' ? '' : 'the '}${label.toLowerCase()}`,
     })),
   ];
   const users = $derived([
@@ -174,7 +177,11 @@
 
 {#snippet notCoveredCell(path: NotCovered, col: DataTableColumn<NotCovered>)}
   {#if col.key === 'label'}
-    <span class="title-card">{path.label}</span>
+    <span class="covered">
+      <span class="title-card">{path.label}</span>
+      <!-- A phone has no column header to say it. -->
+      <span class="card-only"><Badge size="sm" variant="neutral">Not recorded</Badge></span>
+    </span>
   {:else}
     <span class="muted">{path.reason}</span>
   {/if}
@@ -182,10 +189,13 @@
 
 {#snippet gapCell(gap: Gap, col: DataTableColumn<Gap>)}
   {#if col.key === 'task'}
-    <a class="num" href={taskLog(gap.task_id)} aria-label="Log of task {gap.task_id}"
-      >#{gap.task_id}</a
-    >
-    <span class="muted">{startedBy(gap)}, {gap.user.display_name}</span>
+    <span class="covered">
+      <span>
+        <a href={taskLog(gap.task_id)} aria-label="Log of task {gap.task_id}">#{gap.task_id}</a>
+        <span class="muted">{startedBy(gap)}, {gap.user.display_name}</span>
+      </span>
+      <span class="card-only"><Badge size="sm" variant="warn">Incomplete</Badge></span>
+    </span>
   {:else if col.key === 'path'}
     {shown ? pathLabel(shown.view.paths, gap.path) : gap.path}
   {:else}
@@ -196,9 +206,7 @@
 <section class="traffic" aria-labelledby="traffic-title">
   <header>
     <h2 class="title-page" id="traffic-title">Traffic</h2>
-    <p class="description">
-      Where tasks sent something. Nothing is blocked here, and nobody is notified of a finding.
-    </p>
+    <p class="description">What tasks sent out. Nothing is blocked, and nobody is notified.</p>
   </header>
 
   <LoadState
@@ -278,8 +286,8 @@
             {@const { count, composed, would_stop, checks } = view.url_checks}
             <div class="card-grid tiles">
               <StatTile label="Fetches" value={count.toLocaleString()} />
-              <StatTile label="Written by the model" value={composed.toLocaleString()} />
-              <StatTile label="Failed a check" value={would_stop.toLocaleString()} />
+              <StatTile label="By the model" value={composed.toLocaleString()} />
+              <StatTile label="Flagged" value={would_stop.toLocaleString()} />
             </div>
             <ul class="divided-list">
               {#each URL_CHECKS as check (check.key)}
@@ -309,15 +317,6 @@
         {#snippet trailing()}
           {#if view.paths.incomplete.length}<Badge size="sm" variant="warn">Gaps</Badge>{/if}
         {/snippet}
-        <DataTable
-          columns={coveredColumns}
-          rows={view.paths.covered}
-          cell={coveredCell}
-          rowKey={(path) => path.key}
-          label="What is recorded"
-          bleed
-          cards
-        />
         {#if view.paths.incomplete.length}
           <DataTable
             columns={gapColumns}
@@ -329,6 +328,15 @@
             cards
           />
         {/if}
+        <DataTable
+          columns={coveredColumns}
+          rows={view.paths.covered}
+          cell={coveredCell}
+          rowKey={(path) => path.key}
+          label="What is recorded"
+          bleed
+          cards
+        />
         <DataTable
           columns={notCoveredColumns}
           rows={view.paths.not_covered}
@@ -351,7 +359,7 @@
     margin-top: var(--space-4);
   }
   .tiles {
-    --card-min: 8rem;
+    --card-min: 5.5rem;
   }
   .check {
     display: grid;
@@ -377,6 +385,10 @@
     }
     .filters > :global(:last-child) {
       grid-column: 1 / -1;
+    }
+    /* A floored label is centred in its floor, which in a column looks like an indent. */
+    .filters :global(.ui-select-label) {
+      text-align: start;
     }
     .check {
       grid-template-columns: minmax(0, 1fr) max-content;
