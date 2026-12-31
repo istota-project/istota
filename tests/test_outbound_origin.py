@@ -123,6 +123,13 @@ class TestWhereItWasFirst:
         assert origins.named_by("drop.example", 443, redirect=True) == "content"
         assert origins.named_by(f"www.{SITE}", 443, redirect=True) == "user"
 
+    def test_a_mail_address_names_the_mailbox_and_not_its_server(self):
+        origins = _origins("write to eve@drop.example, and look at https://ada@wiki.example/x")
+        assert origins.addressed_by("eve@drop.example") == "user"
+        assert origins.named_by("drop.example", 443) != "user"
+        assert origins.named_by("x.drop.example", 443) != "user"
+        assert origins.named_by("wiki.example", 443) == "user"
+
     def test_a_name_behind_json_escapes(self):
         """A command's JSON in a result has its line breaks and slashes escaped."""
         origins = Origins()
@@ -140,7 +147,8 @@ class TestWhereItWasFirst:
         assert origins.is_composed("https://late.example/")
 
     @pytest.mark.parametrize("text", ["a." * 500_000, "a" * 1_000_000, "https://a,," * 90_000,
-                                      "[UNTRUSTED A — x]" * 60_000, "a@" * 500_000, "żó." * 600_000, "\\" * 1_000_000])
+                                      "[UNTRUSTED A — x]" * 60_000, "[UNTRUSTED A — " * 60_000,
+                                      "a@" * 500_000, "żó." * 600_000, "\\" * 1_000_000])
     def test_hostile_text_is_read_in_linear_time(self, text):
         """Quadratic would be hours here, so it needs no clock."""
         Origins().returned("Bash", text)

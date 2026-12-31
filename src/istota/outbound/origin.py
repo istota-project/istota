@@ -95,6 +95,7 @@ def _unescaped(text: str) -> str:
 
 # Whole dotted names only: a name that goes on in either direction is another host.
 _NAME = re.compile(r"(?<![\w.-])[\w-]{1,63}(?:\.[\w-]{1,63})+(?!\.?[\w-])")
+_MAIL_SERVER = re.compile(r"(?<=[\w.+-])@[\w.-]+")
 _URL_RUN = re.compile(r"""https?://[^\s<>"`\\\x00-\x1f]{1,8192}""", re.IGNORECASE)
 _SCHEME = re.compile(r"https?://", re.IGNORECASE)
 # Where a URL may end inside a run of text that has no spaces: markdown, quotes, a list.
@@ -213,7 +214,8 @@ class Origins:
         """Text of the user's turn: their own words, and what they quoted or pasted."""
         words = _unescaped(users_words(text)[:_MAX_SCAN_CHARS])
         self.user_texts.append(words)
-        self._user_names.update(_hosts_in(words))
+        # Writing to a mailbox names no site: its server is often everybody's.
+        self._user_names.update(_hosts_in(_MAIL_SERVER.sub(" ", words)))
         self._user_names.update(addresses_in_text(words))
         for url in _urls_in(words):
             self._add_url(url, given=True)

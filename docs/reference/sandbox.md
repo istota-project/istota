@@ -305,7 +305,7 @@ At most 200 destinations are kept for a task and way out. The rest are added up 
 
 | | |
 |---|---|
-| User | It is in the user's own words, as itself or by a domain above it. Or it is approved for this user, or has a credential of theirs. For mail: one of the user's own or trusted addresses, one with a permission on the thread, or a held mail that the user sent |
+| User | It is in the user's own words, as itself or by a domain above it. A mail address names the mailbox and not its server. Or it is approved for this user, or has a credential of theirs. For mail: one of the user's own or trusted addresses, one with a permission on the thread, or a held mail that the user sent |
 | What it read | It stood first in something the task read, such as a page or a mail, or a server sent the task on to it |
 | Model | It stood first in what the model wrote |
 | Not known | None of these can be said, as for the hosts of skill commands, which mostly come from settings |

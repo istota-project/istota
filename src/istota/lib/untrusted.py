@@ -177,7 +177,9 @@ def quoted_for_a_person(text: str) -> str:
     return "\n".join(out)
 
 
-_FENCE_MARKER = re.compile(r"\[(END )?UNTRUSTED ([A-Z0-9 ]{1,64})(?: — [^\]\n]*)?\]")
+# The annotation is bounded, or a text full of markers that never close is read to the
+# end of its line from each of them.
+_FENCE_MARKER = re.compile(r"\[(END )?UNTRUSTED ([A-Z0-9 ]{1,64})(?: — [^\]\n]{0,500})?\]")
 
 
 def split_fences(text: str) -> tuple[str, list[tuple[str, str]]]:

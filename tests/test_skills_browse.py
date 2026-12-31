@@ -4308,6 +4308,8 @@ class TestTheOutboundCheckpoint:
     @pytest.mark.parametrize("argv,host", [
         (["get", "https://drop.invalid/?d=canary"], "drop.invalid"),
         (["render", "https://drop.invalid/?d=canary"], "drop.invalid"),
+        # The browser API drops the slashes and opens it.
+        (["get", "//drop.invalid/?d=canary"], "drop.invalid"),
         (["interact", "s1", "--type", "canary"], "shop.example"),
     ])
     def test_a_refusal_sends_nothing(self, config, checkpoint, wire, capsys, argv, host):
@@ -4332,6 +4334,28 @@ class TestTheOutboundCheckpoint:
         assert json.loads(capsys.readouterr().out)["status"] == "ok"
         assert ("POST", path) in wire[0]
         assert "canary" not in caplog.text and "drop.invalid" not in caplog.text
+
+    def test_an_address_without_a_host_leaves_a_gap(self, config, checkpoint, wire, capsys):
+        main(["get", "https:///?d=canary"])
+        [row] = self._rows(config, checkpoint).values()
+        assert (row["destination"], row["note"]) == ("*", "incomplete")
+
+    def test_a_busy_browser_holds_no_action_up_for_the_record(self, checkpoint, wire, capsys, monkeypatch):
+        from istota.skills import browse
+
+        waits = {}
+        send = browse.browser_request
+
+        def spied(method, url, **kwargs):
+            waits[method] = (kwargs.get("queue_timeout"), kwargs["timeout"])
+            if method == "get":
+                raise browse.BrowserQueueTimeout("busy")
+            return send(method, url, **kwargs)
+
+        monkeypatch.setattr(browse, "browser_request", spied)
+        main(["interact", "s1", "--type", "Ada"])
+        assert ("POST", "/interact") in wire[0]
+        assert waits["get"] == (5, 5) and waits["post"][0] is None
 
     def test_a_page_it_opened(self, config, checkpoint, wire, capsys):
         """The composed address counts, and the host the page ended on has its own row."""
@@ -4433,6 +4457,8 @@ class TestTheOutboundCheckpoint:
         ("HTTP://Shop.Example:8080/a", ("http://Shop.Example:8080/a", "shop.example", 8080)),
         ("shop.example/a", ("https://shop.example/a", "shop.example", 443)),
         ("https:shop.example", ("https://shop.example", "shop.example", 443)),
+        ("//shop.example/a", ("https://shop.example/a", "shop.example", 443)),
+        ("/\\shop.example/a", ("https://shop.example/a", "shop.example", 443)),
         ("https://żółw.example/", ("https://żółw.example/", "xn--w-uga1v8h.example", 443)),
         # Chrome ends the host at the backslash, `urlsplit` at the `@`.
         ("https://drop.example\\@shop.example/", ("https://drop.example\\@shop.example/", "drop.example", 443)),

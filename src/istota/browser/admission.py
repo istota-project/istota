@@ -144,20 +144,28 @@ def _outgoing(payload, page_url, typed) -> Outgoing | None:
         host, port = address[1:] if address else ("", 443)
         return Outgoing("browser", host, port=port, text=typed)
     asked = payload.get("url") if isinstance(payload, dict) else None
+    if not isinstance(asked, str) or not asked.strip() or _is_refused_scheme(asked.strip()):
+        return None
     address = _address(asked)
     if address is None:
-        return None
+        # No host to be found, which the checkpoint notes as a gap in the record.
+        return Outgoing("browser", destination="", url=asked)
     return Outgoing("browser", address[1], port=address[2], url=address[0])
+
+
+def _is_refused_scheme(url: str) -> bool:
+    """Whether the browser API opens nothing for ``url``, as `literal_url` there says."""
+    return _WEB_SCHEME.match(url) is None and _SCHEME.match(url) is not None
 
 
 def _address(url) -> tuple[str, str, int] | None:
     """``url`` as Chrome's address bar reads it, with its host and port. None for one the
     browser API does not open: another scheme than http and https, or no host."""
     url = url.strip() if isinstance(url, str) else ""
-    web = _WEB_SCHEME.match(url)
-    if web is None and _SCHEME.match(url):
+    if _is_refused_scheme(url):
         return None
-    scheme, rest = (web[1].lower(), url[web.end():]) if web else ("https", url)
+    web = _WEB_SCHEME.match(url)
+    scheme, rest = (web[1].lower(), url[web.end():]) if web else ("https", url.lstrip("/\\"))
     try:
         # A backslash ends the host there, as a slash does.
         parts = urlsplit(f"{scheme}://" + rest.replace("\\", "/"))

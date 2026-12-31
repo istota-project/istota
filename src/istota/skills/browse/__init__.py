@@ -1487,6 +1487,10 @@ def _session_capture(url, session_id):
     return record, None
 
 
+#: Only the record needs the answer, so a busy browser may not hold up the action for it.
+_PAGE_URL_SECONDS = 5
+
+
 def _page_url(url, session_id):
     """Where the session's page is, for the outbound checkpoint: "" when that cannot be
     read, and None with no checkpoint to tell or no such session."""
@@ -1494,7 +1498,8 @@ def _page_url(url, session_id):
         return None
     try:
         response = browser_request(
-            "get", f"{url}/sessions/{session_id}", timeout=REQUEST_TIMEOUT, headers=browser_headers())
+            "get", f"{url}/sessions/{session_id}", timeout=_PAGE_URL_SECONDS,
+            queue_timeout=_PAGE_URL_SECONDS, headers=browser_headers())
         session = response.json()
     except (httpx.HTTPError, BrowserQueueTimeout, ValueError):
         return ""
