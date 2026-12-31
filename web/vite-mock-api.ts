@@ -8304,12 +8304,13 @@ const notificationsHandler: MockHandler = ({ url, method, body }) => {
     return { ok: true };
   }
   if (path === '/istota/api/notifications/seen' && method === 'POST') {
-    // Only these two auto-resolve on seen, and only when the client's
+    // Only these three auto-resolve on seen, and only when the client's
     // `updated_at` still matches -- the same version check the store makes.
     for (const seen of body?.seen ?? []) {
       const row = mockNotifications.find((n) => n.id === seen.id);
       const closes =
-        (row?.source === 'task_alert' || row?.source === 'relic_share') && !('from_account' in row);
+        ['task_alert', 'relic_share', 'network_request_answer'].includes(row?.source ?? '') &&
+        !('from_account' in row!);
       if (row && closes && row.updated_at === seen.updated_at) {
         row.dismissed = true;
       }
@@ -14447,6 +14448,294 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
   return undefined;
 }
 
+/**
+ * Sites the programs in a user's chats may reach: what users asked for and what an
+ * admin decided. Approve, deny and revoke work and last until the server restarts.
+ * `VITE_MOCK_SITES` picks another state than the default, which has one of each:
+ * `empty` (nothing ever asked), `none-waiting`, `not-limited` (the default on an
+ * install whose programs are not limited), `not-limited-empty`, and `fail`, where the
+ * list cannot be read.
+ */
+const MOCK_SITES = process.env.VITE_MOCK_SITES ?? '';
+interface MockSiteRequest {
+  id: number;
+  user_id: string;
+  host: string;
+  reason: string;
+  created_via: 'chat' | 'web';
+  created_at: string;
+  status: 'pending' | 'approved' | 'denied' | 'withdrawn' | 'revoked';
+  note: string;
+  decided_by: string | null;
+  decided_at: string | null;
+}
+const mockSiteAgo = (hours: number) => mockIso(Date.now() - hours * 3600_000);
+const mockSitePending = (
+  id: number,
+  user_id: string,
+  host: string,
+  created_via: 'chat' | 'web',
+  hours: number,
+  reason: string,
+): MockSiteRequest => ({
+  id,
+  user_id,
+  host,
+  reason,
+  created_via,
+  created_at: mockSiteAgo(hours),
+  status: 'pending',
+  note: '',
+  decided_by: null,
+  decided_at: null,
+});
+const mockSites: {
+  requests: MockSiteRequest[];
+  grants: { user_id: string; host: string }[];
+  /** Who has a credential stored for which site. */
+  credentials: { user_id: string; host: string }[];
+} = {
+  requests: [
+    mockSitePending(
+      61,
+      'dave',
+      'api.tasks.example',
+      'chat',
+      26,
+      'Dave wants his task list read and changed from chat: listing what is due this week, adding tasks from the notes he sends, moving them between projects and marking them done. The tool for it calls this address directly, and web fetches cannot send the changes. Nothing else on the site is needed.',
+    ),
+    mockSitePending(62, 'erin', 'calendar.example.org', 'web', 5, ''),
+    mockSitePending(
+      63,
+      'bob',
+      'api.weather.example.com',
+      'chat',
+      2,
+      'Get the forecast for the garden from the weather service.',
+    ),
+    mockSitePending(
+      64,
+      'dave',
+      'files.transfer.example',
+      'web',
+      0.2,
+      'I only want to download the photos from the trip.',
+    ),
+    {
+      ...mockSitePending(58, 'bob', 'data.museum.example', 'web', 24 * 9, 'Opening hours'),
+      status: 'revoked',
+      note: 'For the summer programme.',
+      decided_by: 'bob',
+      decided_at: mockSiteAgo(24 * 2),
+    },
+    {
+      ...mockSitePending(
+        57,
+        'carol',
+        'api.recipes.example',
+        'chat',
+        24 * 6,
+        'Look up recipes and add their ingredients to the shopping list.',
+      ),
+      status: 'approved',
+      note: 'Fine for recipes. Ask again if you need their photo site.',
+      decided_by: 'alice',
+      decided_at: mockSiteAgo(24 * 5),
+    },
+    {
+      ...mockSitePending(
+        55,
+        'dave',
+        'files.transfer.example',
+        'chat',
+        24 * 21,
+        'Upload the photos from the trip.',
+      ),
+      status: 'denied',
+      note: 'Anybody can upload to this site. Use a shared folder instead.',
+      decided_by: 'alice',
+      decided_at: mockSiteAgo(24 * 20),
+    },
+    {
+      ...mockSitePending(52, 'erin', 'api.library.example', 'web', 24 * 42, ''),
+      status: 'approved',
+      decided_by: 'carol',
+      decided_at: mockSiteAgo(24 * 41),
+    },
+  ],
+  grants: [
+    { user_id: 'carol', host: 'api.recipes.example' },
+    { user_id: 'erin', host: 'api.library.example' },
+    // No request behind it.
+    {
+      user_id: 'kasia',
+      host: 'timetables-and-departures.regional-railways.eu-central-1.transport.example.org',
+    },
+  ],
+  credentials: [{ user_id: 'bob', host: 'api.weather.example.com' }],
+};
+if (MOCK_SITES === 'none-waiting')
+  mockSites.requests = mockSites.requests.filter((row) => row.status !== 'pending');
+if (['empty', 'not-limited-empty'].includes(MOCK_SITES)) {
+  mockSites.requests = [];
+  mockSites.grants = [];
+}
+
+const mockSiteNotice = (hours: number, rest: Record<string, unknown>) => ({
+  link: null,
+  occurrences: 1,
+  created_at: mockSiteAgo(hours),
+  updated_at: mockSiteAgo(hours),
+  seen_at: null,
+  object_type: 'network_request',
+  actions: [],
+  status_note: null,
+  dismissible: null,
+  dismissed: false,
+  ...rest,
+});
+if (mockSites.requests.some((row) => row.status === 'pending'))
+  mockNotifications.push(
+    mockSiteNotice(26, {
+      id: 144,
+      source: 'network_request',
+      severity: 'warning',
+      actionable: true,
+      title: 'A user asks for network access',
+      body: 'Dave asks for access to a site. Review it in Istota.',
+      link: '/admin/network',
+      object_id: '61',
+      actions: [
+        {
+          id: 'review',
+          label: 'Review',
+          kind: 'primary',
+          method: 'LINK',
+          endpoint: null,
+          href: '/admin/network',
+        },
+      ],
+      dismissible: true,
+    }) as any,
+  );
+if (mockSites.requests.length > 0)
+  mockNotifications.push(
+    mockSiteNotice(24 * 5, {
+      id: 145,
+      source: 'network_request_answer',
+      severity: 'success',
+      actionable: false,
+      title: 'Network access approved',
+      body: 'Alice approved `api.recipes.example`. Programs in your chats can reach it from your next message.\n\n> Fine for recipes. Ask again if you need their photo site.',
+      object_id: '57',
+      status_note: 'This notice has no in-app action. It clears itself once you have seen it.',
+    }) as any,
+  );
+
+function mockAdminNetwork() {
+  const person = (id: string | null) =>
+    id && {
+      user_id: id,
+      display_name:
+        mockAdminStats.users.find((user) => user.username === id)?.display_name ??
+        id.charAt(0).toUpperCase() + id.slice(1),
+    };
+  const same = (a: { user_id: string; host: string }, b: { user_id: string; host: string }) =>
+    a.user_id === b.user_id && a.host === b.host;
+  const view = (row: MockSiteRequest) => ({
+    id: row.id,
+    user: person(row.user_id),
+    host: row.host,
+    reason: row.reason,
+    created_via: row.created_via,
+    created_at: row.created_at,
+  });
+  const decided = mockSites.requests
+    .filter((row) => ['approved', 'denied', 'revoked'].includes(row.status))
+    .sort((a, b) => (b.decided_at ?? '').localeCompare(a.decided_at ?? ''));
+  return {
+    programs_limited: !MOCK_SITES.startsWith('not-limited'),
+    pending: mockSites.requests
+      .filter((row) => row.status === 'pending')
+      .map((row) => ({
+        ...view(row),
+        has_credential: mockSites.credentials.some((held) => same(held, row)),
+        earlier_denials: decided
+          .filter((earlier) => earlier.status === 'denied' && same(earlier, row))
+          .map((earlier) => ({
+            decided_by: person(earlier.decided_by),
+            decided_at: earlier.decided_at,
+            note: earlier.note,
+          })),
+      })),
+    approved: mockSites.grants.map((grant) => {
+      const request = decided.find((row) => row.status === 'approved' && same(row, grant));
+      return {
+        user: person(grant.user_id),
+        host: grant.host,
+        reason: request?.reason ?? '',
+        approved_by: person(request?.decided_by ?? null),
+        approved_at: request?.decided_at ?? null,
+      };
+    }),
+    decided: decided.map((row) => ({
+      ...view(row),
+      status: row.status,
+      note: row.note,
+      decided_by: person(row.decided_by),
+      decided_at: row.decided_at,
+    })),
+  };
+}
+
+function mockAdminNetworkRoutes(url: string, method: string, body: any): unknown | undefined {
+  const root = '/istota/api/admin/network';
+  const notFound = { __status: 404, error: 'not_found', detail: 'There is no such item.' };
+  if (url === root && method === 'GET')
+    return MOCK_SITES === 'fail'
+      ? { __status: 500, error: 'error', detail: 'Something went wrong. Try again.' }
+      : mockAdminNetwork();
+  if (url === `${root}/revoke` && method === 'POST') {
+    const at = mockSites.grants.findIndex(
+      (grant) => grant.user_id === body?.user_id && grant.host === body?.host,
+    );
+    if (at < 0) return notFound;
+    mockSites.grants.splice(at, 1);
+    const request = mockSites.requests.find(
+      (row) => row.status === 'approved' && row.user_id === body.user_id && row.host === body.host,
+    );
+    if (request)
+      Object.assign(request, { status: 'revoked', decided_by: 'carol', decided_at: mockIso() });
+    return { ok: true };
+  }
+  const decision = url.match(/^\/istota\/api\/admin\/network\/requests\/(\d+)\/(approve|deny)$/);
+  if (!decision || method !== 'POST') return undefined;
+  const request = mockSites.requests.find((row) => row.id === Number(decision[1]));
+  if (!request) return notFound;
+  if (request.status !== 'pending')
+    return {
+      __status: 409,
+      error: 'already_decided',
+      detail: 'This request is no longer waiting.',
+    };
+  const approved = decision[2] === 'approve';
+  Object.assign(request, {
+    status: approved ? 'approved' : 'denied',
+    note: String(body?.note ?? '').slice(0, 300),
+    decided_by: 'carol',
+    decided_at: mockIso(),
+  });
+  if (approved) mockSites.grants.push({ user_id: request.user_id, host: request.host });
+  for (const row of mockNotifications as {
+    source: string;
+    object_id: string | null;
+    dismissed: boolean;
+  }[])
+    if (row.source === 'network_request' && row.object_id === String(request.id))
+      row.dismissed = true;
+  return { ok: true };
+}
+
 const handlers: MockHandler[] = [
   setupHandler,
   draftReviewHandler,
@@ -14466,6 +14755,7 @@ const handlers: MockHandler[] = [
   searchHandler,
   ({ url, method, body }) => mockWalletRoutes(url, method, body),
   ({ url, method, body }) => mockNetworkRoutes(url, method, body),
+  ({ url, method, body }) => mockAdminNetworkRoutes(url, method, body),
   ({ url, method, body }) => mockJobRoutes(url, method, body),
   ({ url, method, body }) => mockAssignmentRoutes(url, method, body),
   ({ url, method, body }) => mockMailAccountRoutes(url, method, body),

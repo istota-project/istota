@@ -9597,6 +9597,64 @@ export function deleteAdminBriefing(
 ): Promise<{ ok: true; deleted: true; id: number }> {
   return groupRequest(`/admin/briefings/${kind}/${id}`, 'DELETE', { confirm, step_up });
 }
+
+// ---- Sites the programs in a user's chats may reach ----
+
+export interface NetworkPerson {
+  user_id: string;
+  display_name: string;
+}
+export interface AdminNetworkRequest {
+  id: number;
+  user: NetworkPerson;
+  host: string;
+  /** The model's words for a request from a chat. Drawn as text, never as markup. */
+  reason: string;
+  created_via: 'chat' | 'web';
+  created_at: string;
+}
+export interface AdminNetworkPending extends AdminNetworkRequest {
+  has_credential: boolean;
+  earlier_denials: { decided_by: NetworkPerson | null; decided_at: string; note: string }[];
+}
+/** Has no id: the user and the host name it. Both `approved_` fields are null for one
+ *  with no request behind it. */
+export interface AdminNetworkGrant {
+  user: NetworkPerson;
+  host: string;
+  reason: string;
+  approved_by: NetworkPerson | null;
+  approved_at: string | null;
+}
+export interface AdminNetworkDecision extends AdminNetworkRequest {
+  status: 'approved' | 'denied' | 'revoked';
+  /** On a revoked row still the approval's. */
+  note: string;
+  /** On a revoked row who took it off, who may be the user. */
+  decided_by: NetworkPerson | null;
+  decided_at: string;
+}
+export interface AdminNetwork {
+  /** False where a decision changes nothing, since programs reach any site. */
+  programs_limited: boolean;
+  pending: AdminNetworkPending[];
+  approved: AdminNetworkGrant[];
+  decided: AdminNetworkDecision[];
+}
+export function getAdminNetwork(): Promise<AdminNetwork> {
+  return groupRequest('/admin/network');
+}
+/** A request somebody settled first is a 409 `GroupApiError`, code `already_decided`. */
+export function decideNetworkRequest(
+  id: number,
+  verdict: 'approve' | 'deny',
+  note: string,
+): Promise<{ ok: true }> {
+  return groupRequest(`/admin/network/requests/${id}/${verdict}`, 'POST', { note });
+}
+export function revokeNetworkSite(user_id: string, host: string): Promise<{ ok: true }> {
+  return groupRequest('/admin/network/revoke', 'POST', { user_id, host });
+}
 // Group briefing authoring uses the same authenticated API boundary as Groups.
 export interface BriefingTarget {
   scope: 'user' | 'group';

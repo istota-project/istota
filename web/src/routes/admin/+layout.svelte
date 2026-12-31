@@ -16,6 +16,7 @@
   import {
     Activity,
     CalendarClock,
+    Globe,
     Languages,
     Monitor,
     Newspaper,
@@ -40,6 +41,7 @@
     { href: '/groups', label: 'Groups', icon: UsersRound },
     { href: '/briefings', label: 'Briefings', icon: Newspaper },
     { href: '/jobs', label: 'Scheduled jobs', icon: CalendarClock },
+    { href: '/network', label: 'Network access', icon: Globe },
     { href: '/health', label: 'Health', icon: Stethoscope },
     { href: '/config', label: 'Configuration', icon: SlidersHorizontal },
     { href: '/connections', label: 'Connections', icon: Plug },
