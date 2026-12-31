@@ -119,7 +119,7 @@ class TestAskAndDone:
             "task_id": task.id, "user_id": USER, "source_type": "scheduled",
             "job_name": "digest", "destination": SITE, "count": 2, "bytes_sent": 20,
             "bytes_received": 200, "refusals": 0, "other_keys": 0, "note": None,
-            "named_by": None,
+            "named_by": "model",
         }
         assert fetch["first_seen"].endswith("Z") and fetch["first_seen"] <= fetch["last_seen"]
 
@@ -158,7 +158,7 @@ class TestAskAndDone:
         checkpoint = Checkpoint(config, task, policy=policy)
         out = Outgoing("shell", SITE)
         assert checkpoint.ask(out) == Verdict(False, "not_today")
-        assert seen == [(out, Facts())]
+        assert seen == [(out, Facts(named_by="model"))]
         checkpoint.close()
         [row] = _rows(config)
         assert (row["count"], row["refusals"]) == (0, 1)
@@ -187,10 +187,12 @@ class TestTheRows:
             with db.get_db(config.db_path) as conn:
                 store.write(conn, task, [store.Row("web_fetch", SITE, **row)])
 
-        attempt(first_seen="2026-01-01T00:00:00Z", last_seen="2026-01-01T00:00:01Z",
+        attempt(first_seen="2026-01-01T00:00:00Z", last_seen="2026-01-01T00:00:00Z",
+                refusals=1)
+        attempt(first_seen="2026-01-01T00:00:00Z", last_seen="2026-01-01T00:00:01Z", read_first=["web"],
                 count=1, composed=1, would_stop=1, checks={"encoded": 1}, bytes_received=5)
         attempt(first_seen="2026-01-01T00:01:00Z", last_seen="2026-01-01T00:01:01Z",
-                named_by="content", read_first=["web"], count=2, composed=1, would_stop=1,
+                named_by="content", read_first=["mail"], count=2, composed=1, would_stop=1,
                 checks={"encoded": 1, "long_host": 1}, bytes_sent=7, bytes_received=5,
                 refusals=1, other_keys=1)
         attempt(first_seen="2026-01-01T00:02:00Z", last_seen="2026-01-01T00:02:01Z",
@@ -201,11 +203,11 @@ class TestTheRows:
             "other_keys", "named_by", "first_seen", "last_seen",
         )} == {
             "count": 4, "composed": 2, "would_stop": 2, "bytes_sent": 7, "bytes_received": 10,
-            "refusals": 1, "other_keys": 1, "named_by": "content",
+            "refusals": 2, "other_keys": 1, "named_by": "content",
             "first_seen": "2026-01-01T00:00:00Z", "last_seen": "2026-01-01T00:02:01Z",
         }
         assert json.loads(row["checks"]) == {"encoded": 2, "long_host": 1}
-        assert json.loads(row["read_first"]) == []
+        assert json.loads(row["read_first"]) == ["web"], "of the first attempt that got through"
 
     def test_a_loop_over_names_ends_in_one_row(self, config, task, monkeypatch):
         """Within one attempt, and over the attempts of one task."""
@@ -344,7 +346,8 @@ class TestTheSocket:
         assert client.ask(Outgoing("web_fetch", SITE)) == Verdict(False, "not_today")
         checkpoint.close()
         [row] = _rows(config)
-        assert (row["count"], row["refusals"], row["bytes_sent"], row["bytes_received"]) == (1, 1, 3, 4)
+        assert (row["count"], row["refusals"], row["bytes_received"]) == (1, 1, 4)
+        assert row["bytes_sent"] == len(f"https://{SITE}/a?b=c") + 3, "the URL, and what it reported"
         assert not Path(client.socket_path).exists()
 
     def test_several_senders_at_once(self, config, served):

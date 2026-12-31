@@ -10686,9 +10686,13 @@ def execute_task(
             try:
                 with db.get_db(config.db_path) as steer_conn:
                     steers = db.claim_pending_steers(steer_conn, task.id)
-                return [s.text for s in steers]
             except Exception:
                 return []
+            if _checkpoint is not None:
+                for steer in steers:
+                    if steer.user_id == task.user_id:
+                        _checkpoint.user_said(steer.text)
+            return [s.text for s in steers]
 
         # Custom system prompt path (brain ignores it if the file is missing).
         # Read daemon-side: the CLI runs outside the sandbox, and NativeBrain
@@ -10860,6 +10864,7 @@ def execute_task(
                 SteerFeed(_poll_steers)
                 if getattr(brain, "supports_steering", False) else None
             ),
+            tool_observer=_checkpoint,
             on_pid=_on_pid,
             # NativeBrain has no single subprocess and so never calls `on_pid`
             # — its Bash tool spawns one child per execution. It places each of

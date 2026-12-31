@@ -79,6 +79,7 @@ def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> None:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (task_id, path, destination, COALESCE(note, '')) DO UPDATE SET
                 named_by = COALESCE(named_by, excluded.named_by),
+                read_first = CASE count WHEN 0 THEN excluded.read_first ELSE read_first END,
                 count = count + excluded.count,
                 composed = composed + excluded.composed,
                 would_stop = would_stop + excluded.would_stop,
@@ -97,6 +98,15 @@ def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> None:
                 row.refusals, row.other_keys, row.first_seen, row.last_seen,
             ),
         )
+
+
+def named(conn: sqlite3.Connection, task_id: int) -> dict[str, str]:
+    """Who named each destination the task has contacted, as the first contact said."""
+    rows = conn.execute(
+        "SELECT destination, named_by FROM task_traffic WHERE task_id = ? AND note IS NULL "
+        "AND named_by IS NOT NULL ORDER BY first_seen DESC, id DESC", (task_id,),
+    )
+    return {destination: named_by for destination, named_by in rows}
 
 
 def _stored(conn: sqlite3.Connection, task_id: int, row: Row) -> sqlite3.Row | None:

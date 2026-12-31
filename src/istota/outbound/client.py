@@ -8,7 +8,8 @@ sender inside the daemon calls `checkpoint.Checkpoint`, which has the same `ask`
 2. `ask` before anything leaves, the DNS lookup included.
 3. A verdict that is not allowed: do not send, and give your usual refusal with the
    reason `outbound_refused`. The checkpoint has counted it already.
-4. `done` with the byte counts you have. Leave out what you cannot count.
+4. `done` with the byte counts you have. Leave out what you cannot count, and a URL
+   you asked with: the checkpoint counts that itself, unless it was given.
 
 One JSON line in and one out, on a connection of its own. Asking never stops a
 sender: whatever goes wrong here is `ON_FAILURE` and one WARNING per process, which

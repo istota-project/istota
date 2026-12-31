@@ -6,6 +6,7 @@ sender.
 
 It keeps what it learns in memory and writes once, in `close`, so an `ask` never
 waits for the database. A daemon that is killed loses the rows of what was running.
+What the model called and what came back reach it as the brains' `ToolObserver`.
 Nothing here raises into a sender: a failure inside is `client.ON_FAILURE`, one
 WARNING per attempt that names no destination, and an `incomplete` row for the path.
 """
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from istota import db
-from istota.outbound import client, store
+from istota.outbound import client, origin, store
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
 from istota.sandbox.net_guard import normal_host
@@ -40,6 +41,8 @@ MAX_CONNECTIONS = 64
 REQUEST_DEADLINE_SECONDS = 5
 #: For `close`. A record is not worth the usual half minute at the end of a task.
 BUSY_TIMEOUT_MS = 5000
+#: For the user's words, read while the task waits to start.
+READ_TIMEOUT_MS = 1000
 _MAX_UNKNOWN_PATH_CHARS = 40
 #: Far above any size, and still a SQLite integer after a million of them.
 _MAX_INT = 2**42
@@ -74,12 +77,13 @@ class Checkpoint:
     """Made by `task_env`, and by `for_finished_task` without a socket.
 
     The caller calls `start` before the proxies, and `close` once they have stopped,
-    on every way out.
+    on every way out. ``finished`` is for a send after the attempt: what its tools read
+    is gone by then, so a destination nobody is known to have named stays not known.
     """
 
     def __init__(
         self, config: Config, task: db.Task, *,
-        socket_path: Path | None = None, policy: Policy = allow_all,
+        socket_path: Path | None = None, policy: Policy = allow_all, finished: bool = False,
     ):
         self.config = config
         self.task = task
@@ -87,6 +91,12 @@ class Checkpoint:
         self.policy = policy
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str, str | None], store.Row] = {}
+        # A host in no result and no argument was put together by something the model ran.
+        self._unseen = None if finished else origin.MODEL
+        self._origins: origin.Origins | None = None
+        self._loading = threading.Lock()
+        # Who named each destination, from the first contact of any attempt.
+        self._settled: dict[str, str] = {}
         self._closed = False
         self._warned = False
         self._server = None if socket_path is None else UnixSocketServer(
@@ -95,7 +105,9 @@ class Checkpoint:
         )
 
     def start(self) -> None:
-        """Serve the socket. Without one the task runs all the same."""
+        """Read the user's words and serve the socket. Without either the task runs all
+        the same."""
+        self._known()
         if self._server is None:
             return
         try:
@@ -105,18 +117,26 @@ class Checkpoint:
 
     def ask(self, out: Outgoing) -> Verdict:
         try:
-            _known(out.path)
+            _listed(out.path)
             facts = self._facts(out)
             verdict = self.policy(out, facts)
+            origins = self._known()
             with self._lock:
-                row = self._row(out.path, _written(out.path, out.destination, out.port))
+                written = _written(out.path, out.destination, out.port)
+                row = self._row(out.path, written)
                 if not verdict.allowed:
                     row.refusals += 1
                     return verdict
-                row.count += 1
                 if row.note is None:
                     row.named_by = row.named_by or facts.named_by
+                    if row.named_by is not None:
+                        self._settled.setdefault(written, row.named_by)
+                    if row.count == 0:
+                        row.read_first = sorted(origins.kinds)
+                row.count += 1
                 row.composed += facts.composed
+                if out.url:
+                    row.bytes_sent = (row.bytes_sent or 0) + (_size(out) if facts.composed else 0)
                 row.would_stop += bool(facts.checks)
                 for name in facts.checks:
                     row.checks[name] = row.checks.get(name, 0) + 1
@@ -131,7 +151,7 @@ class Checkpoint:
         refused: bool = False, other_key: bool = False, given_urls: Iterable[str] = (),
     ) -> None:
         try:
-            _known(path)
+            _listed(path)
             with self._lock:
                 row = self._row(path, _written(path, destination, port))
                 if bytes_sent is not None:
@@ -140,8 +160,30 @@ class Checkpoint:
                     row.bytes_received = (row.bytes_received or 0) + bytes_received
                 row.refusals += refused
                 row.other_keys += other_key
+            if given_urls:
+                origins = self._known()
+                with self._lock:
+                    origins.outside("\n".join(given_urls))
         except Exception as exc:  # noqa: BLE001 - recording never decides
             self._failed(path, exc)
+
+    def user_said(self, text: str) -> None:
+        """A note the user sent to the running task."""
+        self._observe(lambda origins: origins.user_said(text))
+
+    def called(self, name: str, args: object) -> None:
+        self._observe(lambda origins: origins.called(args))
+
+    def returned(self, name: str, text: str) -> None:
+        self._observe(lambda origins: origins.returned(name, text))
+
+    def _observe(self, note: Callable[[origin.Origins], None]) -> None:
+        try:
+            origins = self._known()
+            with self._lock:
+                note(origins)
+        except Exception as exc:  # noqa: BLE001 - recording never decides
+            self._warn("observer", exc)
 
     def close(self) -> None:
         """Stop the socket, write the rows and drop them. Never raises. On a
@@ -152,6 +194,7 @@ class Checkpoint:
             with self._lock:
                 self._closed = True
                 rows, self._rows = list(self._rows.values()), {}
+                self._origins = origin.Origins()
             if not rows:
                 return
             if not db.database_present(self.config.db_path):
@@ -162,7 +205,35 @@ class Checkpoint:
             logger.warning("outbound_record_failed task=%s: %s", self.task.id, type(exc).__name__)
 
     def _facts(self, out: Outgoing) -> Facts:
-        return Facts()
+        origins = self._known()
+        with self._lock:
+            named = self._settled.get(_written(out.path, out.destination, out.port))
+            if named is None:
+                if out.cleared:
+                    named = origin.USER
+                elif out.path == "mail":
+                    named = origins.addressed_by(out.destination)
+                else:
+                    named = origins.named_by(out.destination, out.port, redirect=out.redirect)
+            # A redirect can carry on only what the first request sent.
+            composed = bool(out.url) and not out.redirect and origins.is_composed(out.url)
+        return Facts(named_by=named or self._unseen, composed=composed)
+
+    def _known(self) -> origin.Origins:
+        """What is known about the task, read once. A database that cannot be read costs
+        the user's words, and then nothing counts as named by them."""
+        with self._loading:
+            if self._origins is None:
+                self._origins = origin.Origins()
+                try:
+                    if not db.database_present(self.config.db_path):
+                        return self._origins
+                    with db.get_db(self.config.db_path, busy_timeout_ms=READ_TIMEOUT_MS) as conn:
+                        self._settled = store.named(conn, self.task.id)
+                        self._origins = origin.load(conn, self.config, self.task)
+                except Exception as exc:  # noqa: BLE001 - recording never decides
+                    self._warn("origin", exc)
+            return self._origins
 
     def _row(self, path: str, destination: str, note: str | None = None) -> store.Row:
         """The attempt's row, made if need be. The caller holds the lock."""
@@ -221,9 +292,15 @@ class Checkpoint:
             raise
 
 
-def _known(path: str) -> None:
+def _listed(path: str) -> None:
     if path not in PATHS:
         raise LookupError("not in PATHS")
+
+
+def _size(out: Outgoing) -> int:
+    if out.url_length is not None:
+        return out.url_length
+    return len(out.url.encode("utf-8", "surrogatepass"))
 
 
 def _written(path: str, destination: str, port: int) -> str:
@@ -274,4 +351,4 @@ def for_finished_task(
             return None
         task = db.Task(
             id=task_id, status="completed", source_type="draft", user_id=user_id, prompt="")
-    return Checkpoint(config, task)
+    return Checkpoint(config, task, finished=True)

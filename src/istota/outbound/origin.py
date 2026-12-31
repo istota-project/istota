@@ -1,0 +1,408 @@
+"""Who named a destination, and whether a URL was given to the model or made up by it.
+
+`Origins` is what one attempt knows: the user's own words, what the results of its
+tools said, and what the model wrote into its calls. `load` fills it with what the
+database holds about the task. The rules, in doubt never ``user``:
+
+- ``user``: the user's own words name the host, a parent domain of it or the mail
+  address, or a decision of theirs stands behind it: a grant, a credential they stored,
+  a mail that was cleared.
+- ``content``: outside text named it first, or the server chose it.
+- ``model``: the model named it first.
+
+A guest's message and a correspondent's mail are outside text, and the user's grants and
+credentials say nothing for a turn somebody else wrote.
+
+Not thread-safe: `checkpoint.Checkpoint` holds its lock around every call. Nothing here
+is written anywhere, except the kinds in `kinds`, which come from a closed list.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import itertools
+import json
+import re
+import sqlite3
+from collections import deque
+from collections.abc import Iterable, Iterator
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+from istota.lib.addresses import addresses_in_text
+from istota.lib.untrusted import split_fences
+from istota.sandbox.net_guard import normal_host
+
+if TYPE_CHECKING:
+    from istota.config import Config
+    from istota.db import Task
+
+USER = "user"
+CONTENT = "content"
+MODEL = "model"
+
+#: Tools whose whole result is outside text.
+WEB_TOOLS = frozenset({"WebFetch", "WebSearch"})
+#: The fence labels a row may name. A command can print any label it likes, so a label
+#: that is not one of ours is `_OTHER_KIND` and never its own text.
+FENCE_KINDS = frozenset({
+    "assignment inbox", "assignment notice", "calendar feed", "contact", "content",
+    "email content", "group briefing edition", "group memory", "group value",
+    "guest message", "image text", "job precheck output", "mail sender",
+    "nextcloud content", "note about a mail", "parent room transcript", "pinned files",
+    "purchase description", "quoted message", "relay context", "room name", "room notes",
+    "room participant message", "servarr content", "shared folder", "tab titles",
+    "tracker data", "transcript content", "voice transcript", "web content",
+    "wordpress content",
+})
+_OTHER_KIND = "other"
+_MAIL_KIND = "email content"
+_PRECHECK_KIND = "job precheck output"
+
+#: The user's messages in the room before the turn that count as their words.
+ROOM_MESSAGES = 200
+#: Results that are not from the web, kept to look for private values. In UTF-8 bytes.
+PRIVATE_BYTES = 4 * 1024 * 1024
+
+# What a hostile result can make an attempt hold and scan. Past a limit a host is `model`
+# and a URL is composed, so filling one up clears nothing.
+_MAX_SCAN_CHARS = 2_000_000
+_MAX_HOST_CHARS = 253
+_MAX_NAMES = 50_000
+_MAX_URLS = 50_000
+_MAX_URL_CHARS = 8 * 1024 * 1024
+_MAX_RUNS = 10_000
+
+
+# --- hosts, addresses and URLs in text --------------------------------------
+
+_JSON_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([nrtbf\"/\\]))")
+_ESCAPED = {"n": "\n", "r": "\n", "t": "\t", "b": " ", "f": " ", '"': '"', "/": "/", "\\": "\\"}
+
+
+def _unescaped(text: str) -> str:
+    """``text`` with JSON escapes undone, twice, since a command's JSON is itself inside
+    a result's. Otherwise ``\\nsite.example`` reads as ``nsite.example``."""
+    for _ in range(2):
+        if "\\" not in text:
+            break
+        text = _JSON_ESCAPE.sub(
+            lambda m: chr(int(m[1], 16)) if m[1] else _ESCAPED[m[2]], text)
+    return text
+
+
+# Whole dotted names only: a name that goes on in either direction is another host.
+_NAME = re.compile(r"(?<![\w.-])[\w-]{1,63}(?:\.[\w-]{1,63})+(?!\.?[\w-])")
+_URL_RUN = re.compile(r"""https?://[^\s<>"`\\\x00-\x1f]{1,8192}""", re.IGNORECASE)
+_SCHEME = re.compile(r"https?://", re.IGNORECASE)
+# Where a URL may end inside a run of text that has no spaces: markdown, quotes, a list.
+_BREAK = re.compile(r"[)\]'|,;*]|&(?:quot|#39|lt|gt);")
+_BREAKS_TRIED = 4
+_TRAILING = ".,;:!?'\")]}>*_~|"
+
+
+def ascii_host(name: str) -> str:
+    """``name`` as a sender spells the host, or "" when it is not a host name."""
+    host = normal_host(name).strip("[]")
+    # Its ASCII form is never shorter, and slow to work out for a long one.
+    if len(host) > _MAX_HOST_CHARS:
+        return ""
+    if not host.isascii():
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            return ""
+    return host if len(host) <= _MAX_HOST_CHARS else ""
+
+
+def _is_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def url_key(url: str) -> str:
+    """What two spellings of one URL have in common: scheme and host in lower case, no
+    fragment, no default port, ``&amp;`` and JSON escapes undone, no trailing punctuation."""
+    text = _unescaped(url.strip()).replace("&amp;", "&").rstrip(_TRAILING)
+    try:
+        parts = urlsplit(text)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return text
+    if ":" in host:
+        host = f"[{host}]"
+    if port is not None and port != {"http": 80, "https": 443}.get(parts.scheme):
+        host = f"{host}:{port}"
+    user, at, _ = parts.netloc.rpartition("@")
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{parts.scheme}://{user}{at}{host}{parts.path or '/'}{query}".rstrip(_TRAILING)
+
+
+def _urls_in(text: str) -> Iterator[str]:
+    """Each URL in ``text``. Where its end is unclear, each reading of it."""
+    found_runs = _URL_RUN.finditer(text.replace("&amp;", "&"))
+    runs = dict.fromkeys(m[0] for m in itertools.islice(found_runs, _MAX_RUNS))
+    for run in runs:
+        yield run
+        starts = [m.start() for m in _SCHEME.finditer(run)]
+        for start, end in zip(starts, [*starts[1:], len(run)]):
+            part = run[start:end]
+            yield part
+            for found in itertools.islice(_BREAK.finditer(part), _BREAKS_TRIED):
+                yield part[:found.start()]
+
+
+def _hosts_in(text: str) -> Iterator[str]:
+    for name in set(_NAME.findall(text)):
+        host = ascii_host(name)
+        last = host.rpartition(".")[2]
+        if last[:1].isalpha() or (last.isdigit() and _is_address(host)):
+            yield host
+
+
+# --- the user's own words ----------------------------------------------------
+
+# A header line of a pasted or forwarded mail: its addresses are the mail's
+# people, not anyone the user named.
+_HEADER_LINE = re.compile(r"^\s*(?:from|to|cc|bcc|reply-to|sender)\s*:", re.IGNORECASE)
+
+
+def users_words(text: str) -> str:
+    """``text`` without what the user did not write.
+
+    Fenced text is cut, then the quoted history where a mail reader cuts it
+    (`threads.new_text`: an attribution line and what follows, a forward marker, ``>``
+    lines), and each header-shaped line left is dropped.
+    """
+    from istota.transport.email.threads import new_text
+
+    own, _fences = split_fences(text)
+    kept = [line for line in new_text(own).splitlines() if not _HEADER_LINE.match(line)]
+    return "\n".join(kept)
+
+
+# --- what one attempt knows --------------------------------------------------
+
+
+class Origins:
+    """Where each host, mail address and URL of one attempt was seen first."""
+
+    def __init__(self) -> None:
+        #: The user's words, for a check that must not call them private.
+        self.user_texts: list[str] = []
+        #: The kinds of outside content read so far.
+        self.kinds: set[str] = set()
+        #: Results that are not from the web, as UTF-8, the oldest first.
+        self.private_texts: deque[bytes] = deque()
+        self._private_bytes = 0
+        self._user_names: set[str] = set()
+        self._approved: frozenset[str] = frozenset()
+        self._first: dict[str, str] = {}
+        # Each URL, and whether it was given before the model used it.
+        self._urls: dict[str, bool] = {}
+        self._url_chars = 0
+
+    def user_said(self, text: str) -> None:
+        """Text of the user's turn: their own words, and what they quoted or pasted."""
+        words = _unescaped(users_words(text)[:_MAX_SCAN_CHARS])
+        self.user_texts.append(words)
+        self._user_names.update(_hosts_in(words))
+        self._user_names.update(addresses_in_text(words))
+        for url in _urls_in(words):
+            self._add_url(url, given=True)
+            self._user_names.add(_host_of(url))
+        self._user_names.discard("")
+        self.outside(text)
+
+    def approve(self, endpoints: Iterable[str]) -> None:
+        """Exact ``host:port`` endpoints a decision of the user stands behind."""
+        self._approved |= frozenset(endpoints)
+
+    def outside(self, text: str) -> None:
+        """Text the model read and neither it nor the user wrote."""
+        self._read(_unescaped(text[:_MAX_SCAN_CHARS]), CONTENT, given=True)
+
+    def called(self, args: object) -> None:
+        """The arguments of one call."""
+        self._read(_unescaped("\n".join(_strings(args))[:_MAX_SCAN_CHARS]), MODEL, given=False)
+
+    def returned(self, name: str, text: str) -> None:
+        """The result of one call. Only outside text gives a URL, since a plain command
+        prints whatever the model tells it to."""
+        if name in WEB_TOOLS:
+            self.kinds.add(name)
+            self.outside(text)
+            return
+        plain, fences = split_fences(_unescaped(text[:_MAX_SCAN_CHARS]))
+        for label, body in fences:
+            self.read_kind(label)
+            self._read(body, CONTENT, given=True)
+        self._read(plain, CONTENT, given=None)
+        self._keep(text)
+
+    def read_kind(self, label: str) -> None:
+        kind = label.strip().lower()
+        self.kinds.add(kind if kind in FENCE_KINDS else _OTHER_KIND)
+
+    def named_by(self, host: str, port: int, *, redirect: bool = False) -> str | None:
+        """``user``, ``content`` or ``model``. None for a host nothing here names."""
+        host = ascii_host(host)
+        names = [host]
+        if not _is_address(host):
+            labels = host.split(".")
+            names += [".".join(labels[at:]) for at in range(1, len(labels) - 1)]
+        if not self._user_names.isdisjoint(names):
+            return USER
+        if f"{f'[{host}]' if ':' in host else host}:{port}" in self._approved:
+            return USER
+        return CONTENT if redirect else self._first.get(host)
+
+    def addressed_by(self, address: str) -> str | None:
+        """`named_by` for a mail address, which only the whole address names."""
+        address = address.strip().lower()
+        return USER if address in self._user_names else self._first.get(address)
+
+    def is_composed(self, url: str) -> bool:
+        return not self._urls.get(url_key(url), False)
+
+    def given_urls(self) -> Iterator[str]:
+        return (url for url, given in self._urls.items() if given)
+
+    def _read(self, text: str, source: str, *, given: bool | None) -> None:
+        """Notes what ``text`` names. ``given`` None leaves its URLs out."""
+        names = itertools.chain(_hosts_in(text), addresses_in_text(text), map(_host_of, _urls_in(text)))
+        for name in names:
+            if len(self._first) >= _MAX_NAMES:
+                break
+            if name:
+                self._first.setdefault(name, source)
+        if given is not None:
+            for url in _urls_in(text):
+                self._add_url(url, given=given)
+
+    def _add_url(self, url: str, *, given: bool) -> None:
+        if len(self._urls) >= _MAX_URLS or self._url_chars >= _MAX_URL_CHARS:
+            return
+        key = url_key(url)
+        if key not in self._urls:
+            self._urls[key] = given
+            self._url_chars += len(key)
+
+    def _keep(self, text: str) -> None:
+        self.private_texts.append(text.encode("utf-8", "surrogatepass")[-PRIVATE_BYTES:])
+        self._private_bytes += len(self.private_texts[-1])
+        while self._private_bytes > PRIVATE_BYTES:
+            self._private_bytes -= len(self.private_texts.popleft())
+
+
+def _host_of(url: str) -> str:
+    try:
+        return ascii_host(urlsplit(url).hostname or "")
+    except ValueError:
+        return ""
+
+
+def _strings(value: object) -> Iterator[str]:
+    """Every text in a call's arguments."""
+    waiting = [value]
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            waiting.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            waiting.extend(item)
+
+
+# --- what the database knows about a task ------------------------------------
+
+
+def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
+    """What ``task``'s turn was asked with. Raises what the reads raise."""
+    from istota.mail.support import own_addresses
+    from istota.rooms import egress
+    from istota.rooms.scopes import _decision_root, turn_author
+
+    origins = Origins()
+    # A guest's or a correspondent's turn too: only the task's own user can steer it.
+    for [text] in conn.execute(
+        "SELECT text FROM task_steers WHERE task_id = ? AND user_id = ? ORDER BY seq",
+        (task.id, task.user_id),
+    ):
+        origins.user_said(text)
+
+    own = own_addresses(config, task.user_id)
+    if turn_author(conn, task, own_addresses=own) != "own":
+        # A subtask's prompt was written by a model.
+        if task.source_type != "subtask":
+            origins.outside(task.prompt or "")
+            for label, _body in split_fences(task.prompt or "")[1]:
+                origins.read_kind(label)
+            if task.source_type == "email":
+                origins.kinds.add(_MAIL_KIND)
+        return origins
+
+    root = _decision_root(conn, task)
+    for text in _turn_texts(conn, root):
+        origins.user_said(text)
+    origins.approve(egress.user_named_endpoints(conn, task.user_id))
+    for quoted in (root.prompt, root.reply_to_content, root.precheck_output):
+        origins.outside(quoted or "")
+    if root.precheck_output:
+        origins.kinds.add(_PRECHECK_KIND)
+    return origins
+
+
+def _turn_texts(conn: sqlite3.Connection, root: Task) -> Iterator[str]:
+    """What the user wrote for the turn ``root`` runs, `users_words` not yet applied."""
+    if root.assignment_id is not None:
+        from istota.assignments import charter
+
+        yield charter.render_current(conn, root.assignment_id)
+        return
+    yield _typed(root.prompt or "", root.source_type == "email", root.attachments)
+    yield root.command or ""
+    if root.scheduled_job_id is None:
+        yield from _room_texts(conn, root)
+
+
+def _room_texts(conn: sqlite3.Connection, root: Task) -> Iterator[str]:
+    """The user's own messages in the room before ``root``'s."""
+    from istota import db
+    from istota.rooms.scopes import canonical_token
+    from istota.rooms.surfaces import room_turn_source_types
+
+    if root.source_type not in (*room_turn_source_types(), "email"):
+        return
+    room = canonical_token(conn, root.conversation_token)
+    if room is None:
+        return
+    turn = db.get_turn_message_id(conn, room, root.id, role="user")
+    before, limit = ("id < ?", turn) if turn is not None else ("created_at <= ?", root.created_at)
+    # A row with no author is from before authors were stored, and names nobody.
+    for body, surface, attachments in conn.execute(
+        "SELECT body, origin_surface, attachments FROM messages WHERE room_token = ? "
+        f"AND role = 'user' AND author_user_id = ? AND author_label IS NULL AND {before} "
+        "ORDER BY id DESC LIMIT ?",
+        (room, root.user_id, limit, ROOM_MESSAGES),
+    ).fetchall():
+        yield _typed(body, surface == "email", json.loads(attachments) if attachments else None)
+
+
+def _typed(text: str, is_mail: bool, attachments: Iterable[str] | None) -> str:
+    """The part the user typed: a mail's body, and no file name, which is somebody's
+    choice of words but not a site the user named."""
+    from istota.lib.attachment_names import cut_attachment_names
+
+    if is_mail:
+        from istota.mail.support import parse_email_prompt
+
+        parsed = parse_email_prompt(text)
+        if parsed is None:
+            return ""
+        text = parsed[1]
+    return cut_attachment_names(text, attachments)
