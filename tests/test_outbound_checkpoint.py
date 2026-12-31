@@ -576,7 +576,9 @@ class TestTheRuntime:
         def make(brain_config):
             brain = make_brain(brain_config)
 
-            def execute(_req):
+            def execute(req):
+                assert req.outbound_socket == str(path)
+                assert req.harness.web_fetch.outbound_socket == str(path)
                 Client(str(path)).ask(Outgoing("skill", SITE))
                 if raises:
                     raise RuntimeError("the brain broke")

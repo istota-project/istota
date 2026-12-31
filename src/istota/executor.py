@@ -4439,6 +4439,7 @@ def harness_web_fetch_policy(
     egress_hosts: frozenset[str] | None = None,
     refusal_log: Path | None = None,
     subject: str | None = None,
+    outbound_socket: str = "",
 ):
     """`HarnessSpec.web_fetch`: the daemon-side WebFetch's policy, or None.
 
@@ -4457,6 +4458,7 @@ def harness_web_fetch_policy(
     return web_fetch_policy_for_task(
         config.brain.native.web_fetch, egress_hosts, vpn=config.vpn.route("web_fetch"),
         own_hosts=own_hosts(config), refusal_log=refusal_log, subject=subject,
+        outbound_socket=outbound_socket,
     )
 
 
@@ -10614,6 +10616,7 @@ def execute_task(
         _net_proxy_ctx = _runtime.net_proxy_ctx
         _net_proxy_sock = _runtime.net_proxy_sock
         _checkpoint = _runtime.checkpoint
+        _outbound_socket = str((_checkpoint and _checkpoint.socket_path) or "")
         _extra_ro_binds = _runtime.extra_ro_binds
         authorized_skills = _runtime.authorized_skills
 
@@ -10764,6 +10767,7 @@ def execute_task(
             egress_subject=_reach.egress_subject,
             vpn=config.vpn.route("web_fetch"),
             own_hosts=own_hosts(config),
+            outbound_socket=_outbound_socket,
             # Non-sandbox path (Mac/dev/Docker): the REPL points the brain's
             # working directory at the launch dir directly. No blocklist here —
             # without bwrap the process already runs with the user's own FS
@@ -10913,7 +10917,7 @@ def execute_task(
                 web_fetch=harness_web_fetch_policy(
                     config, allowed,
                     egress_hosts=_reach.egress_hosts, refusal_log=_egress_log,
-                    subject=_reach.egress_subject,
+                    subject=_reach.egress_subject, outbound_socket=_outbound_socket,
                 ),
                 # Bound read-only by `_tool_server_wrap` above: where the
                 # harness hands the CLI-spawned tool server its hello and gate.

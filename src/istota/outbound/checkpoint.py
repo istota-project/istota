@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import socket
 import threading
 import time
@@ -22,9 +23,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from istota import db
-from istota.outbound import client, origin, store
+from istota.outbound import client, origin, store, url_checks
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
 from istota.sandbox.net_guard import normal_host
@@ -46,6 +48,11 @@ READ_TIMEOUT_MS = 1000
 _MAX_UNKNOWN_PATH_CHARS = 40
 #: Far above any size, and still a SQLite integer after a million of them.
 _MAX_INT = 2**42
+
+#: How WebFetch begins an answer. The rest of the line, and all after it, is a server's
+#: to write, but the host stands before any of that.
+_FETCHED = "Fetched: "
+_FETCHED_HOST = re.compile(r"https?://[^/?#\s\\]+", re.IGNORECASE)
 
 _ASK_FIELDS = {
     "path": str, "destination": str, "port": int, "url": str, "text": str,
@@ -97,6 +104,9 @@ class Checkpoint:
         self._loading = threading.Lock()
         # Who named each destination, from the first contact of any attempt.
         self._settled: dict[str, str] = {}
+        # The hosts WebFetch asked about, and what each host was asked for with a URL.
+        self._fetched: set[str] = set()
+        self._urls: dict[str, set[int]] = {}
         self._closed = False
         self._warned = False
         self._server = None if socket_path is None else UnixSocketServer(
@@ -137,6 +147,7 @@ class Checkpoint:
                 row.composed += facts.composed
                 if out.url:
                     row.bytes_sent = (row.bytes_sent or 0) + (_size(out) if facts.composed else 0)
+                # A given URL can fail `many_requests`, so this can pass `composed`.
                 row.would_stop += bool(facts.checks)
                 for name in facts.checks:
                     row.checks[name] = row.checks.get(name, 0) + 1
@@ -176,6 +187,15 @@ class Checkpoint:
 
     def returned(self, name: str, text: str) -> None:
         self._observe(lambda origins: origins.returned(name, text))
+        if name == "WebFetch" and text.startswith(_FETCHED):
+            self._observe(lambda _origins: self._mark_unasked(text))
+
+    def _mark_unasked(self, text: str) -> None:
+        """Mark the path if this answer is from a host nobody asked about. The caller
+        holds the lock."""
+        found = _FETCHED_HOST.match(text, len(_FETCHED))
+        if found is None or normal_host(urlsplit(found[0]).hostname) not in self._fetched:
+            self._row("web_fetch", store.ANY, store.NOTE_INCOMPLETE)
 
     def _observe(self, note: Callable[[origin.Origins], None]) -> None:
         try:
@@ -217,7 +237,34 @@ class Checkpoint:
                     named = origins.named_by(out.destination, out.port, redirect=out.redirect)
             # A redirect can carry on only what the first request sent.
             composed = bool(out.url) and not out.redirect and origins.is_composed(out.url)
-        return Facts(named_by=named or self._unseen, composed=composed)
+            urls_to_host = self._count_url(out)
+            private = tuple(origins.private_texts) if composed or out.text else ()
+
+        def known() -> list[str]:
+            with self._lock:
+                return [*origins.user_texts, *origins.given_urls()]
+
+        # Without the lock: a search of all the private text holds up no other sender.
+        checks = url_checks.failed(
+            out.url if composed else "", out.text,
+            private=private, known=known, urls_to_host=urls_to_host,
+        )
+        return Facts(named_by=named or self._unseen, composed=composed, checks=checks)
+
+    def _count_url(self, out: Outgoing) -> int:
+        """How many different URLs went to this host, this one included. Counted before
+        the verdict, so that calls side by side see each other. A redirect is no choice
+        of the task's. The caller holds the lock."""
+        host = normal_host(out.destination)
+        if out.path == "web_fetch":
+            self._fetched.add(host)
+        if not out.url or out.redirect:
+            return 0
+        urls = self._urls.setdefault(host, set())
+        # One past the limit says it all.
+        if len(urls) <= url_checks.MAX_URLS_PER_HOST:
+            urls.add(hash(origin.url_key(out.url)))
+        return len(urls)
 
     def _known(self) -> origin.Origins:
         """What is known about the task, read once. A database that cannot be read costs

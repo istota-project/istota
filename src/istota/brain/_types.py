@@ -317,6 +317,8 @@ class BrainRequest:
     vpn: VpnRoute = VpnRoute()
     # `webui.origin.own_hosts`, which the daemon-side WebFetch refuses.
     own_hosts: tuple[str, ...] = ()
+    # The outbound checkpoint's socket, which the daemon-side WebFetch asks.
+    outbound_socket: str = ""
 
     # ClaudeCodeBrain-specific: optional fallback file the model writes its
     # final result to when stream parsing fails. Other brains may ignore.
