@@ -66,6 +66,7 @@ from istota.notifications.resolvers import task_alert
 from istota.rooms import ack_reaction, catch_up
 from istota.rooms import policy as room_policy
 from istota.rooms import veto as room_veto
+from istota.rooms.offers import whatsapp_answer_refusal
 from .. import participants
 from .._types import ParticipantRef
 from ..ingest import record_inbound
@@ -1140,10 +1141,10 @@ def handle_group_message(
     # never answers a parked question.
     late = catch_up.lateness(event.sent_at, config.whatsapp.catch_up_after_seconds)
 
-    def stale() -> "WhatsAppEventResult":
+    def stale(reply: str | None = None) -> "WhatsAppEventResult":
         return done(WhatsAppEventResult(
             "confirmation_stale", user_id=user_id,
-            response_text=catch_up.stale_answer_reply(late),
+            response_text=reply or catch_up.stale_answer_reply(late),
             response_logical_key=f"confirmation-stale:{event.message_id}",
         ))
 
@@ -1300,6 +1301,10 @@ def handle_group_message(
         if answer is not None and parked is not None:
             if late is not None:
                 return stale()
+            refusal = whatsapp_answer_refusal(
+                conn, room_ref=group_jid, task=parked, event=event)
+            if refusal is not None:
+                return stale(refusal)
             response = confirmations.apply_answer(
                 conn, parked, answer, config, by="whatsapp",
             )

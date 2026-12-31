@@ -38,7 +38,7 @@ They wait in this browser only, and go out while the room is open. If you leave 
 
 ## Answer what the bot asks
 
-Some actions wait for your approval. The question is in the chat, with Approve and Decline, and under the bell. Once it is answered, its card stays in the conversation and says what was decided and when. An offer to do something more, such as "Want me to file both as issues?", gets the same buttons.
+Some actions wait for your approval. The question is in the chat, with Approve and Decline, and under the bell. If an earlier message of yours leads to a new question, it takes the place of the older one. Once a question is answered, its card stays in the conversation and says what was decided and when. An offer to do something more, such as "Want me to file both as issues?", gets the same buttons.
 
 **Read what is asked before you approve.** "Approval asked for" is in the bot's own words. A held mail shows the recipients and the whole text; check both, since Send cannot be taken back. You can press Edit to change the text, but not the recipients.
 

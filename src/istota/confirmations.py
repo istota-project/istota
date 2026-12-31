@@ -314,6 +314,7 @@ _CLOSINGS = {
     "declined": "asked for approval; not approved, the user declined",
     "expired": "asked for approval; not approved, nobody answered in time",
     "superseded": "asked for approval; not approved, the user moved on without answering",
+    "waiting": "asked for approval; not approved, still waiting for the user's answer",
 }
 
 
@@ -696,10 +697,11 @@ def _close_notification(conn, task: db.Task, by: str) -> None:
 
 def cancel_for_conversation(
     conn, conversation_token: str, user_id: str, *, by: str = "system",
-    cancelled_ids: list[int] | None = None,
+    cancelled_ids: list[int] | None = None, source_types: tuple[str, ...] | None = None,
 ) -> int:
     """Discard this room's held questions because the user moved on.
     ``cancelled_ids`` receives the tasks, for a caller that has them on screen.
+    ``source_types`` narrows it to the questions of tasks from those sources.
 
     The fifth close path, and the one that is easiest to miss: a new message in
     a room cancels the questions already open there, and it does so with a bare
@@ -716,20 +718,82 @@ def cancel_for_conversation(
     """
     from istota.notifications.resolvers import confirmation as confirmation_source
 
-    refs = db._room_ref_tokens(conn, conversation_token, include_surface_refs=False)
-    marks = ", ".join("?" for _ in refs)
-    held = conn.execute(
-        f"SELECT id FROM tasks WHERE conversation_token IN ({marks}) AND user_id = ? "
-        f"AND status = 'pending_confirmation' AND NOT {db.PRIVATE_PARK_SQL}",
-        (*refs, user_id),
-    ).fetchall()
-    cancelled = db.cancel_pending_confirmations(conn, conversation_token, user_id)
-    for row in held:
-        stamp_outcome(conn, row[0], "superseded")
-        confirmation_source.resolve_for_task(conn, user_id, row[0], by=by)
+    held = db.held_confirmation_ids(
+        conn, conversation_token, user_id, source_types=source_types)
+    cancelled = db.cancel_pending_confirmations(
+        conn, conversation_token, user_id, source_types=source_types)
+    for task_id in held:
+        stamp_outcome(conn, task_id, "superseded")
+        confirmation_source.resolve_for_task(conn, user_id, task_id, by=by)
     if cancelled_ids is not None:
-        cancelled_ids += [row[0] for row in held]
+        cancelled_ids += held
     return cancelled
+
+
+def supersede_earlier_questions(conn, task: db.Task) -> list[int]:
+    """Close the questions earlier turns of ``task``'s chat still have open,
+    for a turn about to ask its own in that chat (ISSUE-1633). Returns them.
+
+    Queued turns run while a question is open, so without this one chat could
+    hold several, and a bare YES would have more than one to land on. Only the
+    chat's own turns, on both sides: a scheduled job or a mail that asks in the
+    room was not part of the conversation, and is neither closed nor closes.
+    Call it on the park's transaction, before the task itself is parked.
+    """
+    from istota.rooms.surfaces import room_turn_source_types
+
+    turns = room_turn_source_types()
+    if not task.conversation_token or task.source_type not in turns:
+        return []
+    closed: list[int] = []
+    cancel_for_conversation(
+        conn, task.conversation_token, task.user_id, by="system",
+        cancelled_ids=closed, source_types=turns,
+    )
+    return closed
+
+
+#: The answer to a yes or no that was sent before the question it reached.
+EARLY_ANSWER_REPLY = (
+    "You sent this before my latest question reached you, so nothing was approved or "
+    "declined. Read the question and answer it again."
+)
+
+
+#: The answer to a yes or no that quotes a question other than the open one.
+OTHER_QUESTION_REPLY = (
+    "You replied to a different question, so nothing was approved or declined. My latest "
+    "question here is still open. Answer that one."
+)
+
+
+def _stored_instant(value: str | None) -> datetime | None:
+    """A stored UTC time as an instant, or None for one that does not parse."""
+    try:
+        at = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+
+
+def stored_before(earlier: str | None, later: str | None) -> bool:
+    """Whether one stored UTC time is before another. The tables spell them
+    two ways, so they do not compare as text. False when either is unknown."""
+    first, second = _stored_instant(earlier), _stored_instant(later)
+    return first is not None and second is not None and first < second
+
+
+def answered_before_asked(sent_at: datetime | None, asked_at: str | None) -> bool:
+    """Whether an answer was sent before the question it would settle was shown.
+
+    ``asked_at`` is a stored UTC time. Both are compared to the second, the
+    finest a phone reports, and the same second counts as after. False when
+    either is unknown.
+    """
+    asked = _stored_instant(asked_at)
+    if sent_at is None or asked is None:
+        return False
+    return int(sent_at.timestamp()) < int(asked.timestamp())
 
 
 #: The ack for an approval `approve` settled as cancelled because the held

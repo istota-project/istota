@@ -153,7 +153,7 @@ The script goes last because `script` only holds the barrier across the swap; in
 
 Four non-obvious points:
 
-- **Nothing is truncated.** Deleting rows under a running dispatcher is a race. The four exceptions above are forced: a parked `pending_confirmation` blocks its room for two hours, a retry row can fire mid-test and take a scripted turn the barrier cannot see, a trusted sender changes what later scenarios mean, and a flagged sender's next mail is held.
+- **Nothing is truncated.** Deleting rows under a running dispatcher is a race. The four exceptions above are forced: a parked `pending_confirmation` stays open for two hours and takes the next answer or shows up in a later turn's history, a retry row can fire mid-test and take a scripted turn the barrier cannot see, a trusted sender changes what later scenarios mean, and a flagged sender's next mail is held.
 - **The retry ladder wedges a naive quiesce.** A failed task is rewritten `pending` with `scheduled_for` one, four, then sixteen minutes out, so a status-only quiesce waits out a backoff. The barrier's refusal is a 403 rather than 409 for the same reason: 409 is in neither the transient nor the permanent status set, so the daemon retried it and created the wedging row.
 - **The daemon writes inside the container too.** A host-side stub cannot reach `/data/repos`, where the model cloned on the previous test, so each service declares its dirtied container directories beside the `config()` key that put the daemon there.
 - **The workspace is never cleared.** On the full shape `/mnt/shared/.istota-provisioned` lives there, and the fixture's healthcheck (which `daemon` waits on) requires it. A storage scenario writes under a generated name and asserts on that name.

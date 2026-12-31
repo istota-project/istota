@@ -2233,11 +2233,12 @@ _INLINE_ONLY_IN = ", ".join(f"'{s}'" for s in INLINE_ONLY_SOURCE_TYPES)
 
 # Per-channel gate: one active foreground task per conversation_token.
 # A pending fg task is unclaimable while another fg task in the same channel is
-# locked/running/pending_confirmation (the latter parks the room awaiting the
-# user's confirmation, so the next queued message must wait rather than barge
-# ahead — web chat's single-active-per-room + queue). Talk is unaffected: it
-# cancels pending confirmations in the same poll transaction before creating the
-# new task. Tasks with no conversation_token (cron, email) and background-queue
+# locked/running. One parked on a question does not hold the room (ISSUE-1633):
+# a message sent before the question was asked is no answer to it, and nothing
+# but an answer or `confirmation_timeout_minutes` would let it run. If the queued
+# turn asks a question of its own, that one replaces the open one
+# (`confirmations.supersede_earlier_questions`).
+# Tasks with no conversation_token (cron, email) and background-queue
 # tasks are unaffected. References the outer query's `tasks` alias.
 #
 # Part of _claimable_where, which claim_task (what it will actually claim) and
@@ -2254,19 +2255,17 @@ _CLAIM_CHANNEL_GATE_SQL = """
                     SELECT 1 FROM tasks t2
                     WHERE t2.conversation_token = tasks.conversation_token
                     AND t2.queue = 'foreground'
-                    AND t2.status IN ('locked', 'running', 'pending_confirmation')
+                    AND t2.status IN ('locked', 'running')
                     AND t2.cancel_requested = 0
                     AND t2.id != tasks.id
-                    AND NOT (t2.status = 'pending_confirmation' AND t2.private_park = 1)
                 )
             )
             """
 
 # A shared-room task parked on a question it asked its principal privately
-# (multiplayer D4, ISSUE-608). Such a park neither holds the room's channel
-# gate (above) nor is cancelled by the principal's next message in the room
-# (`cancel_pending_confirmations`): the room never saw the question, so its
-# conversation is not an answer to it and must not be held behind it. A column
+# (multiplayer D4, ISSUE-608). Such a park is not cancelled by the principal's
+# next message in the room (`cancel_pending_confirmations`): the room never saw
+# the question, so its conversation is not an answer to it. A column
 # rather than the private room's row, because a park with no private room goes
 # to the bell and writes no row anywhere. The scheduler's park sets it
 # (`set_task_private_park`); `set_task_confirmation` clears it.
@@ -2804,7 +2803,10 @@ def set_task_confirmation(
 
     The trace is the parked attempt's work, ending in its gate entry
     (``confirmations.trace_with_gate``); the confirmed re-run builds on it, so
-    a reload shows what ran before the question (ISSUE-592)."""
+    a reload shows what ran before the question (ISSUE-592).
+
+    The Talk post on record is an earlier question's, or none; this one's is
+    stored once it is posted."""
     conn.execute(
         """
         UPDATE tasks
@@ -2812,7 +2814,7 @@ def set_task_confirmation(
             confirmation_prompt = ?,
             actions_taken = COALESCE(?, actions_taken),
             execution_trace = COALESCE(?, execution_trace),
-            private_park = 0, worker_pid = NULL,
+            private_park = 0, worker_pid = NULL, talk_response_id = NULL,
             updated_at = datetime('now')
         WHERE id = ?
         """,
@@ -2880,31 +2882,52 @@ def cancel_pending_task(conn: sqlite3.Connection, task_id: int) -> bool:
     return True
 
 
+def held_confirmation_ids(
+    conn: sqlite3.Connection,
+    conversation_token: str,
+    user_id: str,
+    *,
+    source_types: tuple[str, ...] | None = None,
+) -> list[int]:
+    """The user's tasks parked on a question this conversation was asked, by id.
+
+    ``source_types`` narrows it to tasks of those sources; None is every one.
+    """
+    refs = _room_ref_tokens(conn, conversation_token, include_surface_refs=False)
+    sql = (
+        f"SELECT id FROM tasks WHERE conversation_token IN ({', '.join('?' for _ in refs)}) "
+        f"AND user_id = ? AND status = 'pending_confirmation' AND NOT {PRIVATE_PARK_SQL}"
+    )
+    params: list = [*refs, user_id]
+    if source_types is not None:
+        sql += f" AND source_type IN ({', '.join('?' for _ in source_types)})"
+        params += source_types
+    return [row[0] for row in conn.execute(sql + " ORDER BY id", params)]
+
+
 def cancel_pending_confirmations(
     conn: sqlite3.Connection,
     conversation_token: str,
     user_id: str,
+    *,
+    source_types: tuple[str, ...] | None = None,
 ) -> int:
-    """Cancel all pending_confirmation tasks for a user in a conversation.
+    """Cancel a user's pending_confirmation tasks in a conversation.
 
     Called when a new task is created in the same conversation, indicating the
     user has moved on from the pending confirmation.
     """
     from istota.relay.relays import close_task_questions
     from istota.relay.requests import write_transaction
-    refs = _room_ref_tokens(conn, conversation_token, include_surface_refs=False)
-    marks = ", ".join("?" for _ in refs)
     with write_transaction(conn):
-        held = conn.execute(
-            f"SELECT id FROM tasks WHERE conversation_token IN ({marks}) AND user_id=? "
-            f"AND status='pending_confirmation' AND NOT {PRIVATE_PARK_SQL}",
-            (*refs, user_id)).fetchall()
-        for row in held:
-            close_task_questions(conn, row[0])
+        held = held_confirmation_ids(
+            conn, conversation_token, user_id, source_types=source_types)
+        for task_id in held:
+            close_task_questions(conn, task_id)
             conn.execute(
                 "UPDATE tasks SET status = 'cancelled', completed_at = datetime('now'), "
                 "updated_at = datetime('now') "
-                "WHERE id = ? AND status = 'pending_confirmation'", (row[0],),
+                "WHERE id = ? AND status = 'pending_confirmation'", (task_id,),
             )
         return len(held)
 
@@ -3252,7 +3275,7 @@ class SteerNote:
 @dataclass(frozen=True)
 class ParkedAnswer:
     """An answer that asked for approval, and how its question closed
-    (`confirmations.OUTCOMES`)."""
+    (`confirmations.OUTCOMES`), or ``waiting`` while it is open."""
 
     text: str
     outcome: str
@@ -3666,7 +3689,8 @@ def _asks_in_private(conn: sqlite3.Connection, room_token: str) -> bool:
 
 
 def _unapproved_sql(conn: sqlite3.Connection, room_token: str, alias: str) -> str:
-    """The SQL condition for a task that ended on an answer asking for approval.
+    """The SQL condition for a task whose last answer asked for approval, and
+    which has no result: the question is open, or closed without a yes.
 
     A coarse form of `parked_answers`, for a query with a LIMIT: a row that
     reader would give nothing for must not take a turn's place.
@@ -3678,7 +3702,7 @@ def _unapproved_sql(conn: sqlite3.Connection, room_token: str, alias: str) -> st
     # Mail in no room can be a correspondent's, who was never shown the question.
     roomless = "" if get_room(conn, room_token) else f"AND {alias}.source_type != 'email'"
     return f"""(
-        {alias}.status IN ('cancelled', 'failed')
+        {alias}.status IN ('cancelled', 'failed', 'pending_confirmation')
         AND {alias}.confirmation_prompt IS NOT NULL
         AND {alias}.private_park = 0 AND {alias}.is_group_chat = 0
         AND {alias}.guest_participant_id IS NULL
@@ -3703,9 +3727,11 @@ def _unapproved_sql(conn: sqlite3.Connection, room_token: str, alias: str) -> st
 def parked_answers(
     conn: sqlite3.Connection, task_ids: Iterable[int],
 ) -> dict[int, tuple[ParkedAnswer, ...]]:
-    """The answers each finished task asked for approval with, oldest first.
+    """The answers each task asked for approval with, oldest first.
 
-    A task with none is left out. Nothing for a question the room was not
+    For a finished task, or one still waiting for its answer: a turn sent
+    before the question runs while it is open, and has to know what was asked
+    (ISSUE-1633). A task with none is left out. Nothing for a question the room was not
     shown, nor for a hold's preview, which is a message to somebody else and
     not an answer.
     """
@@ -3726,7 +3752,8 @@ def parked_answers(
     for row in conn.execute(
         "SELECT id, status, source_type, conversation_token, execution_trace FROM tasks "
         f"WHERE id IN ({marks}) AND execution_trace IS NOT NULL "
-        "AND status IN ('completed', 'cancelled', 'failed') AND private_park = 0 "
+        "AND status IN ('completed', 'cancelled', 'failed', 'pending_confirmation') "
+        "AND private_park = 0 "
         "AND is_group_chat = 0 AND guest_participant_id IS NULL",
         ids,
     ).fetchall():
@@ -3747,7 +3774,7 @@ def parked_answers(
         if row["source_type"] == "email" and not (token and get_room(conn, token)):
             continue
         found[row["id"]] = tuple(
-            ParkedAnswer(gate["text"], gate["outcome"]) for gate in gates)
+            ParkedAnswer(gate["text"], gate["outcome"] or "waiting") for gate in gates)
     return found
 
 

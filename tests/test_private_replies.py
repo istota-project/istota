@@ -1889,7 +1889,7 @@ class TestConfirmations:
         assert task.talk_response_id is None
         assert any(getattr(r, "notification_id", None) for r in delivered)
 
-    def test_a_park_with_no_private_room_neither_holds_the_room_nor_is_cancelled(
+    def test_a_park_with_no_private_room_is_not_cancelled(
         self, config, monkeypatch, fake_talk,
     ):
         """The bell case (Stage 5): no row is written anywhere, so the park is
@@ -1928,21 +1928,6 @@ class TestConfirmations:
         with db.get_db(config.db_path) as conn:
             assert confirmations.cancel_for_conversation(conn, group.canonical, "alice") == 0
             assert db.get_task(conn, ident).status == "pending_confirmation"
-
-    def test_a_park_asked_in_the_room_still_holds_it(self, config):
-        """The control for the flag: the same park without it holds the gate."""
-        with db.get_db(config.db_path) as conn:
-            parent = _shared_web(conn)
-            ident = _running(conn, "alice", parent)
-            db.set_task_confirmation(conn, ident, QUESTION)
-            bobs = db.create_task(conn, user_id="bob", source_type="web", prompt="hi",
-                                  conversation_token=parent)
-        with db.get_db(config.db_path) as conn:
-            assert db.claim_task(conn, "w1") is None
-            db.set_task_private_park(conn, ident)
-        with db.get_db(config.db_path) as conn:
-            claimed = db.claim_task(conn, "w1")
-        assert claimed is not None and claimed.id == bobs
 
     def test_parking_again_clears_the_flag(self, config):
         with db.get_db(config.db_path) as conn:

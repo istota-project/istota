@@ -9,7 +9,8 @@ every slow answer quote.
 
 Each surface asks the question of its own copy of the room. Web, SMS and
 WhatsApp read the canonical ``messages`` store, where every turn of a room
-is recorded whether or not it was answered. Talk reads Talk, since a Talk room
+is recorded whether or not it was answered, except a question asked on the
+phone, which only the send ledger holds. Talk reads Talk, since a Talk room
 holds posts the store never sees; ``talk_room_moved_on`` is the rule over a
 page of Talk chat messages.
 """
@@ -33,6 +34,7 @@ class TriggerTurn:
     message_id: int
     room_token: str
     external_ids: dict[str, str]
+    created_at: str | None = None
 
 
 def trigger_turn(conn: sqlite3.Connection, task_id: int) -> TriggerTurn | None:
@@ -43,7 +45,7 @@ def trigger_turn(conn: sqlite3.Connection, task_id: int) -> TriggerTurn | None:
     one quoted, which is the last message addressed to the bot.
     """
     row = conn.execute(
-        "SELECT id, room_token, external_ids FROM messages "
+        "SELECT id, room_token, external_ids, created_at FROM messages "
         "WHERE task_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1",
         (task_id,),
     ).fetchone()
@@ -57,11 +59,11 @@ def trigger_turn(conn: sqlite3.Connection, task_id: int) -> TriggerTurn | None:
             parsed = None
         if isinstance(parsed, dict):
             external = {str(k): str(v) for k, v in parsed.items() if v is not None}
-    return TriggerTurn(int(row["id"]), row["room_token"], external)
+    return TriggerTurn(int(row["id"]), row["room_token"], external, row["created_at"])
 
 
 def room_moved_on(conn: sqlite3.Connection, trigger: TriggerTurn, task_id: int) -> bool:
-    """Whether a turn other than this task's own was stored after ``trigger``."""
+    """Whether a turn other than this task's own was posted after ``trigger``."""
     placeholders = ",".join("?" for _ in _TURN_ROLES)
     row = conn.execute(
         "SELECT 1 FROM messages WHERE room_token = ? AND id > ? "
@@ -69,7 +71,32 @@ def room_moved_on(conn: sqlite3.Connection, trigger: TriggerTurn, task_id: int) 
         "AND (task_id IS NULL OR task_id != ?) LIMIT 1",
         (trigger.room_token, trigger.message_id, *_TURN_ROLES, task_id),
     ).fetchone()
-    return row is not None
+    return row is not None or _question_sent_since(conn, trigger, task_id)
+
+
+def _question_sent_since(conn: sqlite3.Connection, trigger: TriggerTurn, task_id: int) -> bool:
+    """Whether another task asked its question in this WhatsApp chat since
+    ``trigger``. The same second counts, since the two clocks are whole seconds
+    and an extra quote does no harm."""
+    from istota import db
+    from istota.rooms.offers import question_sends
+
+    if "whatsapp" not in trigger.external_ids or not trigger.created_at:
+        return False
+    refs = db.room_ref_tokens(conn, trigger.room_token)
+    asked = conn.execute(
+        f"SELECT id FROM tasks WHERE conversation_token IN ({', '.join('?' for _ in refs)}) "
+        "AND id != ? AND confirmation_prompt IS NOT NULL AND private_park = 0",
+        (*refs, task_id),
+    ).fetchall()
+    for row in asked:
+        for sent_at in question_sends(conn, "whatsapp", trigger.room_token, row["id"]):
+            since = conn.execute(
+                "SELECT strftime('%s', ?) >= strftime('%s', ?)", (sent_at, trigger.created_at),
+            ).fetchone()
+            if since[0]:
+                return True
+    return False
 
 
 def quoted_trigger(

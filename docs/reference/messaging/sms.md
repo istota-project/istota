@@ -42,7 +42,7 @@ A reminder or job made elsewhere can still deliver by SMS.
 | Of a scheduled job that has this chat as its room | The same |
 | Waiting in another chat | Not listed. Its number is answered as one that does not exist |
 
-Any other text while a question waits cancels it. `yes trust` approves what a text may approve, and trusts nobody.
+Any other text while a question waits cancels it. A text sent before the question is still answered, and if that leads to a new question, it takes the place of the older one. `yes trust` approves what a text may approve, and trusts nobody.
 
 What a text cannot approve is approved with the buttons under the bell, or on the question's card in web chat.
 

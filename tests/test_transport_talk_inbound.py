@@ -248,6 +248,78 @@ class TestHandleConfirmationReply:
             assert task.status == "pending"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("message_id, reply_to, other, answer, status", [
+        (499, None, "cancelled", "EARLY_ANSWER_REPLY", "pending_confirmation"),
+        (501, 400, "cancelled", "OTHER_QUESTION_REPLY", "pending_confirmation"),
+        (501, 400, "running", "OTHER_QUESTION_REPLY", "pending_confirmation"),
+        (501, 400, "completed", None, "pending"),
+        (501, 500, "cancelled", None, "pending"),
+        (501, None, "cancelled", None, "pending"),
+    ])
+    async def test_an_answer_that_cannot_be_for_the_open_question(
+        self, make_config, message_id, reply_to, other, answer, status,
+    ):
+        """Sent before the question's post, or a reply to another question. A
+        completed task's post is its answer."""
+        from istota import confirmations
+
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            closed, asked = [
+                db.create_task(conn, prompt="write it", user_id="alice",
+                               source_type="talk", conversation_token="room1")
+                for _ in range(2)
+            ]
+            for task_id, post in ((closed, 400), (asked, 500)):
+                db.set_task_confirmation(conn, task_id, "Shall I send it?")
+                db.update_talk_response_id(conn, task_id, post)
+            db.update_task_status(conn, closed, other)
+
+        with (
+            db.get_db(config.db_path) as conn,
+            patch("istota.transport.talk.inbound._post_ack", new=AsyncMock()) as ack,
+        ):
+            assert await handle_confirmation_reply(
+                conn, config, "alice", "yes", "room1",
+                reply_to_talk_id=reply_to, message_id=message_id,
+            )
+            assert db.get_task(conn, asked).status == status
+        if answer is not None:
+            assert ack.await_args.args[2] == getattr(confirmations, answer)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("asked_before", [False, True])
+    @pytest.mark.parametrize("ago, status", [
+        (60, "pending_confirmation"), (0, "pending"),
+    ])
+    async def test_a_question_with_no_post_yet_goes_by_when_it_was_asked(
+        self, make_config, asked_before, ago, status,
+    ):
+        """The park commits before the post. An approved task that asks again
+        must not be answered by its first question's post."""
+        import time
+
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(conn, prompt="write it", user_id="alice",
+                                     source_type="talk", conversation_token="room1")
+            if asked_before:
+                db.set_task_confirmation(conn, task_id, "Shall I write it?")
+                db.update_talk_response_id(conn, task_id, 400)
+                db.confirm_task(conn, task_id)
+            db.set_task_confirmation(conn, task_id, "Shall I send it?")
+
+        with (
+            db.get_db(config.db_path) as conn,
+            patch("istota.transport.talk.inbound._post_ack", new=AsyncMock()),
+        ):
+            assert await handle_confirmation_reply(
+                conn, config, "alice", "yes", "room1", message_id=501,
+                sent_at=_talk_poller_mod._sent_at({"timestamp": int(time.time()) - ago}),
+            )
+            assert db.get_task(conn, task_id).status == status
+
+    @pytest.mark.asyncio
     async def test_negative_cancels_task(self, make_config):
         config = make_config()
 

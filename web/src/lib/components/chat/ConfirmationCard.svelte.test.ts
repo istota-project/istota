@@ -38,7 +38,7 @@ describe('an answered question', () => {
     ['approved', 'Approved'],
     ['declined', 'Declined'],
     ['expired', 'Expired Nobody answered in time.'],
-    ['superseded', 'Not answered A newer message took its place.'],
+    ['superseded', 'Not answered A newer message or question took its place.'],
     ['closed', 'Not approved'],
   ])('%s keeps what was asked and says how it ended', (outcome, says) => {
     const { container } = render(ConfirmationCard, { approvalAction: ACTION, outcome });

@@ -92,6 +92,12 @@ class TestTheReaders:
         ]
         assert history[1].id == ident
 
+    def test_a_question_still_open_is_a_turn(self, conn, store):
+        _turn(conn, "why not shutters?", _gate("Measure first?", "approved"), _gate(WHY),
+              status="pending_confirmation")
+        assert _shape(db.get_conversation_history(conn, ROOM)) == [
+            ("why not shutters?", [("Measure first?", "approved"), (WHY, "waiting")], None)]
+
     def test_a_task_that_parked_twice_keeps_both(self, conn, store):
         _turn(conn, "clean up", _gate("Delete A?", "approved"), _gate("Delete B?", "approved"),
               result="Both gone.")
@@ -118,7 +124,6 @@ class TestTheReaders:
             ("one", [(WHY, "approved")], None)]
 
     @pytest.mark.parametrize("columns", [
-        {"status": "pending_confirmation"},
         {"status": "running"},
         {"status": "cancelled", "question_deleted": 1},
         {"status": "cancelled", "answer_deleted": 1},

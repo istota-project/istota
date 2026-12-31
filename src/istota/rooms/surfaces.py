@@ -294,6 +294,11 @@ def is_room_member(surface: object) -> bool:
 ROOM_CONTAINER_SURFACES = frozenset({"email", "whatsapp"})
 
 
+def room_turn_source_types() -> tuple[str, ...]:
+    """The source types of a task somebody asked for by writing in a room."""
+    return tuple(name for name in SURFACES if is_room_member(name))
+
+
 def is_room_member_for(surface: object, *, room_container: bool) -> bool:
     """`is_room_member`, answered for one conversation rather than the surface.
 

@@ -12,6 +12,7 @@ import contextlib
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -19,6 +20,7 @@ import httpx
 from istota import confirmations, db
 from istota.rooms import veto as room_veto
 from istota.rooms import speech_gate
+from istota.rooms.offers import talk_answer_refusal
 from ...async_runtime import get_talk_client
 from ...config import Config
 from istota.nextcloud import posted_files
@@ -2442,7 +2444,7 @@ async def _process_poll_results(
                         conn, config, actor_id, content, conversation_token,
                         room_token=room_token,
                         ahead=offer_replies.get((conversation_token, message_id)),
-                        message_id=message_id,
+                        message_id=message_id, sent_at=_sent_at(msg),
                         reply_to_talk_id=reply_to_talk_id,
                     ),
                 ):
@@ -2453,7 +2455,8 @@ async def _process_poll_results(
                     hold,
                     handle_confirmation_reply(
                         conn, config, actor_id, content, conversation_token,
-                        reply_to_talk_id=reply_to_talk_id,
+                        reply_to_talk_id=reply_to_talk_id, message_id=message_id,
+                        sent_at=_sent_at(msg),
                     ),
                 ):
                     continue
@@ -2604,6 +2607,15 @@ async def _react_to_held_acks(
     return released
 
 
+def _sent_at(msg: dict) -> datetime | None:
+    """When Talk says a message was written, or None where it does not say."""
+    try:
+        seconds = int(msg.get("timestamp") or 0)
+        return datetime.fromtimestamp(seconds, timezone.utc) if seconds else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 async def handle_confirmation_reply(
     conn,
     config: Config,
@@ -2611,6 +2623,8 @@ async def handle_confirmation_reply(
     content: str,
     conversation_token: str,
     reply_to_talk_id: int | None = None,
+    message_id: int | None = None,
+    sent_at: datetime | None = None,
 ) -> bool:
     """
     Check if a message is a confirmation reply to a pending task.
@@ -2653,6 +2667,12 @@ async def handle_confirmation_reply(
         return True
     if res.task is None:
         return False
+    refusal = talk_answer_refusal(
+        conn, task=res.task, message_id=message_id, sent_at=sent_at,
+        reply_to_ref=reply_to_talk_id)
+    if refusal is not None:
+        await _post_ack(config, conversation_token, refusal)
+        return True
     await _apply_confirmation(
         conn, config, actor_id, content, conversation_token,
         room_token=room_token, task=res.task, answer=answer,
@@ -2696,6 +2716,7 @@ async def handle_offer_reply(
     room_token: str,
     ahead,
     message_id: int | None,
+    sent_at: datetime | None = None,
     reply_to_talk_id: int | None = None,
 ) -> bool:
     """Act on the verdict ``_classify_replies_ahead`` reached for this
@@ -2749,11 +2770,20 @@ async def handle_offer_reply(
         )
         return True
 
+    task = db.get_task(conn, current.task_ids[0]) if current.draft is None else None
+    refusal = (talk_answer_refusal(
+        conn, task=task, message_id=message_id, sent_at=sent_at,
+        reply_to_ref=reply_to_talk_id)
+        if task is not None else None)
+    if refusal is not None:
+        record(reply_offers.RUNG_STALE)
+        await _post_ack(config, conversation_token, refusal)
+        return True
     record()
-    if current.draft is None:
+    if task is not None:
         await _apply_confirmation(
             conn, config, actor_id, content, conversation_token,
-            room_token=room_token, task=db.get_task(conn, current.task_ids[0]),
+            room_token=room_token, task=task,
             answer=reply_offers.answer_for(verdict),
         )
         return True

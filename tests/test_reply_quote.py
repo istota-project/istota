@@ -356,11 +356,19 @@ class TestWhatsAppDaemon:
         adapter = _whatsapp_send(tmp_path, monkeypatch, moved_on=True)
         assert adapter.requests[0].reply_to_message_id == "WAMID.TRIGGER"
 
-    def test_only_the_tasks_own_answer_quotes(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("reference_id, quoted", [
+        ("confirmation-task:1:abc", "WAMID.TRIGGER"),
+        ("confirmation:7", "WAMID.TRIGGER"),
+        ("private-notice:1:abc", None),
+        ("briefing:1", None),
+    ])
+    def test_a_question_quotes_as_an_answer_does_and_nothing_else(
+        self, tmp_path, monkeypatch, reference_id, quoted,
+    ):
         adapter = _whatsapp_send(
-            tmp_path, monkeypatch, moved_on=True, reference_id="confirmation-task:1",
+            tmp_path, monkeypatch, moved_on=True, reference_id=reference_id,
         )
-        assert adapter.requests[0].reply_to_message_id is None
+        assert adapter.requests[0].reply_to_message_id == quoted
 
 
 # ---------------------------------------------------------------------------
