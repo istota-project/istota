@@ -57,7 +57,7 @@ You have access to:
 Your final response is published verbatim as a shared briefing block. Write the block's content only: no preamble, no JSON envelope and no closing remarks.
 
 
-## Skills Reference (v: b12a603efbe0)
+## Skills Reference (v: f911b602e5c5)
 
 ### Browse
 

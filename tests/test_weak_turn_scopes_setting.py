@@ -32,6 +32,7 @@ REFUSED = [
     "files", "memory", "recall", "memory_search", "developer", "devbox", "email",
     "google_workspace", "wallet", "location", "schedules", "reminders",
     "heartbeat", "tasks", "kv", "scripts", "briefings", "briefings_config",
+    "network_access",
 ]
 DEFAULT = {"assignment", "calendar", "markets", "skills", "transcribe", "whisper", "webui"}
 INDEX = {

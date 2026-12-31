@@ -69,12 +69,14 @@ CALENDAR_DELIVERY_VALUES = ("invite", "feed")
 CORRESPONDENT_REFUSED_SCOPES = ("files", "memory", "recall", "memory_search", "developer")
 # Never widened for a weak-surface (SMS) turn, whose sender a cloned number can
 # be: mail, money, location, credentials-adjacent tools, the user's stored
-# memory, code with the user's repositories, and anything that creates work
-# which later runs at full reach (jobs, reminders, heartbeats, briefings).
+# memory, code with the user's repositories, a request for more network access,
+# and anything that creates work which later runs at full reach (jobs,
+# reminders, heartbeats, briefings).
 WEAK_TURN_REFUSED_SCOPES = (
     "files", "memory", "recall", "memory_search", "developer", "devbox", "email",
     "google_workspace", "wallet", "location", "schedules", "reminders",
     "heartbeat", "tasks", "kv", "scripts", "briefings", "briefings_config",
+    "network_access",
 )
 
 

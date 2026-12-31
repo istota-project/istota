@@ -190,6 +190,11 @@ def list_for_user(conn: sqlite3.Connection, user_id: str) -> list[dict]:
     return _rows(conn, "WHERE user_id = ? ORDER BY id DESC", user_id)
 
 
+def approved_hosts(conn: sqlite3.Connection, user_id: str) -> list[str]:
+    """The hosts this user's chats may reach now, asked for or not."""
+    return sorted(egress.approved_hosts(conn, user_id, egress.CHAT_SUBJECT))
+
+
 def list_pending(conn: sqlite3.Connection) -> list[dict]:
     """What waits for an admin, from every user, the longest waiting first."""
     return _rows(conn, "WHERE status = 'pending' ORDER BY id")

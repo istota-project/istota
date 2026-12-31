@@ -27,7 +27,7 @@ An admin gives a user one number. It is written as `+`, country code and number,
 
 A user adds skills in Settings > Preferences, under Text messages, which is there when they have a number. An operator can set the list in the user's settings under "Also available to text messages", or in a [settings plan](../settings-plan.md) as `weak_turn_scopes`.
 
-These can never be added: `files`, `memory`, `recall`, `memory_search`, `developer`, `devbox`, `email`, `google_workspace`, `wallet`, `location`, `schedules`, `reminders`, `heartbeat`, `tasks`, `kv`, `scripts`, `briefings` and `briefings_config`. They reach mail, money, location or stored memory, or make work that runs later as the user with nobody there to ask.
+These can never be added: `files`, `memory`, `recall`, `memory_search`, `developer`, `devbox`, `email`, `google_workspace`, `wallet`, `location`, `schedules`, `reminders`, `heartbeat`, `tasks`, `kv`, `scripts`, `briefings`, `briefings_config` and `network_access`. They reach mail, money, location or stored memory, ask for more access, or make work that runs later as the user with nobody there to ask.
 
 Without a [sandbox](../sandbox.md), the workspace is not closed off by the system.
 

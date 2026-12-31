@@ -8074,6 +8074,7 @@ def build_rules_section(
     email_withheld: bool = False,
     files_withheld: bool = False,
     transcript_cli_available: bool = True,
+    network_access_available: bool = False,
 ) -> str:
     """The `## Important rules` block, for either privilege level.
 
@@ -8083,7 +8084,8 @@ def build_rules_section(
     With `email_withheld` rule 2 drops its two email cases, and with
     `files_withheld` a standard user is not told a directory is theirs (#1130).
     Rule 5a names `istota-skill tasks transcript`, so it goes with the `tasks`
-    CLI (`transcript_cli_available`, #1168).
+    CLI (`transcript_cli_available`, #1168), and the end of rule 3a with the
+    `network_access` one.
     """
     user_id = _one_line(user_id)
     scoped_path = _one_line(scoped_path)
@@ -8091,6 +8093,12 @@ def build_rules_section(
         ", ".join(_one_line(a) for a in user_email_addresses)
         if user_email_addresses
         else "none configured"
+    )
+    ask_for_host = (
+        " In a chat, if what is missing is a public host that a shell command needs, "
+        "the `network_access` skill can ask an administrator for it."
+        if network_access_available
+        else ""
     )
 
     rules: list[tuple[str, str]] = [
@@ -8115,9 +8123,9 @@ def build_rules_section(
         ("3.", _db_rule(is_admin=is_admin, db_masked=db_masked)),
         (
             "3a.",
-            "When you need something your environment can't do (a credentialed request, a network call the allowlist blocks, a read of system state), the answer is a skill CLI subcommand. `istota-skill` runs with credentials and network access this task does not have, and hands you the value synchronously. Check `istota-skill <name> --help` for one before building a workaround out of scheduled jobs, subtasks or file polling; subtasks and jobs are handoffs and never return a value to you. If nothing covers it, say what is missing instead of improvising."
+            ("When you need something your environment can't do (a credentialed request, a network call the allowlist blocks, a read of system state), the answer is a skill CLI subcommand. `istota-skill` runs with credentials and network access this task does not have, and hands you the value synchronously. Check `istota-skill <name> --help` for one before building a workaround out of scheduled jobs, subtasks or file polling; subtasks and jobs are handoffs and never return a value to you. If nothing covers it, say what is missing instead of improvising."
             if is_admin
-            else "When you need something your environment can't do (a credentialed request, a network call the allowlist blocks, a read of system state), the answer is a skill CLI subcommand. `istota-skill` runs with credentials and network access this task does not have, and hands you the value synchronously. Check `istota-skill <name> --help` for one before building a workaround out of scheduled jobs or file polling; a scheduled job is a handoff and never returns a value to you. If nothing covers it, say what is missing instead of improvising.",
+            else "When you need something your environment can't do (a credentialed request, a network call the allowlist blocks, a read of system state), the answer is a skill CLI subcommand. `istota-skill` runs with credentials and network access this task does not have, and hands you the value synchronously. Check `istota-skill <name> --help` for one before building a workaround out of scheduled jobs or file polling; a scheduled job is a handoff and never returns a value to you. If nothing covers it, say what is missing instead of improvising.") + ask_for_host,
         ),
         (
             "3b.",
@@ -8927,6 +8935,10 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
         email_withheld=email_withheld,
         files_withheld=files_withheld,
         transcript_cli_available=cli_skill_names is None or "tasks" in cli_skill_names,
+        # A personal briefing's prompt has no menu, so nothing there to load.
+        network_access_available=(
+            "network_access" in (cli_skill_names or ()) and not task_is_tool_less(task)
+        ),
     )
 
     # The citation frame. Unconditional whenever a snapshot exists, because the
