@@ -140,6 +140,24 @@ Mesa took about 10 to 50% more CPU on ordinary pages, with no clear difference i
 
 **Also ruled out:** having Mesa report a real GPU's name (`force_gl_renderer` in `drirc`). It passes Sannysoft, but a site can check the name against other details, such as the OpenGL version. Passing a real GPU through to the virtual machine is not viable for this deployment.
 
+## Fonts: the ones Debian's desktop installs
+
+From about 2026-12-30 Cloudflare turned the container away. The press landed on the checkbox, the page said it was verifying, and the challenge was served again. The cause was the image's fonts. They were the list `patchright install-deps` installs, which is Playwright's and nearly the same on every Debian and Ubuntu it supports, so any stock Playwright container has them.
+
+Measured 2026-12-31 on an arm64 Mac, Chrome 158.0.8127.107, `nopecha.com/demo/cloudflare`, a fresh profile per run. "Pressed by the container" is `scripts/bump-chrome.sh --check`, or the same `/browse` call, on the shipped setup with only the fonts changed. "By hand" is a person at the console, with Patchright not connected and few launch flags; some of those containers also had a desktop or a sound device.
+
+| Fonts | Pressed by the container | By hand |
+|---|---|---|
+| Playwright's list | 0 of 4 | 0 of 3 |
+| DejaVu and Liberation only | 3 of 3 | 3 of 3 |
+| Debian's GNOME desktop (shipped) | 3 of 3 | not tested |
+
+With Playwright's list, each of these was changed, alone or with others, and the page still failed: Chrome 159, the code from before 2026-12-24, Patchright never connected, a person doing the press, Mesa for SwiftShader, few launch flags with no egress proxy and no Chrome policy, IPv6, a window manager, a sound device. Chrome 158 in an ordinary Debian desktop VM cleared.
+
+Which of the fonts matters was not tested, nor was amd64. That Cloudflare links this mix to automated browsers is a guess. The list had been the same since September at the latest and the page cleared with it on 2026-12-26, so the change was probably on Cloudflare's side.
+
+**Keep the set a real desktop's.** A mix of our own is rare, and rare is what gives a browser away. Korean, Thai and Hindi have no font now and show as empty boxes in a screenshot; the text a page returns is not affected. A default Debian desktop has the same gaps. `tests/test_chrome_pin.py` keeps the packages only Playwright's list has out of the image.
+
 ## Container Configuration
 
 - **Base:** `python:3.12-slim-trixie` with real `google-chrome-stable`

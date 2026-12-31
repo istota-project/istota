@@ -51,6 +51,15 @@ def test_both_stages_install_the_pin_and_nothing_fetches_current():
     assert "stable_current" not in text
 
 
+def test_the_image_has_none_of_the_fonts_only_playwright_installs():
+    # Cloudflare turned the browser away with these (BOT_DETECTION.md, "Fonts").
+    words = (BROWSER / "Dockerfile").read_text().split()
+    playwright = {"fonts-unifont", "fonts-ipafont-gothic", "fonts-wqy-zenhei",
+                  "fonts-tlwg-loma-otf", "fonts-freefont-ttf"}
+    assert not playwright & set(words)
+    assert "fonts-dejavu" in words
+
+
 def test_the_api_logs_the_line_the_script_waits_for():
     source = (BROWSER / "browse_api.py").read_text()
     assert '"Challenge solve on %s: cleared %s"' in source and '"after a press" if did_press' in source
