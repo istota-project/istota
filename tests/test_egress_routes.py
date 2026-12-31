@@ -433,6 +433,53 @@ class TestRetiredSubjects:
         assert _grants(config, subject=subject) == frozenset()
 
 
+class TestTheChatSubject:
+    """An admin approves a host for a user's chats. No route here and no `istota egress`
+    verb may, so to all of them the subject does not exist, the user's own included."""
+
+    @pytest.mark.parametrize("path,body", [
+        ("/grants", {"entry": "other.example.com"}),
+        ("/grants/remove", {"entry": HOST}),
+        ("/refused/dismiss", {"entry": HOST}),
+        ("/access", {"access": "open", "digest": "0" * 64}),
+        ("/mail", {"digest": "0" * 64}),
+        ("/credential", {"name": "portal", "digest": ""}),
+        ("/declared", {"decision": "approve", "entries": [HOST], "digest": "0" * 64}),
+    ])
+    @pytest.mark.parametrize("admin", [False, True], ids=["user", "admin"])
+    async def test_every_route_is_a_404_that_changes_nothing(
+        self, client, config, path, body, admin,  # noqa: F811
+    ):
+        config.admin_users = {"alice"} if admin else {"someone-else"}
+        await login(client, "alice")
+        with db.get_db(config.db_path) as conn:
+            egress.approve_chat_host(conn, "alice", HOST)
+            conn.commit()
+        response = await client.post(
+            BASE + path, json={"subject": egress.CHAT_SUBJECT, **body}, headers=ORIGIN,
+        )
+        assert response.status_code == 404, response.text
+        assert _grants(config, subject=egress.CHAT_SUBJECT) == {HOST}
+        with db.get_db(config.db_path) as conn:
+            assert egress.list_refused(conn, "alice", egress.CHAT_SUBJECT) == []
+
+    @pytest.mark.parametrize("action,entry", [("grant", "other.example.com"), ("revoke", HOST)])
+    def test_the_operator_cli_refuses_it(self, config, capsys, action, entry):  # noqa: F811
+        with db.get_db(config.db_path) as conn:
+            egress.approve_chat_host(conn, "alice", HOST)
+            conn.commit()
+        path = config.db_path.parent / "cfg.toml"
+        path.write_text(f'db_path = "{config.db_path}"\n')
+        with pytest.raises(SystemExit) as stop:
+            cmd_egress(argparse.Namespace(
+                config=str(path), egress_action=action, user="alice",
+                subject=egress.CHAT_SUBJECT, entry=entry, json=False, digest=None,
+            ))
+        assert stop.value.code == 1
+        assert "no such subject" in capsys.readouterr().err
+        assert _grants(config, subject=egress.CHAT_SUBJECT) == {HOST}
+
+
 class TestChoosingAccess:
     """The file authors `reach`, so a choice that did not reach CRON.md would be undone
     by the next sync. Each case therefore syncs before it reads the state back."""

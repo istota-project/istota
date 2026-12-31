@@ -252,7 +252,8 @@ class TestGrants:
                 egress.add_grant(conn, USER, subject, f"{kind}:{DIGEST}", decided_via="web")
 
     @pytest.mark.parametrize("subject", [
-        "", "cron:", "other:x", "assignment:abc", "briefing:", "briefing:b", "tasks-file", None,
+        "", "cron:", "other:x", "assignment:abc", "briefing:", "briefing:b", "tasks-file",
+        "chat", "chat:", "chat:1", None,
     ])
     def test_an_unknown_subject_is_refused(self, conn, subject):
         with pytest.raises(egress.EntryRefused):
@@ -268,18 +269,74 @@ class TestGrants:
         assert egress.approved_hosts(conn, USER, "cron:j") == frozenset()
 
 
+class TestChatHosts:
+    """A host an admin approved for one user's own chats (`CHAT_SUBJECT`)."""
+
+    def test_it_is_stored_in_its_normal_form_as_an_admins_decision(self, conn):
+        entry = egress.approve_chat_host(conn, USER, " API.Example.COM:443 ")
+        assert (entry.kind, entry.value) == ("host", "api.example.com")
+        rows = conn.execute("SELECT user_id, subject, entry, decided_via FROM egress_grants")
+        assert [tuple(row) for row in rows] == [(USER, "chat", "api.example.com", "admin")]
+
+    @pytest.mark.parametrize("host", [
+        "api.example.com:8443", "192.168.1.10:8080", "192.168.1.10", "*.example.com",
+        "https://api.example.com", "skill:browse", "credential:portal", f"open:{DIGEST}",
+        "localhost", "", None,
+    ])
+    def test_anything_but_one_public_host_name_is_refused(self, conn, host):
+        with pytest.raises(egress.EntryRefused) as caught:
+            egress.approve_chat_host(conn, USER, host)
+        assert str(caught.value)
+        assert egress.grants_for(conn, USER, "chat") == frozenset()
+
+    def test_no_other_writer_takes_the_subject(self, conn):
+        """A user's own routes and the CLI go through these two. `chat` has to stay
+        unknown to both, or a user could approve a host for their own chats."""
+        egress.approve_chat_host(conn, USER, "api.example.com")
+        assert egress.subject_exists(conn, USER, "chat") is False
+        for decider in sorted(egress.DECIDERS):
+            with pytest.raises(egress.EntryRefused):
+                egress.add_grant(conn, USER, "chat", "other.example.com", decided_via=decider)
+        assert egress.list_subject_names(conn, USER) == []
+
+    def test_removing_one_says_whether_it_was_there_and_leaves_no_refusal(self, conn):
+        egress.approve_chat_host(conn, USER, "api.example.com")
+        egress.approve_chat_host(conn, "bob", "api.example.com")
+        egress.add_grant(conn, USER, "cron:j", "api.example.com", decided_via="web")
+        assert egress.remove_chat_host(conn, USER, "API.example.com") is True
+        assert egress.remove_chat_host(conn, USER, "api.example.com") is False
+        assert egress.approved_hosts(conn, USER, "chat") == frozenset()
+        assert egress.approved_hosts(conn, "bob", "chat") == {"api.example.com"}
+        assert egress.approved_hosts(conn, USER, "cron:j") == {"api.example.com"}
+        assert egress.list_refused(conn, USER, "chat") == []
+
+    def test_a_row_that_no_longer_parses_can_still_be_removed(self, conn):
+        conn.execute(
+            "INSERT INTO egress_grants (user_id, subject, entry, decided_via) "
+            "VALUES (?, 'chat', '*.example.com', 'admin')", (USER,),
+        )
+        assert egress.remove_chat_host(conn, USER, "*.example.com") is True
+
+    def test_its_label_is_words(self):
+        assert egress.subject_label("chat") == "Your chats"
+
+
 class TestTheWriterHasOneSetOfCallers:
     """Only a person can approve anything: the web route, the one-use approval link's
-    page (whose decision `rooms/job_approval_links.py` makes), the operator CLI and the
-    one-time seed. A skill CLI or a deferred handler never."""
+    page (whose decision `rooms/job_approval_links.py` makes), an admin's decision on a
+    chat request (`rooms/network_decisions.py`), the operator CLI and the one-time seed.
+    A skill CLI or a deferred handler never."""
 
     ALLOWED = {
         "rooms/egress.py", "db.py", "webui/egress_routes.py", "webui/job_routes.py", "cli.py",
-        "rooms/job_approval_links.py",
+        "rooms/job_approval_links.py", "rooms/network_decisions.py",
     }
+    #: `approve_chat_host` gives a user reach they may not give themselves, so the
+    #: modules above that act for the user must not name it either.
+    CHAT_ALLOWED = {"rooms/egress.py", "rooms/network_decisions.py"}
     WRITERS = re.compile(
         r"\badd_grant\b|\bapprove_job\b|\bapprove_saved_text\b|\bset_job_access\b"
-        r"|\bdecide_declared\b|\bapprove_credential\b"
+        r"|\bdecide_declared\b|\bapprove_credential\b|\bapprove_chat_host\b"
         r"|INSERT[^\"']*\begress_grants\b",
         re.DOTALL,
     )
@@ -295,11 +352,24 @@ class TestTheWriterHasOneSetOfCallers:
         # The link page's one decision, found by its `decide_declared` call.
         assert "rooms/job_approval_links.py" in found
 
-    def test_no_skill_and_no_deferred_handler_imports_the_module(self):
+    def test_only_an_admins_decision_approves_a_chat_host(self):
+        found = {
+            str(path.relative_to(SRC))
+            for path in SRC.rglob("*.py")
+            if re.search(r"\bapprove_chat_host\b", path.read_text())
+        }
+        assert found <= self.CHAT_ALLOWED, f"unexpected: {found - self.CHAT_ALLOWED}"
+        assert "rooms/egress.py" in found
+
+    def test_no_skill_and_no_deferred_handler_imports_a_writer(self):
+        imports = re.compile(
+            r"rooms\.(egress|network_decisions)\b"
+            r"|rooms import .*\b(egress|network_decisions)\b"
+        )
         offenders = [
             str(path.relative_to(SRC))
             for path in [*SKILLS.rglob("*.py"), SRC / "scheduler_deferred.py"]
-            if re.search(r"rooms\.egress|rooms import .*\begress\b", path.read_text())
+            if imports.search(path.read_text())
         ]
         assert offenders == []
 
