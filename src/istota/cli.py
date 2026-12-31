@@ -2080,9 +2080,14 @@ def cmd_egress(args):
                 )
                 for subject in egress.list_subject_names(conn, args.user)
             ]
+            # Not a subject here: only an admin's decision in the web app grants one.
+            chat_hosts = sorted(egress.approved_hosts(conn, args.user, egress.CHAT_SUBJECT))
             if args.json:
-                print(json.dumps({"user": args.user, "subjects": subjects}, indent=2))
+                listed = {"user": args.user, "subjects": subjects, "chat_hosts": chat_hosts}
+                print(json.dumps(listed, indent=2))
                 return
+            if chat_hosts:
+                print(f"{egress.CHAT_SUBJECT} approved {' '.join(chat_hosts)}")
             for item in subjects:
                 entries = [
                     *item["hosts"], *(f"skill:{name}" for name in item["skills"]),

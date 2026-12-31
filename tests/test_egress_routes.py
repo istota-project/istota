@@ -479,6 +479,24 @@ class TestTheChatSubject:
         assert "no such subject" in capsys.readouterr().err
         assert _grants(config, subject=egress.CHAT_SUBJECT) == {HOST}
 
+    def test_the_operator_cli_lists_it(self, config, capsys):  # noqa: F811
+        path = config.db_path.parent / "cfg.toml"
+        path.write_text(f'db_path = "{config.db_path}"\n')
+
+        def listed(user, *, as_json=False):
+            cmd_egress(argparse.Namespace(
+                config=str(path), egress_action="list", user=user, json=as_json))
+            return capsys.readouterr().out
+
+        assert listed("alice") == ""
+        with db.get_db(config.db_path) as conn:
+            for user, host in [("alice", "b.example.com"), ("alice", "a.example.com"), ("bob", HOST)]:
+                egress.approve_chat_host(conn, user, host)
+            conn.commit()
+        assert listed("alice") == "chat approved a.example.com b.example.com\n"
+        assert json.loads(listed("alice", as_json=True)) == {
+            "user": "alice", "subjects": [], "chat_hosts": ["a.example.com", "b.example.com"]}
+
 
 class TestChoosingAccess:
     """The file authors `reach`, so a choice that did not reach CRON.md would be undone
