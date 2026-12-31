@@ -219,6 +219,19 @@ class TestProcessWritesPlaybooks:
             assert rows[0] >= 1
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_playbook_needs_no_memories(self, mock_run, pb_config):
+        mock_run.return_value = (True, "NO_NEW_MEMORIES\n\n" + _PB_OUTPUT[_PB_OUTPUT.index("PLAYBOOKS:"):])
+        with db.get_db(pb_config.db_path) as conn:
+            t = db.create_task(conn, prompt="open a PR", user_id="alice")
+            db.update_task_status(conn, t, "running")
+            db.update_task_status(conn, t, "completed", result="PR opened", execution_trace=_trace("⚙️ a"))
+            assert process_user_sleep_cycle(pb_config, conn, "alice") is False
+            assert db.get_sleep_cycle_last_run(conn, "alice")[1] == t
+        user = pb_config.workspace_path / "Users" / "alice"
+        assert len(list(user.glob("istota/playbooks/*.md"))) == 1
+        assert list(user.glob("memories/*.md")) == []
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_disabled_writes_nothing(self, mock_run, pb_config):
         pb_config.playbooks.enabled = False
         mock_run.return_value = (True, _PB_OUTPUT)

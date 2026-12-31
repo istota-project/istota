@@ -213,7 +213,7 @@ No database is reachable in the sandbox: the last mounts cover the framework dat
 | `task_{id}_sent_emails.json` | `_process_deferred_sent_emails` | What is left of a send, which the `email` skill records in the database as it makes it: the `own_send` grant, which waits for the task to succeed, and a record that could not be written then |
 | `task_{id}_mail_grants.json` | `_process_deferred_mail_grants` | Grants on a Gmail thread for the one address a fresh Gmail send named (`own_send` only). Each entry applies only when the send seam's own record of this task's send matches it and Gmail is still connected |
 | `task_{id}_kv_ops.json` | `_process_deferred_kv_ops` | KV store set/delete operations |
-| `task_{id}_kg_ops.json` | `_process_deferred_kg_ops` | Knowledge-graph fact add/invalidate/delete (per-op commit) |
+| `task_{id}_kg_ops.json` | `_process_deferred_kg_ops` | Knowledge-graph fact add/invalidate/delete (per-op commit). An add may carry `valid_until`, `replaces` and `keep_both` |
 | `task_{id}_user_alerts.json` | `_process_deferred_user_alerts` | Model-raised notices, one row per `(task, grade)`. `security` and `action_needed` are pushed; `note` is written to the panel and never delivered |
 | `task_{id}_sender_flags.json` | `_process_deferred_sender_flags` | The model's flag that the mail it answered looks like an injection attempt. Only the first entry's `reason` is read; the sender and user come from the task and its `processed_emails` row, and `sender_flags.record_flag` decides whether it counts. Kept on a correspondent's turn, recorded for nobody else |
 | `task_{id}_health_ops.json` | `_process_deferred_health_ops` | Health module inserts/updates replayed against the per-user `health.db` |

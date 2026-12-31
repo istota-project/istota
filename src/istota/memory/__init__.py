@@ -23,6 +23,7 @@ from .search import (
 # would shadow the submodule and break `from istota.memory import search as ...`
 # patterns. Import it explicitly: `from istota.memory.search import search`.
 from .knowledge_graph import (
+    FactWrite,
     KnowledgeFact,
     add_fact,
     delete_fact,
@@ -34,7 +35,10 @@ from .knowledge_graph import (
     get_fact_count,
     get_facts_as_of,
     invalidate_fact,
+    review_due,
     select_relevant_facts,
+    similar_facts,
+    write_fact,
 )
 
 __all__ = [
@@ -48,6 +52,7 @@ __all__ = [
     "index_file",
     "reindex_all",
     "source_path",
+    "FactWrite",
     "KnowledgeFact",
     "add_fact",
     "delete_fact",
@@ -59,5 +64,8 @@ __all__ = [
     "get_fact_count",
     "get_facts_as_of",
     "invalidate_fact",
+    "review_due",
     "select_relevant_facts",
+    "similar_facts",
+    "write_fact",
 ]

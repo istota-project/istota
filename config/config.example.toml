@@ -69,8 +69,9 @@ temp_dir = "/tmp/istota"
 # Cap on the characters of recalled memory in one task prompt; 0 is unlimited.
 # Lowering it drops the weakest matches first.
 # max_memory_chars = 0
-# `max_knowledge_facts` caps how many knowledge-graph facts a single prompt
-# carries; 0 is unlimited.
+# `max_knowledge_facts` is how many knowledge-graph facts a prompt carries.
+# Lasting facts about the user are always loaded, and at least half the number
+# is kept for facts that match the request; 0 is unlimited.
 # max_knowledge_facts = 50
 
 # Operator opt-in flags for rough features that ship off by default.
@@ -1301,8 +1302,10 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #                                      # older than N days. Durable user_memory chunks are not swept.
 # lookback_hours = 24                  # how far back to look for interactions
 # auto_load_dated_days = 3             # auto-load N days of dated memories into prompts (0 = disabled)
-# curate_user_memory = false           # nightly USER.md curation (op-based: append/add_heading/remove)
+# curate_user_memory = false           # nightly USER.md curation, from dated memories and changed facts
 # curation_log_summary = true          # post one-line "USER.md curated: +N appended, ..." to user log_channel
+# review_facts = false                 # about once a week, have extraction_model look at facts nobody has
+#                                      # mentioned for a while and end those that are over
 # knowledge_graph_audit_retention_days = 365  # prune knowledge_facts_audit older than N days
 #                                              # (independent of memory_retention_days so default
 #                                              # deployments still prune; 0 = unlimited)

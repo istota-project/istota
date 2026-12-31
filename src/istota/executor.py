@@ -7040,6 +7040,8 @@ def _recall_memories(
     A turn of this room from before it was shared, or from when it was somebody
     else's own, and a job others read along with, is recalled as the transcript
     shows it (`db.drop_unshown_turns`).
+
+    Each passage has the day it is from, where that is known.
     """
     if not config.memory_search.enabled or not config.memory_search.auto_recall:
         return None
@@ -7047,7 +7049,7 @@ def _recall_memories(
         return None
 
     try:
-        from .memory.search import search
+        from .memory.search import passage_day, search
     except ImportError:
         return None
 
@@ -7104,7 +7106,8 @@ def _recall_memories(
         snippet = r.content[:300].strip()
         if shared_channel and r.source_type.startswith("channel_memory"):
             snippet = frame_untrusted(snippet, CHANNEL_MEMORY_LABEL)
-        parts.append(f"- [{r.source_type}] {snippet}")
+        day = passage_day(r)
+        parts.append(f"- [{r.source_type}, {day}] {snippet}" if day else f"- [{r.source_type}] {snippet}")
     return "\n".join(parts)
 
 
@@ -8597,8 +8600,6 @@ The following information has been remembered about this user:
     if knowledge_facts:
         knowledge_facts_section = f"""
 ## Known facts
-
-Current facts about entities relevant to this user:
 
 {knowledge_facts}
 
@@ -10292,27 +10293,32 @@ def execute_task(
         dry_run=dry_run,
     )
 
+    # The effective index as names: for the facts' own command here, and for
+    # `build_prompt`, whose lines each name a CLI only where it is advertised.
+    from .skills._loader import advertised_cli_skills, format_cli_skills
+    cli_skill_names = frozenset(
+        advertised_cli_skills(
+            skill_index, is_admin=is_admin, disabled_skills=_disabled,
+        )
+    )
+
     # Load knowledge graph facts (filtered by relevance to prompt)
     knowledge_facts_text = None
     if not _skip_recalled_memory:
         try:
-            from .memory.knowledge_graph import (
-                ensure_table, get_current_facts, select_relevant_facts,
-                format_facts_for_prompt,
-            )
-            max_kf = config.max_knowledge_facts
+            from .memory.knowledge_graph import ensure_table, known_facts_block
             with db.get_db_if_present(config.db_path, conn) as c:
                 if c is not None:
                     ensure_table(c)
-                    kg_facts = get_current_facts(c, task.user_id)
-                    if kg_facts:
-                        kg_facts = select_relevant_facts(
-                            kg_facts, retrieval_query, task.user_id, max_facts=max_kf,
-                        )
-                        if kg_facts:
-                            knowledge_facts_text = format_facts_for_prompt(kg_facts)
-        except Exception:
-            pass  # Graceful degradation
+                    knowledge_facts_text = known_facts_block(
+                        c, task.user_id, retrieval_query,
+                        max_facts=config.max_knowledge_facts,
+                        recalled=recalled_memories,
+                        can_edit="memory_search" in cli_skill_names,
+                    )
+        except Exception as e:
+            # The type alone: the message can quote a fact.
+            logger.debug("Known facts not loaded for task %s: %s", task.id, type(e).__name__)
 
     # Apply memory size cap
     user_memory, dated_memories, channel_memory, recalled_memories, knowledge_facts_text, playbooks_text = _apply_memory_cap(
@@ -10347,16 +10353,9 @@ def execute_task(
     # disabled — so this list applies the same *disabled* set the on-demand
     # menu applies, which is the contradiction ISSUE-513 filed. It is not the
     # menu's whole gate: `advertised_cli_skills`' docstring records the two
-    # `eligible_skill_names` also applies and this does not. The name set goes
-    # to `build_prompt` as well, for the `Room:` line's `rooms list` clause.
-    from .skills._loader import advertised_cli_skills, format_cli_skills
+    # `eligible_skill_names` also applies and this does not.
     cli_skills_text = format_cli_skills(
         skill_index, is_admin=is_admin, disabled_skills=_disabled,
-    )
-    cli_skill_names = frozenset(
-        advertised_cli_skills(
-            skill_index, is_admin=is_admin, disabled_skills=_disabled,
-        )
     )
 
     # The feeds line is ambient: a member's turn in a shared room reaches the

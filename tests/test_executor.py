@@ -2868,6 +2868,7 @@ class TestRecallMemories:
         mock_result = MagicMock()
         mock_result.content = "User likes Python"
         mock_result.source_type = "memory_file"
+        mock_result.created_at = "2026-01-05 00:00:00"
         mock_search.return_value = [mock_result]
 
         task = self._task()
@@ -2875,8 +2876,7 @@ class TestRecallMemories:
             self._config(auto_recall_limit=5), MagicMock(), task, "what language?",
         )
         assert result is not None
-        assert "[memory_file]" in result
-        assert "User likes Python" in result
+        assert result == "- [memory_file, 2026-01-05] User likes Python"
 
     @patch("istota.memory.search.search")
     def test_returns_none_when_no_results(self, mock_search):

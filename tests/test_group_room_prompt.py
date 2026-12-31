@@ -87,7 +87,7 @@ def world(config):
         db.add_group_member(conn, "club", "alice", added_by="operator")
         from istota.memory.knowledge_graph import add_fact, ensure_table
         ensure_table(conn)
-        add_fact(conn, "alice", "alice", "nickname", KG)
+        add_fact(conn, "alice", "alice", "prefers", KG)
     _notebook(config, "fam", FAM_NOTEBOOK)
     _notebook(config, "club", CLUB_NOTEBOOK)
     _write_user_md(config, "alice")

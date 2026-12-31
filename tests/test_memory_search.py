@@ -27,10 +27,14 @@ from istota.memory.search import (
     chunk_text,
     embed_batch,
     embed_text,
+    fold_room_copies,
     get_stats,
+    index_closed_questions,
     index_conversation,
     index_file,
+    passage_day,
     reindex_all,
+    reindex_dated_files,
     search,
     _search_bm25,
     _search_vec,
@@ -2612,3 +2616,156 @@ class TestReindexAllClearsAVanishedDurableFile:
         assert self._hits(conn, "channel:room123", "heronstone", "channel_memory_durable")
         assert any("room123" in r.getMessage() for r in caplog.records)
         conn.close()
+
+
+class TestWhenATextIsFrom:
+    """`created_at` is the day of the text, whenever it was indexed (#1634)."""
+
+    @pytest.fixture
+    def world(self, tmp_path):
+        conn = _init_db(tmp_path / "test.db")
+        root = tmp_path / "mount" / "Users" / "alice"
+        (root / "memories").mkdir(parents=True)
+        config = MagicMock()
+        config.workspace_path = tmp_path / "mount"
+        config.workspace_mount_path = None
+        with patch("istota.memory.search.ensure_vec_table", return_value=False), \
+             patch("istota.memory.search.enable_vec_extension", return_value=False):
+            yield SimpleNamespace(conn=conn, root=root, config=config)
+        conn.close()
+
+    @staticmethod
+    def _stamps(conn, source_type="memory_file"):
+        return {
+            (os.path.basename(r["source_id"]), r["chunk_index"]): r["created_at"]
+            for r in conn.execute(
+                "SELECT * FROM memory_chunks WHERE source_type = ?", (source_type,))
+        }
+
+    @staticmethod
+    def _write(world, name, text):
+        (world.root / "memories" / name).write_text(text)
+
+    def _refresh(self, world, **kw):
+        return reindex_dated_files(world.conn, "alice", "memory_file", world.root, ("memories",), **kw)
+
+    @staticmethod
+    def _date_rows(conn, name, stamp):
+        assert conn.execute(
+            "UPDATE memory_chunks SET created_at = ? WHERE source_id LIKE ?", (stamp, f"%/{name}"),
+        ).rowcount
+        conn.commit()
+
+    def test_a_reindex_dates_a_file_by_its_name_and_a_turn_by_its_task(self, world):
+        self._write(world, "2026-01-05.md", "- walked along the canal")
+        world.conn.execute(
+            "INSERT INTO tasks (id, user_id, source_type, prompt, result, status, created_at, completed_at) "
+            "VALUES (7, 'alice', 'talk', 'Which canal?', 'The long one.', 'completed', "
+            "datetime('now', '-3 days'), datetime('now', '-2 days'))")
+        world.conn.commit()
+        completed = world.conn.execute("SELECT completed_at FROM tasks").fetchone()[0]
+
+        for _ in range(2):
+            reindex_all(world.conn, world.config, "alice", lookback_days=30)
+            assert self._stamps(world.conn) == {("2026-01-05.md", 0): "2026-01-05 00:00:00"}
+            assert self._stamps(world.conn, "conversation") == {("7", 0): completed}
+
+    def test_a_reindexed_turn_folds_into_its_rooms_old_row(self, world):
+        """Both have the turn's date, so neither reader's retention changes."""
+        world.conn.execute(
+            "INSERT INTO tasks (id, user_id, source_type, prompt, result, status, created_at, completed_at) "
+            "VALUES (7, 'alice', 'talk', 'Which canal?', 'The long one.', 'completed', "
+            "datetime('now', '-3 days'), datetime('now', '-2 days'))")
+        world.conn.execute(
+            "INSERT INTO memory_chunks (user_id, source_type, source_id, chunk_index, content, "
+            "content_hash, metadata_json, created_at) VALUES ('channel:r', 'conversation', '7', 0, ?, ?, "
+            "'{\"task_id\": \"7\"}', datetime('now', '-2 days'))",
+            (text := "User: Which canal?\n\nBot: The long one.", _content_hash(text)))
+        world.conn.commit()
+
+        reindex_all(world.conn, world.config, "alice", lookback_days=30)
+        assert fold_room_copies(world.conn) == 1
+        assert [tuple(r) for r in world.conn.execute(
+            "SELECT user_id, room_namespace, julianday('now') - julianday(created_at) > 1.9 "
+            "FROM memory_chunks")] == [("alice", "channel:r", 1)]
+
+    def test_an_edited_file_keeps_its_date(self, world):
+        self._write(world, "2026-01-05.md", "- walked along the canal")
+        self._refresh(world)
+        self._write(world, "2026-01-05.md", "- walked along the river")
+        assert self._refresh(world) == (1, 1)
+        assert self._stamps(world.conn) == {("2026-01-05.md", 0): "2026-01-05 00:00:00"}
+
+    @pytest.mark.parametrize("index", [True, False])
+    def test_the_repair_moves_only_wrong_rows_and_once(self, world, index):
+        for day in ("05", "06", "07"):
+            self._write(world, f"2026-01-{day}.md", f"- a note about canal {day}")
+        self._refresh(world)
+        # The night after, up to the end of the second day, and a later reindex.
+        self._date_rows(world.conn, "2026-01-05.md", "2026-01-06 02:00:00")
+        self._date_rows(world.conn, "2026-01-06.md", "2026-01-08 23:59:59")
+        self._date_rows(world.conn, "2026-01-07.md", "2026-06-01 02:00:00")
+        # The same name elsewhere, and in somebody else's index, is not this folder's.
+        index_file(world.conn, "alice", str(world.root / "2026-01-07.md"), "a page of the diary")
+        index_file(world.conn, "bob", str(world.root / "memories/2026-01-07.md"), "bob's page")
+        others = "SELECT id, created_at FROM memory_chunks WHERE content LIKE '%page%' ORDER BY id"
+        untouched = [tuple(r) for r in world.conn.execute(others)]
+        ids = "SELECT id FROM memory_chunks ORDER BY id"
+        rows = [tuple(r) for r in world.conn.execute(ids)]
+
+        for _ in range(2):
+            assert self._refresh(world, index=index) == (0, 0)
+            assert not world.conn.in_transaction
+            assert [tuple(r) for r in world.conn.execute(
+                "SELECT created_at FROM memory_chunks WHERE content LIKE '%canal%' ORDER BY content")] == [
+                ("2026-01-06 02:00:00",), ("2026-01-08 23:59:59",), ("2026-01-07 00:00:00",)]
+        assert [tuple(r) for r in world.conn.execute(others)] == untouched
+        assert [tuple(r) for r in world.conn.execute(ids)] == rows
+
+    def test_a_name_that_is_no_day_keeps_the_day_it_was_indexed(self, world):
+        self._write(world, "2026-02-30.md", "- walked along the canal")
+        self._refresh(world)
+        self._date_rows(world.conn, "2026-02-30.md", "2026-06-01 02:00:00")
+        self._refresh(world)
+        assert self._stamps(world.conn) == {("2026-02-30.md", 0): "2026-06-01 02:00:00"}
+
+    def test_since_takes_a_dated_memory_by_its_day(self, world):
+        """It has no time of day, so an hour of that day must not leave it out."""
+        self._write(world, "2026-01-05.md", "- walked along the canal")
+        self._refresh(world)
+        index_conversation(world.conn, "alice", 7, "Which canal?", "The long one.",
+                           created_at="2026-01-05 00:00:00")
+
+        def found(since):
+            return [r.source_type for r in search(world.conn, "alice", "canal", since=since, vector=False)]
+
+        assert sorted(found("2026-01-05 00:00:00")) == ["conversation", "memory_file"]
+        assert found("2026-01-05 08:00:00") == ["memory_file"]
+        assert found("2026-01-06 00:00:00") == []
+
+    def test_only_a_text_with_a_date_of_its_own_has_one(self, world):
+        """USER.md and CHANNEL.md are indexed whole every day, so their rows
+        would all claim to be from today."""
+        for n, kind in enumerate(
+            ("conversation", "memory_file", "channel_memory", "user_memory",
+             "channel_memory_durable", "skill_overlay", "playbook")):
+            _insert_chunks(world.conn, "alice", kind, str(n), [f"canal {kind}"],
+                           created_at="2026-01-05")
+        days = {r.source_type: passage_day(r)
+                for r in search(world.conn, "alice", "canal", vector=False)}
+        assert days == {
+            "conversation": "2026-01-05", "memory_file": "2026-01-05", "channel_memory": "2026-01-05",
+            "user_memory": None, "channel_memory_durable": None, "skill_overlay": None, "playbook": None,
+        }
+
+    def test_a_closed_question_has_the_date_it_closed(self, world):
+        world.conn.execute(
+            "INSERT INTO tasks (id, user_id, source_type, prompt, status, confirmation_prompt, completed_at) "
+            "VALUES (7, 'alice', 'talk', 'Close the lock?', 'cancelled', 'Shall I close it?', "
+            "datetime('now', '-1 day'))")
+        world.conn.commit()
+        with patch("istota.memory.search.turn_answer", return_value="Shall I close it?"), \
+             patch("istota.memory.search.turn_readers", return_value=("alice", None, "User")):
+            assert index_closed_questions(world.conn, world.config, since_days=2) == 1
+        assert self._stamps(world.conn, "conversation")[("7", 0)] == world.conn.execute(
+            "SELECT completed_at FROM tasks").fetchone()[0]

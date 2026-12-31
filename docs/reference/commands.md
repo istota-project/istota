@@ -38,7 +38,7 @@ In the [`istota repl`](cli/istota.md#interactive-repl) session only `!stop` and 
 | `!brain KIND`, `!brain default` | Sets it for the room, or clears it. Admins only |
 | `!memory user` | Shows your `USER.md` |
 | `!memory channel` | Shows the room's `CHANNEL.md` |
-| `!memory facts [NAME]` | Shows stored facts, or those about one person or thing |
+| `!memory facts [NAME]` | Shows stored facts with their numbers and dates, or those about one person or thing. With more than 20, only the names |
 | `!search QUERY` | [Searches](#search) your conversations and memory |
 | `!export [markdown\|text]` | [Saves the conversation](../how-to/chat/export-a-conversation.md) in your files |
 | `!cron` | Lists your scheduled jobs |

@@ -626,7 +626,8 @@ CREATE TABLE IF NOT EXISTS sleep_cycle_state (
     last_processed_task_id INTEGER,
     -- With the id, the last task read, by completion order (ISSUE-1077).
     -- NULL on a row from before it: that row's id watermark still applies.
-    last_processed_completed_at TEXT
+    last_processed_completed_at TEXT,
+    facts_reviewed_at TEXT        -- last review of facts nobody has confirmed lately
 );
 
 -- Heartbeat monitoring state (tracks check execution and alerting)
@@ -1227,7 +1228,10 @@ CREATE TABLE IF NOT EXISTS knowledge_facts (
     source_task_id INTEGER,
     source_type TEXT DEFAULT 'extracted',
     created_at TEXT DEFAULT (datetime('now')),
-    updated_at TEXT DEFAULT (datetime('now'))
+    updated_at TEXT DEFAULT (datetime('now')),
+    last_confirmed_at TEXT,           -- last stated again; NULL = not since created_at
+    superseded_by INTEGER,            -- the fact that took this one's place; its row can be gone
+    reviewed_at TEXT                  -- when the review pass last looked at it
 );
 
 CREATE INDEX IF NOT EXISTS idx_kf_user_subject ON knowledge_facts(user_id, subject);
@@ -1239,7 +1243,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_kf_unique_current
     WHERE valid_until IS NULL;
 
 -- Audit trail for knowledge_facts mutations. Captures inserts,
--- supersessions, fuzzy-dedup skips, invalidations, and deletes so users can
+-- supersessions, near matches kept, invalidations, and deletes so users can
 -- inspect why a fact arrived or disappeared. Pruned by the sleep cycle after
 -- [sleep_cycle] knowledge_graph_audit_retention_days (365 by default).
 CREATE TABLE IF NOT EXISTS knowledge_facts_audit (

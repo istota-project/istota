@@ -57,9 +57,9 @@ The notes of a room that was ever shared, group notebooks, and passages recalled
 | Kind | What is loaded |
 |---|---|
 | `USER.md`, room notes, group notebooks | The whole file |
-| Facts | Those about you, and those whose person or thing is named in the request. Up to [`max_knowledge_facts`](configuration/core.md#top-level-settings), 50. Facts about you are never cut, so there can be more, and then none about others. Decisions, interests, purchases and other events only when they are named |
+| Facts | Always: [the lasting ones about you](#which-facts-are-loaded). Of the others, those that share a word with the request, best first, up to [`max_knowledge_facts`](configuration/core.md#top-level-settings), 50, in all. At least half of that number is kept for them, so there can be more than 50 |
 | Dated memories | Yours, of the last [`auto_load_dated_days`](configuration/memory-and-skills.md#sleep_cycle), 3. Older ones, and all those of rooms, only when the bot searches |
-| Recalled passages | None, unless the operator turned on [`auto_recall`](configuration/memory-and-skills.md#memory_search) |
+| Recalled passages | None, unless the operator turned on [`auto_recall`](configuration/memory-and-skills.md#memory_search). Each comes with [its day](#searching) |
 | Playbooks | The three that fit best, if they are on |
 
 `max_memory_chars` limits all of it together. It is `0`, no limit. When it is exceeded, text is cut from recalled passages first, then facts, dated memories and playbooks. `USER.md`, room notes and notebooks are never cut, so a long `USER.md` pushes the others out. With `curate_user_memory` on, your log channel says so when it passes 8 KB.
@@ -73,14 +73,16 @@ Once a night, a model reads what you and the bot said and writes down what looks
 | Read | Your finished turns since the last pass that read them, in all your private rooms, with the output of your jobs and briefings | The room's finished turns |
 | Left out | Shared rooms, guests' messages, mail from others and jobs that answer it as a correspondent, incognito rooms, deleted messages, the output of command and skill jobs | Incognito rooms, deleted messages, skill and command output |
 | Sent to the model with it | `USER.md` and your current facts | The room's notes |
-| Size | Up to 50,000 characters. Longer days are shortened | The same |
+| Size | Up to 50,000 characters. On a longer day the long turns are shortened so that every turn fits. With more than about 130 long conversations, some are left out | Up to 50,000 characters, shared equally between the turns. What still does not fit is left out from the middle |
 | Written | One dated file, facts, and playbooks if they are on | One dated file |
 
 The model is the one of the install's main [brain](models.md), in the `general` role unless set otherwise. It has no tools. The pass is skipped while that model is not available, without a fallback to another one.
 
-A fact is changed without asking: a new employer, home, role or status ends the old one.
+Each of these is written for itself. A day with facts and nothing else gets no dated file, and one fact that cannot be read does not hold back the others.
 
-With [`curate_user_memory`](configuration/memory-and-skills.md#sleep_cycle), which is off by default, a second call then changes `USER.md` itself. It gets `USER.md`, the dated memories of the last three days, your facts, and the names of your skill overlays. It can add, rewrite and remove list items, add sections and remove whole ones. A line in your log channel says how many items it added and removed. Rewritten items and removed sections are not counted there.
+A fact is changed without asking: a new employer, home or role ends the old one.
+
+With [`curate_user_memory`](configuration/memory-and-skills.md#sleep_cycle), which is off by default, a second call then changes `USER.md` itself. It gets `USER.md`, the dated memories of the last three days, your facts, which of them the pass has just added, replaced or ended, and the names of your skill overlays. An item that such a fact contradicts is rewritten or removed: after a move, "Lives in Lisbon" becomes "Lives in Warsaw". The call is made on a night that wrote a dated memory or changed a fact. It can add, rewrite and remove list items, add sections and remove whole ones. To a [pinned section](#usermd) it can only add. A line in your log channel says how many of each.
 
 ### Turning it off
 
@@ -111,15 +113,64 @@ A pin ends at the next `## ` heading, so use `### ` inside. A `### ` heading of 
 
 | Kind of fact | Examples | What happens |
 |---|---|---|
-| One value at a time | Employer, home, role, status | A new value ends the old one |
-| Events | Bought, got rid of, finished, travelled to, interested in | End by themselves after 90 days, unless the fact has an end date |
+| One value at a time | Employer, home, role | A new value ends the old one. A value that began before the current one is kept as history |
+| Events | Bought, got rid of, finished, travelled to, interested in | End by themselves after 90 days, unless the fact has an end date. Said again, they last up to 90 days from then |
 | Decisions | Decided | Stay |
 | Stays and visits | Staying in, visiting | Kept beside the lasting ones |
-| Everything else | Allergies, family, languages, tools | Several at a time |
+| Everything else | Allergies, family, languages, tools, status notes | Several at a time |
 
-A fact that ended is no longer loaded into prompts, but is kept. The bot finds it when it looks at the history of a person or thing. A deleted fact is gone from there too.
+A fact that ended is loaded only as one that is no longer true, and is kept. The bot finds it when it looks at the history of a person or thing. A deleted fact is gone from there too.
 
-A new fact that says nearly the same as an existing one is not added.
+### Which facts are loaded
+
+Lasting facts about you are in every request that gets your memory: home, employer, role, family, allergies, conditions, languages, where you were born and grew up, citizenship, preferences, and where you are staying or visiting. A stay that nobody mentioned for 30 days, or a visit for 14, is no longer one of them.
+
+Every other fact has to share a word with your request, in the person or thing it is about or in what it says. Case and accents make no difference, and common English words such as "the" or "new", days, years and your own user name do not count. A word that few facts have counts for more. Of two that fit as well, the one said more recently comes first.
+
+Each fact is shown to the bot with its number and its dates:
+
+```
+- [#12] alice lives_in warsaw (since 2026-12-01, confirmed 2026-12-20)
+- [#31] bob lives_in lisbon (until 2027-03-01, confirmed 2026-11-02)
+- [#58] bob lives_in porto (from 2027-03-01, confirmed 2026-12-14)
+```
+
+`confirmed` is the day the fact was last said. It reads `not confirmed since` when that was long ago: 14 to 120 days for things that change, such as projects and status notes, and 180 for most others. A lasting fact, such as your home, never gets it.
+
+The bot is told that what you say now comes first, then the fact confirmed last, then older passages. It is also told how many stored facts it does not see. Up to five facts that ended in the last 180 days are listed as no longer true, with what replaced them, when your request or a recalled passage mentions them.
+
+### How facts change
+
+The same fact is stored once, with the date it was last said. What happens to a fact that is only close to a stored one depends on who writes it:
+
+- In a conversation, the bot is shown the stored fact before anything is written, and says whether the new one replaces it or both are true.
+- At night the bot sees your current facts. It can replace one with the new fact, and otherwise both are stored.
+
+Either way a fact that was replaced is kept as history and points to the one that took its place.
+
+The nightly pass also ends facts that the day's conversations show to be over, and renews the date of one you said again. It is held to these limits:
+
+- A fact the bot stored during a conversation is ended or replaced only because of something you wrote, not because of a briefing or a scheduled job. A fact from an earlier night can end because of either.
+- At most 20 facts end in one night.
+- Each change is in the record of changes with the task it came from, and so is each one that was refused, with the reason.
+
+At night, a start or end that cannot be read as a date is left out, and the fact is stored without it. In a conversation the bot is told, and gives a date.
+
+### The review of old facts
+
+A fact that reads [`not confirmed since`](#which-facts-are-loaded) stays stored until somebody ends it. With [`review_facts`](configuration/memory-and-skills.md#sleep_cycle), which is off by default, a model looks at such facts after the nightly pass. It gets up to 60 of them, the oldest first, each with up to two later passages from your own dated memories and conversations, and your other current facts. It proposes to end the ones that are finished, contradicted by something newer, or about a date that has passed.
+
+| Rule | |
+|---|---|
+| When | Once in seven days, and every night while 60 or more are waiting. Without such a fact, no call is made |
+| What may end | Facts that a nightly pass wrote down, at most 30 in one review |
+| What may not | Facts the bot stored during a conversation, and stays and visits. They are named as "to check" |
+| How it is kept | As history, with the reason in the record of changes, and with the fact that took its place if there is one |
+| A fact that stays | Is looked at again after 30 days at the earliest |
+
+A line in your log channel says how many facts ended, and gives the numbers of those to check. It does not quote them. No line is posted when nothing was found.
+
+The operator can go through all old facts of a user at once, and read what would end before it does, with [`istota memory review-facts`](cli/istota.md#memory-review-facts). It works with `review_facts` on or off.
 
 ## Searching
 
@@ -132,6 +183,8 @@ The bot searches the index when it thinks an earlier conversation matters, or wh
 | A dated file | The night it is written | Once a day, also when the file was deleted |
 | A playbook | The night it is written | Within a day, while playbooks are on |
 | An overlay | Every six hours | The same |
+
+What the bot finds shows the day it is from: when the turn ended, or the day in a dated file's name, also when the file was changed or indexed again later. `USER.md`, room notes, playbooks and overlays have no day. A file that you had the bot index with `memory_search index file` has the day it was indexed.
 
 Meaning is compared with a small model that runs on the server. Without it, search finds words only, and `istota doctor` says so under `memory.vector_search`.
 
@@ -154,7 +207,7 @@ A file is taken as deleted only while the workspace can be reached. If its mount
 
 An older release left the turns of a deleted room in search. They are removed once a day, except turns that only a member's own part of the index still has. Nothing tells those from any other old conversation, and they stay until they get too old.
 
-"Too old" is `memory_retention_days` of [the user's](configuration/memory-and-skills.md#sleep_cycle) or [the room's](configuration/memory-and-skills.md#channel_sleep_cycle) setting. **It is `0` by default, and then nothing gets too old.** With a number, dated files and the entries for turns and dated files are deleted after that many days. `USER.md`, room notes and facts are not. A turn in a room is kept for its author and for the room by the setting of each, so one can still find it when it is too old for the other.
+"Too old" is `memory_retention_days` of [the user's](configuration/memory-and-skills.md#sleep_cycle) or [the room's](configuration/memory-and-skills.md#channel_sleep_cycle) setting. **It is `0` by default, and then nothing gets too old.** With a number, dated files and the entries for turns and dated files are deleted after that many days, counted from the day each is from. The entries of a dated file go together with it. `USER.md`, room notes and facts are not. A turn in a room is kept for its author and for the room by the setting of each, so one can still find it when it is too old for the other.
 
 The database file does not get smaller when entries go. [`istota-stack compact`](cli/istota-stack.md#compact) gives the space back.
 

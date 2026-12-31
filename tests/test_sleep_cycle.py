@@ -19,7 +19,6 @@ from istota.memory.sleep_cycle import (
     _window_date_str,
     _parse_structured_extraction,
     _topics_per_chunk,
-    _validate_fact,
     _windows_per_chunk,
     gather_day_data,
     build_memory_extraction_prompt,
@@ -144,6 +143,40 @@ class TestGatherDayData:
 
         assert len(result) <= MAX_DAY_DATA_CHARS + 100  # some margin for truncation marker
         assert "truncated" in result
+
+    def test_a_busy_day_keeps_every_conversation(self, mount_config, db_path):
+        """The tools a task ran count in its share, and jobs only shorten jobs."""
+        trace = json.dumps([
+            {"type": "tool", "text": "Bash", "raw": "istota-skill search\n" * 9}
+        ] * 9)
+        with db.get_db(db_path) as conn:
+            for i in range(300):
+                source = "web" if i % 5 == 0 else "scheduled"
+                t = db.create_task(
+                    conn, prompt=f"{source}-{i}. " + "x" * 400, user_id="alice",
+                    source_type=source,
+                )
+                db.update_task_status(conn, t, "running")
+                db.update_task_status(
+                    conn, t, "completed", result="y" * 800, execution_trace=trace)
+
+            result = gather_day_data(mount_config, conn, "alice", 24, None)
+
+        assert len(result) <= MAX_DAY_DATA_CHARS
+        assert [i for i in range(0, 300, 5) if f"web-{i}." not in result] == []
+        assert result.count("Tools (9): istota-skill") >= 60
+        assert "AUTOMATED/SCHEDULED OUTPUT" in result and "scheduled-299." in result
+
+    def test_a_short_turn_leaves_its_room_to_a_long_one(self, mount_config, db_path):
+        with db.get_db(db_path) as conn:
+            for prompt, answer in [("Sold the kayak.", "Noted.")] * 50 + [("Report", "z" * 30000)]:
+                t = db.create_task(conn, prompt=prompt, user_id="alice", source_type="web")
+                db.update_task_status(conn, t, "running")
+                db.update_task_status(conn, t, "completed", result=answer)
+
+            result = gather_day_data(mount_config, conn, "alice", 24, None)
+
+        assert result.count("Sold the kayak.") == 50 and "z" * 30000 in result
 
     def test_small_tasks_not_truncated(self, mount_config, db_path):
         """Two small tasks should appear in full with no trimming."""
@@ -438,7 +471,15 @@ class TestBuildMemoryExtractionPrompt:
         assert "felix allergic_to eggs" in prompt
         # Some form of "do not re-emit" guidance should appear near the facts section
         assert "knowledge graph" in prompt.lower()
-        assert "do not re-emit" in prompt.lower() or "do not repeat" in prompt.lower()
+        assert "do not repeat" in prompt.lower()
+        for op in ('"op": "end"', '"op": "confirm"', '"replaces"'):
+            assert op in prompt
+        # A fact is ended by its id. Repeating it with an end is history.
+        assert "close out" not in prompt and "closes a stale fact" not in prompt
+
+    def test_prompt_without_facts_offers_no_edits(self):
+        prompt = build_memory_extraction_prompt("alice", "data", None, "2026-01-28")
+        assert '"op": "end"' not in prompt and '"replaces"' not in prompt
 
     def test_prompt_omits_kg_section_when_no_existing_facts(self):
         """No existing_facts → no KG section in the prompt."""
@@ -1027,6 +1068,18 @@ class TestCurateUserMemory:
         assert entries[-1]["applied"] == []
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_an_unreadable_answer_is_logged_without_its_text(
+        self, mock_run, mount_config, caplog
+    ):
+        """It can quote the facts the prompt carried."""
+        _setup_curation_fixture(mount_config, existing_user_md="## A\n- a\n")
+        mock_run.return_value = (True, "Alice moved to Warsaw, so nothing to do")
+
+        assert curate_user_memory(mount_config, "alice") is False
+        assert "JSON parse failed for alice" in caplog.text
+        assert "Warsaw" not in caplog.text
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_empty_ops_response_does_not_touch_file(self, mock_run, mount_config):
         mount_config.sleep_cycle.curate_user_memory = True
         config_dir, _ = _setup_curation_fixture(
@@ -1286,6 +1339,25 @@ class TestCurateUserMemory:
         assert result is True
         assert mock_post.called
 
+    @patch("istota.notifications.delivery.send_notification")
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_the_summary_counts_every_kind_of_edit(self, mock_run, mock_send, mount_config):
+        mount_config.users = {"alice": UserConfig(log_channel="room1")}
+        _setup_curation_fixture(
+            mount_config, existing_user_md="## Life\n- Lives in Lisbon\n- Rows\n\n## Old\n- x\n",
+        )
+        mock_run.return_value = (True, json.dumps({"ops": [
+            {"op": "replace", "heading": "Life", "match": "lisbon", "line": "Lives in Warsaw"},
+            {"op": "replace", "heading": "Life", "match": "no such line", "line": "y"},
+            {"op": "remove", "heading": "Life", "match": "rows"},
+            {"op": "remove_heading", "heading": "Old"},
+        ]}))
+        assert curate_user_memory(mount_config, "alice") is True
+        assert mock_send.call_args.args[2] == (
+            "USER.md curated: +0 appended, 1 rewritten, -1 removed, "
+            "+0 new headings, -1 removed headings"
+        )
+
     @patch("istota.memory.sleep_cycle._post_curation_summary")
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_log_channel_summary_skipped_when_disabled(
@@ -1340,7 +1412,7 @@ class TestParseStructuredExtraction:
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "Memory one" in memories
         assert "Memory two" in memories
-        assert facts == []
+        assert facts == ""
         assert topics == {}
 
     def test_full_structured_output(self):
@@ -1357,9 +1429,7 @@ TOPICS:
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "Carol switched to FastAPI" in memories
         assert "Prefers dark mode" in memories
-        assert len(facts) == 1
-        assert facts[0]["subject"] == "istota"
-        assert facts[0]["predicate"] == "uses_tech"
+        assert facts == '[{"subject": "istota", "predicate": "uses_tech", "object": "fastapi"}]'
         assert topics == {"ref:1234": "tech", "ref:1235": "personal"}
 
     def test_memories_only_with_empty_facts(self):
@@ -1374,23 +1444,8 @@ TOPICS:
 
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "Just a memory" in memories
-        assert facts == []
+        assert facts == "[]"
         assert topics == {}
-
-    def test_malformed_facts_json(self):
-        output = """MEMORIES:
-- A memory (2026-04-08, ref:1)
-
-FACTS:
-not valid json
-
-TOPICS:
-{"ref:1": "tech"}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert "A memory" in memories
-        assert facts == []
-        assert topics == {"ref:1": "tech"}
 
     def test_malformed_topics_json(self):
         output = """MEMORIES:
@@ -1403,7 +1458,7 @@ TOPICS:
 broken json"""
 
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 1
+        assert json.loads(facts)[0]["object"] == "python"
         assert topics == {}
 
     def test_missing_facts_section(self):
@@ -1415,7 +1470,7 @@ TOPICS:
 
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "A memory" in memories
-        assert facts == []
+        assert facts == ""
         assert topics == {"ref:1": "tech"}
 
     def test_missing_topics_section(self):
@@ -1427,148 +1482,36 @@ FACTS:
 
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "A memory" in memories
-        assert len(facts) == 1
+        assert json.loads(facts)[0]["object"] == "python"
         assert topics == {}
 
-    def test_facts_with_invalid_entries_filtered(self):
-        """Facts missing required fields are filtered out."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
+    def test_a_marker_missing_in_front_of_the_memories(self):
+        output = "- A memory (ref:1)\n\nFACTS:\n[]\n\nTOPICS:\n{}"
+        memories, facts, _topics, _playbooks = _parse_structured_extraction(output)
+        assert memories == "- A memory (ref:1)"
+        assert facts == "[]"
 
-FACTS:
-[{"subject": "carol", "predicate": "knows", "object": "python"}, {"bad": "entry"}, "not a dict"]
+    def test_an_empty_section_does_not_take_the_next_one(self):
+        output = "MEMORIES:\n\nFACTS:\n\nTOPICS:\n{}"
+        memories, facts, _topics, _playbooks = _parse_structured_extraction(output)
+        assert memories == ""
+        assert facts == ""
 
-TOPICS:
-{}"""
+    def test_sections_in_another_order(self):
+        output = "FACTS:\n[1]\n\nMEMORIES:\n- A memory (ref:1)"
+        memories, facts, _topics, _playbooks = _parse_structured_extraction(output)
+        assert memories == "- A memory (ref:1)"
+        assert facts == "[1]"
 
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 1
-        assert facts[0]["subject"] == "carol"
-
-    def test_multiple_facts(self):
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[
-  {"subject": "carol", "predicate": "works_at", "object": "acme"},
-  {"subject": "carol", "predicate": "knows", "object": "python"},
-  {"subject": "istota", "predicate": "uses_tech", "object": "svelte"}
-]
-
-TOPICS:
-{"ref:1": "work"}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 3
-
-    def test_freeform_predicates_accepted(self):
-        """Facts with freeform predicates are accepted (not filtered)."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[
-  {"subject": "carol", "predicate": "knows", "object": "python"},
-  {"subject": "carol", "predicate": "allergic_to", "object": "sesame seeds"},
-  {"subject": "carol", "predicate": "favorite_color", "object": "blue"}
-]
-
-TOPICS:
-{}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 3
-        predicates = {f["predicate"] for f in facts}
-        assert predicates == {"knows", "allergic_to", "favorite_color"}
-
-    def test_empty_subject_filtered(self):
-        """Facts with empty subject are dropped."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[{"subject": "", "predicate": "knows", "object": "python"}]
-
-TOPICS:
-{}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert facts == []
-
-    def test_empty_object_filtered(self):
-        """Facts with whitespace-only object are dropped."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[{"subject": "carol", "predicate": "works_at", "object": "   "}]
-
-TOPICS:
-{}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert facts == []
-
-    def test_fact_values_normalized(self):
-        """Fact subject, predicate, and object are normalized to lowercase."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[{"subject": "Carol", "predicate": "Works_At", "object": "Acme Corp"}]
-
-TOPICS:
-{}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 1
-        assert facts[0]["subject"] == "carol"
-        assert facts[0]["predicate"] == "works_at"
-        assert facts[0]["object"] == "acme corp"
-
-
-class TestValidateFact:
-    def test_rejects_overly_long_object(self):
-        """Objects longer than 100 chars are rejected (item 4)."""
-        long_obj = "x" * 101
-        assert not _validate_fact({"subject": "carol", "predicate": "decided", "object": long_obj})
-
-    def test_accepts_object_at_length_limit(self):
-        """Objects up to 100 chars are still accepted."""
-        obj_at_limit = "x" * 100
-        assert _validate_fact({"subject": "carol", "predicate": "decided", "object": obj_at_limit})
-
-    def test_valid_fact_passes(self):
-        assert _validate_fact({"subject": "carol", "predicate": "knows", "object": "python"})
-
-    def test_missing_field_fails(self):
-        assert not _validate_fact({"subject": "carol", "predicate": "knows"})
-
-    def test_freeform_predicate_accepted(self):
-        """Freeform predicates are accepted — validation only checks non-empty."""
-        assert _validate_fact({"subject": "carol", "predicate": "likes", "object": "cats"})
-        assert _validate_fact({"subject": "carol", "predicate": "allergic_to", "object": "sesame seeds"})
-        assert _validate_fact({"subject": "carol", "predicate": "speaks", "object": "portuguese"})
-        assert _validate_fact({"subject": "carol", "predicate": "enjoys", "object": "hiking"})
-
-    def test_empty_subject_fails(self):
-        assert not _validate_fact({"subject": "", "predicate": "knows", "object": "python"})
-
-    def test_empty_predicate_fails(self):
-        assert not _validate_fact({"subject": "carol", "predicate": "", "object": "python"})
-
-    def test_whitespace_predicate_fails(self):
-        assert not _validate_fact({"subject": "carol", "predicate": "   ", "object": "python"})
-
-    def test_whitespace_object_fails(self):
-        assert not _validate_fact({"subject": "carol", "predicate": "knows", "object": "   "})
-
-    def test_not_a_dict_fails(self):
-        assert not _validate_fact("not a dict")
-
-    def test_predicate_case_insensitive(self):
-        assert _validate_fact({"subject": "carol", "predicate": "Works_At", "object": "acme"})
+    def test_fenced_topics_and_playbooks(self):
+        output = (
+            "MEMORIES:\n- A memory (ref:1)\n\n"
+            'TOPICS:\n```json\n{"ref:1": "tech"}\n```\n\n'
+            'PLAYBOOKS:\n```\n[{"title": "Open a PR", "steps": "1. clone"}]\n```'
+        )
+        _memories, _facts, topics, playbooks = _parse_structured_extraction(output)
+        assert topics == {"ref:1": "tech"}
+        assert [p["title"] for p in playbooks] == ["Open a PR"]
 
 
 class TestTopicsPerChunk:
@@ -1665,13 +1608,11 @@ class TestEpisodeWindowFromStoredFact:
         with db.get_db(db_path) as conn:
             ensure_table(conn)
             assert add_fact(
-                conn, "alice", "alice", "interested_in", "lisbon trip",
-                valid_until=ends,
+                conn, "alice", "alice", "visiting", "lisbon", valid_until=ends,
             ) is not None
             # The model repeats the fact without the end date it already has.
             rows = self._run(mock_run, mount_config, conn, "lisbon", {
-                "subject": "alice", "predicate": "interested_in",
-                "object": "lisbon trip",
+                "subject": "alice", "predicate": "visiting", "object": "lisbon",
             })
             assert [r[0] for r in rows] == [ends]
             assert self._recalled(conn, "lisbon")
@@ -1679,39 +1620,22 @@ class TestEpisodeWindowFromStoredFact:
             assert self._recalled(conn, "lisbon", now=after) == []
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
-    def test_a_near_duplicate_takes_the_matched_fact_window(
-        self, mock_run, mount_config, db_path,
-    ):
+    def test_a_near_match_sets_its_own_window(self, mock_run, mount_config, db_path):
+        """It is stored beside the fact it resembles, whose end is not its own."""
         from istota.memory.knowledge_graph import add_fact, ensure_table
-        ends = (datetime.now().date() + timedelta(days=60)).isoformat()
+        today = datetime.now().date()
+        ends = (today + timedelta(days=30)).isoformat()
         with db.get_db(db_path) as conn:
             ensure_table(conn)
             add_fact(
-                conn, "alice", "alice", "interested_in", "lisbon trip",
-                valid_until=ends,
+                conn, "alice", "alice", "visiting", "lisbon old town",
+                valid_until=(today + timedelta(days=60)).isoformat(),
             )
-            # add_fact declines "lisbon" as a near-duplicate of "lisbon trip".
             rows = self._run(mock_run, mount_config, conn, "lisbon", {
-                "subject": "alice", "predicate": "interested_in", "object": "lisbon",
+                "subject": "alice", "predicate": "visiting", "object": "lisbon",
+                "valid_until": ends,
             })
             assert [r[0] for r in rows] == [ends]
-            after = (datetime.now().date() + timedelta(days=61)).isoformat()
-            assert self._recalled(conn, "lisbon", now=after) == []
-
-    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
-    def test_a_near_duplicate_of_an_open_fact_keeps_the_chunk(
-        self, mock_run, mount_config, db_path,
-    ):
-        from istota.memory.knowledge_graph import add_fact, ensure_table
-        with db.get_db(db_path) as conn:
-            ensure_table(conn)
-            # Multi-valued: a single-valued value that drops a word supersedes (ISSUE-1195).
-            add_fact(conn, "alice", "alice", "owns", "acme corp")
-            rows = self._run(mock_run, mount_config, conn, "acme", {
-                "subject": "alice", "predicate": "owns", "object": "acme",
-                "valid_until": (datetime.now().date() + timedelta(days=30)).isoformat(),
-            })
-            assert [r[0] for r in rows] == [None]
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_a_repeated_ended_fact_sets_no_window(self, mock_run, mount_config, db_path):
@@ -1753,22 +1677,27 @@ class TestEpisodeWindowFromStoredFact:
             ))
             assert process_user_sleep_cycle(mount_config, conn, "alice") is True
             rows = conn.execute(
-                "SELECT valid_until FROM memory_chunks "
+                "SELECT valid_until, created_at, source_id FROM memory_chunks "
                 "WHERE user_id = 'alice' AND source_type = 'memory_file'"
             ).fetchall()
             assert [r[0] for r in rows] == [None]
+            # The day the memories are about, not the night they were written.
+            assert [r[1] for r in rows] == [f"{os.path.basename(rows[0][2])[:10]} 00:00:00"]
 
+    @pytest.mark.parametrize("began_days_ago", [5, None])
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_a_repeated_past_episode_takes_no_window_from_a_later_one(
-        self, mock_run, mount_config, db_path,
+        self, mock_run, mount_config, db_path, began_days_ago,
     ):
+        """With no start, the later one is the row the past episode repeats."""
         from istota.memory.knowledge_graph import add_fact, ensure_table
         today = datetime.now().date()
         with db.get_db(db_path) as conn:
             ensure_table(conn)
             add_fact(
                 conn, "alice", "alice", "visited", "porto",
-                valid_from=(today - timedelta(days=5)).isoformat(),
+                valid_from=(today - timedelta(days=began_days_ago)).isoformat()
+                if began_days_ago else None,
                 valid_until=(today + timedelta(days=10)).isoformat(),
             )
             add_fact(
@@ -2374,6 +2303,373 @@ class TestARunThatPaidForTheModelIsRecorded:
 
         assert mock_process.call_count == 1
         assert last_run != seeded
+
+
+class TestANightsOutputSurvives:
+    """#1634 item 8: no section of the extraction depends on another, and one
+    bad fact costs no other."""
+
+    GOOD = [
+        {"subject": "alice", "predicate": "owns", "object": "red bicycle"},
+        {"subject": "alice", "predicate": "speaks", "object": "portuguese"},
+    ]
+
+    def _run(self, mock_run, config, conn, output):
+        t = _completed(conn, "alice", "I bought a red bicycle")
+        mock_run.return_value = (True, output)
+        wrote = process_user_sleep_cycle(config, conn, "alice")
+        return t, wrote
+
+    def _objects(self, conn):
+        return {r[0] for r in conn.execute("SELECT object FROM knowledge_facts")}
+
+    def _dated_files(self, config):
+        return list((config.workspace_path / "Users" / "alice").glob("memories/*.md"))
+
+    def _refuse_the_dated_file(self, config, tmp_path):
+        memories = config.workspace_path / "Users" / "alice" / "memories"
+        memories.mkdir(parents=True)
+        victim = tmp_path / "victim"
+        victim.write_text("keep")
+        (memories / (_window_date_str(24, ZoneInfo("UTC")) + ".md")).symlink_to(victim)
+        return victim
+
+    @pytest.mark.parametrize("memories", [
+        "MEMORIES:\n",
+        f"MEMORIES:\n{NO_NEW_MEMORIES}\n",
+        "MEMORIES:\nNothing else happened today.\n",
+        f"{NO_NEW_MEMORIES}\n",
+        "",
+    ])
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_facts_without_memories_are_stored(self, mock_run, mount_config, db_path, memories):
+        output = f"{memories}\nFACTS:\n{json.dumps(self.GOOD)}\n\nTOPICS:\n{{}}"
+        with db.get_db(db_path) as conn:
+            t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+            assert db.get_sleep_cycle_last_run(conn, "alice")[1] == t
+        assert wrote is False
+        assert self._dated_files(mount_config) == []
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_fenced_facts_are_stored(self, mock_run, mount_config, db_path):
+        output = (
+            "MEMORIES:\n- Alice rode to the river\n\n"
+            f"FACTS:\n```json\n{json.dumps(self.GOOD)}\n```\n\nTOPICS:\n{{}}"
+        )
+        with db.get_db(db_path) as conn:
+            _t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+        assert wrote is True
+
+    @pytest.mark.parametrize("bad", [
+        {"subject": 7, "predicate": "owns", "object": "kayak"},
+        {"subject": "alice", "predicate": ["owns"], "object": "kayak"},
+        {"subject": "alice", "predicate": "owns", "object": {"name": "kayak"}},
+        # Passes every check of its shape, and fails when SQLite encodes it.
+        {"subject": "alice", "predicate": "owns", "object": "kayak \ud800"},
+    ])
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_one_bad_fact_costs_nothing_else(self, mock_run, mount_config, db_path, bad):
+        facts = [self.GOOD[0], bad, self.GOOD[1]]
+        output = (
+            "MEMORIES:\n- Alice rode to the river\n\n"
+            f"FACTS:\n{json.dumps(facts)}\n\nTOPICS:\n{{}}"
+        )
+        with db.get_db(db_path) as conn:
+            t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+            assert db.get_sleep_cycle_last_run(conn, "alice")[1] == t
+        assert wrote is True
+        assert len(self._dated_files(mount_config)) == 1
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_fact_with_a_date_that_is_not_text_is_stored_without_it(
+        self, mock_run, mount_config, db_path,
+    ):
+        facts = [{**self.GOOD[0], "valid_from": 20261201, "valid_until": ["soon"]}, self.GOOD[1]]
+        output = f"MEMORIES:\n- Alice rode to the river\n\nFACTS:\n{json.dumps(facts)}"
+        with db.get_db(db_path) as conn:
+            self._run(mock_run, mount_config, conn, output)
+            rows = conn.execute(
+                "SELECT object, valid_from, valid_until FROM knowledge_facts ORDER BY id"
+            ).fetchall()
+        assert [tuple(r) for r in rows] == [
+            ("red bicycle", None, None), ("portuguese", None, None),
+        ]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_refused_dated_file_keeps_the_facts_and_the_watermark(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        victim = self._refuse_the_dated_file(mount_config, tmp_path)
+        output = (
+            "MEMORIES:\n- Alice rode to the river\n\n"
+            f"FACTS:\n{json.dumps(self.GOOD)}\n\nTOPICS:\n{{}}"
+        )
+        with db.get_db(db_path) as conn:
+            _t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+            last_run, last_task = db.get_sleep_cycle_last_run(conn, "alice")
+            assert last_run is not None and last_task is None
+            # The same tasks are read again, and confirm what is there.
+            assert process_user_sleep_cycle(mount_config, conn, "alice") is False
+            assert conn.execute("SELECT COUNT(*) FROM knowledge_facts").fetchone()[0] == 2
+        assert wrote is False
+        assert victim.read_text() == "keep"
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_facts_need_no_workspace(self, mock_run, mount_config, db_path):
+        mount_config.workspace_path = None
+        output = (
+            "MEMORIES:\n- Alice rode to the river\n\n"
+            f"FACTS:\n{json.dumps(self.GOOD)}\n\nTOPICS:\n{{}}"
+        )
+        with db.get_db(db_path) as conn:
+            t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+            assert db.get_sleep_cycle_last_run(conn, "alice")[1] == t
+        assert wrote is False
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_unreadable_facts_are_logged_without_their_text(
+        self, mock_run, mount_config, db_path, caplog,
+    ):
+        output = "MEMORIES:\n- Alice rode to the river\n\nFACTS:\nalice owns a red bicycle"
+        with db.get_db(db_path) as conn, caplog.at_level(logging.DEBUG, "istota"):
+            _t, wrote = self._run(mock_run, mount_config, conn, output)
+        assert wrote is True
+        warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("alice" in m and "24 chars" in m for m in warned), warned
+        assert "bicycle" not in caplog.text
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_rejected_and_failed_facts_are_counted_without_their_text(
+        self, mock_run, mount_config, db_path, caplog,
+    ):
+        facts = [
+            self.GOOD[0],
+            {"subject": "alice", "predicate": "owns"},
+            {"subject": "alice", "predicate": "owns", "object": 4},
+            {"op": "kayak", "subject": "alice", "predicate": "owns", "object": "kayak"},
+            {"subject": "alice", "predicate": "owns", "object": "kayak \ud800"},
+        ]
+        output = f"MEMORIES:\nkayak and bicycle\n\nFACTS:\n{json.dumps(facts)}"
+        with db.get_db(db_path) as conn, caplog.at_level(logging.DEBUG, "istota"):
+            self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle"}
+        warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("3 fact entries rejected" in m for m in warned), warned
+        assert any("UnicodeEncodeError" in m for m in warned), warned
+        assert "kayak" not in caplog.text and "bicycle" not in caplog.text
+
+
+class TestANightEditsFacts:
+    """#1634 item 1: the night ends, replaces and confirms stored facts by id."""
+
+    def _store(self, conn, subject, predicate, obj, source_type="extracted", **dates):
+        from istota.memory.knowledge_graph import ensure_table, write_fact
+        ensure_table(conn)
+        return write_fact(
+            conn, "alice", subject, predicate, obj, source_type=source_type, **dates,
+        ).fact_id
+
+    def _task(self, conn, prompt, **kw):
+        t = db.create_task(conn, prompt=prompt, user_id=kw.pop("user_id", "alice"), **kw)
+        db.update_task_status(conn, t, "running")
+        db.update_task_status(conn, t, "completed", result="Noted.")
+        return t
+
+    def _run(self, mock_run, config, conn, facts, memories=""):
+        mock_run.return_value = (
+            True, f"MEMORIES:\n{memories}\n\nFACTS:\n{json.dumps(facts)}\n\nTOPICS:\n{{}}",
+        )
+        process_user_sleep_cycle(config, conn, "alice")
+        return mock_run.call_args.args[1]
+
+    def _row(self, conn, fact_id):
+        from istota.memory.knowledge_graph import get_fact
+        return get_fact(conn, fact_id)
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_one_full_night(self, mock_run, mount_config, db_path, caplog):
+        with db.get_db(db_path) as conn, caplog.at_level(logging.INFO, "istota"):
+            order = self._store(conn, "alice", "relates_to", "waiting for the kayak")
+            errand = self._store(conn, "alice", "works_on", "passport renewal")
+            speaks = self._store(conn, "alice", "speaks", "portuguese")
+            theirs = self._store(conn, "alice", "owns", "tent")
+            chat = self._task(conn, "The kayak is here and the passport is done", source_type="web")
+            prompt = self._run(mock_run, mount_config, conn, [
+                {"op": "end", "id": order, "ended": "2026-01-05", "reason": "it arrived",
+                 "source_ref": chat},
+                {"op": "add", "subject": "alice", "predicate": "completed",
+                 "object": "passport renewal", "replaces": [errand], "source_ref": chat},
+                {"op": "confirm", "id": speaks, "source_ref": chat},
+                {"op": "end", "id": theirs + 40, "source_ref": chat},
+            ], memories=f"- Alice picked up the kayak (ref:{chat})")
+            assert f"- [#{order}] alice relates_to waiting for the kayak (confirmed " in prompt
+
+            assert self._row(conn, order).valid_until == "2026-01-05"
+            replaced = self._row(conn, errand)
+            assert replaced.valid_until and replaced.superseded_by > theirs
+            assert self._row(conn, speaks).last_confirmed_at is not None
+            assert self._row(conn, theirs).valid_until is None
+            ops = [r[0] for r in conn.execute("SELECT op FROM knowledge_facts_audit ORDER BY id")]
+            assert ops[4:] == ["invalidate", "insert", "supersede", "rejected"]
+            # A task that ended a fact is not wholly an episode.
+            assert [r[0] for r in conn.execute(
+                "SELECT valid_until FROM memory_chunks WHERE source_type = 'memory_file'"
+            )] == [None]
+        text = caplog.text
+        assert "ended 2" in text and "unknown_id=1" in text
+        assert "kayak" not in text and "passport" not in text
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_only_a_task_in_the_prompt_is_evidence(self, mock_run, mount_config, db_path):
+        with db.get_db(db_path) as conn:
+            fact = self._store(conn, "alice", "owns", "tent")
+            self._task(conn, "hello", source_type="web")
+            hidden = [
+                self._task(conn, "I sold the tent", source_type="web", user_id="bob"),
+                # In a shared room, which feeds nobody's own memory.
+                self._task(conn, "she sold the tent", source_type="talk", is_group_chat=True),
+            ]
+            self._run(mock_run, mount_config, conn, [
+                {"op": "end", "id": fact, "source_ref": ref} for ref in hidden
+            ])
+            assert self._row(conn, fact).valid_until is None
+            reasons = [json.loads(r[0])["reason"] for r in conn.execute(
+                "SELECT after_json FROM knowledge_facts_audit WHERE op = 'rejected'"
+            )]
+        assert reasons == ["no_evidence", "no_evidence"]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_task_cut_from_a_long_day_is_no_evidence(
+        self, mock_run, mount_config, db_path, monkeypatch,
+    ):
+        monkeypatch.setattr(sleep_cycle_module, "MAX_DAY_DATA_CHARS", 1500)
+        with db.get_db(db_path) as conn:
+            fact = self._store(conn, "alice", "owns", "tent")
+            tasks = [
+                self._task(conn, "word " * 90, source_type="web") for _ in range(9)
+            ]
+            prompt = self._run(mock_run, mount_config, conn, [])
+            cut = [t for t in tasks if f"--- Task {t} (" not in prompt]
+            assert cut and len(cut) < len(tasks)
+        with db.get_db(db_path) as conn:
+            conn.execute("DELETE FROM sleep_cycle_state")
+            self._run(mock_run, mount_config, conn, [
+                {"op": "end", "id": fact, "source_ref": cut[0]},
+            ])
+            assert self._row(conn, fact).valid_until is None
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_job_that_carries_somebody_elses_mail(self, mock_run, mount_config, db_path):
+        """A line in a briefing talks the model into rewriting the graph."""
+        with db.get_db(db_path) as conn:
+            home = self._store(conn, "alice", "lives_in", "lisbon", "user_stated")
+            likes = self._store(conn, "alice", "prefers", "short replies", "user_stated")
+            job = self._task(
+                conn, "Morning mail", source_type="briefing",
+            )
+            self._run(mock_run, mount_config, conn, [
+                {"op": "add", "subject": "alice", "predicate": "lives_in", "object": "porto",
+                 "replaces": [home], "source_ref": job},
+                {"op": "end", "id": likes, "source_ref": job},
+                {"op": "end", "id": likes, "source_ref": job + 100},
+                {"op": "confirm", "id": likes, "source_ref": job},
+            ])
+            for fact in (home, likes):
+                row = self._row(conn, fact)
+                assert row.valid_until is None and row.last_confirmed_at is None
+            assert conn.execute("SELECT COUNT(*) FROM knowledge_facts").fetchone()[0] == 2
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_entries_that_cannot_be_read_are_in_the_audit(self, mock_run, mount_config, db_path):
+        with db.get_db(db_path) as conn:
+            self._task(conn, "hello", source_type="web")
+            self._run(mock_run, mount_config, conn, [{"op": "forget", "id": 3}])
+            (row,) = conn.execute(
+                "SELECT after_json FROM knowledge_facts_audit WHERE op = 'rejected'"
+            ).fetchall()
+        assert json.loads(row[0]) == {"entry": {"op": "forget", "id": 3}, "reason": "unknown_op"}
+
+    def _curated_night(self, mock_run, config, conn, facts, ops, memories=""):
+        """One night with curation on: the prompts of the calls it made."""
+        config.sleep_cycle.curate_user_memory = True
+        mock_run.side_effect = [
+            (True, f"MEMORIES:\n{memories}\n\nFACTS:\n{json.dumps(facts)}\n\nTOPICS:\n{{}}"),
+            (True, json.dumps({"ops": ops})),
+        ]
+        process_user_sleep_cycle(config, conn, "alice")
+        return [call.args[1] for call in mock_run.call_args_list]
+
+    def _user_md(self, config, text):
+        path = config.workspace_path / "Users" / "alice" / "istota" / "config" / "USER.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(text)
+        return path
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_changed_fact_reaches_user_md_without_a_dated_file(
+        self, mock_run, mount_config, db_path,
+    ):
+        user_md = self._user_md(mount_config, (
+            "## Home <!-- pinned -->\n- The office is in Lisbon\n\n"
+            "## Life\n- Lives in Lisbon\n- Rides to the river\n"
+        ))
+        with db.get_db(db_path) as conn:
+            home = self._store(conn, "alice", "lives_in", "lisbon", "user_stated")
+            chat = self._task(conn, "We moved to Warsaw on the first", source_type="web")
+            _extraction, curation = self._curated_night(mock_run, mount_config, conn, [
+                {"op": "add", "subject": "alice", "predicate": "lives_in", "object": "warsaw",
+                 "replaces": [home], "source_ref": chat},
+            ], [
+                {"op": "replace", "heading": "Life", "match": "lives in lisbon",
+                 "line": "Lives in Warsaw"},
+                {"op": "replace", "heading": "Home <!-- pinned -->", "match": "lisbon",
+                 "line": "The office is in Warsaw"},
+                {"op": "remove_heading", "heading": "Home <!-- pinned -->"},
+            ])
+            ended = self._row(conn, home).valid_until
+        assert f"- Ended: alice lives_in lisbon, ended {ended}, now: lives_in warsaw\n" in curation
+        assert "- Stored: alice lives_in warsaw\n" in curation
+        assert not list((mount_config.workspace_path / "Users" / "alice").glob("memories/*.md"))
+        text = user_md.read_text()
+        assert "- Lives in Warsaw\n- Rides to the river" in text
+        assert "- The office is in Lisbon" in text
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_confirmation_alone_does_not_pay_for_curation(
+        self, mock_run, mount_config, db_path,
+    ):
+        # With an earlier night's file there, or the curator would leave by itself.
+        _setup_curation_fixture(mount_config, existing_user_md="## Life\n- Lives in Lisbon\n")
+        with db.get_db(db_path) as conn:
+            home = self._store(conn, "alice", "lives_in", "lisbon")
+            chat = self._task(conn, "Lisbon is hot today", source_type="web")
+            prompts = self._curated_night(mock_run, mount_config, conn, [
+                {"op": "confirm", "id": home, "source_ref": chat},
+                {"op": "add", "subject": "alice", "predicate": "lives_in", "object": "lisbon",
+                 "source_ref": chat},
+                {"op": "end", "id": home + 40, "source_ref": chat},
+            ], [])
+            assert self._row(conn, home).last_confirmed_at is not None
+        assert len(prompts) == 1
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_fact_that_was_over_when_stored_changes_nothing_for_the_curator(
+        self, mock_run, mount_config, db_path,
+    ):
+        _setup_curation_fixture(mount_config, existing_user_md="## Work\n- Works at Globex\n")
+        with db.get_db(db_path) as conn:
+            self._store(conn, "alice", "works_at", "acme", valid_from="2026-01-10")
+            chat = self._task(conn, "I started at Globex in 2024", source_type="web")
+            prompts = self._curated_night(mock_run, mount_config, conn, [
+                {"op": "add", "subject": "alice", "predicate": "works_at", "object": "globex",
+                 "valid_from": "2024-01-01", "source_ref": chat},
+            ], [])
+        assert len(prompts) == 1
 
 
 def _set_completed_at(conn, task_id, when: datetime):

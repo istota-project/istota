@@ -4923,6 +4923,101 @@ def cmd_memory_compact(args) -> int:
     return 0
 
 
+def cmd_memory_review_facts(args) -> int:
+    """Write a plan of old facts to end, or end what a person left in one (#1634)."""
+    config = load_config(Path(args.config) if args.config else None)
+    if args.user not in config.users:
+        print(f"istota memory review-facts: no user {args.user!r}", file=sys.stderr)
+        return 1
+    if args.limit is not None and (args.apply or args.limit < 1):
+        print("istota memory review-facts: --limit takes a number from 1 and goes with --plan",
+              file=sys.stderr)
+        return 2
+    if args.apply:
+        return _apply_facts_plan(config, args.user, args.apply)
+    return _plan_facts_review(config, args.user, args.plan, args.limit)
+
+
+def _plan_facts_review(config, user_id: str, path: str, limit: int | None) -> int:
+    from istota.memory import fact_review
+
+    def stopped(why: str) -> int:
+        print(f"istota memory review-facts: {why}", file=sys.stderr)
+        return 1
+
+    proposals: list = []
+    seen = 0
+    with db.get_db(config.db_path) as conn:
+        due = fact_review.due_facts(conn, user_id, again=True)[:limit]
+        if not due:
+            print("No fact is due for review. No plan was written.")
+            return 0
+        try:
+            out = fact_review.create_plan_file(path)
+        except FileExistsError:
+            return stopped(f"{path} exists already. Name a new file.")
+        except OSError as exc:
+            return stopped(f"cannot create {path}: {exc.strerror}")
+        failure = None
+        with out:
+            try:
+                while seen < len(due):
+                    batch = due[seen:seen + fact_review.REVIEW_BATCH]
+                    plan = fact_review.plan_review(config, conn, user_id, facts=batch)
+                    if not plan.answered:
+                        failure = "the model gave no usable answer; `istota doctor` or the log may say why"
+                        break
+                    proposals += plan.proposals
+                    fact_review.write_plan(out, proposals)
+                    seen += len(batch)
+                    print(f"looked at {seen} of {len(due)} facts", flush=True)
+            except KeyboardInterrupt:
+                failure = "interrupted"
+            except Exception as exc:  # noqa: BLE001 - the type alone: a message may quote a fact
+                failure = f"stopped by an error ({type(exc).__name__})"
+    if failure and not seen:
+        os.unlink(path)
+        return stopped(f"{failure}. No plan was written.")
+    if failure:
+        return stopped(
+            f"{failure}. {path} covers the first {seen} of {len(due)} facts and can be "
+            "applied. After that, make a new plan with another file name for the rest."
+        )
+    print(f"{len(proposals)} to end, in {path}. No fact was changed.")
+    if proposals:
+        print('Read the file, set "apply" to false where a fact should stay, and run '
+              f"this again with --apply {path}. It holds personal facts: delete it afterwards.")
+    return 0
+
+
+def _apply_facts_plan(config, user_id: str, path: str) -> int:
+    from istota.memory import fact_review
+
+    def refused(why: str) -> int:
+        print(f"istota memory review-facts: {why}. Nothing was changed.", file=sys.stderr)
+        return 1
+
+    try:
+        entries = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        return refused(f"cannot read {path}: {exc.strerror}")
+    except (ValueError, RecursionError):
+        return refused(f"{path} is not valid JSON")
+    if not isinstance(entries, list):
+        return refused(f"{path} is not a plan: it has to be a list")
+    try:
+        with db.get_db(config.db_path) as conn:
+            ended, skipped = fact_review.apply_entries(conn, user_id, entries)
+    except KeyboardInterrupt:
+        return refused("interrupted")
+    except Exception as exc:  # noqa: BLE001 - the type alone: a message may quote a fact
+        return refused(f"stopped by an error ({type(exc).__name__})")
+    for line in skipped:
+        print(f"skipped {line}")
+    print(f"{len(ended)} {'fact' if len(ended) == 1 else 'facts'} ended, {len(skipped)} skipped")
+    return 0
+
+
 def cmd_workspace_reindex(args) -> int:
     """Reindex memory files on the current workspace and drop rows under the old root."""
     from istota.maintenance import workspace_localize as wl
@@ -7116,7 +7211,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # memory (with subparsers)
-    memory_parser = subparsers.add_parser("memory", help="Maintain the memory search index")
+    memory_parser = subparsers.add_parser("memory", help="Maintain the memory search index and the facts")
     memory_subparsers = memory_parser.add_subparsers(dest="memory_action", required=True)
     memory_purge = memory_subparsers.add_parser(
         "purge-program-output",
@@ -7139,6 +7234,23 @@ def build_parser() -> argparse.ArgumentParser:
     memory_compact.add_argument(
         "--apply", action="store_true",
         help="Rebuild and shrink the file, with the daemon stopped. Without it nothing is written",
+    )
+
+    memory_review = memory_subparsers.add_parser(
+        "review-facts",
+        help="Have the model look at a user's old facts and write a plan of what to end; "
+             "end what is left in the plan with --apply",
+    )
+    memory_review.add_argument("--user", "-u", required=True, help="User ID")
+    memory_review_action = memory_review.add_mutually_exclusive_group(required=True)
+    memory_review_action.add_argument(
+        "--plan", metavar="FILE", help="Write the plan to this new file. No fact is changed",
+    )
+    memory_review_action.add_argument(
+        "--apply", metavar="FILE", help="End the facts this plan names, where they are unchanged",
+    )
+    memory_review.add_argument(
+        "--limit", type=int, metavar="N", help="With --plan: look at the N oldest facts only",
     )
 
     # workspace (with subparsers)
@@ -7505,6 +7617,7 @@ def _main():
         memory_commands = {
             "purge-program-output": cmd_memory_purge_program_output,
             "compact": cmd_memory_compact,
+            "review-facts": cmd_memory_review_facts,
         }
         rc = memory_commands[args.memory_action](args)
         if rc:

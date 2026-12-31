@@ -9,7 +9,7 @@ egress: local
 You have three persistent memory targets for each user:
 
 - **USER.md**, behavioral instructions: how I should act, communication style, defaults, persistent preferences. Loaded automatically into your prompt as the "User memory" section.
-- **Knowledge graph**, entity-relationship triples for facts: temporal events (date-stamped) and stable factual claims (identity, family, biography, medical). Loaded automatically as the "Known facts" section.
+- **Knowledge graph**, entity-relationship triples for facts: temporal events (date-stamped) and stable factual claims (identity, family, biography, medical). The lasting ones, and those that match the request, are loaded as the "Known facts" section.
 - **Per-skill overlays**: a behavioral rule scoped to one skill, appended to that skill's own instructions whenever it loads. Only reaches the prompt when the skill does. Written by the *user*, as an ordinary file, not through this CLI. See "Per-skill overlays" below.
 
 Reading is automatic. You never need to `cat` USER.md or query the KG before writing. Write through the CLI commands below, never `echo >>`.
@@ -57,13 +57,34 @@ istota-skill memory_search add-fact alice grew_up_in Lisbon
 
 **Predicate guidance.** Short, lowercase, snake_case. Prefer the existing vocabulary:
 
-- Single-valued (auto-supersedes the previous value): `works_at`, `lives_in`, `has_role`, `has_status`.
-- Temporary (coexists with permanent facts): `staying_in`, `visiting`, `traveled_to`.
-- Multi-valued: `acquired`, `disposed_of`, `decided`, `completed`, `owns`, `uses_tech`, `knows`, `speaks`, `prefers`, `allergic_to`, `has_family_member`, `interested_in`, `grew_up_in`, `born_in`, `relates_to`.
+- Single-valued (auto-supersedes the previous value): `works_at`, `lives_in`, `has_role`.
+- Temporary (coexists with permanent facts): `staying_in`, `visiting`. Give `--until YYYY-MM-DD` when you know the end.
+- Events that end by themselves after 90 days, unless you give `--until`: `acquired`, `disposed_of`, `completed`, `traveled_to`, `interested_in`.
+- Multi-valued: `decided`, `has_status`, `works_on`, `owns`, `uses_tech`, `knows`, `speaks`, `prefers`, `allergic_to`, `has_family_member`, `grew_up_in`, `born_in`, `relates_to`.
 
-**Reverting an `acquired` fact.** When the user gets rid of something they previously acquired, record `disposed_of` with the **same object string**. Both facts live side by side; the timeline is reconstructable from `--from` dates. The fuzzy-dedup engine compares objects only when predicates match, so `acquired` and `disposed_of` for the same object will not collide.
+**Reverting an `acquired` fact.** When the user gets rid of something they previously acquired, record `disposed_of` with the **same object string**. Both facts live side by side; the timeline is reconstructable from `--from` dates. Objects are compared only under the same predicate, so `disposed_of` is not refused as similar to `acquired`.
 
-**Other knowledge-graph commands.** `istota-skill memory_search invalidate <fact_id> [--ended YYYY-MM-DD]` marks a fact as no longer valid. `istota-skill memory_search delete-fact <fact_id>` hard-deletes a fact. `istota-skill memory_search facts --subject alice` lists current facts. `istota-skill memory_search timeline alice` lists the historical record for an entity.
+**Reading facts.** `istota-skill memory_search facts --subject alice` lists current facts with their ids and the day each was last confirmed. `istota-skill memory_search timeline alice` lists the ended ones too.
+
+### When a fact is wrong or over
+
+Correct it in the same turn the user says so. "Known facts" shows each fact with its id, as `[#12]`. For one that is not there, `istota-skill memory_search facts --subject alice` lists the ids.
+
+```bash
+# It changed, or was wrong: store the right one and end the old one
+istota-skill memory_search add-fact alice prefers "long replies in the morning" --replaces 12
+# It is finished, and the outcome is worth keeping: any predicate can replace any other
+istota-skill memory_search add-fact alice completed "passport renewal" --from 2026-05-30 --replaces 31
+# It is over, and nothing takes its place
+istota-skill memory_search invalidate 44 --ended 2026-05-30
+# It was never true
+istota-skill memory_search delete-fact 45
+```
+
+- `--replaces` can be repeated, to end several facts with one. A new `works_at`, `lives_in` or `has_role` ends the old value without it, unless the old one begins later. Then the answer is `similar_fact` too: use `--replaces` when the stored value is wrong, or `--keep-both` when the new one came before it.
+- `add-fact` answers `similar_fact` and writes nothing when a close fact is stored, or the same one with other dates. `matches` has the ids and `hint` the options: `--replaces ID` when the new one corrects it, `--keep-both` when both are true. Decide and run it again, or the fact is not stored. If the stored one already says it, leave it.
+- `already_stored` means the fact was there with that id, and it now counts as confirmed today.
+- If `USER.md` says the same thing, change it there too, with `memory replace` or `memory remove`.
 
 ### Writing behavioral instructions
 
@@ -181,9 +202,9 @@ Each user has a bot-managed workspace area:
 └── shared/         # Auto-organized files shared by user
 ```
 
-### Dated memory files (search-only)
+### Dated memory files
 
-The nightly sleep cycle writes summaries to `/Users/{user_id}/memories/YYYY-MM-DD.md`. These are NOT auto-loaded, search them on demand:
+The nightly sleep cycle writes summaries to `/Users/{user_id}/memories/YYYY-MM-DD.md`. Those of the last few days are loaded into your prompt as "Recent context", unless the operator turned that off. Search for older ones:
 
 ```bash
 istota-skill memory_search search "desk lamp" --limit 5

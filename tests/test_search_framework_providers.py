@@ -50,6 +50,20 @@ def test_memory_alias_scope_and_vector_disabled(ctx):
     assert [h.id for h in memory(ctx, parse_query("falcon"), "strict", 20, 0).hits] == [f"memory:{own}"]
 
 
+def test_a_dated_memory_keeps_its_day_in_every_time_zone(ctx):
+    """Midnight UTC would show as the day before in a browser west of it."""
+    from istota.search.framework import memory
+
+    with db.get_db(ctx.config.db_path) as conn:
+        dated = chunk(conn, "alice", "memory_file", "falcon walk", "2026-01-05.md")
+        noted = chunk(conn, "alice", "memory_file", "falcon note")
+        conn.execute("UPDATE memory_chunks SET created_at = '2026-01-05 00:00:00' WHERE id = ?", (dated,))
+        conn.execute("UPDATE memory_chunks SET created_at = '2026-01-05 09:30:00' WHERE id = ?", (noted,))
+    hits = memory(ctx, parse_query("falcon"), "strict", 20, 0).hits
+    assert {h.id: h.date for h in hits} == {
+        f"memory:{dated}": "2026-01-05", f"memory:{noted}": "2026-01-05T09:30:00Z"}
+
+
 def test_memory_finds_a_query_with_an_unclosed_quote(ctx):
     """ISSUE-1150: `parse_query` keeps an unclosed quote in the term, and the
     memory index quoted it raw, so FTS5 refused the query and the group was

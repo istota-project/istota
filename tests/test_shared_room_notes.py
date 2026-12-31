@@ -19,7 +19,8 @@ def _task(token="r1", user="alice", **fields):
 
 
 def _hit(source_type, content):
-    return SimpleNamespace(source_type=source_type, content=content, source_id="x")
+    return SimpleNamespace(source_type=source_type, content=content, source_id="x",
+                           created_at="")
 
 
 class TestWhichRoomsAreShared:

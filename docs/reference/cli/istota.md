@@ -72,7 +72,7 @@ STATE: created|updated|noop
 | `istota nextcloud` | The connected Nextcloud | [Nextcloud](#nextcloud) |
 | `istota kv` | Values that jobs store | [Key-value store](#key-value-store) |
 | `istota chat` | Old Talk messages in web chat | [Web chat maintenance](#web-chat-maintenance) |
-| `istota memory` | The search index | [Memory index](#memory-index) |
+| `istota memory` | The search index, and a review of old facts | [Memory index](#memory-index) |
 | `istota local-models` | Speech and memory-search models that run on the machine | [Local models](#local-models) |
 | `istota bot-icon` | The bot's picture in the web UI | [Bot icon](#bot-icon) |
 | `istota experimental` | Feature flags | [Experimental features](#experimental-features) |
@@ -579,6 +579,8 @@ istota memory purge-program-output [--samples N]           # count, and show a f
 istota memory purge-program-output --apply                 # delete
 istota memory compact                                      # how much of the database is empty space
 istota memory compact --apply                              # give it back, with nothing using the database
+istota memory review-facts -u USER --plan FILE [--limit N] # have a model propose which old facts to end
+istota memory review-facts -u USER --apply FILE            # end the ones left in the file
 ```
 
 Older releases put the output of skill and command jobs into the memory search. This finds it. Read the counts and the samples before `--apply`, which cannot be undone. Output that is older than the kept tasks and does not come from the feeds job is not found.
@@ -603,6 +605,45 @@ The last line says whether `--apply` would run now, and why not. When there is l
 | 0 | Done, or reported |
 | 1 | Failed. The database can still be used, and the command run again. When something still has the database open, the message says so |
 | 2 | Refused, and nothing was written: the daemon is running, there is too little free space, the vectors cannot be read because `sqlite-vec` does not load, or another `compact` is running |
+
+### memory review-facts
+
+Goes through a user's [facts that nobody has confirmed for a while](../memory.md#the-review-of-old-facts), in two steps with a file between them.
+
+`--plan` sends them to the model in batches of 60, the oldest first, and writes the ends it proposes to a new file. No fact is changed. `--limit` stops after that many facts. A file that exists is refused.
+
+```json
+[
+  {
+    "apply": true,
+    "id": 58,
+    "fact": "alice works_on garden shed",
+    "confirmed": "2026-05-04",
+    "source": "extracted",
+    "reason": "finished in June",
+    "replaced_by": {"id": 91, "fact": "alice completed garden shed"}
+  }
+]
+```
+
+Read the file. Set `apply` to `false`, or delete the entry, where a fact should stay. Leave the other values as they are, since they are compared with what is stored. On the stack, `--plan /data/facts.json` is `/srv/app/istota/data/facts.json` on the machine.
+
+`--apply` ends the facts that are left, as of today, and keeps them as history. There is no limit on the number, and it also ends a fact the user stated, since you have read it. An entry is skipped, and its number printed with the reason, when the fact:
+
+- is not a current fact of that user
+- has another text than the file, or its replacement has
+- was confirmed again after the plan was made
+- has not begun yet
+
+**The file holds personal facts.** Only its owner can read it. Delete it when you are done.
+
+When a plan stops halfway, the file has the ends proposed up to then and can be applied, and the message says how far it came. If it stopped before the first batch was through, there is no file. When `--apply` fails, nothing is changed.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done. Skipped entries do not change the code |
+| 1 | Refused, failed, or stopped halfway, with the reason |
+| 2 | Wrong arguments |
 
 ## Local models
 

@@ -78,7 +78,7 @@ src/istota/
 │   └── _web_fetch_mcp.py # The harness's second MCP server, `istota_web`: the daemon-side WebFetch for the CLI, unwrapped, env cleared, its policy from a 0600 file → brain.md
 ├── llm/                  # Provider abstraction under the native brain: OpenAI-compatible providers, the model catalogue and discovery → brain.md
 ├── agent/                # The brain-agnostic agent loop between `llm/` and `session/`: loop, tool types, hooks, events → brain.md
-├── memory/               # search.py, compact.py (the database's empty space, `istota memory compact`), knowledge_graph.py, sleep_cycle.py, curation/ → memory.md
+├── memory/               # search.py, compact.py (the database's empty space, `istota memory compact`), knowledge_graph.py, fact_ops.py (the night's fact entries, read and applied one by one), fact_review.py (the review of facts nobody has confirmed for a while, `istota memory review-facts`), sleep_cycle.py, curation/ → memory.md
 ├── assignments/          # Goals Istota carries across days: store.py (row access), charter.py, validators.py, lifecycle.py (the one state writer), caller.py (user turn, wake or neither), budget.py (the ledger and ceilings), wakes.py (due wakes, the wake task, pickup, orphan reaping), scratchpad.py (snapshots, user edits, repair), prompt.py (the wake prompt), view.py (the board the CLI and the page share) → assignments.md
 ├── skills/               # Self-contained skills (skill.md + optional CLI)
 │   └── _group_access.py  # The one gate for `kv --group` and `memory --group`: current member and in the task's resolved group set → memory.md

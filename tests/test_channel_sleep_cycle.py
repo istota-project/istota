@@ -1,6 +1,7 @@
 """Tests for channel sleep cycle functionality in istota.memory.sleep_cycle."""
 
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -249,6 +250,7 @@ class TestProcessChannelSleepCycle:
                 call_args = mock_index.call_args
                 assert call_args[0][1] == "channel:room123"
                 assert call_args[0][4] == "channel_memory"
+                assert call_args[1]["created_at"] == Path(call_args[0][2]).stem
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_leaves_durable_channel_md_to_the_daily_pass(self, mock_run, mount_config, db_path):

@@ -762,6 +762,14 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "sleep_cycle_state", {"last_processed_completed_at": "TEXT"})
     _add_columns(conn, "channel_sleep_cycle_state", {"last_processed_completed_at": "TEXT"})
 
+    # ISSUE-1634: when a fact was last confirmed, what replaced it, and when it
+    # was last reviewed. NULL on every older row; `created_at` stands in for the
+    # first. `knowledge_graph.ensure_table` adds the same three.
+    _add_columns(conn, "knowledge_facts", {
+        "last_confirmed_at": "TEXT", "superseded_by": "INTEGER", "reviewed_at": "TEXT",
+    })
+    _add_columns(conn, "sleep_cycle_state", {"facts_reviewed_at": "TEXT"})
+
     # Processed emails migrations
     _add_columns(conn, "processed_emails", {"routing_method": "TEXT"})
     # The message's To and Cc, so an email thread room's reply-all can be
@@ -15791,6 +15799,25 @@ def record_sleep_cycle_run(conn: sqlite3.Connection, user_id: str) -> None:
         INSERT INTO sleep_cycle_state (user_id, last_run_at)
         VALUES (?, datetime('now'))
         ON CONFLICT (user_id) DO UPDATE SET last_run_at = datetime('now')
+        """,
+        (user_id,),
+    )
+
+
+def get_facts_reviewed_at(conn: sqlite3.Connection, user_id: str) -> str | None:
+    """When the review of old facts last ran for a user, in UTC."""
+    row = conn.execute(
+        "SELECT facts_reviewed_at FROM sleep_cycle_state WHERE user_id = ?", (user_id,),
+    ).fetchone()
+    return row["facts_reviewed_at"] if row else None
+
+
+def set_facts_reviewed_at(conn: sqlite3.Connection, user_id: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO sleep_cycle_state (user_id, facts_reviewed_at)
+        VALUES (?, datetime('now'))
+        ON CONFLICT (user_id) DO UPDATE SET facts_reviewed_at = datetime('now')
         """,
         (user_id,),
     )

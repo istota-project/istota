@@ -83,7 +83,8 @@ and with the real reason for each rather than one reason stretched over all of
 them. Recalled memories and playbooks are off by default in the product
 (``memory_search.auto_recall``, ``playbooks.enabled``). The knowledge-graph
 block has no config gate at all — it is absent only because the fixture's DB
-holds no facts, so seeding one is all a case would take. Dated memories *are*
+holds no facts; ``tests/test_prompt_known_facts.py`` assembles it, since its
+lines carry today's dates. Dated memories *are*
 switched off here, structurally: ``sleep_cycle.auto_load_dated_days`` defaults
 to 3 and the reader runs on every case, returning ``None`` only because no
 ``memories/YYYY-MM-DD.md`` exists — one seeded fixture file away from putting a

@@ -34,7 +34,7 @@ istota-skill memory_search stats
 
 ## Knowledge graph (read-only)
 
-Structured facts (entity-relationship triples) extracted by the nightly sleep cycle. Current facts are loaded into your prompt automatically as "Known facts."
+Structured facts (entity-relationship triples) extracted by the nightly sleep cycle. Lasting facts about the user, and those that match the request, are loaded into your prompt as "Known facts", each with its id, and that section says how many more are stored. The commands below print each fact with its `id`, which the write commands take, and `confirmed`, the day it was last said.
 
 ```bash
 # Query current facts (optionally filter by subject or predicate)
@@ -67,6 +67,7 @@ istota-skill memory_search timeline ENTITY
     {
       "chunk_id": 42,
       "content": "User: What's the status of project alpha?\n\nBot: Project alpha is...",
+      "date": "2026-01-05",
       "score": 0.032,
       "source_type": "conversation",
       "source_id": "156",
@@ -76,6 +77,8 @@ istota-skill memory_search timeline ENTITY
   ]
 }
 ```
+
+`date` is the day the text is from: when the task finished, or the day of a dated memory. What a passage says was true then, so a later passage or a stored fact wins over it. `USER.md`, room notes and playbooks have no date (`null`).
 
 ## When to Use
 

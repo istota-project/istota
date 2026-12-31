@@ -5,7 +5,7 @@ Public surface:
 - `parse_sectioned_doc(text) -> SectionedDoc`
 - `serialize_sectioned_doc(doc) -> str`
 - `apply_ops(doc, ops) -> (new_doc, applied, rejected)`
-- `build_op_curation_prompt(user_id, doc, dated_memories, kg_facts_text, skill_overlays=None)`
+- `build_op_curation_prompt(user_id, doc, dated_memories, kg_facts_text, skill_overlays=None, changed_facts=None)`
 - `strip_json_fences(text) -> str`
 - `write_audit_log(config, user_id, applied, rejected)`
 - `read_audit_entries(config, user_id, limit=None)`
