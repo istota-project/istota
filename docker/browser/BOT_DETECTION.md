@@ -154,7 +154,9 @@ Measured 2026-12-31 on an arm64 Mac, Chrome 158.0.8127.107, `nopecha.com/demo/cl
 
 With Playwright's list, each of these was changed, alone or with others, and the page still failed: Chrome 159, the code from before 2026-12-24, Patchright never connected, a person doing the press, Mesa for SwiftShader, few launch flags with no egress proxy and no Chrome policy, IPv6, a window manager, a sound device. Chrome 158 in an ordinary Debian desktop VM cleared.
 
-Which of the fonts matters was not tested, nor was amd64. That Cloudflare links this mix to automated browsers is a guess. The list had been the same since September at the latest and the page cleared with it on 2026-12-26, so the change was probably on Cloudflare's side.
+The same day on an amd64 server, pressed by the container: Playwright's list cleared 0 of 4, the shipped set 3 of 3.
+
+Which of the fonts matters was not tested. That Cloudflare links this mix to automated browsers is a guess. The list had been the same since September at the latest and the page cleared with it on 2026-12-26, so the change was probably on Cloudflare's side.
 
 **Keep the set a real desktop's.** A mix of our own is rare, and rare is what gives a browser away. Korean, Thai and Hindi have no font now and show as empty boxes in a screenshot; the text a page returns is not affected. A default Debian desktop has the same gaps. `tests/test_chrome_pin.py` keeps the packages only Playwright's list has out of the image.
 
