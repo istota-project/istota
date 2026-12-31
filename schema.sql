@@ -567,13 +567,33 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_user ON scheduled_jobs(user_id);
 -- existing job is brought in as `open` once.
 CREATE TABLE IF NOT EXISTS egress_grants (
     user_id TEXT NOT NULL,
-    subject TEXT NOT NULL,            -- 'cron:<name>', 'assignment:<id>'
+    subject TEXT NOT NULL,            -- 'cron:<name>', 'assignment:<id>', 'chat'
     entry TEXT NOT NULL,              -- host, 'skill:<name>', 'public:<digest>', 'open:<digest>',
                                       -- 'credential:<name>' (assignment), 'credential:<digest>:<name>' (job)
     decided_at TEXT NOT NULL DEFAULT (datetime('now')),
-    decided_via TEXT NOT NULL,        -- 'web' | 'cli' | 'migration' | 'link'
+    decided_via TEXT NOT NULL,        -- 'web' | 'cli' | 'migration' | 'link' | 'admin'
     PRIMARY KEY (user_id, subject, entry)
 );
+
+-- A user's request that their own chats may reach one public host, and what an
+-- admin decided. The grant itself is `egress_grants`, subject 'chat'.
+CREATE TABLE IF NOT EXISTS network_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    host TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_via TEXT NOT NULL CHECK (created_via IN ('chat', 'web')),
+    task_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'denied', 'withdrawn', 'revoked')),
+    note TEXT NOT NULL DEFAULT '',    -- the admin's, for the user
+    decided_by TEXT,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_network_requests_pending
+    ON network_requests(user_id, host) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_network_requests_status ON network_requests(status, created_at);
 
 -- What a subject tried and could not do: things the owner may want to add.
 -- Grants nothing. Holds names a hostile page chose, so only its owner reads it.

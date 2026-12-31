@@ -99,6 +99,7 @@ _KEPT = {
     ("briefing_configs", "admin_hold_by"): "which admin holds somebody else's briefing",
     ("i18n_strings", "reviewed_by"): "which admin reviewed a translation",
     ("config_change_requests", "admin_id"): "which admin changed the configuration",
+    ("network_requests", "decided_by"): "which admin decided somebody else's request",
     ("whatsapp_runtime", "pairing_requested_by"): "which admin asked for the pairing",
     ("permissions", "granted_by"): "which admin gave somebody else the permission",
     ("forge_accounts", "updated_by"): "who last changed another owner's Git account",

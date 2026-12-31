@@ -372,6 +372,8 @@ class TestTheWriterHasOneSetOfCallers:
             if imports.search(path.read_text())
         ]
         assert offenders == []
+        # The network_access skill files through this one, which may only read.
+        assert "network_decisions" not in (SRC / "rooms" / "network_requests.py").read_text()
 
 
 class TestRefusals:
