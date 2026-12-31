@@ -129,7 +129,7 @@ def create(
     wanted = public_host(host)
     if is_own_host(wanted, own_hosts(config)):
         raise RequestRefused("own_host")
-    _begin(conn)
+    begin(conn)
     # Without the connection this is `extra_hosts` alone, as `host:port`.
     if f"{wanted}:443" in egress.operator_endpoints(None, config, user_id).endpoints:
         raise RequestRefused("already_allowed")
@@ -159,7 +159,7 @@ def create(
 
 def withdraw(conn: sqlite3.Connection, user_id: str, request_id: int) -> bool:
     """Take back the user's own waiting request. False when it is not that."""
-    _begin(conn)
+    begin(conn)
     withdrawn = conn.execute(
         "UPDATE network_requests SET status = 'withdrawn', decided_at = ? "
         "WHERE id = ? AND user_id = ? AND status = 'pending'",
@@ -223,24 +223,28 @@ def prune(conn: sqlite3.Connection, *, older_than_days: int = RETENTION_DAYS) ->
 
 
 def _tell_admins(conn: sqlite3.Connection, config: "Config", request: dict) -> None:
-    """Notify every one of `admin_ids` of a new request, on the caller's transaction.
+    """Notify every one of `admin_ids` of a new request, on the caller's transaction."""
+    from istota.notifications.resolvers import network_request
 
-    Writes nothing yet: the notification for a request has no resolver.
-    """
+    network_request.tell(conn, config, request, admin_ids(conn, config))
 
 
 def _close_for_admins(conn: sqlite3.Connection, request_id: int, *, by: str) -> None:
     """Close what `_tell_admins` wrote, for a request no admin can decide any more.
 
-    `by` is a `notifications.resolved_by`. Closes nothing yet, for the same reason.
+    `by` is a `notifications.resolved_by`.
     """
+    from istota.notifications.resolvers import network_request
+
+    network_request.close_all(conn, request_id, by=by)
 
 
 def _rows(conn: sqlite3.Connection, where: str, *params: object) -> list[dict]:
     return [dict(row) for row in conn.execute(f"SELECT * FROM network_requests {where}", params)]
 
 
-def _begin(conn: sqlite3.Connection) -> None:
+def begin(conn: sqlite3.Connection) -> None:
+    """Take the write lock before the first read, unless the caller already has."""
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
 

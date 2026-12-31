@@ -1389,3 +1389,207 @@ class TestAdminBriefingChange:
         store.mark_seen(conn, "alice", [(row["id"], row["updated_at"])])
         conn.commit()
         assert store.list_open(config, conn, "alice")[1] == 0
+
+
+class _NetworkRequests:
+    """A user, two admins, and a request whose words must stay on the admin page."""
+
+    HOST = "canary-host.example.com"
+    REASON = "canary-reason"
+    NOTE = "canary-note"
+
+    @pytest.fixture
+    def config(self, config):
+        from istota import user_profiles
+
+        config.admin_users = {"carol", "root"}
+        config.users["carol"] = UserConfig(display_name="Carol")
+        db.init_db(config.db_path)
+        for user in ("alice", "carol", "root"):
+            user_profiles.ensure_profile(config.db_path, user)
+        return config
+
+    @pytest.fixture
+    def sends(self, monkeypatch):
+        calls: list[tuple[str, str]] = []
+
+        def fake(_config, user_id, message, **kwargs):
+            calls.append((user_id, message))
+            assert "canary" not in repr(kwargs)
+            return True
+
+        monkeypatch.setattr("istota.notifications.delivery.send_notification", fake)
+        return calls
+
+    def _ask(self, conn, config, host=None):
+        from istota.rooms import network_requests
+
+        row, _new = network_requests.create(
+            conn, config, "alice", host or self.HOST, self.REASON, via="chat")
+        conn.commit()
+        return row["id"]
+
+    def _rows(self, conn, source):
+        return conn.execute(
+            "SELECT * FROM notifications WHERE source = ? ORDER BY user_id, id", (source,),
+        ).fetchall()
+
+    def _nothing_told(self, conn, sends):
+        """No column of a notification, of a waiting hand-off, or of a push."""
+        kept = [
+            tuple(row) for table in ("notifications", "shared_kv")
+            for row in conn.execute(f"SELECT * FROM {table}")
+        ]
+        assert kept
+        assert "canary" not in repr(kept) and "canary" not in repr(sends)
+
+
+class TestNetworkRequest(_NetworkRequests):
+    """Object-backed: one row for each admin, open while the request is pending."""
+
+    def test_registered(self):
+        from istota.push.preferences import notification_categories
+
+        assert "network_request" in sources.all_resolvers()
+        assert "network_request" not in sources.auto_resolve_sources()
+        assert {"id": "network_request", "label": "Network access requests"} in notification_categories()
+
+    def test_every_admin_is_told_once_through_the_daemon(self, conn, config, sends):
+        request_id = self._ask(conn, config)
+        self._ask(conn, config)
+
+        rows = self._rows(conn, "network_request")
+        assert [row["user_id"] for row in rows] == ["carol", "root"]
+        for row in rows:
+            assert row["title"] == "A user asks for network access"
+            assert row["body"] == "Alice asks for access to a site. Review it in Istota."
+            assert (row["dedup_key"], row["link"]) == (f"request:{request_id}", "/admin/network")
+            assert (row["severity"], row["actionable"], row["occurrences"]) == ("warning", 1, 1)
+            assert (row["object_type"], row["object_id"]) == ("network_request", str(request_id))
+        assert sends == []
+
+        store.deliver_handed_off(config)
+        message = "A user asks for network access\n\nAlice asks for access to a site. Review it in Istota."
+        assert sends == [("carol", message), ("root", message)]
+        self._nothing_told(conn, sends)
+
+    def test_the_bell_leads_to_the_page_and_approves_nothing(self, conn, config):
+        self._ask(conn, config)
+        [view], total = store.list_open(config, conn, "carol")
+        assert total == 1
+        assert (view.title, view.link) == ("A user asks for network access", "/admin/network")
+        [review] = view.actions
+        assert (review.label, review.method, review.href) == ("Review", "LINK", "/admin/network")
+        # The link answers nothing, so an admin who leaves it to another can clear it.
+        assert view.dismissible is True
+        assert "canary" not in repr(view)
+
+    @pytest.mark.parametrize("gone", ["settled", "deleted", "demoted"])
+    def test_a_row_nobody_closed_goes_on_read(self, conn, config, gone):
+        request_id = self._ask(conn, config)
+        if gone == "settled":
+            conn.execute("UPDATE network_requests SET status = 'denied' WHERE id = ?", (request_id,))
+        elif gone == "deleted":
+            conn.execute("DELETE FROM network_requests")
+        else:
+            config.admin_users = {"root"}
+        assert store.list_open(config, conn, "carol") == ([], 0)
+        assert self._rows(conn, "network_request")[0]["state"] == "stale"
+
+    def test_withdrawing_closes_it_for_every_admin_and_sends_nothing(self, conn, config, sends):
+        from istota.rooms import network_requests
+
+        other = self._ask(conn, config, "other.example.com")
+        request_id = self._ask(conn, config)
+        config.admin_users = {"root"}  # carol was one when it was asked
+        network_requests.withdraw(conn, "alice", request_id)
+        conn.commit()
+
+        closed = {
+            (row["user_id"], row["object_id"]): (row["state"], row["resolved_by"])
+            for row in self._rows(conn, "network_request")
+        }
+        assert closed == {
+            ("carol", str(request_id)): ("resolved", "web"),
+            ("root", str(request_id)): ("resolved", "web"),
+            ("carol", str(other)): ("open", None),
+            ("root", str(other)): ("open", None),
+        }
+        store.deliver_handed_off(config)
+        assert len(sends) == 2  # the other request's
+
+    def test_removing_the_user_closes_it(self, conn, config):
+        from istota import user_profiles
+
+        self._ask(conn, config)
+        assert user_profiles.delete_profile(config.db_path, "alice") is True
+        rows = self._rows(conn, "network_request")
+        assert [(row["user_id"], row["state"], row["resolved_by"]) for row in rows] == [
+            ("carol", "resolved", "system"), ("root", "resolved", "system")]
+
+
+class TestNetworkRequestAnswer(_NetworkRequests):
+    """Fire-and-forget: the user's own news, with the host and the note only in the view."""
+
+    def _decide(self, conn, config, status):
+        from istota.rooms import network_decisions
+
+        request_id = self._ask(conn, config)
+        decide = network_decisions.deny if status == "denied" else network_decisions.approve
+        decide(conn, config, request_id, admin_id="carol", note=f"{self.NOTE} [x](https://y.example)")
+        if status == "revoked":
+            network_decisions.revoke(conn, config, "alice", self.HOST, by="root")
+        conn.commit()
+        return request_id
+
+    def test_registered_and_resolved_on_seen(self):
+        from istota.push.preferences import notification_categories
+
+        assert "network_request_answer" in sources.auto_resolve_sources()
+        assert {"id": "network_request_answer", "label": "Network access decisions"} in (
+            notification_categories())
+
+    @pytest.mark.parametrize("status,title", [
+        ("approved", "Network access approved"),
+        ("denied", "Network access denied"),
+        ("revoked", "Network access removed"),
+    ])
+    def test_the_user_reads_the_host_in_the_bell_alone(self, conn, config, sends, status, title):
+        request_id = self._decide(conn, config, status)
+        store.deliver_handed_off(config)
+
+        row = self._rows(conn, "network_request_answer")[-1]
+        assert (row["user_id"], row["title"]) == ("alice", title)
+        assert (row["dedup_key"], row["actionable"]) == (f"request:{request_id}:{status}", 0)
+        assert row["body"].startswith("root " if status == "revoked" else "Carol ")
+        assert sends == [("alice", f"{title}\n\n{row['body']}")]
+        self._nothing_told(conn, sends)
+
+        [view], total = store.list_open(config, conn, "alice")
+        assert (total, view.title, view.actions) == (1, title, ())
+        assert f"`{self.HOST}`" in view.body
+        assert self.REASON not in view.body
+        # The note was given with the decision, so a later removal does not repeat it.
+        assert (self.NOTE in view.body) is (status != "revoked")
+        assert "](https://" not in view.body
+
+        store.mark_seen(conn, "alice", [(view.id, view.updated_at)])
+        assert store.list_open(config, conn, "alice")[1] == 0
+
+    def test_without_the_request_the_stored_words_are_left(self, conn, config):
+        self._decide(conn, config, "approved")
+        conn.execute("DELETE FROM network_requests")
+        [view], _total = store.list_open(config, conn, "alice")
+        assert view.title == "Network access approved"
+        assert view.body == self._rows(conn, "network_request_answer")[0]["body"]
+
+    def test_an_answer_the_request_has_moved_past_goes_on_read(self, conn, config):
+        self._decide(conn, config, "approved")
+        conn.execute("UPDATE network_requests SET status = 'revoked'")
+        assert store.list_open(config, conn, "alice") == ([], 0)
+
+    def test_an_unknown_answer_is_refused(self, conn, config):
+        from istota.notifications.resolvers import network_request_answer as source
+
+        with pytest.raises(ValueError):
+            source.write(conn, config, "alice", status="withdrawn", decided_by="carol", request_id=1)

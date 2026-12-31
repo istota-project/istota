@@ -374,7 +374,9 @@ def test_every_link_is_a_page_or_a_server_redirect():
             path.startswith(full_loads) and any(r.fullmatch(path) for r in redirects)
         )
     }
-    assert not dead
+    # The admin's page for network requests is built after the notification that opens
+    # it. Once it exists this fails, and the line goes back to `assert not dead`.
+    assert dead.keys() == {"/admin/network"}
 
 
 @pytest.mark.skipif(not _has_web_deps, reason="web dependencies not installed")

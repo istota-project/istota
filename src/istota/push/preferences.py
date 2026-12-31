@@ -31,6 +31,8 @@ _CATEGORY_LABELS = {
     "assignment": "Assignments",
     "relic_share": "Shared relics",
     "room_offer": "Rooms offered to your group",
+    "network_request": "Network access requests",
+    "network_request_answer": "Network access decisions",
 }
 
 
