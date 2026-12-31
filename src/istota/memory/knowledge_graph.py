@@ -1345,9 +1345,8 @@ def _fact_line(fact: KnowledgeFact, today: str) -> str:
     if fact.valid_until:
         notes.append(f"until {end or _flat(fact.valid_until)}")
     if confirmed := confirmed_day(fact):
-        notes.append(f"confirmed {confirmed}")
-    if review_due(fact, today):
-        notes.append("unconfirmed")
+        due = review_due(fact, today)
+        notes.append(f"{'not confirmed since' if due else 'confirmed'} {confirmed}")
     line = f"- [#{fact.id}] {_flat(fact.subject)} {_flat(fact.predicate)} {_flat(fact.object)}"
     if notes:
         line += f" ({', '.join(notes)})"
@@ -1357,7 +1356,7 @@ def _fact_line(fact: KnowledgeFact, today: str) -> str:
 def format_facts_for_prompt(facts: Sequence[KnowledgeFact], today: str | None = None) -> str:
     """One line per fact, the same for every reader.
 
-    `unconfirmed` marks a fact due for review.
+    `not confirmed since` marks a fact due for review.
     """
     today = today or date.today().isoformat()
     return "\n".join(_fact_line(f, today) for f in facts)

@@ -135,7 +135,7 @@ Each fact is shown to the bot with its number and its dates:
 - [#58] bob lives_in porto (from 2027-03-01, confirmed 2026-12-14)
 ```
 
-`confirmed` is the day the fact was last said. `unconfirmed` is added when that was long ago: 14 to 120 days for things that change, such as projects and status notes, and 180 for most others. A lasting fact, such as your home, never gets it.
+`confirmed` is the day the fact was last said. It reads `not confirmed since` when that was long ago: 14 to 120 days for things that change, such as projects and status notes, and 180 for most others. A lasting fact, such as your home, never gets it.
 
 The bot is told that what you say now comes first, then the fact confirmed last, then older passages. It is also told how many stored facts it does not see. Up to five facts that ended in the last 180 days are listed as no longer true, with what replaced them, when your request or a recalled passage mentions them.
 

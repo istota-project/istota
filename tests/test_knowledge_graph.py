@@ -817,7 +817,7 @@ class TestFormatFactsForPrompt:
         ({"valid_from": "2026-06-02", "valid_until": "2027-03-01"},
          "- [#12] alice lives_in warsaw (from 2026-06-02, until 2027-03-01, confirmed 2026-05-20)"),
         ({"predicate": "works_on", "created_at": "2026-01-02 09:00:00"},
-         "- [#12] alice works_on warsaw (confirmed 2026-01-02, unconfirmed)"),
+         "- [#12] alice works_on warsaw (not confirmed since 2026-01-02)"),
         ({"predicate": "visiting", "temporary": True, "valid_until": "2026-06-09"},
          "- [#12] alice visiting warsaw (until 2026-06-09, confirmed 2026-05-20) [temporary]"),
         # Rows from before dates were cleaned.
