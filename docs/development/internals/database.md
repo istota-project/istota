@@ -230,7 +230,7 @@ Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like
 | `memory_chunks_fts` | FTS5 virtual table (trigger-synced from memory_chunks; the update trigger fires on `content` only) |
 | `memory_chunks_vec` | sqlite-vec embeddings for `memory_chunks`, created on demand by `ensure_vec_table()`; not in `schema.sql` |
 | `knowledge_facts` | Temporal subject/predicate/object triples (freeform predicates); `valid_from` / `valid_until` bound a fact's currency, and `last_confirmed_at` says when it was last stated |
-| `knowledge_facts_audit` | Append-only audit trail of KG fact add/supersede/invalidate/delete ops |
+| `knowledge_facts_audit` | Append-only audit trail of KG fact add/supersede/invalidate/delete ops, and of the nightly entries that were rejected |
 | `user_skills_fingerprint` | Skills version tracking for "what's new" |
 
 ### Monitoring

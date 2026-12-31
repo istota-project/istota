@@ -26,11 +26,13 @@ why a fact ended up in (or got out of) the graph. Audit ops:
   - invalidate: an existing fact got `valid_until` set explicitly via
     invalidate_fact, with the caller's `reason` in `after_json`.
   - delete: a row was hard-deleted.
+  - rejected: a nightly fact entry, or its `replaces`, was not applied.
+    `after_json` has the entry and the reason, and the row names no fact.
   - fuzzy_dedup_skip: written by earlier releases, which declined a near
     match instead of storing it.
 
-`before_json` is null for `insert`, `similar_kept` and `fuzzy_dedup_skip` (no
-prior row); for `supersede`/`invalidate`/`delete` it captures the row's full
+`before_json` is null for `insert`, `similar_kept`, `rejected` and
+`fuzzy_dedup_skip` (no prior row); for `supersede`/`invalidate`/`delete` it captures the row's full
 state before the mutation. `after_json` is the post-mutation state, or null
 for a delete.
 """
@@ -626,7 +628,9 @@ def write_fact(
             # Naming a past period says nothing about whether the fact still holds.
             names_the_past = new.gave_end and new.match.candidate_ended
             if refresh and new.match.match_type == "exact" and not names_the_past:
-                _confirm(conn, new)
+                _confirm(
+                    conn, new.match.fact, None if new.gave_end else new.valid_until,
+                )
         else:
             outcome, fact_id = _insert_fact(
                 conn, user_id, new, confidence, source_task_id, source_type,
@@ -720,15 +724,29 @@ def _superseded_rows(
     ]
 
 
-def _confirm(conn: sqlite3.Connection, new: _Candidate) -> None:
-    """Record that the matched fact was stated again, and extend a default end."""
-    stored = new.match.fact
+def confirm_fact(conn: sqlite3.Connection, user_id: str, fact_id: int) -> bool:
+    """Record that one of `user_id`'s current facts was stated again.
+
+    The same as writing it again without dates. False when the fact is not
+    the user's or no longer current.
+    """
+    today = date.today().isoformat()
+    stored = get_user_fact(conn, user_id, fact_id)
+    if stored is None or not _open_on(stored.valid_until, today):
+        return False
+    default_end, _ = _lifetime(stored.predicate, None, None, stored.temporary, today)
+    _confirm(conn, stored, default_end)
+    return True
+
+
+def _confirm(conn: sqlite3.Connection, stored: KnowledgeFact, default_end: str | None) -> None:
+    """Record that a fact was stated again, and move a default end later."""
     end = stored.valid_until
-    if end is not None and not new.gave_end and new.predicate in AUTO_EXPIRE_PREDICATES:
+    if end is not None and default_end and stored.predicate in AUTO_EXPIRE_PREDICATES:
         # An end stored before dates were checked may be no day at all.
         day = _iso_day(end)
-        if new.valid_until and (day is None or day < new.valid_until):
-            end = new.valid_until
+        if day is None or day < default_end:
+            end = default_end
     conn.execute(
         "UPDATE knowledge_facts SET last_confirmed_at = datetime('now'), valid_until = ?, "
         "updated_at = datetime('now') WHERE id = ?",
@@ -964,6 +982,17 @@ def invalidate_fact(
             source_type=None,
         )
     return cursor.rowcount > 0
+
+
+def audit_rejected(
+    conn: sqlite3.Connection, user_id: str, reject: dict, source_task_id: int | None = None,
+) -> None:
+    """Record an entry that was not applied. No `fact_id`: it may be anybody's."""
+    _write_audit_row(
+        conn, user_id, None, "rejected",
+        before_json=None, after_json=_audit_json(reject),
+        source_task_id=source_task_id, source_type="extracted",
+    )
 
 
 def delete_fact(
@@ -1310,13 +1339,14 @@ def select_relevant_facts(
     return identity + matched[:remaining]
 
 
-def format_facts_for_prompt(facts: list[KnowledgeFact]) -> str:
+def format_facts_for_prompt(facts: list[KnowledgeFact], *, with_ids: bool = False) -> str:
     """Format facts as a prompt section."""
     if not facts:
         return ""
     lines = []
     for f in facts:
-        line = f"- {f.subject} {f.predicate} {f.object}"
+        line = f"- [#{f.id}] " if with_ids else "- "
+        line += f"{f.subject} {f.predicate} {f.object}"
         if f.valid_from:
             line += f" (since {f.valid_from})"
         if f.temporary:

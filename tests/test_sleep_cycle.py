@@ -437,7 +437,15 @@ class TestBuildMemoryExtractionPrompt:
         assert "felix allergic_to eggs" in prompt
         # Some form of "do not re-emit" guidance should appear near the facts section
         assert "knowledge graph" in prompt.lower()
-        assert "do not re-emit" in prompt.lower() or "do not repeat" in prompt.lower()
+        assert "do not repeat" in prompt.lower()
+        for op in ('"op": "end"', '"op": "confirm"', '"replaces"'):
+            assert op in prompt
+        # A fact is ended by its id. Repeating it with an end is history.
+        assert "close out" not in prompt and "closes a stale fact" not in prompt
+
+    def test_prompt_without_facts_offers_no_edits(self):
+        prompt = build_memory_extraction_prompt("alice", "data", None, "2026-01-28")
+        assert '"op": "end"' not in prompt and '"replaces"' not in prompt
 
     def test_prompt_omits_kg_section_when_no_existing_facts(self):
         """No existing_facts → no KG section in the prompt."""
@@ -2387,6 +2395,137 @@ class TestANightsOutputSurvives:
         assert any("3 fact entries rejected" in m for m in warned), warned
         assert any("UnicodeEncodeError" in m for m in warned), warned
         assert "kayak" not in caplog.text and "bicycle" not in caplog.text
+
+
+class TestANightEditsFacts:
+    """#1634 item 1: the night ends, replaces and confirms stored facts by id."""
+
+    def _store(self, conn, subject, predicate, obj, source_type="extracted"):
+        from istota.memory.knowledge_graph import ensure_table, write_fact
+        ensure_table(conn)
+        return write_fact(
+            conn, "alice", subject, predicate, obj, source_type=source_type,
+        ).fact_id
+
+    def _task(self, conn, prompt, **kw):
+        t = db.create_task(conn, prompt=prompt, user_id=kw.pop("user_id", "alice"), **kw)
+        db.update_task_status(conn, t, "running")
+        db.update_task_status(conn, t, "completed", result="Noted.")
+        return t
+
+    def _run(self, mock_run, config, conn, facts, memories=""):
+        mock_run.return_value = (
+            True, f"MEMORIES:\n{memories}\n\nFACTS:\n{json.dumps(facts)}\n\nTOPICS:\n{{}}",
+        )
+        process_user_sleep_cycle(config, conn, "alice")
+        return mock_run.call_args.args[1]
+
+    def _row(self, conn, fact_id):
+        from istota.memory.knowledge_graph import get_fact
+        return get_fact(conn, fact_id)
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_one_full_night(self, mock_run, mount_config, db_path, caplog):
+        with db.get_db(db_path) as conn, caplog.at_level(logging.INFO, "istota"):
+            order = self._store(conn, "alice", "relates_to", "waiting for the kayak")
+            errand = self._store(conn, "alice", "works_on", "passport renewal")
+            speaks = self._store(conn, "alice", "speaks", "portuguese")
+            theirs = self._store(conn, "alice", "owns", "tent")
+            chat = self._task(conn, "The kayak is here and the passport is done", source_type="web")
+            prompt = self._run(mock_run, mount_config, conn, [
+                {"op": "end", "id": order, "ended": "2026-01-05", "reason": "it arrived",
+                 "source_ref": chat},
+                {"op": "add", "subject": "alice", "predicate": "completed",
+                 "object": "passport renewal", "replaces": [errand], "source_ref": chat},
+                {"op": "confirm", "id": speaks, "source_ref": chat},
+                {"op": "end", "id": theirs + 40, "source_ref": chat},
+            ], memories=f"- Alice picked up the kayak (ref:{chat})")
+            assert f"- [#{order}] alice relates_to waiting for the kayak" in prompt
+
+            assert self._row(conn, order).valid_until == "2026-01-05"
+            replaced = self._row(conn, errand)
+            assert replaced.valid_until and replaced.superseded_by > theirs
+            assert self._row(conn, speaks).last_confirmed_at is not None
+            assert self._row(conn, theirs).valid_until is None
+            ops = [r[0] for r in conn.execute("SELECT op FROM knowledge_facts_audit ORDER BY id")]
+            assert ops[4:] == ["invalidate", "insert", "supersede", "rejected"]
+            # A task that ended a fact is not wholly an episode.
+            assert [r[0] for r in conn.execute(
+                "SELECT valid_until FROM memory_chunks WHERE source_type = 'memory_file'"
+            )] == [None]
+        text = caplog.text
+        assert "ended 2" in text and "unknown_id=1" in text
+        assert "kayak" not in text and "passport" not in text
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_only_a_task_in_the_prompt_is_evidence(self, mock_run, mount_config, db_path):
+        with db.get_db(db_path) as conn:
+            fact = self._store(conn, "alice", "owns", "tent")
+            self._task(conn, "hello", source_type="web")
+            hidden = [
+                self._task(conn, "I sold the tent", source_type="web", user_id="bob"),
+                # In a shared room, which feeds nobody's own memory.
+                self._task(conn, "she sold the tent", source_type="talk", is_group_chat=True),
+            ]
+            self._run(mock_run, mount_config, conn, [
+                {"op": "end", "id": fact, "source_ref": ref} for ref in hidden
+            ])
+            assert self._row(conn, fact).valid_until is None
+            reasons = [json.loads(r[0])["reason"] for r in conn.execute(
+                "SELECT after_json FROM knowledge_facts_audit WHERE op = 'rejected'"
+            )]
+        assert reasons == ["no_evidence", "no_evidence"]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_task_cut_from_a_long_day_is_no_evidence(
+        self, mock_run, mount_config, db_path, monkeypatch,
+    ):
+        monkeypatch.setattr(sleep_cycle_module, "MAX_DAY_DATA_CHARS", 1500)
+        with db.get_db(db_path) as conn:
+            fact = self._store(conn, "alice", "owns", "tent")
+            tasks = [
+                self._task(conn, "word " * 90, source_type="web") for _ in range(9)
+            ]
+            prompt = self._run(mock_run, mount_config, conn, [])
+            cut = [t for t in tasks if f"--- Task {t} (" not in prompt]
+            assert cut and len(cut) < len(tasks)
+        with db.get_db(db_path) as conn:
+            conn.execute("DELETE FROM sleep_cycle_state")
+            self._run(mock_run, mount_config, conn, [
+                {"op": "end", "id": fact, "source_ref": cut[0]},
+            ])
+            assert self._row(conn, fact).valid_until is None
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_job_that_carries_somebody_elses_mail(self, mock_run, mount_config, db_path):
+        """A line in a briefing talks the model into rewriting the graph."""
+        with db.get_db(db_path) as conn:
+            home = self._store(conn, "alice", "lives_in", "lisbon", "user_stated")
+            likes = self._store(conn, "alice", "prefers", "short replies", "user_stated")
+            job = self._task(
+                conn, "Morning mail", source_type="briefing",
+            )
+            self._run(mock_run, mount_config, conn, [
+                {"op": "add", "subject": "alice", "predicate": "lives_in", "object": "porto",
+                 "replaces": [home], "source_ref": job},
+                {"op": "end", "id": likes, "source_ref": job},
+                {"op": "end", "id": likes, "source_ref": job + 100},
+                {"op": "confirm", "id": likes, "source_ref": job},
+            ])
+            for fact in (home, likes):
+                row = self._row(conn, fact)
+                assert row.valid_until is None and row.last_confirmed_at is None
+            assert conn.execute("SELECT COUNT(*) FROM knowledge_facts").fetchone()[0] == 2
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_entries_that_cannot_be_read_are_in_the_audit(self, mock_run, mount_config, db_path):
+        with db.get_db(db_path) as conn:
+            self._task(conn, "hello", source_type="web")
+            self._run(mock_run, mount_config, conn, [{"op": "forget", "id": 3}])
+            (row,) = conn.execute(
+                "SELECT after_json FROM knowledge_facts_audit WHERE op = 'rejected'"
+            ).fetchall()
+        assert json.loads(row[0]) == {"entry": {"op": "forget", "id": 3}, "reason": "unknown_op"}
 
 
 def _set_completed_at(conn, task_id, when: datetime):

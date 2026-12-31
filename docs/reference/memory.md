@@ -124,9 +124,15 @@ A fact that ended is no longer loaded into prompts, but is kept. The bot finds i
 The same fact is stored once, with the date it was last said. What happens to a fact that is only close to a stored one depends on who writes it:
 
 - In a conversation, the bot is shown the stored fact before anything is written, and says whether the new one replaces it or both are true.
-- At night both are stored, and the record of changes names the other one.
+- At night the bot sees your current facts. It can replace one with the new fact, and otherwise both are stored.
 
 Either way a fact that was replaced is kept as history and points to the one that took its place.
+
+The nightly pass also ends facts that the day's conversations show to be over, and renews the date of one you said again. It is held to these limits:
+
+- A fact the bot stored during a conversation is ended or replaced only because of something you wrote, not because of a briefing or a scheduled job. A fact from an earlier night can end because of either.
+- At most 20 facts end in one night.
+- Each change is in the record of changes with the task it came from, and so is each one that was refused, with the reason.
 
 At night, a start or end that cannot be read as a date is left out, and the fact is stored without it. In a conversation the bot is told, and gives a date.
 

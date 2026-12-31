@@ -95,11 +95,11 @@ The `sleep-cycles` gate of the [scheduler](scheduler.md#main-loop) polls `check_
 
 1. Reads `sleep_cycle_state`: the last task this user's cycle read, as `(last_processed_completed_at, last_processed_task_id)`.
 2. `gather_day_data()` takes the completed tasks after that watermark by `(completed_at, id)`, within `lookback_hours` on a first run and twice that afterwards, and drops any task in front of more than one human (`is_group_chat`; the channel sleep cycle is that room's one writer), any mail somebody else wrote, and any task of a job in its correspondent posture (`scopes.in_job_mail_posture`), which the channel sleep cycle drops as well. It partitions the rest into INTERACTIVE (turns the user wrote: `talk`, `email`, `web`, `sms`, `whatsapp`, `repl`, `cli`, `istota_file`) and AUTOMATED (every other source type, such as `scheduled`, `briefing`, `subtask`, `assignment`) sections. Interactive tasks get 80% of a 50,000-char budget; each task gets an equal share of the section budget (`interactive_budget // len(interactive)`, min-floored) with tail-biased truncation (40% head + 60% tail).
-3. `build_memory_extraction_prompt()` includes the day data, the current USER.md (so that known facts are skipped), and a list of suggested predicates with usage hints.
+3. `build_memory_extraction_prompt()` includes the day data, the current USER.md (so that known facts are skipped), the user's current facts with their ids, and a list of suggested predicates with usage hints.
 4. Runs a privileged text-only model call through the **configured brain** (`make_brain(config.brain).execute(BrainRequest(...))`), with no tools, no sandbox and no task. A `native` deployment extracts with its own provider. Per-feature model overrides come from `[sleep_cycle]` (`extraction_model`, `curation_model`). The call's tokens are recorded in `task_usage` with `origin = "sleep_cycle"` and no task id.
-5. `_parse_structured_extraction()` splits the answer into `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map), and `PLAYBOOKS:` (distilled procedures). No section depends on another. A missing or malformed one is empty, and without a `MEMORIES:` marker the text in front of the first marker is the memories. Memories that are the no-new-memories sentinel or have no bullets count as none.
+5. `_parse_structured_extraction()` splits the answer into `MEMORIES:` (bullets), `FACTS:` (JSON list of changes to the stored facts), `TOPICS:` (JSON map), and `PLAYBOOKS:` (distilled procedures). No section depends on another. A missing or malformed one is empty, and without a `MEMORIES:` marker the text in front of the first marker is the memories. Memories that are the no-new-memories sentinel or have no bullets count as none.
 6. Writes the bullets, if there are any, to `memories/YYYY-MM-DD.md`, appending when the day's file already exists. The date is the lookback window's day in the user's timezone, not the clock's, because the run is at 02:00.
-7. Reads the facts with `fact_ops.parse_fact_ops()` and stores each with `apply_fact_ops()`, which calls `write_fact()`: it inserts the fact or confirms the stored one it repeats. See [The night's fact entries](#the-nights-fact-entries). This also runs on a night without a dated file. The step records each episodic fact's close date against the task it came from.
+7. Reads the entries with `fact_ops.parse_fact_ops()` and applies them with `apply_fact_ops()`: each adds a fact, or ends, replaces or confirms a stored one. See [The night's fact entries](#the-nights-fact-entries). This also runs on a night without a dated file. The step records each episodic fact's close date against the task it came from.
 8. Indexes the dated file, if one was written, via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
 9. Writes and indexes the learned playbooks (Part B), with or without a dated file, under `source_type="playbook"`.
 10. Advances the watermark to the last task the gather returned, not to whatever completed by now: a task that finishes during the brain call, or a lower id that finishes after a higher one, is read next time. A refused dated file or a failed brain call stamps `last_run_at` and leaves the watermark. After a refused file the same tasks can be read again, and the facts stored from them are confirmed.
@@ -120,7 +120,7 @@ curate_user_memory(config, user_id, conn)
   ├── read_user_memory_v2()              # current USER.md
   ├── read_dated_memories(max_days=3)    # last 3 days, capped at 8000 chars
   ├── parse_sectioned_doc()              # SectionedDoc
-  ├── _load_kg_facts_text()              # current knowledge graph
+  ├── _load_kg_facts()                   # current knowledge graph
   ├── find_temporal_bullets()            # Phase-A lint, log only: unseen dated bullets
   ├── _load_skill_overlay_inventory()    # skill overlay names + line counts, no bodies
   ├── build_op_curation_prompt()         # prompt builder
@@ -309,16 +309,40 @@ The same fact again answers `already_stored` with its id, and is queued so that 
 | Reject reason | The entry |
 |---|---|
 | `not_an_object` | Is not a JSON object |
-| `unknown_op` | Has an `op` other than `add`. One without `op` is an `add` |
-| `missing_field` | Has no subject, predicate or object, or an empty one |
+| `unknown_op` | Has an `op` other than `add`, `end` and `confirm`. One without `op` is an `add` |
+| `missing_field` | Has no subject, predicate or object, or an empty one. For `end` and `confirm`: has no `id` |
 | `not_text` | Has a subject, predicate or object that is not a string |
 | `object_too_long` | Has an object over `MAX_FACT_OBJECT_CHARS` (100) |
-| `ends_before_start` | Was refused by `write_fact()` |
 | `unreadable` | There is none: the section holds no list |
 
-A date of any type is passed to `write_fact()`, which drops one it cannot read. A `source_ref` that is not a task id is left out.
+A date of any type is passed to `write_fact()`, which drops one it cannot read. A `source_ref` that is not a task id is left out. Ids in `id` and `replaces` are passed on as they are, because a bad one in `replaces` must not cost the new fact.
 
-`apply_fact_ops(conn, user_id, ops)` returns a `FactOpsReport` with each op in `applied`, `rejected` or `failed`. An op that raises is rolled back alone and logged at WARNING. One line counts the rejects by reason, at INFO, or at WARNING from three on. An unreadable section is a WARNING with its length. No line has the text of a fact.
+| Entry | Effect |
+|---|---|
+| `add` | `write_fact()`: inserts the fact or confirms the one it repeats |
+| `add` with `replaces` | The same, and the named facts end and point to it |
+| `end` with `id`, and `ended` and `reason` if given | `invalidate_fact()`. The reason goes into the audit row |
+| `confirm` with `id` | `confirm_fact()`: `last_confirmed_at` is now, and the default end of an auto-expiring fact moves later |
+
+The model that writes these entries has read text from other people: mails, web pages, the output of jobs. So `apply_fact_ops(conn, user_id, ops, shown_ids=, tasks=)` decides what may end, whatever the prompt says. `shown_ids` are the facts the prompt carried. `tasks` are the tasks whose text it carried, which leaves out shared rooms, other people's turns and what a long day had cut.
+
+| Guard | Reject reason |
+|---|---|
+| An id is a JSON integer among `shown_ids`. `true`, `"44"` and `44.0` are not | `unknown_id` |
+| `end`, `replaces` and `confirm` have a `source_ref` among `tasks` | `no_evidence` |
+| A fact whose `source_type` is not `extracted`, such as one the user stated in a conversation, ends only on a task the user wrote (`PERSON_SOURCE_TYPES`). A new value of a single-valued predicate is held to this too | `needs_user_turn` |
+| Only a task the user wrote confirms a fact. An `add` that repeats a fact from another task changes nothing | `needs_user_turn`, for `confirm` |
+| At most `MAX_FACT_ENDS_PER_NIGHT` (20) facts end, by `end`, by `replaces` and by single-valued predicates together | `over_cap` |
+
+The last two rules about ends are checked on what the write did end, inside its savepoint, and a refusal rolls it back. The refusals of the graph itself are rejects as well: `not_ended` with the text of `invalidation_refusal()`, `unreadable_date` for an `ended` that is no date, `not_current` for a `confirm`, and the reasons of `write_fact()`.
+
+If any fact in `replaces` is refused, none of them ends and the `add` is stored without it. If storing it alone would end a fact it may not, through a single-valued predicate, the `add` is rejected.
+
+The guards check where a change came from, not whether it is right. A task the user wrote can quote a stranger's text too, and a job's output can end an extracted fact. The cap and the audit are what limits that.
+
+The returned `FactOpsReport` has each op in `applied`, `rejected` or `failed`, the refused `replaces` of stored adds in `stored_alone`, and in `changes` one `FactChange` per fact added, replaced or ended, with the new fact and the ended ones as they stand after the op.
+
+An op that raises is rolled back alone and logged at WARNING. Every reject is an audit row, op `rejected`, with the entry and the reason and no `fact_id`. One line counts the rejects by reason, at INFO, or at WARNING from three on. An unreadable section is a WARNING with its length. No line has the text of a fact.
 
 `review_due(fact, today)` says whether a fact has gone unconfirmed for longer than `REVIEW_AFTER_DAYS` allows for its predicate, 180 days for one that is not listed. A fact with no `last_confirmed_at` counts from `created_at`. Predicates in `CORE_PREDICATES` without an entry are never due. The function changes nothing.
 
