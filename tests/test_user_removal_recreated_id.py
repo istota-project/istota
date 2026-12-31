@@ -62,6 +62,7 @@ _NOT_A_USER = {
     ("assignment_events", "actor"),       # user, assignment or system
     ("assignment_wakes", "fired_by"),     # time, inbox, deadline or manual
     ("forge_accounts", "owner_kind"),     # user or group
+    ("knowledge_facts", "superseded_by"),  # another fact
     ("notifications", "resolved_by"),     # user or system
     ("room_bindings", "surface_ref"),     # the surface's conversation
     ("tasks", "locked_by"),               # the worker
