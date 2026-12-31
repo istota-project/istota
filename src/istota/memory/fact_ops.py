@@ -29,6 +29,7 @@ from .knowledge_graph import (
     ensure_table,
     get_fact,
     get_user_fact,
+    gives_other_dates,
     invalidate_fact,
     invalidation_refusal,
     write_fact,
@@ -65,7 +66,8 @@ class FactOpsReport:
     applied: list[tuple[dict, FactWrite]] = field(default_factory=list)
     rejected: list[dict] = field(default_factory=list)  # as `parse_fact_ops` gives them
     failed: list[dict] = field(default_factory=list)  # ops that raised
-    # Rejects of a `replaces` alone. The `add` itself is in `applied`.
+    # Rejects of a `replaces`, or of new dates on a stored fact. The `add`
+    # itself is in `applied`.
     stored_alone: list[dict] = field(default_factory=list)
     changes: list[FactChange] = field(default_factory=list)  # in the order made
 
@@ -86,6 +88,8 @@ def parse_fact_ops(raw: str) -> tuple[list[dict], list[dict]]:
     if not raw.strip():
         return [], []
     entries = read_json_list(raw)
+    if entries is None:
+        entries = _read_bare_entry(raw)
     if entries is None:
         return [], [_reject(None, "unreadable")]
     ops, rejects = [], []
@@ -116,6 +120,15 @@ def read_json_list(raw: str) -> list | None:
         if isinstance(parsed, list):
             return parsed
     return None
+
+
+def _read_bare_entry(raw: str) -> list | None:
+    """The whole text as one usable entry without its list, or None."""
+    try:
+        parsed = json.loads(strip_fences(raw))
+    except (ValueError, RecursionError):
+        return None
+    return [parsed] if _read_op(parsed)[0] is not None else None
 
 
 def _read_op(entry: object) -> tuple[dict | None, str]:
@@ -238,7 +251,8 @@ def apply_fact_ops(
     - At most `MAX_FACT_ENDS_PER_NIGHT` facts end.
 
     An `add` whose `replaces` is refused is stored without it, unless storing
-    it would itself end a fact it may not.
+    it would itself end a fact it may not. One that repeats a stored fact with
+    other dates confirms it, and the dates are reported as not stored.
     """
     report = FactOpsReport()
     if not ops:
@@ -309,7 +323,7 @@ def _check_ended(night: _Night, fact_ids: list[int], ref: int | None) -> list[Kn
 
 
 def _add(night: _Night, op: dict) -> tuple[FactWrite, list[KnowledgeFact], _Rejected | None]:
-    """The write, what it ended, and why `replaces` was left out, if it was."""
+    """The write, what it ended, and what of the op was left out, if anything."""
     dropped = None
     if op["replaces"]:
         try:
@@ -320,7 +334,12 @@ def _add(night: _Night, op: dict) -> tuple[FactWrite, list[KnowledgeFact], _Reje
                 return *_write(night, op, op["replaces"]), None
         except _Rejected as e:
             dropped = e
-    return *_write(night, op, []), dropped
+    write, ended = _write(night, op, [])
+    if dropped is None and write.outcome == "confirmed":
+        stored = get_fact(night.conn, write.fact_id)
+        if gives_other_dates(stored, op["valid_from"], op["valid_until"]):
+            dropped = _Rejected("other_dates")
+    return write, ended, dropped
 
 
 def _write(

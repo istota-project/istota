@@ -33,6 +33,7 @@ from .knowledge_graph import (
     KnowledgeFact,
     _iso_day,
     _match_tokens,
+    _near_duplicate_kind,
     _normalize,
     _statement,
     confirmed_day,
@@ -254,7 +255,8 @@ def apply_review(conn: sqlite3.Connection, user_id: str, plan: ReviewPlan) -> Re
       `CORE_PREDICATES`, ends. Any other is reported as `to_check`.
     - A fact somebody changed since the plan was made is left alone.
     - A replacement must still be current, and does not end in the same review,
-      so that two facts cannot end for each other.
+      so that two facts cannot end for each other. Nor does a fact without one
+      that resembles a fact this review ended without one.
     - At most `MAX_ENDS_PER_REVIEW` facts end.
     """
     report = ReviewReport(rejected=list(plan.rejected))
@@ -262,6 +264,7 @@ def apply_review(conn: sqlite3.Connection, user_id: str, plan: ReviewPlan) -> Re
         ensure_table(conn)
         current = {f.id for f in get_current_facts(conn, user_id)}
         replacements: set[int] = set()
+        ended_for_nothing: list[KnowledgeFact] = []
         flagged = []
         for proposal in plan.proposals:
             fact, by = proposal.fact, proposal.replacement
@@ -275,6 +278,11 @@ def apply_review(conn: sqlite3.Connection, user_id: str, plan: ReviewPlan) -> Re
                 refusal = "replacement_not_current"
             elif fact.id in replacements:
                 refusal = "replaces_another"
+            elif by is None and any(
+                e.subject == fact.subject and e.predicate == fact.predicate
+                and _near_duplicate_kind(e.object, fact.object) for e in ended_for_nothing
+            ):
+                refusal = "resembles_an_ended"
             elif len(report.ended) >= MAX_ENDS_PER_REVIEW:
                 refusal = "over_cap"
             elif not invalidate_fact(
@@ -286,6 +294,8 @@ def apply_review(conn: sqlite3.Connection, user_id: str, plan: ReviewPlan) -> Re
                 current.discard(fact.id)
                 if by is not None:
                     replacements.add(by.id)
+                else:
+                    ended_for_nothing.append(fact)
             if refusal:
                 report.rejected.append(_reject(proposal, refusal))
         conn.executemany(

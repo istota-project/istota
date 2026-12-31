@@ -291,6 +291,15 @@ class TestWhatAReviewMayEnd:
         assert report.ended == [a] and _current(conn) == {b}
         assert len(report.rejected) == 1
 
+    def test_two_wordings_do_not_both_end_without_a_replacement(self, config, conn, model):
+        a = _fact(conn, "works_on", "garden shed")
+        b = _fact(conn, "works_on", "the garden shed")
+        other = _fact(conn, "works_on", "red kayak")
+        model.answer = [_end(a), _end(b), _end(other)]
+        report = _review(config, conn)
+        assert report.ended == [a, other] and _current(conn) == {b}
+        assert [r["reason"] for r in report.rejected] == ["resembles_an_ended"]
+
     def test_an_id_named_twice_counts_once(self, config, conn, model):
         shed = _fact(conn, "works_on", "garden shed")
         model.answer = [_end(shed, "first"), _end(shed, "second")]

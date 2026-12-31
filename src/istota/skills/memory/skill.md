@@ -81,7 +81,7 @@ istota-skill memory_search invalidate 44 --ended 2026-05-30
 istota-skill memory_search delete-fact 45
 ```
 
-- `--replaces` can be repeated, to end several facts with one. A new `works_at`, `lives_in` or `has_role` ends the old value without it.
+- `--replaces` can be repeated, to end several facts with one. A new `works_at`, `lives_in` or `has_role` ends the old value without it, unless the old one begins later. Then the answer is `similar_fact` too: use `--replaces` when the stored value is wrong, or `--keep-both` when the new one came before it.
 - `add-fact` answers `similar_fact` and writes nothing when a close fact is stored, or the same one with other dates. `matches` has the ids and `hint` the options: `--replaces ID` when the new one corrects it, `--keep-both` when both are true. Decide and run it again, or the fact is not stored. If the stored one already says it, leave it.
 - `already_stored` means the fact was there with that id, and it now counts as confirmed today.
 - If `USER.md` says the same thing, change it there too, with `memory replace` or `memory remove`.

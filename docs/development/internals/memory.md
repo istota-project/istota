@@ -311,7 +311,7 @@ A fact is current under `CURRENT_FACT_SQL`: no end, or an end after the day. A f
 
 | Case | What happens |
 |---|---|
-| The same subject, predicate and object, still current | The row is confirmed: `last_confirmed_at` is now, unless the caller passes `refresh=False`. The default end of an auto-expiring fact moves later. Another end is changed only by `replaces` |
+| The same subject, predicate and object, still current | The row is confirmed: `last_confirmed_at` is now, unless the caller passes `refresh=False`. The default end of an auto-expiring fact moves later. Another end is changed only by `replaces`. A row that a nightly pass wrote takes the `source_type` of a caller that is not one, with a `restated` audit row |
 | A near match: one object's words inside the other's, or a word-level Jaccard score of `SIMILAR_OBJECT_THRESHOLD` (0.6), for the same predicate | Both are kept. The write reports the match and adds a `similar_kept` audit row. `similar_facts()` asks before a write |
 | `replaces=[ids]` | Those facts end where the new one starts, or today, and point to it in `superseded_by`. If one is not a current fact of the user (`replaces_not_current`), or would end before it starts (`replaces_not_started`), nothing is written |
 | An end that has passed | The fact is history. An identical ended row, or a current one that covers the period, is a match. It ends nothing |
@@ -324,6 +324,7 @@ At run time, `memory_search add-fact` asks first, because its write is applied a
 |---|---|
 | A near match, without `--replaces` or `--keep-both` | `similar_fact`, with the matches, their ids and the day each was last confirmed |
 | The same fact with another `--from` or `--until` | `similar_fact`. The write would confirm the row and lose the dates, and `--keep-both` cannot store the fact twice. `--replaces` with its id changes the dates |
+| A home, employer or role that begins before the stored one, without `--keep-both` | `similar_fact`, from `later_values()`. The write would store it as the value from before, already over. `--replaces` corrects the stored one |
 | `--replaces` with a fact that `write_fact()` would refuse | The text of `replacement_refusal()`, which is that of `invalidation_refusal()` |
 | An end before the start | An error |
 
@@ -369,7 +370,7 @@ If any fact in `replaces` is refused, none of them ends and the `add` is stored 
 
 The guards check where a change came from, not whether it is right. A task the user wrote can quote a stranger's text too, and a job's output can end an extracted fact. The cap and the audit are what limits that.
 
-The returned `FactOpsReport` has each op in `applied`, `rejected` or `failed`, the refused `replaces` of stored adds in `stored_alone`, and in `changes` one `FactChange` per fact added, replaced or ended, with the new fact and the ended ones as they stand after the op.
+The returned `FactOpsReport` has each op in `applied`, `rejected` or `failed`, what was left out of stored adds in `stored_alone` (a refused `replaces`, or `other_dates` for a repeated fact whose new dates are not stored), and in `changes` one `FactChange` per fact added, replaced or ended, with the new fact and the ended ones as they stand after the op.
 
 An op that raises is rolled back alone and logged at WARNING. Every reject is an audit row, op `rejected`, with the entry and the reason and no `fact_id`. One line counts the rejects by reason, at INFO, or at WARNING from three on. An unreadable section is a WARNING with its length. No line has the text of a fact.
 
@@ -391,6 +392,7 @@ An op that raises is rolled back alone and logged at WARNING. Every reject is an
 | Is for a fact that is not `extracted`, or has a predicate in `CORE_PREDICATES` | `to_check`, returned in `ReviewReport.to_check` |
 | Has a replacement that is not current any more | `replacement_not_current` |
 | Is for a fact that replaces another one in the same review | `replaces_another` |
+| Names no replacement, and its fact resembles one that this review ended without one | `resembles_an_ended` |
 | Comes after `MAX_ENDS_PER_REVIEW` (30) ends | `over_cap` |
 | Is for a fact whose row changed since the prompt | Skipped, without an audit row |
 

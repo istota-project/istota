@@ -472,8 +472,8 @@ def cmd_add_fact(args) -> dict:
     queued too: that confirms the stored one.
     """
     from istota.memory.knowledge_graph import (
-        ensure_table, find_duplicate, gives_other_dates, replacement_refusal,
-        similar_facts, write_fact,
+        ensure_table, find_duplicate, gives_other_dates, later_values,
+        replacement_refusal, similar_facts, write_fact,
     )
 
     if args.valid_from and args.valid_until and args.valid_until < args.valid_from:
@@ -509,6 +509,15 @@ def cmd_add_fact(args) -> dict:
         match = find_duplicate(conn, user_id, *fact, **dates, replaces=args.replaces)
         if match and gives_other_dates(match.fact, **dates):
             return _other_dates_error(conn, user_id, args, match.fact)
+        if not (match or args.keep_both):
+            later = later_values(conn, user_id, *fact, **dates, replaces=args.replaces)
+            if later:
+                ids = " ".join(f"--replaces {i}" for i in [*args.replaces, *(f.id for f in later)])
+                return _similar_fact_error(
+                    "Another value is stored that begins later, so this one would be "
+                    "stored as over. Nothing was written.", later,
+                    f"If the stored one is wrong: {ids}. If this one came before it: --keep-both.",
+                )
         if not (match or args.replaces or args.keep_both):
             similar = similar_facts(conn, user_id, *fact, **dates)
             if similar:

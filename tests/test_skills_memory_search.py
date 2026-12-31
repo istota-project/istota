@@ -1521,6 +1521,34 @@ class TestAddFactAnswersForWhatItStores:
         assert list(kg.current()) == ["passport renewal"]
         assert [kg.fact(i).valid_until for i in ids] == ["2026-05-30"] * 2
 
+    def test_a_value_from_before_the_stored_one_is_asked_about(self, kg):
+        stored = kg.store("alice", "works_at", "acme", valid_from="2026-03-01")
+        new = ("alice", "works_at", "globex", "--from", "2024-01-01")
+        run = kg.add(*new)
+        assert run.envelope["reason"] == "similar_fact"
+        assert [m["id"] for m in run.envelope["matches"]] == [stored]
+        assert not kg.ops_file.exists()
+        assert kg.add(*new, "--replaces", str(stored)).exit_code == 0
+        assert kg.replay() == 1
+        assert list(kg.current()) == ["globex"]
+
+    def test_a_value_from_before_the_stored_one_can_be_history(self, kg):
+        kg.store("alice", "works_at", "acme", valid_from="2026-03-01")
+        assert kg.add("alice", "works_at", "globex", "--from", "2024-01-01",
+                      "--keep-both").exit_code == 0
+        assert kg.replay() == 1
+        assert list(kg.current()) == ["acme"]
+
+    def test_a_planned_value_does_not_stop_the_one_that_holds_until_then(self, kg):
+        kg.store("alice", "lives_in", "porto", valid_from="2027-03-01")
+        assert kg.add("alice", "lives_in", "lisbon").envelope == {"status": "ok", "deferred": True}
+
+    def test_saying_a_fact_the_night_found_makes_it_the_users_word(self, kg):
+        stored = kg.store("alice", "decided", "sell the boat")
+        assert kg.add("alice", "decided", "sell the boat").envelope["already_stored"] == stored
+        assert kg.replay() == 1
+        assert kg.fact(stored).source_type == "user_stated"
+
     def test_keep_both_stores_both(self, kg):
         kg.store(*self.MORNING)
         assert kg.add(*self.REWORDED, "--keep-both").envelope == {

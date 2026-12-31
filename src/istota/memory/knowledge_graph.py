@@ -25,6 +25,8 @@ why a fact ended up in (or got out of) the graph. Audit ops:
     single-valued predicate's next value or by `replaces`.
   - invalidate: an existing fact got `valid_until` set explicitly via
     invalidate_fact, with the caller's `reason` in `after_json`.
+  - restated: a fact from a nightly pass was stated by the user, and has their
+    `source_type` from then on. A plain confirmation writes no row.
   - delete: a row was hard-deleted.
   - rejected: a nightly fact entry, or its `replaces`, was not applied.
     `after_json` has the entry and the reason, and the row names no fact.
@@ -32,7 +34,7 @@ why a fact ended up in (or got out of) the graph. Audit ops:
     match instead of storing it.
 
 `before_json` is null for `insert`, `similar_kept`, `rejected` and
-`fuzzy_dedup_skip` (no prior row); for `supersede`/`invalidate`/`delete` it captures the row's full
+`fuzzy_dedup_skip` (no prior row); for the others it captures the row's full
 state before the mutation. `after_json` is the post-mutation state, or null
 for a delete.
 """
@@ -427,6 +429,8 @@ class _Candidate:
     takes_slot: bool
     match: DuplicateMatch | None
     similar: list[KnowledgeFact]
+    # Values of a single-valued predicate that begin later and leave this one over.
+    later: list[KnowledgeFact]
 
 
 def _read_candidate(
@@ -471,14 +475,16 @@ def _read_candidate(
     # Of several current rows with the same object, the longest-lived is the match.
     # Normalized again for rows stored before `_normalize` collapsed whitespace.
     exact = [r for r in current if _normalize(r["object"]) == object_val]
+    later = []
     if takes_slot and not exact:
         # The slot is taken from the next value's start on, so this one ends there.
         later = [
-            day for r in current if not r["temporary"]
-            and (day := _iso_day(r["valid_from"])) and day > (start or today)
+            (day, _row_to_fact(r)) for r in current if not r["temporary"]
+            and (day := _iso_day(r["valid_from"])) and (start or today) < day
+            and (end is None or day < end)
         ]
         if later:
-            end = min([*later, end] if end else later)
+            end = min(day for day, _fact in later)
 
     is_history = not _open_on(end, today)
     if is_history:
@@ -509,7 +515,7 @@ def _read_candidate(
     ]
     return _Candidate(
         subject, predicate, object_val, start, end, temporary, gave_end, dropped,
-        takes_slot, match, similar,
+        takes_slot, match, similar, [fact for _day, fact in later] if is_history else [],
     )
 
 
@@ -557,6 +563,30 @@ def similar_facts(
     ).similar
 
 
+def later_values(
+    conn: sqlite3.Connection,
+    user_id: str,
+    subject: str,
+    predicate: str,
+    object_val: str,
+    *,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+    replaces: Sequence[int] = (),
+) -> list[KnowledgeFact]:
+    """The stored values that begin after this one and leave it over by today. Read-only.
+
+    Only for a single-valued predicate. `write_fact` stores such a fact as the
+    value from before them, so they stay current: right for an earlier home,
+    and wrong when the stored value was the mistake.
+    """
+    return _read_candidate(
+        conn, user_id, subject, predicate, object_val, valid_from=valid_from,
+        valid_until=valid_until, temporary=False, today=date.today().isoformat(),
+        replaces=replaces,
+    ).later
+
+
 def gives_other_dates(
     fact: KnowledgeFact, valid_from: object, valid_until: object,
 ) -> bool:
@@ -594,7 +624,8 @@ def write_fact(
     - A date that cannot be read is dropped, and named in the audit row.
     - `replaces` ends those facts and points them at this one. Each must be a
       current fact of the user, or nothing is written.
-    - The same fact, still current, is confirmed when `refresh` is true. The
+    - The same fact, still current, is confirmed when `refresh` is true, and
+      takes the caller's `source_type` if it had come from a nightly pass. The
       default end of an auto-expiring one moves later with it. No restatement
       clears or changes an end otherwise; that takes `replaces`.
     - A fact that has already ended is history. It repeats an identical ended
@@ -640,6 +671,8 @@ def write_fact(
                 _confirm(
                     conn, new.match.fact, None if new.gave_end else new.valid_until,
                 )
+                if new.match.fact.source_type == "extracted" != source_type:
+                    _restate(conn, new.match.fact, source_type, source_task_id)
         else:
             outcome, fact_id = _insert_fact(
                 conn, user_id, new, confidence, source_task_id, source_type,
@@ -760,6 +793,24 @@ def _confirm(conn: sqlite3.Connection, stored: KnowledgeFact, default_end: str |
         "UPDATE knowledge_facts SET last_confirmed_at = datetime('now'), valid_until = ?, "
         "updated_at = datetime('now') WHERE id = ?",
         (end, stored.id),
+    )
+
+
+def _restate(
+    conn: sqlite3.Connection, stored: KnowledgeFact, source_type: str,
+    source_task_id: int | None,
+) -> None:
+    """Record that a fact a nightly pass found is now the user's word, which an
+    unattended pass may not end. Never the other way round."""
+    conn.execute(
+        "UPDATE knowledge_facts SET source_type = ? WHERE id = ?", (source_type, stored.id),
+    )
+    _write_audit_row(
+        conn, stored.user_id, stored.id, "restated",
+        before_json=_audit_json(stored),
+        after_json=_audit_json(get_fact(conn, stored.id)),
+        source_task_id=source_task_id,
+        source_type=source_type,
     )
 
 
@@ -906,6 +957,11 @@ def _clean_day(value: object) -> str | None:
     text = str(value).strip() if isinstance(value, (str, date)) else ""
     timed = _DAY_AND_TIME.fullmatch(text)
     return parse_loose_date(timed.group(1) if timed else text)
+
+
+def is_current(fact: KnowledgeFact) -> bool:
+    """Whether a fact just read has not ended."""
+    return _open_on(fact.valid_until, date.today().isoformat())
 
 
 def _open_on(valid_until: str | None, day: str) -> bool:

@@ -2433,11 +2433,11 @@ class TestANightsOutputSurvives:
 class TestANightEditsFacts:
     """#1634 item 1: the night ends, replaces and confirms stored facts by id."""
 
-    def _store(self, conn, subject, predicate, obj, source_type="extracted"):
+    def _store(self, conn, subject, predicate, obj, source_type="extracted", **dates):
         from istota.memory.knowledge_graph import ensure_table, write_fact
         ensure_table(conn)
         return write_fact(
-            conn, "alice", subject, predicate, obj, source_type=source_type,
+            conn, "alice", subject, predicate, obj, source_type=source_type, **dates,
         ).fact_id
 
     def _task(self, conn, prompt, **kw):
@@ -2621,6 +2621,20 @@ class TestANightEditsFacts:
                 {"op": "end", "id": home + 40, "source_ref": chat},
             ], [])
             assert self._row(conn, home).last_confirmed_at is not None
+        assert len(prompts) == 1
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_fact_that_was_over_when_stored_changes_nothing_for_the_curator(
+        self, mock_run, mount_config, db_path,
+    ):
+        _setup_curation_fixture(mount_config, existing_user_md="## Work\n- Works at Globex\n")
+        with db.get_db(db_path) as conn:
+            self._store(conn, "alice", "works_at", "acme", valid_from="2026-01-10")
+            chat = self._task(conn, "I started at Globex in 2024", source_type="web")
+            prompts = self._curated_night(mock_run, mount_config, conn, [
+                {"op": "add", "subject": "alice", "predicate": "works_at", "object": "globex",
+                 "valid_from": "2024-01-01", "source_ref": chat},
+            ], [])
         assert len(prompts) == 1
 
 

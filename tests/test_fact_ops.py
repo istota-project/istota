@@ -44,6 +44,10 @@ def _reasons(rejects):
 
 
 class TestParseFactOps:
+    def test_one_bare_entry_is_a_list_of_it(self):
+        assert parse_fact_ops(json.dumps(FACT)) == ([OP], [])
+        assert parse_fact_ops('{"facts": 3}')[1][0]["reason"] == "unreadable"
+
     @pytest.mark.parametrize("text", [
         "{}",
         "```json\n{}\n```",
@@ -205,7 +209,33 @@ def errand(conn):
     return _store(conn, "alice", "relates_to", "waiting for the kayak")
 
 
+class TestTheUsersWord:
+    def test_a_found_fact_the_user_then_states_is_theirs(self, conn):
+        fact = _store(conn, "alice", "decided", "sell the boat")
+        assert _store(conn, "alice", "decided", "sell the boat", said=True) == fact
+        [row] = _audit(conn, "restated")
+        assert (row["id"], row["source_type"]) == (fact, "user_stated")
+        report = _apply(conn, {"op": "end", "id": fact, "source_ref": BRIEFING})
+        assert _reasons(report.rejected) == ["needs_user_turn"]
+        assert _ended(conn, fact) is None
+
+    def test_the_night_finding_it_again_takes_nothing_back(self, conn):
+        fact = _store(conn, "alice", "decided", "sell the boat", said=True)
+        _store(conn, "alice", "decided", "sell the boat")
+        assert get_fact(conn, fact).source_type == "user_stated"
+        assert _audit(conn, "restated") == []
+
+
 class TestEdits:
+    def test_other_dates_on_a_stored_fact_are_reported(self, conn):
+        fact = _store(conn, "alice", "works_on", "harbour film")
+        report = _apply(conn, {**FACT, "subject": "alice", "predicate": "works_on",
+                               "object": "harbour film", "valid_until": "2099-06-01",
+                               "source_ref": CHAT})
+        assert [w.outcome for _op, w in report.applied] == ["confirmed"]
+        assert _reasons(report.stored_alone) == ["other_dates"]
+        assert _ended(conn, fact) is None
+
     def test_an_end_closes_the_fact_and_says_why(self, conn, errand):
         report = _apply(conn, {
             "op": "end", "id": errand, "ended": "2026-01-05", "reason": "it arrived",
