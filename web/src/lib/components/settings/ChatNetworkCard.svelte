@@ -219,7 +219,7 @@
 {#snippet cell(site: Site, col: DataTableColumn<Site>)}
   {#if col.key === 'site'}
     <span class="title-card">{site.host}</span>
-    <div class="card-only">
+    <div class="card-only state">
       <span class="hstack caption">
         {@render statusBadge(site)}
         <Timestamp value={site.at} empty="" />
@@ -239,7 +239,7 @@
 
 <Card
   title="Network access for chats"
-  description="Sites that programs in your chats may reach. An approval applies from your next message."
+  description="Sites that programs in your chats may reach, from your next message."
 >
   {#snippet actions()}
     {#if view}
@@ -284,7 +284,7 @@
   onCancel={() => (asking = false)}
 >
   <FormStack>
-    <Field label="Site" error={hostError} description="One exact name, without https://.">
+    <Field label="Site" error={hostError} description="The exact name, with no https:// in front.">
       <Input
         bind:value={host}
         invalid={!!hostError}
@@ -309,3 +309,9 @@
   busyLabel="Removing…"
   onConfirm={() => (removing.target ? remove(removing.target) : undefined)}
 />
+
+<style>
+  .state {
+    margin-block: var(--space-1);
+  }
+</style>

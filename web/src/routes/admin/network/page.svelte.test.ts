@@ -82,7 +82,7 @@ it('says who wrote the reason, and draws it as text', async () => {
   const chat = await card('api.tasks.example');
   expect(within(chat).getByText('Reason, written by Istota')).toBeInTheDocument();
   expect(within(chat).getByText('Read <b>tasks</b>')).toBeInTheDocument();
-  expect(chat).toHaveTextContent('A chat');
+  expect(chat).toHaveTextContent('in a chat');
   const typed = await card('typed.example');
   expect(within(typed).getByText('Reason')).toBeInTheDocument();
   expect(typed).toHaveTextContent('Settings');

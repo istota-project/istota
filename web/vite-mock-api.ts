@@ -14810,7 +14810,11 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
         'Name one public host, such as api.example.com, with no other port.',
       );
     if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host))
-      return refused(400, 'invalid_host', 'A host is an exact name.');
+      return refused(
+        400,
+        'invalid_host',
+        'A host is an exact name with no scheme, path or wildcard, such as news.example.com.',
+      );
     if (approved.some((grant) => grant.host === host))
       return refused(409, 'already_allowed', 'Your chats can already reach that host.');
     const waiting = mine.filter((row) => row.status === 'pending');

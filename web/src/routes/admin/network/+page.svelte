@@ -233,14 +233,23 @@
   {/if}
 {/snippet}
 
+{#snippet asked(request: AdminNetworkRequest, format?: 'relative')}
+  <dt>Asked</dt>
+  <dd>
+    <Timestamp value={request.created_at} {format} />
+    {request.created_via === 'chat' ? 'in a chat' : 'in Settings'}
+  </dd>
+{/snippet}
+
+{#snippet reason(request: AdminNetworkRequest)}
+  <dt>{reasonLabel(request)}</dt>
+  <dd class:muted={!request.reason}>{request.reason || 'None given'}</dd>
+{/snippet}
+
 {#snippet decisionDetail(decision: AdminNetworkDecision)}
   <dl class="kv-stacked">
-    {#if decision.reason}
-      <div class="wide">
-        <dt>{reasonLabel(decision)}</dt>
-        <dd>{decision.reason}</dd>
-      </div>
-    {/if}
+    <div class="wide">{@render asked(decision)}</div>
+    <div class="wide">{@render reason(decision)}</div>
     {#if noteOf(decision)}
       <div class="wide">
         <dt>Note</dt>
@@ -261,22 +270,12 @@
         <dt>User</dt>
         <dd>{name}</dd>
       </div>
-      <div>
-        <dt>Asked</dt>
-        <dd><Timestamp value={request.created_at} format="relative" /></dd>
-      </div>
-      <div>
-        <dt>Asked in</dt>
-        <dd>{request.created_via === 'chat' ? 'A chat' : 'Settings'}</dd>
-      </div>
+      <div>{@render asked(request, 'relative')}</div>
       <div>
         <dt>Stored credential</dt>
         <dd>{request.has_credential ? 'Yes, for this site' : 'None'}</dd>
       </div>
-      <div class="wide">
-        <dt>{reasonLabel(request)}</dt>
-        <dd class:muted={!request.reason}>{request.reason || 'None given'}</dd>
-      </div>
+      <div class="wide">{@render reason(request)}</div>
       {#if request.earlier_denials.length}
         <div class="wide">
           <dt>Denied before</dt>
@@ -295,7 +294,7 @@
       {/if}
     </dl>
     <div class="vstack decision">
-      <Field label="Note" optional description="{name} sees it with your answer.">
+      <Field label="Note" optional wide description="{name} sees it with your answer.">
         <Input
           bind:value={() => notes[request.id] ?? '', (text) => (notes[request.id] = text)}
           maxlength={NOTE_MAX}
@@ -389,7 +388,6 @@
             rows={view.decided}
             cell={decisionCell}
             detail={decisionDetail}
-            expandable={(d) => !!(d.reason || noteOf(d))}
             rowKey={(d) => d.id}
             rowLabel={(d) => `${d.host}, ${d.user.display_name}`}
             label="Recent decisions"
