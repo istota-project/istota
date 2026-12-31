@@ -97,13 +97,13 @@ The `sleep-cycles` gate of the [scheduler](scheduler.md#main-loop) polls `check_
 2. `gather_day_data()` takes the completed tasks after that watermark by `(completed_at, id)`, within `lookback_hours` on a first run and twice that afterwards, and drops any task in front of more than one human (`is_group_chat`; the channel sleep cycle is that room's one writer), any mail somebody else wrote, and any task of a job in its correspondent posture (`scopes.in_job_mail_posture`), which the channel sleep cycle drops as well. It partitions the rest into INTERACTIVE (turns the user wrote: `talk`, `email`, `web`, `sms`, `whatsapp`, `repl`, `cli`, `istota_file`) and AUTOMATED (every other source type, such as `scheduled`, `briefing`, `subtask`, `assignment`) sections. Interactive tasks get 80% of a 50,000-char budget; each task gets an equal share of the section budget (`interactive_budget // len(interactive)`, min-floored) with tail-biased truncation (40% head + 60% tail).
 3. `build_memory_extraction_prompt()` includes the day data, the current USER.md (so that known facts are skipped), and a list of suggested predicates with usage hints.
 4. Runs a privileged text-only model call through the **configured brain** (`make_brain(config.brain).execute(BrainRequest(...))`), with no tools, no sandbox and no task. A `native` deployment extracts with its own provider. Per-feature model overrides come from `[sleep_cycle]` (`extraction_model`, `curation_model`). The call's tokens are recorded in `task_usage` with `origin = "sleep_cycle"` and no task id.
-5. `_parse_structured_extraction()` extracts `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map), and `PLAYBOOKS:` (distilled procedures). Missing or malformed sections degrade gracefully.
-6. Writes the bullets only to `memories/YYYY-MM-DD.md`, appending when the day's file already exists. The date is the lookback window's day in the user's timezone, not the clock's, because the run is at 02:00.
-7. Stores each fact via `write_fact()`, which inserts it or confirms the stored one it repeats, and records each episodic fact's close date against the task it came from.
-8. Indexes the dated file via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
-9. Writes and indexes the learned playbooks (Part B) under `source_type="playbook"`.
-10. Advances the watermark to the last task the gather returned, not to whatever completed by now: a task that finishes during the brain call, or a lower id that finishes after a higher one, is read next time. A refused write or a failed brain call stamps `last_run_at` and leaves the watermark.
-11. If `curate_user_memory` is on, calls `curate_user_memory()`.
+5. `_parse_structured_extraction()` splits the answer into `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map), and `PLAYBOOKS:` (distilled procedures). No section depends on another. A missing or malformed one is empty, and without a `MEMORIES:` marker the text in front of the first marker is the memories. Memories that are the no-new-memories sentinel or have no bullets count as none.
+6. Writes the bullets, if there are any, to `memories/YYYY-MM-DD.md`, appending when the day's file already exists. The date is the lookback window's day in the user's timezone, not the clock's, because the run is at 02:00.
+7. Reads the facts with `fact_ops.parse_fact_ops()` and stores each with `apply_fact_ops()`, which calls `write_fact()`: it inserts the fact or confirms the stored one it repeats. See [The night's fact entries](#the-nights-fact-entries). This also runs on a night without a dated file. The step records each episodic fact's close date against the task it came from.
+8. Indexes the dated file, if one was written, via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
+9. Writes and indexes the learned playbooks (Part B), with or without a dated file, under `source_type="playbook"`.
+10. Advances the watermark to the last task the gather returned, not to whatever completed by now: a task that finishes during the brain call, or a lower id that finishes after a higher one, is read next time. A refused dated file or a failed brain call stamps `last_run_at` and leaves the watermark. After a refused file the same tasks can be read again, and the facts stored from them are confirmed.
+11. If `curate_user_memory` is on and a dated file was written, calls `curate_user_memory()`.
 
 Retention is not part of this function; see [Retention](#retention).
 
@@ -302,6 +302,24 @@ The same fact again answers `already_stored` with its id, and is queued so that 
 
 `_process_deferred_kg_ops` calls `write_fact()` for each queued fact. If a fact in `replaces` can no longer be replaced by then, the new one is stored without ending anything, and a WARNING names the task and the reason. Dates that are lost because the same fact was stored in between are logged too. No line has the text of a fact.
 
+### The night's fact entries
+
+`memory/fact_ops.py` reads the FACTS section and applies it. `parse_fact_ops(raw)` returns `(ops, rejects)` and never raises. It finds the JSON list bare, in a code fence or among prose. Each entry is read on its own, so a bad one costs no other.
+
+| Reject reason | The entry |
+|---|---|
+| `not_an_object` | Is not a JSON object |
+| `unknown_op` | Has an `op` other than `add`. One without `op` is an `add` |
+| `missing_field` | Has no subject, predicate or object, or an empty one |
+| `not_text` | Has a subject, predicate or object that is not a string |
+| `object_too_long` | Has an object over `MAX_FACT_OBJECT_CHARS` (100) |
+| `ends_before_start` | Was refused by `write_fact()` |
+| `unreadable` | There is none: the section holds no list |
+
+A date of any type is passed to `write_fact()`, which drops one it cannot read. A `source_ref` that is not a task id is left out.
+
+`apply_fact_ops(conn, user_id, ops)` returns a `FactOpsReport` with each op in `applied`, `rejected` or `failed`. An op that raises is rolled back alone and logged at WARNING. One line counts the rejects by reason, at INFO, or at WARNING from three on. An unreadable section is a WARNING with its length. No line has the text of a fact.
+
 `review_due(fact, today)` says whether a fact has gone unconfirmed for longer than `REVIEW_AFTER_DAYS` allows for its predicate, 180 days for one that is not listed. A fact with no `last_confirmed_at` counts from `created_at`. Predicates in `CORE_PREDICATES` without an entry are never due. The function changes nothing.
 
 ## Failure modes and degradation
@@ -309,10 +327,10 @@ The same fact again answers `already_stored` with its id, and is queued so that 
 - **`sqlite-vec` missing**: `enable_vec_extension()` returns False; search degrades to BM25-only. Indexing skips the vec write but still inserts `memory_chunks` and `memory_chunks_fts`.
 - **`sqlite-vec` installed but failing to load** (a wrong-architecture library, or a Python whose `sqlite3` cannot load extensions): the same degradation, cached for the process and logged once at WARNING. `istota doctor`'s `memory.vector_search` check reports it with the load error. `enable_vec_extension()` turns extension loading on for the one load and off again, and loads once per connection: a second load fails while a statement is open, and FTS5 holds one open until its writes commit.
 - **Embedding model unavailable**: `_get_model()` returns None and search is BM25-only, as above. Either a package of the `memory-search` extra is missing, or the model file is not in the local cache and Hugging Face cannot be reached. The next call tries again, except that a process whose download failed waits five minutes before it asks Hugging Face again. A local copy is used as soon as it is there.
-- **Sleep cycle brain unavailable or timeout**: extraction is skipped for that user or channel and its state is not advanced, so a later poll tries the same window again. A `usage_limit` or `not_found` failure opens the availability breaker, which holds every further attempt off until its cooldown. (State does advance when the window has no data, or when the output is the no-new-memories sentinel or has no bullets.)
+- **Sleep cycle brain unavailable or timeout**: extraction is skipped for that user or channel and its state is not advanced, so a later poll tries the same window again. A `usage_limit` or `not_found` failure opens the availability breaker, which holds every further attempt off until its cooldown. (State does advance when the window has no data, or when the output holds nothing to store.)
 - **Curation JSON parse failure**: logged with the raw output truncated; nothing is written, no audit entry. The next night re-attempts.
 - **Indexing exception**: caught and logged; never affects task completion.
-- **Mount unavailable**: sleep cycle skips file writes (mount is required for memory file reads/writes).
+- **Mount unavailable**: sleep cycle skips file writes (mount is required for memory file reads/writes). Facts are stored in the database all the same.
 
 ## CLI surface
 

@@ -19,7 +19,6 @@ from istota.memory.sleep_cycle import (
     _window_date_str,
     _parse_structured_extraction,
     _topics_per_chunk,
-    _validate_fact,
     _windows_per_chunk,
     gather_day_data,
     build_memory_extraction_prompt,
@@ -1340,7 +1339,7 @@ class TestParseStructuredExtraction:
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "Memory one" in memories
         assert "Memory two" in memories
-        assert facts == []
+        assert facts == ""
         assert topics == {}
 
     def test_full_structured_output(self):
@@ -1357,9 +1356,7 @@ TOPICS:
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "Carol switched to FastAPI" in memories
         assert "Prefers dark mode" in memories
-        assert len(facts) == 1
-        assert facts[0]["subject"] == "istota"
-        assert facts[0]["predicate"] == "uses_tech"
+        assert facts == '[{"subject": "istota", "predicate": "uses_tech", "object": "fastapi"}]'
         assert topics == {"ref:1234": "tech", "ref:1235": "personal"}
 
     def test_memories_only_with_empty_facts(self):
@@ -1374,23 +1371,8 @@ TOPICS:
 
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "Just a memory" in memories
-        assert facts == []
+        assert facts == "[]"
         assert topics == {}
-
-    def test_malformed_facts_json(self):
-        output = """MEMORIES:
-- A memory (2026-04-08, ref:1)
-
-FACTS:
-not valid json
-
-TOPICS:
-{"ref:1": "tech"}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert "A memory" in memories
-        assert facts == []
-        assert topics == {"ref:1": "tech"}
 
     def test_malformed_topics_json(self):
         output = """MEMORIES:
@@ -1403,7 +1385,7 @@ TOPICS:
 broken json"""
 
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 1
+        assert json.loads(facts)[0]["object"] == "python"
         assert topics == {}
 
     def test_missing_facts_section(self):
@@ -1415,7 +1397,7 @@ TOPICS:
 
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "A memory" in memories
-        assert facts == []
+        assert facts == ""
         assert topics == {"ref:1": "tech"}
 
     def test_missing_topics_section(self):
@@ -1427,148 +1409,36 @@ FACTS:
 
         memories, facts, topics, _playbooks = _parse_structured_extraction(output)
         assert "A memory" in memories
-        assert len(facts) == 1
+        assert json.loads(facts)[0]["object"] == "python"
         assert topics == {}
 
-    def test_facts_with_invalid_entries_filtered(self):
-        """Facts missing required fields are filtered out."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
+    def test_a_marker_missing_in_front_of_the_memories(self):
+        output = "- A memory (ref:1)\n\nFACTS:\n[]\n\nTOPICS:\n{}"
+        memories, facts, _topics, _playbooks = _parse_structured_extraction(output)
+        assert memories == "- A memory (ref:1)"
+        assert facts == "[]"
 
-FACTS:
-[{"subject": "carol", "predicate": "knows", "object": "python"}, {"bad": "entry"}, "not a dict"]
+    def test_an_empty_section_does_not_take_the_next_one(self):
+        output = "MEMORIES:\n\nFACTS:\n\nTOPICS:\n{}"
+        memories, facts, _topics, _playbooks = _parse_structured_extraction(output)
+        assert memories == ""
+        assert facts == ""
 
-TOPICS:
-{}"""
+    def test_sections_in_another_order(self):
+        output = "FACTS:\n[1]\n\nMEMORIES:\n- A memory (ref:1)"
+        memories, facts, _topics, _playbooks = _parse_structured_extraction(output)
+        assert memories == "- A memory (ref:1)"
+        assert facts == "[1]"
 
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 1
-        assert facts[0]["subject"] == "carol"
-
-    def test_multiple_facts(self):
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[
-  {"subject": "carol", "predicate": "works_at", "object": "acme"},
-  {"subject": "carol", "predicate": "knows", "object": "python"},
-  {"subject": "istota", "predicate": "uses_tech", "object": "svelte"}
-]
-
-TOPICS:
-{"ref:1": "work"}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 3
-
-    def test_freeform_predicates_accepted(self):
-        """Facts with freeform predicates are accepted (not filtered)."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[
-  {"subject": "carol", "predicate": "knows", "object": "python"},
-  {"subject": "carol", "predicate": "allergic_to", "object": "sesame seeds"},
-  {"subject": "carol", "predicate": "favorite_color", "object": "blue"}
-]
-
-TOPICS:
-{}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 3
-        predicates = {f["predicate"] for f in facts}
-        assert predicates == {"knows", "allergic_to", "favorite_color"}
-
-    def test_empty_subject_filtered(self):
-        """Facts with empty subject are dropped."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[{"subject": "", "predicate": "knows", "object": "python"}]
-
-TOPICS:
-{}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert facts == []
-
-    def test_empty_object_filtered(self):
-        """Facts with whitespace-only object are dropped."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[{"subject": "carol", "predicate": "works_at", "object": "   "}]
-
-TOPICS:
-{}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert facts == []
-
-    def test_fact_values_normalized(self):
-        """Fact subject, predicate, and object are normalized to lowercase."""
-        output = """MEMORIES:
-- Memory (2026-04-08, ref:1)
-
-FACTS:
-[{"subject": "Carol", "predicate": "Works_At", "object": "Acme Corp"}]
-
-TOPICS:
-{}"""
-
-        memories, facts, topics, _playbooks = _parse_structured_extraction(output)
-        assert len(facts) == 1
-        assert facts[0]["subject"] == "carol"
-        assert facts[0]["predicate"] == "works_at"
-        assert facts[0]["object"] == "acme corp"
-
-
-class TestValidateFact:
-    def test_rejects_overly_long_object(self):
-        """Objects longer than 100 chars are rejected (item 4)."""
-        long_obj = "x" * 101
-        assert not _validate_fact({"subject": "carol", "predicate": "decided", "object": long_obj})
-
-    def test_accepts_object_at_length_limit(self):
-        """Objects up to 100 chars are still accepted."""
-        obj_at_limit = "x" * 100
-        assert _validate_fact({"subject": "carol", "predicate": "decided", "object": obj_at_limit})
-
-    def test_valid_fact_passes(self):
-        assert _validate_fact({"subject": "carol", "predicate": "knows", "object": "python"})
-
-    def test_missing_field_fails(self):
-        assert not _validate_fact({"subject": "carol", "predicate": "knows"})
-
-    def test_freeform_predicate_accepted(self):
-        """Freeform predicates are accepted — validation only checks non-empty."""
-        assert _validate_fact({"subject": "carol", "predicate": "likes", "object": "cats"})
-        assert _validate_fact({"subject": "carol", "predicate": "allergic_to", "object": "sesame seeds"})
-        assert _validate_fact({"subject": "carol", "predicate": "speaks", "object": "portuguese"})
-        assert _validate_fact({"subject": "carol", "predicate": "enjoys", "object": "hiking"})
-
-    def test_empty_subject_fails(self):
-        assert not _validate_fact({"subject": "", "predicate": "knows", "object": "python"})
-
-    def test_empty_predicate_fails(self):
-        assert not _validate_fact({"subject": "carol", "predicate": "", "object": "python"})
-
-    def test_whitespace_predicate_fails(self):
-        assert not _validate_fact({"subject": "carol", "predicate": "   ", "object": "python"})
-
-    def test_whitespace_object_fails(self):
-        assert not _validate_fact({"subject": "carol", "predicate": "knows", "object": "   "})
-
-    def test_not_a_dict_fails(self):
-        assert not _validate_fact("not a dict")
-
-    def test_predicate_case_insensitive(self):
-        assert _validate_fact({"subject": "carol", "predicate": "Works_At", "object": "acme"})
+    def test_fenced_topics_and_playbooks(self):
+        output = (
+            "MEMORIES:\n- A memory (ref:1)\n\n"
+            'TOPICS:\n```json\n{"ref:1": "tech"}\n```\n\n'
+            'PLAYBOOKS:\n```\n[{"title": "Open a PR", "steps": "1. clone"}]\n```'
+        )
+        _memories, _facts, topics, playbooks = _parse_structured_extraction(output)
+        assert topics == {"ref:1": "tech"}
+        assert [p["title"] for p in playbooks] == ["Open a PR"]
 
 
 class TestTopicsPerChunk:
@@ -2358,6 +2228,165 @@ class TestARunThatPaidForTheModelIsRecorded:
 
         assert mock_process.call_count == 1
         assert last_run != seeded
+
+
+class TestANightsOutputSurvives:
+    """#1634 item 8: no section of the extraction depends on another, and one
+    bad fact costs no other."""
+
+    GOOD = [
+        {"subject": "alice", "predicate": "owns", "object": "red bicycle"},
+        {"subject": "alice", "predicate": "speaks", "object": "portuguese"},
+    ]
+
+    def _run(self, mock_run, config, conn, output):
+        t = _completed(conn, "alice", "I bought a red bicycle")
+        mock_run.return_value = (True, output)
+        wrote = process_user_sleep_cycle(config, conn, "alice")
+        return t, wrote
+
+    def _objects(self, conn):
+        return {r[0] for r in conn.execute("SELECT object FROM knowledge_facts")}
+
+    def _dated_files(self, config):
+        return list((config.workspace_path / "Users" / "alice").glob("memories/*.md"))
+
+    def _refuse_the_dated_file(self, config, tmp_path):
+        memories = config.workspace_path / "Users" / "alice" / "memories"
+        memories.mkdir(parents=True)
+        victim = tmp_path / "victim"
+        victim.write_text("keep")
+        (memories / (_window_date_str(24, ZoneInfo("UTC")) + ".md")).symlink_to(victim)
+        return victim
+
+    @pytest.mark.parametrize("memories", [
+        "MEMORIES:\n",
+        f"MEMORIES:\n{NO_NEW_MEMORIES}\n",
+        "MEMORIES:\nNothing else happened today.\n",
+        f"{NO_NEW_MEMORIES}\n",
+        "",
+    ])
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_facts_without_memories_are_stored(self, mock_run, mount_config, db_path, memories):
+        output = f"{memories}\nFACTS:\n{json.dumps(self.GOOD)}\n\nTOPICS:\n{{}}"
+        with db.get_db(db_path) as conn:
+            t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+            assert db.get_sleep_cycle_last_run(conn, "alice")[1] == t
+        assert wrote is False
+        assert self._dated_files(mount_config) == []
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_fenced_facts_are_stored(self, mock_run, mount_config, db_path):
+        output = (
+            "MEMORIES:\n- Alice rode to the river\n\n"
+            f"FACTS:\n```json\n{json.dumps(self.GOOD)}\n```\n\nTOPICS:\n{{}}"
+        )
+        with db.get_db(db_path) as conn:
+            _t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+        assert wrote is True
+
+    @pytest.mark.parametrize("bad", [
+        {"subject": 7, "predicate": "owns", "object": "kayak"},
+        {"subject": "alice", "predicate": ["owns"], "object": "kayak"},
+        {"subject": "alice", "predicate": "owns", "object": {"name": "kayak"}},
+        # Passes every check of its shape, and fails when SQLite encodes it.
+        {"subject": "alice", "predicate": "owns", "object": "kayak \ud800"},
+    ])
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_one_bad_fact_costs_nothing_else(self, mock_run, mount_config, db_path, bad):
+        facts = [self.GOOD[0], bad, self.GOOD[1]]
+        output = (
+            "MEMORIES:\n- Alice rode to the river\n\n"
+            f"FACTS:\n{json.dumps(facts)}\n\nTOPICS:\n{{}}"
+        )
+        with db.get_db(db_path) as conn:
+            t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+            assert db.get_sleep_cycle_last_run(conn, "alice")[1] == t
+        assert wrote is True
+        assert len(self._dated_files(mount_config)) == 1
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_fact_with_a_date_that_is_not_text_is_stored_without_it(
+        self, mock_run, mount_config, db_path,
+    ):
+        facts = [{**self.GOOD[0], "valid_from": 20261201, "valid_until": ["soon"]}, self.GOOD[1]]
+        output = f"MEMORIES:\n- Alice rode to the river\n\nFACTS:\n{json.dumps(facts)}"
+        with db.get_db(db_path) as conn:
+            self._run(mock_run, mount_config, conn, output)
+            rows = conn.execute(
+                "SELECT object, valid_from, valid_until FROM knowledge_facts ORDER BY id"
+            ).fetchall()
+        assert [tuple(r) for r in rows] == [
+            ("red bicycle", None, None), ("portuguese", None, None),
+        ]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_refused_dated_file_keeps_the_facts_and_the_watermark(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        victim = self._refuse_the_dated_file(mount_config, tmp_path)
+        output = (
+            "MEMORIES:\n- Alice rode to the river\n\n"
+            f"FACTS:\n{json.dumps(self.GOOD)}\n\nTOPICS:\n{{}}"
+        )
+        with db.get_db(db_path) as conn:
+            _t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+            last_run, last_task = db.get_sleep_cycle_last_run(conn, "alice")
+            assert last_run is not None and last_task is None
+            # The same tasks are read again, and confirm what is there.
+            assert process_user_sleep_cycle(mount_config, conn, "alice") is False
+            assert conn.execute("SELECT COUNT(*) FROM knowledge_facts").fetchone()[0] == 2
+        assert wrote is False
+        assert victim.read_text() == "keep"
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_facts_need_no_workspace(self, mock_run, mount_config, db_path):
+        mount_config.workspace_path = None
+        output = (
+            "MEMORIES:\n- Alice rode to the river\n\n"
+            f"FACTS:\n{json.dumps(self.GOOD)}\n\nTOPICS:\n{{}}"
+        )
+        with db.get_db(db_path) as conn:
+            t, wrote = self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle", "portuguese"}
+            assert db.get_sleep_cycle_last_run(conn, "alice")[1] == t
+        assert wrote is False
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_unreadable_facts_are_logged_without_their_text(
+        self, mock_run, mount_config, db_path, caplog,
+    ):
+        output = "MEMORIES:\n- Alice rode to the river\n\nFACTS:\nalice owns a red bicycle"
+        with db.get_db(db_path) as conn, caplog.at_level(logging.DEBUG, "istota"):
+            _t, wrote = self._run(mock_run, mount_config, conn, output)
+        assert wrote is True
+        warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("alice" in m and "24 chars" in m for m in warned), warned
+        assert "bicycle" not in caplog.text
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_rejected_and_failed_facts_are_counted_without_their_text(
+        self, mock_run, mount_config, db_path, caplog,
+    ):
+        facts = [
+            self.GOOD[0],
+            {"subject": "alice", "predicate": "owns"},
+            {"subject": "alice", "predicate": "owns", "object": 4},
+            {"op": "kayak", "subject": "alice", "predicate": "owns", "object": "kayak"},
+            {"subject": "alice", "predicate": "owns", "object": "kayak \ud800"},
+        ]
+        output = f"MEMORIES:\nkayak and bicycle\n\nFACTS:\n{json.dumps(facts)}"
+        with db.get_db(db_path) as conn, caplog.at_level(logging.DEBUG, "istota"):
+            self._run(mock_run, mount_config, conn, output)
+            assert self._objects(conn) == {"red bicycle"}
+        warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("3 fact entries rejected" in m for m in warned), warned
+        assert any("UnicodeEncodeError" in m for m in warned), warned
+        assert "kayak" not in caplog.text and "bicycle" not in caplog.text
 
 
 def _set_completed_at(conn, task_id, when: datetime):

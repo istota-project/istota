@@ -129,7 +129,7 @@ _PINNED_REFUSED = frozenset(
     {"remove", "replace", "remove_heading", "remove_subheading"}
 )
 
-# Mirrors knowledge_graph.MAX_FACT_OBJECT_CHARS. Duplicated here to keep the
+# Mirrors fact_ops.MAX_FACT_OBJECT_CHARS. Duplicated here to keep the
 # ops module independent of the DB module on import.
 _MAX_FACT_OBJECT_CHARS = 100
 

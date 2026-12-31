@@ -78,6 +78,8 @@ Once a night, a model reads what you and the bot said and writes down what looks
 
 The model is the one of the install's main [brain](models.md), in the `general` role unless set otherwise. It has no tools. The pass is skipped while that model is not available, without a fallback to another one.
 
+Each of these is written for itself. A day with facts and nothing else gets no dated file, and one fact that cannot be read does not hold back the others.
+
 A fact is changed without asking: a new employer, home or role ends the old one.
 
 With [`curate_user_memory`](configuration/memory-and-skills.md#sleep_cycle), which is off by default, a second call then changes `USER.md` itself. It gets `USER.md`, the dated memories of the last three days, your facts, and the names of your skill overlays. It can add, rewrite and remove list items, add sections and remove whole ones. A line in your log channel says how many items it added and removed. Rewritten items and removed sections are not counted there.

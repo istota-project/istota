@@ -20,6 +20,7 @@ from ..mail.support import addresses_speaking_as, own_addresses
 from ..rooms.scopes import in_job_mail_posture, turn_author
 from istota.transport.registry import PERSON_SOURCE_TYPES
 from istota.usage.telemetry import SYSTEM_USER_ID
+from ..lib.llm_json import strip_fences
 from ..storage import (
     _get_mount_path,
     create_file_if_absent,
@@ -40,6 +41,7 @@ from ..storage import (
     workspace_mount_problem,
     validate_conversation_token,
 )
+from .fact_ops import FactOpsReport, apply_fact_ops, parse_fact_ops
 
 logger = logging.getLogger("istota.sleep_cycle")
 
@@ -88,10 +90,9 @@ SUGGESTED_PREDICATES = {
     "born_in": "birth city/country (biographical)",
 }
 
-# Hard cap on object length. Long objects make near matches unreliable and
-# crowd out other prompt context when current facts are loaded back in.
-# Matches the prompt instruction ("under 10 words / 100 chars").
-MAX_FACT_OBJECT_CHARS = 100
+# Rejected fact entries in one night from which the count is a WARNING: the
+# model is then answering in a shape we do not read.
+_MANY_FACT_REJECTS = 3
 
 # Sentinel output from Claude indicating nothing worth saving
 NO_NEW_MEMORIES = "NO_NEW_MEMORIES"
@@ -995,111 +996,59 @@ If you cannot produce the structured sections, output only the bullet points (th
 Do not include any preamble or explanation outside these sections."""
 
 
-def _validate_fact(fact: dict) -> bool:
-    """Validate an extracted fact has required fields with non-empty values.
-
-    Predicates are freeform — any non-empty string is accepted. The knowledge
-    graph handles unknown predicates as multi-valued by default.
-
-    Object length is capped at MAX_FACT_OBJECT_CHARS — long sentences in the
-    object slot make near matches unreliable and crowd out other prompt content.
-    """
-    if not isinstance(fact, dict):
-        return False
-    if not all(k in fact for k in ("subject", "predicate", "object")):
-        return False
-    if not fact["subject"].strip() or not fact["predicate"].strip() or not fact["object"].strip():
-        return False
-    if len(fact["object"].strip()) > MAX_FACT_OBJECT_CHARS:
-        return False
-    return True
-
-
-def _normalize_fact(fact: dict) -> dict:
-    """Normalize fact values to lowercase/stripped. Preserves source_ref when it
-    parses as a positive int."""
-    fact["subject"] = fact["subject"].strip().lower()
-    fact["predicate"] = fact["predicate"].strip().lower()
-    fact["object"] = fact["object"].strip().lower()
-    if "source_ref" in fact:
-        try:
-            ref = int(fact["source_ref"])
-            fact["source_ref"] = ref if ref > 0 else None
-        except (TypeError, ValueError):
-            fact["source_ref"] = None
-    return fact
+_SECTION_NAMES = ("MEMORIES", "FACTS", "TOPICS", "PLAYBOOKS")
 
 
 def _parse_structured_extraction(
     output: str,
-) -> tuple[str, list[dict], dict[str, str], list[dict]]:
-    """Parse structured extraction output into components.
+) -> tuple[str, str, dict[str, str], list[dict]]:
+    """Split the extraction output into its sections.
 
-    Returns (memories_text, facts_list, topics_dict, playbooks_list).
-    Falls back gracefully: if structured sections are missing, treats entire
-    output as memories with empty facts/topics/playbooks. A missing or
-    malformed PLAYBOOKS section yields an empty list (the feature is opt-in;
-    older outputs simply have no PLAYBOOKS marker).
+    Returns (memories_text, facts_text, topics_dict, playbooks_list). The
+    facts are `parse_fact_ops`' to read. A missing or malformed section is
+    empty and costs no other: without a MEMORIES marker, the text in front of
+    the first marker is the memories.
     """
-    facts: list[dict] = []
-    topics: dict[str, str] = {}
-    playbooks: list[dict] = []
+    markers = {}
+    for name in _SECTION_NAMES:
+        match = re.search(rf"(?:^|\n){name}:\s*\n?", output)
+        if match:
+            markers[name] = match
+    starts = sorted(m.start() for m in markers.values())
 
-    # Section markers, in the order they appear in the prompt. Each section
-    # runs from its marker to the start of the next present marker (or EOF).
-    memories_match = re.search(r"(?:^|\n)MEMORIES:\s*\n?", output)
-    facts_match = re.search(r"(?:^|\n)FACTS:\s*\n?", output)
-    topics_match = re.search(r"(?:^|\n)TOPICS:\s*\n?", output)
-    playbooks_match = re.search(r"(?:^|\n)PLAYBOOKS:\s*\n?", output)
+    def section(name: str) -> str:
+        match = markers.get(name)
+        if match is None:
+            return ""
+        end = next((s for s in starts if s > match.start()), len(output))
+        return output[match.end():end].strip()
 
-    if not memories_match:
-        # No structured format — treat entire output as memories
-        return output.strip(), facts, topics, playbooks
+    if "MEMORIES" in markers:
+        memories = section("MEMORIES")
+    else:
+        memories = output[:starts[0] if starts else len(output)].strip()
 
-    def _section_end(after_pos: int) -> int:
-        """First marker start strictly after ``after_pos``, else EOF."""
-        starts = [
-            m.start()
-            for m in (facts_match, topics_match, playbooks_match)
-            if m and m.start() > after_pos
-        ]
-        return min(starts) if starts else len(output)
+    topics = _section_json("TOPICS", section("TOPICS"))
+    playbooks = _section_json("PLAYBOOKS", section("PLAYBOOKS"))
+    return (
+        memories,
+        section("FACTS"),
+        {k: v for k, v in topics.items() if isinstance(v, str)}
+        if isinstance(topics, dict) else {},
+        [p for p in playbooks if _validate_playbook(p)]
+        if isinstance(playbooks, list) else [],
+    )
 
-    # Memories: from MEMORIES: to the next section.
-    mem_start = memories_match.end()
-    memories_text = output[mem_start:_section_end(mem_start)].strip()
 
-    # Facts JSON.
-    if facts_match:
-        facts_raw = output[facts_match.end():_section_end(facts_match.end())].strip()
-        try:
-            parsed = json.loads(facts_raw)
-            if isinstance(parsed, list):
-                facts = [_normalize_fact(f) for f in parsed if _validate_fact(f)]
-        except (json.JSONDecodeError, ValueError):
-            logger.debug("Failed to parse FACTS section: %s", facts_raw[:200])
-
-    # Topics JSON.
-    if topics_match:
-        topics_raw = output[topics_match.end():_section_end(topics_match.end())].strip()
-        try:
-            parsed = json.loads(topics_raw)
-            if isinstance(parsed, dict):
-                topics = {k: v for k, v in parsed.items() if isinstance(v, str)}
-        except (json.JSONDecodeError, ValueError):
-            logger.debug("Failed to parse TOPICS section: %s", topics_raw[:200])
-
-    # Playbooks JSON.
-    if playbooks_match:
-        pb_raw = output[playbooks_match.end():_section_end(playbooks_match.end())].strip()
-        try:
-            parsed = json.loads(pb_raw)
-            if isinstance(parsed, list):
-                playbooks = [p for p in parsed if _validate_playbook(p)]
-        except (json.JSONDecodeError, ValueError):
-            logger.debug("Failed to parse PLAYBOOKS section: %s", pb_raw[:200])
-
-    return memories_text, facts, topics, playbooks
+def _section_json(name: str, raw: str) -> object:
+    """The value a JSON section holds, or None."""
+    if not raw:
+        return None
+    try:
+        return json.loads(strip_fences(raw))
+    except (ValueError, RecursionError):
+        logger.debug("Failed to parse the %s section (%d chars)", name, len(raw))
+        return None
 
 
 def _validate_playbook(pb: dict) -> bool:
@@ -1118,6 +1067,9 @@ def process_user_sleep_cycle(
 ) -> bool:
     """
     Run the sleep cycle for one user: gather data, extract memories, write file.
+
+    No section of the extraction waits for another: facts and playbooks are
+    stored on a night without a dated file too.
 
     Returns True if a memory file was written.
     """
@@ -1200,150 +1152,39 @@ def process_user_sleep_cycle(
             db.record_sleep_cycle_run(conn, user_id)
         return False
 
-    # Check for sentinel
-    if output == NO_NEW_MEMORIES:
-        logger.info("Sleep cycle for %s: no new memories to save", user_id)
-        # Still update state so we don't reprocess these tasks
-        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
-        return False
-
-    # Parse structured output (memories + facts + topics + playbooks)
-    memories_text, extracted_facts, extracted_topics, extracted_playbooks = (
+    memories_text, facts_text, extracted_topics, extracted_playbooks = (
         _parse_structured_extraction(output)
     )
+    memories_text = _usable_memories(user_id, memories_text)
+    fact_ops, fact_rejects = parse_fact_ops(facts_text)
 
-    if not memories_text or memories_text == NO_NEW_MEMORIES:
-        logger.info("Sleep cycle for %s: no memories after parsing", user_id)
-        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
-        return False
-
-    # Sanity check: real memory output is a list of `- ...` bullets. When the
-    # model narrates its process instead ("Memory extraction complete..."),
-    # the output passes the empty/sentinel checks but contains no bullets.
-    # Treat that as malformed: don't write the file, don't insert facts, do
-    # advance state so we don't reprocess the same window forever.
-    if not _has_bullet_points(memories_text):
-        logger.warning(
-            "Sleep cycle for %s: extraction output had no bullet points "
-            "(treating as malformed). First 200 chars: %r",
-            user_id, memories_text[:200],
-        )
-        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
-        return False
-
-    # Write dated memory file (only the human-readable memories)
-    if not config.has_workspace:
-        logger.warning("Sleep cycle requires mount mode, skipping file write for %s", user_id)
-        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
-        return False
-
-    context_dir = _get_mount_path(config, get_user_memories_path(user_id))
-    context_fd = _user_dir_for_write(config, user_id, context_dir)
     # A refused write after a paid extraction is still tonight's run: with no
     # stamp the user is due again on the next tick (ISSUE-1078). The watermark
-    # stays, so nothing here is marked read.
-    if context_fd is None:
-        db.record_sleep_cycle_run(conn, user_id)
-        return False
+    # stays, so the tasks can be read again.
+    write_refused = False
+    dated_file: tuple[Path, str] | None = None
+    if memories_text and not config.has_workspace:
+        logger.warning("Sleep cycle requires mount mode, skipping file write for %s", user_id)
+    elif memories_text:
+        dated_file = _write_dated_file(config, user_id, date_str, memories_text)
+        write_refused = dated_file is None
+    elif not fact_ops and not extracted_playbooks:
+        logger.info("Sleep cycle for %s: nothing new to save", user_id)
 
-    memory_file = context_dir / f"{date_str}.md"
-    # Append when the day's file already exists rather than replacing it. Two
-    # runs can now land on the same date — the first post-fix run collides with
-    # the last pre-fix one, and a catch-up run collides with the next scheduled
-    # one — and `gather_day_data` is bounded by `after_task_id`, so the later
-    # run holds only the tasks the earlier one didn't. A truncating write
-    # therefore loses a day of memories outright, and `index_file` replaces the
-    # chunks for the path, so it would go from recall too (ISSUE-470).
-    try:
-        file_text = _append_dated_memory(context_fd, memory_file.name, memories_text)
-    finally:
-        os.close(context_fd)
-    if file_text is None:
-        db.record_sleep_cycle_run(conn, user_id)
-        return False
-    logger.info("Wrote dated memory file for %s: %s (%d chars)", user_id, memory_file.name, len(file_text))
-
-    # Insert extracted facts into knowledge graph (non-critical). While we're
-    # here, record each episodic fact's effective close date keyed by its
-    # source task ref, so the dated-memory chunks it came from can self-suppress
-    # once the episode is over (ISSUE-109 #2). The window is read from the
-    # stored fact, so lever-1 auto-stamping and a fact the graph already held
-    # both count (ISSUE-1112).
+    # Ahead of the index, which takes each chunk's episode end from the facts.
+    report = FactOpsReport()
     episodic_windows: dict[str, str] = {}
-    # A ref with any fact that sets no window is not wholly episodic, so its
-    # chunk keeps standing whatever its other facts say.
-    standing_refs: set[str] = set()
-    if extracted_facts:
-        try:
-            from .knowledge_graph import ensure_table, write_fact
-            ensure_table(conn)
-            inserted = 0
-            for fact in extracted_facts:
-                write = write_fact(
-                    conn, user_id,
-                    subject=fact["subject"],
-                    predicate=fact["predicate"],
-                    object_val=fact["object"],
-                    valid_from=fact.get("valid_from"),
-                    valid_until=fact.get("valid_until"),
-                    source_task_id=fact.get("source_ref"),
-                    source_type="extracted",
-                )
-                if write.outcome == "inserted":
-                    inserted += 1
-                ref = fact.get("source_ref")
-                if not ref:
-                    continue
-                key = f"ref:{ref}"
-                window = _episode_window(conn, fact, write.fact_id)
-                if window is None:
-                    standing_refs.add(key)
-                    continue
-                prev = episodic_windows.get(key)
-                # Keep the latest close date per ref so a task's
-                # longest-lived episode governs its chunk.
-                if prev is None or window > prev:
-                    episodic_windows[key] = window
-            for key in standing_refs:
-                episodic_windows.pop(key, None)
-            if inserted:
-                logger.info("Inserted %d knowledge facts for %s", inserted, user_id)
-        except Exception as e:
-            logger.debug("Knowledge graph insertion failed for %s: %s", user_id, e)
+    try:
+        report = apply_fact_ops(conn, user_id, fact_ops)
+        episodic_windows = _episodic_windows(conn, report)
+    except Exception as e:
+        logger.warning("Storing facts failed for %s: %s", user_id, type(e).__name__)
+    _log_fact_ops(user_id, len(facts_text), fact_rejects, report)
 
-    # Index memory file for semantic search (non-critical). Per-chunk topics
-    # are derived from the bullets each chunk contains: each bullet's
-    # `ref:N` marker maps via `extracted_topics` to a topic, and the chunk
-    # inherits the topic of its first ref. Bullets without a ref leave the
-    # chunk's topic NULL — NULL-topic chunks are always returned in
-    # topic-filtered searches by design.
-    if config.memory_search.enabled and config.memory_search.auto_index_memory_files:
-        try:
-            from .search import (
-                chunk_text as _chunk_text,
-                index_file as _index_file,
-            )
-            # The file may carry an earlier run's bullets too, and index_file
-            # replaces every chunk for the path — so index what the file holds.
-            # Chunks whose refs aren't in this run's maps degrade to NULL topic
-            # and no episode window, which is the conservative default both
-            # helpers already document.
-            chunks = _chunk_text(file_text)
-            topic_per_chunk = (
-                _topics_per_chunk(chunks, extracted_topics)
-                if extracted_topics else None
-            )
-            valid_until_per_chunk = (
-                _windows_per_chunk(chunks, episodic_windows)
-                if episodic_windows else None
-            )
-            _index_file(
-                conn, user_id, str(memory_file), file_text, "memory_file",
-                topic_per_chunk=topic_per_chunk,
-                valid_until_per_chunk=valid_until_per_chunk,
-            )
-        except Exception as e:
-            logger.debug("Memory search indexing failed for %s: %s", memory_file.name, e)
+    if dated_file is not None:
+        _index_dated_file(
+            config, conn, user_id, *dated_file, extracted_topics, episodic_windows,
+        )
 
     # Write + index learned playbooks (Part B). Best-effort: a failure here
     # must not lose the memories/facts already persisted above.
@@ -1355,16 +1196,146 @@ def process_user_sleep_cycle(
         except Exception as e:
             logger.warning("Playbook processing failed for %s: %s", user_id, e)
 
-    db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
+    if write_refused:
+        db.record_sleep_cycle_run(conn, user_id)
+    else:
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
 
     # Curate USER.md if enabled
-    if sleep_config.curate_user_memory:
+    if dated_file is not None and sleep_config.curate_user_memory:
         try:
             curate_user_memory(config, user_id, conn=conn)
         except Exception as e:
             logger.error("USER.md curation failed for %s: %s", user_id, e)
 
-    return True
+    return dated_file is not None
+
+
+def _usable_memories(user_id: str, memories_text: str) -> str:
+    """The MEMORIES text, or "" when it holds nothing to write.
+
+    Real memory output is a list of `- ...` bullets. A model that narrates its
+    process instead ("Memory extraction complete...") wrote none.
+    """
+    if not memories_text or memories_text == NO_NEW_MEMORIES:
+        return ""
+    if not _has_bullet_points(memories_text):
+        logger.warning(
+            "Sleep cycle for %s: the memories had no bullet points "
+            "(%d chars, treated as none)",
+            user_id, len(memories_text),
+        )
+        return ""
+    return memories_text
+
+
+def _write_dated_file(
+    config: Config, user_id: str, date_str: str, memories_text: str,
+) -> tuple[Path, str] | None:
+    """The dated file's path and full text after the write, or None if refused.
+
+    Appends when the day's file already exists rather than replacing it. Two
+    runs can land on the same date (a catch-up run and the next scheduled one)
+    and `gather_day_data` is bounded by the watermark, so the later run holds
+    only the tasks the earlier one didn't. A truncating write would lose a day
+    of memories outright, and `index_file` replaces the chunks for the path, so
+    it would go from recall too (ISSUE-470).
+    """
+    context_dir = _get_mount_path(config, get_user_memories_path(user_id))
+    context_fd = _user_dir_for_write(config, user_id, context_dir)
+    if context_fd is None:
+        return None
+    memory_file = context_dir / f"{date_str}.md"
+    try:
+        file_text = _append_dated_memory(context_fd, memory_file.name, memories_text)
+    finally:
+        os.close(context_fd)
+    if file_text is None:
+        return None
+    logger.info(
+        "Wrote dated memory file for %s: %s (%d chars)", user_id, memory_file.name, len(file_text),
+    )
+    return memory_file, file_text
+
+
+def _episodic_windows(
+    conn: "db.sqlite3.Connection", report: FactOpsReport,
+) -> dict[str, str]:
+    """`ref:N` → the day that task's facts are over, for `_windows_per_chunk`.
+
+    Lets a dated-memory chunk self-suppress once its episode is over
+    (ISSUE-109 #2). The day is read from the stored fact, so a default end and
+    a fact the graph already held both count (ISSUE-1112). The latest one
+    governs a task, and a task with any fact that sets none is left out: it is
+    not wholly episodic.
+    """
+    windows: dict[str, str] = {}
+    unstored = report.failed + [reject["entry"] for reject in report.rejected]
+    standing = {op["source_ref"] for op in unstored}
+    for op, write in report.applied:
+        ref = op["source_ref"]
+        window = _episode_window(conn, op, write.fact_id)
+        if window is None:
+            standing.add(ref)
+        elif ref and window > windows.get(ref, ""):
+            windows[ref] = window
+    return {f"ref:{ref}": day for ref, day in windows.items() if ref not in standing}
+
+
+def _log_fact_ops(
+    user_id: str, facts_chars: int, parse_rejects: list[dict], report: FactOpsReport,
+) -> None:
+    """Count what became of the night's fact entries, without their text."""
+    inserted = sum(1 for _op, write in report.applied if write.outcome == "inserted")
+    if inserted:
+        logger.info("Inserted %d knowledge facts for %s", inserted, user_id)
+    reasons = [r["reason"] for r in parse_rejects + report.rejected]
+    if "unreadable" in reasons:
+        logger.warning(
+            "Sleep cycle for %s: the FACTS section could not be read (%d chars)",
+            user_id, facts_chars,
+        )
+    elif reasons:
+        logger.log(
+            logging.WARNING if len(reasons) >= _MANY_FACT_REJECTS else logging.INFO,
+            "Sleep cycle for %s: %d fact entries rejected (%s)",
+            user_id, len(reasons),
+            ", ".join(f"{r}={reasons.count(r)}" for r in sorted(set(reasons))),
+        )
+
+
+def _index_dated_file(
+    config: Config,
+    conn: "db.sqlite3.Connection",
+    user_id: str,
+    memory_file: Path,
+    file_text: str,
+    topics: dict[str, str],
+    episodic_windows: dict[str, str],
+) -> None:
+    """Index the dated file for search. Best-effort.
+
+    Each chunk takes the topic of its first `ref:N` that has one, and the
+    episode end of its refs. The file may carry an earlier run's bullets too,
+    and `index_file` replaces every chunk for the path, so the whole file is
+    indexed: chunks whose refs aren't in this run's maps get neither, and stay
+    in every search.
+    """
+    if not (config.memory_search.enabled and config.memory_search.auto_index_memory_files):
+        return
+    try:
+        from .search import chunk_text, index_file
+
+        chunks = chunk_text(file_text)
+        index_file(
+            conn, user_id, str(memory_file), file_text, "memory_file",
+            topic_per_chunk=_topics_per_chunk(chunks, topics) if topics else None,
+            valid_until_per_chunk=(
+                _windows_per_chunk(chunks, episodic_windows) if episodic_windows else None
+            ),
+        )
+    except Exception as e:
+        logger.debug("Memory search indexing failed for %s: %s", memory_file.name, e)
 
 
 def _load_kg_facts_text(
