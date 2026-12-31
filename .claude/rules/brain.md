@@ -71,6 +71,8 @@ Defaults live in `[brain.claude_code]` and `[brain.native]` `model` / `effort`. 
 | `images` | `(path, media_type, display_name)`, never bytes, from `executor.prepare_image_attachments`. |
 | `is_fallback` | Set only by `executor._run_fallback`; goes to the session-log header (ISSUE-378). |
 | `max_turns` | A per-request turn cap, set for an assignment wake (`per_wake_turns`). `NativeBrain._max_turns` runs `min(config.max_turns, max_turns)` everywhere it read the configured cap; ClaudeCodeBrain ignores it. `None` leaves the brain's cap. |
+| `tool_observer` | A `ToolObserver` (`called`, `returned`): the task's outbound checkpoint (sandbox.md). Native reports from the assistant message and each `ToolResultMessage`, the CLI from its raw stream lines ahead of `parse_stream_line`, so that the calls of a step come before their results. It survives the failover's `dataclasses.replace`, and what it raises is caught. |
+| `outbound_socket` | That checkpoint's socket, for native's WebFetch; the CLI's is in the harness's policy file. |
 
 Also `cwd`, `timeout_seconds`, `streaming`, `result_file`.
 
@@ -282,7 +284,8 @@ One `python -m istota.sandbox.tool_server` per attempt via `build_bwrap_cmd(...,
 - `_ip_is_public` on every resolved IP of every hop, fail closed; connection pinned to the validated IP (Host + SNI); manual redirects; no https->http unless `allow_http`.
 - A hop that `WebFetchPolicy.vpn` (a `VpnRoute`) gives a `Way` goes through the VPN's proxy, its IPv4 addresses sharing the time left, or fails with `could not reach <host> through the VPN`, or `through the VPN exit <name>` for a host with an exit of its own, unless the VPN is suspended with `when_down = "direct"`, when it goes out directly (`sandbox.md`, `vpn_transport`). `web_fetch_policy_for_task` fills it from `config.vpn.route("web_fetch")`: `harness_web_fetch_policy` passes it for the CLI, and `BrainRequest.vpn` carries it for native, which holds only the brain's config. `_web_fetch_mcp`'s policy file writes every field, the route's exits included.
 - `WebFetchPolicy.own_hosts` (`webui.origin.own_hosts(config)`) is refused by name on every hop, before a port, an allowlist or an approval is looked at and before anything resolves. It crosses as `vpn` does: `BrainRequest.own_hosts` for native, the policy file for the CLI.
-- Caps on bytes, chars, redirects, time; honours abort.
+- Every hop asks the outbound checkpoint after `_validate_url` and before it resolves (`WebFetchPolicy.outbound_socket`; sandbox.md), a redirect with `redirect=True`. The policy's own refusals are reported as refusals and not asked.
+- Caps on bytes, chars, redirects, time; honours abort. Time spent on the checkpoint is added to the deadline.
 - Output framed `[UNTRUSTED WEB CONTENT …]` with a bounded `Fetched:` header (see `lib/untrusted.py`, `.claude/rules/leaf-modules.md`). The executor folds `untrusted_input` into eager skills when the daemon-side WebFetch is on and not withheld (`_native_web_fetch_enabled`), on either brain.
 - **Per task**: `web_fetch_policy_for_task(cfg, egress_hosts, refusal_log=, subject=)` narrows the configured policy to `Reach.egress_hosts` (`.claude/rules/sandbox.md`, "The egress decision"). Native builds it from `BrainRequest.egress_hosts` in `_web_fetch_policy(req)`, and the harness from `HarnessSpec.web_fetch`. The refusal is `egress_not_approved: <host> ...`, bounded by `_header_scalar`, because a redirect's host sits outside any fence, and ends with `WebFetchPolicy.refusal_advice` (`lib/egress_log.refusal_advice`).
 - Residual: GET exfiltration (as `browse`). `require_url_provenance` corpus is `_extract_urls(req.prompt)` only, never tool output.

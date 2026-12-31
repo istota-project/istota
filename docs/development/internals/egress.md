@@ -24,6 +24,7 @@ A task that can read private data and also fetch an arbitrary URL can be made to
 | The approval link | `rooms/job_approval_links.py` |
 | Requests for a user's own chats, and an admin's decision | `rooms/network_requests.py`, `rooms/network_decisions.py` |
 | Asking from a chat | `skills/network_access/` |
+| The record of what was sent, and the question before each send | `outbound/` |
 | Connections of the broker | `credentials/broker/intercept.py` |
 | The pages' routes | `webui/egress_routes.py`, `webui/job_routes.py`, `webui/assignment_routes.py`, `webui/network_request_routes.py` |
 
@@ -165,6 +166,45 @@ A public job is the research posture applied to one job, approved or allowed by 
 ## Jobs that answer connected-account mail
 
 A job whose precheck is `email watch` on a connected account reads mail strangers wrote. Its prechecks run as the job's own limited task. Its prompt, in the correspondent posture (`mail_posture`, [`CRON.md`](../../reference/files/cron-md.md#mail)), keeps the job's egress decision unchanged and narrows what it holds instead: the withheld set is everything but the bot mailbox's correspondent allowance, plus `google_workspace` and the room's notes, and the email skill is bound to the message the precheck found. `Reach.mail_trigger` carries that message, `ISTOTA_MAIL_TRIGGER` puts it in the skill proxy's base env, and both the CLI and the `mail_account` and `gmail_token` channels refuse anything else with `posture_refused`. With `google_workspace` withheld, whether the job may read Gmail comes from a separate marker, `ISTOTA_MAIL_TRIGGER_GMAIL` (open egress or a `skill:google_workspace` grant), and the token it gets is narrowed to Gmail and never stored. Its mail follows the same `mail:` rule as any limited job. A job's own sends never write a thread grant. The user's own words are the only source of `own_send`, and a job has none.
+
+## The record of traffic
+
+Every sender asks one checkpoint before anything leaves and tells it afterwards how much went. It allows everything and records. What an admin sees of it is in [the reference](../../reference/sandbox.md#the-record-of-traffic).
+
+The senders keep their own transport, since a proxy for all of it would see a host and a number of bytes and neither the URL, the recipient nor the typed text.
+
+| Module in `outbound/` | Holds |
+|---|---|
+| `client.py` | The sender's side: `Outgoing`, `Verdict`, `Client`. Standard library only, since `istota_web` and every skill command import it |
+| `checkpoint.py` | The daemon's side, one `Checkpoint` for a task attempt, with its socket. `for_finished_task` is the one for mail that leaves after the attempt |
+| `origin.py` | Who named a destination, and whether a URL was given or composed |
+| `url_checks.py` | The checks on URLs and typed text. They only count |
+| `rules.py` | The rules that turn rows into findings |
+| `store.py` | The two tables: write, close, prune |
+| `report.py` | What the admin page reads, grouped in SQL |
+| `paths.py` | The paths, what each can count, and what is not covered. The page is drawn from it |
+| `lookups.py` | The audit hook that asks for skill commands |
+
+**Rules for a sender.** Run your own checks first; if they refuse, call `done(refused=True)` and do not ask. Call `ask` before anything leaves, the name lookup included. If the verdict is not allowed, do not send, and answer with your usual kind of refusal and the reason `outbound_refused`. Then call `done` with the byte counts you have, and leave out what you cannot count. `ask` has counted a composed URL and typed text already.
+
+Where each path asks:
+
+- **Programs.** `NetworkProxy`, after its own list and before it resolves the name. Bytes are counted before each send and reported at `stop()`, which ends the upstream connections, the broker's too. So nothing waits for a client.
+- **Broker.** `intercept._requests`, once for each request. A brokered CONNECT is asked about before its lookup, and that ask stands for its first request. A key in an authentication header that came from no placeholder and equals no value the user has for the site is `other_key`. The request is still sent, and the key leaves that function in no form.
+- **WebFetch.** `_fetch`, at every hop, on both brains.
+- **Browser.** `browser.admission.browser_request`, the one client of the container for tasks. The `browse` command also hands over the text of the page it read (`given_text`), so that a word from a page does not count as private.
+- **Mail.** `mail.send.deliver`, directly before the backend, for every recipient. If one is refused, the mail goes to none.
+- **Skill commands.** `istota.skills` installs a Python audit hook that asks at each name lookup, once for each host and process. After a refusal, every error envelope of the command has the reason `outbound_refused`. A skill plugin gets no socket and is not covered.
+
+**The socket** is in the daemon's temp directory and bound into no sandbox. A skill command gets its path as `ISTOTA_OUTBOUND_SOCKET`, which the package takes out of the environment before anything else runs.
+
+**Recording never decides.** With no socket, no answer within two seconds or an unreadable one, the client answers `client.ON_FAILURE`, which allows, and logs `outbound_checkpoint_unavailable` once for each process. A failure inside the checkpoint does the same and marks the path as incomplete for the task. A change that starts to refuse has to choose `ON_FAILURE` again for tasks with nobody present.
+
+The checkpoint keeps everything in memory and writes once, in `close()`, after the proxies have stopped. A daemon that is killed loses the rows of the attempts that were running. **No log line names a destination**, because a host name can carry data by itself.
+
+`tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. A policy that refuses is tested on every path, though nothing refuses yet.
+
+Limits, beside those in [About network access](../../explanation/network-access.md#looking-afterwards): a host contacted by a program with no trace in a call or a result counts as `model`. Marking a destination as expected on one path makes it known on all, also where a finding on another path is marked as real.
 
 ## Paths left open on purpose
 

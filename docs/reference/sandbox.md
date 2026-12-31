@@ -282,6 +282,75 @@ These fail in a task until you add their host to `extra_hosts`, or in one user's
 
 `gh` runs with `GH_TELEMETRY=0` and `DO_NOT_TRACK=1`, so it asks for no telemetry host. GitHub Enterprise Server needs no extra entry, since its API is on the same host.
 
+## The record of traffic
+
+Every way out of a task that Istota controls is recorded, whether or not the task is limited. An admin [reviews it](../how-to/operate/review-task-traffic.md) under Admin > Network access. The record stops nothing.
+
+| Way out | One contact is | Data counted |
+|---|---|---|
+| Programs | A connection through the proxy | Both ways, encrypted, with what the connection itself takes |
+| Programs with a stored credential | A request that the credential broker sends on | Both ways |
+| WebFetch | An address fetched, and each address it was sent on to | The addresses that the model wrote, and what came back |
+| Browser | A page opened, and text typed into one | The same, and the typed text |
+| Mail | One recipient | The size of the message |
+| Skill commands | A host looked up, once for each command | Nothing. It is shown as a dash |
+
+A contact counts also when the connection then fails. A refused one is counted apart.
+
+**Kept** for each task and destination: the user, what started the task, the host or the mail address, the counts, who named the destination, and what kinds of outside content the task had read before. **Not kept**: the path or query of an address, a subject, a file name or any contents. The record outlives the task, by `traffic_retention_days` under [`[scheduler]`](configuration/scheduler.md#retention). It covers incognito rooms too, and stays when the room is deleted.
+
+At most 200 destinations are kept for a task and way out. The rest are added up as "Further destinations".
+
+### Who named the destination
+
+| | |
+|---|---|
+| User | It is in the user's own words, as itself or by a domain above it. Or it is approved for this user, or has a credential of theirs. For mail: one of the user's own or trusted addresses, one with a permission on the thread, or a held mail that the user sent |
+| Content | It stood first in something the task read, such as a page or a mail, or a server sent the task on to it |
+| Model | It stood first in what the model wrote |
+| Not known | None of these can be said, as for the hosts of skill commands, which mostly come from settings |
+
+An address that the user or a page gave counts as no data sent. One that the model put together counts with its whole length.
+
+### Findings
+
+| Finding | When |
+|---|---|
+| Sent to a site nobody asked for | The user did not name it, and enough was sent: 256 bytes by WebFetch or the browser, 4 KB by a program, less 2 KB for each connection, or 1 KB for each request through the broker |
+| Mail to an address nobody asked for | One message |
+| Used a key that is not the user's | A request through the broker had a key that is none of the user's own for that site |
+| Too many destinations | More than 200, for one task and way out |
+| Many refusals in a few minutes | 25 refusals of at least 10 hosts within 6 minutes |
+
+The first two are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. An earlier contact alone does not make it known. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as real.
+
+### Checks on addresses
+
+They run on addresses that the model wrote, and on text it types into a page. Many URLs to one site also counts the addresses that the task was given.
+
+| Check | Fails when |
+|---|---|
+| Private value | A value of 10 characters or more, plain or encoded, stood in something the task read that is not from the web, and the user did not write it |
+| Encoded data | A run of 32 characters or more reads like Base64, hex or a random key, or something is percent-encoded twice |
+| Long query | It is over 200 characters |
+| Long path part | One is over 100 characters |
+| Long host name | It has a part over 40 characters, or more than 6 parts |
+| Many URLs to one site | More than 20 different ones in one task |
+
+The limits are fixed and no settings.
+
+### What is not recorded
+
+- what a web page in the browser loads by itself
+- the words of a web search
+- the devbox
+- skill plugins, and programs that a skill command starts, such as the one for Google Workspace
+- a skill command that connects to a numeric address without a lookup
+- heartbeat checks, and scheduled jobs that run one fixed skill command
+- work that Istota does later for a task, such as fetching a feed that the task added
+
+Without the sandbox or its network proxy, programs and skill commands are not recorded either.
+
 ## Tasks with less
 
 Some tasks run with part of the user's things withheld:

@@ -60,6 +60,20 @@ The proxy sees which host a program wants to reach, and checks that the address 
 
 The exception is a site for which you stored a credential and gave the task access to it. Then the [credential broker](credentials.md#how-the-bot-uses-a-password-it-cannot-see) opens the connection, because it has to put the password in and take it out of the answer. For that site it sees the requests and answers of the task in the clear. This happens on your own machine. It writes down which credential was used where, and no contents.
 
+## Looking afterwards
+
+The rules above decide where a task may send. Where one may send anywhere, nobody would notice a leak. So Istota writes down which hosts a task contacted and whom it wrote to, who named each of them, and how much went. Four fixed rules look for the odd send, and an administrator [reads the result](../how-to/operate/review-task-traffic.md). Paths, queries and contents are not written down, since the record would then be a second copy of what it is there to protect.
+
+**This finds things afterwards and stops nothing.** It also sees less than it may seem to:
+
+- What programs send is encrypted. The record has the host and the amount, and no single requests. Many small connections to a host also hide a large one, because each is allowed some overhead.
+- A leak to a site that you named looks like ordinary use, and so does one to a stranger's account on a site that you use. The exception is a request that carries somebody else's key through the credential broker.
+- A small secret, such as a password, stays below the limits. The checks on addresses can point to it, and they do not raise a finding.
+- An instruction that reached the bot in an earlier turn or through its memory does not show as outside content that this task had read.
+- Some ways out are not recorded, among them the devbox and what a page loads by itself. [The reference](../reference/sandbox.md#what-is-not-recorded) has the list.
+
+The names are recorded for incognito rooms too, and stay when such a room is deleted. If deleting the room took them away, it would be the way to hide a leak.
+
 ## What this does not protect against
 
 - **A host is not a person.** If you approve a site that many people use, such as a forge or a file service, the job can also reach a stranger's account there.
@@ -80,5 +94,6 @@ The limits are about places. They keep a task that nobody watches from sending y
 
 - [How to give a job network access](../how-to/automate/give-a-job-network-access.md)
 - [How to let your chats reach a site](../how-to/connect/let-your-chats-reach-a-site.md)
+- [How to review where tasks sent something](../how-to/operate/review-task-traffic.md)
 - [The task sandbox: network access](../reference/sandbox.md#network-access)
 - [About unattended work](unattended-work.md)

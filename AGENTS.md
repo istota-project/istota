@@ -53,7 +53,7 @@ Subsystems:
 
 Boundaries and operations:
 
-- `sandbox.md` — the security posture in full, plus the modules that build and enforce a task's runtime: `task_env`, the tool server, cgroups, the credential splits, path scoping, git hardening
+- `sandbox.md` — the security posture in full, plus the modules that build and enforce a task's runtime: `task_env`, the tool server, cgroups, the credential splits, path scoping, git hardening, the outbound checkpoint
 - `devbox.md` — the development container: what it is, the exec transport, the proxy
 - `maintenance.md` — backups, migrators, the worktree and cache sweepers, host pressure, session transcripts
 - `doctor.md` — the runtime self-check registry, and what each check may and may not do
@@ -188,6 +188,16 @@ src/istota/
 │   ├── vpn_state.py      # What the host recorded of a VPN outage, for doctor, the admins' notices and the Connections card → sandbox.md
 │   ├── vpn_session.py    # The same for `requests`, which Tumblr's API needs → sandbox.md
 │   └── vpn_transport.py  # The httpx transports WebFetch, the RSS poller and Are.na reach those hosts with → sandbox.md
+├── outbound/             # The checkpoint every sender of a task asks before something leaves, and the record of where tasks sent → sandbox.md
+│   ├── client.py         # The sender's side: `Outgoing`, `Verdict`, `Client` over a socket; stdlib-only, and an `ask` that fails allows → sandbox.md
+│   ├── checkpoint.py     # The daemon's side: `Checkpoint`, one per task attempt, its socket, `for_finished_task` → sandbox.md
+│   ├── origin.py         # Who named a destination (user, content, model), and whether a URL was given or composed
+│   ├── url_checks.py     # The fixed checks on composed URLs and typed text; they count and refuse nothing
+│   ├── rules.py          # The four rules that turn rows into findings, as pure functions
+│   ├── store.py          # `task_traffic` and `traffic_findings`: write, close and reopen, prune
+│   ├── report.py         # What Admin > Network access reads of them, grouped in SQL → web-ui.md
+│   ├── paths.py          # The ways out that ask, what each can count, and the ways nothing asks about
+│   └── lookups.py        # The audit hook that asks about each host a skill command looks up → skills.md
 ├── credentials/          # Secrets and the credential vault
 │   ├── store.py          # Encrypted credential store (Fernet via scrypt-derived key)
 │   ├── names.py          # Credential names, password generation and isolation
@@ -244,6 +254,7 @@ src/istota/
 │   ├── i18n_routes.py    # Admin › Languages: each language's translations, with edit, review, reject and translate again → i18n.md
 │   ├── egress_routes.py  # A subject's network access for the job and assignment pages: a user's own approvals and refusals → sandbox.md
 │   ├── network_request_routes.py  # Network access for a user's own chats: the user's card in Settings, Credentials, and Admin › Network access → web-ui.md, sandbox.md
+│   ├── traffic_routes.py # Admin › Network access, Traffic: where tasks sent something, and an admin's answer to a finding → web-ui.md
 │   ├── job_routes.py     # Settings, Scheduled jobs: a user's own jobs, the file merged with the table, and the writes → sandbox.md
 │   ├── assignment_routes.py  # Settings, Assignments: a user's own assignments, read and steered → assignments.md
 │   ├── alias_routes.py   # Settings, Email, Aliases: a user's own alias addresses and the mail filed under them, and the bell's link to one → web-ui.md

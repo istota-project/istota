@@ -426,7 +426,8 @@
     "residuals",
     "verify-a-change",
     "stored-credentials",
-    "a-users-own-chats"
+    "a-users-own-chats",
+    "the-record-of-traffic"
   ],
   "/development/internals/email/": [
     "the-poll",
@@ -772,7 +773,8 @@
     "what-the-proxy-sees",
     "what-this-does-not-protect-against",
     "read-next",
-    "why-an-administrator-decides-for-your-chats"
+    "why-an-administrator-decides-for-your-chats",
+    "looking-afterwards"
   ],
   "/explanation/notifications/": [
     "the-list-and-the-message",
@@ -2048,6 +2050,14 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/review-task-traffic/": [
+    "work-through-the-findings",
+    "if-a-finding-is-real",
+    "look-for-a-small-leak",
+    "see-what-is-not-recorded",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/operate/review-translations/": [
     "offer-a-language",
     "read-the-translations",
@@ -3112,7 +3122,8 @@
     "the-devbox",
     "without-the-sandbox",
     "settings-and-checks",
-    "used-by"
+    "used-by",
+    "the-record-of-traffic"
   ],
   "/reference/search/": [
     "sources",
