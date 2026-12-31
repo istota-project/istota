@@ -511,6 +511,7 @@ def find_duplicate(
     valid_from: str | None = None,
     valid_until: str | None = None,
     temporary: bool = False,
+    replaces: Sequence[int] = (),
 ) -> DuplicateMatch | None:
     """The stored fact these arguments repeat, exactly. Read-only.
 
@@ -520,6 +521,7 @@ def find_duplicate(
     candidate = _read_candidate(
         conn, user_id, subject, predicate, object_val, valid_from=valid_from,
         valid_until=valid_until, temporary=temporary, today=date.today().isoformat(),
+        replaces=replaces,
     )
     if _ends_before_start(candidate.valid_from, candidate.valid_until):
         return None
@@ -542,6 +544,22 @@ def similar_facts(
         conn, user_id, subject, predicate, object_val, valid_from=valid_from,
         valid_until=valid_until, temporary=temporary, today=date.today().isoformat(),
     ).similar
+
+
+def gives_other_dates(
+    fact: KnowledgeFact, valid_from: object, valid_until: object,
+) -> bool:
+    """Whether a start or end given with the same fact is not the stored one's.
+
+    `write_fact` confirms such a fact and does not store the dates. One that
+    was not given, or cannot be read, says nothing.
+    """
+    return any(
+        (day := _clean_day(given)) is not None and day != _iso_day(stored)
+        for given, stored in (
+            (valid_from, fact.valid_from), (valid_until, fact.valid_until),
+        )
+    )
 
 
 def write_fact(
@@ -589,7 +607,7 @@ def write_fact(
             return FactWrite("refused", None, new.similar, reason="ends_before_start")
         replaced, refusal = _plan_replacements(conn, user_id, replaces, new.valid_from, today)
         if refusal is not None:
-            return FactWrite("refused", None, new.similar, reason=refusal)
+            return FactWrite("refused", None, new.similar, reason=refusal[0])
 
         # Ended before the insert: `idx_kf_unique_current` allows one open row
         # per object, and a replaced fact can have the new one's.
@@ -635,8 +653,11 @@ def _plan_replacements(
     replaces: Sequence[int],
     new_start: str | None,
     today: str,
-) -> tuple[list[tuple[sqlite3.Row, str]], str | None]:
-    """`(rows with the day each ends, None)`, or `([], why not)`. Read-only."""
+) -> tuple[list[tuple[sqlite3.Row, str]], tuple[str, str] | None]:
+    """`(rows with the day each ends, None)`, or `([], (reason, text))`. Read-only.
+
+    The text is the one `invalidation_refusal` has for the same fact and day.
+    """
     planned = []
     for fact_id in dict.fromkeys(replaces):
         row = conn.execute(
@@ -644,16 +665,35 @@ def _plan_replacements(
             (fact_id, user_id, today),
         ).fetchone()
         if row is None:
-            return [], "replaces_not_current"
+            return [], (
+                "replaces_not_current", f"Fact {fact_id} not found or no longer current",
+            )
         old_start = _iso_day(row["valid_from"]) or ""
         ended = new_start if new_start and new_start >= old_start else today
         if not _open_on(row["valid_until"], ended):
             ended = row["valid_until"]  # over by then on its own
-        elif _plan_invalidation(conn, user_id, fact_id, ended, today)[1] is not None:
+        elif (text := _plan_invalidation(conn, user_id, fact_id, ended, today)[1]) is not None:
             # Current, and open past that day: what is left is a later start.
-            return [], "replaces_not_started"
+            return [], ("replaces_not_started", text)
         planned.append((row, ended))
     return planned, None
+
+
+def replacement_refusal(
+    conn: sqlite3.Connection,
+    user_id: str,
+    replaces: Sequence[int],
+    valid_from: str | None = None,
+) -> str | None:
+    """Why `write_fact` would refuse this `replaces`, or None if it would not.
+
+    For a caller that asks before it queues the write, as
+    `invalidation_refusal` is.
+    """
+    refusal = _plan_replacements(
+        conn, user_id, replaces, _clean_day(valid_from), date.today().isoformat(),
+    )[1]
+    return refusal[1] if refusal else None
 
 
 def _superseded_rows(
@@ -777,6 +817,11 @@ def add_fact(
     return write.fact_id if write.outcome == "inserted" else None
 
 
+def confirmed_day(fact: KnowledgeFact) -> str | None:
+    """The day a fact was last confirmed, as `CONFIRMED_SQL` reads it."""
+    return _iso_day(fact.last_confirmed_at or fact.created_at)
+
+
 def review_due(fact: KnowledgeFact, today: str) -> bool:
     """Whether nobody has confirmed this fact for longer than its kind may go.
 
@@ -788,7 +833,7 @@ def review_due(fact: KnowledgeFact, today: str) -> bool:
         if fact.predicate in CORE_PREDICATES:
             return False
         limit = DEFAULT_REVIEW_AFTER_DAYS
-    confirmed = _iso_day(fact.last_confirmed_at or fact.created_at)
+    confirmed = confirmed_day(fact)
     if confirmed is None:
         return True
     return date.fromisoformat(today) - date.fromisoformat(confirmed) >= timedelta(days=limit)

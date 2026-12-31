@@ -289,6 +289,19 @@ The graph stores temporal validity in dedicated columns and not in the object st
 | A date that cannot be read | It is dropped and named in `dropped_dates` in the audit row |
 | An end before the start | Refused, `ends_before_start` |
 
+At run time, `memory_search add-fact` asks first, because its write is applied after the bot has answered. It runs on the host with the database to read, and queues nothing in these cases:
+
+| Case | Answer |
+|---|---|
+| A near match, without `--replaces` or `--keep-both` | `similar_fact`, with the matches, their ids and the day each was last confirmed |
+| The same fact with another `--from` or `--until` | `similar_fact`. The write would confirm the row and lose the dates, and `--keep-both` cannot store the fact twice. `--replaces` with its id changes the dates |
+| `--replaces` with a fact that `write_fact()` would refuse | The text of `replacement_refusal()`, which is that of `invalidation_refusal()` |
+| An end before the start | An error |
+
+The same fact again answers `already_stored` with its id, and is queued so that it is confirmed. With no `ISTOTA_DB_PATH`, everything is queued unchecked.
+
+`_process_deferred_kg_ops` calls `write_fact()` for each queued fact. If a fact in `replaces` can no longer be replaced by then, the new one is stored without ending anything, and a WARNING names the task and the reason. Dates that are lost because the same fact was stored in between are logged too. No line has the text of a fact.
+
 `review_due(fact, today)` says whether a fact has gone unconfirmed for longer than `REVIEW_AFTER_DAYS` allows for its predicate, 180 days for one that is not listed. A fact with no `last_confirmed_at` counts from `created_at`. Predicates in `CORE_PREDICATES` without an entry are never due. The function changes nothing.
 
 ## Failure modes and degradation

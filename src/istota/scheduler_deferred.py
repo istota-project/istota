@@ -1387,6 +1387,54 @@ def _log_unmatched_kg_op(op: str, task: db.Task) -> None:
     )
 
 
+def _apply_deferred_add_fact(conn, task: db.Task, entry: dict) -> bool:
+    """Store one queued fact. Returns False when nothing was written.
+
+    The CLI checked it against the database as it was then. What changed
+    since is logged without the fact's text, and does not lose the statement.
+    An op with none of the newer fields is stored beside what it resembles,
+    as every fact here is: `keep_both` only records what the CLI was told.
+    """
+    from .memory.knowledge_graph import get_fact, gives_other_dates, write_fact
+
+    subject = entry.get("subject", "")
+    predicate = entry.get("predicate", "")
+    object_val = entry.get("object", "")
+    if not (subject and predicate and object_val):
+        return False
+    replaces = entry.get("replaces") or []
+    if not isinstance(replaces, list) or not all(type(i) is int for i in replaces):
+        raise ValueError("replaces is not a list of fact ids")
+
+    def write(replaced: list[int]):
+        return write_fact(
+            conn, task.user_id, subject, predicate, object_val,
+            valid_from=entry.get("valid_from"), valid_until=entry.get("valid_until"),
+            replaces=replaced, source_task_id=task.id,
+            source_type=entry.get("source_type", "user_stated"),
+        )
+
+    result = write(replaces)
+    if result.reason in ("replaces_not_current", "replaces_not_started"):
+        logger.warning(
+            "Deferred KG add_fact for task %d names a fact it cannot replace (%s); "
+            "storing it without ending one", task.id, result.reason,
+        )
+        result = write([])
+    if result.fact_id is None:
+        logger.warning(
+            "Deferred KG add_fact for task %d was refused: %s", task.id, result.reason,
+        )
+        return False
+    stored = get_fact(conn, result.fact_id) if result.outcome == "confirmed" else None
+    if stored and gives_other_dates(stored, entry.get("valid_from"), entry.get("valid_until")):
+        logger.warning(
+            "Deferred KG add_fact for task %d repeats fact %d with other dates, "
+            "which were not stored", task.id, stored.id,
+        )
+    return True
+
+
 def _process_deferred_kg_ops(
     config: Config, task: db.Task, user_temp_dir: Path,
 ) -> int:
@@ -1407,7 +1455,6 @@ def _process_deferred_kg_ops(
         return 0
 
     from .memory.knowledge_graph import (
-        add_fact as kg_add_fact,
         delete_fact as kg_delete_fact,
         ensure_table as kg_ensure_table,
         invalidate_fact as kg_invalidate_fact,
@@ -1422,17 +1469,8 @@ def _process_deferred_kg_ops(
             op = entry.get("op")
             try:
                 if op == "add_fact":
-                    subject = entry.get("subject", "")
-                    predicate = entry.get("predicate", "")
-                    object_val = entry.get("object", "")
-                    if not (subject and predicate and object_val):
+                    if not _apply_deferred_add_fact(conn, task, entry):
                         continue
-                    kg_add_fact(
-                        conn, task.user_id, subject, predicate, object_val,
-                        valid_from=entry.get("valid_from"),
-                        source_task_id=task.id,
-                        source_type=entry.get("source_type", "user_stated"),
-                    )
                     count += 1
                 elif op == "invalidate":
                     fact_id = entry.get("fact_id")

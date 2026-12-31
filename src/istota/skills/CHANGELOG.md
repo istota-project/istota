@@ -1,5 +1,10 @@
 # Skills Changelog
 
+## 2026-12-31
+- `istota-skill memory_search add-fact` answers `similar_fact` and stores nothing when a close fact is stored, or the same one with other dates. Run it again with `--replaces ID` when the new fact corrects the old one, or `--keep-both` when both are true. `--replaces` ends a fact under any predicate and can be repeated. `--until YYYY-MM-DD` gives a fact its end
+- When the user says that a fact is wrong or over, correct it in the same turn. The `memory` skill has a section on it. `facts` and `timeline` print each fact's `id` and the day it was last `confirmed`
+- `has_status` holds several notes at a time, so a new one does not end the old one. Use `--replaces` for that
+
 ## 2026-12-30
 - What you write leaves from your own address, whoever it is for. With anyone but the user on it, the mail gets a Reply-To by itself, so that an answer reaches the user. The user's address at your domain means that the user wrote the mail: `--from` with it is refused without `--as-user`. `reply`, `reply-all` and `forward` take `--from` too, as `send` does, for an alias
 - `istota-skill email send --as-user` (also on `reply`, `reply-all` and `forward`) puts the user's name in the sender, the full name from Settings if they set one. Use it only when the user asks for a mail written as them or sent from their address, together with the first person and their signature. Where the user has no address at your domain, the mail leaves from yours as "<user> via <your name>". `from` in the result names the address

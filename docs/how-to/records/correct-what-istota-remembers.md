@@ -30,8 +30,9 @@ It counts from the next message on. To keep a section as you wrote it, end its h
 
 ## Correct or delete a fact
 
-Facts have no page. Tell the bot what to do, and whether to end or to delete it:
+Facts have no page. Tell the bot what to do, and whether to replace, end or delete it:
 
+- "I like long replies in the morning now, not short ones. Correct that fact." The new one is used from the next task on, and the old one is kept as history.
 - "I no longer work at Acme. End that fact." The bot stops using it and keeps it as history.
 - "Delete the fact that I like olives, do not only end it, and delete older versions of it too." They are removed. For a year, a record of the change still has it.
 

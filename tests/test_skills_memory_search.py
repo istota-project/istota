@@ -35,6 +35,10 @@ def _init_db(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _add_args(*argv: str):
+    return build_parser().parse_args(["add-fact", *argv])
+
+
 class TestBuildParser:
     def test_search_command(self):
         parser = build_parser()
@@ -744,11 +748,7 @@ class TestCmdAddFact:
         # silently exercises the sandbox queue instead.
         monkeypatch.delenv("ISTOTA_DEFERRED_DIR", raising=False)
 
-        args = MagicMock()
-        args.subject = "bob"
-        args.predicate = "knows"
-        args.object = "python"
-        args.valid_from = None
+        args = _add_args("bob", "knows", "python")
 
         result = cmd_add_fact(args)
         assert result["status"] == "ok"
@@ -759,7 +759,7 @@ class TestCmdAddFact:
         conn = _init_db(db_path)
         from istota.memory.knowledge_graph import ensure_table, add_fact
         ensure_table(conn)
-        add_fact(conn, "alice", "bob", "knows", "python")
+        fact_id = add_fact(conn, "alice", "bob", "knows", "python")
         conn.commit()
         conn.close()
 
@@ -769,15 +769,10 @@ class TestCmdAddFact:
         # silently exercises the sandbox queue instead.
         monkeypatch.delenv("ISTOTA_DEFERRED_DIR", raising=False)
 
-        args = MagicMock()
-        args.subject = "bob"
-        args.predicate = "knows"
-        args.object = "python"
-        args.valid_from = None
+        args = _add_args("bob", "knows", "python")
 
         result = cmd_add_fact(args)
-        assert result["status"] == "ok"
-        assert "Duplicate" in result["message"]
+        assert result == {"status": "ok", "already_stored": fact_id}
 
 
 class TestCmdInvalidateFact:
@@ -900,11 +895,7 @@ class TestKgSkillDeferred:
         return fact_id
 
     def test_add_fact_deferred(self, sandbox_env):
-        args = MagicMock()
-        args.subject = "bob"
-        args.predicate = "knows"
-        args.object = "python"
-        args.valid_from = None
+        args = _add_args("bob", "knows", "python")
 
         result = cmd_add_fact(args)
         assert result == {"status": "ok", "deferred": True}
@@ -916,6 +907,9 @@ class TestKgSkillDeferred:
             "predicate": "knows",
             "object": "python",
             "valid_from": None,
+            "valid_until": None,
+            "replaces": [],
+            "keep_both": False,
             "source_type": "user_stated",
         }]
 
@@ -955,11 +949,7 @@ class TestKgSkillDeferred:
         ]
 
     def test_ops_accumulate_in_one_file(self, sandbox_env, alice_fact):
-        add_args = MagicMock()
-        add_args.subject = "bob"
-        add_args.predicate = "knows"
-        add_args.object = "python"
-        add_args.valid_from = None
+        add_args = _add_args("bob", "knows", "python")
         cmd_add_fact(add_args)
 
         del_args = MagicMock()
@@ -980,11 +970,7 @@ class TestKgSkillDeferred:
         monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(tmp_path))
         monkeypatch.delenv("ISTOTA_TASK_ID", raising=False)
 
-        args = MagicMock()
-        args.subject = "bob"
-        args.predicate = "knows"
-        args.object = "python"
-        args.valid_from = None
+        args = _add_args("bob", "knows", "python")
 
         result = cmd_add_fact(args)
         assert "fact_id" in result
@@ -1033,11 +1019,7 @@ class TestKgSkillDeferred:
         monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(user_temp))
         monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
 
-        add_args = MagicMock()
-        add_args.subject = "bob"
-        add_args.predicate = "knows"
-        add_args.object = "python"
-        add_args.valid_from = None
+        add_args = _add_args("bob", "knows", "python")
         assert cmd_add_fact(add_args) == {"status": "ok", "deferred": True}
 
         monkeypatch.setenv("ISTOTA_USER_ID", "alice")
@@ -1423,3 +1405,265 @@ class TestInvalidateAFactWithAFutureEndThroughTheCli:
                 Config(db_path=seeded["db_path"]), task, seeded["user_temp"]) == 1
         unmatched = [r for r in caplog.records if "matched no current fact" in r.getMessage()]
         assert [r.levelno for r in unmatched] == [logging.WARNING]
+
+
+class TestAddFactAnswersForWhatItStores:
+    """ISSUE-1634: `add-fact` says what the write will do before it queues it.
+
+    Every test goes through `main`, and those that store something through the
+    scheduler's replay to the row.
+    """
+
+    TODAY = "2026-06-01"
+
+    @pytest.fixture
+    def kg(self, tmp_path, monkeypatch):
+        import istota.memory.knowledge_graph as kg
+        from istota import db
+        from istota.config import Config
+        from istota.scheduler_deferred import _process_deferred_kg_ops
+
+        monkeypatch.setattr(kg, "date", _FrozenDate)
+        db_path = tmp_path / "test.db"
+        _init_db(db_path).close()
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(conn, prompt="test", user_id="alice")
+            task = db.get_task(conn, task_id)
+            kg.ensure_table(conn)
+        user_temp = tmp_path / "temp" / "alice"
+        user_temp.mkdir(parents=True)
+        monkeypatch.setenv("ISTOTA_DB_PATH", str(db_path))
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+        monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(user_temp))
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+
+        class Seam:
+            ops_file = user_temp / f"task_{task_id}_kg_ops.json"
+
+            def store(self, *triple, user="alice", **dates):
+                with db.get_db(db_path) as conn:
+                    fact_id = kg.add_fact(conn, user, *triple, **dates)
+                    conn.execute(
+                        "UPDATE knowledge_facts SET last_confirmed_at = '2026-05-02 09:00:00' "
+                        "WHERE id = ?", (fact_id,))
+                return fact_id
+
+            def end(self, fact_id):
+                with db.get_db(db_path) as conn:
+                    assert kg.invalidate_fact(conn, "alice", fact_id)
+
+            def fact(self, fact_id):
+                with db.get_db(db_path) as conn:
+                    return kg.get_fact(conn, fact_id)
+
+            def refusal(self, *args):
+                with db.get_db(db_path) as conn:
+                    return kg.invalidation_refusal(conn, "alice", *args)
+
+            def current(self):
+                with db.get_db(db_path) as conn:
+                    return {f.object: f for f in kg.get_current_facts(conn, "alice")}
+
+            def add(self, *argv):
+                return run_skill_main(main, ["add-fact", *argv])
+
+            def replay(self):
+                return _process_deferred_kg_ops(Config(db_path=db_path), task, user_temp)
+
+            def queue(self, **fields):
+                self.ops_file.write_text(json.dumps([{
+                    "op": "add_fact", "subject": "alice", "source_type": "user_stated",
+                    "valid_from": None, **fields,
+                }]))
+
+        return Seam()
+
+    MORNING = ("alice", "prefers", "short replies in the morning")
+    REWORDED = ("alice", "prefers", "long replies in the morning")
+
+    def test_a_near_match_is_shown_and_nothing_is_queued(self, kg):
+        stored = kg.store(*self.MORNING)
+        run = kg.add(*self.REWORDED)
+        assert run.exit_code == 1
+        assert run.envelope == {
+            "status": "error",
+            "reason": "similar_fact",
+            "error": "A similar fact is stored. Nothing was written.",
+            "matches": [{
+                "id": stored, "subject": "alice", "predicate": "prefers",
+                "object": "short replies in the morning",
+                "valid_from": None, "valid_until": None, "confirmed": "2026-05-02",
+            }],
+            "hint": f"To correct it: --replaces {stored}. If both are true: --keep-both.",
+        }
+        assert not kg.ops_file.exists()
+
+    def test_replaces_ends_the_stored_fact(self, kg):
+        stored = kg.store(*self.MORNING)
+        run = kg.add(*self.REWORDED, "--replaces", str(stored))
+        assert run.envelope == {"status": "ok", "deferred": True}
+        assert kg.replay() == 1
+        assert list(kg.current()) == ["long replies in the morning"]
+        old = kg.fact(stored)
+        assert old.valid_until == self.TODAY
+        assert old.superseded_by == kg.current()["long replies in the morning"].id
+
+    def test_replaces_repeats_for_several_facts_of_any_predicate(self, kg):
+        ids = [kg.store("alice", "works_on", "passport renewal"),
+               kg.store("alice", "has_status", "waiting for the passport office")]
+        assert kg.add("alice", "completed", "passport renewal", "--from", "2026-05-30",
+                      "--replaces", str(ids[0]), "--replaces", str(ids[1])).exit_code == 0
+        assert kg.replay() == 1
+        assert list(kg.current()) == ["passport renewal"]
+        assert [kg.fact(i).valid_until for i in ids] == ["2026-05-30"] * 2
+
+    def test_keep_both_stores_both(self, kg):
+        kg.store(*self.MORNING)
+        assert kg.add(*self.REWORDED, "--keep-both").envelope == {
+            "status": "ok", "deferred": True}
+        assert kg.replay() == 1
+        assert len(kg.current()) == 2
+
+    def test_until_reaches_the_row(self, kg):
+        assert kg.add("alice", "visiting", "porto", "--from", "2026-05-30",
+                      "--until", "2026-06-09").exit_code == 0
+        assert kg.replay() == 1
+        fact = kg.current()["porto"]
+        assert (fact.valid_from, fact.valid_until) == ("2026-05-30", "2026-06-09")
+
+    @pytest.mark.parametrize("dates", [[], ["--from", "2026-05-20"]])
+    def test_the_same_fact_is_confirmed(self, kg, dates):
+        stored = kg.store("alice", "knows", "python", valid_from="2026-05-20")
+        assert kg.add("alice", "knows", "python", *dates).envelope == {
+            "status": "ok", "already_stored": stored}
+        assert kg.replay() == 1
+        assert kg.fact(stored).last_confirmed_at > "2026-05-02 09:00:00"
+
+    @pytest.mark.parametrize("flag", [[], ["--keep-both"]])
+    def test_the_same_fact_with_other_dates_is_not_called_stored(self, kg, flag):
+        """`write_fact` only confirms it, so the new dates would be lost."""
+        stored = kg.store("alice", "visiting", "porto", valid_from="2026-05-20")
+        run = kg.add("alice", "visiting", "porto", "--from", "2026-05-28", *flag)
+        assert run.exit_code == 1
+        assert run.envelope["reason"] == "similar_fact"
+        assert [m["id"] for m in run.envelope["matches"]] == [stored]
+        assert f"--replaces {stored}" in run.envelope["hint"]
+        assert "both are true" not in run.envelope["hint"]
+        assert ("--keep-both" in run.envelope["error"]) is bool(flag)
+        assert not kg.ops_file.exists()
+
+    def test_replaces_changes_the_dates_of_the_same_fact(self, kg):
+        stored = kg.store("alice", "visiting", "porto", valid_from="2026-05-20",
+                          valid_until="2026-06-05")
+        assert kg.add("alice", "visiting", "porto", "--from", "2026-05-20", "--until",
+                      "2026-06-12", "--replaces", str(stored)).exit_code == 0
+        assert kg.replay() == 1
+        fact = kg.current()["porto"]
+        assert fact.id != stored
+        assert (fact.valid_from, fact.valid_until) == ("2026-05-20", "2026-06-12")
+
+    def test_replacing_another_fact_does_not_hide_dates_that_would_be_lost(self, kg):
+        porto = kg.store("alice", "visiting", "porto", valid_from="2026-05-20")
+        braga = kg.store("alice", "visiting", "braga")
+        run = kg.add("alice", "visiting", "porto", "--from", "2026-05-28",
+                     "--replaces", str(braga))
+        assert run.envelope["reason"] == "similar_fact"
+        assert [m["id"] for m in run.envelope["matches"]] == [porto]
+        assert not kg.ops_file.exists()
+
+    def test_an_end_for_a_stored_fact_points_to_invalidate(self, kg):
+        stored = kg.store("alice", "knows", "python")
+        run = kg.add("alice", "knows", "python", "--until", "2026-05-30")
+        assert run.envelope["reason"] == "similar_fact"
+        assert f"invalidate {stored} --ended 2026-05-30" in run.envelope["hint"]
+
+    def test_a_fact_that_cannot_be_replaced_is_refused_before_queueing(self, kg):
+        ended = kg.store("alice", "works_on", "the garden wall")
+        kg.end(ended)
+        ahead = kg.store("alice", "visiting", "faro", valid_from="2026-07-01")
+        foreign = kg.store("bob", "visiting", "faro", user="bob")
+        for fact_id in (ended, ahead, foreign, 9999):
+            run = kg.add("alice", "visiting", "porto", "--replaces", str(fact_id))
+            assert run.exit_code == 1
+            assert run.envelope["error"] == kg.refusal(fact_id)
+            assert run.envelope["error"]
+        assert not kg.ops_file.exists()
+
+    @pytest.mark.parametrize("argv", [
+        ["--from", "last week"], ["--until", "soon"], ["--until", "2026-02-31"],
+        ["--from", "5/30/2026"],
+    ])
+    def test_a_date_that_is_no_iso_day_is_refused_by_the_parser(self, kg, argv):
+        assert kg.add("alice", "visiting", "porto", *argv).exit_code == 2
+        assert not kg.ops_file.exists()
+
+    def test_an_end_before_the_start_is_refused(self, kg):
+        run = kg.add("alice", "visiting", "porto", "--from", "2026-06-09", "--until", "2026-06-02")
+        assert run.envelope["status"] == "error"
+        assert not kg.ops_file.exists()
+
+    def test_with_no_database_it_queues_unchecked(self, kg, monkeypatch):
+        kg.store(*self.MORNING)
+        monkeypatch.delenv("ISTOTA_DB_PATH")
+        assert kg.add(*self.REWORDED).envelope == {"status": "ok", "deferred": True}
+        assert kg.replay() == 1
+        assert len(kg.current()) == 2
+
+    def test_a_direct_write_asks_the_same(self, kg, monkeypatch):
+        monkeypatch.delenv("ISTOTA_DEFERRED_DIR")
+        stored = kg.store(*self.MORNING)
+        assert kg.add(*self.REWORDED).envelope["reason"] == "similar_fact"
+        assert list(kg.current()) == ["short replies in the morning"]
+        run = kg.add(*self.REWORDED, "--replaces", str(stored))
+        assert run.envelope == {
+            "status": "ok", "fact_id": kg.current()["long replies in the morning"].id}
+
+    @pytest.mark.parametrize("change", ["ended", "not started"])
+    def test_a_replay_that_cannot_replace_still_stores_the_statement(self, kg, caplog, change):
+        dates = {"valid_from": "2026-07-01"} if change == "not started" else {}
+        stored = kg.store("alice", "works_on", "the garden wall", **dates)
+        if change == "ended":
+            kg.end(stored)
+        kg.queue(predicate="completed", object="garden wall repairs", valid_from="2026-05-30",
+                 valid_until=None, replaces=[stored], keep_both=False)
+        with caplog.at_level("INFO", logger="istota.scheduler"):
+            assert kg.replay() == 1
+        assert "garden wall repairs" in kg.current()
+        assert kg.fact(stored).superseded_by is None
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "add_fact" in warnings[0] and "garden" not in warnings[0]
+
+    def test_an_op_from_an_older_release_keeps_both(self, kg, caplog):
+        kg.store(*self.MORNING)
+        kg.queue(predicate="prefers", object="long replies in the morning")
+        assert kg.replay() == 1
+        assert len(kg.current()) == 2
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+    def test_replaces_that_is_no_list_of_ids_ends_nothing(self, kg):
+        """The task can write the file itself, and "12" iterates as 1 and 2."""
+        first = kg.store("alice", "knows", "python")
+        kg.queue(predicate="knows", object="rust", replaces=str(first))
+        assert kg.replay() == 0
+        assert list(kg.current()) == ["python"]
+
+    def test_a_replay_that_loses_dates_or_is_refused_warns(self, kg, caplog):
+        """Two ops of one task: the CLI checked the second before the first landed."""
+        for start in ("2026-05-20", "2026-05-28"):
+            assert kg.add("alice", "visiting", "porto", "--from", start).exit_code == 0
+        with caplog.at_level("INFO", logger="istota.scheduler"):
+            assert kg.replay() == 2
+        assert kg.current()["porto"].valid_from == "2026-05-20"
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1 and "dates" in warnings[0] and "porto" not in warnings[0]
+
+        kg.queue(predicate="knows", object="rust", valid_from="2026-06-09",
+                 valid_until="2026-06-02")
+        assert kg.replay() == 0
+
+    def test_facts_and_timeline_show_the_day_of_confirmation(self, kg):
+        stored = kg.store("alice", "knows", "python")
+        for argv in (["facts", "--subject", "alice"], ["timeline", "alice"]):
+            (row,) = run_skill_main(main, argv).envelope["facts"]
+            assert (row["id"], row["confirmed"]) == (stored, "2026-05-02")

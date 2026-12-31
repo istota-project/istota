@@ -119,9 +119,14 @@ A pin ends at the next `## ` heading, so use `### ` inside. A `### ` heading of 
 
 A fact that ended is no longer loaded into prompts, but is kept. The bot finds it when it looks at the history of a person or thing. A deleted fact is gone from there too.
 
-The same fact is stored once, with the date it was last said. A fact that is only close to another one is stored beside it, since it may be a correction, and the record of changes names the other one.
+The same fact is stored once, with the date it was last said. What happens to a fact that is only close to a stored one depends on who writes it:
 
-A start or end that cannot be read as a date is left out, and the fact is stored without it.
+- In a conversation, the bot is shown the stored fact before anything is written, and says whether the new one replaces it or both are true.
+- At night both are stored, and the record of changes names the other one.
+
+Either way a fact that was replaced is kept as history and points to the one that took its place.
+
+At night, a start or end that cannot be read as a date is left out, and the fact is stored without it. In a conversation the bot is told, and gives a date.
 
 ## Searching
 

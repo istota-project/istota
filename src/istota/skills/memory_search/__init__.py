@@ -17,7 +17,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from istota.lib.date_parse import stored_utc_bound
+from istota.lib.date_parse import parse_loose_date, stored_utc_bound
 from istota.sandbox import deferred
 from istota.sandbox.host_paths import read_resolved_text
 from istota.skills._cli import fail, parse_and_resolve, run_skill_cli
@@ -314,7 +314,7 @@ def _user_md_size_bytes(user_id: str) -> int | None:
 def cmd_facts(args) -> dict:
     """Query knowledge graph facts."""
     from istota.memory.knowledge_graph import (
-        ensure_table, get_current_facts, get_facts_as_of,
+        confirmed_day, ensure_table, get_current_facts, get_facts_as_of,
     )
 
     conn = _get_conn()
@@ -339,6 +339,7 @@ def cmd_facts(args) -> dict:
                 "object": f.object,
                 "valid_from": f.valid_from,
                 "valid_until": f.valid_until,
+                "confirmed": confirmed_day(f),
                 "temporary": f.temporary,
                 "source_type": f.source_type,
                 "source_task_id": f.source_task_id,
@@ -350,7 +351,9 @@ def cmd_facts(args) -> dict:
 
 def cmd_timeline(args) -> dict:
     """Get entity timeline."""
-    from istota.memory.knowledge_graph import ensure_table, get_entity_timeline
+    from istota.memory.knowledge_graph import (
+        confirmed_day, ensure_table, get_entity_timeline,
+    )
 
     conn = _get_conn()
     user_id = _get_user_id()
@@ -370,6 +373,7 @@ def cmd_timeline(args) -> dict:
                 "object": f.object,
                 "valid_from": f.valid_from,
                 "valid_until": f.valid_until,
+                "confirmed": confirmed_day(f),
                 "temporary": f.temporary,
                 "source_type": f.source_type,
             }
@@ -409,36 +413,129 @@ def _defer_unchecked(entry: dict) -> bool:
     return _defer_kg_op(entry)
 
 
+def _similar_fact_error(message: str, facts, hint: str) -> dict:
+    from istota.memory.knowledge_graph import confirmed_day
+
+    return {
+        "status": "error",
+        "reason": "similar_fact",
+        "error": message,
+        "matches": [
+            {
+                "id": f.id,
+                "subject": f.subject,
+                "predicate": f.predicate,
+                "object": f.object,
+                "valid_from": f.valid_from,
+                "valid_until": f.valid_until,
+                "confirmed": confirmed_day(f),
+            }
+            for f in facts
+        ],
+        "hint": hint,
+    }
+
+
+def _other_dates_error(conn, user_id: str, args, stored) -> dict:
+    """The answer for a stored fact given with other dates.
+
+    The write would only confirm it: a current fact is stored once, so
+    `--keep-both` cannot add it again with the new dates.
+    """
+    from istota.memory.knowledge_graph import invalidation_refusal
+
+    message = "This fact is stored with other dates. Nothing was written."
+    if args.keep_both:
+        message += " --keep-both cannot store the same fact twice."
+    hints = []
+    if (
+        args.valid_until and args.valid_from in (None, stored.valid_from)
+        and invalidation_refusal(conn, user_id, stored.id, args.valid_until) is None
+    ):
+        hints.append(f"To end it: invalidate {stored.id} --ended {args.valid_until}.")
+    hints += [
+        f"To correct its dates: --replaces {stored.id}, with --from and --until as they should be.",
+        "If the stored dates are right: leave out --from and --until.",
+        "For another occasion: say which one in the object.",
+    ]
+    return _similar_fact_error(message, [stored], " ".join(hints))
+
+
 def cmd_add_fact(args) -> dict:
-    """Manually add a fact. Deferred under sandbox; direct write otherwise."""
+    """Store a fact. Deferred under sandbox; direct write otherwise.
+
+    Asks before it queues, as `cmd_invalidate_fact` does. The write itself
+    never declines a near match, so this is where the caller says whether the
+    fact corrects the stored one or both are true. The same fact again is
+    queued too: that confirms the stored one.
+    """
+    from istota.memory.knowledge_graph import (
+        ensure_table, find_duplicate, gives_other_dates, replacement_refusal,
+        similar_facts, write_fact,
+    )
+
+    if args.valid_from and args.valid_until and args.valid_until < args.valid_from:
+        return {
+            "status": "error",
+            "error": f"The end {args.valid_until} is before the start {args.valid_from}. "
+                     "Nothing was written.",
+        }
     entry = {
         "op": "add_fact",
         "subject": args.subject,
         "predicate": args.predicate,
         "object": args.object,
         "valid_from": args.valid_from,
+        "valid_until": args.valid_until,
+        "replaces": args.replaces,
+        "keep_both": args.keep_both,
         "source_type": "user_stated",
     }
-    if _defer_kg_op(entry):
+    if _defer_unchecked(entry):
         return {"status": "ok", "deferred": True}
-
-    from istota.memory.knowledge_graph import ensure_table, add_fact
 
     conn = _get_conn()
     user_id = _get_user_id()
-    ensure_table(conn)
+    fact = (args.subject, args.predicate, args.object)
+    dates = {"valid_from": args.valid_from, "valid_until": args.valid_until}
+    try:
+        ensure_table(conn)
+        refusal = replacement_refusal(conn, user_id, args.replaces, args.valid_from)
+        if refusal is not None:
+            return {"status": "error", "error": refusal}
 
-    fact_id = add_fact(
-        conn, user_id, args.subject, args.predicate, args.object,
-        valid_from=args.valid_from, source_type="user_stated",
-    )
-    conn.commit()
-    conn.close()
+        match = find_duplicate(conn, user_id, *fact, **dates, replaces=args.replaces)
+        if match and gives_other_dates(match.fact, **dates):
+            return _other_dates_error(conn, user_id, args, match.fact)
+        if not (match or args.replaces or args.keep_both):
+            similar = similar_facts(conn, user_id, *fact, **dates)
+            if similar:
+                ids = " or ".join(f"--replaces {f.id}" for f in similar)
+                return _similar_fact_error(
+                    "A similar fact is stored. Nothing was written.", similar,
+                    f"To correct it: {ids}. If both are true: --keep-both.",
+                )
 
-    if fact_id is None:
-        return {"status": "ok", "message": "Duplicate fact, skipped"}
+        if _defer_kg_op(entry):
+            answer = {"deferred": True}
+        else:
+            write = write_fact(
+                conn, user_id, *fact, **dates, replaces=args.replaces,
+                source_task_id=calling_task_id(), source_type="user_stated",
+            )
+            conn.commit()
+            if write.fact_id is None:
+                return {"status": "error", "error": "The facts changed meanwhile. "
+                                                    "Nothing was written."}
+            answer = {"fact_id": write.fact_id}
+    finally:
+        conn.close()
 
-    return {"status": "ok", "fact_id": fact_id}
+    if match:
+        answer = {"already_stored": match.fact.id}
+        if args.replaces:
+            answer["replaces"] = args.replaces
+    return {"status": "ok", **answer}
 
 
 def cmd_invalidate_fact(args) -> dict:
@@ -566,6 +663,12 @@ def cmd_fact_history(args) -> dict:
     }
 
 
+def _iso_day(value: str) -> str:
+    if parse_loose_date(value) != value:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a YYYY-MM-DD date")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m istota.skills.memory_search",
@@ -615,7 +718,14 @@ def build_parser() -> argparse.ArgumentParser:
     add_fact_p.add_argument("subject", help="Entity subject")
     add_fact_p.add_argument("predicate", help="Relationship predicate")
     add_fact_p.add_argument("object", help="Object value")
-    add_fact_p.add_argument("--from", dest="valid_from", help="Valid from date (YYYY-MM-DD)")
+    add_fact_p.add_argument("--from", dest="valid_from", type=_iso_day,
+                            help="Valid from date (YYYY-MM-DD)")
+    add_fact_p.add_argument("--until", dest="valid_until", type=_iso_day,
+                            help="Day it ends (YYYY-MM-DD)")
+    add_fact_p.add_argument("--replaces", type=int, action="append", default=[], metavar="ID",
+                            help="A stored fact this one corrects or follows, which ends (repeatable)")
+    add_fact_p.add_argument("--keep-both", action="store_true",
+                            help="Store it beside a similar fact")
 
     # invalidate command
     inv_p = sub.add_parser("invalidate", help="Mark a fact as ended")
