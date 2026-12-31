@@ -30,7 +30,7 @@ The briefings are a case of their own. Istota fetches the sources itself, and th
 
 Bytes leave a task in three ways, and each has its own guard.
 
-**Programs in the sandbox** have no network. Everything they send goes through a proxy with a list of hosts. In a chat the list has the usual registries and the services that your skills use. In a limited task it has the operator's services and what you approved. This list applies even when you ask in a chat, so `curl` to a strange site fails where the bot's page reader succeeds.
+**Programs in the sandbox** have no network. Everything they send goes through a proxy with a list of hosts. In a chat the list has the usual registries, the services that your skills use, and the sites that an administrator approved for your chats. In a limited task it has the operator's services and what you approved. This list applies even when you ask in a chat, so `curl` to a strange site fails where the bot's page reader succeeds.
 
 **The page reader** fetches for the bot from outside the sandbox, without your cookies or passwords. In a limited task it takes only approved hosts, on every redirect too. It never opens an address in your own network, or Istota's own web address.
 
@@ -44,7 +44,15 @@ The bot tells you that it could not reach a host. In a job or an assignment it a
 
 For the same reason there is no Allow button in the notice. You decide on the page where you can see which hosts the job asked for beforehand, and which it only ran into. **A host of the second kind is what an attack looks like too.** If you do not know why your job wanted it, the answer is no.
 
-In a chat there is nothing for you to approve. If a command needs a host that is missing, the operator can add it for everyone.
+In a chat, too, a program can miss a host that it needs. There you can ask for it, and an administrator decides.
+
+## Why an administrator decides for your chats
+
+You approve a host for a job of your own by yourself, since that covers one job. An approval for your chats covers every message you write later. Those tasks hold your files and mail, and read pages and mail that strangers wrote. **Programs in your chats can then send anything to that host**, and nobody looks at what they send. So it takes a second person, who can say no to a host that you were talked into.
+
+A refused connection asks nobody by itself. A page can make a program try any name, and a request for each would let the page write to the administrators. What makes a request is that a person said yes to that exact name, in a chat or in Settings. The notification that the administrators get names you and not the host, and has no Approve button, for the reasons above.
+
+The approval is as narrow as it can be while it is still of use. It is for one exact host on port 443, since a subdomain is a way to carry something out by itself. It counts only in your own turns, and not when a guest or the writer of a mail is asking. It is not for text messages, whose sender can be faked. Jobs and assignments keep approvals of their own. If a host is missing for everyone, the operator can add it to the configuration instead, for every task.
 
 ## What the proxy sees
 
@@ -56,7 +64,8 @@ The exception is a site for which you stored a credential and gave the task acce
 
 - **A host is not a person.** If you approve a site that many people use, such as a forge or a file service, the job can also reach a stranger's account there.
 - **The browser and the devbox know no hosts.** Once a job or an assignment has one of them, it can send to anywhere. The devbox can also open Istota's own web address, as any visitor could.
-- **An approved host stays approved.** If the job's text changes, its hosts and skills remain. A job that has your data and one approved host can send that host whatever it has. Look at them when you no longer need them.
+- **An approved host stays approved.** If the job's text changes, its hosts and skills remain. A job that has your data and one approved host can send that host whatever it has, and so can every program in your chats with a host that was approved for them. Look at them when you no longer need them.
+- **Taking an approval back does not stop a running task.** It keeps the hosts that it started with, until it ends.
 - **A public job's text is not read by anyone** on most installs. The job has nothing of yours but what somebody, or the bot, wrote into the text.
 - **Only the job's text is approved.** A file that the job follows, or a script that it runs, can be changed afterwards by anyone who can write there, a limited task of yours included. A job with full access then does what the file says.
 - **What an admin's job publishes needs no approval.** A job of an admin can put its answer where every user's briefings can read it (`publish_shared_kv`), also when it is limited. A task that can write the admin's `CRON.md` can add such a job.
@@ -70,5 +79,6 @@ The limits are about places. They keep a task that nobody watches from sending y
 ## Read next
 
 - [How to give a job network access](../how-to/automate/give-a-job-network-access.md)
+- [How to let your chats reach a site](../how-to/connect/let-your-chats-reach-a-site.md)
 - [The task sandbox: network access](../reference/sandbox.md#network-access)
 - [About unattended work](unattended-work.md)

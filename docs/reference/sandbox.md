@@ -167,6 +167,7 @@ With `[security.network] enabled = true`, the default, the sandbox has no networ
 |---|---|
 | `pypi.org`, `files.pythonhosted.org` | `allow_pypi = true`, the default |
 | Each entry of `extra_hosts`, at the port it names | In every task |
+| Each [site approved for the user's chats](#sites-approved-for-a-users-chats) | In the user's own turns, except by text message |
 | The hosts of the user's Git accounts. For a forge without one, the host of `[developer] gitlab_url`, `github_url` or `gitea_url` | The developer skill is on and authorized |
 | `api.github.com`, `results-receiver.actions.githubusercontent.com` | The same, with GitHub at github.com. The second serves job logs |
 | `registry.npmjs.org`, `index.crates.io`, `static.crates.io` | The developer skill is on and authorized |
@@ -195,7 +196,7 @@ A subtask, and a task run again with `!retry`, has the reach of the one it came 
 
 | Way out | Open | Limited |
 |---|---|---|
-| Programs: Bash, git, package managers, a job's `command` | The list above. On a job with full access also what its owner approved | `extra_hosts`, the Nextcloud host, each approved host at port 443, and each approved `host:port` that the operator allows |
+| Programs: Bash, git, package managers, a job's `command` | The list above. On a job with full access also what its owner approved, and in your own turn the sites approved for your chats | `extra_hosts`, the Nextcloud host, each approved host at port 443, and each approved `host:port` that the operator allows |
 | WebFetch | Any public address but [Istota's own](configuration/core.md#site) | The approved hosts, checked again on every redirect |
 | Web search, where the brain has one | Yes | Yes |
 | The browser | Yes, with the user's profile, but not to Istota's own address | Only with `skill:browse`, and then on a profile that is shared by all such tasks |
@@ -216,6 +217,24 @@ A limited task is refused these commands with `egress_limited`, and no approval 
 
 `security.egress_open_jobs` in `istota doctor` warns while a scheduled job runs with full access.
 
+### Sites approved for a user's chats
+
+A user [asks for a site](../how-to/connect/let-your-chats-reach-a-site.md), and an admin [decides](../how-to/operate/review-network-requests.md). Programs in that user's own chats can then send anything to it.
+
+| | |
+|---|---|
+| What can be asked for | One exact public host, on port 443. No subdomains, wildcards, other ports, IP addresses, or Istota's own address |
+| Where to ask | Settings > Credentials, or a chat, where the user has to say yes to the exact host first. Not in an incognito room or by text message. A refused connection files nothing |
+| Waiting requests | Five for each user. The same host again is the same request |
+| Who decides | Any admin. The first decision counts |
+| Applies to | The user's own turns on the web, in Talk, by mail and in WhatsApp, in shared rooms too, and tasks from the command line. A subtask, and a task run again with `!retry`, has them if the one it came from did, except a subtask in a shared room |
+| Does not apply to | Scheduled jobs, assignments, briefings and `TASKS.md`; a guest's turn, mail that somebody else wrote, a text message; other users |
+| Begins and ends | With the user's next message. A running task keeps the list it started with |
+| Taken back | By an admin, or by the user for themselves. There is no end date |
+| Kept | A request for 180 days after the answer, and an approved one for as long as the approval stands |
+
+The proxy still connects only to a public address, unless the operator listed the name. Where the sandbox or the network proxy is off, an approval changes nothing.
+
 ### What the proxy checks
 
 - **The address.** The proxy resolves an allowed name once and connects to the address it checked. A built-in host is refused if any of its addresses is private, loopback, link-local or otherwise not public. A host you wrote yourself may be on your own network: an `extra_hosts` entry, or the host of `gitlab_url`, `github_url`, `gitea_url` or `[nextcloud] url`.
@@ -230,7 +249,7 @@ TLS stays end to end, except on a connection to a host that is bound to a creden
 | Size of a request's head, and the time it may take | 64 KiB, 30 seconds |
 | Time a tunnel may stay open | No limit while the task runs |
 
-A refused host gets a 403 with the reason in `X-Istota-Refused`: `host_not_allowed`, `address_not_public` or `plain_http_not_brokered`, or one of the broker's own. A host refused to a limited job or assignment is recorded for its owner, up to 20 names for each. An IP address is not, since there is nothing to approve.
+A refused host gets a 403 with the reason in `X-Istota-Refused`: `host_not_allowed`, `address_not_public` or `plain_http_not_brokered`, or one of the broker's own. A host refused to a limited job or assignment is recorded for its owner, up to 20 names for each. An IP address is not, since there is nothing to approve. For a chat, nothing is recorded.
 
 ### When the credential broker ends the connection
 
@@ -246,7 +265,7 @@ Records of use name the task, the credential and the result, and never a value.
 
 ### What is not on the list
 
-These fail in a task until you add their host to `extra_hosts`. A build may ask for more than the vendor documents, so look at what it was refused.
+These fail in a task until you add their host to `extra_hosts`, or in one user's chats until an admin [approves it](#sites-approved-for-a-users-chats). A build may ask for more than the vendor documents, so look at what it was refused.
 
 | Tool | Needs |
 |---|---|
