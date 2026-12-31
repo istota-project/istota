@@ -4562,7 +4562,7 @@ def _outbound_gate(result) -> dict:
     different arguments. A refusal returns `status: "error"` and exits
     non-zero, which is the one case where these verbs fail.
     """
-    from istota.mail.send import FROM_NOT_ALLOWED, FROM_NOT_RECORDED, Held
+    from istota.mail.send import FROM_NOT_ALLOWED, FROM_NOT_RECORDED, OUTBOUND_REFUSED, Held
 
     if isinstance(result, Held):
         held = list(result.held_recipients)
@@ -4574,7 +4574,7 @@ def _outbound_gate(result) -> dict:
             "held_recipients": held,
             "message": _held_message(result.reason, held),
         }
-    if result.reason in (EGRESS_LIMITED_REASON, FROM_NOT_ALLOWED, FROM_NOT_RECORDED):
+    if result.reason in (EGRESS_LIMITED_REASON, FROM_NOT_ALLOWED, FROM_NOT_RECORDED, OUTBOUND_REFUSED):
         return error_envelope(result.message, reason=result.reason)
     return _gate_error(result.message)
 

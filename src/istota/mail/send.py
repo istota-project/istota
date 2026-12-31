@@ -21,6 +21,11 @@ whom Istota may claim to be.
 Recording a sent mail (``sent_emails``, thread rooms) and announcing a hold stay
 with the caller, which has the context this module does not.
 
+A mail a task made is asked about at the task's outbound checkpoint, every
+recipient before any of it is sent: the skill command's own client while the
+task runs, `checkpoint.for_finished_task` for what the daemon sends later.
+``system`` mail is not, since code chooses its recipients.
+
 This module imports nothing from the email skill at load time: the skill
 imports :class:`OutboundMail` from here, and the SMTP backend reaches back into
 the skill only when it sends.
@@ -28,21 +33,26 @@ the skill only when it sends.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import smtplib
+import time
 from dataclasses import dataclass, field, replace
 from email.utils import getaddresses
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Callable, Iterator, Literal
 
 from istota.lib.egress_log import EGRESS_LIMITED_REASON, limited_refusal
+from istota.outbound.client import Client, Outgoing, process_client
 
 if TYPE_CHECKING:
     import sqlite3
+    from email.message import EmailMessage
 
     from istota.config import Config
     from istota.db import Task
     from istota.notifications.store import RaiseResult
+    from istota.outbound.checkpoint import Checkpoint
     from istota.skills.email import EmailConfig
 
 logger = logging.getLogger(__name__)
@@ -58,6 +68,12 @@ ATTACHMENT_NOT_HOLDABLE = "attachment_not_holdable"
 HELD = "held"
 FROM_NOT_ALLOWED = "from_not_allowed"
 FROM_NOT_RECORDED = "from_not_recorded"
+OUTBOUND_REFUSED = "outbound_refused"
+
+#: How long the recipients of one mail may take the checkpoint, before the send and again
+#: after it. One that hangs costs seconds an address, and a skill command killed after
+#: the mail has gone is a mail that gets sent twice.
+_CHECKPOINT_SECONDS = 10.0
 
 #: The one caller that may write from addresses nobody has (`mail.probe`).
 _PROBE_CALLER = "mail_probe"
@@ -119,6 +135,8 @@ class Sent:
     own_send_address: str | None = None
     #: Gmail's id for the sent message; None off the gmail_api backend.
     gmail_message_id: str | None = None
+    #: The bytes of the message as it went; None when they could not be counted.
+    size: int | None = field(default=None, compare=False)
     #: The From address where it is not the bot box's own, and on a mail
     #: written as the user.
     from_addr: str | None = None
@@ -371,7 +389,15 @@ def _smtp_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent:
         msg, econf, recipients=recipients, sent_folder=sender.sent_folder or "",
         envelope_from=sender.envelope_from,
     )
-    return Sent(str(msg["Message-ID"]), None, sent_copy)
+    return Sent(str(msg["Message-ID"]), None, sent_copy, size=_size(msg))
+
+
+def _size(msg: "EmailMessage") -> int | None:
+    """The mail has gone, so nothing here may raise."""
+    try:
+        return len(msg.as_bytes())
+    except Exception:  # noqa: BLE001 - see the docstring
+        return None
 
 
 def _gmail_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent:
@@ -396,16 +422,15 @@ def _gmail_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent
             domain=email_skill._address_domain(from_addr), keep_bcc=True,
         )
         ours = str(msg["Message-ID"])
-        answer = gmail_api.send_raw(
-            token, msg.as_bytes(policy=policy.SMTP), thread_id=mail.gmail_thread_id,
-            client=client,
-        )
+        raw = msg.as_bytes(policy=policy.SMTP)
+        answer = gmail_api.send_raw(token, raw, thread_id=mail.gmail_thread_id, client=client)
         message_id = _stored_message_id(token, answer.get("id"), ours, client)
     thread_id = answer.get("threadId")
     gmail_id = answer.get("id")
     return Sent(
         message_id, thread_id if isinstance(thread_id, str) else None, "saved",
         gmail_message_id=gmail_id if isinstance(gmail_id, str) else None,
+        size=len(raw),
     )
 
 
@@ -438,6 +463,97 @@ _BACKENDS: dict[str, Callable[["Config", Sender, OutboundMail], Sent]] = {
     "smtp": _smtp_backend,
     "gmail_api": _gmail_backend,
 }
+
+
+@contextlib.contextmanager
+def _checkpoint(
+    config: "Config", *, origin: Origin, user_id: str, task_id: int | None,
+) -> "Iterator[Client | Checkpoint | None]":
+    """The outbound checkpoint of the task that made a mail, or None when none did.
+
+    One made here writes its rows on the way out, on a connection of its own: no
+    caller of `deliver` holds the write lock.
+    """
+    client = None if origin == "system" else process_client()
+    if origin == "system" or client is not None:
+        yield client
+        return
+    from istota.outbound.checkpoint import for_finished_task
+
+    checkpoint = for_finished_task(config, task_id, user_id=user_id)
+    try:
+        yield checkpoint
+    finally:
+        if checkpoint is not None:
+            checkpoint.close()
+
+
+def _addresses(mail: OutboundMail) -> list[str]:
+    """Every recipient once, as the outbound policy spells an address."""
+    entries = [entry for entry in (*mail.to, *mail.cc, *mail.bcc) if isinstance(entry, str)]
+    found = (address.strip().lower() for _, address in getaddresses(entries))
+    return list(dict.fromkeys(address for address in found if "@" in address))
+
+
+def _ask(checkpoint: "Client | Checkpoint", addresses: list[str], cleared: set[str]) -> Refused | None:
+    """Ask about every recipient. One that is refused refuses the mail."""
+    refused = None
+    deadline = time.monotonic() + _CHECKPOINT_SECONDS
+    for address in addresses:
+        if time.monotonic() > deadline:
+            break
+        verdict = checkpoint.ask(Outgoing("mail", address, cleared=address in cleared))
+        if not verdict.allowed and refused is None:
+            refused = Refused(OUTBOUND_REFUSED, (
+                f"{OUTBOUND_REFUSED}: this task may not write to {address}, so nothing was "
+                "sent. Do not retry."
+            ))
+    return refused
+
+
+def _report(checkpoint: "Client | Checkpoint", addresses: list[str], **counts) -> None:
+    deadline = time.monotonic() + _CHECKPOINT_SECONDS
+    for address in addresses:
+        if time.monotonic() > deadline:
+            break
+        checkpoint.done("mail", address, **counts)
+
+
+def _refuse(
+    config: "Config", refused: Refused, *,
+    origin: Origin, user_id: str, task_id: int | None, mail: OutboundMail,
+) -> Refused:
+    """Report the seam's own refusal, and return it. A hold is none: the mail is asked
+    about when somebody releases it."""
+    if refused.reason != HELD:
+        with _checkpoint(config, origin=origin, user_id=user_id, task_id=task_id) as checkpoint:
+            if checkpoint is not None:
+                _report(checkpoint, _addresses(mail), refused=True)
+    return refused
+
+
+def _cleared(
+    config: "Config", addresses: list[str], *, origin: Origin, user_id: str,
+    thread_key: str | None, own_send: str | None, conn: "sqlite3.Connection | None",
+) -> set[str]:
+    """The recipients a decision of the user stands behind: all of an approved mail's,
+    else `outbound_policy.cleared_recipients`. For the record alone, so a database that
+    cannot be read costs what it holds and not the send."""
+    if origin == "approved":
+        return set(addresses)
+    from istota import db
+    from istota.mail.outbound_policy import cleared_recipients
+
+    def ask(c: "sqlite3.Connection | None") -> set[str]:
+        return cleared_recipients(
+            config, c, user_id, addresses, thread_key=thread_key, own_send_address=own_send)
+
+    try:
+        with db.get_db_if_present(config.db_path, conn) as c:
+            return ask(c)
+    except Exception as e:  # noqa: BLE001 - see the docstring
+        logger.warning("mail.send: who named the recipients could not be read (%s)", type(e).__name__)
+        return ask(None)
 
 
 def deliver(
@@ -496,6 +612,10 @@ def deliver(
     the task context up only when the policy can hold, so it names the task
     separately for this record.
 
+    A mail a task made, ``task_id`` or ``job_task_id``, is asked about at the task's
+    outbound checkpoint directly before the backend, every recipient first. One that is
+    refused stops the mail for all of them: ``Refused("outbound_refused")``.
+
     A backend's exception propagates unchanged.
     """
     if origin not in _ORIGINS:
@@ -508,6 +628,8 @@ def deliver(
     if origin == "system" and not system_caller:
         raise ValueError("system mail must name its system_caller")
 
+    made_by = {"origin": origin, "user_id": user_id,
+               "task_id": task_id if task_id is not None else job_task_id}
     kind = None
     if sender.kind == "bot":
         settled = _settled_sender(
@@ -515,7 +637,7 @@ def deliver(
             system_caller=system_caller, conn=conn,
         )
         if isinstance(settled, Refused):
-            return settled
+            return _refuse(config, settled, mail=mail, **made_by)
         sender, kind = settled.sender, settled.kind
         if settled.reply_to and not mail.reply_to:
             mail = replace(mail, reply_to=settled.reply_to)
@@ -530,6 +652,8 @@ def deliver(
             origin_target=origin_target, thread_key=thread_key, fresh_send=fresh_send,
             on_hold=on_hold, conn=conn,
         )
+        if isinstance(stopped, Refused):
+            return _refuse(config, stopped, mail=mail, **made_by)
         if stopped is not None:
             return stopped
     elif origin == "system":
@@ -541,14 +665,28 @@ def deliver(
     if kind is not None:
         marked = _marked(config, user_id=user_id, sender=sender, mail=mail)
         if isinstance(marked, Refused):
-            return marked
+            return _refuse(config, marked, mail=mail, **made_by)
         mail = marked
-    try:
-        sent = backend(config, sender, mail)
-    except _NOT_TAKEN:
-        if kind is not None and mail.message_id:
-            _unmark(config, mail.message_id)
-        raise
+    addresses = _addresses(mail)
+    with _checkpoint(config, **made_by) as checkpoint:
+        if checkpoint is not None:
+            cleared = _cleared(
+                config, addresses, origin=origin, user_id=user_id, thread_key=thread_key,
+                own_send=own_send, conn=conn,
+            )
+            refused = _ask(checkpoint, addresses, cleared)
+            if refused is not None:
+                if kind is not None and mail.message_id:
+                    _unmark(config, mail.message_id)
+                return refused
+        try:
+            sent = backend(config, sender, mail)
+        except _NOT_TAKEN:
+            if kind is not None and mail.message_id:
+                _unmark(config, mail.message_id)
+            raise
+        if checkpoint is not None:
+            _report(checkpoint, addresses, bytes_sent=sent.size)
     if kind is not None or sender.as_user:
         sent = replace(sent, from_addr=sender.from_addr)
     if kind == "alias":

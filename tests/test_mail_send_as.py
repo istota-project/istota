@@ -237,6 +237,21 @@ class TestWhoMayStandInFrom:
         assert server.last["message"]["From"] == "Alice <me@work.example>"
         assert server.last["explicit"] is None and _marks(config) == []
 
+    def test_a_mail_the_checkpoint_refuses_keeps_no_mark(self, config, server, alias, monkeypatch):
+        """The mark is written first, and would say that a mail left from the alias."""
+        from istota.outbound.checkpoint import Checkpoint
+        from istota.outbound.client import Verdict
+
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(conn, prompt="p", user_id="alice", source_type="web")
+        assert isinstance(_send(config, alias, task_id=task_id), Sent)
+        kept = _marks(config)
+        assert len(kept) == 1
+        assert _rows(config, "SELECT destination FROM task_traffic")[0]["destination"] == SUPPORT
+        monkeypatch.setattr(Checkpoint, "ask", lambda *_: Verdict(False))
+        assert _send(config, alias, task_id=task_id).reason == send.OUTBOUND_REFUSED
+        assert len(server.mails) == 1 and _marks(config) == kept
+
 
 class TestWhatTheServerReceives:
     def test_full_says_nothing_of_the_bot(self, config, server, alias):

@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import ast
 import logging
+import os
+import tempfile
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,9 +25,12 @@ from istota.lib.egress_log import EGRESS_LIMITED_REASON, EGRESS_LIMITED_VAR
 from istota.mail import send
 from istota.mail.outbound_policy import HOLD_ALL_MODE, HOLD_UNTRUSTED, effective_policy
 from istota.mail.send import Held, OutboundMail, Refused, Sender, Sent, deliver
+from istota.outbound import client as outbound_client
+from istota.outbound.checkpoint import Checkpoint
+from istota.outbound.client import Verdict
 from istota.rooms import egress
 from istota.skills.email import EmailConfig as SkillEmailConfig
-from istota.skills.email import build_message, reply_subject
+from istota.skills.email import _outbound_gate, build_message, reply_subject
 
 USER = "alice"
 OWN = "alice@example.com"
@@ -1121,3 +1128,204 @@ def fresh_send_arguments(source: str) -> list[tuple[str | None, str]]:
 
     visit(ast.parse(source), None)
     return found
+
+
+class TestTheOutboundCheckpoint:
+    """Who is asked about, and what stays recorded, with real checkpoints and rows."""
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        db.init_db(tmp_path / "test.db")
+        return _config(tmp_path, floor="off")
+
+    @pytest.fixture
+    def attempt(self, config, monkeypatch):
+        """This process as a skill command of a running task, with its checkpoint."""
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, _turn(config, f"Write to {STRANGER}"))
+        path = Path(tempfile.gettempdir()) / f"istota-test-mail-{os.getpid()}.sock"
+        checkpoint = Checkpoint(config, task, socket_path=path)
+        checkpoint.start()
+        monkeypatch.setattr(outbound_client, "_process_client", outbound_client.Client(str(path)))
+        yield checkpoint
+        checkpoint.close()
+
+    @staticmethod
+    def _rows(config, *columns):
+        with db.get_db(config.db_path) as conn:
+            return {row["destination"]: tuple(row[column] for column in columns)
+                    for row in conn.execute("SELECT * FROM task_traffic WHERE path = 'mail'")}
+
+    SENDERS = {
+        "bot": _sender,
+        "account": lambda: replace(_sender(), kind="account", from_addr=OWN, account_id=3),
+        "gmail": lambda: _gmail_sender(),
+    }
+
+    @staticmethod
+    def _sent(smtp, gmail):
+        return len(smtp) + sum(call.url.path.endswith("/send") for call in gmail["calls"])
+
+    @pytest.mark.parametrize("sender", SENDERS)
+    def test_one_row_per_recipient_from_every_mailbox(self, config, attempt, smtp, gmail, sender):
+        mail = OutboundMail(to=(STRANGER, f"Alice <{OWN.upper()}>"), cc=("other@example.invalid",),
+                            bcc=(TRUSTED, STRANGER), subject="S", body="Hello " * 50)
+        result = deliver(config, user_id=USER, sender=self.SENDERS[sender](), mail=mail,
+                         origin="user", limited=False)
+        assert isinstance(result, Sent) and self._sent(smtp, gmail) == 1
+        assert result.size > 300
+        attempt.close()
+        assert self._rows(config, "named_by", "count", "bytes_sent", "bytes_received", "refusals") == {
+            # Named in the user's words, own, trusted, and an address nobody named.
+            STRANGER: ("user", 1, result.size, None, 0),
+            OWN: ("user", 1, result.size, None, 0),
+            TRUSTED: ("user", 1, result.size, None, 0),
+            "other@example.invalid": ("model", 1, result.size, None, 0),
+        }
+
+    @pytest.mark.parametrize("sender", SENDERS)
+    def test_a_refusal_for_one_recipient_sends_nothing(self, config, attempt, smtp, gmail, sender):
+        attempt.policy = lambda out, _facts: Verdict(out.destination != STRANGER)
+        mail = OutboundMail(to=(OWN,), cc=(STRANGER,), subject="S", body="B")
+        result = deliver(config, user_id=USER, sender=self.SENDERS[sender](), mail=mail,
+                         origin="user", limited=False)
+        assert isinstance(result, Refused) and result.reason == send.OUTBOUND_REFUSED
+        assert STRANGER in result.message
+        assert _outbound_gate(result)["reason"] == send.OUTBOUND_REFUSED
+        assert self._sent(smtp, gmail) == 0
+        attempt.close()
+        assert self._rows(config, "count", "refusals", "bytes_sent") == {
+            OWN: (1, 0, None), STRANGER: (0, 1, None)}
+
+    def test_a_dead_socket_stops_nothing(self, config, attempt, smtp, caplog):
+        attempt._server.stop()
+        assert isinstance(_deliver(config, STRANGER), Sent)
+        assert len(smtp) == 1
+        assert STRANGER not in caplog.text
+
+    def test_a_checkpoint_that_hangs_costs_a_long_list_a_bounded_time(self, config, attempt, smtp, monkeypatch):
+        clock = [0.0]
+
+        def hang(_client, _message):
+            clock[0] += outbound_client.TIMEOUT_SECONDS
+            raise TimeoutError
+
+        monkeypatch.setattr(outbound_client.Client, "_exchange", hang)
+        monkeypatch.setattr(send, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        result = _deliver(config, *(f"p{n}@example.invalid" for n in range(100)))
+        assert isinstance(result, Sent) and len(smtp) == 1
+        assert clock[0] <= 2 * (send._CHECKPOINT_SECONDS + 2 * outbound_client.TIMEOUT_SECONDS)
+
+    def test_the_seams_own_refusal_and_its_hold(self, tmp_path, config, attempt, smtp):
+        assert _deliver(config, BOT, limited=True).reason == EGRESS_LIMITED_REASON
+        held = _config(tmp_path, floor="untrusted")
+        assert isinstance(_deliver(held, STRANGER), Held)
+        assert _deliver(held, STRANGER, on_hold="refuse").reason == send.HELD
+        attempt.close()
+        assert self._rows(config, "count", "refusals") == {BOT: (0, 1)}
+
+    def test_system_mail_is_not_asked_about(self, config, attempt, smtp):
+        _deliver(config, STRANGER, origin="system", system_caller="test")
+        attempt.close()
+        assert len(smtp) == 1 and self._rows(config, "count") == {}
+
+    @pytest.mark.parametrize("own_connection", [True, False])
+    def test_mail_after_the_attempt_writes_its_rows_at_once(self, config, smtp, own_connection):
+        task_id = _turn(config, f"Write to {TRUSTED}")
+        with db.get_db(config.db_path) as conn:
+            _deliver(config, TRUSTED, STRANGER, task_id=task_id, conn=conn if own_connection else None)
+        assert len(smtp) == 1
+        rows = self._rows(config, "task_id", "source_type", "named_by", "count")
+        assert rows == {TRUSTED: (task_id, "web", "user", 1), STRANGER: (task_id, "web", None, 1)}
+
+    def test_a_live_grant_on_the_thread_is_the_users_word(self, config, smtp):
+        from istota.mail import thread_grants
+
+        task_id = _turn(config, "Answer them")
+        with db.get_db(config.db_path) as conn:
+            thread_grants.grant(conn, user_id=USER, thread_key="email-thread-1", address=STRANGER,
+                                source="draft_release", task_id=task_id)
+        _deliver(config, STRANGER, "other@example.invalid", task_id=task_id, thread_key="email-thread-1")
+        assert self._rows(config, "named_by") == {STRANGER: ("user",), "other@example.invalid": (None,)}
+
+    def test_a_mail_no_task_made_leaves_no_row(self, config, smtp):
+        _deliver(config, STRANGER)
+        assert len(smtp) == 1 and self._rows(config, "count") == {}
+
+    def test_a_refusal_after_the_attempt(self, config, smtp, monkeypatch):
+        """As a later policy will have it: the daemon's own mail is stopped the same way."""
+        monkeypatch.setattr(Checkpoint, "ask", lambda *_: Verdict(False))
+        result = _deliver(config, STRANGER, task_id=_turn(config, "p"))
+        assert result.reason == send.OUTBOUND_REFUSED and smtp == []
+
+    def test_a_locked_database_sends_once(self, config, smtp, monkeypatch, caplog):
+        """The record gives up, and nothing waits on a lock the caller holds."""
+        from istota.outbound import checkpoint as checkpoint_module
+
+        task_id = _turn(config, "p")
+        monkeypatch.setattr(checkpoint_module, "BUSY_TIMEOUT_MS", 1)
+        with db.get_db(config.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            result = _deliver(config, STRANGER, task_id=task_id)
+        assert isinstance(result, Sent) and len(smtp) == 1
+        assert self._rows(config, "count") == {}
+        assert "outbound_record_failed" in caplog.text and STRANGER not in caplog.text
+
+    def test_a_failed_send_is_a_contact_and_its_retry_another(self, config, smtp, monkeypatch):
+        import smtplib
+
+        task_id = _turn(config, "p")
+
+        def down(_config, _sender, _mail):
+            raise smtplib.SMTPServerDisconnected("gone")
+
+        with monkeypatch.context() as patched:
+            patched.setitem(send._BACKENDS, "smtp", down)
+            with pytest.raises(smtplib.SMTPServerDisconnected):
+                _deliver(config, STRANGER, task_id=task_id)
+        assert self._rows(config, "count", "bytes_sent") == {STRANGER: (1, None)}
+        result = _deliver(config, STRANGER, task_id=task_id)
+        assert len(smtp) == 1
+        assert self._rows(config, "count", "bytes_sent") == {STRANGER: (2, result.size)}
+
+    @pytest.mark.parametrize("task_gone", [False, True])
+    def test_a_released_draft(self, config, smtp, task_gone):
+        """No row while it waits. Whoever releases it names the recipient."""
+        from istota.mail import drafts
+
+        held = _config(config.db_path.parent, floor="untrusted")
+        held.email.smtp_host = "smtp.example.com"
+        task_id = _turn(held, "p")
+        draft = _deliver(held, STRANGER, task_id=task_id)
+        assert isinstance(draft, Held) and self._rows(held, "count") == {}
+        if task_gone:
+            with db.get_db(held.db_path) as conn:
+                conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        drafts.release(held, draft.draft_id)
+        assert len(smtp) == 1
+        assert self._rows(held, "task_id", "user_id", "source_type", "named_by", "count") == {
+            STRANGER: (task_id, USER, "draft" if task_gone else "web", "user", 1)}
+
+    def test_a_refused_release_leaves_the_draft_waiting(self, config, smtp, monkeypatch):
+        from istota.mail import drafts
+
+        held = _config(config.db_path.parent, floor="untrusted")
+        held.email.smtp_host = "smtp.example.com"
+        draft = _deliver(held, STRANGER, task_id=_turn(held, "p"))
+        monkeypatch.setattr(Checkpoint, "ask", lambda *_: Verdict(False))
+        with pytest.raises(drafts.DraftError, match=send.OUTBOUND_REFUSED):
+            drafts.release(held, draft.draft_id)
+        assert smtp == [] and [row["status"] for row in _drafts(held)] == ["pending"]
+
+    def test_an_invitation_belongs_to_the_task_that_made_the_event(self, config, smtp, monkeypatch):
+        from istota.sharing import events, itip
+
+        config.email.smtp_host = "smtp.example.com"
+        monkeypatch.setattr(events, "get_event", lambda *_a: SimpleNamespace(id=1, status="active"))
+        monkeypatch.setattr(itip, "build_request", lambda *_a, **_k: b"BEGIN:VCALENDAR")
+        monkeypatch.setattr(itip, "_message", lambda *_a: ("Lunch", "Tuesday"))
+        task_id = _turn(config, "Lunch on Tuesday")
+        itip.deliver_invitations(
+            config, USER, ["uid"], limits=send.MailLimits(limited=False, forced_all=False), task_id=task_id)
+        assert len(smtp) == 1
+        assert self._rows(config, "task_id", "named_by") == {OWN: (task_id, "user")}

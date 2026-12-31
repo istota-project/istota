@@ -603,7 +603,7 @@ def _process_deferred_istota_events(
 
         itip.deliver_invitations(
             config, task.user_id, report.invitations,
-            limits=task_mail_limits(None, config, task),
+            limits=task_mail_limits(None, config, task), task_id=task.id,
         )
     return report.applied
 

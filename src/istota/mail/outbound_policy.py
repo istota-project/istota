@@ -362,6 +362,31 @@ def recipients_require_hold(
     return None
 
 
+def cleared_recipients(
+    config: "Config",
+    conn: sqlite3.Connection | None,
+    user_id: str,
+    addresses: list[str],
+    *,
+    thread_key: str | None,
+    own_send_address: str | None,
+) -> set[str]:
+    """Which of ``addresses`` a decision of the user stands behind: their own, trusted,
+    with a live grant on the thread, or the one they named for this send.
+
+    For the record of who named a recipient, whatever policy the mail went out under.
+    Nothing here lets a mail go. Without ``conn`` only the config is asked. Raises what
+    the reads raise.
+    """
+    return {
+        addr for addr in addresses
+        if config.is_trusted_email_sender(user_id, addr, conn)
+        or conn is not None and _cleared_outside_trust(
+            config, conn, user_id, addr, thread_key=thread_key, own_send_address=own_send_address,
+        )
+    }
+
+
 def _cleared_outside_trust(
     config: "Config",
     conn: sqlite3.Connection,
