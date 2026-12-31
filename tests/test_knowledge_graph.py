@@ -23,6 +23,7 @@ from istota.memory.knowledge_graph import (
     _fact_similarity,
     _match_tokens,
     add_fact,
+    changed_fact_lines,
     cleanup_old_audit_rows,
     delete_fact,
     ended_facts,
@@ -2211,3 +2212,60 @@ class TestAnOldDatabase:
             other = sqlite3.connect(tmp_path / name)
             assert self._columns(other) == made
             other.close()
+
+
+class TestChangedFactLines:
+    """What the curation prompt says of the facts a night touched."""
+
+    def _day(self, days):
+        return (date.today() + timedelta(days=days)).isoformat()
+
+    def _write(self, conn, obj, predicate="lives_in", **kw):
+        return write_fact(conn, "alice", "alice", predicate, obj, **kw).fact_id
+
+    def test_a_replaced_and_an_ended_fact(self, conn):
+        start, ended = self._day(-20), self._day(-3)
+        old = self._write(conn, "lisbon")
+        new = self._write(conn, "warsaw", valid_from=start)
+        errand = self._write(conn, "passport renewal", "works_on")
+        invalidate_fact(conn, "alice", errand, ended)
+        assert changed_fact_lines(conn, "alice", [old, new, errand, old]) == [
+            f"Ended: alice lives_in lisbon, ended {start}, now: lives_in warsaw",
+            f"Stored: alice lives_in warsaw (since {start})",
+            f"Ended: alice works_on passport renewal, ended {ended}",
+        ]
+
+    def test_a_value_replaced_twice_in_one_night(self, conn):
+        ids = [self._write(conn, "lisbon"), self._write(conn, "porto"), self._write(conn, "warsaw")]
+        assert changed_fact_lines(conn, "alice", ids) == [
+            f"Ended: alice lives_in lisbon, ended {self._day(0)}, now: lives_in warsaw",
+            f"Ended: alice lives_in porto, ended {self._day(0)}, now: lives_in warsaw",
+            "Stored: alice lives_in warsaw",
+        ]
+
+    def test_a_statement_that_only_got_other_dates_is_not_over(self, conn):
+        old = self._write(conn, "lisbon", valid_from=self._day(-90))
+        new = self._write(conn, "lisbon", valid_from=self._day(-30), replaces=[old])
+        assert changed_fact_lines(conn, "alice", [old, new]) == [
+            f"Stored: alice lives_in lisbon (since {self._day(-30)})",
+        ]
+
+    def test_a_planned_change_ends_nothing_yet(self, conn):
+        start = self._day(60)
+        old, new = self._write(conn, "lisbon"), self._write(conn, "warsaw", valid_from=start)
+        assert changed_fact_lines(conn, "alice", [old, new]) == [
+            f"Stored: alice lives_in lisbon (until {start})",
+            f"Stored: alice lives_in warsaw (from {start})",
+        ]
+        other = self._write(conn, "porto", valid_from=start, replaces=[new])
+        assert changed_fact_lines(conn, "alice", [new, other])[0] == (
+            "Ended: alice lives_in warsaw, dropped before it began"
+        )
+
+    def test_history_and_what_is_not_there(self, conn):
+        past = self._write(conn, "acme", "works_at", valid_until=self._day(-400))
+        theirs = write_fact(conn, "bob", "bob", "lives_in", "paris").fact_id
+        assert changed_fact_lines(conn, "alice", [past, theirs, 999]) == [
+            f"Ended: alice works_at acme, ended {self._day(-400)}",
+        ]
+        assert changed_fact_lines(conn, "alice", []) == []

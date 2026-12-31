@@ -6,6 +6,8 @@ import os
 import stat
 import re
 import time
+from collections import Counter
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -44,6 +46,7 @@ from ..storage import (
 from .fact_ops import FactOpsReport, apply_fact_ops, parse_fact_ops, record_rejects
 from .knowledge_graph import (
     KnowledgeFact,
+    changed_fact_lines,
     ensure_table,
     format_facts_for_prompt,
     get_current_facts,
@@ -1252,10 +1255,15 @@ def process_user_sleep_cycle(
     else:
         db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
 
-    # Curate USER.md if enabled
-    if dated_file is not None and sleep_config.curate_user_memory:
+    if sleep_config.curate_user_memory:
         try:
-            curate_user_memory(config, user_id, conn=conn)
+            changed_facts = changed_fact_lines(conn, user_id, [
+                fact.id
+                for change in report.changes
+                for fact in (*change.ended, change.new) if fact is not None
+            ])
+            if dated_file is not None or changed_facts:
+                curate_user_memory(config, user_id, conn=conn, changed_facts=changed_facts)
         except Exception as e:
             logger.error("USER.md curation failed for %s: %s", user_id, e)
 
@@ -1604,24 +1612,11 @@ def _post_curation_summary(
     if not log_channel:
         return
 
-    n_appended = sum(
-        1
-        for a in applied
-        if a.get("op", {}).get("op") == "append" and a.get("outcome") == "applied"
-    )
-    n_removed = sum(
-        1
-        for a in applied
-        if a.get("op", {}).get("op") == "remove" and a.get("outcome") == "applied"
-    )
-    n_headings = sum(
-        1
-        for a in applied
-        if a.get("op", {}).get("op") == "add_heading" and a.get("outcome") == "applied"
-    )
+    done = Counter(a["op"]["op"] for a in applied if a.get("outcome") == "applied")
     msg = (
-        f"USER.md curated: +{n_appended} appended, -{n_removed} removed, "
-        f"+{n_headings} new headings"
+        f"USER.md curated: +{done['append']} appended, {done['replace']} rewritten, "
+        f"-{done['remove']} removed, +{done['add_heading']} new headings, "
+        f"-{done['remove_heading']} removed headings"
     )
     try:
         from istota.notifications.delivery import send_notification  # late import to avoid cycles in tests
@@ -1650,14 +1645,17 @@ def _release_write_lock(conn: "db.sqlite3.Connection | None") -> None:
 
 
 def curate_user_memory(
-    config: Config, user_id: str, conn: "db.sqlite3.Connection | None" = None
+    config: Config, user_id: str, conn: "db.sqlite3.Connection | None" = None,
+    changed_facts: Sequence[str] = (),
 ) -> bool:
     """Op-based USER.md curation.
 
     Reads current USER.md + last 3 days of dated memories + KG facts, asks
     Sonnet to emit a JSON list of small ops (append / add_heading / remove),
     validates and applies them against a parsed `SectionedDoc`, writes the
-    result back, and audit-logs the run.
+    result back, and audit-logs the run. `changed_facts` are tonight's changes
+    to the facts, as `changed_fact_lines` gives them; without them or a dated
+    memory there is no run.
 
     Returns True if USER.md was updated.
 
@@ -1677,14 +1675,16 @@ def curate_user_memory(
         )
         return False
     try:
-        return _curate_user_memory_at(config, user_id, conn, config_dir, dir_fd)
+        return _curate_user_memory_at(
+            config, user_id, conn, config_dir, dir_fd, changed_facts,
+        )
     finally:
         os.close(dir_fd)
 
 
 def _curate_user_memory_at(
     config: Config, user_id: str, conn: "db.sqlite3.Connection | None",
-    config_dir: Path, dir_fd: int,
+    config_dir: Path, dir_fd: int, changed_facts: Sequence[str],
 ) -> bool:
     import hashlib
     import json
@@ -1744,7 +1744,7 @@ def _curate_user_memory_at(
     current = current or ""
 
     dated = read_dated_memories(config, user_id, max_days=3, max_chars=8000)
-    if not dated:
+    if not dated and not changed_facts:
         return False
 
     # Bypass-write detection runs once per nightly pass, before the LLM
@@ -1810,7 +1810,8 @@ def _curate_user_memory_at(
 
     overlays = _load_skill_overlay_inventory(config, user_id)
     prompt = build_op_curation_prompt(
-        user_id, doc, dated, kg_text, skill_overlays=overlays
+        user_id, doc, dated or "", kg_text, skill_overlays=overlays,
+        changed_facts=changed_facts,
     )
 
     ok, output = _run_sleep_cycle_brain(
@@ -1831,10 +1832,10 @@ def _curate_user_memory_at(
             raise ValueError("ops must be a list")
     except (json.JSONDecodeError, ValueError) as e:
         logger.error(
-            "USER.md curation JSON parse failed for %s: %s; raw=%r",
+            "USER.md curation JSON parse failed for %s: %s (%d chars)",
             user_id,
             e,
-            raw[:200],
+            len(raw),
         )
         return False
 

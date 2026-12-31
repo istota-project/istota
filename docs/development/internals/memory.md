@@ -103,7 +103,7 @@ The `sleep-cycles` gate of the [scheduler](scheduler.md#main-loop) polls `check_
 8. Indexes the dated file, if one was written, via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
 9. Writes and indexes the learned playbooks (Part B), with or without a dated file, under `source_type="playbook"`.
 10. Advances the watermark to the last task the gather returned, not to whatever completed by now: a task that finishes during the brain call, or a lower id that finishes after a higher one, is read next time. A refused dated file or a failed brain call stamps `last_run_at` and leaves the watermark. After a refused file the same tasks can be read again, and the facts stored from them are confirmed.
-11. If `curate_user_memory` is on and a dated file was written, calls `curate_user_memory()`.
+11. If `curate_user_memory` is on, calls `curate_user_memory()` when a dated file was written or a fact was added, replaced or ended. A night that only confirmed facts makes no call. `changed_fact_lines()` turns the facts in `FactOpsReport.changes` into the lines the curator gets.
 
 Retention is not part of this function; see [Retention](#retention).
 
@@ -116,7 +116,7 @@ The whole pass is skipped when the primary brain is degraded. It calls the brain
 When `curate_user_memory = true`, the user sleep cycle ends with op-based curation rather than a full file rewrite:
 
 ```
-curate_user_memory(config, user_id, conn)
+curate_user_memory(config, user_id, conn, changed_facts)
   ├── read_user_memory_v2()              # current USER.md
   ├── read_dated_memories(max_days=3)    # last 3 days, capped at 8000 chars
   ├── parse_sectioned_doc()              # SectionedDoc
@@ -148,6 +148,8 @@ The curation prompt offers five operations, as `{"ops": [...]}`:
 - `{"op": "remove_heading", "heading": "..."}` drops a whole `## ` section.
 
 The prompt has the current sections, the last 3 days of dated memories (at most 8000 characters) and the current facts, so that the model does not repeat a fact in `USER.md`.
+
+It also has a line for each fact that the night added, replaced or ended, such as `Ended: alice lives_in lisbon, ended 2026-12-01, now: lives_in warsaw`. The lines say how the facts stand after all of the night's entries, without ids and confirmation days, and the builder puts each on one line, because a fact's text can come from somebody else. The rules say to rewrite or remove a bullet that such a fact contradicts, and the same for a current fact confirmed since the day before. An older fact does not count, since the user may have edited `USER.md` after it. What the answer can do is bounded by `apply_ops()`: a changed fact opens no pinned section and adds no operation.
 
 #### Op rules and rejection reasons
 

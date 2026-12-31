@@ -82,7 +82,7 @@ Each of these is written for itself. A day with facts and nothing else gets no d
 
 A fact is changed without asking: a new employer, home or role ends the old one.
 
-With [`curate_user_memory`](configuration/memory-and-skills.md#sleep_cycle), which is off by default, a second call then changes `USER.md` itself. It gets `USER.md`, the dated memories of the last three days, your facts, and the names of your skill overlays. It can add, rewrite and remove list items, add sections and remove whole ones. A line in your log channel says how many items it added and removed. Rewritten items and removed sections are not counted there.
+With [`curate_user_memory`](configuration/memory-and-skills.md#sleep_cycle), which is off by default, a second call then changes `USER.md` itself. It gets `USER.md`, the dated memories of the last three days, your facts, which of them the pass has just added, replaced or ended, and the names of your skill overlays. An item that such a fact contradicts is rewritten or removed: after a move, "Lives in Lisbon" becomes "Lives in Warsaw". The call is made on a night that wrote a dated memory or changed a fact. It can add, rewrite and remove list items, add sections and remove whole ones. To a [pinned section](#usermd) it can only add. A line in your log channel says how many of each.
 
 ### Turning it off
 

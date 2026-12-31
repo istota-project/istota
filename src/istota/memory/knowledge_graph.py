@@ -1337,17 +1337,26 @@ def _flat(value: object) -> str:
     return " ".join(str(value or "").split())
 
 
-def _fact_line(fact: KnowledgeFact, today: str) -> str:
+def _statement(fact: KnowledgeFact) -> str:
+    return f"{_flat(fact.subject)} {_flat(fact.predicate)} {_flat(fact.object)}"
+
+
+def _interval_notes(fact: KnowledgeFact, today: str) -> list[str]:
     notes = []
     start, end = _iso_day(fact.valid_from), _iso_day(fact.valid_until)
     if fact.valid_from:
         notes.append(f"{'from' if start and start > today else 'since'} {start or _flat(fact.valid_from)}")
     if fact.valid_until:
         notes.append(f"until {end or _flat(fact.valid_until)}")
+    return notes
+
+
+def _fact_line(fact: KnowledgeFact, today: str) -> str:
+    notes = _interval_notes(fact, today)
     if confirmed := confirmed_day(fact):
         due = review_due(fact, today)
         notes.append(f"{'not confirmed since' if due else 'confirmed'} {confirmed}")
-    line = f"- [#{fact.id}] {_flat(fact.subject)} {_flat(fact.predicate)} {_flat(fact.object)}"
+    line = f"- [#{fact.id}] {_statement(fact)}"
     if notes:
         line += f" ({', '.join(notes)})"
     return line + " [temporary]" if fact.temporary else line
@@ -1404,14 +1413,39 @@ def _holds_instead(
     return None
 
 
-def _ended_line(conn: sqlite3.Connection, fact: KnowledgeFact, today: str) -> str:
+def _ended_text(conn: sqlite3.Connection, fact: KnowledgeFact, today: str) -> str:
     ended = _iso_day(fact.valid_until) or _flat(fact.valid_until)
-    line = f"- {_flat(fact.subject)} {_flat(fact.predicate)} {_flat(fact.object)}, ended {ended}"
+    how = "dropped before it began" if ended > today else f"ended {ended}"
+    line = f"{_statement(fact)}, {how}"
     now = _holds_instead(conn, fact, today)
     if now is None:
         return line
     subject = "" if now.subject == fact.subject else f"{_flat(now.subject)} "
     return f"{line}, now: {subject}{_flat(now.predicate)} {_flat(now.object)}"
+
+
+def changed_fact_lines(
+    conn: sqlite3.Connection, user_id: str, fact_ids: Sequence[int],
+) -> list[str]:
+    """How the user's facts with these ids stand now, one line each.
+
+    Without ids and confirmation days, since the reader writes some of it into
+    `USER.md`. A statement that is over and also current, because only its
+    dates were corrected, has the current line alone.
+    """
+    today = date.today().isoformat()
+    current = {f.id: f for f in get_current_facts(conn, user_id)}
+    standing = {(f.subject, f.predicate, f.object) for f in current.values()}
+    lines = []
+    for fact_id in dict.fromkeys(fact_ids):
+        if fact := current.get(fact_id):
+            notes = _interval_notes(fact, today)
+            lines.append(f"Stored: {_statement(fact)}" + (f" ({', '.join(notes)})" if notes else ""))
+            continue
+        fact = get_user_fact(conn, user_id, fact_id)
+        if fact and (fact.subject, fact.predicate, fact.object) not in standing:
+            lines.append(f"Ended: {_ended_text(conn, fact, today)}")
+    return lines
 
 
 def known_facts_block(
@@ -1461,6 +1495,6 @@ def known_facts_block(
     parts = [" ".join(rules), format_facts_for_prompt(shown, today.isoformat())]
     if ended:
         parts.append("No longer true, whatever an older passage says:\n" + "\n".join(
-            _ended_line(conn, f, today.isoformat()) for f in ended
+            f"- {_ended_text(conn, f, today.isoformat())}" for f in ended
         ))
     return "\n\n".join(part for part in parts if part) or None

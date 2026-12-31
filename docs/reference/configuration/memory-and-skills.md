@@ -28,7 +28,7 @@ The nightly pass that writes a user's memories from the day's conversations.
 | `lookback_hours` | `24` | How far back the first run reads. A later run reads what came after the last one, up to twice this far back |
 | `extraction_model` | `"general"` | Alias or model that writes the memories |
 | `auto_load_dated_days` | `3` | Days of dated memories put in prompts. `0` puts in none |
-| `curate_user_memory` | `false` | Update `USER.md` after the memories are written |
+| `curate_user_memory` | `false` | Update `USER.md` after the memories and facts are written, on nights that wrote a dated memory or changed a fact |
 | `curation_model` | `"general"` | Alias or model for that |
 | `curation_log_summary` | `true` | Post one line about the update to the user's log channel |
 | `memory_retention_days` | `0` | Days dated memory files and their search entries (`conversation`, `memory_file` and `channel_memory`) are kept. Entries from `USER.md` are not deleted. Applied once a day, even with `enabled = false`. `0` keeps them |

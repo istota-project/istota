@@ -1034,6 +1034,18 @@ class TestCurateUserMemory:
         assert entries[-1]["applied"] == []
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_an_unreadable_answer_is_logged_without_its_text(
+        self, mock_run, mount_config, caplog
+    ):
+        """It can quote the facts the prompt carried."""
+        _setup_curation_fixture(mount_config, existing_user_md="## A\n- a\n")
+        mock_run.return_value = (True, "Alice moved to Warsaw, so nothing to do")
+
+        assert curate_user_memory(mount_config, "alice") is False
+        assert "JSON parse failed for alice" in caplog.text
+        assert "Warsaw" not in caplog.text
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_empty_ops_response_does_not_touch_file(self, mock_run, mount_config):
         mount_config.sleep_cycle.curate_user_memory = True
         config_dir, _ = _setup_curation_fixture(
@@ -1292,6 +1304,25 @@ class TestCurateUserMemory:
         result = curate_user_memory(mount_config, "alice")
         assert result is True
         assert mock_post.called
+
+    @patch("istota.notifications.delivery.send_notification")
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_the_summary_counts_every_kind_of_edit(self, mock_run, mock_send, mount_config):
+        mount_config.users = {"alice": UserConfig(log_channel="room1")}
+        _setup_curation_fixture(
+            mount_config, existing_user_md="## Life\n- Lives in Lisbon\n- Rows\n\n## Old\n- x\n",
+        )
+        mock_run.return_value = (True, json.dumps({"ops": [
+            {"op": "replace", "heading": "Life", "match": "lisbon", "line": "Lives in Warsaw"},
+            {"op": "replace", "heading": "Life", "match": "no such line", "line": "y"},
+            {"op": "remove", "heading": "Life", "match": "rows"},
+            {"op": "remove_heading", "heading": "Old"},
+        ]}))
+        assert curate_user_memory(mount_config, "alice") is True
+        assert mock_send.call_args.args[2] == (
+            "USER.md curated: +0 appended, 1 rewritten, -1 removed, "
+            "+0 new headings, -1 removed headings"
+        )
 
     @patch("istota.memory.sleep_cycle._post_curation_summary")
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
@@ -2528,6 +2559,69 @@ class TestANightEditsFacts:
                 "SELECT after_json FROM knowledge_facts_audit WHERE op = 'rejected'"
             ).fetchall()
         assert json.loads(row[0]) == {"entry": {"op": "forget", "id": 3}, "reason": "unknown_op"}
+
+    def _curated_night(self, mock_run, config, conn, facts, ops, memories=""):
+        """One night with curation on: the prompts of the calls it made."""
+        config.sleep_cycle.curate_user_memory = True
+        mock_run.side_effect = [
+            (True, f"MEMORIES:\n{memories}\n\nFACTS:\n{json.dumps(facts)}\n\nTOPICS:\n{{}}"),
+            (True, json.dumps({"ops": ops})),
+        ]
+        process_user_sleep_cycle(config, conn, "alice")
+        return [call.args[1] for call in mock_run.call_args_list]
+
+    def _user_md(self, config, text):
+        path = config.workspace_path / "Users" / "alice" / "istota" / "config" / "USER.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(text)
+        return path
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_changed_fact_reaches_user_md_without_a_dated_file(
+        self, mock_run, mount_config, db_path,
+    ):
+        user_md = self._user_md(mount_config, (
+            "## Home <!-- pinned -->\n- The office is in Lisbon\n\n"
+            "## Life\n- Lives in Lisbon\n- Rides to the river\n"
+        ))
+        with db.get_db(db_path) as conn:
+            home = self._store(conn, "alice", "lives_in", "lisbon", "user_stated")
+            chat = self._task(conn, "We moved to Warsaw on the first", source_type="web")
+            _extraction, curation = self._curated_night(mock_run, mount_config, conn, [
+                {"op": "add", "subject": "alice", "predicate": "lives_in", "object": "warsaw",
+                 "replaces": [home], "source_ref": chat},
+            ], [
+                {"op": "replace", "heading": "Life", "match": "lives in lisbon",
+                 "line": "Lives in Warsaw"},
+                {"op": "replace", "heading": "Home <!-- pinned -->", "match": "lisbon",
+                 "line": "The office is in Warsaw"},
+                {"op": "remove_heading", "heading": "Home <!-- pinned -->"},
+            ])
+            ended = self._row(conn, home).valid_until
+        assert f"- Ended: alice lives_in lisbon, ended {ended}, now: lives_in warsaw\n" in curation
+        assert "- Stored: alice lives_in warsaw\n" in curation
+        assert not list((mount_config.workspace_path / "Users" / "alice").glob("memories/*.md"))
+        text = user_md.read_text()
+        assert "- Lives in Warsaw\n- Rides to the river" in text
+        assert "- The office is in Lisbon" in text
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_confirmation_alone_does_not_pay_for_curation(
+        self, mock_run, mount_config, db_path,
+    ):
+        # With an earlier night's file there, or the curator would leave by itself.
+        _setup_curation_fixture(mount_config, existing_user_md="## Life\n- Lives in Lisbon\n")
+        with db.get_db(db_path) as conn:
+            home = self._store(conn, "alice", "lives_in", "lisbon")
+            chat = self._task(conn, "Lisbon is hot today", source_type="web")
+            prompts = self._curated_night(mock_run, mount_config, conn, [
+                {"op": "confirm", "id": home, "source_ref": chat},
+                {"op": "add", "subject": "alice", "predicate": "lives_in", "object": "lisbon",
+                 "source_ref": chat},
+                {"op": "end", "id": home + 40, "source_ref": chat},
+            ], [])
+            assert self._row(conn, home).last_confirmed_at is not None
+        assert len(prompts) == 1
 
 
 def _set_completed_at(conn, task_id, when: datetime):
