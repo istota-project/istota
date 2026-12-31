@@ -14450,11 +14450,11 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
 
 /**
  * Sites the programs in a user's chats may reach: what users asked for and what an
- * admin decided. Approve, deny and revoke work and last until the server restarts.
- * `VITE_MOCK_SITES` picks another state than the default, which has one of each:
- * `empty` (nothing ever asked), `none-waiting`, `not-limited` (the default on an
- * install whose programs are not limited), `not-limited-empty`, and `fail`, where the
- * list cannot be read.
+ * admin decided. The admin page and the user's own card in Settings read the same rows,
+ * and every change on either lasts until the server restarts. `VITE_MOCK_SITES` picks
+ * another state than the default, which has one of each: `empty` (nothing ever asked),
+ * `none-waiting`, `not-limited` (the default on an install whose programs are not
+ * limited), `not-limited-empty`, and `fail`, where neither list can be read.
  */
 const MOCK_SITES = process.env.VITE_MOCK_SITES ?? '';
 interface MockSiteRequest {
@@ -14521,6 +14521,14 @@ const mockSites: {
       0.2,
       'I only want to download the photos from the trip.',
     ),
+    mockSitePending(
+      65,
+      'carol',
+      'api.podcasts.example',
+      'chat',
+      3,
+      'Look up new episodes and add them to your queue.',
+    ),
     {
       ...mockSitePending(58, 'bob', 'data.museum.example', 'web', 24 * 9, 'Opening hours'),
       status: 'revoked',
@@ -14557,6 +14565,21 @@ const mockSites: {
       decided_at: mockSiteAgo(24 * 20),
     },
     {
+      ...mockSitePending(56, 'carol', 'uploads.print.example', 'web', 24 * 13, 'Order prints'),
+      status: 'denied',
+      note: 'Anybody can upload to this site. Order the prints on their website instead.',
+      decided_by: 'alice',
+      decided_at: mockSiteAgo(24 * 12),
+    },
+    // Asked for again since, so Carol's card leaves it out.
+    {
+      ...mockSitePending(54, 'carol', 'api.podcasts.example', 'web', 24 * 23, ''),
+      status: 'denied',
+      note: 'What is it for?',
+      decided_by: 'alice',
+      decided_at: mockSiteAgo(24 * 22),
+    },
+    {
       ...mockSitePending(52, 'erin', 'api.library.example', 'web', 24 * 42, ''),
       status: 'approved',
       decided_by: 'carol',
@@ -14566,7 +14589,11 @@ const mockSites: {
   grants: [
     { user_id: 'carol', host: 'api.recipes.example' },
     { user_id: 'erin', host: 'api.library.example' },
-    // No request behind it.
+    // Neither has a request behind it.
+    {
+      user_id: 'carol',
+      host: 'opening-hours-and-tickets.regional-museums.eu-central-1.culture.example.org',
+    },
     {
       user_id: 'kasia',
       host: 'timetables-and-departures.regional-railways.eu-central-1.transport.example.org',
@@ -14688,6 +14715,15 @@ function mockAdminNetwork() {
   };
 }
 
+function mockRevokeSite(at: number, by: string) {
+  const [grant] = mockSites.grants.splice(at, 1);
+  const request = mockSites.requests.find(
+    (row) => row.status === 'approved' && row.user_id === grant.user_id && row.host === grant.host,
+  );
+  if (request) Object.assign(request, { status: 'revoked', decided_by: by, decided_at: mockIso() });
+  return { ok: true };
+}
+
 function mockAdminNetworkRoutes(url: string, method: string, body: any): unknown | undefined {
   const root = '/istota/api/admin/network';
   const notFound = { __status: 404, error: 'not_found', detail: 'There is no such item.' };
@@ -14699,14 +14735,7 @@ function mockAdminNetworkRoutes(url: string, method: string, body: any): unknown
     const at = mockSites.grants.findIndex(
       (grant) => grant.user_id === body?.user_id && grant.host === body?.host,
     );
-    if (at < 0) return notFound;
-    mockSites.grants.splice(at, 1);
-    const request = mockSites.requests.find(
-      (row) => row.status === 'approved' && row.user_id === body.user_id && row.host === body.host,
-    );
-    if (request)
-      Object.assign(request, { status: 'revoked', decided_by: 'carol', decided_at: mockIso() });
-    return { ok: true };
+    return at < 0 ? notFound : mockRevokeSite(at, user.username);
   }
   const decision = url.match(/^\/istota\/api\/admin\/network\/requests\/(\d+)\/(approve|deny)$/);
   if (!decision || method !== 'POST') return undefined;
@@ -14736,6 +14765,83 @@ function mockAdminNetworkRoutes(url: string, method: string, body: any): unknown
   return { ok: true };
 }
 
+/** The signed-in user's own requests and sites. */
+function mockChatNetworkRoutes(url: string, method: string, body: any): unknown | undefined {
+  const root = '/istota/api/settings/chat-network';
+  const mine = mockSites.requests.filter((row) => row.user_id === user.username);
+  const approved = mockSites.grants.filter((grant) => grant.user_id === user.username);
+  const notFound = { __status: 404, error: 'not_found', detail: 'There is no such item.' };
+  const refused = (status: number, error: string, detail: string) => ({
+    __status: status,
+    error,
+    detail,
+    field: status === 400 ? 'host' : null,
+  });
+  if (url === root && method === 'GET') {
+    if (MOCK_SITES === 'fail') return refused(500, 'error', 'Something went wrong. Try again.');
+    const newest = [...mine].sort((a, b) => b.id - a.id);
+    return {
+      approved: approved
+        .map(({ host }) => ({
+          host,
+          approved_at:
+            newest.find((row) => row.status === 'approved' && row.host === host)?.decided_at ??
+            null,
+        }))
+        .sort((a, b) => a.host.localeCompare(b.host)),
+      pending: newest
+        .filter((row) => row.status === 'pending')
+        .map(({ id, host, reason, created_at }) => ({ id, host, reason, created_at })),
+      denied: newest
+        .filter((row) => row.status === 'denied' && row.decided_at! >= mockSiteAgo(24 * 30))
+        .map(({ id, host, note, decided_at }) => ({ id, host, note, decided_at })),
+    };
+  }
+  if (method !== 'POST') return undefined;
+  if (url === `${root}/requests`) {
+    const host = String(body?.host ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/:443$/, '');
+    if (/^[a-z0-9.-]+:\d+$/.test(host))
+      return refused(
+        400,
+        'not_a_public_host',
+        'Name one public host, such as api.example.com, with no other port.',
+      );
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host))
+      return refused(400, 'invalid_host', 'A host is an exact name.');
+    if (approved.some((grant) => grant.host === host))
+      return refused(409, 'already_allowed', 'Your chats can already reach that host.');
+    const waiting = mine.filter((row) => row.status === 'pending');
+    if (waiting.some((row) => row.host === host)) return { ok: true, status: 'already_requested' };
+    if (waiting.length >= 5)
+      return refused(
+        409,
+        'too_many',
+        'You already have 5 requests waiting. Withdraw one, or wait for a decision.',
+      );
+    const id = Math.max(100, ...mockSites.requests.map((row) => row.id)) + 1;
+    const reason = String(body?.reason ?? '').slice(0, 300);
+    mockSites.requests.push(mockSitePending(id, user.username, host, 'web', 0, reason));
+    return { ok: true, status: 'requested' };
+  }
+  if (url === `${root}/remove`) {
+    const at = mockSites.grants.findIndex(
+      (grant) => grant.user_id === user.username && grant.host === body?.host,
+    );
+    return at < 0 ? notFound : mockRevokeSite(at, user.username);
+  }
+  const withdrawn = url.match(/^\/istota\/api\/settings\/chat-network\/requests\/(\d+)\/withdraw$/);
+  if (!withdrawn) return undefined;
+  const request = mine.find((row) => row.id === Number(withdrawn[1]));
+  if (!request) return notFound;
+  if (request.status !== 'pending')
+    return refused(409, 'already_decided', 'This request is no longer waiting.');
+  Object.assign(request, { status: 'withdrawn', decided_at: mockIso() });
+  return { ok: true };
+}
+
 const handlers: MockHandler[] = [
   setupHandler,
   draftReviewHandler,
@@ -14756,6 +14862,7 @@ const handlers: MockHandler[] = [
   ({ url, method, body }) => mockWalletRoutes(url, method, body),
   ({ url, method, body }) => mockNetworkRoutes(url, method, body),
   ({ url, method, body }) => mockAdminNetworkRoutes(url, method, body),
+  ({ url, method, body }) => mockChatNetworkRoutes(url, method, body),
   ({ url, method, body }) => mockJobRoutes(url, method, body),
   ({ url, method, body }) => mockAssignmentRoutes(url, method, body),
   ({ url, method, body }) => mockMailAccountRoutes(url, method, body),
