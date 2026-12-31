@@ -229,8 +229,8 @@ Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like
 | `memory_chunks` | Text chunks for hybrid search; carries `valid_from` / `valid_until` episode-window columns, after which a chunk is no longer recalled. `user_id` and the nullable `room_namespace` both read a row, see [Memory](memory.md#who-reads-a-row) |
 | `memory_chunks_fts` | FTS5 virtual table (trigger-synced from memory_chunks; the update trigger fires on `content` only) |
 | `memory_chunks_vec` | sqlite-vec embeddings for `memory_chunks`, created on demand by `ensure_vec_table()`; not in `schema.sql` |
-| `knowledge_facts` | Temporal subject/predicate/object triples (freeform predicates, fuzzy dedup); `valid_from` / `valid_until` bound a fact's currency |
-| `knowledge_facts_audit` | Append-only audit trail of KG fact add/invalidate/delete ops |
+| `knowledge_facts` | Temporal subject/predicate/object triples (freeform predicates); `valid_from` / `valid_until` bound a fact's currency, and `last_confirmed_at` says when it was last stated |
+| `knowledge_facts_audit` | Append-only audit trail of KG fact add/supersede/invalidate/delete ops |
 | `user_skills_fingerprint` | Skills version tracking for "what's new" |
 
 ### Monitoring

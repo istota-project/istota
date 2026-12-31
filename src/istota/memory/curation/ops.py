@@ -44,7 +44,7 @@ Outcomes (kept on each entry of `applied`):
 - "noop_dup"       — append: bullet already exists (case-insensitive);
                      replace: the new text already exists as a section bullet
                      (the matched one or another) — left unchanged;
-                     add_fact: an exact or fuzzy duplicate already exists
+                     add_fact: the same fact is already stored
 - "noop_no_match"  — remove / replace: zero bullets matched
 
 Reject reasons (kept on each entry of `rejected`):
@@ -613,8 +613,7 @@ def _apply_add_fact(op: dict, db_ctx: dict | None) -> tuple[str, dict | None] | 
         source_type=db_ctx.get("source_type", "extracted"),
     )
     if fact_id is None:
-        # add_fact returns None on either exact-duplicate or fuzzy-skip;
-        # both surface as `noop_dup` to the caller. The KG audit log
-        # captures which.
+        # A repeated fact is confirmed, not inserted. The other None, an
+        # interval that runs backwards, cannot come from a start alone.
         return ("noop_dup", None)
     return ("applied", {"fact_id": fact_id})

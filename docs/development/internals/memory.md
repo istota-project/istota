@@ -99,7 +99,7 @@ The `sleep-cycles` gate of the [scheduler](scheduler.md#main-loop) polls `check_
 4. Runs a privileged text-only model call through the **configured brain** (`make_brain(config.brain).execute(BrainRequest(...))`), with no tools, no sandbox and no task. A `native` deployment extracts with its own provider. Per-feature model overrides come from `[sleep_cycle]` (`extraction_model`, `curation_model`). The call's tokens are recorded in `task_usage` with `origin = "sleep_cycle"` and no task id.
 5. `_parse_structured_extraction()` extracts `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map), and `PLAYBOOKS:` (distilled procedures). Missing or malformed sections degrade gracefully.
 6. Writes the bullets only to `memories/YYYY-MM-DD.md`, appending when the day's file already exists. The date is the lookback window's day in the user's timezone, not the clock's, because the run is at 02:00.
-7. Inserts each fact via `add_fact()` (fuzzy-deduped, except that a permanent single-valued fact is compared exactly and a differing value supersedes), and records each episodic fact's close date against the task it came from.
+7. Stores each fact via `write_fact()`, which inserts it or confirms the stored one it repeats, and records each episodic fact's close date against the task it came from.
 8. Indexes the dated file via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
 9. Writes and indexes the learned playbooks (Part B) under `source_type="playbook"`.
 10. Advances the watermark to the last task the gather returned, not to whatever completed by now: a task that finishes during the brain call, or a lower id that finishes after a higher one, is read next time. A refused write or a failed brain call stamps `last_run_at` and leaves the watermark.
@@ -234,12 +234,12 @@ SQLite tables (`schema.sql`):
 
 | Table | Role |
 |---|---|
-| `sleep_cycle_state` | Per-user `last_run_at`, `last_processed_task_id`, `last_processed_completed_at` |
+| `sleep_cycle_state` | Per-user `last_run_at`, `last_processed_task_id`, `last_processed_completed_at`, `facts_reviewed_at` |
 | `channel_sleep_cycle_state` | Same, keyed on `conversation_token` |
 | `memory_chunks` | Indexed text chunks; columns include `source_type`, `topic`, `entities`, `metadata_json`, `content_hash`, `created_at`, `valid_from` / `valid_until` episode-window bounds, and `room_namespace`, the room that [reads the row too](#who-reads-a-row) |
 | `memory_chunks_fts` | FTS5 virtual table, trigger-synced from `memory_chunks` |
 | `memory_chunks_vec` | sqlite-vec table, lazy-created via `ensure_vec_table()` |
-| `knowledge_facts` | Temporal triples; `valid_from` / `valid_until` columns; unique-current index on `(user_id, subject, predicate, object) WHERE valid_until IS NULL` |
+| `knowledge_facts` | Temporal triples; `valid_from` / `valid_until` columns; `last_confirmed_at`, `superseded_by` (no foreign key) and `reviewed_at`, all NULL on rows from before them; unique-current index on `(user_id, subject, predicate, object) WHERE valid_until IS NULL` |
 | `istota_kv` | Two reserved namespaces here: `_memory_audit` (one row per curation write event, keyed `<ts>-<NNN>`) and `_memory_curation` (`last_seen`, `lint_seen`). Both are refused by the `kv` skill (`sandbox/kv_namespaces.py`) |
 
 `source_type` values used in `memory_chunks`:
@@ -264,17 +264,32 @@ The child copies the vectors whose row exists into a new table of the same defin
 
 `memory/knowledge_graph.py` is consumed in three places:
 
-1. **Sleep cycle.** Extracted facts are inserted via `add_fact()` with `source_type = "extracted"`. Predicate categories (all `frozenset`s in `knowledge_graph.py`):
-   - **Single-valued** (`works_at`, `lives_in`, `has_role`, `has_status`) — a new value auto-supersedes the prior one (sets `valid_until` on it).
+1. **Sleep cycle.** Extracted facts are stored via `write_fact()` with `source_type = "extracted"`. Predicate categories (all `frozenset`s in `knowledge_graph.py`):
+   - **Single-valued** (`works_at`, `lives_in`, `has_role`) — a new value supersedes the prior one (sets `valid_until` and `superseded_by` on it). A value that starts before a stored later one gets its end there.
    - **Temporary** (`staying_in`, `visiting`) — short-lived; the extractor sets `valid_until` case-by-case.
-   - **Auto-expiring** (`interested_in`, `completed`, `acquired`, `disposed_of`, `traveled_to`) — when the caller supplies no `valid_until`, a default `DEFAULT_EPHEMERAL_TTL_DAYS` (90) window is stamped. `decided` is left out on purpose, since decisions last.
+   - **Auto-expiring** (`interested_in`, `completed`, `acquired`, `disposed_of`, `traveled_to`) — when the caller supplies no `valid_until`, a default `DEFAULT_EPHEMERAL_TTL_DAYS` (90) window is stamped, and stating the fact again moves it later. `decided` is left out on purpose, since decisions last.
    - Everything else is multi-valued and coexists.
 
-   Word-level Jaccard similarity on the object string (threshold 0.6, `FUZZY_DEDUP_THRESHOLD`), compared only after a predicate-equality gate, catches near-duplicates. A permanent single-valued fact is compared exactly instead (lowercased, whitespace collapsed), so a value that adds or drops a word supersedes the old one.
+   See [Writing a fact](#writing-a-fact) for the rules.
 2. **Executor read path.** `select_relevant_facts()` filters by relevance to the prompt and `format_facts_for_prompt()` renders them into the prompt's "Known facts" section.
 3. **Curation prompt.** `_load_kg_facts_text()` includes current facts in the USER.md curation prompt so that the model does not repeat them in `USER.md`.
 
-The graph stores temporal validity in dedicated columns and not in the object string. `invalidate_fact()` sets `valid_until = today`; `delete_fact()` is a hard delete.
+The graph stores temporal validity in dedicated columns and not in the object string. `invalidate_fact()` sets `valid_until`, today by default, and takes the replacing fact's id and a reason for the audit row; `delete_fact()` is a hard delete.
+
+### Writing a fact
+
+`write_fact()` returns a `FactWrite`: the outcome (`inserted`, `confirmed` or `refused`), the id of the row, the current near matches, and the ids of the facts it ended. `add_fact()` is a wrapper that returns the new id or None. The caller commits.
+
+| Case | What happens |
+|---|---|
+| The same subject, predicate and object, still current | The row is confirmed: `last_confirmed_at` is now, unless the caller passes `refresh=False`. The default end of an auto-expiring fact moves later. Another end is changed only by `replaces` |
+| A near match: one object's words inside the other's, or a word-level Jaccard score of `SIMILAR_OBJECT_THRESHOLD` (0.6), for the same predicate | Both are kept. The write reports the match and adds a `similar_kept` audit row. `similar_facts()` asks before a write |
+| `replaces=[ids]` | Those facts end where the new one starts, or today, and point to it in `superseded_by`. If one is not a current fact of the user (`replaces_not_current`), or would end before it starts (`replaces_not_started`), nothing is written |
+| An end that has passed | The fact is history. An identical ended row, or a current one that covers the period, is a match. It ends nothing |
+| A date that cannot be read | It is dropped and named in `dropped_dates` in the audit row |
+| An end before the start | Refused, `ends_before_start` |
+
+`review_due(fact, today)` says whether a fact has gone unconfirmed for longer than `REVIEW_AFTER_DAYS` allows for its predicate, 180 days for one that is not listed. A fact with no `last_confirmed_at` counts from `created_at`. Predicates in `CORE_PREDICATES` without an entry are never due. The function changes nothing.
 
 ## Failure modes and degradation
 

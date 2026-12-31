@@ -762,6 +762,14 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "sleep_cycle_state", {"last_processed_completed_at": "TEXT"})
     _add_columns(conn, "channel_sleep_cycle_state", {"last_processed_completed_at": "TEXT"})
 
+    # ISSUE-1634: when a fact was last confirmed, what replaced it, and when it
+    # was last reviewed. NULL on every older row; `created_at` stands in for the
+    # first. `knowledge_graph.ensure_table` adds the same three.
+    _add_columns(conn, "knowledge_facts", {
+        "last_confirmed_at": "TEXT", "superseded_by": "INTEGER", "reviewed_at": "TEXT",
+    })
+    _add_columns(conn, "sleep_cycle_state", {"facts_reviewed_at": "TEXT"})
+
     # Processed emails migrations
     _add_columns(conn, "processed_emails", {"routing_method": "TEXT"})
     # The message's To and Cc, so an email thread room's reply-all can be

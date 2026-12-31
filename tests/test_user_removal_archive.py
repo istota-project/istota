@@ -73,10 +73,12 @@ def test_removing_a_user_takes_their_memory(tmp_path, no_vec):
     with db.get_db(path) as conn:
         index_conversation(conn, "alice", 41, "my therapist is dr quillmoss", "Noted.")
         ensure_table(conn)
+        add_fact(conn, "alice", "alice", "lives_in", "porto", valid_from="2024-01-01")
         add_fact(conn, "alice", "alice", "lives_in", "lisbon")
         db.kv_set(conn, "alice", "_memory_audit", "2026-01-01T00:00:00Z-000", '{"op": "x"}')
         db.kv_set(conn, "alice", "_memory_curation", "last_seen", '{"size": 1}')
-        conn.execute("INSERT INTO sleep_cycle_state (user_id, last_processed_task_id) VALUES ('alice', 41)")
+        conn.execute("INSERT INTO sleep_cycle_state (user_id, last_processed_task_id, facts_reviewed_at) "
+                     "VALUES ('alice', 41, '2026-01-02')")
     assert user_profiles.delete_profile(path, "alice") is True
 
     user_profiles.ensure_profile(path, "alice")  # a new person, same id
@@ -91,10 +93,13 @@ def test_removing_a_user_takes_their_memory(tmp_path, no_vec):
     assert state is None
 
     archive = _only_archive(path, "alice")
-    assert [f["object"] for f in _archived(archive, "knowledge_facts")] == ["lisbon"]
+    replaced, current = _archived(archive, "knowledge_facts")
+    assert (replaced["object"], current["object"]) == ("porto", "lisbon")
+    assert replaced["superseded_by"] == current["id"]
     assert _archived(archive, "knowledge_facts_audit")
     assert {r["namespace"] for r in _archived(archive, "istota_kv")} == {"_memory_audit", "_memory_curation"}
-    assert [r["last_processed_task_id"] for r in _archived(archive, "sleep_cycle_state")] == [41]
+    [state] = _archived(archive, "sleep_cycle_state")
+    assert (state["last_processed_task_id"], state["facts_reviewed_at"]) == (41, "2026-01-02")
     # The search index is derived from what is archived, so it is not kept.
     assert _archived(archive, "memory_chunks") == []
 

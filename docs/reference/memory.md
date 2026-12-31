@@ -78,7 +78,7 @@ Once a night, a model reads what you and the bot said and writes down what looks
 
 The model is the one of the install's main [brain](models.md), in the `general` role unless set otherwise. It has no tools. The pass is skipped while that model is not available, without a fallback to another one.
 
-A fact is changed without asking: a new employer, home, role or status ends the old one.
+A fact is changed without asking: a new employer, home or role ends the old one.
 
 With [`curate_user_memory`](configuration/memory-and-skills.md#sleep_cycle), which is off by default, a second call then changes `USER.md` itself. It gets `USER.md`, the dated memories of the last three days, your facts, and the names of your skill overlays. It can add, rewrite and remove list items, add sections and remove whole ones. A line in your log channel says how many items it added and removed. Rewritten items and removed sections are not counted there.
 
@@ -111,15 +111,17 @@ A pin ends at the next `## ` heading, so use `### ` inside. A `### ` heading of 
 
 | Kind of fact | Examples | What happens |
 |---|---|---|
-| One value at a time | Employer, home, role, status | A new value ends the old one |
-| Events | Bought, got rid of, finished, travelled to, interested in | End by themselves after 90 days, unless the fact has an end date |
+| One value at a time | Employer, home, role | A new value ends the old one. A value that began before the current one is kept as history |
+| Events | Bought, got rid of, finished, travelled to, interested in | End by themselves after 90 days, unless the fact has an end date. Said again, they last up to 90 days from then |
 | Decisions | Decided | Stay |
 | Stays and visits | Staying in, visiting | Kept beside the lasting ones |
-| Everything else | Allergies, family, languages, tools | Several at a time |
+| Everything else | Allergies, family, languages, tools, status notes | Several at a time |
 
 A fact that ended is no longer loaded into prompts, but is kept. The bot finds it when it looks at the history of a person or thing. A deleted fact is gone from there too.
 
-A new fact that says nearly the same as an existing one is not added.
+The same fact is stored once, with the date it was last said. A fact that is only close to another one is stored beside it, since it may be a correction, and the record of changes names the other one.
+
+A start or end that cannot be read as a date is left out, and the fact is stored without it.
 
 ## Searching
 

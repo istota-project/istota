@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The developer skill needs a permission.** It is offered to admins and to users with the permission to write code. Everyone else saw it before and had no repositories to use it on.
 
 - **Approval requests stay in the conversation.** Once you answer one in web chat, its card keeps the question and says whether it was approved or declined, and when. The card holds only what you are asked to approve, and the rest of the answer is above it as usual. One that expired, or that a newer message replaced, says so. The card stays as long as the message does, also after the finished task is cleaned up. The buttons are now called Approve and Decline, and are larger on a phone.
+- **Corrections to facts.** A fact that is close to a stored one, such as "short replies in the morning" beside "long replies in the morning", is stored too, and the record of changes names the other one. Status notes about different things stand side by side. A new employer, home or role still ends the old one.
+- **Dates of facts.** The bot keeps the date a fact was last said, and a purchase, a trip or an interest that comes up again counts for up to 90 more days. A home, employer or role that began before the current one is kept as history. A start or end that is not a date is left out, and the fact is stored without it.
 - **Seen posts in Feeds.** The check on a post you have seen is now green, where it used to be gray.
 - **Plainer replies.** The bot names a problem for what it is ("the backup failed", not "the backup encountered an issue"), and uses less jargon, padding and worn phrases. Your own preferences on style still win.
 

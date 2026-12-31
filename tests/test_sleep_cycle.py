@@ -1665,13 +1665,11 @@ class TestEpisodeWindowFromStoredFact:
         with db.get_db(db_path) as conn:
             ensure_table(conn)
             assert add_fact(
-                conn, "alice", "alice", "interested_in", "lisbon trip",
-                valid_until=ends,
+                conn, "alice", "alice", "visiting", "lisbon", valid_until=ends,
             ) is not None
             # The model repeats the fact without the end date it already has.
             rows = self._run(mock_run, mount_config, conn, "lisbon", {
-                "subject": "alice", "predicate": "interested_in",
-                "object": "lisbon trip",
+                "subject": "alice", "predicate": "visiting", "object": "lisbon",
             })
             assert [r[0] for r in rows] == [ends]
             assert self._recalled(conn, "lisbon")
@@ -1679,39 +1677,22 @@ class TestEpisodeWindowFromStoredFact:
             assert self._recalled(conn, "lisbon", now=after) == []
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
-    def test_a_near_duplicate_takes_the_matched_fact_window(
-        self, mock_run, mount_config, db_path,
-    ):
+    def test_a_near_match_sets_its_own_window(self, mock_run, mount_config, db_path):
+        """It is stored beside the fact it resembles, whose end is not its own."""
         from istota.memory.knowledge_graph import add_fact, ensure_table
-        ends = (datetime.now().date() + timedelta(days=60)).isoformat()
+        today = datetime.now().date()
+        ends = (today + timedelta(days=30)).isoformat()
         with db.get_db(db_path) as conn:
             ensure_table(conn)
             add_fact(
-                conn, "alice", "alice", "interested_in", "lisbon trip",
-                valid_until=ends,
+                conn, "alice", "alice", "visiting", "lisbon old town",
+                valid_until=(today + timedelta(days=60)).isoformat(),
             )
-            # add_fact declines "lisbon" as a near-duplicate of "lisbon trip".
             rows = self._run(mock_run, mount_config, conn, "lisbon", {
-                "subject": "alice", "predicate": "interested_in", "object": "lisbon",
+                "subject": "alice", "predicate": "visiting", "object": "lisbon",
+                "valid_until": ends,
             })
             assert [r[0] for r in rows] == [ends]
-            after = (datetime.now().date() + timedelta(days=61)).isoformat()
-            assert self._recalled(conn, "lisbon", now=after) == []
-
-    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
-    def test_a_near_duplicate_of_an_open_fact_keeps_the_chunk(
-        self, mock_run, mount_config, db_path,
-    ):
-        from istota.memory.knowledge_graph import add_fact, ensure_table
-        with db.get_db(db_path) as conn:
-            ensure_table(conn)
-            # Multi-valued: a single-valued value that drops a word supersedes (ISSUE-1195).
-            add_fact(conn, "alice", "alice", "owns", "acme corp")
-            rows = self._run(mock_run, mount_config, conn, "acme", {
-                "subject": "alice", "predicate": "owns", "object": "acme",
-                "valid_until": (datetime.now().date() + timedelta(days=30)).isoformat(),
-            })
-            assert [r[0] for r in rows] == [None]
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_a_repeated_ended_fact_sets_no_window(self, mock_run, mount_config, db_path):
@@ -1758,17 +1739,20 @@ class TestEpisodeWindowFromStoredFact:
             ).fetchall()
             assert [r[0] for r in rows] == [None]
 
+    @pytest.mark.parametrize("began_days_ago", [5, None])
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_a_repeated_past_episode_takes_no_window_from_a_later_one(
-        self, mock_run, mount_config, db_path,
+        self, mock_run, mount_config, db_path, began_days_ago,
     ):
+        """With no start, the later one is the row the past episode repeats."""
         from istota.memory.knowledge_graph import add_fact, ensure_table
         today = datetime.now().date()
         with db.get_db(db_path) as conn:
             ensure_table(conn)
             add_fact(
                 conn, "alice", "alice", "visited", "porto",
-                valid_from=(today - timedelta(days=5)).isoformat(),
+                valid_from=(today - timedelta(days=began_days_ago)).isoformat()
+                if began_days_ago else None,
                 valid_until=(today + timedelta(days=10)).isoformat(),
             )
             add_fact(

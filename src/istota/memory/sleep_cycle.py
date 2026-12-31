@@ -62,7 +62,6 @@ SUGGESTED_PREDICATES = {
     "works_at": "employer or organization (single-valued, supersedes)",
     "lives_in": "permanent residence city/country (single-valued, supersedes)",
     "has_role": "job title or role (single-valued, supersedes)",
-    "has_status": "current life status like 'on sabbatical' or 'job hunting' (single-valued, supersedes)",
     # Temporary (coexist with permanent facts, auto-flagged)
     "staying_in": "temporary location like a trip or hotel (temporary, use valid_from/valid_until for dates)",
     "visiting": "short visit to a place (temporary, use valid_from/valid_until for dates)",
@@ -70,6 +69,7 @@ SUGGESTED_PREDICATES = {
     "has_scheduled_procedure": "ongoing medical workup or scheduled procedure; context only, NOT the date (calendar owns the date)",
     "has_medical_workup": "ongoing diagnostic process; context only, NOT the date (calendar owns the date)",
     # Multi-valued (concurrent facts allowed)
+    "has_status": "current life status like 'on sabbatical' or 'job hunting'",
     "works_on": "project, product, or initiative",
     "uses_tech": "software, programming language, or digital tool (not physical objects)",
     "knows": "skill, language, person, or domain knowledge",
@@ -88,7 +88,7 @@ SUGGESTED_PREDICATES = {
     "born_in": "birth city/country (biographical)",
 }
 
-# Hard cap on object length. Long objects make fuzzy dedup unreliable and
+# Hard cap on object length. Long objects make near matches unreliable and
 # crowd out other prompt context when current facts are loaded back in.
 # Matches the prompt instruction ("under 10 words / 100 chars").
 MAX_FACT_OBJECT_CHARS = 100
@@ -161,29 +161,23 @@ def _windows_per_chunk(
     return out
 
 
-def _episode_window(conn, user_id: str, fact: dict, fact_id: int | None) -> str | None:
+def _episode_window(conn, fact: dict, fact_id: int | None) -> str | None:
     """The end date an extracted fact gives its chunk, or None (ISSUE-1112).
 
-    Read from the stored fact: the row just inserted, or on a duplicate the
-    row `add_fact` declined it for, exact or near (`find_duplicate`). Only an
-    end after today is a window. A fact that has already ended records history
-    and sets none, so a repeated one is not matched to a current row of a
-    later period; neither does an open-ended match.
+    `fact_id` is the stored fact, the row just inserted or the one it repeats
+    (`FactWrite.fact_id`). Only an end after today is a window. A fact given
+    as already over records history and sets none, also where it repeats a
+    current row; neither does an open-ended one.
     """
-    from .knowledge_graph import find_duplicate, get_fact
+    from .knowledge_graph import _clean_day, get_fact
 
-    if fact_id is not None:
-        stored = get_fact(conn, fact_id)
-        end = stored.valid_until if stored else None
-    else:
-        match = find_duplicate(
-            conn, user_id, fact["subject"], fact["predicate"], fact["object"],
-            valid_from=fact.get("valid_from"), valid_until=fact.get("valid_until"),
-        )
-        if match is None or match.candidate_ended:
-            return None
-        end = match.fact.valid_until
-    return end if end and end > date.today().isoformat() else None
+    today = date.today().isoformat()
+    given = _clean_day(fact.get("valid_until"))
+    if given is not None and given <= today:
+        return None
+    stored = get_fact(conn, fact_id) if fact_id is not None else None
+    end = stored.valid_until if stored else None
+    return end if end and end > today else None
 
 
 # Sleep-cycle Claude calls run unsandboxed, with no tools, no streaming,
@@ -955,8 +949,7 @@ date. If the event date is the only thing worth recording, write nothing; the ca
 already has it.
 
 Normalize entity names to lowercase. Object values MUST be under 10 words (max 100 characters);
-put context, reasoning, and detail in MEMORIES, not in fact objects. Long objects break
-fuzzy dedup.
+put context, reasoning, and detail in MEMORIES, not in fact objects.
 
 Time-bound facts should age out of the always-loaded view. For one-off actions and
 passing interests (`interested_in`, `completed`, `acquired`, `disposed_of`, `traveled_to`),
@@ -1009,7 +1002,7 @@ def _validate_fact(fact: dict) -> bool:
     graph handles unknown predicates as multi-valued by default.
 
     Object length is capped at MAX_FACT_OBJECT_CHARS — long sentences in the
-    object slot break fuzzy dedup and crowd out other prompt content.
+    object slot make near matches unreliable and crowd out other prompt content.
     """
     if not isinstance(fact, dict):
         return False
@@ -1282,11 +1275,11 @@ def process_user_sleep_cycle(
     standing_refs: set[str] = set()
     if extracted_facts:
         try:
-            from .knowledge_graph import ensure_table, add_fact
+            from .knowledge_graph import ensure_table, write_fact
             ensure_table(conn)
             inserted = 0
             for fact in extracted_facts:
-                fact_id = add_fact(
+                write = write_fact(
                     conn, user_id,
                     subject=fact["subject"],
                     predicate=fact["predicate"],
@@ -1296,13 +1289,13 @@ def process_user_sleep_cycle(
                     source_task_id=fact.get("source_ref"),
                     source_type="extracted",
                 )
-                if fact_id is not None:
+                if write.outcome == "inserted":
                     inserted += 1
                 ref = fact.get("source_ref")
                 if not ref:
                     continue
                 key = f"ref:{ref}"
-                window = _episode_window(conn, user_id, fact, fact_id)
+                window = _episode_window(conn, fact, write.fact_id)
                 if window is None:
                     standing_refs.add(key)
                     continue
