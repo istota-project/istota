@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Messages no longer wait behind a question.** When the bot asks for approval, the messages you had already sent are answered at once instead of up to two hours later. If one of them leads to a new question, it replaces the older one, and a yes sent before the question came, or in reply to a different one, is not used. On WhatsApp the question quotes the message it is about when others came in between.
+- **Pages behind Cloudflare.** The bot's browser gets through Cloudflare's check again, which it had stopped doing at the end of December. It now has the fonts of an ordinary Debian desktop. Korean, Thai and Hindi show as empty boxes in its screenshots; the text it reads is not affected.
 - **Listing your own mail on a Stalwart server.** The bot could not list only your mail once you had sent some, and your email was missing from briefings, because the server refused the search. Both work again, and so does reading mail from more than 30 senders at once. Setup now also says to let Stalwart's search read mail headers, which it needs to find every reply.
 - **Resetting a devbox used for Go.** A reset could leave Go's downloaded modules behind, because they are read-only. It now removes them too.
 - **Builds that are too big for a devbox.** The bot now knows how much memory, how many CPUs and how many processes a devbox has. It limits its test and build workers to fit, and tells you when something needs a bigger box.

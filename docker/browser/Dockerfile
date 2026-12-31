@@ -26,24 +26,15 @@ ENV TZ=Europe/Berlin
 
 # Install system deps: VNC, noVNC, fonts, utilities, and what Google Chrome's
 # .deb depends on (the chrome stage below installs Chrome itself).
-# The font packages are the debian12 `tools` list that `patchright install-deps`
-# used to install for us. That command is gone: Patchright 1.50 has no Debian 13
-# entry, so on trixie it falls back to its ubuntu20.04 list and asks for
-# ttf-unifont / ttf-ubuntu-font-family, which trixie renamed away. Installing the
-# list by hand keeps the font set -- and so the font-fingerprint surface -- the
-# same as the bookworm image, where the detection picked debian12 correctly.
-# Chrome's own .deb pulls in the chromium shared libs, which is the rest of what
-# install-deps did. Here they are what `apt-get install -s` of the .deb plans
+# The fonts are the ones Debian's GNOME desktop installs (`apt-get install -s
+# task-desktop task-gnome-desktop`), plus Liberation, which Chrome's .deb
+# recommends. Never go back to the list of `patchright install-deps`, which is
+# Playwright's: Cloudflare turned this image away with it. See BOT_DETECTION.md,
+# "Fonts", before adding or removing one.
+#
+# Chrome's shared libraries are what `apt-get install -s` of its .deb plans
 # besides Chrome, recommends included, installed by name; the .deb is removed
 # in the same layer.
-#
-# fonts-dejavu-core is not on that list: it arrived on bookworm as a *recommends*
-# of the install-deps apt call, which ran without --no-install-recommends. DejaVu
-# is the standard Linux fallback family, so losing it is itself a fingerprint,
-# and nothing here would have named it. fonts-liberation-sans-narrow is separate
-# because trixie's fonts-liberation moved to Liberation 2.x, which dropped the
-# Narrow faces bookworm's 1.x shipped. Both are here to keep the font list level
-# with the bookworm image; check `fc-list : family` against it before trimming.
 #
 # APT_MIRROR is host.env's, passed by istota-stack: a Debian mirror in place
 # of deb.debian.org, whose CDN stalls some connections. The cache mounts keep
@@ -90,16 +81,25 @@ RUN --mount=type=cache,id=browser-apt-archives,target=/var/cache/apt-build,shari
     openssl \
     gnupg \
     locales \
-    fonts-noto-color-emoji \
-    fonts-unifont \
     fonts-liberation \
     fonts-liberation-sans-narrow \
     fonts-dejavu-core \
-    fonts-ipafont-gothic \
-    fonts-wqy-zenhei \
-    fonts-tlwg-loma-otf \
-    fonts-freefont-ttf \
+    fonts-cantarell \
+    fonts-dejavu \
+    fonts-dejavu-extra \
+    fonts-droid-fallback \
+    fonts-noto-color-emoji \
+    fonts-noto-mono \
+    fonts-opensymbol \
+    fonts-quicksand \
+    fonts-symbola \
+    fonts-urw-base35 \
+    xfonts-100dpi \
+    xfonts-75dpi \
+    xfonts-base \
+    xfonts-encodings \
     xfonts-scalable \
+    xfonts-utils \
     libfontconfig1 \
     libfreetype6 \
     && sed -i '/en_US.UTF-8/s/^# //' /etc/locale.gen && locale-gen \
