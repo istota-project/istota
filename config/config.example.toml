@@ -1304,6 +1304,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # auto_load_dated_days = 3             # auto-load N days of dated memories into prompts (0 = disabled)
 # curate_user_memory = false           # nightly USER.md curation, from dated memories and changed facts
 # curation_log_summary = true          # post one-line "USER.md curated: +N appended, ..." to user log_channel
+# review_facts = false                 # about once a week, have extraction_model look at facts nobody has
+#                                      # mentioned for a while and end those that are over
 # knowledge_graph_audit_retention_days = 365  # prune knowledge_facts_audit older than N days
 #                                              # (independent of memory_retention_days so default
 #                                              # deployments still prune; 0 = unlimited)

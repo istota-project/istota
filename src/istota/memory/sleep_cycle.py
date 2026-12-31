@@ -1563,6 +1563,26 @@ def _load_skill_overlay_inventory(
 USER_MEMORY_SOFT_WARN_BYTES = 8 * 1024
 
 
+def post_to_log_channel(config: Config, user_id: str, text: str) -> bool:
+    """Post a line to the user's log channel. False when they have none."""
+    user_cfg = config.users.get(user_id)
+    log_channel = getattr(user_cfg, "log_channel", "") if user_cfg else ""
+    if not log_channel:
+        return False
+    try:
+        from istota.notifications.delivery import send_notification  # late import to avoid cycles in tests
+        send_notification(
+            config,
+            user_id,
+            text,
+            surface="talk",
+            conversation_token=log_channel,
+        )
+    except Exception as e:
+        logger.debug("log channel post failed for %s: %s", user_id, e)
+    return True
+
+
 def _maybe_warn_usermd_size(config: Config, user_id: str, size_bytes: int) -> None:
     """Post a one-line warning to log_channel when USER.md crosses 8 KB.
 
@@ -1572,30 +1592,16 @@ def _maybe_warn_usermd_size(config: Config, user_id: str, size_bytes: int) -> No
     """
     if size_bytes < USER_MEMORY_SOFT_WARN_BYTES:
         return
-    user_cfg = config.users.get(user_id)
-    log_channel = getattr(user_cfg, "log_channel", "") if user_cfg else ""
-    if not log_channel:
+    posted = post_to_log_channel(config, user_id, (
+        f"USER.md is {size_bytes:,} bytes, over the {USER_MEMORY_SOFT_WARN_BYTES:,} byte "
+        "soft threshold. Consider reviewing for stale entries before it crowds out "
+        "recall and KG facts in prompts."
+    ))
+    if not posted:
         logger.info(
             "USER.md size warning for %s: %d bytes (no log_channel configured)",
             user_id, size_bytes,
         )
-        return
-    msg = (
-        f"USER.md is {size_bytes:,} bytes, over the {USER_MEMORY_SOFT_WARN_BYTES:,} byte "
-        "soft threshold. Consider reviewing for stale entries before it crowds out "
-        "recall and KG facts in prompts."
-    )
-    try:
-        from istota.notifications.delivery import send_notification
-        send_notification(
-            config,
-            user_id,
-            msg,
-            surface="talk",
-            conversation_token=log_channel,
-        )
-    except Exception as e:
-        logger.debug("USER.md size warning post failed for %s: %s", user_id, e)
 
 
 def _post_curation_summary(
@@ -1607,28 +1613,12 @@ def _post_curation_summary(
     """
     if not applied:
         return
-    user_cfg = config.users.get(user_id)
-    log_channel = getattr(user_cfg, "log_channel", "") if user_cfg else ""
-    if not log_channel:
-        return
-
     done = Counter(a["op"]["op"] for a in applied if a.get("outcome") == "applied")
-    msg = (
+    post_to_log_channel(config, user_id, (
         f"USER.md curated: +{done['append']} appended, {done['replace']} rewritten, "
         f"-{done['remove']} removed, +{done['add_heading']} new headings, "
         f"-{done['remove_heading']} removed headings"
-    )
-    try:
-        from istota.notifications.delivery import send_notification  # late import to avoid cycles in tests
-        send_notification(
-            config,
-            user_id,
-            msg,
-            surface="talk",
-            conversation_token=log_channel,
-        )
-    except Exception as e:
-        logger.debug("curation summary post failed for %s: %s", user_id, e)
+    ))
 
 
 def _release_write_lock(conn: "db.sqlite3.Connection | None") -> None:
@@ -2638,6 +2628,14 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
                         "Sleep cycle could not record the failed run for %s: %s",
                         user_id, stamp_error,
                     )
+            else:
+                if sleep_config.review_facts:
+                    from .fact_review import review_user_facts
+                    try:
+                        review_user_facts(config, conn, user_id)
+                    except Exception as e:
+                        # The type alone: a message may quote a fact.
+                        logger.error("Fact review failed for %s: %s", user_id, type(e).__name__)
 
     return processed
 

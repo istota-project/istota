@@ -85,7 +85,7 @@ def parse_fact_ops(raw: str) -> tuple[list[dict], list[dict]]:
     """
     if not raw.strip():
         return [], []
-    entries = _read_list(raw)
+    entries = read_json_list(raw)
     if entries is None:
         return [], [_reject(None, "unreadable")]
     ops, rejects = [], []
@@ -103,7 +103,7 @@ def _reject(entry: object, reason: str, detail: str | None = None) -> dict:
     return reject if detail is None else {**reject, "detail": detail}
 
 
-def _read_list(raw: str) -> list | None:
+def read_json_list(raw: str) -> list | None:
     """The JSON list in the model's text, fenced or among prose, or None."""
     texts = [strip_fences(raw)]
     # A list that may be the inside of a larger structure is not the answer.
@@ -130,16 +130,17 @@ def _read_op(entry: object) -> tuple[dict | None, str]:
     return None, "unknown_op"
 
 
+def clean_reason(value: object) -> str | None:
+    return " ".join(value.split())[:_MAX_REASON_CHARS] if isinstance(value, str) else None
+
+
 def _read_edit(kind: str, entry: dict) -> tuple[dict | None, str]:
     if entry.get("id") is None:
         return None, "missing_field"
     op = {"op": kind, "id": entry["id"]}
     if kind == "end":
-        reason = entry.get("reason")
         op["ended"] = entry.get("ended")
-        op["reason"] = (
-            " ".join(reason.split())[:_MAX_REASON_CHARS] if isinstance(reason, str) else None
-        )
+        op["reason"] = clean_reason(entry.get("reason"))
     op["source_ref"] = _task_id(entry.get("source_ref"))
     return op, ""
 

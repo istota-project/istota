@@ -15804,6 +15804,25 @@ def record_sleep_cycle_run(conn: sqlite3.Connection, user_id: str) -> None:
     )
 
 
+def get_facts_reviewed_at(conn: sqlite3.Connection, user_id: str) -> str | None:
+    """When the review of old facts last ran for a user, in UTC."""
+    row = conn.execute(
+        "SELECT facts_reviewed_at FROM sleep_cycle_state WHERE user_id = ?", (user_id,),
+    ).fetchone()
+    return row["facts_reviewed_at"] if row else None
+
+
+def set_facts_reviewed_at(conn: sqlite3.Connection, user_id: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO sleep_cycle_state (user_id, facts_reviewed_at)
+        VALUES (?, datetime('now'))
+        ON CONFLICT (user_id) DO UPDATE SET facts_reviewed_at = datetime('now')
+        """,
+        (user_id,),
+    )
+
+
 # ============================================================================
 # Channel sleep cycle state functions
 # ============================================================================

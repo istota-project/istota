@@ -156,6 +156,22 @@ The nightly pass also ends facts that the day's conversations show to be over, a
 
 At night, a start or end that cannot be read as a date is left out, and the fact is stored without it. In a conversation the bot is told, and gives a date.
 
+### The review of old facts
+
+A fact that reads [`not confirmed since`](#which-facts-are-loaded) stays stored until somebody ends it. With [`review_facts`](configuration/memory-and-skills.md#sleep_cycle), which is off by default, a model looks at such facts after the nightly pass. It gets up to 60 of them, the oldest first, each with up to two later passages from your own dated memories and conversations, and your other current facts. It proposes to end the ones that are finished, contradicted by something newer, or about a date that has passed.
+
+| Rule | |
+|---|---|
+| When | Once in seven days, and every night while 60 or more are waiting. Without such a fact, no call is made |
+| What may end | Facts that a nightly pass wrote down, at most 30 in one review |
+| What may not | Facts the bot stored during a conversation, and stays and visits. They are named as "to check" |
+| How it is kept | As history, with the reason in the record of changes, and with the fact that took its place if there is one |
+| A fact that stays | Is looked at again after 30 days at the earliest |
+
+A line in your log channel says how many facts ended, and gives the numbers of those to check. It does not quote them. No line is posted when nothing was found.
+
+The operator can go through all old facts of a user at once, and read what would end before it does, with [`istota memory review-facts`](cli/istota.md#memory-review-facts). It works with `review_facts` on or off.
+
 ## Searching
 
 The bot searches the index when it thinks an earlier conversation matters, or when you ask. `!search` and the [search dialog](search.md) use it too. The dialog shows files and notes, not passages of conversations.

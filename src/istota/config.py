@@ -1226,6 +1226,7 @@ class SleepCycleConfig:
     auto_load_dated_days: int = 3  # auto-load N days of dated memories into prompts (0 = disabled)
     curate_user_memory: bool = False  # nightly USER.md curation from dated memories and changed facts
     curation_log_summary: bool = True  # post one-line summary to user's log_channel after applied ops
+    review_facts: bool = False  # weekly review of facts nobody has confirmed lately; may end them
     extraction_model: str = "general"  # role alias — resolves to SONNET by default; operator-overridable
     curation_model: str = "general"  # role alias — resolves to SONNET by default; operator-overridable
     # Independent of memory_retention_days so default deployments still

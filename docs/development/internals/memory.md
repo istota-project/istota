@@ -107,6 +107,8 @@ The `sleep-cycles` gate of the [scheduler](scheduler.md#main-loop) polls `check_
 
 Retention is not part of this function; see [Retention](#retention).
 
+After it, `check_sleep_cycles()` calls `fact_review.review_user_facts()` when `review_facts` is on, also when the night had nothing to read. See [The review of old facts](#the-review-of-old-facts).
+
 The whole pass is skipped when the primary brain is degraded. It calls the brain directly and consults the shared availability breaker (`brain/_fallback.primary_brain_unavailable`), so while the brain is out of quota or missing, nothing runs.
 
 `process_channel_sleep_cycle()` is the same shape, keyed on `conversation_token`, runs in UTC, attributes each task by `user_id`, focuses on shared context, and indexes under namespace `channel:{token}` with `source_type = "channel_memory"`.
@@ -373,13 +375,36 @@ An op that raises is rolled back alone and logged at WARNING. Every reject is an
 
 `review_due(fact, today)` says whether a fact has gone unconfirmed for longer than `REVIEW_AFTER_DAYS` allows for its predicate, 180 days for one that is not listed. A fact with no `last_confirmed_at` counts from `created_at`. Predicates in `CORE_PREDICATES` without an entry are never due. The function changes nothing.
 
+### The review of old facts
+
+`memory/fact_review.py` asks a model which of the due facts are over. Planning and applying are two calls, because the model call takes up to minutes and a task may change a fact meanwhile.
+
+`plan_review(config, conn, user_id, limit=60, facts=None)` takes the due facts not reviewed in the last 30 days, the least recently confirmed first. The prompt has each with up to two passages from after its confirmation, and up to 300 of the user's other current facts, those about the same subjects first. The passages come from `search()` over the user's own namespace, `memory_file` and `conversation` only, cut to 200 characters around the match and put on one line. The call goes through `_run_sleep_cycle_brain()` with `extraction_model`. The answer is a list of `{"op": "end", "id", "reason", "superseded_by"?}`, and a fact that is not in it stays. `ReviewPlan.answered` is false when the call failed or its answer holds no list.
+
+`apply_review(conn, user_id, plan)` ends facts through `invalidate_fact()` and sets `reviewed_at` on the whole batch, in one savepoint. What it refuses is an audit row, op `rejected`:
+
+| The proposal | Outcome |
+|---|---|
+| Names an id that is not in the batch, or names one twice | `unknown_id`, `repeated_id` |
+| Has a `superseded_by` that the prompt did not show, or that is the fact itself | `unknown_replacement` |
+| Is not an object, or has another `op` | `not_an_object`, `unknown_op` |
+| Is for a fact that is not `extracted`, or has a predicate in `CORE_PREDICATES` | `to_check`, returned in `ReviewReport.to_check` |
+| Has a replacement that is not current any more | `replacement_not_current` |
+| Is for a fact that replaces another one in the same review | `replaces_another` |
+| Comes after `MAX_ENDS_PER_REVIEW` (30) ends | `over_cap` |
+| Is for a fact whose row changed since the prompt | Skipped, without an audit row |
+
+`review_user_facts()` is the nightly caller: it decides whether it is time from `sleep_cycle_state.facts_reviewed_at` and the number of waiting facts, plans, applies, stamps, commits, and posts one line to the log channel. A plan without an answer stamps nothing, so the next night asks again.
+
+`istota memory review-facts` uses the same `plan_review()`, in batches over every due fact, and writes the proposals to a file. `apply_entries()` ends what a person left in it. It has no cap and may end any fact, and compares the id, the text, the confirmation day and the replacement with what is stored.
+
 ## Failure modes and degradation
 
 - **`sqlite-vec` missing**: `enable_vec_extension()` returns False; search degrades to BM25-only. Indexing skips the vec write but still inserts `memory_chunks` and `memory_chunks_fts`.
 - **`sqlite-vec` installed but failing to load** (a wrong-architecture library, or a Python whose `sqlite3` cannot load extensions): the same degradation, cached for the process and logged once at WARNING. `istota doctor`'s `memory.vector_search` check reports it with the load error. `enable_vec_extension()` turns extension loading on for the one load and off again, and loads once per connection: a second load fails while a statement is open, and FTS5 holds one open until its writes commit.
 - **Embedding model unavailable**: `_get_model()` returns None and search is BM25-only, as above. Either a package of the `memory-search` extra is missing, or the model file is not in the local cache and Hugging Face cannot be reached. The next call tries again, except that a process whose download failed waits five minutes before it asks Hugging Face again. A local copy is used as soon as it is there.
 - **Sleep cycle brain unavailable or timeout**: extraction is skipped for that user or channel and its state is not advanced, so a later poll tries the same window again. A `usage_limit` or `not_found` failure opens the availability breaker, which holds every further attempt off until its cooldown. (State does advance when the window has no data, or when the output holds nothing to store.)
-- **Curation JSON parse failure**: logged with the raw output truncated; nothing is written, no audit entry. The next night re-attempts.
+- **Curation JSON parse failure**: logged with the length of the output; nothing is written, no audit entry. The next night re-attempts.
 - **Indexing exception**: caught and logged; never affects task completion.
 - **Mount unavailable**: sleep cycle skips file writes (mount is required for memory file reads/writes). Facts are stored in the database all the same.
 
