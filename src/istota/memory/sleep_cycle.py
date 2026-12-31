@@ -1389,6 +1389,7 @@ def _index_dated_file(
             valid_until_per_chunk=(
                 _windows_per_chunk(chunks, episodic_windows) if episodic_windows else None
             ),
+            created_at=memory_file.stem,
         )
     except Exception as e:
         logger.debug("Memory search indexing failed for %s: %s", memory_file.name, e)
@@ -3040,6 +3041,7 @@ def process_channel_sleep_cycle(
                 str(memory_file),
                 file_text,
                 "channel_memory",
+                created_at=memory_file.stem,
             )
         except Exception as e:
             logger.debug(

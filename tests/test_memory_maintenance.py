@@ -790,3 +790,119 @@ class TestRetentionLeftTheExtractionPath:
             assert process_user_sleep_cycle(config, conn, "alice") is True
 
         assert old.exists()
+
+
+class TestRetentionByTheDayOfTheText:
+    """#1634: a dated memory's row has the date of its file, and retention
+    deletes by it, so the two have to go together."""
+
+    USER_DIR = "Users/alice/memories"
+    ROOM_DIR = "Channels/room789/memories"
+
+    @pytest.fixture
+    def indexed(self, config, no_vec):
+        config.memory_search = MemorySearchConfig(enabled=True, auto_index_memory_files=True)
+        return config
+
+    @pytest.fixture
+    def index_calls(self):
+        from istota.memory import search
+
+        with patch.object(search, "index_file", wraps=search.index_file) as calls:
+            yield calls
+
+    @staticmethod
+    def _at(monkeypatch, when):
+        """The clock of the passes and of the deletes behind them."""
+        import istota.memory.search as search
+        import istota.memory.sleep_cycle as sleep_cycle
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return when.astimezone(tz) if tz else when.replace(tzinfo=None)
+
+        monkeypatch.setattr(sleep_cycle, "datetime", Clock)
+        monkeypatch.setattr(search, "datetime", Clock)
+
+    @staticmethod
+    def _write(config, directory, name):
+        path = config.workspace_path / directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"- a note of {name}\n")
+        return path
+
+    @staticmethod
+    def _rows(config, namespace):
+        with db.get_db(config.db_path) as conn:
+            return {
+                os.path.basename(r[0]): (r[1], r[2]) for r in conn.execute(
+                    "SELECT source_id, id, created_at FROM memory_chunks WHERE user_id = ?", (namespace,))
+            }
+
+    @staticmethod
+    def _maintain(config):
+        with db.get_db(config.db_path) as conn:
+            run_user_memory_maintenance(conn, config)
+            run_channel_memory_maintenance(conn, config)
+
+    @pytest.mark.parametrize("zone", ["Etc/GMT+12", "America/Los_Angeles", "UTC", "Pacific/Kiritimati"])
+    @pytest.mark.parametrize("hour", [0, 13, 23])
+    def test_rows_and_files_go_on_the_same_day(self, indexed, index_calls, monkeypatch, zone, hour):
+        """Whatever the user's zone: files go by their calendar and rows by UTC."""
+        indexed.users["alice"].timezone = zone
+        for days in range(27, 34):
+            name = (datetime(2026, 12, 10) - timedelta(days=days)).strftime("%Y-%m-%d.md")
+            self._write(indexed, self.USER_DIR, name)
+            self._write(indexed, self.ROOM_DIR, name)
+
+        for day in (10, 11, 12, 13):
+            self._at(monkeypatch, datetime(2026, 12, day, hour, 30, tzinfo=ZoneInfo("UTC")))
+            before = {n: self._rows(indexed, n) for n in ("alice", "channel:room789")}
+            index_calls.reset_mock()
+            self._maintain(indexed)
+            for namespace, directory in (("alice", self.USER_DIR), ("channel:room789", self.ROOM_DIR)):
+                kept = {p.name for p in (indexed.workspace_path / directory).iterdir()}
+                rows = self._rows(indexed, namespace)
+                assert set(rows) == kept
+                if day > 10:
+                    assert kept < set(before[namespace])
+                    assert rows == {n: before[namespace][n] for n in kept}
+            if day > 10:
+                assert index_calls.call_count == 0
+
+    def test_the_repair_takes_no_row_before_its_file(self, indexed, index_calls, monkeypatch):
+        """A year of files indexed again in one go, as a workspace move does."""
+        self._at(monkeypatch, datetime(2026, 12, 10, 13, 30, tzinfo=ZoneInfo("UTC")))
+        kept = {(datetime(2026, 12, 10) - timedelta(days=d)).strftime("%Y-%m-%d.md") for d in (1, 15, 29, 30)}
+        for name in kept | {"2026-01-05.md"}:
+            self._write(indexed, self.USER_DIR, name)
+        with db.get_db(indexed.db_path) as conn:
+            from istota.memory.search import reindex_dated_files
+            reindex_dated_files(conn, "alice", "memory_file", indexed.workspace_root("alice"), ("memories",))
+            conn.execute("UPDATE memory_chunks SET created_at = '2026-12-10 09:00:00'")
+        ids = {name: row[0] for name, row in self._rows(indexed, "alice").items()}
+        index_calls.reset_mock()
+
+        for _ in range(3):
+            self._maintain(indexed)
+            rows = self._rows(indexed, "alice")
+            assert {n: r[0] for n, r in rows.items()} == {n: ids[n] for n in kept}
+            assert rows["2026-11-10.md"][1] == "2026-11-10 00:00:00"
+            assert rows["2026-12-09.md"][1] == "2026-12-10 09:00:00"
+        assert index_calls.call_count == 0
+
+    def test_a_shared_turn_is_left_alone_by_the_repair(self, indexed):
+        from istota.memory.search import index_conversation
+
+        self._write(indexed, self.USER_DIR, _old_name(5))
+        with db.get_db(indexed.db_path) as conn:
+            index_conversation(conn, "alice", 7, "which canal", "the long one",
+                               room_namespace="channel:room789", created_at="2026-12-01 10:00:00")
+            before = tuple(conn.execute("SELECT * FROM memory_chunks").fetchone())
+        indexed.sleep_cycle.memory_retention_days = 0
+        indexed.channel_sleep_cycle.memory_retention_days = 0
+        self._maintain(indexed)
+        with db.get_db(indexed.db_path) as conn:
+            assert tuple(conn.execute(
+                "SELECT * FROM memory_chunks WHERE source_id = '7'").fetchone()) == before

@@ -96,7 +96,8 @@ class TestCmdSearch:
 
         with patch("istota.memory.search.ensure_vec_table", return_value=False):
             from istota.memory.search import _insert_chunks
-            _insert_chunks(conn, "alice", "conversation", "1", ["Python programming guide"], None)
+            _insert_chunks(conn, "alice", "conversation", "1", ["Python programming guide"], None,
+                           created_at="2026-01-05 15:00:00")
         conn.close()
 
         monkeypatch.setenv("ISTOTA_DB_PATH", str(db_path))
@@ -115,6 +116,7 @@ class TestCmdSearch:
         assert result["status"] == "ok"
         assert result["count"] >= 1
         assert result["results"][0]["content"] == "Python programming guide"
+        assert result["results"][0]["date"] == "2026-01-05"
 
     def test_search_passes_since_to_search(self, tmp_path, monkeypatch):
         """--since flag should be forwarded to memory_search.search()."""
@@ -214,8 +216,8 @@ class TestCmdIndexConversation:
         db_path = tmp_path / "test.db"
         conn = _init_db(db_path)
         conn.execute(
-            "INSERT INTO tasks (id, user_id, source_type, prompt, result, status) "
-            "VALUES (1, 'alice', 'talk', 'What is AI?', 'AI is cool.', 'completed')"
+            "INSERT INTO tasks (id, user_id, source_type, prompt, result, status, completed_at) "
+            "VALUES (1, 'alice', 'talk', 'What is AI?', 'AI is cool.', 'completed', '2026-01-05 15:00:00')"
         )
         conn.commit()
         conn.close()
@@ -231,6 +233,8 @@ class TestCmdIndexConversation:
 
         assert result["status"] == "ok"
         assert result["chunks_inserted"] >= 1
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute("SELECT created_at FROM memory_chunks").fetchall() == [("2026-01-05 15:00:00",)]
 
     def test_index_nonexistent_task(self, tmp_path, monkeypatch):
         db_path = tmp_path / "test.db"

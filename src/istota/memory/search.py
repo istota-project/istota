@@ -16,10 +16,11 @@ import time
 from collections.abc import Collection, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from istota.lib import local_models
+from istota.lib.date_parse import stored_utc_bound
 from istota.lib.text_match import fts5_quote, only_punctuation
 
 logger = logging.getLogger("istota.memory_search")
@@ -467,8 +468,8 @@ def _insert_unread(
     return conn.execute(
         "INSERT INTO memory_chunks "
         "(user_id, room_namespace, source_type, source_id, chunk_index, content, content_hash, "
-        "metadata_json, topic, entities, valid_from, valid_until) "
-        f"SELECT ?, {joined}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
+        "metadata_json, topic, entities, valid_from, valid_until, created_at) "
+        f"SELECT ?, {joined}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')) "
         f"WHERE NOT EXISTS (SELECT 1 FROM memory_chunks WHERE content_hash = ? AND {reads}) "
         "ON CONFLICT DO NOTHING",
         (namespace, *joined_params, *row, content_hash, *reads_params),
@@ -513,6 +514,7 @@ def _insert_chunks(
     valid_until_per_chunk: list[str | None] | None = None,
     *,
     room_namespace: str | None = None,
+    created_at: str | None = None,
 ) -> int:
     """Insert chunks with embeddings. Returns number of rows inserted.
 
@@ -532,6 +534,9 @@ def _insert_chunks(
     `valid_until_per_chunk`, when provided, overrides the scalar `valid_until`
     per-chunk (same length contract as `topic_per_chunk`); `valid_from` stays
     scalar.
+
+    `created_at` is when the text is from, a day or a UTC timestamp. None, or
+    one that cannot be read, is now.
     """
     if not chunks:
         return 0
@@ -562,7 +567,8 @@ def _insert_chunks(
             valid_until_per_chunk[i] if valid_until_per_chunk is not None else valid_until
         )
         row = (source_type, source_id, i, chunk, ch, metadata_json,
-               chunk_topic, entities_json, valid_from, chunk_valid_until)
+               chunk_topic, entities_json, valid_from, chunk_valid_until,
+               stored_utc_bound(created_at))
         try:
             inserted += _insert_unread(conn, user_id, room_namespace, ch, row)
             if room_namespace is not None:
@@ -659,6 +665,9 @@ def release_chunk_ids(conn: sqlite3.Connection, namespace: str, chunk_ids: list[
 # for the skills a user rarely uses, which is exactly where a stale index bites.
 EPHEMERAL_SOURCE_TYPES: tuple[str, ...] = ("conversation", "memory_file", "channel_memory")
 
+# Rows of dated files, which start their file's day at 00:00:00.
+_DATED_FILE_TYPES_SQL = "('memory_file', 'channel_memory')"
+
 
 def cleanup_old_chunks(
     conn: sqlite3.Connection,
@@ -672,9 +681,12 @@ def cleanup_old_chunks(
     Through `release_chunk_ids`, so a room and its members each keep a shared
     turn for their own retention. `retention_days <= 0` is a no-op (matches the
     existing convention used by `cleanup_old_memory_files`).
-    """
-    from datetime import datetime, timedelta, timezone
 
+    A dated file is deleted by its name in its user's time zone, which can be a
+    day behind UTC, and its rows go with it in `reindex_dated_files`. Rows of
+    those types therefore get until the day before the cutoff here, or a file
+    that is still there would lose its rows and be indexed again.
+    """
     if retention_days <= 0:
         return 0
     if source_types is None:
@@ -688,18 +700,17 @@ def cleanup_old_chunks(
     # which lex-compares as GREATER than the space form for any same-date row
     # (`' '` < `'T'`), so up to 24 hours of rows on the cutoff day get
     # incorrectly classified as "old". Use `strftime` to match SQLite exactly.
-    cutoff = (
-        (datetime.now(timezone.utc) - timedelta(days=retention_days))
-        .replace(tzinfo=None)
-        .strftime("%Y-%m-%d %H:%M:%S")
-    )
+    oldest = (datetime.now(timezone.utc) - timedelta(days=retention_days)).replace(tzinfo=None)
+    cutoff = oldest.strftime("%Y-%m-%d %H:%M:%S")
+    file_cutoff = (oldest.date() - timedelta(days=1)).isoformat()
 
     placeholders = ",".join("?" * len(source_types))
     reads, params = _reads_sql([user_id])
     rows = conn.execute(
         f"SELECT id FROM memory_chunks "
-        f"WHERE {reads} AND source_type IN ({placeholders}) AND created_at < ?",
-        (*params, *source_types, cutoff),
+        f"WHERE {reads} AND source_type IN ({placeholders}) "
+        f"AND created_at < CASE WHEN source_type IN {_DATED_FILE_TYPES_SQL} THEN ? ELSE ? END",
+        (*params, *source_types, file_cutoff, cutoff),
     ).fetchall()
     chunk_ids = [r[0] for r in rows]
     if not chunk_ids:
@@ -841,6 +852,7 @@ def index_conversation(
     speaker: str = "User",
     *,
     room_namespace: str | None = None,
+    created_at: str | None = None,
 ) -> int:
     """Index a conversation (prompt + result) into memory chunks.
 
@@ -856,6 +868,9 @@ def index_conversation(
     what a prompt normally is, but an email turn may have been written by an
     external contact — an indexed chunk is recalled straight back into a later
     prompt, so a wrong label here is the ISSUE-226 defect with a longer half-life.
+
+    `created_at` is when the turn ended. Pass it for a turn that is not indexed
+    as it ends; None is now.
     """
     source_id = str(task_id)
 
@@ -872,7 +887,7 @@ def index_conversation(
     meta["task_id"] = source_id
     return _insert_chunks(conn, user_id, "conversation", source_id, chunks, meta,
                           topic=topic, entities=entities, valid_until=valid_until,
-                          room_namespace=room_namespace)
+                          room_namespace=room_namespace, created_at=created_at)
 
 
 def turn_readers(
@@ -929,6 +944,7 @@ def _index_closed_question(conn: sqlite3.Connection, config, task_id: int) -> bo
     return index_conversation(
         conn, namespace, task_id, without_transcript_notes(task.prompt), answer,
         speaker=speaker, room_namespace=room if reader else None,
+        created_at=task.completed_at,
     ) > 0
 
 
@@ -1023,6 +1039,8 @@ def index_file(
     entities: list[str] | None = None,
     topic_per_chunk: list[str | None] | None = None,
     valid_until_per_chunk: list[str | None] | None = None,
+    *,
+    created_at: str | None = None,
 ) -> int:
     """Index a file's content, replacing any existing chunks for that source.
 
@@ -1039,6 +1057,9 @@ def index_file(
     from recall. Used by the sleep cycle to propagate episodic facts' close
     dates to the bullets they were extracted from.
 
+    `created_at` is the day the file is about, for a dated memory: the day in
+    its name. None is now.
+
     ``file_path`` is recorded as its :func:`source_path`, whatever spelling the
     caller passed, and the file's old rows go first through
     :func:`delete_file_chunks`.
@@ -1051,7 +1072,7 @@ def index_file(
     return _insert_chunks(
         conn, user_id, source_type, file_path, chunks, meta,
         topic=topic, entities=entities, topic_per_chunk=topic_per_chunk,
-        valid_until_per_chunk=valid_until_per_chunk,
+        valid_until_per_chunk=valid_until_per_chunk, created_at=created_at,
     )
 
 
@@ -1652,6 +1673,10 @@ def reindex_dated_files(
 
     Rows of the same type under any other path, as `memory_search index file`
     makes, are not looked at.
+
+    A row has the date in its file's name. One dated more than two days later
+    has the day of a reindex, from an older release or `memory_search index
+    file`, and gets the file's date, whatever ``index`` says (#1634).
     """
     from istota.storage import (  # noqa: PLC0415 - import cycle
         is_dated_memory_name,
@@ -1715,6 +1740,10 @@ def reindex_dated_files(
             _delete_source_chunks(conn, namespace, source_type, source_id)
     if stale:
         logger.info("Dropped %d dated memory file(s) gone from disk for %s", len(stale), namespace)
+    _date_rows_by_file(
+        conn, namespace, source_type,
+        [s for name, sources in indexed.items() if name not in stale for s in sources],
+    )
     if not index:
         return 0, 0
 
@@ -1747,11 +1776,37 @@ def reindex_dated_files(
             conn, namespace, str(folder / name), texts[name], source_type,
             topic_per_chunk=[m[0] for m in marks],
             valid_until_per_chunk=[m[1] for m in marks],
+            created_at=_file_day(name),
         )
         if n > 0:
             files += 1
             total += n
     return files, total
+
+
+def _file_day(name: str) -> str:
+    """The day in a ``YYYY-MM-DD.md`` name, which need not be a real one."""
+    return name.removesuffix(".md")
+
+
+def _date_rows_by_file(
+    conn: sqlite3.Connection, namespace: str, source_type: str, sources: list[str],
+) -> None:
+    """Give rows of these dated files that are dated more than two days after
+    their file the file's date. Commits, also when there are none."""
+    # SQLite would read 2026-02-30 as a day in March.
+    dated = [s for s in sources if _parse_day(_file_day(os.path.basename(s)))]
+    if not dated:
+        return
+    moved = conn.execute(
+        "UPDATE memory_chunks SET created_at = substr(source_id, -13, 10) || ' 00:00:00' "
+        "WHERE user_id = ? AND source_type = ? AND source_id IN (SELECT value FROM json_each(?)) "
+        "AND date(created_at) > date(substr(source_id, -13, 10), '+2 days')",
+        (namespace, source_type, json.dumps(dated)),
+    ).rowcount
+    conn.commit()
+    if moved:
+        logger.info("Dated %d dated-memory rows by their file for %s", moved, namespace)
 
 
 def _is_indexed(conn: sqlite3.Connection, namespace: str, chunk: str) -> bool:
@@ -1817,8 +1872,6 @@ def reindex_all(
 
     Returns stats dict with counts.
     """
-    from datetime import datetime, timedelta, timezone
-
     from .. import db
     from ..mail.support import own_addresses
     from ..rooms.scopes import in_job_mail_posture, turn_author
@@ -1849,7 +1902,8 @@ def reindex_all(
             if in_job_mail_posture(conn, task):
                 continue
             n = index_conversation(
-                conn, user_id, task_id, prompt or "", turn_answer(conn, task_id, result))
+                conn, user_id, task_id, prompt or "", turn_answer(conn, task_id, result),
+                created_at=task.completed_at)
             if n > 0:
                 stats["conversations"] += 1
                 stats["chunks"] += n
@@ -1963,6 +2017,15 @@ def _build_user_filter(user_id: str, include_user_ids: list[str] | None = None) 
     return _reads_sql(all_ids, "mc.")
 
 
+def _since_filter(since: str) -> tuple[str, list[str]]:
+    """Text from `since` on. A dated memory has no time of day, so its whole
+    day counts."""
+    return (
+        f" AND mc.created_at >= CASE WHEN mc.source_type IN {_DATED_FILE_TYPES_SQL} THEN ? ELSE ? END",
+        [since[:10], since],
+    )
+
+
 def _search_bm25(
     conn: sqlite3.Connection,
     user_id: str,
@@ -1998,8 +2061,9 @@ def _search_bm25(
         params.extend(source_types)
 
     if since:
-        sql += " AND mc.created_at >= ?"
-        params.append(since)
+        since_sql, since_params = _since_filter(since)
+        sql += since_sql
+        params.extend(since_params)
 
     if not include_expired:
         sql += " AND (mc.valid_until IS NULL OR mc.valid_until > ?)"
@@ -2098,8 +2162,9 @@ def _search_vec(
         filter_params.extend(source_types)
 
     if since:
-        filter_sql += " AND mc.created_at >= ?"
-        filter_params.append(since)
+        since_sql, since_params = _since_filter(since)
+        filter_sql += since_sql
+        filter_params.extend(since_params)
 
     if not include_expired:
         filter_sql += " AND (mc.valid_until IS NULL OR mc.valid_until > ?)"
@@ -2175,6 +2240,18 @@ def _parse_day(value: str | None) -> date | None:
         return datetime.strptime(value[:10], "%Y-%m-%d").date()
     except (ValueError, TypeError):
         return None
+
+
+def passage_day(result: SearchResult) -> str | None:
+    """The day a passage is from, or None for a file without one.
+
+    USER.md, CHANNEL.md, overlays and playbooks are indexed again as a whole,
+    so their rows' date is the last index run and says nothing of the text.
+    """
+    if result.source_type not in EPHEMERAL_SOURCE_TYPES:
+        return None
+    day = _parse_day(result.created_at)
+    return day.isoformat() if day else None
 
 
 def _apply_recency_decay(
@@ -2305,7 +2382,7 @@ def search(
     Args:
         include_user_ids: Additional user_ids to include in search (e.g., channel IDs).
             The primary user_id is always included.
-        since: ISO date string (e.g., "2026-03-25"). Only return chunks created on or after this date.
+        since: ISO date string (e.g., "2026-03-25"). Only return chunks whose text is from this date or later.
         topics: Filter to chunks with these topics (NULL-topic chunks always included).
         entities: Filter to chunks mentioning these entities (JSON array containment).
         exclude_conversation_task_ids: Task IDs already injected as conversation

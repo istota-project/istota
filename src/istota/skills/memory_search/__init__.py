@@ -66,7 +66,7 @@ def cmd_search(args) -> dict:
     `ISTOTA_CONVERSATION_TOKEN`, which the proxy sets from the task.
     """
     from istota import db
-    from istota.memory.search import search
+    from istota.memory.search import passage_day, search
 
     conn = _get_conn()
     user_id = _get_user_id()
@@ -98,6 +98,7 @@ def cmd_search(args) -> dict:
             {
                 "chunk_id": r.chunk_id,
                 "content": r.content,
+                "date": passage_day(r),
                 "score": round(r.score, 6),
                 "source_type": r.source_type,
                 "source_id": r.source_id,
@@ -155,7 +156,8 @@ def cmd_index_conversation(args) -> dict:
         }
 
     n = index_conversation(
-        conn, user_id, args.task_id, row[0] or "", turn_answer(conn, args.task_id, row[1]))
+        conn, user_id, args.task_id, row[0] or "", turn_answer(conn, args.task_id, row[1]),
+        created_at=task.completed_at)
     conn.close()
 
     return {"status": "ok", "task_id": args.task_id, "chunks_inserted": n}
@@ -681,7 +683,7 @@ def build_parser() -> argparse.ArgumentParser:
     search_p.add_argument("query", help="Search query")
     search_p.add_argument("--limit", type=int, default=10, help="Max results (default: 10)")
     search_p.add_argument("--source-type", help="Filter by source type")
-    search_p.add_argument("--since", help="Only results on or after this UTC date or time (YYYY-MM-DD[ HH:MM[:SS]])")
+    search_p.add_argument("--since", help="Only results from this UTC date or time on (YYYY-MM-DD[ HH:MM[:SS]]); a dated memory counts for its whole day")
     search_p.add_argument("--topic", help="Filter by topic (work, tech, personal, finance, admin, learning, meta)")
     search_p.add_argument("--entity", help="Filter by entity name")
 

@@ -59,7 +59,7 @@ The notes of a room that was ever shared, group notebooks, and passages recalled
 | `USER.md`, room notes, group notebooks | The whole file |
 | Facts | Always: [the lasting ones about you](#which-facts-are-loaded). Of the others, those that share a word with the request, best first, up to [`max_knowledge_facts`](configuration/core.md#top-level-settings), 50, in all. At least half of that number is kept for them, so there can be more than 50 |
 | Dated memories | Yours, of the last [`auto_load_dated_days`](configuration/memory-and-skills.md#sleep_cycle), 3. Older ones, and all those of rooms, only when the bot searches |
-| Recalled passages | None, unless the operator turned on [`auto_recall`](configuration/memory-and-skills.md#memory_search) |
+| Recalled passages | None, unless the operator turned on [`auto_recall`](configuration/memory-and-skills.md#memory_search). Each comes with [its day](#searching) |
 | Playbooks | The three that fit best, if they are on |
 
 `max_memory_chars` limits all of it together. It is `0`, no limit. When it is exceeded, text is cut from recalled passages first, then facts, dated memories and playbooks. `USER.md`, room notes and notebooks are never cut, so a long `USER.md` pushes the others out. With `curate_user_memory` on, your log channel says so when it passes 8 KB.
@@ -168,6 +168,8 @@ The bot searches the index when it thinks an earlier conversation matters, or wh
 | A playbook | The night it is written | Within a day, while playbooks are on |
 | An overlay | Every six hours | The same |
 
+What the bot finds shows the day it is from: when the turn ended, or the day in a dated file's name, also when the file was changed or indexed again later. `USER.md`, room notes, playbooks and overlays have no day. A file that you had the bot index with `memory_search index file` has the day it was indexed.
+
 Meaning is compared with a small model that runs on the server. Without it, search finds words only, and `istota doctor` says so under `memory.vector_search`.
 
 ## After something is deleted
@@ -189,7 +191,7 @@ A file is taken as deleted only while the workspace can be reached. If its mount
 
 An older release left the turns of a deleted room in search. They are removed once a day, except turns that only a member's own part of the index still has. Nothing tells those from any other old conversation, and they stay until they get too old.
 
-"Too old" is `memory_retention_days` of [the user's](configuration/memory-and-skills.md#sleep_cycle) or [the room's](configuration/memory-and-skills.md#channel_sleep_cycle) setting. **It is `0` by default, and then nothing gets too old.** With a number, dated files and the entries for turns and dated files are deleted after that many days. `USER.md`, room notes and facts are not. A turn in a room is kept for its author and for the room by the setting of each, so one can still find it when it is too old for the other.
+"Too old" is `memory_retention_days` of [the user's](configuration/memory-and-skills.md#sleep_cycle) or [the room's](configuration/memory-and-skills.md#channel_sleep_cycle) setting. **It is `0` by default, and then nothing gets too old.** With a number, dated files and the entries for turns and dated files are deleted after that many days, counted from the day each is from. The entries of a dated file go together with it. `USER.md`, room notes and facts are not. A turn in a room is kept for its author and for the room by the setting of each, so one can still find it when it is too old for the other.
 
 The database file does not get smaller when entries go. [`istota-stack compact`](cli/istota-stack.md#compact) gives the space back.
 

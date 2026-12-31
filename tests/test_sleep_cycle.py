@@ -1612,10 +1612,12 @@ class TestEpisodeWindowFromStoredFact:
             ))
             assert process_user_sleep_cycle(mount_config, conn, "alice") is True
             rows = conn.execute(
-                "SELECT valid_until FROM memory_chunks "
+                "SELECT valid_until, created_at, source_id FROM memory_chunks "
                 "WHERE user_id = 'alice' AND source_type = 'memory_file'"
             ).fetchall()
             assert [r[0] for r in rows] == [None]
+            # The day the memories are about, not the night they were written.
+            assert [r[1] for r in rows] == [f"{os.path.basename(rows[0][2])[:10]} 00:00:00"]
 
     @pytest.mark.parametrize("began_days_ago", [5, None])
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")

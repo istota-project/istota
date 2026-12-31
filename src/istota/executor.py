@@ -7038,6 +7038,8 @@ def _recall_memories(
     A turn of this room from before it was shared, or from when it was somebody
     else's own, and a job others read along with, is recalled as the transcript
     shows it (`db.drop_unshown_turns`).
+
+    Each passage has the day it is from, where that is known.
     """
     if not config.memory_search.enabled or not config.memory_search.auto_recall:
         return None
@@ -7045,7 +7047,7 @@ def _recall_memories(
         return None
 
     try:
-        from .memory.search import search
+        from .memory.search import passage_day, search
     except ImportError:
         return None
 
@@ -7102,7 +7104,8 @@ def _recall_memories(
         snippet = r.content[:300].strip()
         if shared_channel and r.source_type.startswith("channel_memory"):
             snippet = frame_untrusted(snippet, CHANNEL_MEMORY_LABEL)
-        parts.append(f"- [{r.source_type}] {snippet}")
+        day = passage_day(r)
+        parts.append(f"- [{r.source_type}, {day}] {snippet}" if day else f"- [{r.source_type}] {snippet}")
     return "\n".join(parts)
 
 

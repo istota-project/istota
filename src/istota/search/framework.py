@@ -110,8 +110,10 @@ def memory(ctx, terms, mode, limit, offset):
                 if result.source_type == "user_memory":
                     title = "USER.md"
                 link = _memory_file_link(ctx, result.source_id)
+            # A dated memory is stored at midnight and has no time of day.
+            when = iso_utc(result.created_at.removesuffix(" 00:00:00"), preserve_date=True)
             hits.append(SearchHit(f"memory:{result.chunk_id}", result.source_type, " ".join(title.split()), None,
-                                  snippet, highlights, iso_utc(result.created_at), link, []))
+                                  snippet, highlights, when, link, []))
         return ProviderResult(hits, len(results) > offset + limit)
 
 

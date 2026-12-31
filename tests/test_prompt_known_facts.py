@@ -91,9 +91,11 @@ def test_a_recalled_passage_about_the_old_home_is_put_right(config):
     """The request names neither home, and the passage alone would mislead."""
     with db.get_db(config.db_path) as conn:
         index_file(conn, "alice", "/memories/2026-01-05.md",
-                   "- Alice walks along the river near the flat in Lisbon", "memory_file")
+                   "- Alice walks along the river near the flat in Lisbon", "memory_file",
+                   created_at="2026-01-05")
     _system, user = _halves(config, "the river near the flat")
-    assert "flat in Lisbon" in user.split("## Recalled memories", 1)[1]
+    recalled = user.split("## Recalled memories", 1)[1]
+    assert "- [memory_file, 2026-01-05] - Alice walks along the river near the flat in Lisbon" in recalled
     assert "- alice lives_in lisbon, ended" in _section(user)
 
 
