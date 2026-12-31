@@ -136,12 +136,13 @@ class Reach:
     #: What a limited task's refusals hang on, for naming the page that answers them.
     #: None where nothing can be granted, or on any task that is not limited.
     egress_subject: str | None = None
-    #: A Full job's own host and endpoint grants, while `egress_hosts` is None. Open
-    #: egress widens WebFetch to any public host but leaves the shell's CONNECT list
-    #: at its default, so without these a job on Full access lost the hosts its owner
-    #: granted it (#1335). Empty on a limited task, whose grants are the limit, and on
-    #: a public job or a job's correspondent posture: those run on input strangers
-    #: wrote with open WebFetch, and an endpoint grant would hand them the LAN.
+    #: Hosts added to the shell's default list while `egress_hosts` is None, which
+    #: widens WebFetch and leaves the CONNECT list alone: a Full job's own host and
+    #: endpoint grants (#1335), and on a user's own chat turn the hosts an admin
+    #: approved for their chats (`egress.CHAT_SUBJECT`). Empty on a limited task, whose
+    #: grants are the limit, on a chat turn with anything withheld, and on a public job
+    #: or a job's correspondent posture: those run on input strangers wrote with open
+    #: WebFetch, and an endpoint grant would hand them the LAN.
     granted_hosts: frozenset[str] = frozenset()
     #: An approved public job, or a subtask or `!retry` copy of one: the research
     #: posture on the job's own identity and room. It holds nothing private, which
@@ -442,6 +443,9 @@ def reach_for_task(
     owner approved as public has open web and holds nothing (`Reach.public`), asked
     first, so an owner who has approved both `public` and `open` gets the narrower.
 
+    An own task that descends from an attended turn has open egress, and with nothing
+    withheld the hosts an admin approved for the user's chats (`Reach.granted_hosts`).
+
     ``conn`` is ``None`` for a database that does not exist, which holds no
     room. ``own_addresses`` is `turn_author`'s, and the default can only misread
     the user's own mail as a correspondent's. ``config`` is `correspondent_scopes`',
@@ -512,9 +516,13 @@ def reach_for_task(
     withheld = _withheld_from_own_task(conn, task, skill_index)
     egress_hosts, granted_skills, subject = _egress_for(conn, task)
     if egress_hosts is None:
+        # A withheld scope means nobody asked in this room, so it is not a chat turn.
+        reads_grants = subject != egress.CHAT_SUBJECT or not withheld
         return Reach(
             withheld, "own", isolated_browser=bool(withheld),
-            granted_hosts=_open_job_hosts(conn, task.user_id, subject),
+            granted_hosts=(
+                _open_grant_hosts(conn, task.user_id, subject) if reads_grants else frozenset()
+            ),
         )
     egress_withheld = _external_skills(skill_index) - granted_skills - withheld
     return Reach(
@@ -698,8 +706,8 @@ def _egress_for(
 ) -> tuple[frozenset[str] | None, frozenset[str], str | None]:
     """Where an own task may send bytes: ``(hosts, granted skills, subject)``, with None
     hosts for any public host. A subtask or `!retry` copy has its root's answer. An
-    open job still names its subject, for `Reach.granted_hosts`; an attended or
-    research root names none.
+    open job still names its subject, for `Reach.granted_hosts`, and so does an attended
+    root, whose subject is the user's own chats; a research root names none.
 
     `reach_for_task` has already asked about a public job, whose posture is more
     than an answer here. Reading the grants can fail only toward the empty set.
@@ -708,8 +716,10 @@ def _egress_for(
         return frozenset(), frozenset(), None
     try:
         root = _decision_root(conn, task)
-        if is_briefing_research(root) or _root_is_attended(root):
+        if is_briefing_research(root):
             return None, frozenset(), None
+        if _root_is_attended(root):
+            return None, frozenset(), egress.CHAT_SUBJECT
         if (
             egress.job_approved(conn, root, "open")
             or egress.stored_unapproved(conn, root.id) == egress.REACH_FULL
@@ -726,9 +736,9 @@ def _egress_for(
         return frozenset(), frozenset(), None
 
 
-def _open_job_hosts(conn: sqlite3.Connection | None, user_id: str, subject: str | None) -> frozenset[str]:
-    """The host and endpoint grants of an open job's subject. A read failure keeps
-    none: the task still has the default list."""
+def _open_grant_hosts(conn: sqlite3.Connection | None, user_id: str, subject: str | None) -> frozenset[str]:
+    """The host and endpoint grants of a subject with open egress: an open job, or a
+    user's own chats. A read failure keeps none: the task still has the default list."""
     if conn is None or subject is None:
         return frozenset()
     try:

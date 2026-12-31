@@ -4706,9 +4706,10 @@ def _build_network_allowlist(
     intercepts what is on this list and adds nothing to it. An endpoint reaches
     here only through ``_egress_grants_in_force``.
 
-    ``granted_hosts`` (`Reach.granted_hosts`, through the same check) is an open
-    job's own grants, added to the default list: open egress widens WebFetch, not
-    this list, and a job must not lose a grant by running with more (#1335).
+    ``granted_hosts`` (`Reach.granted_hosts`, through the same check) is added to
+    the default list, since open egress widens WebFetch and not this list: an open
+    job's own grants, which it must not lose by running with more (#1335), or on a
+    user's own chat turn the hosts an admin approved for their chats.
     """
     if egress_hosts is not None:
         return {
