@@ -1472,6 +1472,10 @@ def test_credential_maintenance_prunes_history_and_audit(db_path):
                VALUES ('applied', 'alice', 'd', '', '[]', '[]', '', '2020-01-01T00:00:00Z')"""
         )
         conn.execute(
+            "INSERT INTO network_requests (user_id, host, created_via, status, created_at, decided_at) "
+            "VALUES ('alice', 'api.example.com', 'web', 'denied', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')"
+        )
+        conn.execute(
             "INSERT INTO secret_links (token_hash, user_id, intent, task_id, room_token, expires_at) "
             "VALUES ('old', 'alice', 'credential', 1, 'r', '2020-01-01 00:00:00.000000')"
         )
@@ -1483,6 +1487,7 @@ def test_credential_maintenance_prunes_history_and_audit(db_path):
     with db.get_db(db_path) as conn:
         assert conn.execute("SELECT count(*) FROM credential_audit").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM config_change_requests").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM network_requests").fetchone()[0] == 0
         assert [r[0] for r in conn.execute("SELECT token_hash FROM secret_links")] == ["live"]
 
 
@@ -1503,6 +1508,7 @@ class TestCredentialMaintenance:
         "istota.credentials.store.prune_history",
         "istota.credentials.audit.prune",
         "istota.config_editor.requests.prune",
+        "istota.rooms.network_requests.prune",
         "istota.webui.auth.prune_step_ups",
         "istota.webui.auth.prune_ended_sessions",
         "istota.webui.mobile_auth.prune_requests",

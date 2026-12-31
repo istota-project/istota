@@ -300,6 +300,7 @@ A request body under `/istota/api/` may be at most 1 MB. The uploads, and the ro
 | `/istota/api/admin/users/{user_id}/identity` | Attach or change the login email, with a step-up proof (PUT) |
 | `/istota/api/admin/users/{user_id}/whatsapp/reset` | Forget the enrolled WhatsApp identity, keeping the number (POST) |
 | `/istota/api/admin/briefings` | Every personal and group briefing's definition and state (GET); `/{kind}/{id}/hold` and `/resume` (POST) and `/{kind}/{id}` with the typed name and a step-up proof (DELETE), where `kind` is `personal` or `group` |
+| `/istota/api/admin/network` | Sites users asked for, with the approved ones and recent decisions (GET); `/requests/{id}/approve`, `/requests/{id}/deny` and `/revoke` (POST) |
 | `/istota/callback` | Token exchange + identity resolution |
 | `/istota/logout` | End this session (POST). A GET does so only with this install's Origin, for the iOS app; any other only redirects |
 | `/istota/api/me` | User info + features |
@@ -316,6 +317,7 @@ A request body under `/istota/api/` may be at most 1 MB. The uploads, and the ro
 | `/istota/api/garmin/*` | Garmin connected-service auth (status, connect, MFA, disconnect) + GPS track import; shared by Health and Location |
 | `/istota/api/chat/config` | Chat limits + streaming intervals |
 | `/istota/api/settings/*` | Per-user preferences, connected services, per-module settings |
+| `/istota/api/settings/chat-network` | Sites the user's own chats may reach: approved, waiting and recently denied (GET); `/requests`, `/requests/{id}/withdraw` and `/remove` (POST) |
 | `/istota/api/settings/nextcloud-sharing` | The user's calendars and address books at the bot's share level (GET); set levels, judged by a re-read (PUT) |
 | `/istota/api/settings/nextcloud-token` | Disconnect Nextcloud (DELETE); `?unshare=true` removes the bot's shares first and keeps the token if any remain |
 | `/istota/api/admin/*` | Admin dashboard aggregates (stats, logs, config view) — allowlist-gated |

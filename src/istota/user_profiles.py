@@ -69,12 +69,14 @@ CALENDAR_DELIVERY_VALUES = ("invite", "feed")
 CORRESPONDENT_REFUSED_SCOPES = ("files", "memory", "recall", "memory_search", "developer")
 # Never widened for a weak-surface (SMS) turn, whose sender a cloned number can
 # be: mail, money, location, credentials-adjacent tools, the user's stored
-# memory, code with the user's repositories, and anything that creates work
-# which later runs at full reach (jobs, reminders, heartbeats, briefings).
+# memory, code with the user's repositories, a request for more network access,
+# and anything that creates work which later runs at full reach (jobs,
+# reminders, heartbeats, briefings).
 WEAK_TURN_REFUSED_SCOPES = (
     "files", "memory", "recall", "memory_search", "developer", "devbox", "email",
     "google_workspace", "wallet", "location", "schedules", "reminders",
     "heartbeat", "tasks", "kv", "scripts", "briefings", "briefings_config",
+    "network_access",
 )
 
 
@@ -1180,7 +1182,7 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
     is the whole removal, files included; this is its database half.
 
     With it go the avatars, the WhatsApp binding, permissions, Git accounts, egress grants and refusals,
-    every bell row the user holds, device tokens, quick note keys, secret links and
+    network access requests, every bell row the user holds, device tokens, quick note keys, secret links and
     their queued deliveries, location ingest tokens (with the legacy
     `overland` secret), the Istota calendar's events and feed token, the shared
     sources with their secrets and credentials, every other credential the user
@@ -1232,6 +1234,9 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         )
         conn.execute("DELETE FROM egress_grants WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM egress_refused WHERE user_id = ?", (user_id,))
+        from istota.rooms import network_requests  # noqa: PLC0415
+
+        network_requests.delete_for_user(conn, user_id)
         # Every bell row, open or closed: an undelivered answer or a private
         # note would otherwise greet a new account under the same id (#1099).
         # Rows other users hold about this one (an admin notice) are theirs.

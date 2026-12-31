@@ -334,6 +334,8 @@ def _register_all() -> None:
             "shared_source",
             "assignment",
             "egress_refused",
+            "network_request",
+            "network_request_answer",
             "cron_entry",
             "whatsapp_hold",
             "relic_share",

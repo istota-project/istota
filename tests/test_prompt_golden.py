@@ -271,6 +271,9 @@ SKILLS: dict[str, tuple[list[str], str]] = {
     # since #1168 is written only where `tasks` is advertised. Admin-only, as
     # the real skill is, so no non-admin menu or CLI list names it.
     "tasks": (["admin_only: true"], "TASKS BODY"),
+    # Here for the end of rule 3a, which names it and is written only where the
+    # task has it: the guest, correspondent and SMS goldens hold the rule without.
+    "network_access": ([], "NETWORK ACCESS BODY"),
     # The admin gate: absent for a non-admin.
     "operator": (["admin_only: true"], "OPERATOR BODY"),
     # Source-selected eager on `web`, and it drags a companion in with it.
@@ -2114,6 +2117,23 @@ class TestTheCliAdvertisingWiring:
         # The menu, which already applied this gate and must still agree.
         assert "  - rooms: the rooms skill" in ungated
         assert "  - rooms: the rooms skill" not in gated
+
+    def test_disabling_network_access_drops_the_end_of_rule_3a(self, tmp_path, monkeypatch):
+        gated = self._assemble(tmp_path / "gated", monkeypatch, ("network_access",))
+        ungated = self._assemble(tmp_path / "ungated", monkeypatch, ())
+
+        assert "  - network_access: the network_access skill" in ungated
+        assert "`network_access` skill can ask an administrator" in _rules_by_label(ungated)["3a."]
+        assert "network_access" not in gated
+
+    def test_a_golden_has_the_end_of_rule_3a_only_with_the_menu_line(self):
+        named = {True: 0, False: 0}
+        for case in CASES:
+            text = (GOLDEN_DIR / f"{case.name}.txt").read_text()
+            offered = "  - network_access: " in text
+            assert ("`network_access` skill can ask" in text) == offered, case.name
+            named[offered] += 1
+        assert all(named.values())
 
     def test_the_rest_of_the_room_line_survives(self, tmp_path, monkeypatch):
         """The descriptor and the never-create rule are not the CLI's.

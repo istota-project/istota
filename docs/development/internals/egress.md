@@ -4,7 +4,7 @@ sidebar_label: Network access
 
 # Network access
 
-This page covers the egress decision for someone changing it: where it is made, what a grant hangs on, what enforces it, what is left open on purpose, and what verifies it. Why the rule is as it is: [About network access](../../explanation/network-access.md). What each kind of task may reach: [The task sandbox](../../reference/sandbox.md#network-access). What an owner does is in [How to give a job network access](../../how-to/automate/give-a-job-network-access.md). Those pages carry no source paths, so a change to the code below has to be carried to them by hand.
+This page covers the egress decision for someone changing it: where it is made, what a grant hangs on, what enforces it, what is left open on purpose, and what verifies it. Why the rule is as it is: [About network access](../../explanation/network-access.md). What each kind of task may reach: [The task sandbox](../../reference/sandbox.md#network-access). What an owner does is in [How to give a job network access](../../how-to/automate/give-a-job-network-access.md), and what an admin does in [How to review network requests](../../how-to/operate/review-network-requests.md). Those pages carry no source paths, so a change to the code below has to be carried to them by hand.
 
 ## The finding behind it
 
@@ -22,8 +22,10 @@ A task that can read private data and also fetch an arbitrary URL can be made to
 | WebFetch | `session/tools/web_fetch.py`, and `brain/_web_fetch_mcp.py` for the CLI |
 | The verb rules of limited tasks, and the refusal log | `lib/egress_log.py` |
 | The approval link | `rooms/job_approval_links.py` |
+| Requests for a user's own chats, and an admin's decision | `rooms/network_requests.py`, `rooms/network_decisions.py` |
+| Asking from a chat | `skills/network_access/` |
 | Connections of the broker | `credentials/broker/intercept.py` |
-| The pages' routes | `webui/egress_routes.py`, `webui/job_routes.py`, `webui/assignment_routes.py` |
+| The pages' routes | `webui/egress_routes.py`, `webui/job_routes.py`, `webui/assignment_routes.py`, `webui/network_request_routes.py` |
 
 ## The decision
 
@@ -33,7 +35,7 @@ TASKS.md counts as unattended because a limited task can write a line into it, s
 
 ## Grants and subjects
 
-A row in `egress_grants` means approved, and there is no pending or denied state. A grant hangs on a subject: `cron:<job name>` or `assignment:<id>`. A personal briefing and a TASKS.md line have no subject, so nothing can be granted to them and their refusals are not recorded. Settings, Scheduled jobs and Settings, Assignments are where an owner decides; the routes for it stay under `/settings/network`, with no listing of their own, since each page reads a subject from its own listing.
+A row in `egress_grants` means approved, and there is no pending or denied state. A grant hangs on a subject: `cron:<job name>`, `assignment:<id>`, or `chat` for a [user's own chats](#a-users-own-chats), which alone is an admin's to grant. A personal briefing and a TASKS.md line have no subject, so nothing can be granted to them and their refusals are not recorded. Settings, Scheduled jobs and Settings, Assignments are where an owner decides; the routes for it stay under `/settings/network`, with no listing of their own, since each page reads a subject from its own listing.
 
 `db._migrate_egress_retire_subjects` deletes the rows the earlier `briefing:<name>` and `tasks-file` subjects held and closes their open bell rows.
 
@@ -60,7 +62,20 @@ An endpoint grant can reach a private address or a port other than 443, so it ne
 
 An entry cannot state a loopback, link-local, multicast, unspecified or reserved address, because the proxy connects from the daemon's network. A name the operator wrote is checked by nothing further, as it always has been. A binding adds nothing by itself: the grant is what puts an endpoint on the list. CRON.md's `egress` drops and reports an endpoint the deployment does not allow, so a `once` job does not wait on a button that refuses.
 
-Only an authenticated person writes a grant: the web route for the signed-in user's own subjects, the one-use approval link, the operator's `istota egress`, and the one-time seed. `tests/test_egress_grants.py` holds that list, and no skill CLI or deferred handler imports the module. An approval carries the digest of the text the person was shown, on the page or by `istota egress list`, and a row that has moved since is refused; the CLI refuses an `open`, `public` or `mail` grant with no digest. An approval also binds the task: an occurrence whose `prompt`, `command`, `skill` or `skill_args` differ from its job row runs limited, so a task queued before an edit does not run on the edited row's approval. A precheck's task is compared on the row's `precheck`. A limited job's `mail:` approval is bound the same way, so a queued occurrence of edited text holds its mail.
+Only an authenticated person writes a grant: the web route for the signed-in user's own subjects, an admin's decision on a request for a user's chats, the one-use approval link, the operator's `istota egress`, and the one-time seed. `tests/test_egress_grants.py` holds that list, and no skill CLI or deferred handler imports a writer. An approval carries the digest of the text the person was shown, on the page or by `istota egress list`, and a row that has moved since is refused; the CLI refuses an `open`, `public` or `mail` grant with no digest. An approval also binds the task: an occurrence whose `prompt`, `command`, `skill` or `skill_args` differ from its job row runs limited, so a task queued before an edit does not run on the edited row's approval. A precheck's task is compared on the row's `precheck`. A limited job's `mail:` approval is bound the same way, so a queued occurrence of edited text holds its mail.
+
+## A user's own chats
+
+An attended root names the subject `chat` (`egress.CHAT_SUBJECT`), whose grants are hosts an admin approved for that user's own turns. Egress stays open for such a task. The grant widens the shell's list only, through `Reach.granted_hosts`, as a Full job's does, and `Reach.egress_subject` stays unset, so an attended turn records no refusals. `reach_for_task` reads the grants only when nothing is withheld, so a subtask in a shared room gets none, and a guest's, a correspondent's or an SMS turn has returned before the question is asked. `tests/test_chat_network_reach.py` is the table of who gets them.
+
+`_valid_subject` and `subject_exists` answer False for `chat`. That is what keeps a user from approving a host for themselves: `/settings/network/grants`, `/grants/remove` and `istota egress grant` all go through them. The one writer is `approve_chat_host`, called by `network_decisions.approve`, which only the admin route calls. `istota egress list` prints the hosts and gives no way to change them.
+
+`rooms/network_requests.py` files a request and names no writer of grants, so a skill CLI may import it; `rooms/network_decisions.py` decides, and an import of it from a skill or a deferred handler fails `tests/test_egress_grants.py`. A request is a row in `network_requests` with states of its own, since `egress_refused` records what a task ran into and has no author, reason or decision. Grant, request and notifications change in one transaction.
+
+- **A refused connection files nothing.** The person's yes to the exact host is what makes a request. In Settings the signed-in person typed it. From a chat, `network_requests.confirmed_host` needs a confirmed park whose declared action, on the task's gate entry where the sandbox cannot write, holds the host as a whole ASCII word within the part a phone prompt shows. The skill also refuses a turn that is not the user's own, a scheduled one, and one in an incognito room.
+- **The host and the reason are a model's words** on a request from a chat, so no log line, push or stored notification carries either. The admin page spells out undrawn characters in the reason and says who wrote it. For the same reason the notification has only a link to that page.
+- **No step-up proof.** The Configuration page asks one for `extra_hosts`, which opens a host to every task and may name the local network. This opens one public host to one user, and one click undoes it.
+- **Revoking does not stop a running task**, since the proxy's list is built once for each task. Stopping the task does.
 
 ## Asking ahead
 
@@ -156,6 +171,7 @@ A job whose precheck is `email watch` on a connected account reads mail stranger
 Each of these is known. What a user should take from them is in [About network access](../../explanation/network-access.md#what-this-does-not-protect-against).
 
 - **Attended turns.** As above: H-2 stays open for them.
+- **A host approved for a user's chats.** Any program in that user's own turns can send it anything, beside open browsing in the same turn. It is the risk an admin accepts for one named host.
 - **ntfy and Karakeep.** Their requests go out from the daemon's side, to a server the user named. `sandbox/service_http.py` sends them through `guarded_send`, so a private address needs an `ntfy` or `bookmarks` grant in `[private_hosts]`. A grant covers every port on the host.
 - **HEARTBEAT.md `url-health`.** The check runs from the daemon's network, and a task can write the file. It and every redirect hop reach only a host with a `heartbeat` grant in `[private_hosts]`. A grant covers every port and scheme on the host.
 - **Delayed egress.** A limited task can write text into memory or a file, and a later attended turn can read it and act on it. A public job's answer is delivered, and may be indexed where a job's output is.
@@ -194,4 +210,4 @@ Each of these is known. What a user should take from them is in [About network a
 
 ## Verify a change
 
-The default suite drives real proxies and real CLIs on the host and checks argv, so it has not executed the sandbox path. `scripts/test-linux.sh` runs the namespace, `uv run pytest -m image -n0` the browser container, and `scripts/test-upgrade.sh` the seed migration over an older release. `uv run pytest -m smoke -n0` runs two more through the shipped scheduler: `tests/smoke/test_public_job_in_stack.py` is an approved public job and its subtask, with no browser container started, and `tests/smoke/test_limited_mail_account.py` is a limited job's mail from a connected account, read from a real mail server. Neither brings up a room.
+The default suite drives real proxies and real CLIs on the host and checks argv, so it has not executed the sandbox path. `scripts/test-linux.sh` runs the namespace, `uv run pytest -m image -n0` the browser container, and `scripts/test-upgrade.sh` the seed migration over an older release. `uv run pytest -m smoke -n0` runs three more through the shipped scheduler: `tests/smoke/test_public_job_in_stack.py` is an approved public job and its subtask, with no browser container started, and `tests/smoke/test_limited_mail_account.py` is a limited job's mail from a connected account, read from a real mail server. Neither brings up a room. `tests/smoke/test_chat_network_grant.py` reads the proxy's answer in a user's own turn before and after an admin's approval, and in a second user's. Its host is on a private address, so an approved one answers `address_not_public` where the others get `host_not_allowed`.

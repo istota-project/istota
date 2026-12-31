@@ -289,8 +289,9 @@ def build_task_runtime(
     CLI's mail follows the user's setting rather than being held whole.
 
     ``granted_hosts`` is ``Reach.granted_hosts``: with ``egress_hosts`` None, an open
-    job's own grants, added to the default CONNECT list under the same operator check
-    a limited task's get. Ignored on a limited task, whose grants are the limit.
+    job's own grants or the hosts approved for the user's chats, added to the default
+    CONNECT list under the same operator check a limited task's get. Ignored on a
+    limited task, whose grants are the limit.
 
     ``mail_trigger`` is ``Reach.mail_trigger``: on a job's correspondent posture the
     message it is bound to, handed to the proxy's skill CLIs as JSON in

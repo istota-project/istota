@@ -103,7 +103,8 @@ class TestTheReach:
         assert reach.egress_hosts == {HOST}
         assert reach.granted_hosts == frozenset()
 
-    def test_an_attended_turn_has_no_subject_and_no_grants(self, conn):
+    def test_an_attended_turn_reads_no_jobs_grant(self, conn):
+        egress.add_grant(conn, USER, SUBJECT, HOST, decided_via="web")
         task = db.get_task(conn, db.create_task(
             conn, prompt="p", user_id=USER, source_type="talk", conversation_token="room1",
         ))

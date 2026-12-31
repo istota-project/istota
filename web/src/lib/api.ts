@@ -9597,6 +9597,100 @@ export function deleteAdminBriefing(
 ): Promise<{ ok: true; deleted: true; id: number }> {
   return groupRequest(`/admin/briefings/${kind}/${id}`, 'DELETE', { confirm, step_up });
 }
+
+// ---- Sites the programs in a user's chats may reach ----
+
+export interface NetworkPerson {
+  user_id: string;
+  display_name: string;
+}
+export interface AdminNetworkRequest {
+  id: number;
+  user: NetworkPerson;
+  host: string;
+  /** The model's words for a request from a chat. Drawn as text, never as markup. */
+  reason: string;
+  created_via: 'chat' | 'web';
+  created_at: string;
+}
+export interface AdminNetworkPending extends AdminNetworkRequest {
+  has_credential: boolean;
+  earlier_denials: { decided_by: NetworkPerson | null; decided_at: string; note: string }[];
+}
+/** Has no id: the user and the host name it. Both `approved_` fields are null for one
+ *  with no request behind it. */
+export interface AdminNetworkGrant {
+  user: NetworkPerson;
+  host: string;
+  reason: string;
+  approved_by: NetworkPerson | null;
+  approved_at: string | null;
+}
+export interface AdminNetworkDecision extends AdminNetworkRequest {
+  status: 'approved' | 'denied' | 'revoked';
+  /** On a revoked row still the approval's. */
+  note: string;
+  /** On a revoked row who took it off, who may be the user. */
+  decided_by: NetworkPerson | null;
+  decided_at: string;
+}
+export interface AdminNetwork {
+  /** False where a decision changes nothing, since programs reach any site. */
+  programs_limited: boolean;
+  pending: AdminNetworkPending[];
+  approved: AdminNetworkGrant[];
+  decided: AdminNetworkDecision[];
+}
+export function getAdminNetwork(): Promise<AdminNetwork> {
+  return groupRequest('/admin/network');
+}
+/** A request somebody settled first is a 409 `GroupApiError`, code `already_decided`. */
+export function decideNetworkRequest(
+  id: number,
+  verdict: 'approve' | 'deny',
+  note: string,
+): Promise<{ ok: true }> {
+  return groupRequest(`/admin/network/requests/${id}/${verdict}`, 'POST', { note });
+}
+export function revokeNetworkSite(user_id: string, host: string): Promise<{ ok: true }> {
+  return groupRequest('/admin/network/revoke', 'POST', { user_id, host });
+}
+/** The user's own sites and requests, each list newest first but `approved`, by host.
+ *  `denied` is the last 30 days, so a host may repeat there or be in another list too. */
+export interface ChatNetwork {
+  /** `approved_at` is null for one with no request behind it. */
+  approved: { host: string; approved_at: string | null }[];
+  pending: { id: number; host: string; reason: string; created_at: string }[];
+  denied: { id: number; host: string; note: string; decided_at: string }[];
+}
+export function getChatNetwork(): Promise<ChatNetwork> {
+  return apiFetch('/settings/chat-network');
+}
+function postChatNetwork<T = { ok: true }>(
+  path: string,
+  body?: Record<string, string>,
+): Promise<T> {
+  return apiFetch(`/settings/chat-network${path}`, {
+    method: 'POST',
+    ...(body && {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  });
+}
+/** A refused host carries `field: 'host'`. A site already waiting keeps its first request. */
+export function askForChatSite(
+  host: string,
+  reason: string,
+): Promise<{ ok: true; status: 'requested' | 'already_requested' }> {
+  return postChatNetwork('/requests', { host, reason });
+}
+export function withdrawChatSite(id: number): Promise<{ ok: true }> {
+  return postChatNetwork(`/requests/${id}/withdraw`);
+}
+export function removeChatSite(host: string): Promise<{ ok: true }> {
+  return postChatNetwork('/remove', { host });
+}
 // Group briefing authoring uses the same authenticated API boundary as Groups.
 export interface BriefingTarget {
   scope: 'user' | 'group';

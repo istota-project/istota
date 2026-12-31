@@ -3,7 +3,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import Page from './+page.svelte';
 
-vi.mock('$lib/userContext', () => ({ getCurrentUser: () => ({ expireSession: vi.fn() }) }));
+vi.mock('$lib/userContext', () => ({
+  getCurrentUser: () => ({ user: { features: {} }, expireSession: vi.fn() }),
+}));
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 await fillApiDouble(api, {
@@ -23,9 +25,19 @@ await fillApiDouble(api, {
     available: true,
   })),
   getCredentialActivity: vi.fn(async () => []),
+  getChatNetwork: vi.fn(async () => ({ approved: [], pending: [], denied: [] })),
 });
 
 afterEach(cleanup);
+it('puts network access for chats below the credentials, naming no page the user lacks', async () => {
+  render(Page);
+  await screen.findByText(/^No sites yet/);
+  const titles = screen.getAllByRole('heading').map((heading) => heading.textContent);
+  expect(titles.slice(0, 2)).toEqual(['Credentials', 'Network access for chats']);
+  expect(screen.getByRole('link', { name: 'Scheduled jobs' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'assignments' })).toBeNull();
+});
+
 it('shows import and export without loading the retired shared-file card', async () => {
   render(Page);
   await screen.findByText('No credentials yet.');
