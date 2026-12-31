@@ -17,6 +17,9 @@ user's own after an admin approved it. A second user's after that. The request a
 the decision go through `network_requests.create` and `network_decisions.approve` in
 the daemon's container, as the web routes call them; a lean stack runs no web app.
 
+The first two also leave a row each in the outbound record, which is written when the
+task's proxies have stopped.
+
 Recorded with the `_approve` call left out: the second task answers
 `host_not_allowed`, where the test requires `address_not_public`.
 """
@@ -85,8 +88,9 @@ def _take_back(stack, request_id: int) -> None:
     ))
 
 
-def _refusal(stack, user: str) -> str:
-    """Why the proxy refused the host to this user's next task, in its own word."""
+def _refusal(stack, user: str) -> tuple[str, int]:
+    """Why the proxy refused the host to this user's next task, in its own word, and
+    which task that was."""
     call_id = f"call-{user}-{email_flow.new_nonce()}"
     stack.script([
         {"tool_calls": [{"id": call_id, "name": "Bash", "arguments": {"command": PROBE}}]},
@@ -99,7 +103,17 @@ def _refusal(stack, user: str) -> str:
     assert "probe=done" in output, f"the probe did not finish:\n{output}"
     reasons = re.findall(r"^X-Istota-Refused: (\S+)$", output, re.M | re.I)
     assert len(reasons) == 1, f"the proxy gave no single reason:\n{output}"
-    return reasons[0]
+    return reasons[0], task_id
+
+
+def _recorded(stack, task_id: int) -> list[str]:
+    """What the task's outbound record says about the host, one row a line."""
+    printed = _in_daemon(stack, (
+        "[print('traffic', *row) for row in conn.execute('SELECT user_id, path, count, "
+        f"refusals, named_by FROM task_traffic WHERE task_id = {task_id} AND "
+        f"destination = ?', ({FROM_CONTAINER!r},))]"
+    ))
+    return re.findall(r"^traffic (.+)$", printed, re.M)
 
 
 @pytest.mark.profile("base")
@@ -109,13 +123,17 @@ def test_an_approved_host_is_on_the_askers_list_and_nobody_elses(stack):
 
     request_id = _ask(stack)
     try:
-        assert _refusal(stack, ASKER) == "host_not_allowed", "a waiting request opened the host"
+        reason, task_id = _refusal(stack, ASKER)
+        assert reason == "host_not_allowed", "a waiting request opened the host"
+        assert _recorded(stack, task_id) == [f"{ASKER} shell 0 1 None"]
 
         _approve(stack, request_id)
 
-        assert _refusal(stack, ASKER) == "address_not_public", (
-            "the approved host is not on the next task's list")
-        assert _refusal(stack, OTHER) == "host_not_allowed", (
+        reason, task_id = _refusal(stack, ASKER)
+        assert reason == "address_not_public", "the approved host is not on the next task's list"
+        # Looked up before it was refused, which is a contact. The approval names it.
+        assert _recorded(stack, task_id) == [f"{ASKER} shell 1 1 user"]
+        assert _refusal(stack, OTHER)[0] == "host_not_allowed", (
             "one user's approval opened the host to another")
     finally:
         _take_back(stack, request_id)

@@ -6,9 +6,11 @@ The default suite checks argv and env, and runs on shapes with no bwrap. The
 `linux` tests at the end execute the namespace.
 """
 
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -531,6 +533,40 @@ class TestTheNamespace:
         )
         assert success, result
         assert result == "bound"
+
+    def test_the_outbound_checkpoint_is_out_of_a_command_s_reach(
+        self, db_path, tmp_path, monkeypatch,
+    ):
+        """The daemon answers on the socket while the command runs, and the command
+        sees neither the socket nor its name. The refused site is on record all the
+        same, since the proxy asks for it."""
+        from istota.outbound.checkpoint import Checkpoint
+
+        sockets = []
+        start = Checkpoint.start
+
+        def started(checkpoint):
+            start(checkpoint)
+            assert checkpoint.socket_path.is_socket()
+            sockets.append(checkpoint.socket_path)
+
+        monkeypatch.setattr(Checkpoint, "start", started)
+        config = self._sandboxed(db_path, tmp_path)
+        config.security.network.enabled = True
+        path = Path(tempfile.gettempdir()) / f"istota-out-{os.getpid()}-7.sock"
+        success, result = _execute_command_task(_task(
+            f"test -e {path} && echo there || echo gone; "
+            "env | grep -q ISTOTA_OUTBOUND_SOCKET && echo named || echo unnamed; "
+            "curl -sS -m 10 -o /dev/null https://drop.invalid/ 2>/dev/null; true"
+        ), config)
+        assert success, result
+        assert result.split() == ["gone", "unnamed"]
+        assert sockets == [path]
+        with db.get_db(db_path) as conn:
+            rows = conn.execute(
+                "SELECT task_id, path, destination, count, refusals FROM task_traffic",
+            ).fetchall()
+        assert [tuple(row) for row in rows] == [(7, "shell", "drop.invalid", 0, 1)]
 
     def test_the_bridge_listens_before_the_command_starts(self, db_path, tmp_path):
         from istota.sandbox.network_proxy import BRIDGE_PORT
