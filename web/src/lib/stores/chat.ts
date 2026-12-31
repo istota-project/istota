@@ -358,6 +358,10 @@ export interface ChatOpening {
   /** The room the URL names, by token, or else the view it names. */
   room?: string | null;
   view?: ChatView | null;
+  /** Ask the server again who is signed in, for a read it refused. The page
+   * that owns the session sends a signed-out user to sign in; true is a
+   * session that is still good. */
+  confirmSession?: () => Promise<boolean>;
 }
 
 export interface ChatSession {
@@ -621,6 +625,13 @@ function createSession(): ChatSession {
   // pull somewhere else, or Talk read sync silently stops.
   let roomsTimer: ReturnType<typeof setInterval> | null = null;
   const ROOMS_REFRESH_MS = 30000;
+  // A read answered 401: every poll and stream is stopped until the session is
+  // known to be good (#1635).
+  let sessionRefused = false;
+  let confirmSession: ChatOpening['confirmSession'];
+  let sessionTimer: ReturnType<typeof setTimeout> | null = null;
+  let sessionCheckedAt = -Infinity;
+  const SESSION_RECHECK_MS = 30000;
   let onVisibility: (() => void) | null = null;
   let unlistenActions: (() => void) | null = null;
 
@@ -1728,8 +1739,9 @@ function createSession(): ChatSession {
       try {
         const { events } = await getTaskEvents(taskId, lastSeq);
         for (const ev of events) handle(ev.kind, JSON.stringify(ev.payload), ev.seq);
-      } catch {
-        /* transient; try again next tick */
+      } catch (e) {
+        if (e instanceof AuthError && !finished) onSessionRefused();
+        /* anything else is transient; try again next tick */
         return false;
       } finally {
         polling = false;
@@ -2103,7 +2115,8 @@ function createSession(): ChatSession {
     let list: ChatRoom[];
     try {
       ({ rooms: list } = await getChatRooms(timeoutMs));
-    } catch {
+    } catch (e) {
+      if (e instanceof AuthError) onSessionRefused();
       return;
     }
     const byId = new Map(list.map((r) => [r.id, r]));
@@ -2840,7 +2853,7 @@ function createSession(): ChatSession {
   // row was missed — the stream delivered them — so the reload would buy
   // nothing and cost a visible flicker plus a restarted task stream.
   async function recoverStream(cursor: number | null, opts: { metadataOnly?: boolean } = {}) {
-    if (recovering) return;
+    if (recovering || sessionRefused) return;
     recovering = true;
     recoveryBuffer = [];
     // Rows buffered before `refreshRooms` is issued are already in the DB the
@@ -2981,8 +2994,9 @@ function createSession(): ChatSession {
           // The transcript and the room list were painted from the cache while
           // this was unreachable, so they are as stale as the cursor was.
           void recoverStream(null);
-        } catch {
-          /* still nothing there; the next tick tries again */
+        } catch (e) {
+          if (e instanceof AuthError && !stopped) onSessionRefused();
+          /* else still nothing there; the next tick tries again */
         } finally {
           maybeReconnect();
         }
@@ -3020,8 +3034,9 @@ function createSession(): ChatSession {
           }
         }
         if (page.cursor > roomCursor) roomCursor = page.cursor;
-      } catch {
-        /* transient; try again next tick */
+      } catch (e) {
+        if (e instanceof AuthError && !stopped) onSessionRefused();
+        /* anything else is transient; try again next tick */
       } finally {
         maybeReconnect();
       }
@@ -3358,6 +3373,50 @@ function createSession(): ChatSession {
       roomStream.stop();
       roomStream = null;
     }
+  }
+
+  /**
+   * The server refused a read as signed out (#1635). Asking again gets the same
+   * answer, so everything on a timer stops and the page checks the session.
+   */
+  function onSessionRefused() {
+    // No room stream: before `init` started one, or after `teardown`.
+    if (sessionRefused || !roomStream) return;
+    sessionRefused = true;
+    stopRoomStream();
+    stopRoomsRefresh();
+    // Left in place, so the room stays busy and nothing queued is sent.
+    activeStream?.stop();
+    // Spaced from the last check, so a session called good whose reads are
+    // still refused cannot spin.
+    const wait = sessionCheckedAt + SESSION_RECHECK_MS - Date.now();
+    if (wait > 0) sessionTimer = setTimeout(() => void checkSession(), wait);
+    else void checkSession();
+  }
+
+  async function checkSession() {
+    sessionTimer = null;
+    sessionCheckedAt = Date.now();
+    const thisInit = inits.peek();
+    const good = (await confirmSession?.()) ?? false;
+    if (!thisInit()) return;
+    if (!good) {
+      // Signed out, with the page on its way to sign in, or no answer.
+      sessionTimer = setTimeout(() => void checkSession(), SESSION_RECHECK_MS);
+      return;
+    }
+    // Signed in again from another tab.
+    sessionRefused = false;
+    startRoomStream();
+    startRoomsRefresh();
+    await recoverStream(null);
+  }
+
+  function forgetSessionRefusal() {
+    if (sessionTimer !== null) clearTimeout(sessionTimer);
+    sessionTimer = null;
+    sessionRefused = false;
+    sessionCheckedAt = -Infinity;
   }
 
   /** The bell offers the same question the transcript shows. */
@@ -4211,6 +4270,7 @@ function createSession(): ChatSession {
     // by a `superseded()` check; teardown invalidates it.
     const thisInit = inits.next();
     const superseded = () => !thisInit();
+    confirmSession = open.confirmSession;
     launchCursors = null;
     collectingCursors = true;
     unconfirmed = true;
@@ -5485,7 +5545,7 @@ function createSession(): ChatSession {
     // Draining with no connection just manufactures failures: every entry
     // would be POSTed, time out, and be parked again — one 30s stall per
     // message, for an answer the store already has (ISSUE-202).
-    if (!get(online)) return false;
+    if (!get(online) || sessionRefused) return false;
     // Nothing goes out under a guessed identity (ISSUE-202). A session that
     // booted from the `chat.lastUserId` pointer restored its queue out of that
     // id's storage, and if the guess is wrong those are someone else's
@@ -6673,6 +6733,7 @@ function createSession(): ChatSession {
     stopActive({ keepPaging: true });
     stopRoomStream();
     stopRoomsRefresh();
+    forgetSessionRefusal();
     // Drop the cached command/alias catalogue so a fresh session refetches it.
     resetCommandCatalogue();
     removeVisibilityListener();

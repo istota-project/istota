@@ -1,10 +1,11 @@
 """What an owner approved for a task's network reach, and what it tried and could not do.
 
 `rooms.scopes.reach_for_task` reads this once per task to fill `Reach.egress_hosts`.
-A subject is what a grant hangs on: a cron job or an assignment. A personal briefing
-and a TASKS.md line have none, so they get nothing granted and record no refusal. A
-row in `egress_grants` means approved, and there is no pending or denied state.
-`egress_refused` is a list of things the owner may want to add, and grants nothing.
+A subject is what a grant hangs on: a cron job, an assignment or a user's own chats.
+A personal briefing and a TASKS.md line have none, so they get nothing granted and
+record no refusal. A row in `egress_grants` means approved, and there is no pending or
+denied state. `egress_refused` is a list of things the owner may want to add, and
+grants nothing.
 
 **Only an authenticated person writes a grant.** `add_grant`'s callers are the web
 route, the operator CLI and the one-time seed; no skill CLI and no deferred handler
@@ -20,6 +21,10 @@ job, and text a model wrote cannot name a LAN target into existence.
 A `credential:` entry is one stored credential for one assignment, or for one job
 without a room (#1391). It names no value, `approve_credential` is its only writer, and
 only the signed-in page calls that. A job's names the digest too.
+
+A user's own chats (`CHAT_SUBJECT`) are the one subject its user may not approve for:
+an admin does, through `approve_chat_host`. `subject_exists` and `add_grant` do not know
+the subject, which is what keeps the user's own routes and the CLI from granting on it.
 
 No `istota.db` import at load: `db._migrate_egress_seed_open` calls in here, and the
 module sits below it. The chat card's read takes `db.is_private_room_of` at call time.
@@ -81,8 +86,12 @@ JOB_DISABLED = "disabled"
 JOB_SUSPENDED = "suspended"
 #: Its CRON.md entry does not load, so the row is kept and does not run (#1387).
 JOB_UNREADABLE = "unreadable"
-#: `link` is the one-use page a job's declared requests are approved from (#1336).
-DECIDERS = frozenset({"web", "cli", "migration", "link"})
+#: `link` is the one-use page a job's declared requests are approved from (#1336), and
+#: `admin` an admin's decision about a user's own chats.
+DECIDERS = frozenset({"web", "cli", "migration", "link", "admin"})
+#: What the hosts an admin approved for a user's own chat turns hang on. It has no colon,
+#: so it is never a job's or an assignment's.
+CHAT_SUBJECT = "chat"
 POSTURE_PUBLIC = "public"
 REACH_LIMITED = "limited"
 REACH_FULL = "full"
@@ -377,6 +386,7 @@ def subject_for(conn: sqlite3.Connection, root: "db.Task") -> str | None:
 
 
 def _valid_subject(subject: object) -> bool:
+    """Whether a user may decide about this subject. `CHAT_SUBJECT` is not one."""
     if not isinstance(subject, str):
         return False
     kind, _, rest = subject.partition(":")
@@ -983,6 +993,40 @@ def add_grant(
         (user_id, subject, parsed.text, decided_via),
     )
     return parsed
+
+
+def approve_chat_host(conn: sqlite3.Connection, user_id: str, host: str) -> Entry:
+    """Approve one public host for a user's own chat turns, on the caller's transaction.
+
+    A writer, held to an admin's decision by `tests/test_egress_grants.py`: the user it
+    is for may not call it. Port 443 of an exact name and nothing else, since an endpoint
+    is the operator's to allow.
+    """
+    parsed = parse_entry(host)
+    if parsed.kind != "host":
+        raise EntryRefused("Name one public host, such as api.example.com, with no other port.")
+    conn.execute(
+        "INSERT OR IGNORE INTO egress_grants (user_id, subject, entry, decided_via) "
+        "VALUES (?, ?, ?, 'admin')",
+        (user_id, CHAT_SUBJECT, parsed.text),
+    )
+    return parsed
+
+
+def remove_chat_host(conn: sqlite3.Connection, user_id: str, host: str) -> bool:
+    """Take one off, on the caller's transaction. Whether there was one.
+
+    Not `remove_grant`: the dismissed row that leaves stops a job's file from asking
+    again, and a chat has no file."""
+    try:
+        entry = parse_entry(host).text
+    except EntryRefused:
+        # A row written by hand grants nothing and can still be cleared.
+        entry = host
+    return conn.execute(
+        "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? AND entry = ?",
+        (user_id, CHAT_SUBJECT, entry),
+    ).rowcount > 0
 
 
 def approve_job(
@@ -1710,6 +1754,8 @@ def subject_exists(conn: sqlite3.Connection, user_id: str, subject: object) -> b
 def subject_label(subject: str) -> str:
     """A subject in words. A job name is the owner's, or a limited task's, so whoever
     draws this treats it as text."""
+    if subject == CHAT_SUBJECT:
+        return "Your chats"
     kind, _, rest = subject.partition(":")
     if kind == "cron":
         return f"Scheduled job: {rest}"

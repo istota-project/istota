@@ -163,7 +163,8 @@ See [notifications and the inbox](web.md#notifications).
 | `recovery_fill_authorizations` | One explicit approval to fill one recovery code on one host |
 | `wallet_cards` / `wallet_policies` | A user's payment cards (label, brand, last four, expiry; the card details themselves are `secrets` rows under service `wallet`) and their spending limits |
 | `wallet_purchases` | Purchase requests: merchant, amount, state, approval and fill count. Expired by the cleanup pass |
-| `egress_grants` | What an owner approved for a subject's network reach (`cron:<name>` or `assignment:<id>`): a host, a skill, or a public or open reach. A row means approved |
+| `egress_grants` | What an owner approved for a subject's network reach (`cron:<name>` or `assignment:<id>`), or an admin for a user's own chats (`chat`): a host, a skill, or a public or open reach. A row means approved |
+| `network_requests` | A user's request that their own chats may reach one public host: host, reason, whether it came from a chat or from Settings, status, and who decided. One pending row per user and host. Grants nothing: an approval is an `egress_grants` row under `chat`. A settled row is pruned after 180 days, except an approval still in force |
 | `egress_refused` | What a subject tried and was refused, with a hit count, for the owner to review. Grants nothing |
 
 See [wallet](../../reference/wallet.md), [Security](security.md) and [Network access](egress.md).

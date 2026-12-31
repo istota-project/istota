@@ -126,6 +126,8 @@ src/istota/
 │   ├── ack_reaction.py   # A friendly room's thanks answered with a reaction: the held task and settling it → transport.md
 │   ├── catch_up.py       # An outage's late turns folded into one held catch-up task per room; late answers refused as stale → whatsapp.md
 │   ├── egress.py         # What an owner approved for a task's network reach, what it was refused, and the page's view of a subject → sandbox.md
+│   ├── network_requests.py  # A user's request that their own chats may reach one public host: filing, withdrawing, reading; imports no writer of grants → sandbox.md
+│   ├── network_decisions.py  # An admin's approval, denial or revocation of one; a writer on `tests/test_egress_grants.py`'s list → sandbox.md
 │   ├── scopes.py         # The withheld-scope set every reach seam reads, the ambient-memory rule, and a task's resolved group set → sandbox.md
 │   ├── policy.py         # Per-room host, guest_reply, audience class and readers; who may change a shared room → transport.md
 │   ├── veto.py           # `!<bot> off|on`, the one-time announcement, and the room-notices queue → transport.md
@@ -241,6 +243,7 @@ src/istota/
 │   ├── admin_config_view.py  # Redacted, sectioned rendering of the loaded Config for the admin UI (credentials never leave the process)
 │   ├── i18n_routes.py    # Admin › Languages: each language's translations, with edit, review, reject and translate again → i18n.md
 │   ├── egress_routes.py  # A subject's network access for the job and assignment pages: a user's own approvals and refusals → sandbox.md
+│   ├── network_request_routes.py  # Network access for a user's own chats: the user's card in Settings, Credentials, and Admin › Network access → web-ui.md, sandbox.md
 │   ├── job_routes.py     # Settings, Scheduled jobs: a user's own jobs, the file merged with the table, and the writes → sandbox.md
 │   ├── assignment_routes.py  # Settings, Assignments: a user's own assignments, read and steered → assignments.md
 │   ├── alias_routes.py   # Settings, Email, Aliases: a user's own alias addresses and the mail filed under them, and the bell's link to one → web-ui.md

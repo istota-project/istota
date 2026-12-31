@@ -96,11 +96,12 @@ const sidebars: SidebarsConfig = {
               link: {
                 type: 'generated-index',
                 title: 'Users and access',
-                description: 'Who can sign in, how, and at what address.',
+                description: 'Who can sign in, how, and at what address, and which sites the chats of a user may reach.',
                 slug: '/how-to/operate/users-and-access',
               },
               items: [
                 'how-to/operate/manage-users',
+                'how-to/operate/review-network-requests',
                 'how-to/operate/run-a-mailbox-nobody-reads',
                 'how-to/operate/set-up-sign-in',
                 'how-to/operate/move-sign-in-to-email',
@@ -230,6 +231,7 @@ const sidebars: SidebarsConfig = {
                 'how-to/connect/connect-garmin',
                 'how-to/connect/connect-wordpress',
                 'how-to/connect/connect-servarr',
+                'how-to/connect/let-your-chats-reach-a-site',
                 'how-to/connect/let-istota-buy-things',
                 'how-to/connect/connect-the-iphone-app',
                 'how-to/connect/get-notifications-on-your-phone',

@@ -31,33 +31,18 @@ from istota.notifications.resolvers import egress_refused
 from istota.rooms import egress, job_approval_links
 from istota.webui.request_guards import BodyError, read_bounded_body
 from istota.webui.router_stubs import require_auth, verify_origin
-from istota.webui.settings_http import NO_STORE, not_found, refusal, request_config, usable_external_skills
+from istota.webui.settings_http import (
+    MAX_BODY_BYTES, NO_STORE, not_found, read_string_body, refusal, request_config,
+    usable_external_skills,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_MAX_BODY_BYTES = 8 * 1024
-
 
 class _FileUnwritten(Exception):
     """CRON.md does not say what the person chose."""
-
-
-async def _read_body(request: Request, fields: set[str]) -> dict | JSONResponse:
-    """The body as exactly these string fields, or a refusal that echoes none of it."""
-    try:
-        raw = await read_bounded_body(request, _MAX_BODY_BYTES)
-        body = json.loads(raw)
-    except BodyError as exc:
-        return refusal(exc.status, "invalid_body", "That request is too large.")
-    except (ValueError, UnicodeDecodeError, RecursionError):
-        return refusal(400, "invalid_body", "The request body is not JSON.")
-    if not isinstance(body, dict) or set(body) != fields:
-        return refusal(400, "invalid_body", "The request does not have the expected fields.")
-    if not all(isinstance(value, str) for value in body.values()):
-        return refusal(400, "invalid_body", "The request does not have the expected fields.")
-    return body
 
 
 def _write(config, user_id: str, subject: str, change) -> None:
@@ -105,7 +90,7 @@ async def settings_network_grant(
 ):
     config = request_config(request)
     user_id = user["username"]
-    body = await _read_body(request, {"subject", "entry"})
+    body = await read_string_body(request, {"subject", "entry"})
     if isinstance(body, JSONResponse):
         return body
     skills = await asyncio.to_thread(usable_external_skills, config, user_id)
@@ -130,7 +115,7 @@ async def _read_decision(request: Request) -> dict | JSONResponse:
     """`{subject, decision, entries, digest}`: three strings and a list of strings, read
     by hand like every other body here, so a refusal echoes none of it."""
     try:
-        raw = await read_bounded_body(request, _MAX_BODY_BYTES)
+        raw = await read_bounded_body(request, MAX_BODY_BYTES)
         body = json.loads(raw)
     except BodyError as exc:
         return refusal(exc.status, "invalid_body", "That request is too large.")
@@ -230,7 +215,7 @@ async def settings_network_access(
 ):
     config = request_config(request)
     user_id = user["username"]
-    body = await _read_body(request, {"subject", "access", "digest"})
+    body = await read_string_body(request, {"subject", "access", "digest"})
     if isinstance(body, JSONResponse):
         return body
     if not body["subject"].startswith("cron:"):
@@ -251,7 +236,7 @@ async def settings_network_mail(
     Taken back through `/grants/remove` with the `mail:<digest>` entry."""
     config = request_config(request)
     user_id = user["username"]
-    body = await _read_body(request, {"subject", "digest"})
+    body = await read_string_body(request, {"subject", "digest"})
     if isinstance(body, JSONResponse):
         return body
     if not body["subject"].startswith("cron:"):
@@ -274,7 +259,7 @@ async def settings_network_credential(
     Taken back through `/grants/remove` with `credential:<name>`."""
     config = request_config(request)
     user_id = user["username"]
-    body = await _read_body(request, {"subject", "name", "digest"})
+    body = await read_string_body(request, {"subject", "name", "digest"})
     if isinstance(body, JSONResponse):
         return body
 
@@ -292,7 +277,7 @@ async def settings_network_revoke(
 ):
     config = request_config(request)
     user_id = user["username"]
-    body = await _read_body(request, {"subject", "entry"})
+    body = await read_string_body(request, {"subject", "entry"})
     if isinstance(body, JSONResponse):
         return body
 
@@ -308,7 +293,7 @@ async def settings_network_dismiss(
 ):
     config = request_config(request)
     user_id = user["username"]
-    body = await _read_body(request, {"subject", "entry"})
+    body = await read_string_body(request, {"subject", "entry"})
     if isinstance(body, JSONResponse):
         return body
 

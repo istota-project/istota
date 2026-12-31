@@ -89,7 +89,7 @@ browse = 90
 |---|---|---|
 | `enabled` | `true` | Give each task a network of its own, whose only way out is a proxy with an allowlist ([network access](../sandbox.md#network-access)) |
 | `allow_pypi` | `true` | Allow PyPI |
-| `extra_hosts` | `[]` | More hosts to allow every task, as `host:port`. An entry may be a private, loopback or link-local address. No Anthropic host is allowed by default, so a task that calls its API from Bash needs `api.anthropic.com:443` here |
+| `extra_hosts` | `[]` | More hosts to allow every task, as `host:port`. An entry may be a private, loopback or link-local address. No Anthropic host is allowed by default, so a task that calls its API from Bash needs `api.anthropic.com:443` here. For one user's chats alone, an admin can [approve a site](../sandbox.md#sites-approved-for-a-users-chats) instead |
 
 `private_hosts` in this table is retired and ignored with a warning. The top-level [`[private_hosts]`](core.md#private_hosts) is a different permission.
 

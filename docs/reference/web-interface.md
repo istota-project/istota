@@ -110,6 +110,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/admin/groups` | Groups | Admins |
 | `/admin/briefings` | Briefings | Admins |
 | `/admin/jobs` | Scheduled jobs | Admins |
+| `/admin/network` | Network access | Admins |
 | `/admin/health` | Health | Admins |
 | `/admin/config` | Configuration | Admins |
 | `/admin/connections` | Connections | Admins |
@@ -194,7 +195,7 @@ On a narrow screen, the sections are behind the button at the top left.
 | Email | Your address at Istota, [mail from people you do not know](../how-to/chat/let-istota-answer-people-you-dont-know.md), trusted and quiet senders, your [aliases](../how-to/connect/use-an-email-alias.md) where the install has them, whether [mail waits for your approval](messaging/email.md#which-outgoing-mail-waits), and your [mail accounts](../how-to/connect/connect-your-own-mail-account.md) |
 | Notifications | [Push to the iPhone app](notifications.md#push-settings) |
 | Delivery | [Where results, questions, alerts and logs go](delivery-routing.md) |
-| Credentials | [What tasks may use](credentials.md), and import and export |
+| Credentials | [What tasks may use](credentials.md), and import and export. Network access for chats: [ask for a site](../how-to/connect/let-your-chats-reach-a-site.md) that programs in your chats cannot reach |
 | Wallet | [Payment cards](wallet.md) |
 | Scheduled jobs | [Your jobs](../how-to/automate/schedule-a-job.md), their runs and what each may reach |
 | Assignments | [Your assignments](assignments.md), where the feature is on |
@@ -214,6 +215,7 @@ Changing your password and "Sign out everywhere" end every session, also the one
 | Groups | [Groups](groups.md) |
 | Briefings | Every briefing, to pause or delete |
 | Scheduled jobs | Every job, to pause or delete, and the modules' own |
+| Network access | Sites that users asked for, to [approve or deny](../how-to/operate/review-network-requests.md), the approved ones with Revoke, and the last 50 decisions |
 | Health | The [checks](doctor-checks.md) as they last ran |
 | Configuration | The [config editor](config-editor.md), with backup and restore |
 | Connections | Whether WhatsApp, Google and other services are set up. Google's card has the callback address and the allowed access. It does not test the credentials |

@@ -38,6 +38,8 @@ The category is its name in Settings > Notifications.
 | Problems in CRON.md | `cron_entry` | An entry or a setting in your `CRON.md` that Istota cannot use. One item for each mistake, five at a time | Open scheduled jobs | The mistake is no longer in the file |
 | WhatsApp number on hold | `whatsapp_hold` | Your number was [set up on another phone](messaging/whatsapp.md#a-number-on-another-phone), and Istota waits for you to say that it is still yours | It's my number | The number is confirmed, reset or removed |
 | Egress refused | `egress_refused` | A job or assignment was refused a host or skill that is not approved for it. One item for each | Review | Nothing refused is left to decide, or the job is gone |
+| Network access requests | `network_request` | For admins: a user [asks for a site](sandbox.md#sites-approved-for-a-users-chats) for their chats. It names the user and not the site | Review | An admin decides, or the user withdraws the request |
+| Network access decisions | `network_request_answer` | An admin approved, denied or removed a site for your chats. The alert says who decided, and only the bell names the site and the admin's note | | You see it |
 | Connected services | `connected_service` | Garmin, Nextcloud or Google no longer accepts the stored sign-in | Reconnect | It is connected again, or disconnected |
 | Shared source | `shared_source` | A folder that somebody [offered from another server](sharing.md) | Review. Accept too, when there is one | No offer waits |
 | Shared relics | `relic_share` | A [relic](../how-to/chat/make-a-small-app.md) that somebody on this server shared with you, by name or with a group you are in. Not one that is shared with All users | Open relics | You see it, or you can no longer open the relic |

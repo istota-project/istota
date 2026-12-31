@@ -24459,6 +24459,13 @@ from istota.webui.egress_routes import router as _egress_router
 
 app.include_router(_egress_router, prefix="/istota/api", tags=["egress"])
 
+# Sites a user's own chats may reach: Settings > Credentials and Admin > Network access.
+from istota.webui.network_request_routes import require_admin as _network_require_admin
+from istota.webui.network_request_routes import router as _network_request_router
+
+app.include_router(_network_request_router, prefix="/istota/api", tags=["network"])
+app.dependency_overrides[_network_require_admin] = _require_admin
+
 # Settings > Scheduled jobs, on the same shared stubs.
 from istota.webui.job_routes import router as _job_router
 

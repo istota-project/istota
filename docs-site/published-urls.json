@@ -425,7 +425,8 @@
     "paths-left-open-on-purpose",
     "residuals",
     "verify-a-change",
-    "stored-credentials"
+    "stored-credentials",
+    "a-users-own-chats"
   ],
   "/development/internals/email/": [
     "the-poll",
@@ -770,7 +771,8 @@
     "what-a-refusal-looks-like",
     "what-the-proxy-sees",
     "what-this-does-not-protect-against",
-    "read-next"
+    "read-next",
+    "why-an-administrator-decides-for-your-chats"
   ],
   "/explanation/notifications/": [
     "the-list-and-the-message",
@@ -1685,6 +1687,15 @@
     "remove-the-card",
     "related"
   ],
+  "/how-to/connect/let-your-chats-reach-a-site/": [
+    "ask-in-a-chat",
+    "ask-in-settings",
+    "after-the-answer",
+    "what-it-covers",
+    "take-a-site-away",
+    "check-that-it-works",
+    "related"
+  ],
   "/how-to/connect/message-channels/": [],
   "/how-to/connect/run-the-talk-signaling-server/": [
     "before-you-start",
@@ -2026,6 +2037,14 @@
     "put-the-credentials-back",
     "start-it-and-check-it",
     "with-the-configuration-backup-alone",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/review-network-requests/": [
+    "decide-a-request",
+    "if-every-user-needs-the-site",
+    "take-an-approval-back",
+    "if-the-page-says-that-programs-are-not-limited",
     "check-that-it-worked",
     "related"
   ],

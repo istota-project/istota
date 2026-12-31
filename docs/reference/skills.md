@@ -42,6 +42,7 @@ An install can have custom skills too: [plugins](plugin-packages.md), and skills
 | `memory` | Changing `USER.md`, room notes and [facts](memory.md) | Everyone | Always | |
 | `memory_search` | Searching earlier conversations and memories | Everyone | Always | |
 | `money` | [Accounts](modules/money.md), invoices, taxes and your portfolio | Everyone | | |
+| `network_access` | Asking an administrator to let your chats reach one more site, after you agree | Everyone | | |
 | `nextcloud` | Users, groups and shares in [Nextcloud](nextcloud.md) | Everyone | | A Nextcloud |
 | `notes` | How notes are named and where they go | Everyone | | |
 | `ntfy` | A push message to your [ntfy](configuration/messaging.md#ntfy-push-notifications) | Everyone | | |

@@ -42,10 +42,10 @@ The Files page shows folders. To link one file so it opens directly, use the cha
 - Chat: `{web_url}/chat`
 - Files: `{web_url}/files`
 - Groups: `{web_url}/groups`
-- Settings: `{web_url}/settings` (profile and account), `{web_url}/settings/preferences`, `{web_url}/settings/email` (mail settings and connected mail accounts), `{web_url}/settings/notifications`, `{web_url}/settings/delivery`, `{web_url}/settings/connections` (connected services), `{web_url}/settings/credentials`, `{web_url}/settings/devices`, `{web_url}/settings/jobs` (scheduled jobs), `{web_url}/settings/assignments`, `{web_url}/settings/network` (network access), `{web_url}/settings/wallet`, `{web_url}/settings/plugins`
+- Settings: `{web_url}/settings` (profile and account), `{web_url}/settings/preferences`, `{web_url}/settings/email` (mail settings and connected mail accounts), `{web_url}/settings/notifications`, `{web_url}/settings/delivery`, `{web_url}/settings/connections` (connected services), `{web_url}/settings/credentials` (stored credentials, and sites that programs in the user's chats may reach), `{web_url}/settings/devices`, `{web_url}/settings/jobs` (scheduled jobs), `{web_url}/settings/assignments`, `{web_url}/settings/network` (network access of scheduled jobs, on their page), `{web_url}/settings/wallet`, `{web_url}/settings/plugins`
 
 The pages below belong to modules a user can switch off, and this list holds only the ones switched on for {user_id}. A module missing here is off for them, so do not link its pages. In a shared room another member may have different modules on.
 
 {web_module_pages}
 
-Administrators also have `{web_url}/admin`, with `{web_url}/admin/users`, `{web_url}/admin/groups`, `{web_url}/admin/jobs`, `{web_url}/admin/logs` and `{web_url}/admin/config`. Give these only to an administrator.
+Administrators also have `{web_url}/admin`, with `{web_url}/admin/users`, `{web_url}/admin/groups`, `{web_url}/admin/jobs`, `{web_url}/admin/network` (users' requests for sites), `{web_url}/admin/logs` and `{web_url}/admin/config`. Give these only to an administrator.

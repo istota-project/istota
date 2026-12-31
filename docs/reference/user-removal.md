@@ -41,7 +41,7 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Credentials | The user's sign-in and sessions, Google and Nextcloud connections, mail accounts, Git accounts, stored credentials with their history, wallet cards and phones |
 | Addresses that need no sign-in | Secret links, location tokens, device tokens, the address of their calendar feed, the public links of their relics and the devices that could open one |
 | Access to relics, both ways | Their own open for nobody. They are taken out of those that others shared with them, and a share that names nobody else and has no public link ends |
-| Connections | WhatsApp binding, shared sources, network approvals |
+| Connections | WhatsApp binding, shared sources, network approvals and requests |
 | Permissions | What an admin gave them |
 | Istota's own calendar | The user's events in it |
 | Location sharing | It stops. A position already posted in a room stays in its message |
@@ -54,6 +54,7 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Rooms somebody else was in earlier, or that are also on Talk, WhatsApp or an email thread | With their messages, even when nobody is left in them. No one can open those then, and an account made later under the same ID does not get them |
 | A web room where it cannot be told whether somebody else was in it | Named on a line that starts with `Kept`. It holds an old mail message whose sender was not recorded |
 | The admins file and `config.toml` | A `[users.<id>]` table there brings the user back, empty, at the next start |
+| Sites they approved as an admin for other users' chats | The approvals stand, with the user's ID beside them |
 | Looked-up addresses | The coordinates and addresses of stops and calendar events are stored for all users together, without a name, so one user's cannot be taken out. Each is deleted [`location_ping_retention_days`](configuration/scheduler.md#retention) after it was looked up. When there are any, the output says so on a line that starts with `Kept` |
 | Mail in the bot's mailbox | Until the bot's mail retention deletes it. The bot shows it to nobody, and does not act on a late reply to mail it sent for this user |
 | Relayed questions, for the other person | They still see the question and its answer. The removed user is `/removed` there |

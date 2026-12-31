@@ -212,7 +212,12 @@ describe('chat selection history', () => {
       session.init = vi.fn(async () => session.activeRoomId.set(2));
       renderPage();
       await waitFor(() => expect(get(session.activeRoomId)).toBe(2));
-      expect(session.init).toHaveBeenCalledWith({ userId: 'alice', room: 'room-b', view: null });
+      expect(session.init).toHaveBeenCalledWith({
+        userId: 'alice',
+        room: 'room-b',
+        view: null,
+        confirmSession: expect.any(Function),
+      });
       await waitFor(() => expect(currentUrl()).toContain('room=room-b'));
       expect(session.jumpToTask).not.toHaveBeenCalled();
       expect(get(session.view)).toBe('room');
@@ -327,7 +332,12 @@ describe('what the page tells init', () => {
     });
     renderPage();
     await waitFor(() => expect(session.init).toHaveBeenCalled());
-    expect(session.init).toHaveBeenCalledWith({ userId: 'alice', room: 'room-b', view: null });
+    expect(session.init).toHaveBeenCalledWith({
+      userId: 'alice',
+      room: 'room-b',
+      view: null,
+      confirmSession: expect.any(Function),
+    });
     await tick();
     expect(session.selectRoomByToken).not.toHaveBeenCalled();
     expect(currentUrl()).toBe('/istota/chat/?room=room-b');
@@ -341,7 +351,12 @@ describe('what the page tells init', () => {
     });
     renderPage();
     await waitFor(() => expect(session.init).toHaveBeenCalled());
-    expect(session.init).toHaveBeenCalledWith({ userId: 'alice', room: null, view: 'unread' });
+    expect(session.init).toHaveBeenCalledWith({
+      userId: 'alice',
+      room: null,
+      view: 'unread',
+      confirmSession: expect.any(Function),
+    });
     await tick();
     expect(session.selectView).not.toHaveBeenCalled();
     expect(currentUrl()).toBe('/istota/chat/?view=unread');
@@ -350,7 +365,12 @@ describe('what the page tells init', () => {
   it('confirms nobody from a remembered identity', async () => {
     render(Harness, { component: Page, user: person, live: false });
     await waitFor(() => expect(session.init).toHaveBeenCalled());
-    expect(session.init).toHaveBeenCalledWith({ userId: null, room: null, view: null });
+    expect(session.init).toHaveBeenCalledWith({
+      userId: null,
+      room: null,
+      view: null,
+      confirmSession: expect.any(Function),
+    });
   });
 });
 
