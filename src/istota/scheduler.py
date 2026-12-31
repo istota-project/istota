@@ -4827,12 +4827,8 @@ def _process_one_task(
     _talk_dest = next((d for d in plan if d.surface == "talk"), None)
     # talk_token: the plan's Talk channel when Talk is a destination (honours an
     # explicit talk:<token>; equals _talk_target_for_delivery for the inferred
-    # case). Falls back to the unconditional resolution when Talk is NOT in the
-    # plan, because the heartbeat_silent branch delivers to Talk regardless of
-    # output_target (it bypasses the plan entirely, matching prior behaviour).
-    talk_token = (
-        _talk_dest.channel if _talk_dest else _talk_target_for_delivery(config, task)
-    )
+    # case), else None.
+    talk_token = _talk_dest.channel if _talk_dest else None
     plan_talk = _talk_dest is not None
     # Whether the user themselves was waiting for this answer by mail
     # (ISSUE-255, ISSUE-275). Read once here so the two failure paths below
@@ -4911,6 +4907,9 @@ def _process_one_task(
 
     # Track what to post after DB transaction closes
     post_talk_message = None
+    # A quiet job's answer without its `ACTION:` marker; None for any other
+    # task. `tasks.result` keeps the marker, which the transcript backfill reads.
+    quiet_body: str | None = None
     # A retry or a requeue: this attempt is not the task's last, so its held
     # mail notice waits for the attempt that is.
     will_run_again = False
@@ -5103,6 +5102,11 @@ def _process_one_task(
     _thread_no_action = bool(
         success and _thread_token and not _strip_action_prefix(result)[0]
     )
+    # A quiet job's `NO_ACTION:` posts nothing, so its wording asks nothing. A
+    # declared ask still parks: dropping one would replay what it held back.
+    _quiet_no_action = bool(
+        success and task.heartbeat_silent and not _strip_action_prefix(result)[0]
+    )
     _confirmable_surface = (
         (plan_talk and talk_token and not plan_ntfy)
         or _own_origin_web
@@ -5143,9 +5147,13 @@ def _process_one_task(
     # work alike: it is not an offer, so #1317's reason does not apply.
     is_confirmation_request = _may_park and (
         (declared_ask is not None and not _plain_offer)
-        or asks_for_confirmation(
-            result, approval_questions=_attended and not _plain_offer)
+        or (not _quiet_no_action and asks_for_confirmation(
+            result, approval_questions=_attended and not _plain_offer))
     )
+    if is_confirmation_request and task.heartbeat_silent:
+        result = _strip_action_prefix(result)[1].replace("NO_ACTION:", "", 1).strip()
+        # A bare marker beside a declared ask leaves nothing to show or store.
+        result = result or "This job asks for your approval."
     if (_may_park and _attended and not is_confirmation_request and not _plain_offer
             and config.scheduler.confirmation_classifier):
         _candidate = approval_question_candidate(result, offers=_offers_park)
@@ -5666,24 +5674,25 @@ def _process_one_task(
                     except Exception as e:
                         logger.debug("Memory search indexing failed for task %s: %s", task_id, e)
 
+                # A quiet job's markers decide whether its answer is posted and
+                # the plan decides where, as for any other task (ISSUE-1632).
+                should_post = True
                 if task.heartbeat_silent:
-                    # Silent scheduled job — ACTION/NO_ACTION logic
-                    should_post, result_to_post = _strip_action_prefix(result)
-                    if should_post:
-                        db.log_task(conn, task_id, "info", "Silent scheduled job: action taken")
-                        if talk_token:
-                            post_talk_message = result_to_post
-                            if not _talk_post_leaves_shared_room(
-                                conn, talk_token, transcript_token,
-                            ):
-                                _store_room_turn(
-                                    conn, task, transcript_token, result_to_post,
-                                )
-                    else:
+                    should_post, quiet_body = _strip_action_prefix(result)
+                    if not should_post:
                         db.log_task(conn, task_id, "info", "Silent scheduled job: no action needed")
+                    elif not quiet_body:
+                        should_post = False
+                        db.log_task(conn, task_id, "warn",
+                                    "Silent scheduled job: the answer is empty, nothing posted")
+                    elif any(d.kind == "push" for d in plan):
+                        db.log_task(conn, task_id, "info", "Silent scheduled job: action taken")
+                    else:
+                        db.log_task(conn, task_id, "warn",
+                                    "Silent scheduled job: action found, but its target "
+                                    "leaves nowhere to post it")
 
-                else:
-                    # Non-heartbeat, non-silent task: normal delivery logic
+                if should_post:
                     if task.source_type == "briefing":
                         # Parse structured JSON output; fall back to raw text
                         parsed_briefing = parse_briefing_json(result)
@@ -5692,7 +5701,7 @@ def _process_one_task(
                         else:
                             delivery_result = strip_briefing_preamble(result)
                     else:
-                        delivery_result = result
+                        delivery_result = result if quiet_body is None else quiet_body
                     # What the *room transcript* shows. Identical to the
                     # delivered body everywhere except an email task whose
                     # result is itself the structured
@@ -5721,13 +5730,11 @@ def _process_one_task(
                     # missed. Each was added when another routing shape turned
                     # up with no answer under its question.
                     #
-                    # Two other writers of this row remain in this function and
-                    # are *not* subsumed: the conversational store above (talk /
+                    # One other writer of this row remains in this function and
+                    # is *not* subsumed: the conversational store above (talk /
                     # web, which runs whether or not the task succeeded far
-                    # enough to reach here) and the `heartbeat_silent` branch,
-                    # which stores only what it also posts. Both are idempotent
-                    # against this one — `store_turn_message` dedups on
-                    # `(room, role, task_id)`.
+                    # enough to reach here). It is idempotent against this one —
+                    # `store_turn_message` dedups on `(room, role, task_id)`.
                     #
                     # The Talk rung asks whether the Talk leg lands in *this*
                     # room. Before the room was resolved separately from
@@ -6091,6 +6098,9 @@ def _process_one_task(
                         conn, task, spent=_stop_spent_once_job(conn, config, task),
                     ))
 
+    # What the legs below send, which read the answer after the transaction.
+    answer_text = result if quiet_body is None else quiet_body
+
     # The transaction above has closed, so the inbox rows raised inside it can
     # be sent. First thing after the `with`, deliberately: everything below it
     # opens further connections of its own, and a buffer that outlives them is a
@@ -6387,10 +6397,9 @@ def _process_one_task(
         # in silence (ISSUE-404).
         #
         # `post_talk_message` is the predicate, not the `plan_talk and
-        # talk_token` pair the email arm keys on: the silent-scheduled-job
-        # branch sets `post_talk_message` under `if talk_token:` alone, since it
-        # bypasses the delivery plan entirely, and that answer is just as lost.
-        # Being inside this block is the same test, stated once.
+        # talk_token` pair the email arm keys on: a quiet job's `NO_ACTION:`
+        # has a Talk leg and posts nothing, so nothing was lost. Being inside
+        # this block is the same test, stated once.
         talk_undelivered = response_msg_id is None
         if shared_room_notice:
             # The notice carries nothing to lose, and the bell was delivered
@@ -6505,7 +6514,7 @@ def _process_one_task(
                     "actorId": config.talk.bot_username,
                     "actorDisplayName": config.talk.bot_username,
                     "actorType": "users",
-                    "message": post_talk_message or result,
+                    "message": post_talk_message or answer_text,
                     "messageType": "comment",
                     "messageParameters": {},
                     "timestamp": int(time.time()),
@@ -6522,7 +6531,7 @@ def _process_one_task(
             email_result = pb["body"] if pb else strip_briefing_preamble(result)
             email_subject = briefing_title or briefing_title_for_task(config, task)
         else:
-            email_result = result
+            email_result = answer_text
         email_ok = asyncio.run(post_result_to_email(
             config, task, email_result, subject=email_subject,
             briefing_document=briefing_document,
@@ -6650,7 +6659,7 @@ def _process_one_task(
             ntfy_result = pb["body"] if pb else strip_briefing_preamble(result)
             ntfy_title = briefing_title or briefing_title_for_task(config, task)
         else:
-            ntfy_result = result
+            ntfy_result = answer_text
         ntfy_transport = registry.get("ntfy")
         if ntfy_transport is not None:
             run_coro(ntfy_transport.deliver(
@@ -6661,7 +6670,7 @@ def _process_one_task(
         # The transport re-reads the task's terminal status to derive success.
         file_transport = registry.get("istota_file")
         if file_transport is not None:
-            run_coro(file_transport.deliver("", result, task=task))
+            run_coro(file_transport.deliver("", answer_text, task=task))
     if post_web:
         # A foreign task (e.g. an alert or a reply routed into a room it is NOT
         # conversing in) pushed into a web room: deliver as an unsolicited system
@@ -6675,7 +6684,7 @@ def _process_one_task(
                 pb = parse_briefing_json(result)
                 web_result = pb["body"] if pb else strip_briefing_preamble(result)
             else:
-                web_result = result
+                web_result = answer_text
             for dest in web_foreign_dests:
                 run_coro(web_transport.deliver(dest.channel, web_result, task=task))
 

@@ -85,7 +85,7 @@ Dismissing does not release a job that runs once. Take out what it asks for, or 
 ## It runs, and you see nothing
 
 - **Delivery** names another room, or none. `CRON.md` without a `target` posts nowhere.
-- **"Stay quiet unless there is something to act on"** is on. The answer is posted in Talk only, and not when it says `NO_ACTION:`.
+- **"Stay quiet unless there is something to act on"** is on. Nothing is posted when the answer says `NO_ACTION:`.
 - **It failed.** A failed job does not write in its room. Look under the bell and at "Last error".
 
 ## It is not in the list

@@ -449,11 +449,9 @@ class TestTheGuardIsWhatWasPosted:
     """The issue proposed `plan_talk and talk_token`, the pair the email arm
     keys on. That pair is wrong here, and the case it drops is a real one.
 
-    A silent scheduled job with an ACTION result sets `post_talk_message` under
-    `if talk_token:` alone — the branch bypasses the delivery plan entirely,
-    which `talk_token`'s own fallback exists for — so `plan_talk` is False and
-    the answer is just as lost. The predicate that means "a post was attempted"
-    is the one the delivery block itself is gated on.
+    A quiet scheduled job has a Talk leg in its plan either way, and posts only
+    when it has something to say. The predicate that means "a post was
+    attempted" is the one the delivery block itself is gated on.
     """
 
     def _silent_job(self, config, token):

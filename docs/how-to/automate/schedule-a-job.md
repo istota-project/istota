@@ -47,7 +47,7 @@ A job that looks for something every hour should not write every hour. Turn on "
 
 > Look at the opening hours on the page. If they changed since your last note in `hours.md`, start your answer with `ACTION:` and say what changed. If not, answer only `NO_ACTION:`.
 
-**Without one of the two words, the answer is posted anyway.** Such a job posts in Talk only. In a room that is not in Talk you see nothing, whatever it finds.
+**Without one of the two words, the answer is posted anyway.** It goes where you chose under Delivery, without the word.
 
 A job that runs every few minutes also uses the model every few minutes. An admin, or you with a skill of the bot, can set a [precheck](../../reference/files/cron-md.md#prechecks), which looks first and starts the bot only when there is something to do. It is a line in `CRON.md`.
 
