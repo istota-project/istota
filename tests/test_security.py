@@ -983,16 +983,16 @@ class TestBuildModelCliEnv:
             env = build_model_cli_env(Config())
         assert env["CLAUDE_CODE_DISABLE_ATTACHMENTS"] == "1"
 
-    def test_neither_the_daemon_env_nor_a_passthrough_turns_them_back_on(self):
-        config = Config(security=SecurityConfig(
-            passthrough_env_vars=["CLAUDE_CODE_DISABLE_ATTACHMENTS"],
-        ))
-        with patch.dict(os.environ, {
-            "PATH": "/usr/bin",
-            "CLAUDE_CODE_DISABLE_ATTACHMENTS": "0",
-        }, clear=True):
+    @pytest.mark.parametrize("name", [
+        "CLAUDE_CODE_DISABLE_ATTACHMENTS",
+        # Off, the CLI sends its telemetry to a third party's log intake.
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    ])
+    def test_neither_the_daemon_env_nor_a_passthrough_turns_a_switch_back(self, name):
+        config = Config(security=SecurityConfig(passthrough_env_vars=[name]))
+        with patch.dict(os.environ, {"PATH": "/usr/bin", name: "0"}, clear=True):
             env = build_model_cli_env(config)
-        assert env["CLAUDE_CODE_DISABLE_ATTACHMENTS"] == "1"
+        assert env[name] == "1"
 
 
 class TestClaudeCliTriageEnv:
