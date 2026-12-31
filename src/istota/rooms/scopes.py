@@ -701,6 +701,13 @@ def _root_is_attended(root: "db.Task") -> bool:
     return surface is not None and surface != "istota_file"
 
 
+def descends_from_chat(conn: sqlite3.Connection, task: "db.Task") -> bool:
+    """Whether a person was there for the turn this task comes from, so that the user's
+    chat hosts are about it. A job, an assignment wake and a TASKS.md line are not.
+    Raises on a chain that cannot be read."""
+    return _root_is_attended(_decision_root(conn, task))
+
+
 def _egress_for(
     conn: sqlite3.Connection | None, task: "db.Task",
 ) -> tuple[frozenset[str] | None, frozenset[str], str | None]:

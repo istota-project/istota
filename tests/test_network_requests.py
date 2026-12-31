@@ -281,7 +281,7 @@ class TestPrune:
 
 
 class TestConfirmedHost:
-    def _task(self, conn, *actions, confirmed=True, trace=None):
+    def _task(self, conn, *actions, confirmed=True, answered=True, trace=None):
         """A task that parked once for each of `actions`, None for one asked in prose."""
         for action in actions:
             trace = confirmations.trace_with_gate(trace, "[]", prompt="May I?", action=action)
@@ -290,6 +290,8 @@ class TestConfirmedHost:
             "UPDATE tasks SET execution_trace = ?, confirmed_at = ? WHERE id = ?",
             (trace, "2026-01-01 00:00:00" if confirmed else None, task_id),
         )
+        if confirmed and answered:
+            confirmations.stamp_outcome(conn, task_id, "approved")
         return db.get_task(conn, task_id)
 
     @pytest.mark.parametrize("action", [
@@ -329,6 +331,10 @@ class TestConfirmedHost:
             assert network_requests.confirmed_host(task, HOST) is False
         assert network_requests.confirmed_host(
             self._task(conn, "Send the mail", f"Allow {HOST}"), HOST) is True
+
+    def test_an_earlier_yes_does_not_answer_the_open_question(self, conn):
+        task = self._task(conn, "Send the mail", f"Allow {HOST}", answered=False)
+        assert network_requests.confirmed_host(task, HOST) is False
 
     def test_a_confirmed_task_that_declared_nothing(self, conn):
         assert network_requests.confirmed_host(self._task(conn), HOST) is False

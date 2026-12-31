@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from istota import db
 from istota.rooms import network_requests
+from istota.rooms import scopes as room_scopes
 from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
 from istota.skills._turn_access import calling_task_id
 from istota.skills.skills import _load_context
@@ -28,8 +29,8 @@ logger = logging.getLogger("istota.skills.network_access")
 _MESSAGES = {
     "not_owner_turn": "Only the user can ask for network access, in a chat turn of their own.",
     "scheduled_turn": (
-        "A scheduled run cannot ask for network access. The user approves the hosts of a job "
-        "or an assignment on its page in Settings."
+        "A task that nobody started from a chat cannot ask for network access. The user "
+        "approves the hosts of a job or an assignment on its page in Settings."
     ),
     "incognito": (
         "Nothing is sent from an incognito room. The user can ask in another chat, or in "
@@ -38,6 +39,10 @@ _MESSAGES = {
     "not_confirmed": (
         "The user has not said yes to this host. Run `istota-skill sensitive_actions ask` with "
         "an action that names it, ask them, and run this again after their yes."
+    ),
+    "yes_is_spent": (
+        "The user's yes to this host was already used, and that request is closed. If they "
+        "still want the host, ask them again with `istota-skill sensitive_actions ask`."
     ),
     "no_admin": (
         "Istota has no administrator who could decide this. The operator can add the host to "
@@ -82,6 +87,11 @@ def _caller() -> tuple[Config, str, int]:
     # A text message is the user's own turn and still cannot prove who sent it.
     if "network_access" in ctx["withheld"]:
         raise Refusal("not_owner_turn")
+    # `turn_refusal` passes an assignment wake and a TASKS.md line, which nobody is there for
+    # and which an approval would not reach.
+    with db.get_db(config.db_path) as conn:
+        if not room_scopes.descends_from_chat(conn, db.get_task(conn, task_id)):
+            raise Refusal("scheduled_turn")
     return config, user_id, task_id
 
 
@@ -89,8 +99,12 @@ def cmd_request(args: argparse.Namespace) -> dict:
     config, user_id, task_id = _caller()
     host = network_requests.public_host(args.host)
     with db.get_db(config.db_path) as conn:
-        if not network_requests.confirmed_host(db.get_task(conn, task_id), host):
+        network_requests.begin(conn)
+        task = db.get_task(conn, task_id)
+        if not network_requests.confirmed_host(task, host):
             raise Refusal("not_confirmed")
+        if network_requests.yes_is_spent(conn, task, host):
+            raise Refusal("not_confirmed", _MESSAGES["yes_is_spent"])
         _row, new = network_requests.create(
             conn, config, user_id, host, args.reason, via="chat", task_id=task_id)
     return {"status": "requested" if new else "already_requested", "host": host, "next": _NEXT}

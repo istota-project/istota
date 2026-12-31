@@ -84,6 +84,7 @@ def _confirm(conn, task, action=ASK):
         "UPDATE tasks SET execution_trace = ?, confirmed_at = datetime('now') WHERE id = ?",
         (trace, task.id),
     )
+    confirmations.stamp_outcome(conn, task.id, "approved")
     conn.commit()
     return task.id
 
@@ -179,6 +180,31 @@ class TestRequest:
         assert (code, answer["reason"]) == (1, "no_admin")
         assert "extra_hosts" in answer["error"]
 
+    @pytest.mark.parametrize("settle", ["withdraw", "deny", "revoke"])
+    def test_one_yes_files_a_host_once(self, config, run, settle):
+        """A retry keeps the yes, and would undo the user's Withdraw or ask the admins again."""
+        task_id = _confirmed(config)
+        _ask(run, task_id)
+        with db.get_db(config.db_path) as conn:
+            request_id = _requests(config)[0]["id"]
+            if settle == "withdraw":
+                network_requests.withdraw(conn, USER, request_id)
+            elif settle == "deny":
+                network_decisions.deny(conn, config, request_id, admin_id="carol")
+            else:
+                network_decisions.approve(conn, config, request_id, admin_id="carol")
+                network_decisions.revoke(conn, config, USER, HOST, by=USER)
+
+        code, answer = _ask(run, task_id)
+        assert (code, answer["reason"]) == (1, "not_confirmed")
+        assert len(_requests(config)) == 1
+
+        # A new question and a new yes, in the same task, may ask again.
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "UPDATE tasks SET confirmed_at = datetime('now', '+1 minute') WHERE id = ?", (task_id,))
+        assert _ask(run, task_id)[1]["status"] == "requested"
+
     def test_the_cap(self, config, run):
         with db.get_db(config.db_path) as conn:
             for n in range(network_requests.MAX_PENDING_PER_USER):
@@ -212,8 +238,11 @@ class TestWhoseTurnItIs:
         (reach_tasks._job, "scheduled_turn"),
         (reach_tasks.OTHER_TASKS["a briefing"], "scheduled_turn"),
         (lambda c: reach_tasks._child(c, reach_tasks._job(c)), "scheduled_turn"),
+        (reach_tasks.OTHER_TASKS["an assignment wake"], "scheduled_turn"),
+        (reach_tasks.OTHER_TASKS["a TASKS.md line"], "scheduled_turn"),
         (reach_tasks.OTHER_TASKS["another user's turn"], "not_owner_turn"),
-    ], ids=["guest", "correspondent", "sms", "incognito", "job", "briefing", "job's subtask", "other user"])
+    ], ids=["guest", "correspondent", "sms", "incognito", "job", "briefing", "job's subtask",
+            "assignment wake", "TASKS.md line", "other user"])
     @pytest.mark.parametrize("argv", [("request", HOST, "--reason", "x"), ("list",)])
     def test_a_yes_does_not_make_it_the_users(self, config, run, make, reason, argv):
         code, answer = run(_confirmed(config, make), *argv)

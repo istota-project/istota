@@ -85,6 +85,10 @@ def confirmed_host(task: "db.Task", host: str) -> bool:
     """
     if not task.confirmed_at:
         return False
+    # An earlier question's yes leaves `confirmed_at` set while a later one is open.
+    asked = confirmations.gates_of(task.execution_trace)
+    if not asked or asked[-1].get("outcome") != "approved":
+        return False
     action = confirmations.declared_action(task)
     if action is None:
         return False
@@ -98,6 +102,20 @@ def confirmed_host(task: "db.Task", host: str) -> bool:
         if named.isascii() and named.lower() == wanted:
             return True
     return False
+
+
+def yes_is_spent(conn: sqlite3.Connection, task: "db.Task", host: str) -> bool:
+    """Whether the task's yes to this host already led to a request that has ended.
+
+    A retry keeps the yes. Filing on it again would undo the user's own Withdraw, or
+    put a denied host before the admins once more, with nobody having asked for that.
+    """
+    return conn.execute(
+        "SELECT 1 FROM network_requests WHERE task_id = ? AND user_id = ? AND host = ? "
+        "AND status IN ('withdrawn', 'denied', 'revoked') "
+        "AND julianday(created_at) >= julianday(?)",
+        (task.id, task.user_id, host, task.confirmed_at),
+    ).fetchone() is not None
 
 
 def admin_ids(conn: sqlite3.Connection, config: "Config") -> list[str]:
