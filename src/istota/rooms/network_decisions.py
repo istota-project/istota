@@ -78,8 +78,8 @@ def revoke(
     return True
 
 
-def list_grants(conn: sqlite3.Connection) -> list[dict]:
-    """Every host approved for a user's chats, with what is known of who approved it.
+def list_grants(conn: sqlite3.Connection, user_id: str | None = None) -> list[dict]:
+    """Every host approved for a user's chats, or for this one's, and who approved it.
 
     A grant with no request behind it lists with those fields None, so that each one
     can be taken off.
@@ -89,8 +89,8 @@ def list_grants(conn: sqlite3.Connection) -> list[dict]:
         "FROM egress_grants g LEFT JOIN network_requests r ON r.id = ("
         "  SELECT max(id) FROM network_requests WHERE user_id = g.user_id "
         "  AND host = g.entry AND status = 'approved') "
-        "WHERE g.subject = ? ORDER BY g.user_id, g.entry",
-        (egress.CHAT_SUBJECT,),
+        "WHERE g.subject = ? AND (? IS NULL OR g.user_id = ?) ORDER BY g.user_id, g.entry",
+        (egress.CHAT_SUBJECT, user_id, user_id),
     )]
 
 
