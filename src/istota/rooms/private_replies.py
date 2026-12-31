@@ -1067,6 +1067,13 @@ def ledger_key(message_id: int, delivery_reference: str) -> str:
     return f"{WHATSAPP_KEY_PREFIX}{message_id}:{delivery_reference}"
 
 
+def park_of_ledger_key(key: str) -> int | None:
+    """The parked task whose private question a `ledger_key` was sent under."""
+    if not key.startswith(WHATSAPP_KEY_PREFIX):
+        return None
+    return _reference_task_id(key[len(WHATSAPP_KEY_PREFIX):].partition(":")[2], PARK_PREFIXES)
+
+
 def _ledger_key(delivery: PrivateDelivery) -> str:
     if delivery.message_id is None:
         raise ValueError("a delivery with no recorded note has no ledger key")

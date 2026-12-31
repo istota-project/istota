@@ -256,11 +256,14 @@ class WhatsAppTransport:
                     "so this send deduplicates against nothing",
                     user_id,
                 )
-        # The answer to a task's own turn quotes it once the chat has moved
-        # on past it (ISSUE-641). Nothing else this surface sends answers a
-        # particular message.
+        # A task's answer, and a question it asks in place of one, quote the
+        # message they answer once the chat has moved on past it (ISSUE-641).
+        # Nothing else this surface sends answers a particular message.
         reply_to_message_id = None
-        if task is not None and logical_key == f"task-result:{task.id}":
+        if task is not None and (
+            logical_key == f"task-result:{task.id}"
+            or logical_key.startswith(("confirmation:", "confirmation-task:"))
+        ):
             reply_to_message_id = await asyncio.to_thread(
                 _quoted_provider_id, self._config, task.id,
             )

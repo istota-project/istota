@@ -4852,7 +4852,7 @@ export interface ReplyCitation {
 
 /**
  * How a parked question closed. Only the first two are somebody's decision:
- * `expired` ran out of time, `superseded` was replaced by a newer message, and
+ * `expired` ran out of time, `superseded` was replaced by a newer message or question, and
  * `closed` is a cancelled task that does not say who cancelled it.
  */
 export type ApprovalOutcome = 'approved' | 'declined' | 'expired' | 'superseded' | 'closed';

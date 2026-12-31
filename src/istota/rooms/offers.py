@@ -38,6 +38,7 @@ classified. Each classified message is one `draft_answer_decisions` row
 from __future__ import annotations
 
 import json
+from datetime import datetime
 import logging
 import sqlite3
 import time
@@ -66,7 +67,8 @@ RUNG_CLASSIFIER = "classifier"
 RUNG_FAILED = "failed"
 #: The verdict acted on nothing because more than one thing was waiting.
 RUNG_AMBIGUOUS = "ambiguous"
-#: A late WhatsApp turn (`rooms/catch_up.py`) whose verdict was refused as stale.
+#: A verdict refused as stale: a late WhatsApp turn (`rooms/catch_up.py`), or
+#: one that cannot be meant for the open question (`whatsapp_answer_refusal`).
 RUNG_STALE = "stale"
 
 KIND_DRAFT = "draft"
@@ -271,8 +273,8 @@ def _talk_question_open(conn, room: str, tasks: list, reply_ref: int | None,
     return not talk_moved_on(conn, room, question, reply_ref)
 
 
-def _question_sends(conn, surface: str, room: str, task) -> list[str]:
-    """When ``task``'s question reached the phone: the ``created_at`` of each
+def question_sends(conn, surface: str, room: str, task_id: int) -> list[str]:
+    """When a task's question reached the phone: the ``created_at`` of each
     of its sends the ledger records as taken by the provider. The question
     itself (``confirmation:`` and ``confirmation-task:`` keys, stamped with the
     task) and, on WhatsApp, a privately routed question's row in this room
@@ -292,13 +294,13 @@ def _question_sends(conn, surface: str, room: str, task) -> list[str]:
         f"SELECT created_at FROM {table} WHERE task_id = ? "
         "AND (logical_key LIKE 'confirmation:%' OR logical_key LIKE 'confirmation-task:%') "
         f"AND status IN ({marks})",
-        (task.id, *statuses),
+        (task_id, *statuses),
     )]
     if surface == "whatsapp":
         parks = conn.execute(
             "SELECT id, delivery_reference FROM messages WHERE room_token = ? AND ("
             + " OR ".join("delivery_reference LIKE ?" for _ in PARK_PREFIXES) + ")",
-            (room, *(f"{p}{task.id}:%" for p in PARK_PREFIXES)),
+            (room, *(f"{p}{task_id}:%" for p in PARK_PREFIXES)),
         ).fetchall()
         for park in parks:
             row = conn.execute(
@@ -309,6 +311,84 @@ def _question_sends(conn, surface: str, room: str, task) -> list[str]:
             if row is not None:
                 sends.append(row[0])
     return sends
+
+
+def _parked_at(conn, task) -> str | None:
+    row = conn.execute("SELECT updated_at FROM tasks WHERE id = ?", (task.id,)).fetchone()
+    return row[0] if row else None
+
+
+def _quoted_question(conn, quoted_id: str) -> tuple[int, str] | None:
+    """The task whose question a WhatsApp quote names, and when it was sent."""
+    from istota.rooms.private_replies import park_of_ledger_key
+
+    row = conn.execute(
+        "SELECT task_id, logical_key, created_at FROM sent_whatsapp WHERE meta_message_id = ?",
+        (quoted_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    key = row["logical_key"] or ""
+    if key.startswith(("confirmation:", "confirmation-task:")):
+        task_id = row["task_id"]
+    else:
+        task_id = park_of_ledger_key(key)
+    return None if task_id is None else (task_id, row["created_at"])
+
+
+def whatsapp_answer_refusal(conn, *, room_ref: str, task, event) -> str | None:
+    """What to say instead of applying ``event``'s yes or no to ``task``'s
+    question, or None to apply it (ISSUE-1633).
+
+    Two answers cannot be meant for it: one that quotes another question, and
+    one sent before this question was shown. Shown is the last send the
+    provider took. With none on record it is when the task parked, since the
+    question may have gone out as a notification. An approved task can ask
+    again, so what was sent before its approval belongs to its last question.
+    """
+    from istota import confirmations
+
+    def of_an_earlier_question(sent_at: str) -> bool:
+        return confirmations.stored_before(sent_at, task.confirmed_at)
+
+    if event.reply_to_message_id:
+        quoted = _quoted_question(conn, event.reply_to_message_id)
+        if quoted is not None and (quoted[0] != task.id or of_an_earlier_question(quoted[1])):
+            return confirmations.OTHER_QUESTION_REPLY
+    room = _room(conn, "whatsapp", room_ref) or room_ref
+    sends = [sent_at for sent_at in question_sends(conn, "whatsapp", room, task.id)
+             if not of_an_earlier_question(sent_at)]
+    asked_at = max(sends) if sends else _parked_at(conn, task)
+    if confirmations.answered_before_asked(event.sent_at, asked_at):
+        return confirmations.EARLY_ANSWER_REPLY
+    return None
+
+
+def talk_answer_refusal(conn, *, task, message_id: int | None, sent_at: datetime | None,
+                        reply_to_ref: int | None) -> str | None:
+    """`whatsapp_answer_refusal` for a Talk message, by Talk's own ids, which
+    only grow. A question whose post is not recorded, still on its way or
+    failed, goes by when the task parked.
+
+    A task keeps the id of its last question alone, so a reply to an earlier
+    one of the same task cannot be told apart from any other message.
+    """
+    from istota import confirmations
+
+    if reply_to_ref is not None and reply_to_ref != task.talk_response_id:
+        # A completed task's id is its answer's, not a question's.
+        other = conn.execute(
+            "SELECT 1 FROM tasks WHERE talk_response_id = ? AND user_id = ? AND id != ? "
+            "AND status != 'completed' AND confirmation_prompt IS NOT NULL LIMIT 1",
+            (reply_to_ref, task.user_id, task.id),
+        ).fetchone()
+        if other is not None:
+            return confirmations.OTHER_QUESTION_REPLY
+    if task.talk_response_id:
+        early = message_id is not None and message_id < task.talk_response_id
+    else:
+        early = confirmations.answered_before_asked(sent_at, _parked_at(conn, task))
+    return confirmations.EARLY_ANSWER_REPLY if early else None
 
 
 def _phone_question_open(conn, surface: str, room: str, tasks: list) -> bool:
@@ -323,7 +403,7 @@ def _phone_question_open(conn, surface: str, room: str, tasks: list) -> bool:
     instant; a row written in the same second as the send counts as before it.
     """
     for task in tasks:
-        for sent_at in _question_sends(conn, surface, room, task):
+        for sent_at in question_sends(conn, surface, room, task.id):
             later = conn.execute(
                 "SELECT 1 FROM messages WHERE room_token = ? "
                 "AND julianday(created_at) > julianday(?) LIMIT 1",

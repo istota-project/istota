@@ -94,7 +94,7 @@ These work in the private chat only. An opt-out stays when the adapter changes.
 - One message for each answer, up to 4,096 characters. A longer one is cut and ends with "[Reply shortened. Send a narrower follow-up.]". On Cloud, a question for approval has room for 1,024.
 - Markdown is turned into plain text.
 - A picture is one from the user's own files: PNG, JPEG, GIF or WebP. It is sent as a copy without location or camera data, at most 2,048 pixels on the long side, with the answer as its caption. A text over 1,024 characters follows as a message of its own. Other pictures in the answer are replaced by their descriptions.
-- The answer quotes its message when others came in between. On Baileys this works for the last 256 messages, until the sidecar restarts.
+- An answer, or a question for approval, quotes its message when others came in between. On Baileys this works for the last 256 messages, until the sidecar restarts.
 - Files other than pictures are not sent.
 
 A task can also send its user a separate message on WhatsApp, up to 2,000 characters and with a picture if wanted, while the answer goes to the room it was asked in. It goes to the user's own number only. Messages to other users are [relay questions](../relay.md), and there is no way to send to an arbitrary number: a number in a [destination](../delivery-routing.md) such as `whatsapp:+15551234567` is never used. The destinations `all` and `both` do not include WhatsApp.
@@ -121,7 +121,13 @@ The first message makes a room named WhatsApp. It has all messages, answers, com
 
 A question of a scheduled job that has this chat as its room waits under the bell. A plain yes does not answer it, and the reply names the command that does.
 
-A yes or no that arrives more than ten minutes after it was sent is not used, and the bot asks for it again.
+Messages you sent before a question came are still answered. If one of them leads to a new question, it takes the place of the older one.
+
+A yes or no is not used, and the bot asks for it again, when it:
+
+- was sent before the open question reached the chat
+- quotes a different question
+- arrives more than ten minutes after it was sent
 
 ## Groups
 

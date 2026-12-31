@@ -190,38 +190,42 @@ describe('chat store — approving a confirmation', () => {
     s.teardown();
   });
 
-  it.each(['closed', 'expired'] as const)(
-    'a question that is %s lets the task behind it stream',
-    async (outcome) => {
-      log = [
-        { seq: 1, kind: 'confirmation', payload: { prompt: 'May I delete it?' } },
-        { seq: 2, kind: 'done', payload: {} },
-      ];
-      const slot = (task_id: number) => ({ role: 'assistant', text: '', task_id });
-      api.getRoomMessages.mockResolvedValue({
-        messages: [
-          { ...slot(42), status: 'running' },
-          { ...slot(43), status: 'pending' },
-        ],
-        active_task: { id: 42, status: 'running' },
-        active_tasks: [
-          { id: 42, status: 'running' },
-          { id: 43, status: 'pending' },
-        ],
-      });
-      const s = await freshSession();
-      await s.init();
-      await vi.waitFor(() => expect(turnOf(s)?.confirmation).toBe(true));
-      expect(api.getTaskEvents.mock.calls.some((c: unknown[]) => c[0] === 43)).toBe(false);
+  it('a task already sent streams behind an open question, and its own replaces it', async () => {
+    const asks = (prompt: string, extra = {}) => [
+      { seq: 1, kind: 'confirmation', payload: { prompt, ...extra } },
+      { seq: 2, kind: 'done', payload: {} },
+    ];
+    const logs: Record<number, Ev[]> = { 42: asks('May I delete it?'), 43: [] };
+    api.getTaskEvents.mockImplementation(async (id: number, since: number) => ({
+      events: logs[id].filter((e) => e.seq > since),
+      next_seq: 0,
+    }));
+    const slot = (task_id: number) => ({ role: 'assistant', text: '', task_id });
+    api.getRoomMessages.mockResolvedValue({
+      messages: [
+        { ...slot(42), status: 'running' },
+        { ...slot(43), status: 'pending' },
+      ],
+      active_task: { id: 42, status: 'running' },
+      active_tasks: [
+        { id: 42, status: 'running' },
+        { id: 43, status: 'pending' },
+      ],
+    });
+    const s = await freshSession();
+    await s.init();
+    await vi.waitFor(() =>
+      expect(api.getTaskEvents.mock.calls.some((c: unknown[]) => c[0] === 43)).toBe(true),
+    );
+    expect(turnOf(s).confirmation).toBe(true);
 
-      api.cancelChatTask.mockResolvedValue({ status: 'cancelled', outcome });
-      await s.reject(turnOf(s).cid, 42);
-      await vi.waitFor(() =>
-        expect(api.getTaskEvents.mock.calls.some((c: unknown[]) => c[0] === 43)).toBe(true),
-      );
-      s.teardown();
-    },
-  );
+    logs[43] = asks('May I delete both?', { superseded_tasks: [42] });
+    await vi.waitFor(() => expect(gateOf(s)).toMatchObject({ outcome: 'superseded' }));
+    expect(turnOf(s).confirmation).toBe(false);
+    const second = get(s.messages).find((m) => m.taskId === 43)!;
+    expect(second.confirmation).toBe(true);
+    s.teardown();
+  });
 
   it.each(['approved', 'declined'] as const)('a typed answer settles it: %s', async (outcome) => {
     const s = await parkedLive();

@@ -43,6 +43,7 @@ from datetime import datetime, timedelta, timezone
 from istota import commands, confirmations, db
 from istota.rooms import catch_up
 from istota.rooms import veto as room_veto
+from istota.rooms.offers import whatsapp_answer_refusal
 from ...config import Config
 from istota.lib.http_headers import header_value
 from ..ingest import describe_attachment_only_message, record_phone_turn
@@ -1310,6 +1311,9 @@ def _dispatch_inbound(
             )
         parked = resolution.task
         if parked is not None:
+            refusal = whatsapp_answer_refusal(conn, room_ref=token, task=parked, event=event)
+            if refusal is not None:
+                return _refused_answer(conn, config, event, user_id, text, refusal)
             turn = record_whatsapp_turn(conn, config, user_id, text, record_only=True)
             response = _answer_in_private_chat(conn, config, parked, answer, user_id, token)
             _ack_in_private_room(conn, user_id, turn.room_token, response)
@@ -1410,8 +1414,13 @@ def _stale_answer(conn, config, event, user_id, text, late) -> WhatsAppEventResu
     The question may have been asked after the answer was typed, so it is
     recorded and acknowledged as stale, never applied.
     """
+    return _refused_answer(
+        conn, config, event, user_id, text, catch_up.stale_answer_reply(late))
+
+
+def _refused_answer(conn, config, event, user_id, text, reply) -> WhatsAppEventResult:
+    """Record an answer that is not applied, and say why. The question stays open."""
     turn = record_whatsapp_turn(conn, config, user_id, text, record_only=True)
-    reply = catch_up.stale_answer_reply(late)
     _ack_in_private_room(conn, user_id, turn.room_token, reply)
     return WhatsAppEventResult(
         "confirmation_stale", user_id=user_id, response_text=reply,
@@ -1428,9 +1437,9 @@ def _offer_reply(
     None, and the message goes on to the bare-answer block and task creation,
     when it was not classified, the verdict is ``other``, or what is open is
     no longer what was classified. A late turn never acts: an approve or
-    decline is refused as stale. With more than one thing waiting (a draft's
-    notice beside a parked question, or two questions) all are listed and
-    none acts. A question is answered through `_answer_in_private_chat`, the
+    decline is refused as stale, and so is one that cannot be meant for the
+    open question. With more than one thing waiting (a draft's notice beside a
+    parked question, or two questions) all are listed and none acts. A question is answered through `_answer_in_private_chat`, the
     path a typed YES takes. A discard runs here; a send is carried out of the
     transaction on ``release_draft_id``, since `drafts.release` commits a
     claim on a connection of its own.
@@ -1475,10 +1484,15 @@ def _offer_reply(
             response_logical_key=reply_key,
         )
 
+    task = db.get_task(conn, current.task_ids[0]) if current.draft is None else None
+    refusal = (whatsapp_answer_refusal(conn, room_ref=token, task=task, event=event)
+               if task is not None else None)
+    if refusal is not None:
+        record(reply_offers.RUNG_STALE)
+        return _refused_answer(conn, config, event, user_id, text, refusal)
     record()
     turn = record_whatsapp_turn(conn, config, user_id, text, record_only=True)
-    if current.draft is None:
-        task = db.get_task(conn, current.task_ids[0])
+    if task is not None:
         response = _answer_in_private_chat(
             conn, config, task, reply_offers.answer_for(verdict), user_id, token,
         )

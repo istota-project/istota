@@ -1639,8 +1639,7 @@ function createSession(): ChatSession {
     let es: EventSource | null = null;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let finished = false;
-    // A task parked awaiting confirmation owns its room until the user acts —
-    // hold the queue rather than advancing past it.
+    // The task parked on a question: messages not sent yet wait for the user.
     let paused = false;
     // Consecutive SSE errors while the browser is still retrying on its own.
     // Same rule as the room stream: a blip must not cost the connection, but
@@ -1665,7 +1664,7 @@ function createSession(): ChatSession {
     };
 
     // Natural terminal: halt, then let the session advance to the next queued
-    // task (or go idle) — unless we paused for a confirmation.
+    // task (or go idle).
     //
     // The terminal kind travels because the *send* queue distinguishes them:
     // only a turn that finished normally releases the messages typed behind it.
@@ -1708,6 +1707,7 @@ function createSession(): ChatSession {
       }
       if (kind === 'confirmation') {
         paused = true;
+        for (const id of payload.superseded_tasks ?? []) questionClosed(id, 'superseded');
         if (seq) {
           updateMsg(cid, (m) => {
             m.gateSeq = seq;
@@ -1843,9 +1843,9 @@ function createSession(): ChatSession {
     }
   }
 
-  // The active stream reached a terminal state. If it paused for a
-  // confirmation, hold the queue (the user must confirm/reject first).
-  // Otherwise advance to the next queued task, or go idle.
+  // The active stream reached a terminal state: advance to the next queued
+  // task, or go idle. A task already sent runs behind an open question too
+  // (ISSUE-1633), so its stream has to open; only unsent messages are held.
   function onStreamSettled(paused: boolean, terminal: StreamTerminal) {
     activeStream = null;
     const rid = get(activeRoomId);
@@ -1861,12 +1861,10 @@ function createSession(): ChatSession {
     // and if this turn's Stop did not mark the entries, the *next* turn's
     // `done` would release messages written behind a turn the user abandoned.
     if (rid != null && (paused || terminal !== 'done')) holdRoomQueue(roomTokenOf(rid));
-    if (!paused) {
-      const next = streamQueue.shift();
-      if (next) {
-        startStream(next.taskId, next.cid);
-        return;
-      }
+    const next = streamQueue.shift();
+    if (next) {
+      startStream(next.taskId, next.cid);
+      return;
     }
     status.set('idle');
     activeTaskId.set(null);
@@ -6611,8 +6609,8 @@ function createSession(): ChatSession {
 
   /**
    * A task's open question has closed, by its card, by text, from the bell or
-   * because a newer message replaced it. The card stays and says how, and the
-   * turn goes on from there. A no-op where the question is not on screen.
+   * because a newer message or question replaced it. The card stays and says
+   * how, and the turn goes on from there. A no-op where the question is not on screen.
    */
   function questionClosed(taskId: number, outcome: ApprovalOutcome, answeredAt?: string) {
     const open = get(messages).filter((m) => m.taskId === taskId && m.confirmation);
@@ -6626,8 +6624,7 @@ function createSession(): ChatSession {
           m.status = 'cancelled';
           m.streaming = false;
         });
-        // The parked question was holding the stream queue; release it so the
-        // next queued *task* (if any) starts. `cancelled` because that is what
+        // Settle the room as a finished turn does. `cancelled` because that is what
         // this is: a message typed behind a turn the user has just declined
         // does not go out on its own. A superseded question released it already,
         // through the message that replaced it.

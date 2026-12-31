@@ -22,7 +22,7 @@
     superseded: {
       icon: CornerDownRight,
       label: 'Not answered',
-      note: 'A newer message took its place.',
+      note: 'A newer message or question took its place.',
     },
     closed: { icon: Ban, label: 'Not approved' },
   };

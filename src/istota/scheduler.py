@@ -5256,6 +5256,7 @@ def _process_one_task(
     # text surface's question (#1345). Never for a relay, authorization or
     # guest-proposal hold, which binds approval to its own preview.
     park_action: str | None = None
+    superseded_questions: list[int] = []
 
     # A once-job that finished the text it still holds, which has to go from
     # CRON.md and the table: `(user_id, job_name, ran_text)`. Buffered rather than written in place, the same shape as
@@ -5334,6 +5335,8 @@ def _process_one_task(
                     guest_route.parent_token if guest_route is not None
                     else private_replies.park_about(conn, task)
                 )
+                if _about is None:
+                    superseded_questions = confirmations.supersede_earlier_questions(conn, task)
                 # Set task to pending confirmation instead of completing
                 db.set_task_confirmation(
                     conn, task_id, result, actions_taken=actions_taken,
@@ -5417,7 +5420,7 @@ def _process_one_task(
                         body=private_park_body, task_id=task_id, email_note=_note_parts,
                     )
                     # Room or bell alike: the shared room never saw the
-                    # question, so the park must not hold it.
+                    # question, so its next message must not cancel it.
                     db.set_task_private_park(conn, task_id)
                     if private_park.dest is not None and private_park.dest.whatsapp:
                         from istota.transport.whatsapp.webhook import private_chat_resolution
@@ -6192,6 +6195,9 @@ def _process_one_task(
                                else result),
                     **({"preview": True}
                        if authorization_question or guest_route is not None else {}),
+                    # Their cards are open in a chat with no stream of their own.
+                    **({"superseded_tasks": superseded_questions}
+                       if superseded_questions else {}),
                 })
             elif success:
                 # Full answer — see ISSUE-178 — and only where every stored

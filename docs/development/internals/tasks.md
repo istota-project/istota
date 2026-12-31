@@ -32,7 +32,7 @@ No worker claims a `repl` task. The type is in `db.INLINE_ONLY_SOURCE_TYPES`, so
 
 `claim_task()` runs in a worker thread. An atomic `UPDATE ... RETURNING` takes the next pending row and sets `status='locked'`, `locked_at` and `locked_by`. The order is `priority DESC, created_at ASC`. Workers filter by user and queue. A row whose `scheduled_for` is in the future is skipped, which is how a retry waits.
 
-A foreground claim also applies the channel gate (`_CLAIM_CHANNEL_GATE_SQL`). A foreground task is not claimed while another one in the same conversation is `locked`, `running` or `pending_confirmation`. A task whose cancel was requested does not hold the gate, and neither does a question that was asked privately (`private_park`).
+A foreground claim also applies the channel gate (`_CLAIM_CHANNEL_GATE_SQL`). A foreground task is not claimed while another one in the same conversation is `locked` or `running`. A task whose cancel was requested does not hold the gate, and neither does one that waits for an approval (`pending_confirmation`). A message that was already queued runs while the question is open. If its turn asks a question too, `confirmations.supersede_earlier_questions` closes the older one, so a chat has one open question from its own turns.
 
 ### Recovering tasks whose worker died
 

@@ -325,40 +325,24 @@ class TestClaimTaskChannelGate:
             assert claimed is not None
             assert claimed.id == t2
 
-    def test_pending_confirmation_blocks_channel(self, db_path):
-        """A task parked awaiting confirmation owns its channel — the next
-        queued message in the same room must wait (web chat single-active-per-
-        room), but a different room stays claimable."""
+    def test_a_parked_question_does_not_block_its_channel(self, db_path):
+        """A message sent before the question is no answer to it (#1633). The
+        question stays open while the next turn runs."""
         with db.get_db(db_path) as conn:
-            t1 = db.create_task(
-                conn, prompt="do thing 1", user_id="user1",
-                source_type="web", conversation_token="room1",
-                queue="foreground",
-            )
+            t1, t2 = [
+                db.create_task(
+                    conn, prompt=prompt, user_id="user1",
+                    source_type="web", conversation_token="room1",
+                    queue="foreground",
+                )
+                for prompt in ("do thing 1", "do thing 2")
+            ]
             db.set_task_confirmation(conn, t1, "Proceed?")
 
-            db.create_task(
-                conn, prompt="do thing 2", user_id="user1",
-                source_type="web", conversation_token="room1",
-                queue="foreground",
-            )
-            other = db.create_task(
-                conn, prompt="other room", user_id="user1",
-                source_type="web", conversation_token="room2",
-                queue="foreground",
-            )
-
-            # Same-room message is blocked behind the parked confirmation;
-            # the other room's task is claimed instead.
             claimed = db.claim_task(conn, "worker-1", queue="foreground")
             assert claimed is not None
-            assert claimed.id == other
-
-            # Resolving the confirmation (confirm → pending) unblocks room1.
-            db.confirm_task(conn, t1)
-            claimed = db.claim_task(conn, "worker-2", queue="foreground")
-            assert claimed is not None
-            assert claimed.id == t1
+            assert claimed.id == t2
+            assert db.get_task(conn, t1).status == "pending_confirmation"
 
 
 class TestClaimTaskInlineOnlyExclusion:
@@ -680,14 +664,14 @@ class TestCountClaimableTasksForUserQueue:
             # room1 follow-up gated, room2 task free → exactly 1 claimable.
             assert db.count_claimable_tasks_for_user_queue(conn, "alice", "foreground") == 1
 
-    def test_pending_confirmation_parks_the_room(self, db_path):
+    def test_pending_confirmation_does_not_gate(self, db_path):
         with db.get_db(db_path) as conn:
             parked = db.create_task(conn, prompt="turn1", user_id="alice",
                                     conversation_token="room1", queue="foreground")
             db.update_task_status(conn, parked, "pending_confirmation")
             db.create_task(conn, prompt="turn2", user_id="alice",
                            conversation_token="room1", queue="foreground")
-            assert db.count_claimable_tasks_for_user_queue(conn, "alice", "foreground") == 0
+            assert db.count_claimable_tasks_for_user_queue(conn, "alice", "foreground") == 1
 
     def test_cancelled_active_does_not_gate(self, db_path):
         with db.get_db(db_path) as conn:

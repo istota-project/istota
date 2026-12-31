@@ -141,6 +141,7 @@ slot from range(user_fg_cap + user_max_long_workers)
 - `_retire_surplus_foreground_workers` takes the loan back gracefully when interactive count exceeds the cap; also retires workers stranded by a lowered cap.
 - Discounts come from `running` rows; a stale row over-grants at most one thread, bounded by the per-user and hard ceilings, until reclaimed. Clamping to threads is inert.
 - Same-conversation follow-ups stay blocked by `_CLAIM_CHANNEL_GATE_SQL`, by design; the allowance unblocks other rooms.
+- **A parked question does not hold its room** (ISSUE-1633): the gate counts `locked` and `running` alone. A turn queued before the question was asked is no answer to it, so it runs with the question open, and sees it in history as `waiting` (`db.parked_answers`). If that turn parks on a question of its own, `confirmations.supersede_earlier_questions` closes the user's older ones from the same chat in the park's own transaction (outcome `superseded`, holds and bell rows with them), so one question from the chat's turns is open and it is the last one shown. Only turns written in a room replace and are replaced (`rooms.surfaces.room_turn_source_types`): never a job's question, a held mail or a privately routed one. The `confirmation` event names the replaced tasks in `superseded_tasks`.
 - 0 on any knob restores old behaviour and skips the query. Background untouched. The allowance is global-only; a per-user override needs the `allocate_long_discounts` call site changed too.
 
 ### Memory admission gate
@@ -171,7 +172,7 @@ Below `min_available_memory_mb` of `MemAvailable` or above `host_pressure_psi_th
 `UserWorker(user_id, config, pool, queue_type, slot)`, `run()`, `request_stop()`.
 - Loops on `process_one_task`, each claim gated on `pool.admission_open()`.
 - On an empty queue it lingers in `_worker_idle_wait`, re-checking every `worker_idle_poll_interval` until `worker_idle_timeout` of continuous emptiness, so follow-ups are claimed fast (the parked worker holds the slot). A lost claim race does not reset the deadline. Poll ≤ 0 or ≥ timeout = legacy single wait.
-- Pre-check and dispatch counts use `count_claimable_tasks_for_user_queue` (`_CLAIM_CHANNEL_GATE_SQL`), so a same-room follow-up counts 0. Raw `count_pending_*` is status-only.
+- Pre-check and dispatch counts use `count_claimable_tasks_for_user_queue` (`_CLAIM_CHANNEL_GATE_SQL`), so a follow-up behind a running task in its room counts 0. Raw `count_pending_*` is status-only.
 - Overlap with `dispatch()` is harmless: `claim_task` is atomic. Fresh DB connections per worker.
 
 ## Poller Integrations
