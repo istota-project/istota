@@ -9655,6 +9655,157 @@ export function decideNetworkRequest(
 export function revokeNetworkSite(user_id: string, host: string): Promise<{ ok: true }> {
   return groupRequest('/admin/network/revoke', 'POST', { user_id, host });
 }
+// ---- Where tasks sent something ----
+
+export type TrafficGroup = 'destination' | 'task';
+export type TrafficState = 'open' | 'expected' | 'real';
+/** `unknown` stands for a row that does not say. */
+export type TrafficNamedBy = 'user' | 'content' | 'model' | 'unknown';
+export type TrafficRule = 'unasked_send' | 'other_key' | 'too_many_destinations' | 'refusal_burst';
+/** An empty filter filters nothing. */
+export interface TrafficFilters {
+  days: '1' | '7' | '30' | '90';
+  user: string;
+  path: string;
+  named_by: '' | TrafficNamedBy;
+  group: TrafficGroup;
+}
+export interface TrafficFinding {
+  id: number;
+  rule: TrafficRule;
+  user: NetworkPerson;
+  /** A key of `paths.covered`, or `*` for refusals over all paths. */
+  path: string;
+  /** A host, a mail address, or `*` for more than one. */
+  destination: string;
+  /** The newest first, at most 20. */
+  task_ids: number[];
+  hits: number;
+  /** The numbers the rule looked at, which differ by rule. */
+  evidence: Record<string, number | string | null>;
+  state: TrafficState;
+  reason: string | null;
+  closed_by: NetworkPerson | null;
+  closed_at: string | null;
+  first_seen: string;
+  last_seen: string;
+}
+interface TrafficCounts {
+  count: number;
+  /** Contacts that failed a check. Can be more than were composed. */
+  would_stop: number;
+  /** Null where the path cannot count, never 0. */
+  bytes_sent: number | null;
+  bytes_received: number | null;
+  refusals: number;
+  other_keys: number;
+  last_seen: string;
+}
+/** `cut` is the row for what came past the limit of destinations, `incomplete` a gap. */
+export type TrafficNote = 'cut' | 'incomplete';
+export interface TrafficEntry extends TrafficCounts {
+  id: number;
+  task_id: number;
+  user: NetworkPerson;
+  source_type: string;
+  job_name: string | null;
+  path: string;
+  destination: string;
+  note: TrafficNote | null;
+  named_by: 'user' | 'content' | 'model' | null;
+  /** The kinds of outside content the task had read before. */
+  read_first: string[];
+}
+export interface TrafficRow extends TrafficCounts {
+  id: number;
+  /** Only when grouped by destination, as are `note` and `new`. */
+  destination?: string;
+  note?: TrafficNote | null;
+  new?: boolean;
+  /** Only when grouped by task. */
+  task_id?: number;
+  source_type?: string;
+  job_name?: string | null;
+  tasks: number;
+  destinations: number;
+  users: NetworkPerson[];
+  paths: string[];
+  named_by: TrafficNamedBy[];
+  notes: TrafficNote[];
+  composed: number;
+  checks: Record<string, number>;
+  first_seen: string;
+  /** The newest ten of `entries_total`. */
+  entries: TrafficEntry[];
+  entries_total: number;
+}
+export interface Traffic {
+  /** Not filtered: open, then real, then expected. */
+  findings: TrafficFinding[];
+  users: NetworkPerson[];
+  rows: TrafficRow[];
+  truncated: boolean;
+  url_checks: {
+    count: number;
+    composed: number;
+    would_stop: number;
+    checks: Record<string, number>;
+  };
+  /** Not filtered either. */
+  paths: {
+    covered: { key: string; label: string; sentence: string; last_seen: string | null }[];
+    not_covered: { key: string; label: string; reason: string }[];
+    incomplete: {
+      id: number;
+      task_id: number;
+      user: NetworkPerson;
+      source_type: string;
+      job_name: string | null;
+      path: string;
+      last_seen: string;
+    }[];
+  };
+}
+/** Refused because of `finding`, as it is now: another admin's answer, or a newer finding
+ *  about the same thing. */
+export class TrafficConflictError extends Error {
+  constructor(
+    message: string,
+    readonly finding: TrafficFinding,
+  ) {
+    super(message);
+    this.name = 'TrafficConflictError';
+  }
+}
+export function getAdminTraffic(filters: TrafficFilters): Promise<Traffic> {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(filters)) if (value) query.set(name, value);
+  return apiFetch(`/admin/traffic?${query}`, undefined, LOAD_TIMEOUT_MS);
+}
+/** Close a finding, or open it again, which drops who closed it and why. */
+export async function setTrafficFinding(
+  id: number,
+  state: TrafficState,
+  reason = '',
+): Promise<TrafficFinding> {
+  try {
+    const { finding } = await apiFetch<{ finding: TrafficFinding }>(
+      `/admin/traffic/findings/${id}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state, reason }),
+      },
+    );
+    return finding;
+  } catch (e) {
+    const { status, body } = e as { status?: number; body?: { finding?: TrafficFinding } };
+    if (status === 409 && body?.finding)
+      throw new TrafficConflictError((e as Error).message, body.finding);
+    throw e;
+  }
+}
+
 /** The user's own sites and requests, each list newest first but `approved`, by host.
  *  `denied` is the last 30 days, so a host may repeat there or be in another list too. */
 export interface ChatNetwork {

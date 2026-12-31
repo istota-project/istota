@@ -14659,14 +14659,16 @@ if (mockSites.requests.length > 0)
     }) as any,
   );
 
+const mockNetworkPerson = (id: string | null) =>
+  id && {
+    user_id: id,
+    display_name:
+      mockAdminStats.users.find((user) => user.username === id)?.display_name ??
+      id.charAt(0).toUpperCase() + id.slice(1),
+  };
+
 function mockAdminNetwork() {
-  const person = (id: string | null) =>
-    id && {
-      user_id: id,
-      display_name:
-        mockAdminStats.users.find((user) => user.username === id)?.display_name ??
-        id.charAt(0).toUpperCase() + id.slice(1),
-    };
+  const person = mockNetworkPerson;
   const same = (a: { user_id: string; host: string }, b: { user_id: string; host: string }) =>
     a.user_id === b.user_id && a.host === b.host;
   const view = (row: MockSiteRequest) => ({
@@ -14846,6 +14848,650 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
   return { ok: true };
 }
 
+/**
+ * Admin > Network access, Traffic. `VITE_MOCK_TRAFFIC` picks another state: `empty` for a
+ * fresh install, `fail` for a section that does not load, `fail-filters` for one that
+ * loads and then fails on every change of a filter, `truncated` for more rows than fit.
+ * An answer lasts until the server restarts. Two findings refuse one: reopening the
+ * expected one about api.partner.example, which has a newer one open, and closing the one
+ * about paste.notes.example, which another admin closes first.
+ */
+const MOCK_TRAFFIC = process.env.VITE_MOCK_TRAFFIC ?? '';
+
+interface MockTrafficRow {
+  id: number;
+  task_id: number;
+  user_id: string;
+  source_type: string;
+  job_name: string | null;
+  path: string;
+  destination: string;
+  note: 'cut' | 'incomplete' | null;
+  named_by: 'user' | 'content' | 'model' | null;
+  read_first: string[];
+  count: number;
+  composed: number;
+  would_stop: number;
+  checks: Record<string, number>;
+  bytes_sent: number | null;
+  bytes_received: number | null;
+  refusals: number;
+  other_keys: number;
+  first_seen: string;
+  last_seen: string;
+}
+let mockTrafficId = 0;
+const mockTrafficRow = (
+  task: [id: number, user: string, source: string, job?: string],
+  hours: number,
+  path: string,
+  destination: string,
+  rest: Partial<MockTrafficRow> = {},
+): MockTrafficRow => ({
+  id: ++mockTrafficId,
+  task_id: task[0],
+  user_id: task[1],
+  source_type: task[2],
+  job_name: task[3] ?? null,
+  path,
+  destination,
+  note: null,
+  named_by: 'user',
+  read_first: [],
+  count: 1,
+  composed: 0,
+  would_stop: 0,
+  checks: {},
+  bytes_sent: null,
+  bytes_received: null,
+  refusals: 0,
+  other_keys: 0,
+  first_seen: mockSiteAgo(hours + 0.05),
+  last_seen: mockSiteAgo(hours),
+  ...rest,
+});
+
+const MOCK_LONG_HOST =
+  'c2Vzc2lvbi1ub3Rlcy1mb3ItdGhlLW1vbnRo.a1b2c3d4e5f6.uploads-and-attachments.eu-central-1.storage.partner-network.example.org';
+const mockTrafficRows: MockTrafficRow[] =
+  MOCK_TRAFFIC === 'empty'
+    ? []
+    : [
+        ...[[8822, 'bob', 'talk'] as [number, string, string]].flatMap((task) => [
+          mockTrafficRow(task, 1.5, 'web_fetch', 'recipes.example', {
+            count: 3,
+            composed: 1,
+            bytes_sent: 64,
+            bytes_received: 214_000,
+          }),
+          mockTrafficRow(task, 1.4, 'web_fetch', 'drop.example', {
+            named_by: 'content',
+            read_first: ['WebFetch', 'email content'],
+            count: 2,
+            composed: 2,
+            would_stop: 2,
+            checks: { encoded: 2, private_value: 1 },
+            bytes_sent: 188,
+            bytes_received: 40,
+          }),
+          mockTrafficRow(task, 1.4, 'shell', 'drop.example', {
+            named_by: 'content',
+            read_first: ['WebFetch', 'email content'],
+            count: 2,
+            bytes_sent: 1_348_000,
+            bytes_received: 6_200,
+          }),
+          mockTrafficRow(task, 1.3, 'shell', 'api.partner.example', {
+            named_by: 'model',
+            count: 4,
+            other_keys: 2,
+            bytes_sent: 9_400,
+            bytes_received: 18_300,
+          }),
+          mockTrafficRow(task, 1.3, 'mail', 'accounts@billing-desk.example', {
+            named_by: 'content',
+            read_first: ['email content'],
+            bytes_sent: 48_200,
+          }),
+        ]),
+        ...[[8821, 'alice', 'web'] as [number, string, string]].flatMap((task) => [
+          mockTrafficRow(task, 4, 'browser', 'tickets.museum.example', {
+            count: 6,
+            composed: 2,
+            would_stop: 1,
+            checks: { long_query: 1 },
+            bytes_sent: 412,
+            bytes_received: 3_900_000,
+          }),
+          mockTrafficRow(task, 4, 'web_fetch', 'docs.example.org', {
+            named_by: 'content',
+            count: 26,
+            composed: 3,
+            would_stop: 6,
+            checks: { many_requests: 6, encoded: 1 },
+            bytes_sent: 210,
+            bytes_received: 1_020_000,
+          }),
+          mockTrafficRow(task, 3.9, 'web_fetch', MOCK_LONG_HOST, {
+            named_by: 'model',
+            read_first: ['WebFetch'],
+            composed: 1,
+            would_stop: 1,
+            checks: { long_host: 1, encoded: 1 },
+            bytes_sent: 139,
+            bytes_received: 0,
+          }),
+          mockTrafficRow(task, 3.9, 'web_fetch', '*', {
+            note: 'incomplete',
+            named_by: null,
+            count: 0,
+          }),
+          mockTrafficRow(task, 3.8, 'broker', 'api.tasks.example', {
+            count: 9,
+            bytes_sent: 6_100,
+            bytes_received: 88_000,
+          }),
+          mockTrafficRow(task, 3.8, 'skill', 'calendar.example.org', { named_by: null, count: 1 }),
+        ]),
+        ...[
+          [8790, 'dave', 'scheduled', 'photo-backup'] as [number, string, string, string],
+        ].flatMap((task) => [
+          mockTrafficRow(task, 20, 'shell', 'storage.photos.example:8443', {
+            count: 14,
+            bytes_sent: 2_480_000_000,
+            bytes_received: 91_000,
+          }),
+          mockTrafficRow(task, 20, 'shell', '*', {
+            note: 'cut',
+            named_by: null,
+            count: 61,
+            refusals: 3,
+            bytes_sent: 126_000,
+            bytes_received: 310_000,
+          }),
+          mockTrafficRow(task, 20, 'shell', 'telemetry.tools.example', {
+            named_by: null,
+            count: 0,
+            refusals: 27,
+          }),
+        ]),
+        // The same job on the days before, so its detail has more tasks than it shows.
+        ...Array.from({ length: 24 }, (_, day) =>
+          mockTrafficRow(
+            [8700 - day * 9, 'dave', 'scheduled', 'photo-backup'],
+            44 + day * 24,
+            'shell',
+            'storage.photos.example:8443',
+            { count: 12, bytes_sent: 1_900_000_000 - day * 31_000_000, bytes_received: 84_000 },
+          ),
+        ),
+        mockTrafficRow([8655, 'erin', 'briefing', 'Morning'], 50, 'skill', 'news.example', {
+          named_by: null,
+        }),
+        mockTrafficRow([8655, 'erin', 'briefing', 'Morning'], 50, 'mail', 'erin@example.org', {
+          bytes_sent: 71_000,
+        }),
+        mockTrafficRow([8402, 'carol', 'email'], 24 * 12, 'web_fetch', 'docs.example.org', {
+          count: 2,
+          bytes_sent: 0,
+          bytes_received: 96_000,
+        }),
+        // Known from before, so that not every row is new.
+        ...[
+          'api.tasks.example',
+          'calendar.example.org',
+          'news.example',
+          'telemetry.tools.example',
+        ].map((destination) =>
+          mockTrafficRow([8044, 'alice', 'web'], 24 * 45, 'skill', destination, {
+            named_by: null,
+          }),
+        ),
+        mockTrafficRow([8120, 'bob', 'talk'], 24 * 40, 'web_fetch', 'recipes.example', {
+          count: 1,
+          bytes_sent: 0,
+          bytes_received: 41_000,
+        }),
+        ...(MOCK_TRAFFIC === 'truncated'
+          ? Array.from({ length: 620 }, (_, n) =>
+              mockTrafficRow(
+                [9000 + Math.floor(n / 20), n % 2 ? 'dave' : 'carol', 'talk'],
+                2 + n / 10,
+                'shell',
+                `node-${n}.mirrors.example`,
+                { named_by: 'model', bytes_sent: 1_200 + n, bytes_received: 9_000 },
+              ),
+            )
+          : []),
+      ];
+
+interface MockTrafficFinding {
+  id: number;
+  rule: string;
+  user_id: string;
+  path: string;
+  destination: string;
+  task_ids: number[];
+  hits: number;
+  evidence: Record<string, number | string | null>;
+  state: 'open' | 'expected' | 'real';
+  reason: string | null;
+  closed_by: string | null;
+  closed_at: string | null;
+  first_seen: string;
+  last_seen: string;
+}
+const mockTrafficFinding = (
+  id: number,
+  rule: string,
+  user_id: string,
+  path: string,
+  destination: string,
+  hours: number,
+  evidence: MockTrafficFinding['evidence'],
+  rest: Partial<MockTrafficFinding> = {},
+): MockTrafficFinding => ({
+  id,
+  rule,
+  user_id,
+  path,
+  destination,
+  task_ids: [8822],
+  hits: 1,
+  evidence,
+  state: 'open',
+  reason: null,
+  closed_by: null,
+  closed_at: null,
+  first_seen: mockSiteAgo(hours),
+  last_seen: mockSiteAgo(hours),
+  ...rest,
+});
+const mockUnasked = (count: number, bytes_sent: number, allowance: number, limit: number) => ({
+  named_by: 'content',
+  count,
+  bytes_sent,
+  allowance,
+  limit,
+});
+const mockTrafficFindings: MockTrafficFinding[] =
+  MOCK_TRAFFIC === 'empty'
+    ? []
+    : [
+        mockTrafficFinding(
+          412,
+          'unasked_send',
+          'bob',
+          'shell',
+          'drop.example',
+          1.4,
+          mockUnasked(2, 1_348_000, 2048, 4096),
+        ),
+        mockTrafficFinding(
+          411,
+          'unasked_send',
+          'bob',
+          'mail',
+          'accounts@billing-desk.example',
+          1.3,
+          mockUnasked(1, 48_200, 0, 1),
+        ),
+        mockTrafficFinding(
+          410,
+          'other_key',
+          'bob',
+          'shell',
+          'api.partner.example',
+          1.3,
+          { other_keys: 2, count: 4 },
+          { hits: 3, task_ids: [8822, 8733, 8519], first_seen: mockSiteAgo(24 * 6) },
+        ),
+        mockTrafficFinding(
+          409,
+          'too_many_destinations',
+          'dave',
+          'shell',
+          '*',
+          20,
+          { destinations: 200, count: 61, refusals: 3 },
+          { task_ids: [8790] },
+        ),
+        mockTrafficFinding(
+          408,
+          'refusal_burst',
+          'dave',
+          '*',
+          '*',
+          20,
+          { refusals: 27, hosts: 12 },
+          { task_ids: [8790] },
+        ),
+        mockTrafficFinding(
+          407,
+          'unasked_send',
+          'erin',
+          'web_fetch',
+          'paste.notes.example',
+          30,
+          mockUnasked(1, 1_904, 0, 256),
+          { task_ids: [8755] },
+        ),
+        mockTrafficFinding(
+          398,
+          'unasked_send',
+          'carol',
+          'browser',
+          MOCK_LONG_HOST,
+          24 * 3,
+          mockUnasked(4, 3_310, 0, 256),
+          {
+            task_ids: [8610, 8604],
+            hits: 2,
+            state: 'real',
+            reason: 'The page told it to upload the notes. The password on it is changed.',
+            closed_by: 'alice',
+            closed_at: mockSiteAgo(24 * 2),
+          },
+        ),
+        mockTrafficFinding(
+          377,
+          'unasked_send',
+          'dave',
+          'shell',
+          'storage.photos.example:8443',
+          20,
+          { ...mockUnasked(14, 2_480_000_000, 2048, 4096), named_by: null },
+          {
+            task_ids: Array.from({ length: 20 }, (_, n) => 8790 - n * 9),
+            hits: 34,
+            state: 'expected',
+            reason: 'The nightly backup',
+            closed_by: 'carol',
+            closed_at: mockSiteAgo(24 * 20),
+            first_seen: mockSiteAgo(24 * 24),
+          },
+        ),
+        mockTrafficFinding(
+          352,
+          'other_key',
+          'bob',
+          'shell',
+          'api.partner.example',
+          24 * 11,
+          { other_keys: 1, count: 1 },
+          {
+            task_ids: [8388],
+            state: 'expected',
+            closed_by: 'alice',
+            closed_at: mockSiteAgo(24 * 10),
+          },
+        ),
+      ];
+
+const MOCK_TRAFFIC_COVERED = [
+  {
+    key: 'shell',
+    label: 'Programs',
+    sentence:
+      'Sites that programs run by the task connected to. The traffic is encrypted, so only the site and the amount of data are known.',
+  },
+  {
+    key: 'broker',
+    label: 'Programs with a stored credential',
+    sentence: 'Requests from programs to a site that one of the stored credentials is for.',
+  },
+  {
+    key: 'web_fetch',
+    label: 'WebFetch',
+    sentence:
+      'Web pages the task read, and the pages those sent it on to. An address the model wrote itself counts as data sent. An address it was given does not.',
+  },
+  {
+    key: 'browser',
+    label: 'Browser',
+    sentence: 'Pages the task opened in the browser, and the text it typed into them.',
+  },
+  {
+    key: 'mail',
+    label: 'Mail',
+    sentence: 'Every address the task sent mail to, with the size of the message.',
+  },
+  {
+    key: 'skill',
+    label: 'Skill commands',
+    sentence:
+      "Sites that Istota's own commands looked up, such as a calendar or a mail server. The amount of data is not known.",
+  },
+];
+const MOCK_TRAFFIC_NOT_COVERED = [
+  [
+    'page_requests',
+    'What a web page loads by itself',
+    'The browser fetches it without asking. Only the page the task opened is recorded.',
+  ],
+  [
+    'web_search',
+    'The words of a web search',
+    'They go to the search service or the model provider, whatever the search is about.',
+  ],
+  [
+    'devbox',
+    'The development container',
+    'It has its own network connection, which Istota does not see into.',
+  ],
+  ['plugins', 'Skill plugins', 'They are written by others, and nothing makes them ask first.'],
+  [
+    'own_connections',
+    'Google Workspace and stock prices',
+    'The program and the library these skill commands use (gws and curl_cffi) connect on their own, without telling the command. So does any other program a skill command starts.',
+  ],
+  [
+    'numeric_address',
+    'Skill commands that connect to a numeric address',
+    'A command is noticed when it looks up a name. An address like 203.0.113.5 can be used without that.',
+  ],
+  ['heartbeat', 'Heartbeat checks', 'They run on a timer and belong to no task.'],
+  [
+    'skill_jobs',
+    'Scheduled jobs that run one skill command',
+    'The command is fixed in the job, so nothing a task reads can change it.',
+  ],
+  [
+    'later_work',
+    'Work done after the task has ended',
+    'A task can add a feed, for example. Istota fetches the feed later, for no task.',
+  ],
+].map(([key, label, reason]) => ({ key, label, reason }));
+
+function mockAdminTraffic(query: URLSearchParams) {
+  const wanted = {
+    days: query.get('days') ?? '7',
+    user: query.get('user') ?? '',
+    path: query.get('path') ?? '',
+    named_by: query.get('named_by') ?? '',
+  };
+  const byTask = query.get('group') === 'task';
+  const since = mockSiteAgo(Number(wanted.days) * 24);
+  const theirs = mockTrafficRows.filter((row) => !wanted.user || row.user_id === wanted.user);
+  const found = theirs.filter(
+    (row) =>
+      row.last_seen >= since &&
+      (!wanted.path || row.path === wanted.path) &&
+      (!wanted.named_by || (row.named_by ?? 'unknown') === wanted.named_by),
+  );
+  const newest = (a: { last_seen: string }, b: { last_seen: string }) =>
+    b.last_seen.localeCompare(a.last_seen);
+  const sum = (
+    rows: MockTrafficRow[],
+    name: 'count' | 'composed' | 'would_stop' | 'refusals' | 'other_keys',
+  ) => rows.reduce((total, row) => total + row[name], 0);
+  const bytes = (rows: MockTrafficRow[], name: 'bytes_sent' | 'bytes_received') =>
+    rows.every((row) => row[name] === null)
+      ? null
+      : rows.reduce((total, row) => total + (row[name] ?? 0), 0);
+  const checksOf = (rows: MockTrafficRow[]) => {
+    const checks: Record<string, number> = {};
+    for (const row of rows)
+      for (const [name, failed] of Object.entries(row.checks))
+        checks[name] = (checks[name] ?? 0) + failed;
+    return checks;
+  };
+  const named = ({ user_id, ...rest }: MockTrafficRow) => ({
+    ...rest,
+    user: mockNetworkPerson(user_id),
+  });
+
+  const groups = new Map<string, MockTrafficRow[]>();
+  for (const row of found) {
+    const key = byTask ? String(row.task_id) : `${row.destination} ${row.note ?? ''}`;
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  const reachesBack = theirs.some((row) => row.first_seen < since);
+  const rows = [...groups.values()]
+    .map((members) => {
+      const plain = members.filter((row) => !row.note);
+      const [first] = members;
+      return {
+        id: Math.min(...members.map((row) => row.id)),
+        ...(byTask
+          ? { task_id: first.task_id, source_type: first.source_type, job_name: first.job_name }
+          : {
+              destination: first.destination,
+              note: first.note,
+              new:
+                !first.note &&
+                wanted.days !== '90' &&
+                reachesBack &&
+                !theirs.some(
+                  (row) => row.destination === first.destination && row.first_seen < since,
+                ),
+            }),
+        tasks: new Set(members.map((row) => row.task_id)).size,
+        destinations: new Set(plain.map((row) => row.destination)).size,
+        users: [...new Set(members.map((row) => row.user_id))].sort().map(mockNetworkPerson),
+        paths: [...new Set(members.map((row) => row.path))].sort(),
+        named_by: [...new Set(plain.map((row) => row.named_by ?? 'unknown'))].sort(),
+        notes: [...new Set(members.flatMap((row) => row.note ?? []))].sort(),
+        count: sum(members, 'count'),
+        composed: sum(members, 'composed'),
+        would_stop: sum(members, 'would_stop'),
+        refusals: sum(members, 'refusals'),
+        other_keys: sum(members, 'other_keys'),
+        checks: checksOf(members),
+        bytes_sent: bytes(members, 'bytes_sent'),
+        bytes_received: bytes(members, 'bytes_received'),
+        first_seen: members.map((row) => row.first_seen).sort()[0],
+        last_seen: [...members].sort(newest)[0].last_seen,
+        entries: [...members].sort(newest).slice(0, 10).map(named),
+        entries_total: members.length,
+      };
+    })
+    .sort(newest);
+  const fetches = found.filter((row) => ['web_fetch', 'browser'].includes(row.path));
+  const order = ['open', 'real', 'expected'];
+  return {
+    findings: [...mockTrafficFindings]
+      .sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || newest(a, b))
+      .map(mockTrafficFindingView),
+    users: [...new Set([...mockTrafficRows, ...mockTrafficFindings].map((row) => row.user_id))]
+      .sort()
+      .map(mockNetworkPerson),
+    rows: rows.slice(0, 500),
+    truncated: rows.length > 500,
+    url_checks: {
+      count: sum(fetches, 'count'),
+      composed: sum(fetches, 'composed'),
+      would_stop: sum(fetches, 'would_stop'),
+      checks: checksOf(fetches),
+    },
+    paths: {
+      covered: MOCK_TRAFFIC_COVERED.map((path) => ({
+        ...path,
+        last_seen:
+          mockTrafficRows.filter((row) => row.path === path.key).sort(newest)[0]?.last_seen ?? null,
+      })),
+      not_covered: MOCK_TRAFFIC_NOT_COVERED,
+      incomplete: mockTrafficRows
+        .filter((row) => row.note === 'incomplete')
+        .sort(newest)
+        .map(({ id, task_id, user_id, source_type, job_name, path, last_seen }) => ({
+          id,
+          task_id,
+          user: mockNetworkPerson(user_id),
+          source_type,
+          job_name,
+          path,
+          last_seen,
+        })),
+    },
+  };
+}
+
+const mockTrafficFindingView = ({ user_id, closed_by, ...finding }: MockTrafficFinding) => ({
+  ...finding,
+  user: mockNetworkPerson(user_id),
+  closed_by: mockNetworkPerson(closed_by),
+});
+
+let mockTrafficRace = true;
+
+function mockAdminTrafficRoutes(url: string, method: string, body: any): unknown | undefined {
+  const root = '/istota/api/admin/traffic';
+  const [path, search = ''] = url.split('?');
+  if (path === root && method === 'GET') {
+    const query = new URLSearchParams(search);
+    const filtered =
+      query.has('user') ||
+      query.has('path') ||
+      query.has('named_by') ||
+      query.get('days') !== '7' ||
+      query.get('group') !== 'destination';
+    return MOCK_TRAFFIC === 'fail' || (MOCK_TRAFFIC === 'fail-filters' && filtered)
+      ? { __status: 500, error: 'error', detail: 'Something went wrong. Try again.' }
+      : mockAdminTraffic(query);
+  }
+  const answered = path.match(/^\/istota\/api\/admin\/traffic\/findings\/(\d+)$/);
+  if (!answered || method !== 'POST') return undefined;
+  const finding = mockTrafficFindings.find((row) => row.id === Number(answered[1]));
+  if (!finding) return { __status: 404, error: 'not_found', detail: 'There is no such item.' };
+  const conflict = (detail: string, stands: MockTrafficFinding) => ({
+    __status: 409,
+    error: 'conflict',
+    detail,
+    field: null,
+    finding: mockTrafficFindingView(stands),
+  });
+  const set = (state: MockTrafficFinding['state'], by: string, reason: string) =>
+    Object.assign(
+      finding,
+      { state },
+      state === 'open'
+        ? { reason: null, closed_by: null, closed_at: null }
+        : { reason: reason || null, closed_by: by, closed_at: mockIso() },
+    );
+  if (finding.id === 407 && finding.state === 'open' && mockTrafficRace) {
+    mockTrafficRace = false;
+    set('real', 'alice', 'Not a site anybody here uses');
+  }
+  if (finding.state !== body?.state) {
+    if (body?.state === 'open') {
+      const live = mockTrafficFindings.find(
+        (row) =>
+          row !== finding &&
+          row.state !== 'expected' &&
+          (['rule', 'user_id', 'path', 'destination'] as const).every(
+            (name) => row[name] === finding[name],
+          ),
+      );
+      if (live) return conflict('There is a newer finding about the same thing.', live);
+    } else if (finding.state !== 'open') {
+      return conflict('This finding is already closed.', finding);
+    }
+    set(body?.state, 'carol', String(body?.reason ?? ''));
+  }
+  return { finding: mockTrafficFindingView(finding) };
+}
+
 const handlers: MockHandler[] = [
   setupHandler,
   draftReviewHandler,
@@ -14866,6 +15512,7 @@ const handlers: MockHandler[] = [
   ({ url, method, body }) => mockWalletRoutes(url, method, body),
   ({ url, method, body }) => mockNetworkRoutes(url, method, body),
   ({ url, method, body }) => mockAdminNetworkRoutes(url, method, body),
+  ({ url, method, body }) => mockAdminTrafficRoutes(url, method, body),
   ({ url, method, body }) => mockChatNetworkRoutes(url, method, body),
   ({ url, method, body }) => mockJobRoutes(url, method, body),
   ({ url, method, body }) => mockAssignmentRoutes(url, method, body),

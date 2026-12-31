@@ -45,17 +45,25 @@
   let sources = $state<AdminLogSource[]>([]);
   let sourceId = $state('app');
   let sourcesReady = $state(false);
-  const sourceSel = createUrlSelection<{ source: string }>({
+  let taskFilter = $state<number | null>(null);
+  // The task is in the URL too, so another page can link to one task's entries.
+  interface Selection {
+    source: string;
+    task: number | null;
+  }
+  const sourceSel = createUrlSelection<Selection>({
     key: 'adminLogs',
-    params: ['source'],
-    encode: (selection) => ({ source: selection.source }),
+    params: ['source', 'task'],
+    encode: ({ source, task }) => ({ source, ...(task === null ? {} : { task: String(task) }) }),
     decode(params) {
       if (!sourcesReady) return null;
       const source = params.source || 'app';
-      return sources.some((item) => item.id === source) ? { source } : null;
+      if (!sources.some((item) => item.id === source)) return null;
+      const task = source === 'tasks' && /^[1-9]\d{0,14}$/.test(params.task ?? '');
+      return { source, task: task ? Number(params.task) : null };
     },
-    read: () => (sourcesReady ? { source: sourceId } : null),
-    apply: (selection) => applySource(selection.source),
+    read: () => (sourcesReady ? { source: sourceId, task: taskFilter } : null),
+    apply: applySelection,
   });
   let lastUrl = page.url;
   $effect(() => {
@@ -63,7 +71,7 @@
     if (url === lastUrl) return;
     lastUrl = url;
     untrack(() => {
-      if (sourcesReady) applySource(sourceSel.current()?.source ?? 'app');
+      if (sourcesReady) applySelection(sourceSel.current() ?? { source: 'app', task: null });
     });
   });
   sourceSel.start();
@@ -82,7 +90,6 @@
   let level = $state('');
   let query = $state('');
   let userFilter = $state('');
-  let taskFilter = $state<number | null>(null);
   let applied = $state<AdminLogFilters>({});
 
   let live = $state(false);
@@ -122,13 +129,11 @@
   }
 
   function filterByTask(id: number) {
-    taskFilter = id;
-    void load();
+    sourceSel.push({ source: sourceId, task: id });
   }
 
   function clearTaskFilter() {
-    taskFilter = null;
-    void load();
+    sourceSel.push({ source: sourceId, task: null });
   }
 
   function describeError(e: unknown): string {
@@ -144,7 +149,9 @@
       const resp = await getAdminLogSources();
       sources = resp.sources;
       sourcesReady = true;
-      sourceId = sourceSel.current()?.source ?? 'app';
+      const selection = sourceSel.current();
+      sourceId = selection?.source ?? 'app';
+      taskFilter = selection?.task ?? null;
     } catch (e) {
       error = describeError(e);
     }
@@ -307,16 +314,16 @@
   }
 
   function pickSource(id: string) {
-    sourceSel.push({ source: id });
-  }
-
-  function applySource(id: string) {
-    if (id === sourceId) return;
-    sourceId = id;
-    records = [];
     // A task id means nothing to the app-log source, and leaving it set would
     // show a chip the new source cannot honour.
-    taskFilter = null;
+    sourceSel.push({ source: id, task: null });
+  }
+
+  function applySelection({ source, task }: Selection) {
+    if (source === sourceId && task === taskFilter) return;
+    if (source !== sourceId) records = [];
+    sourceId = source;
+    taskFilter = task;
     void load();
   }
 
@@ -414,9 +421,9 @@
         {live ? 'Live' : 'Follow'}
       </Chip>
       {#if taskFilter !== null}
-        <!-- Set by clicking a `task N` cell; there is no input for it, because
-             picking a task off a row you are already reading is the way you
-             actually arrive at one. -->
+        <!-- Set by clicking a `task N` cell or by a link from another page; there
+             is no input for it, because picking a task off a row you are already
+             reading is the way you actually arrive at one. -->
         <!-- Filled to show the filter is on, but a click clears it rather than
              toggling, so it is not a pressed button. -->
         <Chip
@@ -457,7 +464,7 @@
     <LoadState loading={loading && records.length === 0} empty={records.length === 0 && !error}>
       {#snippet emptyState()}
         <EmptyState>
-          {applied.q || applied.level || applied.user_id
+          {applied.q || applied.level || applied.user_id || applied.task_id
             ? 'No entries match these filters.'
             : 'No entries yet.'}
         </EmptyState>
