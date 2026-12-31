@@ -120,15 +120,22 @@ CORE_PREDICATES = frozenset({
     "visiting",
 })
 
-# English words of three letters or more that say nothing about a subject.
-# `will` and `may` are left out, being names too; a common word in another
-# language counts for little through its frequency.
+# English words of three letters or more that do not say what a text is about,
+# and the parts of a web address. `will` and `may` are left out, being names
+# too; a common word in another language counts for little through its frequency.
 _FUNCTION_WORDS = frozenset("""
-    about after all also and any are been before being but can could did does
-    doing don for from had has have her here him his how into its just let like
-    more not now our out over please she should some than that the their them
-    then there these they this those too was were what when where which while
-    who why with would you your
+    about after again against all already also always and another any anyone
+    anything are away been before being below between both but can cannot com
+    could did didn does doesn doing don each either else enough even ever every
+    everyone everything few first for from gets get got had has hasn have haven
+    her here him his how however http https into isn its just last least less
+    let like lot made make makes many more most much must need needs never new
+    next nobody not nothing now off once one ones only other others our out over
+    own per please put same say says see several she should since some someone
+    something still such than that the their them then there these they thing
+    things this those three through today too two under until upon use used
+    uses using very want wants was wasn way were what when where whether which
+    while who whole whose why with within without would www yet you your
 """.split())
 
 # The "No longer true" list of a prompt: how many facts, and how long after
@@ -1324,11 +1331,16 @@ def get_fact_count(conn: sqlite3.Connection, user_id: str) -> dict:
     }
 
 
+# A day, a count or a year, which any two texts can share.
+_BARE_NUMBER = re.compile(r"\d{1,2}|(?:19|20)\d\d")
+
+
 def _match_tokens(text: str) -> set[str]:
     """The words of a request or a fact that one is matched to the other by."""
     return {
         word for word in re.findall(r"\w+", fold_text(text))
         if (len(word) >= 3 or any(c.isdigit() for c in word)) and word not in _FUNCTION_WORDS
+        and not _BARE_NUMBER.fullmatch(word)
     }
 
 
@@ -1344,7 +1356,11 @@ def _best_matches(
     wanted = _match_tokens(request)
     if not wanted:
         return []
-    shared = {f.id: wanted & _match_tokens(f"{f.subject} {f.object}") for f in pool}
+    shared = {}
+    for fact in pool:
+        # The user's own id is in every fact about them, and can be a common word.
+        about = "" if fact.subject == _normalize(fact.user_id) else fact.subject
+        shared[fact.id] = wanted & _match_tokens(f"{about} {fact.object}")
     counts = Counter(word for words in shared.values() for word in words)
     scored = []
     for fact in facts:
@@ -1431,7 +1447,10 @@ def ended_facts(conn: sqlite3.Connection, user_id: str, since: str) -> list[Know
     """Facts that somebody ended or replaced since that day, latest first.
 
     Not the ones that ran out by themselves or were stored as history, and
-    not a statement that is current again.
+    not a statement that is current again. Nor what an earlier release
+    superseded under a predicate that holds several values: it kept one
+    `has_status` for a subject, so an unrelated note ended the last. A row
+    replaced since then has `superseded_by`.
     """
     today = date.today().isoformat()
     rows = conn.execute(
@@ -1439,12 +1458,13 @@ def ended_facts(conn: sqlite3.Connection, user_id: str, since: str) -> list[Know
         "WHERE user_id = ? AND valid_until >= ? AND valid_until <= ? "
         "AND (superseded_by IS NOT NULL OR id IN ("
         "SELECT fact_id FROM knowledge_facts_audit "
-        "WHERE user_id = ? AND op IN ('invalidate', 'supersede'))) "
+        "WHERE user_id = ? AND (op = 'invalidate' OR (op = 'supersede' "
+        f"AND predicate IN ({', '.join('?' * len(SINGLE_VALUED_PREDICATES))}))))) "
         "AND (subject, predicate, object) NOT IN ("
         "SELECT subject, predicate, object FROM knowledge_facts "
         f"WHERE user_id = ? AND {CURRENT_FACT_SQL}) "
         "ORDER BY valid_until DESC, id DESC",
-        (user_id, since, today, user_id, user_id, today),
+        (user_id, since, today, user_id, *SINGLE_VALUED_PREDICATES, user_id, today),
     )
     latest: dict[tuple[str, str, str], KnowledgeFact] = {}
     for fact in map(_row_to_fact, rows):

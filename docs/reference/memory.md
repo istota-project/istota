@@ -125,7 +125,7 @@ A fact that ended is loaded only as one that is no longer true, and is kept. The
 
 Lasting facts about you are in every request that gets your memory: home, employer, role, family, allergies, conditions, languages, where you were born and grew up, citizenship, preferences, and where you are staying or visiting. A stay that nobody mentioned for 30 days, or a visit for 14, is no longer one of them.
 
-Every other fact has to share a word with your request, in the person or thing it is about or in what it says. Case and accents make no difference, and small English words such as "the" do not count. A word that few facts have counts for more. Of two that fit as well, the one said more recently comes first.
+Every other fact has to share a word with your request, in the person or thing it is about or in what it says. Case and accents make no difference, and common English words such as "the" or "new", days, years and your own user name do not count. A word that few facts have counts for more. Of two that fit as well, the one said more recently comes first.
 
 Each fact is shown to the bot with its number and its dates:
 

@@ -295,11 +295,11 @@ The graph stores temporal validity in dedicated columns and not in the object st
 - **Core**: the user's own facts under `CORE_PREDICATES` that `review_due()` does not name. Never cut.
 - **Matched**: every other fact that shares a word with the request. They get `max(max_knowledge_facts - core, max_knowledge_facts // 2)` places.
 
-`_match_tokens()` takes the words of the request, and of a fact's subject and object. Case and accents are folded, and a word needs three characters or a digit. A fact's score is the sum over the shared words of `log(1 + facts / facts with that word)`, so the short English list `_FUNCTION_WORDS` is all the tree needs in the way of stopwords. A tie goes to the more recently confirmed fact.
+`_match_tokens()` takes the words of the request, and of a fact's subject and object. Case and accents are folded, and a word needs three characters or a digit. `_FUNCTION_WORDS`, numbers of one or two digits, and years do not count, nor does the user's own id as the subject. A fact's score is the sum over the shared words of `log(1 + facts / facts with that word)`, so a common word of another language weighs little without a list for it. A tie goes to the more recently confirmed fact.
 
 `format_facts_for_prompt()` prints one line per fact, with its id, dates and confirmation day. The prompt, the nightly pass, the curation prompt and `!memory facts` all use it. Each field is put on one line first, since a fact's text can come from somebody else's mail and rows from older releases may hold line breaks.
 
-`ended_facts()` returns what somebody ended or replaced since a day. It leaves out facts that ran out by themselves and statements that are current again. The block lists up to `MAX_ENDED_FACTS` (5) from the last `ENDED_FACT_DAYS` (180): those that match the request, then those whose object a recalled passage mentions. `now:` follows `superseded_by` to the fact that holds today, and is left out when there is none.
+`ended_facts()` returns what somebody ended or replaced since a day. It leaves out facts that ran out by themselves, statements that are current again, and rows with a `supersede` audit row but no `superseded_by`, unless the predicate is single-valued: those are `has_status` notes ended by an unrelated note under a release that kept one per subject. The block lists up to `MAX_ENDED_FACTS` (5) from the last `ENDED_FACT_DAYS` (180): those that match the request, then those whose object a recalled passage mentions. `now:` follows `superseded_by` to the fact that holds today, and is left out when there is none.
 
 The block's order matters to `_apply_memory_cap()`, which cuts from the end.
 

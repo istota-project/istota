@@ -2269,3 +2269,41 @@ class TestChangedFactLines:
             f"Ended: alice works_at acme, ended {self._day(-400)}",
         ]
         assert changed_fact_lines(conn, "alice", []) == []
+
+
+class TestWordsThatMatchNothing:
+    """What a request may share with a fact without being about it."""
+
+    @pytest.mark.parametrize("request_text", [
+        "How is alice today?",
+        "Is there only one of the two left, and which is new?",
+        "Remind me at 5 on 12 May 2026",
+        "See https://www.example.com",
+    ])
+    def test_they_load_no_fact(self, conn, request_text):
+        ensure_table(conn)
+        for obj in ("only one of two new kayaks 5", "route 12 in 2026", "a .com address"):
+            write_fact(conn, "alice", "alice", "works_on", obj)
+        assert select_relevant_facts(
+            get_current_facts(conn, "alice"), request_text, "alice", 50) == []
+
+    def test_somebody_elses_name_still_does(self, conn):
+        ensure_table(conn)
+        write_fact(conn, "alice", "bob", "owns", "a kayak")
+        write_fact(conn, "alice", "bob", "works_on", "flight 482")
+        facts = get_current_facts(conn, "alice")
+        assert len(select_relevant_facts(facts, "How is Bob?", "alice", 50)) == 2
+        assert len(select_relevant_facts(facts, "When does 482 land?", "alice", 50)) == 1
+
+
+@pytest.mark.parametrize("predicate,listed", [("has_status", False), ("lives_in", True)])
+def test_an_end_an_earlier_release_made_counts_where_one_value_holds(conn, predicate, listed):
+    """It kept one `has_status` per subject, so an unrelated note ended the last."""
+    ensure_table(conn)
+    fact = write_fact(conn, "alice", "alice", predicate, "porto").fact_id
+    today = date.today().isoformat()
+    conn.execute("UPDATE knowledge_facts SET valid_until = ? WHERE id = ?", (today, fact))
+    conn.execute(
+        "INSERT INTO knowledge_facts_audit (user_id, fact_id, op) VALUES ('alice', ?, 'supersede')",
+        (fact,))
+    assert [f.id for f in ended_facts(conn, "alice", today)] == ([fact] if listed else [])
