@@ -24466,6 +24466,13 @@ from istota.webui.network_request_routes import router as _network_request_route
 app.include_router(_network_request_router, prefix="/istota/api", tags=["network"])
 app.dependency_overrides[_network_require_admin] = _require_admin
 
+# Where tasks sent something, on the same admin page.
+from istota.webui.traffic_routes import require_admin as _traffic_require_admin
+from istota.webui.traffic_routes import router as _traffic_router
+
+app.include_router(_traffic_router, prefix="/istota/api", tags=["traffic"])
+app.dependency_overrides[_traffic_require_admin] = _require_admin
+
 # Settings > Scheduled jobs, on the same shared stubs.
 from istota.webui.job_routes import router as _job_router
 

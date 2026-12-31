@@ -36,6 +36,8 @@ REAL = "real"
 STATES = (OPEN, EXPECTED, REAL)
 #: The newest of the tasks that hit, in a finding.
 MAX_TASK_IDS = 20
+#: How many `list_findings` returns.
+MAX_FINDINGS = 200
 
 
 @dataclass
@@ -248,6 +250,16 @@ def finding(conn: sqlite3.Connection, finding_id: int) -> Finding | None:
     return _finding(conn.execute(f"{_SELECT_FINDING} WHERE id = ?", (finding_id,)))
 
 
+def list_findings(conn: sqlite3.Connection) -> list[Finding]:
+    """The open ones, then the real ones, then those closed as expected, each the newest
+    first."""
+    found = conn.execute(
+        f"{_SELECT_FINDING} ORDER BY CASE state WHEN 'open' THEN 0 WHEN 'real' THEN 1 ELSE 2 END, "
+        "last_seen DESC, id DESC LIMIT ?", (MAX_FINDINGS,),
+    )
+    return [_as_finding(values) for values in found]
+
+
 def set_state(
     conn: sqlite3.Connection, finding_id: int, state: str, *, admin: str, reason: str = "",
 ) -> Decision:
@@ -297,8 +309,10 @@ def _live(
 
 def _finding(cursor: sqlite3.Cursor) -> Finding | None:
     found = cursor.fetchone()
-    if found is None:
-        return None
+    return None if found is None else _as_finding(found)
+
+
+def _as_finding(found: Iterable[Any]) -> Finding:
     values = dict(zip(_FINDING_COLUMNS, found))
     values["task_ids"] = json.loads(values["task_ids"])
     values["evidence"] = json.loads(values["evidence"])
