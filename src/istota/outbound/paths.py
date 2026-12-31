@@ -1,4 +1,5 @@
-"""The ways out of a task that ask the checkpoint, and what each one can count."""
+"""The ways out of a task that ask the checkpoint, what each one can count, and the ways
+nothing asks about. Admin > Network access shows both to an admin, word for word."""
 
 from __future__ import annotations
 
@@ -16,32 +17,80 @@ class Path:
     sentence: str
 
 
+@dataclass(frozen=True)
+class NotCovered:
+    label: str
+    reason: str
+
+
 PATHS: dict[str, Path] = {
     "shell": Path(
         "Programs", _BOTH_WAYS,
-        "Connections of programs the task ran. They are encrypted, so this is a host and "
-        "a number of bytes, not requests.",
+        "Sites that programs run by the task connected to. The traffic is encrypted, so "
+        "only the site and the amount of data are known.",
     ),
     "broker": Path(
         "Programs with a stored credential", _BOTH_WAYS,
-        "Requests to sites a stored credential is bound to, one by one.",
+        "Requests from programs to a site that one of the stored credentials is for.",
     ),
     "web_fetch": Path(
         "WebFetch", _BOTH_WAYS,
-        "Pages the task fetched, each redirect included. A URL the model composed counts "
-        "with its whole length, one it was given counts as nothing sent.",
+        "Web pages the task read, and the pages those sent it on to. An address the model "
+        "wrote itself counts as data sent. An address it was given does not.",
     ),
     "browser": Path(
         "Browser", _BOTH_WAYS,
-        "Pages the task opened and the text it typed into them. Connections a page makes "
-        "by itself are not seen.",
+        "Pages the task opened in the browser, and the text it typed into them.",
     ),
     "mail": Path(
         "Mail", frozenset({"bytes_sent"}),
-        "Mail the task sent, once per recipient.",
+        "Every address the task sent mail to, with the size of the message.",
     ),
     "skill": Path(
         "Skill commands", frozenset(),
-        "Hosts the bundled skill commands looked up, without sizes.",
+        "Sites that Istota's own commands looked up, such as a calendar or a mail server. "
+        "The amount of data is not known.",
+    ),
+}
+
+NOT_COVERED: dict[str, NotCovered] = {
+    "page_requests": NotCovered(
+        "What a web page loads by itself",
+        "The browser fetches it without asking. Only the page the task opened is recorded.",
+    ),
+    "web_search": NotCovered(
+        "The words of a web search",
+        "They go to the search service or the model provider, whatever the search is about.",
+    ),
+    "devbox": NotCovered(
+        "The development container",
+        "It has its own network connection, which Istota does not see into.",
+    ),
+    "plugins": NotCovered(
+        "Skill plugins",
+        "They are written by others, and nothing makes them ask first.",
+    ),
+    "own_connections": NotCovered(
+        "Google Workspace and stock prices",
+        "The program and the library these skill commands use (gws and curl_cffi) connect "
+        "on their own, without telling the command. So does any other program a skill "
+        "command starts.",
+    ),
+    "numeric_address": NotCovered(
+        "Skill commands that connect to a numeric address",
+        "A command is noticed when it looks up a name. An address like 203.0.113.5 can be "
+        "used without that.",
+    ),
+    "heartbeat": NotCovered(
+        "Heartbeat checks",
+        "They run on a timer and belong to no task.",
+    ),
+    "skill_jobs": NotCovered(
+        "Scheduled jobs that run one skill command",
+        "The command is fixed in the job, so nothing a task reads can change it.",
+    ),
+    "later_work": NotCovered(
+        "Work done after the task has ended",
+        "A task can add a feed, for example. Istota fetches the feed later, for no task.",
     ),
 }

@@ -29,8 +29,9 @@ from istota import db
 from istota.outbound import client, origin, store, url_checks
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
-from istota.sandbox.net_guard import normal_host
+from istota.sandbox.net_guard import is_own_host, normal_host
 from istota.sandbox.unix_server import UnixSocketServer
+from istota.webui.origin import own_hosts
 
 if TYPE_CHECKING:
     from istota.config import Config
@@ -128,6 +129,8 @@ class Checkpoint:
     def ask(self, out: Outgoing) -> Verdict:
         try:
             _listed(out.path)
+            if out.path == "skill" and is_own_host(out.destination, own_hosts(self.config)):
+                return Verdict(True)
             facts = self._facts(out)
             verdict = self.policy(out, facts)
             origins = self._known()
@@ -253,7 +256,9 @@ class Checkpoint:
             private=[text for text, on_page in texts if not on_page], known=known,
             from_page=lambda value: origin.first_on_page(texts, value), urls_to_host=urls_to_host,
         )
-        return Facts(named_by=named or self._unseen, composed=composed, checks=checks)
+        # A skill command takes most of its hosts from settings, not from the model.
+        unseen = None if out.path == "skill" else self._unseen
+        return Facts(named_by=named or unseen, composed=composed, checks=checks)
 
     def _count_url(self, out: Outgoing) -> int:
         """How many different URLs went to this host, this one included. Counted before

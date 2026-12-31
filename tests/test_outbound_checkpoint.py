@@ -326,8 +326,12 @@ class TestAFailureInside:
         [message] = _warnings(caplog)
         assert "path=shell" in message and SITE not in message
 
-    def test_a_path_nobody_listed(self, config, task, caplog):
+    def test_a_path_nobody_listed(self, config, task, caplog, monkeypatch):
         checkpoint = Checkpoint(config, task, policy=_refuse)
+        with pytest.raises(pytest.fail.Exception, match="carrier_pigeon"):
+            checkpoint.ask(Outgoing("carrier_pigeon", SITE))
+        # As it is outside the suite.
+        monkeypatch.setattr(checkpoint_module, "_listed", checkpoint_module._listed.__wrapped__)
         assert checkpoint.ask(Outgoing("carrier_pigeon", SITE)) == Verdict(True)
         checkpoint.done("carrier_pigeon", SITE)
         checkpoint.close()
