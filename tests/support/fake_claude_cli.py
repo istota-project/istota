@@ -314,16 +314,17 @@ def main(argv: list[str]) -> int:
         })
 
     def run_call(call: dict) -> str:
-        text = call_tool(call)
+        number = next(ids)
+        text = call_tool(call, number)
         _emit({"type": "user", "parent_tool_use_id": None, "message": {
-            "role": "user", "content": [{"type": "tool_result", "content": text}],
+            "role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": f"toolu_{number}", "content": text}],
         }})
         return text
 
-    def call_tool(call: dict) -> str:
+    def call_tool(call: dict, number: int) -> str:
         args = subst(call.get("args", {}))
         mcp = by_name[call["server"]] if "server" in call else servers[0]
-        number = next(ids)
         _emit({"type": "assistant", "message": {"id": f"msg_{number}", "content": [{
             "type": "tool_use", "id": f"toolu_{number}",
             "name": f"mcp__{mcp.name}__{call['name']}", "input": args,

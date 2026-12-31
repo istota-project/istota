@@ -83,6 +83,15 @@ class HarnessSpec:
     control_dir: Path | None = None
 
 
+class ToolObserver(Protocol):
+    """What the model calls and what comes back, as the brain sees it. The calls of one
+    step come before their results. The brain catches whatever it raises."""
+
+    def called(self, name: str, args: object) -> None: ...
+
+    def returned(self, name: str, text: str) -> None: ...
+
+
 @dataclass
 class BrainRequest:
     """Inputs the brain needs to execute one task attempt.
@@ -198,6 +207,10 @@ class BrainRequest:
     # so a run that starts over from ``prompt`` can be given the notes again:
     # whoever starts it calls ``rewind()`` first.
     poll_steers: SteerFeed | None = None
+
+    # Told of every tool call and result: the outbound checkpoint, on a task. A
+    # reroute's copy keeps it, so one attempt is one record. None for a direct caller.
+    tool_observer: ToolObserver | None = None
 
     # Called with the subprocess PID after spawn (for !stop support), and with
     # 0 once that child is reaped (`report_child_reaped`, ISSUE-823).

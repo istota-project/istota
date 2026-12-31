@@ -13,12 +13,16 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 # Tool-use rendering moved to istota.agent.events in Phase 0 of the agent-loop
 # migration (brain-agnostic; reused by the native loop). Re-exported here so
 # existing imports from this module keep working.
 from ..agent.events import _TOOL_EMOJI, _describe_tool_use, _lone_relay_ask, _lone_secret_link, _tool_invocation  # noqa: F401
 from ..agent.events import canonical_tool_name
+
+if TYPE_CHECKING:
+    from ._types import ToolObserver
 
 logger = logging.getLogger("istota.brain.events")
 
@@ -309,6 +313,36 @@ def _init_event(data: dict) -> InitEvent | None:
         tools=tuple(str(name) for name in tools),
         mcp_servers=tuple(servers),
     )
+
+
+def make_tool_observer(observer: "ToolObserver") -> Callable[[str], None]:
+    """Reports the tool calls and results of one CLI stream, line by line, to
+    ``observer``. A result names only its call's id, so the names are kept here."""
+    names: dict[str, str] = {}
+
+    def observe(line: str) -> None:
+        if '"tool_use"' not in line and '"tool_result"' not in line:
+            return
+        try:
+            frame = json.loads(line)
+            if frame.get("type") not in ("assistant", "user"):
+                return
+            blocks = [b for b in frame["message"]["content"] if isinstance(b, dict)]
+            for block in blocks:
+                if block.get("type") == "tool_use":
+                    name = canonical_tool_name(block.get("name", ""))
+                    names[block.get("id", "")] = name
+                    observer.called(name, block.get("input"))
+                elif block.get("type") == "tool_result":
+                    content = block.get("content") or ""
+                    if not isinstance(content, str):
+                        content = "\n".join(
+                            part.get("text", "") for part in content if part.get("type") == "text")
+                    observer.returned(names.get(block.get("tool_use_id", ""), ""), content)
+        except Exception:
+            logger.debug("tool observer failed", exc_info=True)
+
+    return observe
 
 
 def parse_stream_line(

@@ -39,6 +39,7 @@ from ._events import (
     ThinkingEvent,
     ToolUseEvent,
     make_stream_parser,
+    make_tool_observer,
 )
 from istota.agent.events import HARNESS_MCP_SERVER
 from istota.sandbox import cgroup as task_cgroup
@@ -2388,6 +2389,7 @@ class ClaudeCodeBrain:
         # `!steer` notes that the next model request carries.
         notes_due: list[str] = []
         parse_line = make_stream_parser()
+        observe_tools = make_tool_observer(req.tool_observer) if req.tool_observer else None
 
         def _report_progress(event) -> None:
             if req.on_progress is None:
@@ -2408,6 +2410,8 @@ class ClaudeCodeBrain:
         try:
             for line in process.stdout:
                 stdout_line_count += 1
+                if observe_tools is not None:
+                    observe_tools(line)
                 if (not model_seen or api_key_source is None) and (
                     '"model"' in line or '"apiKeySource"' in line
                 ):
