@@ -13,6 +13,7 @@ exception text.
 import base64
 from collections.abc import Mapping
 from contextlib import nullcontext
+import hmac
 import html
 import json
 from urllib.parse import quote, quote_plus, urlsplit
@@ -31,20 +32,24 @@ from istota.credentials import store as secrets_store
 from istota.credentials.forge_accounts import ForgeAccount, live_token, with_forge_accounts
 from istota.sandbox.developer_scope import Owner, may_develop
 from istota.sandbox.network_proxy import (
-    REQUEST_DEADLINE_SECONDS, UpstreamRefused, checked_connection,
+    REQUEST_DEADLINE_SECONDS, UpstreamRefused, checked_connection, may_send, report_refused,
 )
 from istota.sandbox.unix_server import arm_until
 from . import ca
 from .bindings import (
-    FORGE_CREDENTIALS, credential_host, daemon_only_refusal, forge_bindings, get_entry_binding, https_host,
+    DEFAULT_HEADERS, FORGE_CREDENTIALS, credential_host, daemon_only_refusal, forge_bindings,
+    get_entry_binding, https_host,
 )
 from .grants import check_credential_grant
 
 if TYPE_CHECKING:
     from istota.config import Config
+    from istota.outbound.checkpoint import Checkpoint
 
 logger = logging.getLogger("istota.credentials.broker")
 PLACEHOLDER = re.compile(rb"\{\{cred:([A-Za-z0-9_.-]+)\}\}")
+# The user name of a Basic pair, whose placeholder has a colon of its own.
+_BASIC_NAME = re.compile(rb"(?:" + PLACEHOLDER.pattern + rb"|[^:])*")
 STRUCTURAL = {b"host", b"content-length", b"transfer-encoding", b"connection",
               b"trailer", b"upgrade", b"expect", b"proxy-authorization"}
 
@@ -61,6 +66,7 @@ class Broker:
     authority: ca.Authority
     #: The user's Git accounts as the task started, by forge. A forge missing here is refused.
     forge_accounts: Mapping[str, ForgeAccount]
+    checkpoint: "Checkpoint | None" = None
 
     def __post_init__(self):
         self.config = with_forge_accounts(self.config, self.forge_accounts)
@@ -278,6 +284,70 @@ def _headers(broker, request, host):
     return headers, replacements, names
 
 
+def _typed_key(header, value):
+    """The spellings of a key the task wrote itself. Empty for a placeholder or no key.
+
+    In Basic the password is the key, and the name only where there is no password.
+    """
+    scheme, _, rest = value.partition(b" ")
+    rest = rest.strip()
+    key = value
+    if header == b"authorization" and scheme.lower() == b"basic":
+        pair = base64.b64decode(rest)
+        name = _BASIC_NAME.match(pair)
+        end = name.end() if name else 0
+        key = pair[end + 1:] or pair[:end]
+    elif not rest and scheme.lower() in (b"bearer", b"token"):
+        key = b""
+    if not key or PLACEHOLDER.search(key):
+        return []
+    return [key, value, rest]
+
+
+def _is_other_key(broker, request, site):
+    """Whether the request carries a key that is not one of the user's own for this site.
+
+    Own is what a placeholder stands for, or what is stored for the user and bound to the
+    site, a forge's live token included. The answer is all that leaves this function, and
+    a comparison that fails is no key: recording never stops a request.
+    """
+    try:
+        with db.get_db(broker.config.db_path) as conn:
+            bindings = {
+                name: (json.loads(hosts), json.loads(headers)) for name, hosts, headers in conn.execute(
+                    "SELECT name, hosts, headers FROM credential_bindings WHERE user_id=?",
+                    (broker.user_id,),
+                ) if name not in FORGE_CREDENTIALS
+            }
+            for name, binding in forge_bindings(broker.config.developer).items():
+                bindings[name] = (binding["hosts"], binding["headers"])
+            here = {name: headers for name, (hosts, headers) in bindings.items() if site in hosts}
+            watched = {header.encode("ascii") for header in DEFAULT_HEADERS}
+            watched.update(header.encode("ascii") for headers in here.values() for header in headers)
+            typed = [spellings for header, value in request.headers
+                     if header in watched and (spellings := _typed_key(header, value))]
+            if not typed:
+                return False
+            own = []
+            for name in here:
+                if name in FORGE_CREDENTIALS:
+                    account = broker.forge_accounts.get(FORGE_CREDENTIALS[name])
+                    secret = live_token(conn, Owner("user", broker.user_id), account)
+                else:
+                    secret = secrets_store.get_secret(broker.config.db_path, broker.user_id,
+                                                     "vault_entries", name, connection=conn, touch=False)
+                if secret:
+                    own.append(secret.encode("utf-8"))
+        return any(
+            not any(hmac.compare_digest(spelling, secret) for spelling in spellings for secret in own)
+            for spellings in typed
+        )
+    except Exception as exc:  # noqa: BLE001 - recording never decides
+        logger.warning("credential_compare_failed task=%s user=%s: %s",
+                       broker.task_id, broker.user_id, type(exc).__name__)
+        return False
+
+
 def _validate(request, host, *, plain_http=False):
     headers = dict(request.headers)
     try:
@@ -312,8 +382,12 @@ def _refusal(broker, sock, reason, status=403):
         pass
 
 
-def intercept(broker, client, host, port, *, private_hosts=()):
-    """Serve one CONNECT. The caller has already checked peer and allowlist."""
+def intercept(broker, client, host, port, *, carry, private_hosts=(), asked=False):
+    """Serve one CONNECT. The caller has already checked peer and allowlist.
+
+    ``carry`` is `NetworkProxy.carry`. ``asked`` says the checkpoint has let the first
+    request through, since the caller looked the name up for it.
+    """
     target = https_host(f"https://{host}:{port}")
     # CONNECT uses brackets for IPv6; TLS and socket APIs take the address.
     if host.startswith("[") and host.endswith("]"):
@@ -338,7 +412,8 @@ def intercept(broker, client, host, port, *, private_hosts=()):
     try:
         with context.wrap_socket(client, server_side=True) as tls:
             tls.settimeout(30)
-            _requests(broker, tls, host, port, target, private_hosts=private_hosts)
+            _requests(broker, tls, host, port, target, carry=carry,
+                      private_hosts=private_hosts, asked=asked)
     except (OSError, ValueError):
         # In particular, do not log SSL/parser exceptions containing wire data.
         logger.warning("credential_tls_failed task=%s user=%s", broker.task_id, broker.user_id)
@@ -351,19 +426,20 @@ def _audit(broker, names, target, method, status, request_limited, response_stre
                     status, request_limited, response_streamed)
 
 
-def _requests(broker, tls, host, port, target, *, plain_http=False, initial_data=b"", private_hosts=()):
+def _requests(broker, tls, host, port, target, *, carry, plain_http=False, initial_data=b"",
+              private_hosts=(), asked=False):
     downstream = h11.Connection(h11.SERVER, max_incomplete_event_size=65536)
     if initial_data:
         downstream.receive_data(initial_data)
     cap = broker.config.security.credential_broker.scan_max_bytes
-    response_started = False
+    response_started = connected = False
     sent_names: set[str] = set()
     method = b""
     complete = small = False
     status = 502
     try:
         while True:
-            response_started = False
+            response_started = connected = False
             sent_names = set()
             status = 502
             small = False
@@ -397,20 +473,27 @@ def _requests(broker, tls, host, port, target, *, plain_http=False, initial_data
                 raise Refused("credential_in_body")
             # Recheck after a potentially slow upload prefix, before using values.
             headers, replacements, names = _headers(broker, request, target)
+            if not asked and not may_send(broker.checkpoint, "broker", host, port):
+                raise Refused("outbound_refused")
+            asked = False
+            other_key = broker.checkpoint is not None and _is_other_key(broker, request, target)
             try:
                 raw = checked_connection(host, port, private_hosts=private_hosts)
             except UpstreamRefused:
                 raise Refused("host_refused") from None
-            with raw:
+            connected = True
+            with raw, carry(raw, "broker", host, port) as upstream:
                 with (nullcontext(raw) if plain_http else
-                      ca.upstream_context().wrap_socket(raw, server_hostname=host)) as upstream:
+                      ca.upstream_context().wrap_socket(raw, server_hostname=host)) as sock:
+                    upstream.sock = sock
                     upstream.settimeout(30)
-                    if not plain_http and cast(ssl.SSLSocket, upstream).selected_alpn_protocol() not in (None, "http/1.1"):
+                    if not plain_http and cast(ssl.SSLSocket, sock).selected_alpn_protocol() not in (None, "http/1.1"):
                         raise Refused("upstream_requires_h2")
                     outbound = h11.Connection(h11.CLIENT, max_incomplete_event_size=65536)
                     headers = [(k, v) for k, v in headers if k not in (b"expect", b"accept-encoding")]
                     headers.append((b"accept-encoding", b"identity"))
                     sent_names = names
+                    upstream.other_key = other_key
                     _send(outbound, upstream, h11.Request(method=request.method, target=request.target, headers=headers))
                     if body:
                         _send(outbound, upstream, h11.Data(data=body))
@@ -463,8 +546,10 @@ def _requests(broker, tls, host, port, target, *, plain_http=False, initial_data
             downstream.start_next_cycle()
     except Refused as exc:
         _audit(broker, sent_names, target, method, status, not complete, response_started and not small)
+        reason = str(exc)
+        if not connected and reason != "outbound_refused":
+            report_refused(broker.checkpoint, "broker", host, port)
         if not response_started:
-            reason = str(exc)
             _refusal(broker, tls, reason, 502 if reason in (
                 "credential_in_response_header_name", "upstream_requires_h2", "invalid_upstream",
             ) else 403)

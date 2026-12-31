@@ -556,6 +556,123 @@ class TestNetworkProxyInnerAuthority:
         assert upstream.received in ([], [b""])
 
 
+class TestTheOutboundCheckpoint:
+    """What the shell asks before it connects, and what stays recorded of it."""
+
+    @pytest.fixture
+    def traffic(self, make_config, proxy_sock, monkeypatch):
+        """A proxy with a checkpoint and one reachable host; `rows` ends the attempt."""
+        from istota import db
+        from istota.outbound.checkpoint import Checkpoint, allow_all
+
+        config = make_config()
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(conn, prompt="p", user_id="alice", source_type="web")
+            task = db.get_task(conn, task_id)
+        upstream = _Upstream()
+        _resolve_to_loopback(monkeypatch, "allowed.example")
+
+        class Traffic:
+            received = upstream.received
+            target = f"allowed.example:{upstream.port}"
+
+            def start(self, *, policy=allow_all, private_hosts=("allowed.example",)):
+                self.checkpoint = Checkpoint(config, task, policy=policy)
+                self.checkpoint.start()
+                self.proxy = NetworkProxy(
+                    proxy_sock, {self.target}, trusted_roots={os.getpid()},
+                    private_hosts=private_hosts, checkpoint=self.checkpoint,
+                )
+                self.proxy.start()
+
+            def tunnel(self, hello):
+                client, response = _connect(proxy_sock, self.target)
+                assert b"200 Connection Established" in response
+                client.sendall(hello)
+                assert client.recv(4096) == b"UPSTREAM-REPLY"
+                return client
+
+            def rows(self):
+                self.proxy.stop()
+                self.checkpoint.close()
+                with db.get_db(config.db_path) as conn:
+                    return [
+                        (row["destination"], row["count"], row["refusals"],
+                         row["bytes_sent"], row["bytes_received"])
+                        for row in conn.execute("SELECT * FROM task_traffic WHERE path = 'shell'")
+                    ]
+
+        made = Traffic()
+        yield made
+        made.proxy.stop()
+        upstream.close()
+
+    def test_a_tunnel_is_one_contact_with_both_directions_counted(self, traffic):
+        traffic.start()
+        hello = _client_hello("allowed.example")
+        client = traffic.tunnel(hello)
+        client.sendall(b"x" * 3000)
+        assert client.recv(4096) == b"UPSTREAM-REPLY"
+        client.close()
+        assert traffic.rows() == [(traffic.target, 1, 0, len(hello) + 3000, 28)]
+
+    def test_a_connection_still_open_at_the_end_is_counted(self, traffic, monkeypatch):
+        """The last thing a task does. Its handler reports too late, so `stop` does it."""
+        closed, handled = threading.Event(), threading.Event()
+        bridge = NetworkProxy._bridge
+
+        def late(*args):
+            bridge(*args)
+            closed.wait(5)
+            handled.set()
+
+        monkeypatch.setattr(NetworkProxy, "_bridge", staticmethod(late))
+        traffic.start()
+        hello = _client_hello("allowed.example")
+        client = traffic.tunnel(hello)
+        client.sendall(b"x" * 3000)
+        assert client.recv(4096) == b"UPSTREAM-REPLY"
+        started = time.monotonic()
+        rows = traffic.rows()
+        elapsed = time.monotonic() - started
+        assert not handled.is_set()
+        closed.set()
+        client.close()
+        assert rows == [(traffic.target, 1, 0, len(hello) + 3000, 28)]
+        assert elapsed < 1, f"the end of the task took {elapsed:.2f}s"
+
+    def test_the_refusals_of_an_open_task_are_counted(self, traffic, proxy_sock):
+        """No refusal log: that one is for limited tasks."""
+        traffic.start(private_hosts=())
+        for _ in range(2):
+            assert b"host_not_allowed" in _connect_reply(proxy_sock, "Evil.example:443")
+        assert b"host_not_allowed" in _connect_reply(proxy_sock, "[2001:db8::1]:8443")
+        assert b"address_not_public" in _connect_reply(proxy_sock, traffic.target)
+        assert sorted(traffic.rows()) == [
+            ("[2001:db8::1]:8443", 0, 1, None, None),
+            (traffic.target, 1, 1, None, None),
+            ("evil.example", 0, 2, None, None),
+        ]
+
+    def test_a_refusal_by_the_policy_comes_before_the_lookup(self, traffic, proxy_sock):
+        from istota.outbound.client import Verdict
+
+        traffic.start(policy=lambda out, facts: Verdict(False, "not_today"))
+        with patch("socket.getaddrinfo") as resolve:
+            reply = _connect_reply(proxy_sock, traffic.target)
+        assert reply.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        assert b"\r\nX-Istota-Refused: outbound_refused\r\n" in reply
+        resolve.assert_not_called()
+        assert traffic.rows() == [(traffic.target, 0, 1, None, None)]
+        assert traffic.received == []
+
+    def test_a_broken_checkpoint_stops_nothing(self, traffic, monkeypatch):
+        traffic.start(policy=lambda out, facts: 1 / 0)
+        monkeypatch.setattr(traffic.checkpoint, "_facts", lambda out: 1 / 0)
+        traffic.tunnel(_client_hello("allowed.example")).close()
+
+
 def _connect_reply(sock_path, target):
     client, response = _connect(sock_path, target)
     client.close()
@@ -751,7 +868,7 @@ class TestTheLimitedAllowlist:
 
 
 class TestTheRuntimeBuildsIt:
-    def _runtime(self, tmp_path, source_type, **kwargs):
+    def _runtime(self, tmp_path, source_type, *, broker=False, **kwargs):
         from istota import db
         from istota.config import Config, NetworkConfig, NextcloudConfig, SecurityConfig
         from istota.sandbox import task_env
@@ -769,6 +886,7 @@ class TestTheRuntimeBuildsIt:
                 network=NetworkConfig(enabled=True, allow_pypi=True),
             ),
         )
+        config.security.credential_broker.enabled = broker
         db.init_db(config.db_path)
         task = db.Task(id=5, status="running", source_type=source_type, user_id="alice",
                        prompt="p", conversation_token="")
@@ -795,7 +913,10 @@ class TestTheRuntimeBuildsIt:
     def test_an_open_task_logs_no_host_but_browse_can_still_ask(self, tmp_path):
         from istota.lib.egress_log import EGRESS_LOG_VAR
 
-        runtime, log = self._runtime(tmp_path, "web")
+        runtime, log = self._runtime(tmp_path, "web", broker=True)
         assert "pypi.org:443" in runtime.net_proxy_ctx.allowed_hosts
         assert runtime.net_proxy_ctx.refusal_log is None
+        assert runtime.checkpoint is not None
+        assert runtime.net_proxy_ctx.checkpoint is runtime.checkpoint
+        assert runtime.net_proxy_ctx.broker.checkpoint is runtime.checkpoint
         assert runtime.proxy_ctx.base_env[EGRESS_LOG_VAR] == str(log)

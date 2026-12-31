@@ -936,6 +936,7 @@ def build_task_runtime(
             ),
             max_connections=config.security.network_proxy_max_connections,
             refusal_log=egress_log if egress_hosts is not None else None,
+            checkpoint=checkpoint,
         )
 
     # Collect extra paths to RO bind-mount into the sandbox.
@@ -974,7 +975,8 @@ def build_task_runtime(
         sandbox_env = write_trust_bundle(authority, control_dir / "trust")
         if _net_proxy_ctx is not None:
             from istota.credentials.broker.intercept import Broker
-            _net_proxy_ctx.broker = Broker(config, task.id, task.user_id, authority, accounts)
+            _net_proxy_ctx.broker = Broker(
+                config, task.id, task.user_id, authority, accounts, checkpoint)
         else:
             logger.warning("Credential broker enabled without a network proxy: placeholders cannot authenticate")
         if not effective_sandboxing(config):
