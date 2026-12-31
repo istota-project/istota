@@ -111,7 +111,7 @@ After it, `check_sleep_cycles()` calls `fact_review.review_user_facts()` when `r
 
 The whole pass is skipped when the primary brain is degraded. It calls the brain directly and consults the shared availability breaker (`brain/_fallback.primary_brain_unavailable`), so while the brain is out of quota or missing, nothing runs.
 
-`process_channel_sleep_cycle()` is the same shape, keyed on `conversation_token`, runs in UTC, attributes each task by `user_id`, focuses on shared context, and indexes under namespace `channel:{token}` with `source_type = "channel_memory"`.
+`process_channel_sleep_cycle()` is the same shape, keyed on `conversation_token`, runs in UTC, attributes each task by `user_id`, focuses on shared context, gives every task an equal share of the 50,000 characters (`_fair_share()` is the user pass's alone), and indexes under namespace `channel:{token}` with `source_type = "channel_memory"`.
 
 ### USER.md curation
 

@@ -73,7 +73,7 @@ Once a night, a model reads what you and the bot said and writes down what looks
 | Read | Your finished turns since the last pass that read them, in all your private rooms, with the output of your jobs and briefings | The room's finished turns |
 | Left out | Shared rooms, guests' messages, mail from others and jobs that answer it as a correspondent, incognito rooms, deleted messages, the output of command and skill jobs | Incognito rooms, deleted messages, skill and command output |
 | Sent to the model with it | `USER.md` and your current facts | The room's notes |
-| Size | Up to 50,000 characters. On a longer day every task is shortened, the longest first | The same |
+| Size | Up to 50,000 characters. On a longer day the long turns are shortened so that every turn fits. With more than about 130 long conversations, some are left out | Up to 50,000 characters, shared equally between the turns. What still does not fit is left out from the middle |
 | Written | One dated file, facts, and playbooks if they are on | One dated file |
 
 The model is the one of the install's main [brain](models.md), in the `general` role unless set otherwise. It has no tools. The pass is skipped while that model is not available, without a fallback to another one.
