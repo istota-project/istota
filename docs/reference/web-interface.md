@@ -110,6 +110,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/admin/groups` | Groups | Admins |
 | `/admin/briefings` | Briefings | Admins |
 | `/admin/jobs` | Scheduled jobs | Admins |
+| `/admin/network` | Network access | Admins |
 | `/admin/health` | Health | Admins |
 | `/admin/config` | Configuration | Admins |
 | `/admin/connections` | Connections | Admins |
