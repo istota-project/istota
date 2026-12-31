@@ -65,6 +65,7 @@ _NOT_A_USER = {
     ("knowledge_facts", "superseded_by"),  # another fact
     ("notifications", "resolved_by"),     # user or system
     ("room_bindings", "surface_ref"),     # the surface's conversation
+    ("task_traffic", "named_by"),         # user, content or model
     ("tasks", "locked_by"),               # the worker
     ("whatsapp_user_bindings", "username"),  # WhatsApp's name for them
 }
@@ -101,6 +102,7 @@ _KEPT = {
     ("i18n_strings", "reviewed_by"): "which admin reviewed a translation",
     ("config_change_requests", "admin_id"): "which admin changed the configuration",
     ("network_requests", "decided_by"): "which admin decided somebody else's request",
+    ("traffic_findings", "closed_by"): "which admin closed a finding about somebody else",
     ("whatsapp_runtime", "pairing_requested_by"): "which admin asked for the pairing",
     ("permissions", "granted_by"): "which admin gave somebody else the permission",
     ("forge_accounts", "updated_by"): "who last changed another owner's Git account",

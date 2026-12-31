@@ -76,7 +76,7 @@ def run_confined_command(
     ``egress_hosts`` is where the command may reach. A cron job leaves it and takes
     its task's reach, and what it was refused is filed when it ends, however it
     ends. A heartbeat check has no task row and no subject to grant against, so it
-    states its limit itself and records nothing.
+    states its limit itself, records nothing and gets no outbound checkpoint.
     """
     from istota import db as _db
     from istota.executor import (
@@ -153,6 +153,7 @@ def run_confined_command(
             send_mail_policy=reach.send_mail_policy,
             mail_trigger=reach.mail_trigger,
             posture_gmail=reach.posture_gmail,
+            record_traffic=from_reach,
         )
     except BaseException:
         remove_task_developer_dir(developer_dir)
@@ -196,6 +197,8 @@ def run_confined_command(
                     stack.callback(_release_task_cgroup, task.id, cgroup_path)
                     if runtime.proxy_ctx is not None:
                         runtime.proxy_ctx.task_cgroup = cgroup_path
+            if runtime.checkpoint is not None:
+                runtime.checkpoint.start()
             if runtime.proxy_ctx is not None:
                 stack.enter_context(runtime.proxy_ctx)
             if runtime.net_proxy_ctx is not None:
@@ -231,4 +234,6 @@ def run_confined_command(
         # Outside the stack, so the proxies have stopped writing to it.
         if egress_log is not None:
             record_egress_refusals(config, task, egress_log)
+        if runtime.checkpoint is not None:
+            runtime.checkpoint.close()
         remove_task_developer_dir(developer_dir)

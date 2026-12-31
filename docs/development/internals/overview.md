@@ -170,6 +170,7 @@ See [Memory](memory.md).
 | `sharing/` | Shared with Istota over open protocols: ICS feeds, Istota's own calendar, Open Cloud Mesh |
 | `devbox/` | The daemon's side of the development container: the exec transport and the per-user credential proxy |
 | `browser/` | Admission to the browser container, its profiles, and rendering a document to an image |
+| `outbound/` | The checkpoint that senders ask before something leaves a task, and the record of where tasks sent |
 | `usage/` | Token and cost figures per attempt, and the plan's rate-limit windows |
 | `doctor.py` | The runtime self-check |
 | `setup_wizard.py` | First-run setup inside the image |

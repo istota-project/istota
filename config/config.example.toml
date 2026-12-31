@@ -928,6 +928,9 @@ task_retention_days = 7
 # Prune token/cost rows after N days (default: 180, 0 to disable). They
 # outlive the tasks they came from.
 usage_retention_days = 180
+# Prune the record of where tasks send after N days (default: 90, 0 to
+# disable). A finding nobody has closed stays.
+traffic_retention_days = 90
 # Delete emails older than N days from IMAP inbox (default: 7, 0 to disable).
 email_retention_days = 7
 # Prune the processed-email dedup ledger after N days (default: 90, 0 to

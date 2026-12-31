@@ -10613,6 +10613,7 @@ def execute_task(
         _proxy_sock = _runtime.proxy_sock
         _net_proxy_ctx = _runtime.net_proxy_ctx
         _net_proxy_sock = _runtime.net_proxy_sock
+        _checkpoint = _runtime.checkpoint
         _extra_ro_binds = _runtime.extra_ro_binds
         authorized_skills = _runtime.authorized_skills
 
@@ -10933,6 +10934,8 @@ def execute_task(
                 # that is going away.
                 if _task_cg is not None:
                     stack.callback(_release_task_cgroup, task.id, _task_cg)
+                if _checkpoint is not None:
+                    _checkpoint.start()
                 if _proxy_ctx is not None:
                     stack.enter_context(_proxy_ctx)
                 if _net_proxy_ctx is not None:
@@ -10956,6 +10959,8 @@ def execute_task(
         finally:
             # After the ExitStack, so the proxies have stopped writing to it.
             record_egress_refusals(config, task, _egress_log)
+            if _checkpoint is not None:
+                _checkpoint.close()
             _cron_md_recorded = record_cron_md_digest(config, task, _cron_md_before)
             # Final flush: emit any buffered streamed thinking + text before the
             # scheduler emits the terminal event. Thinking first so its rows keep

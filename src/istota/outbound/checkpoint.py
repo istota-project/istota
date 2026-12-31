@@ -1,0 +1,277 @@
+"""The daemon's side of the outbound checkpoint: one `Checkpoint` per task attempt.
+
+Every sender asks it before anything leaves and tells it afterwards how much went.
+It allows everything and records. A later policy can refuse without a change to any
+sender.
+
+It keeps what it learns in memory and writes once, in `close`, so an `ask` never
+waits for the database. A daemon that is killed loses the rows of what was running.
+Nothing here raises into a sender: a failure inside is `client.ON_FAILURE`, one
+WARNING per attempt that names no destination, and an `incomplete` row for the path.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import socket
+import threading
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from istota import db
+from istota.outbound import client, store
+from istota.outbound.client import Outgoing, Verdict
+from istota.outbound.paths import PATHS
+from istota.sandbox.net_guard import normal_host
+from istota.sandbox.unix_server import UnixSocketServer
+
+if TYPE_CHECKING:
+    from istota.config import Config
+
+logger = logging.getLogger(__name__)
+
+#: Nothing binds the socket into a sandbox, so only the daemon's own programs connect.
+SOCKET_MODE = 0o600
+MAX_CONNECTIONS = 64
+REQUEST_DEADLINE_SECONDS = 5
+#: For `close`. A record is not worth the usual half minute at the end of a task.
+BUSY_TIMEOUT_MS = 5000
+_MAX_UNKNOWN_PATH_CHARS = 40
+#: Far above any size, and still a SQLite integer after a million of them.
+_MAX_INT = 2**42
+
+_ASK_FIELDS = {
+    "path": str, "destination": str, "port": int, "url": str, "text": str,
+    "redirect": bool, "cleared": bool, "url_length": int, "text_length": int,
+}
+_DONE_FIELDS = {
+    "path": str, "destination": str, "port": int, "bytes_sent": int, "bytes_received": int,
+    "refused": bool, "other_key": bool, "given_urls": list,
+}
+
+
+@dataclass(frozen=True)
+class Facts:
+    """What the checkpoint worked out about one send, for the policy."""
+
+    named_by: str | None = None    # user | content | model, None when not known
+    composed: bool = False         # the model made the URL up
+    checks: tuple[str, ...] = ()   # the URL checks it fails
+
+
+Policy = Callable[[Outgoing, Facts], Verdict]
+
+
+def allow_all(out: Outgoing, facts: Facts) -> Verdict:
+    return Verdict(True)
+
+
+class Checkpoint:
+    """Made by `task_env`, and by `for_finished_task` without a socket.
+
+    The caller calls `start` before the proxies, and `close` once they have stopped,
+    on every way out.
+    """
+
+    def __init__(
+        self, config: Config, task: db.Task, *,
+        socket_path: Path | None = None, policy: Policy = allow_all,
+    ):
+        self.config = config
+        self.task = task
+        self.socket_path = socket_path
+        self.policy = policy
+        self._lock = threading.Lock()
+        self._rows: dict[tuple[str, str, str | None], store.Row] = {}
+        self._closed = False
+        self._warned = False
+        self._server = None if socket_path is None else UnixSocketServer(
+            socket_path, self._serve, name="outbound-checkpoint", label="Outbound checkpoint",
+            socket_mode=SOCKET_MODE, logger=logger, max_connections=MAX_CONNECTIONS,
+        )
+
+    def start(self) -> None:
+        """Serve the socket. Without one the task runs all the same."""
+        if self._server is None:
+            return
+        try:
+            self._server.start()
+        except Exception as exc:  # noqa: BLE001 - recording never decides
+            self._warn("socket", exc)
+
+    def ask(self, out: Outgoing) -> Verdict:
+        try:
+            _known(out.path)
+            facts = self._facts(out)
+            verdict = self.policy(out, facts)
+            with self._lock:
+                row = self._row(out.path, _written(out.path, out.destination, out.port))
+                if not verdict.allowed:
+                    row.refusals += 1
+                    return verdict
+                row.count += 1
+                if row.note is None:
+                    row.named_by = row.named_by or facts.named_by
+                row.composed += facts.composed
+                row.would_stop += bool(facts.checks)
+                for name in facts.checks:
+                    row.checks[name] = row.checks.get(name, 0) + 1
+            return verdict
+        except Exception as exc:  # noqa: BLE001 - recording never decides
+            self._failed(out.path, exc)
+            return client.ON_FAILURE
+
+    def done(
+        self, path: str, destination: str, *, port: int = 443,
+        bytes_sent: int | None = None, bytes_received: int | None = None,
+        refused: bool = False, other_key: bool = False, given_urls: Iterable[str] = (),
+    ) -> None:
+        try:
+            _known(path)
+            with self._lock:
+                row = self._row(path, _written(path, destination, port))
+                if bytes_sent is not None:
+                    row.bytes_sent = (row.bytes_sent or 0) + bytes_sent
+                if bytes_received is not None:
+                    row.bytes_received = (row.bytes_received or 0) + bytes_received
+                row.refusals += refused
+                row.other_keys += other_key
+        except Exception as exc:  # noqa: BLE001 - recording never decides
+            self._failed(path, exc)
+
+    def close(self) -> None:
+        """Stop the socket, write the rows and drop them. Never raises. On a
+        connection of its own, since this follows the task on every way out."""
+        try:
+            if self._server is not None:
+                self._server.stop()
+            with self._lock:
+                self._closed = True
+                rows, self._rows = list(self._rows.values()), {}
+            if not rows:
+                return
+            if not db.database_present(self.config.db_path):
+                raise FileNotFoundError("no database")
+            with db.get_db(self.config.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS) as conn:
+                store.write(conn, self.task, rows)
+        except Exception as exc:  # noqa: BLE001 - recording never decides
+            logger.warning("outbound_record_failed task=%s: %s", self.task.id, type(exc).__name__)
+
+    def _facts(self, out: Outgoing) -> Facts:
+        return Facts()
+
+    def _row(self, path: str, destination: str, note: str | None = None) -> store.Row:
+        """The attempt's row, made if need be. The caller holds the lock."""
+        now = db.iso_utc_now()
+        row = self._rows.get((path, destination, note))
+        if row is None and note is None:
+            used = sum(1 for key in self._rows if key[0] == path and key[2] is None)
+            if used >= store.MAX_DESTINATIONS:
+                return self._row(path, store.ANY, store.NOTE_CUT)
+        if row is None:
+            row = store.Row(path, destination, note=note, first_seen=now)
+            if not self._closed:
+                self._rows[path, destination, note] = row
+        row.last_seen = now
+        return row
+
+    def _failed(self, path: str, exc: Exception) -> None:
+        path = path if path in PATHS else path[:_MAX_UNKNOWN_PATH_CHARS]
+        self._warn(path, exc)
+        with self._lock:
+            self._row(path, store.ANY, store.NOTE_INCOMPLETE)
+
+    def _warn(self, path: str, exc: Exception) -> None:
+        if not self._warned:
+            self._warned = True
+            logger.warning(
+                "outbound_checkpoint_unavailable task=%s path=%s: %s",
+                self.task.id, path, type(exc).__name__,
+            )
+
+    def _serve(self, conn: socket.socket) -> None:
+        """One request, one answer. A request it cannot read gets none, which the
+        client takes as `ON_FAILURE`."""
+        with conn:
+            try:
+                deadline = time.monotonic() + REQUEST_DEADLINE_SECONDS
+                answer = self._answer(json.loads(client.read_line(conn, deadline)))
+                conn.sendall(json.dumps(answer).encode("ascii") + b"\n")
+            except Exception as exc:  # noqa: BLE001 - recording never decides
+                self._warn("socket", exc)
+
+    def _answer(self, message: dict[str, Any]) -> dict[str, Any]:
+        path = message.get("path")
+        try:
+            op = message.pop("op")
+            if op == "ask":
+                verdict = self.ask(Outgoing(**_checked(message, _ASK_FIELDS)))
+                return {"allowed": verdict.allowed, "reason": verdict.reason}
+            if op == "done":
+                self.done(**_checked(message, _DONE_FIELDS))
+                return {}
+            raise ValueError("no such request")
+        except Exception as exc:
+            if isinstance(path, str):
+                self._failed(path, exc)
+            raise
+
+
+def _known(path: str) -> None:
+    if path not in PATHS:
+        raise LookupError("not in PATHS")
+
+
+def _written(path: str, destination: str, port: int) -> str:
+    """The destination as a row holds it: a mail address, the host, or `host:port`."""
+    if path == "mail":
+        name = destination.strip().lower()
+    else:
+        name = normal_host(destination)
+        if port != 443:
+            name = f"[{name}]:{port}" if ":" in name else f"{name}:{port}"
+    if not name:
+        raise ValueError("no destination")
+    return name[:client.MAX_DESTINATION_CHARS]
+
+
+def _checked(message: dict[str, Any], fields: dict[str, type]) -> dict[str, Any]:
+    """``message`` if every value has the type its field takes, counts in range."""
+    for name, value in message.items():
+        if type(value) is not fields.get(name):
+            raise TypeError("not a field, or not its type")
+        if type(value) is int and not 0 <= value <= _MAX_INT:
+            raise ValueError("out of range")
+        if type(value) is list and not all(type(item) is str for item in value):
+            raise TypeError("not a list of text")
+    return message
+
+
+def for_finished_task(
+    config: Config, task_id: int | None, *, user_id: str = "",
+) -> Checkpoint | None:
+    """A checkpoint for what the daemon sends after the attempt has ended: a deferred
+    reply, a released draft. The caller asks, sends and closes.
+
+    ``user_id`` is the draft's, for a task whose row is gone. None when no task made
+    the send, or when whose task it was cannot be read.
+    """
+    if task_id is None:
+        return None
+    try:
+        with db.get_db_if_present(config.db_path) as conn:
+            task = None if conn is None else db.get_task(conn, task_id)
+    except Exception as exc:  # noqa: BLE001 - recording never decides
+        logger.warning(
+            "outbound_checkpoint_unavailable task=%s: %s", task_id, type(exc).__name__)
+        return None
+    if task is None:
+        if not user_id:
+            return None
+        task = db.Task(
+            id=task_id, status="completed", source_type="draft", user_id=user_id, prompt="")
+    return Checkpoint(config, task)

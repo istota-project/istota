@@ -350,6 +350,8 @@ files = [
     "src/istota/sandbox", "src/istota/credentials", "src/istota/rooms",
     # Posts into Talk conversations with the bot's credentials: `rooms.conversations`.
     "src/istota/skills/nextcloud",
+    # What a task sent out, and later whether it may.
+    "src/istota/outbound",
 ]
 mypy_path = "src"
 follow_imports = "silent"

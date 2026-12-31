@@ -1182,7 +1182,7 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
     is the whole removal, files included; this is its database half.
 
     With it go the avatars, the WhatsApp binding, permissions, Git accounts, egress grants and refusals,
-    network access requests, every bell row the user holds, device tokens, quick note keys, secret links and
+    network access requests, the record of where their tasks sent, every bell row the user holds, device tokens, quick note keys, secret links and
     their queued deliveries, location ingest tokens (with the legacy
     `overland` secret), the Istota calendar's events and feed token, the shared
     sources with their secrets and credentials, every other credential the user
@@ -1237,6 +1237,9 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         from istota.rooms import network_requests  # noqa: PLC0415
 
         network_requests.delete_for_user(conn, user_id)
+        from istota.outbound import store as outbound_store  # noqa: PLC0415
+
+        outbound_store.delete_for_user(conn, user_id)
         # Every bell row, open or closed: an undelivered answer or a private
         # note would otherwise greet a new account under the same id (#1099).
         # Rows other users hold about this one (an admin notice) are theirs.

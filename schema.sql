@@ -2455,6 +2455,58 @@ CREATE TABLE IF NOT EXISTS task_usage_models (
 CREATE INDEX IF NOT EXISTS idx_task_usage_models_parent ON task_usage_models(task_usage_id);
 CREATE INDEX IF NOT EXISTS idx_task_usage_models_model  ON task_usage_models(model);
 
+-- Where a task sent something, one row per task, path and destination, added to by
+-- each attempt (`outbound/store.py`). Kept for `scheduler.traffic_retention_days`
+-- (90), so like `task_usage` it names its user itself and dates are ISO-Z. Holds
+-- no path, query, subject or body.
+CREATE TABLE IF NOT EXISTS task_traffic (
+    id INTEGER PRIMARY KEY,
+    task_id INTEGER NOT NULL,          -- no foreign key: rows outlive tasks
+    user_id TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    job_name TEXT,
+    path TEXT NOT NULL,                -- a key of outbound.paths.PATHS
+    destination TEXT NOT NULL,         -- host, host:port, a mail address, or '*' with a note
+    named_by TEXT,                     -- user | content | model, NULL when not known
+    read_first TEXT NOT NULL DEFAULT '[]', -- JSON: kinds of outside content read before
+    count INTEGER NOT NULL DEFAULT 0,
+    composed INTEGER NOT NULL DEFAULT 0,
+    would_stop INTEGER NOT NULL DEFAULT 0,
+    checks TEXT NOT NULL DEFAULT '{}', -- JSON: check -> how many URLs failed it
+    bytes_sent INTEGER,                -- NULL where the path cannot count, never 0
+    bytes_received INTEGER,
+    refusals INTEGER NOT NULL DEFAULT 0,
+    other_keys INTEGER NOT NULL DEFAULT 0,
+    note TEXT,                         -- cut | incomplete
+    first_seen TEXT NOT NULL,          -- ISO-Z
+    last_seen TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_traffic_row
+    ON task_traffic (task_id, path, destination, COALESCE(note, ''));
+CREATE INDEX IF NOT EXISTS idx_task_traffic_seen ON task_traffic (last_seen);
+CREATE INDEX IF NOT EXISTS idx_task_traffic_dest ON task_traffic (user_id, destination);
+
+-- What the fixed rules found in those rows, and what an admin made of it. An open
+-- one is kept whatever its age.
+CREATE TABLE IF NOT EXISTS traffic_findings (
+    id INTEGER PRIMARY KEY,
+    rule TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    path TEXT NOT NULL,                -- '*' for refusal_burst
+    destination TEXT NOT NULL,         -- '*' for rules 3 and 4
+    task_ids TEXT NOT NULL,            -- JSON, the newest 20
+    hits INTEGER NOT NULL DEFAULT 1,
+    evidence TEXT NOT NULL,            -- JSON: the numbers the rule looked at, newest hit
+    state TEXT NOT NULL DEFAULT 'open', -- open | expected | real
+    reason TEXT,
+    closed_by TEXT,
+    closed_at TEXT,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_traffic_findings_live
+    ON traffic_findings (rule, user_id, path, destination) WHERE state != 'expected';
+
 -- The notification inbox: what is currently waiting on a user.
 --
 -- Distinct from `src/istota/notifications/delivery.py`, which is *delivery*. This table
