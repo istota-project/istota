@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A chat tab left open after signing out.** When your session ended while a chat was open, the page went on asking the server for messages and showed an old conversation with no sign that anything was wrong. It now takes you to sign in, and carries on by itself if you have already signed in again in another tab.
 - **Messages no longer wait behind a question.** When the bot asks for approval, the messages you had already sent are answered at once instead of up to two hours later. If one of them leads to a new question, it replaces the older one, and a yes sent before the question came, or in reply to a different one, is not used. On WhatsApp the question quotes the message it is about when others came in between.
 - **Pages behind Cloudflare.** The bot's browser gets through Cloudflare's check again, which it had stopped doing at the end of December. It now has the fonts of an ordinary Debian desktop. Korean, Thai and Hindi show as empty boxes in its screenshots; the text it reads is not affected.
 - **Listing your own mail on a Stalwart server.** The bot could not list only your mail once you had sent some, and your email was missing from briefings, because the server refused the search. Both work again, and so does reading mail from more than 30 senders at once. Setup now also says to let Stalwart's search read mail headers, which it needs to find every reply.

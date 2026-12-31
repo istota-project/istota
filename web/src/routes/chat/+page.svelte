@@ -769,6 +769,7 @@
         userId: identity.live ? identity.user.username : null,
         room: opening?.kind === 'room' ? opening.room : null,
         view: opening?.kind === 'view' ? opening.view : null,
+        confirmSession: identity.reload,
       })
       .then(() => {
         // `init` opened the room or view itself. A task or message named in it
