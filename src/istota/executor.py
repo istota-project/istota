@@ -4301,6 +4301,9 @@ MODEL_CLI_SWITCHES = {
     # daemon's filesystem view, and these prompts carry other people's text
     # (#861).
     "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
+    # Without it the CLI sends telemetry to Datadog; with it a run connects only
+    # to the model endpoint (both measured through a logging proxy).
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 }
 
 #: What the CLI tool harness adds to the `claude` CLI's env, beyond
@@ -4314,8 +4317,6 @@ HARNESS_CLI_SWITCHES = {
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
     # The image sets it; `build_clean_env` starts from nothing and drops it.
     "DISABLE_AUTOUPDATER": "1",
-    # With it a run connects only to the model endpoint (Stage 1 probe).
-    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     # Else the CLI reads `.claude/scheduled_tasks.json` in its cwd (Stage 7).
     "CLAUDE_CODE_DISABLE_CRON": "1",
     # Else the branch named by a model-writable `.git/HEAD`, read outside the
