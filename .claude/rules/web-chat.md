@@ -249,6 +249,7 @@ The second linking route (`.claude/rules/transport.md`, "Private replies", which
 - `message` and `gap` carry `id:`; `room`, `message_deleted` and `: ping` must not.
 - Gap: server on cost (`room_stream_max_batch`, `room_stream_max_bytes`), client on ~60s silence. Recovery reloads rooms and the open room, adopts the max scanned cursor, re-applies buffered frames.
 - The rooms poll is a 30s reconciler kept for the Talk→web read-state pull. Knobs `[web.chat] room_stream_*`; `GET /chat/events` is the polling fallback; `_admin_chat_section` reports connections (the metric for a deferred per-user broker).
+- **A 401 on a timed read ends the polling** (#1635). `onSessionRefused` in `stores/chat.ts` stops the room stream, the rooms poll and the task stream, and calls `confirmSession`, which the page sets to the layout's `reload`: `/me` refused too goes to sign in through `expireSession`; a good session resumes and recovers; no answer is asked again every 30s. A new poll in the store must pass its `AuthError` there rather than treat it as transient. While refused, `recoverStream` and `canDrain` stand aside, so queued sends wait.
 
 ### Held outbound drafts
 

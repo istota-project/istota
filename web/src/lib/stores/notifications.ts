@@ -160,7 +160,8 @@ export async function refreshCounts(): Promise<void> {
   } catch (e) {
     if (!current()) return;
     if (e instanceof AuthError) {
-      // The session is gone. The layout redirects to login on its own; keeping
+      // The session is gone. Nothing here sends the user to sign in: the
+      // layout does that when `/me` is refused, on a page's own ask. Keeping
       // the loop running would spend the interval hammering a 401 and leave a
       // stale badge over a logged-out page.
       stopNotificationPoll();

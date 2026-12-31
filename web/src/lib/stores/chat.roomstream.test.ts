@@ -1935,3 +1935,104 @@ describe('chat store — live room stream', () => {
     });
   });
 });
+
+describe('a session that ends under an open chat (#1635)', () => {
+  const quiet = { events: [], cursor: 5, gap: false };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    Object.values(api).forEach((v) => {
+      if (typeof v === 'function' && 'mockReset' in v) (v as any).mockReset();
+    });
+    api.getChatConfig.mockResolvedValue({ client_poll_interval_ms: 1500 });
+    api.getChatRooms.mockResolvedValue({ rooms: [room(1)] });
+    api.getRoomMessages.mockResolvedValue(emptyHistory);
+    api.getRoomEvents.mockResolvedValue(quiet);
+    api.markRoomRead.mockResolvedValue({ ok: true, last_read_message_id: 0 });
+    api.chatStreamUrl.mockReturnValue('/task-stream');
+    api.getTaskEvents.mockResolvedValue({ events: [] });
+    (globalThis as any).EventSource = undefined;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const liveReads = () =>
+    api.getRoomEvents.mock.calls.length +
+    api.getChatRooms.mock.calls.length +
+    api.getTaskEvents.mock.calls.length;
+
+  function refuseAll() {
+    for (const read of [api.getRoomEvents, api.getChatRooms, api.getTaskEvents]) {
+      read.mockRejectedValue(new api.AuthError());
+    }
+  }
+
+  it('stops every poll and asks the page to check the session', async () => {
+    api.getRoomMessages.mockResolvedValue({
+      messages: [
+        { role: 'user', text: 'q', created_at: '', msg_id: 1, task_id: 9 },
+        { role: 'assistant', text: '', created_at: '', task_id: 9, status: 'running' },
+      ],
+      active_task: 9,
+      active_tasks: [9],
+    });
+    const confirmSession = vi.fn(async () => false);
+    const s = await freshSession();
+    await s.init({ confirmSession });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(api.getTaskEvents).toHaveBeenCalled();
+    expect(confirmSession).not.toHaveBeenCalled();
+
+    refuseAll();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(confirmSession).toHaveBeenCalledTimes(1);
+    const reads = liveReads();
+    // Coming back to the tab must not start the reads again either.
+    await hideFor(90_000);
+    expect(liveReads()).toBe(reads);
+    expect(confirmSession).toHaveBeenCalledTimes(4);
+
+    s.teardown();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(confirmSession).toHaveBeenCalledTimes(4);
+  });
+
+  it('is noticed by the room list refresh while the stream stays open', async () => {
+    const es = installFakeEventSource();
+    const confirmSession = vi.fn(async () => false);
+    const s = await freshSession();
+    await s.init({ confirmSession });
+    es.current!.onopen?.();
+    refuseAll();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(confirmSession).toHaveBeenCalledTimes(1);
+    expect(es.current!.closed).toBe(true);
+    s.teardown();
+  });
+
+  it('resumes and catches up when the session turns out to be good', async () => {
+    const confirmSession = vi.fn(async () => true);
+    const s = await freshSession();
+    await s.init({ confirmSession });
+    await vi.advanceTimersByTimeAsync(0);
+    api.getRoomMessages.mockClear();
+
+    api.getRoomEvents.mockRejectedValueOnce(new api.AuthError());
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(confirmSession).toHaveBeenCalledTimes(1);
+    expect(api.getRoomMessages).toHaveBeenCalled();
+    api.getRoomEvents.mockResolvedValueOnce({ events: [row(6, 't1')], cursor: 6, gap: false });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(get(s.messages).some((m) => m.msgId === 6)).toBe(true);
+
+    // Refused again at once: the next check waits, so the two cannot spin.
+    api.getRoomEvents.mockRejectedValue(new api.AuthError());
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(confirmSession).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(confirmSession).toHaveBeenCalledTimes(2);
+    s.teardown();
+  });
+});
