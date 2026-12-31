@@ -129,9 +129,9 @@ room, it will not carry the room's transcript, and nobody is watching it. If a
 web-only room should also be on Talk, that is the "Also open in Talk" control in
 the room's settings in web chat; tell the user where it is.
 
-One caveat: a job with `silent_unless_action = true` delivers to Talk only. A
-`web:` target on such a job posts nothing even when the result starts with
-`ACTION:`.
+A job with `silent_unless_action = true` delivers to its `target` like any
+other, without the `ACTION:` marker. Always give it one: with no `target` it
+posts only in the Talk side of its `room`.
 
 ## Publishing shared briefing content
 

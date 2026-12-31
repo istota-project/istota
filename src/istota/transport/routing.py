@@ -1527,7 +1527,7 @@ def resolve_delivery_plan(
     """Resolve the ordered, deduplicated set of destinations for a task result.
 
     Precedence: explicit ``task.output_target`` > reply-to-origin (interactive
-    source types) > source-type default > drop. For each destination the
+    source types) > source-type default > a quiet job's own Talk room > drop. For each destination the
     channel is filled (Talk via ``talk_channel_for_task``'s
     column → binding → token → resolved-channel ladder) or the destination is
     dropped (logged at
@@ -1545,6 +1545,12 @@ def resolve_delivery_plan(
     plan = parse_output_target(spec, task_id=task.id)
     if not plan and (spec is None or not spec.strip()):
         plan = _infer_default_plan(task)
+        if not plan and task.heartbeat_silent:
+            # A quiet job that names no target posts in its room's Talk, as it
+            # did before it followed its target (ISSUE-1632). `none` is nowhere.
+            channel = talk_channel_for_task(config, task)
+            if channel:
+                plan = [Destination("talk", channel)]
 
     # Expand the `room` meta-destination by live bindings (not a static alias):
     # origin delivery + a push mirror to each non-origin push-bound surface.

@@ -4068,8 +4068,8 @@ def _backfill_turns_for(
         created = r["created_at"]
         if st == "scheduled":
             body = scheduled_assistant_body(bool(r["heartbeat_silent"]), r["result"])
-            if body is None:
-                continue  # never-delivered NO_ACTION tick
+            if not body:
+                continue  # a NO_ACTION tick or a bare `ACTION:`, never delivered
             inserted += _insert_recovered_message(
                 conn, token, "assistant", body, r["id"], created, origin_surface=st,
             )

@@ -13,12 +13,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+from email.utils import getaddresses
 from typing import TYPE_CHECKING
 
 from istota.sandbox import deferred
 from istota import db
 from istota.rooms import veto as room_veto
-from istota.mail.support import get_email_config
+from istota.mail.support import get_email_config, own_addresses
 from istota.lib.llm_json import find_fenced_block
 from istota.notifications.resolvers import outbound_draft as draft_source
 from istota.notifications.store import RaiseResult, deliver_pending
@@ -655,6 +656,40 @@ def _briefing_email_bodies(
     return plain, render_briefing_html(body) or None, "plain"
 
 
+def _quiet_job_mail(
+    config: "Config", task: db.Task, message: str, composed: dict | None,
+) -> dict | None:
+    """The mail a quiet job's answer goes out as, or None for none (ISSUE-1632).
+
+    A composed mail is held to a marker it starts with, since the model may
+    write one there; further in, the same word is the mail's own text. With none
+    composed the answer itself is the message, unlike an ordinary job's, unless
+    the job has already mailed its user from the bot's address.
+    """
+    if composed is not None:
+        body = str(composed["body"]).lstrip()
+        if not body.startswith(("ACTION:", "NO_ACTION:")):
+            return composed
+        kept = db.scheduled_assistant_body(True, body)
+        if kept:
+            return {**composed, "body": kept}
+        with db.get_db(config.db_path) as conn:
+            db.log_task(conn, task.id, "info",
+                        "Silent scheduled job: the composed mail says there is "
+                        "nothing to send, so it was not sent")
+        return None
+    own = own_addresses(config, task.user_id)
+    with db.get_db(config.db_path) as conn:
+        sent_to = conn.execute(
+            "SELECT to_addr FROM sent_emails WHERE task_id = ? AND user_id = ?",
+            (task.id, task.user_id),
+        ).fetchall()
+    if any(address.lower() in own for _, address in getaddresses([r[0] for r in sent_to])):
+        logger.info("Task %d mailed its user itself; its answer is not mailed again", task.id)
+        return None
+    return {"subject": None, "body": message, "format": "plain"}
+
+
 async def deliver_email_result(
     config: "Config", task: db.Task, message: str, *, subject: str | None = None,
     briefing_document: dict | None = None,
@@ -685,6 +720,12 @@ async def deliver_email_result(
         _load_deferred_email_output(config, task, consume=False)
         or _parse_email_output(message)
     )
+
+    if task.heartbeat_silent:
+        parsed = _quiet_job_mail(config, task, message, parsed)
+        if parsed is None:
+            _consume_deferred_email_output(config, task)
+            return True
 
     if parsed is None and task.source_type == "briefing":
         # Legacy path: model output is Talk-formatted text, send directly

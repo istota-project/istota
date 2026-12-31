@@ -174,7 +174,7 @@ It runs in the job's sandbox with the job's access. Its own output is posted now
 
 | `target` | The result goes to |
 |---|---|
-| Not set, or `none` | Nowhere. It is in the job's task only |
+| Not set, or `none` | Nowhere. It is in the job's task only. A [quiet job](#quiet-jobs) that sets none is the exception |
 | `web:<token>` | That room in web chat |
 | `talk:<talk token>` | That conversation in Talk |
 | `web:<token>,talk:<talk token>` | A web room that is also open in Talk, both sides |
@@ -200,7 +200,11 @@ With `silent_unless_action = true`:
 | Contains `NO_ACTION:` | Nothing |
 | Has neither | The answer as it is |
 
-The prompt has to tell the bot about the markers. Such a job posts in Talk only: in the conversation that `target` names, or the Talk side of `room`. A room that is not in Talk gets nothing.
+The prompt has to tell the bot about the markers. What is posted goes to every place that `target` names, and never with the marker.
+
+- Without a `target`, it goes to the Talk side of `room`. With `target = "none"`, or without a `target` in a room that is not in Talk, it goes nowhere, and the job's task log says so.
+- With `email`, the answer itself is mailed to the user, unless the job already sent them a mail from the bot's own address.
+- When Talk is one of the places and ntfy is not, an answer that ends on a question such as "Should I proceed?" waits for a yes or no, as it does for any job that posts in Talk. The job does not run again until the question is answered or expires.
 
 ## Network access
 
