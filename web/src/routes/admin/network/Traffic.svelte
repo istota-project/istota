@@ -41,6 +41,8 @@
   let shown = $state<{ view: Traffic; filters: TrafficFilters } | null>(null);
   let loading = $state(true);
   let loadError = $state('');
+  /** The last read failed, so the rows on screen are not to come back while it is retried. */
+  let failed = $state(false);
 
   const loads = latest();
 
@@ -58,11 +60,16 @@
     loadError = '';
     try {
       const view = await getAdminTraffic(asked);
-      if (current()) shown = { view, filters: asked };
+      if (!current()) return;
+      shown = { view, filters: asked };
+      failed = false;
     } catch (e) {
       if (!current()) return;
       if (e instanceof AuthError) identity.expireSession();
-      else loadError = 'Could not load the traffic.';
+      else {
+        loadError = 'Could not load the traffic.';
+        failed = true;
+      }
     } finally {
       if (current()) loading = false;
     }
@@ -254,7 +261,8 @@
         scope="card"
         {loading}
         error={loadError}
-        hasData={matches || loading}
+        loadingLabel="Loading traffic…"
+        hasData={matches || (loading && !failed)}
         onRetry={load}
       >
         <TrafficRows
