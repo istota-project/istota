@@ -10,6 +10,7 @@ Where the security behaviour that the published pages describe is written, and w
 | A guest's turn has nothing of the host's | `src/istota/rooms/scopes.py`, `src/istota/sandbox/plan.py` | `tests/smoke/test_sandbox_shared_room.py` |
 | A linked resource is mounted from an open file, never by name | `src/istota/sandbox/bind_launcher.py` | `tests/linux/test_resource_bind_identity.py` |
 | The `claude` program's credential is nowhere in the sandbox, for the model calls with no task too | `src/istota/brain/_tool_harness.py` | `tests/smoke/test_cli_credential_unreachable.py`, control `scripts/test-image-negative-control.sh cli-witness` |
+| The `claude` program can connect to its proxy and nothing else | `src/istota/sandbox/cli_proxy.py`, `src/istota/sandbox/cli_launcher.py` | `tests/linux/test_cli_namespace.py`, with the same program outside the namespace as its control, and `tests/image/test_cli_harness_init.py`, control `cli-in-the-daemons-network` |
 | Daemon-side git sees one user's repositories | `src/istota/sandbox/git_namespace.py` | `tests/linux/test_git_dir_routes.py` |
 | An attended turn can still be made to send data out | `src/istota/rooms/scopes.py` | `tests/test_egress_closure.py`, which keeps the accepted risk as a tested statement |
 | A browser or devbox reaches no private address and no listener on the VM | `host/istota-devbox-egress.sh` | `tests/vm/test_browser.py`, `tests/vm/test_devbox.py` |

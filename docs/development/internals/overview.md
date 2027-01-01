@@ -97,7 +97,7 @@ The agent loop is in the brain, not in the executor. With `ClaudeCodeBrain`, whi
 | `scheduler.py` | Main loop: daemon mode (long-running with WorkerPool) and single-pass mode |
 | `executor.py` | Builds prompts, constructs the per-task environment, orchestrates a `Brain`, composes results |
 | `brain/` | Pluggable model-invocation backend: `Brain` Protocol + `make_brain` factory, `BrainRequest`/`BrainResult` types, stream events, `ClaudeCodeBrain` (subprocess + stream-json + transient-API retry, its tools on the tool harness), and `NativeBrain` (Istota's in-process agent loop). The native loop's machinery lives in `llm/` (providers and the model catalogue), `agent/` (the loop, with no knowledge of Istota) and `session/` (compaction, retry, results, and the tool implementations both brains run in the tool server). Rooms and CRON.md jobs may pin a kind listed in `[brain] room_selectable`. |
-| `sandbox/` | A task's runtime and its boundaries: `task_env.build_task_runtime` (the env, the credential split, the proxies), the bubblewrap mount plan, the tool server, the skill and network proxies |
+| `sandbox/` | A task's runtime and its boundaries: `task_env.build_task_runtime` (the env, the credential split, the proxies), the bubblewrap mount plan, the tool server, the skill and network proxies, and the `claude` CLI's own proxy and network namespace |
 | `context.py` | Selects relevant conversation history using hybrid recent + LLM-triaged approach |
 | `rooms/` | The multi-user room model: speech gate, host and guest policy, what a task in a shared room may reach, private replies, the veto |
 | `assignments/` | Goals Istota carries across days: the charter, lifecycle, budget ledger and wakes. See [Assignments](assignments.md) |
