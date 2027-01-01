@@ -75,6 +75,9 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - Git: the bot no longer takes a repository for one of the same name on another server, and the checks on `gh` and `glab` cover every short name of a command. ([73e9de9e4](https://github.com/istota-project/istota/commit/73e9de9e4), [cc2ed72c7](https://github.com/istota-project/istota/commit/cc2ed72c7))
 - Group notes stay available when a member joins a Talk or WhatsApp conversation, and a guest who writes counts as present at once. ([c6d59c071](https://github.com/istota-project/istota/commit/c6d59c071), [676b05fab](https://github.com/istota-project/istota/commit/676b05fab))
 - Scheduled `browse` and FinViz commands find the browser, telemetry of the `claude` program is off in calls without tools, and resetting a devbox removes Go's modules. ([dd61471f8](https://github.com/istota-project/istota/commit/dd61471f8), [597306e74](https://github.com/istota-project/istota/commit/597306e74), [c3eacc2a0](https://github.com/istota-project/istota/commit/c3eacc2a0))
+- Scheduled jobs that deliver by email mail you their answer, or what a command printed, without the prompt asking for it. A job that already mailed you sends no second one. When email is the only place and the mail cannot be sent, the answer is under the bell.
+- Quiet jobs that publish to a shared briefing block leave out the `ACTION:` marker, and an answer with `NO_ACTION:`, or a command that printed nothing, keeps the last version.
+- Turning on a devbox in the Mac app's VM no longer stops Istota from starting. Istota starts first, then builds the devbox and starts it. If the build fails, the rest keeps running, and `istota-stack local-layers` tries again.
 
 ## [0.60.0] - 2026-12-28
 
