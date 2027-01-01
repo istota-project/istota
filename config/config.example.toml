@@ -1132,6 +1132,9 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # scratchpad_prompt_chars = 24000      # scratchpad cap in a wake's prompt
 # history_prompt_chars = 12000         # cap on earlier wake summaries in a wake's prompt
 
+# [traffic]                            # Findings about where tasks sent something (Admin > Network access)
+# notify = true                        # tell the admins of a new finding, and of a problem that happened again
+
 # ============================================================================
 # Model providers [providers.<id>] — optional
 # ============================================================================

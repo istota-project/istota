@@ -20,7 +20,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from istota.notifications.resolvers._common import (
-    coerce_object_id, object_dedup_key, resolve_for, row_kwargs,
+    coerce_object_id, object_dedup_key, resolve_for_everyone, row_kwargs,
 )
 
 if TYPE_CHECKING:
@@ -70,16 +70,8 @@ def tell(
 
 
 def close_all(conn: "sqlite3.Connection", request_id: int, *, by: str) -> None:
-    """Close the request's row for everybody who holds one, on the caller's transaction.
-
-    By row and not by who is an admin now, since one may have lost that since."""
-    holders = conn.execute(
-        "SELECT user_id FROM notifications "
-        "WHERE source = ? AND object_type = ? AND object_id = ? AND state = 'open'",
-        (SOURCE, OBJECT_TYPE, str(request_id)),
-    ).fetchall()
-    for (user_id,) in holders:
-        resolve_for(conn, user_id, SOURCE, OBJECT_TYPE, request_id, by=by)
+    """Close the request's row for everybody who holds one, on the caller's transaction."""
+    resolve_for_everyone(conn, SOURCE, OBJECT_TYPE, request_id, by=by)
 
 
 class NetworkRequestResolver:

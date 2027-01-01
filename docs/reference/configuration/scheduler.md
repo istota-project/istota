@@ -4,7 +4,7 @@ sidebar_label: Scheduler
 
 # Scheduler settings
 
-How often the daemon looks for work, how much it runs at once, how long it keeps things, and the limits of assignments and briefings. [`config.toml`](index.md) lists every table.
+How often the daemon looks for work, how much it runs at once, how long it keeps things, the limits of assignments and briefings, and whether findings about traffic are sent. [`config.toml`](index.md) lists every table.
 
 ## `[scheduler]`
 
@@ -186,6 +186,14 @@ Goals an admin gives the bot to work on over several days. See [assignments](../
 | `budget_low_fraction` | `0.75` | Share of the budget spent at which a notice is sent |
 | `scratchpad_prompt_chars` | `24000` | Characters of the scratchpad in a wake's prompt |
 | `history_prompt_chars` | `12000` | Characters of earlier wakes' summaries in it |
+
+## `[traffic]`
+
+Findings about [where tasks sent something](../sandbox.md#the-record-of-traffic). How long the record is kept is `traffic_retention_days`, under [Retention](#retention).
+
+| Setting | Default | Description |
+|---|---|---|
+| `notify` | `true` | Notify the admins of a new finding, and of a problem that happened again. With `false` the findings are only on the page |
 
 ## `[briefings]`
 

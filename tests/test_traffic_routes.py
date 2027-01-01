@@ -145,6 +145,11 @@ class TestTheRows:
             2, BOB, "nightly", "shell")
         assert (older["read_first"], older["named_by"]) == (["WebFetch"], "content")
 
+    async def test_it_says_whether_admins_are_notified(self, carol, config):  # noqa: F811
+        assert (await _read(carol))["notify"] is True
+        config.traffic.notify = False
+        assert (await _read(carol))["notify"] is False
+
     async def test_a_size_nobody_counted_is_null(self, carol, record):  # noqa: F811
         record(1, "skill", "calendar.example")
         [row] = (await _read(carol))["rows"]
@@ -302,6 +307,36 @@ class TestTheFindings:
         assert "canary" not in caplog.text and DROP not in caplog.text
         opened = (await _set(carol, finding_id, "open")).json()["finding"]
         assert (opened["state"], opened["reason"], opened["closed_by"]) == ("open", None, None)
+
+    @pytest.mark.parametrize("state", ["expected", "real"])
+    async def test_closing_takes_the_notification_from_every_admin(self, carol, config, find, state):  # noqa: F811
+        from istota.notifications.resolvers import traffic_finding
+
+        finding_id, other = find(), find("other.example")
+        with db.get_db(config.db_path) as conn:
+            traffic_finding.tell(conn, config, "alice", [finding_id, other])
+        await _set(carol, finding_id, state)
+
+        def told():
+            with db.get_db(config.db_path) as conn:
+                return [tuple(row) for row in conn.execute(
+                    "SELECT user_id, object_id, state FROM notifications "
+                    "WHERE source = 'traffic_finding' ORDER BY user_id, id")]
+
+        expected = [
+            (admin, str(found), "open" if found == other else "resolved")
+            for admin in ("carol", "dana") for found in (finding_id, other)]
+        assert told() == expected
+        await _set(carol, finding_id, "open")
+        assert told() == expected, "an admin who opens one again needs no notification of it"
+
+    async def test_one_that_happened_again_says_who_closed_it(self, carol, find):  # noqa: F811
+        finding_id = find(state="real", reason="Not ours")
+        find()
+        [finding] = (await _read(carol))["findings"]
+        assert (finding["id"], finding["state"], finding["hits"]) == (finding_id, "open", 2)
+        assert (finding["closed_by"]["user_id"], finding["reason"]) == ("dana", "Not ours")
+        assert finding["closed_at"]
 
     async def test_the_second_answer_is_a_409_with_the_first(self, carol, config, find):  # noqa: F811
         finding_id = find(state="real", reason="Not ours")

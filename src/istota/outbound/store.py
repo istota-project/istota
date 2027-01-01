@@ -176,11 +176,19 @@ class Finding:
     hits: int
     evidence: dict[str, Any]
     state: str
+    # Who closed it, when and why. On an open one: as a problem, which happened again.
     reason: str | None
     closed_by: str | None
     closed_at: str | None
     first_seen: str
     last_seen: str
+
+
+@dataclass(frozen=True)
+class Raised:
+    """A finding the admins are to hear of: a new one, or a problem that happened again."""
+
+    finding_id: int
 
 
 @dataclass(frozen=True)
@@ -225,25 +233,29 @@ def still_expected(
     )
 
 
-def add_hit(conn: sqlite3.Connection, user_id: str, task_id: int, hit: Hit, now: str) -> None:
+def add_hit(
+    conn: sqlite3.Connection, user_id: str, task_id: int, hit: Hit, now: str,
+) -> Raised | None:
     """Add to the open or real finding with the hit's rule, user, path and destination,
-    or open one."""
+    or open one. A real one is open again after that, and keeps who closed it and why.
+    What it raised, which a hit on an open finding does not."""
     _lock_for_writing(conn)
     live = _live(conn, hit.rule, user_id, hit.path, hit.destination)
     evidence = json.dumps(hit.evidence, sort_keys=True)
     if live is None:
-        conn.execute(
+        opened = conn.execute(
             "INSERT INTO traffic_findings (rule, user_id, path, destination, task_ids, evidence, "
             "first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (hit.rule, user_id, hit.path, hit.destination, json.dumps([task_id]), evidence, now, now),
         )
-        return
+        return Raised(int(opened.lastrowid or 0))
     tasks = [task_id, *(earlier for earlier in live.task_ids if earlier != task_id)]
     conn.execute(
         "UPDATE traffic_findings SET hits = hits + 1, task_ids = ?, evidence = ?, "
-        "last_seen = MAX(last_seen, ?) WHERE id = ?",
+        "last_seen = MAX(last_seen, ?), state = 'open' WHERE id = ?",
         (json.dumps(tasks[:MAX_TASK_IDS]), evidence, now, live.id),
     )
+    return Raised(live.id) if live.state == REAL else None
 
 
 def finding(conn: sqlite3.Connection, finding_id: int) -> Finding | None:
@@ -335,6 +347,13 @@ def prune(conn: sqlite3.Connection, retention_days: int) -> int:
 
 
 def delete_for_user(conn: sqlite3.Connection, user_id: str) -> None:
-    """A removed user's rows and the findings about them, on the caller's transaction."""
+    """A removed user's rows and the findings about them, on the caller's transaction.
+    The admins' notifications go first, since nothing would close them afterwards."""
+    from istota.notifications.resolvers import traffic_finding
+
+    for [finding_id] in conn.execute(
+        "SELECT id FROM traffic_findings WHERE user_id = ?", (user_id,),
+    ).fetchall():
+        traffic_finding.close(conn, finding_id, by="system")
     conn.execute("DELETE FROM task_traffic WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM traffic_findings WHERE user_id = ?", (user_id,))

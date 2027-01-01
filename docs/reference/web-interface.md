@@ -216,7 +216,7 @@ Changing your password and "Sign out everywhere" end every session, also the one
 | Groups | [Groups](groups.md) |
 | Briefings | Every briefing, to pause or delete |
 | Scheduled jobs | Every job, to pause or delete, and the modules' own |
-| Network access | Sites that users asked for, to [approve or deny](../how-to/operate/review-network-requests.md), the approved ones with Revoke, and the last 50 decisions |
+| Network access | Sites that users asked for, to [approve or deny](../how-to/operate/review-network-requests.md), the approved ones with Revoke, and the last 50 decisions. Below them, [where tasks sent something](sandbox.md#the-record-of-traffic) and the findings about it |
 | Health | The [checks](doctor-checks.md) as they last ran |
 | Configuration | The [config editor](config-editor.md), with backup and restore |
 | Connections | Whether WhatsApp, Google and other services are set up. Google's card has the callback address and the allowed access. It does not test the credentials |

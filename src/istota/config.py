@@ -1218,6 +1218,13 @@ class SchedulerConfig:
 
 
 @dataclass
+class TrafficConfig:
+    """The findings about where tasks send something (`[traffic]`, `istota.outbound`).
+    How long they are kept is `[scheduler] traffic_retention_days`."""
+    notify: bool = True  # tell the admins of a new finding, and of a problem that happened again
+
+
+@dataclass
 class SleepCycleConfig:
     """Sleep cycle (nightly memory extraction) configuration."""
     enabled: bool = True
@@ -3351,6 +3358,7 @@ class Config:
     memory_search: MemorySearchConfig = field(default_factory=MemorySearchConfig)
     playbooks: PlaybooksConfig = field(default_factory=PlaybooksConfig)
     assignments: AssignmentsConfig = field(default_factory=AssignmentsConfig)
+    traffic: TrafficConfig = field(default_factory=TrafficConfig)
     sleep_cycle: SleepCycleConfig = field(default_factory=SleepCycleConfig)
     channel_sleep_cycle: ChannelSleepCycleConfig = field(default_factory=ChannelSleepCycleConfig)
     developer: DeveloperConfig = field(default_factory=DeveloperConfig)

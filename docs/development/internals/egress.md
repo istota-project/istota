@@ -180,7 +180,7 @@ The senders keep their own transport, since a proxy for all of it would see a ho
 | `origin.py` | Who named a destination, and whether a URL was given or composed |
 | `url_checks.py` | The checks on URLs and typed text. They only count |
 | `rules.py` | The rules that turn rows into findings |
-| `store.py` | The two tables: write, close, prune |
+| `store.py` | The two tables: write, close, open a problem again, prune |
 | `report.py` | What the admin page reads, grouped in SQL |
 | `paths.py` | The paths, what each can count, and what is not covered. The page is drawn from it |
 | `lookups.py` | The audit hook that asks for skill commands |
@@ -201,6 +201,8 @@ Where each path asks:
 **Recording never decides.** With no socket, no answer within two seconds or an unreadable one, the client answers `client.ON_FAILURE`, which allows, and logs `outbound_checkpoint_unavailable` once for each process. A failure inside the checkpoint does the same and marks the path as incomplete for the task. A change that starts to refuse has to choose `ON_FAILURE` again for tasks with nobody present.
 
 The checkpoint keeps everything in memory and writes once, in `close()`, after the proxies have stopped. A daemon that is killed loses the rows of the attempts that were running. **No log line names a destination**, because a host name can carry data by itself.
+
+**Telling the admins.** `store.add_hit` returns what it raised: a new finding, or one closed as real that it opened again. `Checkpoint._find` hands those to `notifications/resolvers/traffic_finding.tell` in the same transaction, which writes the rows and leaves the pushes to the daemon, since `for_finished_task` also runs in the web process. An open finding with a `closed_at` is a problem that happened again; a manual reopen clears the field. Whatever closes or deletes a finding has to call `traffic_finding.close`, because the badge counts rows without asking a resolver. A notification that fails costs the notification alone.
 
 `tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. A policy that refuses is tested on every path, though nothing refuses yet.
 

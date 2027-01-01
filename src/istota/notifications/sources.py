@@ -336,6 +336,7 @@ def _register_all() -> None:
             "egress_refused",
             "network_request",
             "network_request_answer",
+            "traffic_finding",
             "cron_entry",
             "whatsapp_hold",
             "relic_share",

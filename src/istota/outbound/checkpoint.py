@@ -249,13 +249,25 @@ class Checkpoint:
         try:
             sends = {hit.destination for hit in rules.unasked_sends(changes)}
             known = store.known(conn, user, self.task.id, sends)
-            for hit in rules.evaluate(changes, known, refusals):
+            raised = [
                 store.add_hit(conn, user, self.task.id, hit, now)
+                for hit in rules.evaluate(changes, known, refusals)
+            ]
             store.still_expected(conn, user, known, now)
+            self._tell(conn, [found.finding_id for found in raised if found is not None])
         except Exception as exc:  # noqa: BLE001 - see the docstring
             conn.execute("ROLLBACK TO SAVEPOINT outbound_findings")
             logger.warning("outbound_rules_failed task=%s: %s", self.task.id, type(exc).__name__)
         conn.execute("RELEASE SAVEPOINT outbound_findings")
+
+    def _tell(self, conn: sqlite3.Connection, finding_ids: list[int]) -> None:
+        """Notify the admins, in the findings' transaction. A failure costs that alone."""
+        from istota.notifications.resolvers import traffic_finding
+
+        try:
+            traffic_finding.tell(conn, self.config, self.task.user_id, finding_ids)
+        except Exception as exc:  # noqa: BLE001 - recording never decides
+            logger.warning("outbound_tell_failed task=%s: %s", self.task.id, type(exc).__name__)
 
     def _facts(self, out: Outgoing) -> Facts:
         origins = self._known()

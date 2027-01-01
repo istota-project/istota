@@ -2487,7 +2487,8 @@ CREATE INDEX IF NOT EXISTS idx_task_traffic_seen ON task_traffic (last_seen);
 CREATE INDEX IF NOT EXISTS idx_task_traffic_dest ON task_traffic (user_id, destination);
 
 -- What the fixed rules found in those rows, and what an admin made of it. An open
--- one is kept whatever its age.
+-- one is kept whatever its age. One with a `closed_at` was closed as real, and
+-- happened again.
 CREATE TABLE IF NOT EXISTS traffic_findings (
     id INTEGER PRIMARY KEY,
     rule TEXT NOT NULL,

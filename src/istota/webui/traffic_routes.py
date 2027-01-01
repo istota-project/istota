@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from istota import db
 from istota.groups.policy import user_label
 from istota.lib.visible_text import visible_line
+from istota.notifications.resolvers import traffic_finding
 from istota.outbound import report, store
 from istota.outbound.paths import PATHS
 from istota.webui.router_stubs import require_auth, verify_origin
@@ -77,6 +78,7 @@ async def admin_traffic(request: Request, _admin: dict = Depends(require_admin))
         for item in view["paths"]["incomplete"]:
             _name(config, item)
         return {
+            "notify": config.traffic.notify,
             "findings": [_finding(config, finding) for finding in store.list_findings(conn)],
             "users": users, **view,
         }
@@ -139,7 +141,10 @@ async def admin_traffic_finding(
             "reason")
 
     def work(conn):
-        return store.set_state(conn, parsed, state, admin=admin["username"], reason=reason)
+        decision = store.set_state(conn, parsed, state, admin=admin["username"], reason=reason)
+        if decision.done and state != store.OPEN:
+            traffic_finding.close(conn, parsed, by="web")
+        return decision
 
     decision = await _in_db(config, work)
     if isinstance(decision, JSONResponse):

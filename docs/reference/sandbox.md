@@ -338,7 +338,9 @@ An address that the user or a page gave counts as no data sent. One that the mod
 | Too many destinations | More than 200, for one task and way out |
 | Many refusals in a few minutes | 25 refusals of at least 10 hosts within 6 minutes |
 
-The first two are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. An earlier contact alone does not make it known. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as real.
+The first two are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. An earlier contact alone does not make it known. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as a problem. One that was marked as a problem is then open again, and keeps who marked it and why.
+
+Each admin gets a [notification](notifications.md#sources) for a new finding, and for a problem that happened again, when the task ends. It names the user and not the destination. One run of a task gives an admin five at most. [`[traffic] notify`](configuration/scheduler.md#traffic) turns them off.
 
 ### Checks on addresses
 

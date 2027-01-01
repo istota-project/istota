@@ -464,6 +464,7 @@ A `group_briefing_research` task uses the reserved `__briefings__` identity and 
 - **The broker's `other_key`** compares with `hmac.compare_digest` against the values stored for this user and site; the key and any part of it stay inside that function.
 - **A new sender** is a key in `paths.PATHS` with a witness in `tests/test_outbound_paths.py`, or an entry in that test's table with the reason it needs none. The page draws `PATHS` and `NOT_COVERED` word for word, so write both for an admin.
 - **Byte columns are NULL where a path cannot count**, never 0.
+- **A finding raised tells the admins** (`notifications/resolvers/traffic_finding.py`, `[traffic] notify`), in the finding's transaction and never with a destination. Raised is a new one or a hit on a `real` one, which goes back to `open` and keeps `closed_by`, `closed_at` and `reason`: an open finding with a `closed_at` is what says "again", so a writer that opens one by hand clears the three. Code that closes or deletes a finding calls `traffic_finding.close`.
 
 ## The isolated browser profile
 
