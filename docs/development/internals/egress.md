@@ -10,7 +10,7 @@ This page covers the egress decision for someone changing it: where it is made, 
 
 A task that can read private data and also fetch an arbitrary URL can be made to leak that data in the URL. The security audit named this H-2, and the general case cannot be closed while a task has both open browsing and private data.
 
-**H-2 is closed for an unattended task on its job's own terms. It is not closed for an attended turn.** `tests/test_egress_closure.py::TestTheAcceptedRisk` shows the canary reaching the attacker's host on both brains, so the accepted risk stays a tested statement.
+**H-2 is closed for an unattended task on its job's own terms. It is not closed for an attended turn.** `tests/test_egress_closure.py::TestTheDefaultRecords` shows the canary reaching the attacker's host on both brains, so the accepted risk stays a tested statement. `TestHoldStopsACanary` beside it shows that `[security.outbound] url_checks = "hold"` stops that address.
 
 ## Where the code is
 
