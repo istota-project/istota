@@ -25,6 +25,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, cleanup, screen, waitFor } from '@testing-library/svelte';
 import { writable } from 'svelte/store';
 import type { User } from '$lib/api';
+import type { NavUnreadCounts } from '$lib/api';
 import { base } from '$app/paths';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -69,6 +70,17 @@ vi.mock('$lib/stores/notifications', async (importOriginal) => {
   return { ...actual, startNotificationPoll: () => {}, stopNotificationPoll: () => {} };
 });
 
+const navUnreadCounts = writable<Omit<NavUnreadCounts, 'enabled'>>({
+  chat: null,
+  briefings: null,
+  feeds: null,
+});
+vi.mock('$lib/stores/navUnread', () => ({
+  navUnreadCounts,
+  startNavUnreadPoll: () => {},
+  stopNavUnreadPoll: () => {},
+}));
+
 vi.mock('$lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('$lib/api')>();
   return { ...actual, getMe: () => getMe(), getProfile: () => getProfile() };
@@ -111,6 +123,7 @@ const DashboardInLayout = (await import('./dashboardInLayout.test.svelte')).defa
 beforeEach(() => {
   vi.clearAllMocks();
   online.set(true);
+  navUnreadCounts.set({ chat: null, briefings: null, feeds: null });
   seedUserId.mockReturnValue('alice');
   readUser.mockResolvedValue(null);
   getProfile.mockResolvedValue({ profile: { timezone: 'Europe/Warsaw' } });
@@ -290,6 +303,38 @@ describe('the groups dashboard card', () => {
     await screen.findByText('Talk to Istota in the app');
 
     expect(screen.queryByText('Notebooks, members, rooms')).toBeNull();
+  });
+});
+
+describe('unread counts on the cards', () => {
+  const chatCard = async () =>
+    (await screen.findByText('Talk to Istota in the app')).closest('.feature-card')!;
+
+  it('shows each count by its title and names the card with the exact one', async () => {
+    getMe.mockResolvedValue({ ...person({ feeds: true }), show_nav_unread_badges: true });
+    navUnreadCounts.set({ chat: 1, briefings: 0, feeds: 128 });
+    render(DashboardInLayout);
+
+    expect((await chatCard()).querySelector('.feature-title .count-pill')).toHaveTextContent('1');
+    expect(
+      screen.getByRole('link', { name: 'Chat 1 unread message Talk to Istota in the app' }),
+    ).toBeTruthy();
+    const feeds = screen.getByRole('link', {
+      name: 'Feeds 128 unread entries All your feeds in one place',
+    });
+    expect(feeds.closest('.feature-card')!.querySelector('.count-pill')).toHaveTextContent('99+');
+    expect(screen.getByRole('link', { name: 'Briefings Briefings and archive' })).toBeTruthy();
+
+    navUnreadCounts.set({ chat: null, briefings: null, feeds: null });
+    await waitFor(async () => expect((await chatCard()).querySelector('.count-pill')).toBeNull());
+  });
+
+  it('shows none while the setting is off', async () => {
+    getMe.mockResolvedValue(person());
+    navUnreadCounts.set({ chat: 4, briefings: 2, feeds: 128 });
+    render(DashboardInLayout);
+
+    expect((await chatCard()).querySelector('.count-pill')).toBeNull();
   });
 });
 

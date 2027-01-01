@@ -96,7 +96,7 @@ A user, by id. `istota setup` writes one for the first admin. The table seeds a 
 | `answers_to_room` | `""` | With a group in `answers_to`: the token of one of that group's own rooms, for notes about the account's mail |
 | `external_turn_display` | `"collapsed"` | How a mail from outside shows in web chat: `full`, `collapsed` or `hidden` |
 | `briefing_email_html` | `true` | Send briefings by mail as HTML as well as text |
-| `show_nav_unread_badges` | `false` | Mark sections with unread items in the web app's navigation |
+| `show_nav_unread_badges` | `false` | Mark sections with unread items in the web app's navigation and on its dashboard |
 | `chat_read_on_view` | `true` | Count messages seen in the All, Unread and Starred views as read |
 | `push_chat_alerts` | `"alerts"` | What a chat message does on the user's phone: `alerts` pushes it, `badge` only counts it, `off` does neither |
 | `push_preview` | `true` | Show the text of a message in the push |

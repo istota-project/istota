@@ -74,6 +74,10 @@
        call sites share. */
     min-width: 0.95rem;
     height: 0.95rem;
+  }
+
+  /* A single digit keeps the pill's own zero padding, which makes it a circle. */
+  .notification-btn :global(.count-pill:not(.single)) {
     padding: 0 var(--space-1);
   }
 </style>

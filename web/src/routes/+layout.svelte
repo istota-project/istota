@@ -14,6 +14,7 @@
   import { isEditableTarget } from '@minot/ui/ui/editableTarget';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
   import { latest } from '@minot/ui/ui/latest';
+  import { unreadLabel } from '$lib/unreadLabel';
   import { navUnreadCounts, startNavUnreadPoll, stopNavUnreadPoll } from '$lib/stores/navUnread';
   import { startNotificationPoll, stopNotificationPoll } from '$lib/stores/notifications';
   import { online, startConnectivity } from '$lib/stores/connectivity';
@@ -65,20 +66,9 @@
   const feedsCount = $derived.by(() =>
     user?.show_nav_unread_badges ? $navUnreadCounts.feeds : null,
   );
-  const chatLabel = $derived(unreadLabel('Chat', chatCount, 'message', 'messages'));
-  const briefingsLabel = $derived(
-    unreadLabel('Briefings', briefingsCount, 'briefing', 'briefings'),
-  );
-  const feedsLabel = $derived(unreadLabel('Feeds', feedsCount, 'entry', 'entries'));
-
-  function unreadLabel(
-    section: string,
-    count: number | null,
-    singular: string,
-    plural: string,
-  ): string {
-    return count ? `${section}, ${count} unread ${count === 1 ? singular : plural}` : section;
-  }
+  const chatLabel = $derived(unreadLabel('Chat', chatCount));
+  const briefingsLabel = $derived(unreadLabel('Briefings', briefingsCount));
+  const feedsLabel = $derived(unreadLabel('Feeds', feedsCount));
 
   onMount(() => {
     function searchShortcut(event: KeyboardEvent) {

@@ -13,7 +13,9 @@
     Wallet,
   } from '@lucide/svelte';
   import { buildGreeting, noteSegments, type Greeting } from '$lib/greeting';
-  import { AppShell, Card, ShellHeader } from '@minot/ui';
+  import { AppShell, Card, CountPill, ShellHeader } from '@minot/ui';
+  import { navUnreadCounts } from '$lib/stores/navUnread';
+  import { unreadPhrase, type UnreadSection } from '$lib/unreadLabel';
   import { getCurrentUser } from '$lib/userContext';
 
   /* The identity the root layout resolved, not a second `/me` of this page's
@@ -24,6 +26,9 @@
      airplane mode landed on a header with an empty frame under it. */
   const identity = getCurrentUser();
   const user = $derived(identity.user);
+
+  /* The navigation's counts, polled by the root layout and under its setting. */
+  const unread = $derived(user.show_nav_unread_badges ? $navUnreadCounts : null);
 
   /* `null` until the timezone question has been answered, including answered
      with '' — which is what an unreachable `/profile` yields. The card is in
@@ -73,6 +78,15 @@
   }
 </script>
 
+<!-- The card's link is named by the card's content, so the exact count is there
+     in words and the capped digits are left out of it. -->
+{#snippet unreadPill(section: UnreadSection, count: number | null | undefined)}
+  {#if count}
+    <span class="feature-count" aria-hidden="true"><CountPill {count} /></span>
+    <span class="visually-hidden">{unreadPhrase(section, count)}</span>
+  {/if}
+{/snippet}
+
 <AppShell>
   {#snippet header()}
     <ShellHeader title="Dashboard" />
@@ -99,7 +113,10 @@
       </Card>
       {#if user.features.chat}
         <Card href="{base}/chat" class="feature-card">
-          <div class="feature-title title-section"><MessageSquare aria-hidden="true" />Chat</div>
+          <div class="feature-title title-section">
+            <MessageSquare aria-hidden="true" /><span class="truncate">Chat</span>
+            {@render unreadPill('Chat', unread?.chat)}
+          </div>
           <div class="feature-desc description">Talk to Istota in the app</div>
         </Card>
       {/if}
@@ -117,13 +134,19 @@
       {/if}
       {#if user.features.briefings}
         <Card href="{base}/briefings" class="feature-card">
-          <div class="feature-title title-section"><Newspaper aria-hidden="true" />Briefings</div>
+          <div class="feature-title title-section">
+            <Newspaper aria-hidden="true" /><span class="truncate">Briefings</span>
+            {@render unreadPill('Briefings', unread?.briefings)}
+          </div>
           <div class="feature-desc description">Briefings and archive</div>
         </Card>
       {/if}
       {#if user.features.feeds}
         <Card href="{base}/feeds" class="feature-card">
-          <div class="feature-title title-section"><Rss aria-hidden="true" />Feeds</div>
+          <div class="feature-title title-section">
+            <Rss aria-hidden="true" /><span class="truncate">Feeds</span>
+            {@render unreadPill('Feeds', unread?.feeds)}
+          </div>
           <div class="feature-desc description">All your feeds in one place</div>
         </Card>
       {/if}
@@ -268,6 +291,20 @@
     gap: var(--space-2);
     color: var(--text-primary);
   }
+  .feature-count {
+    display: flex;
+    flex: none;
+  }
+  /* Smaller on a phone, where the longest title and `99+` share half the row. */
+  @media (max-width: 640px) {
+    .feature-count :global(.count-pill) {
+      min-width: 0.95rem;
+      height: 0.95rem;
+    }
+    .feature-count :global(.count-pill:not(.single)) {
+      padding: 0 var(--space-1);
+    }
+  }
   /* Size the glyph in CSS rather than through lucide's `size` prop, which
 	   bakes a px number into the width/height attributes and so wouldn't
 	   follow the text-scale preference. */
@@ -276,5 +313,24 @@
     width: 1.15em;
     height: 1.15em;
     color: var(--accent-amber);
+  }
+  /* A title and its count stay on one line down to 320px, at every text size:
+     "Briefings" with `99+` is the longest. First the gaps close, then the icon
+     goes. In rem, since larger text runs out of room on a wider phone. */
+  @container dashboard (max-width: 20rem) {
+    .feature-grid {
+      gap: var(--space-2);
+    }
+    .feature-title {
+      gap: var(--space-1);
+    }
+  }
+  @container dashboard (max-width: 17rem) {
+    .feature-grid > :global(.ui-card) {
+      padding-inline: var(--space-2);
+    }
+    .feature-title :global(svg) {
+      display: none;
+    }
   }
 </style>
