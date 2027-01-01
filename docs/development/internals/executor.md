@@ -12,7 +12,7 @@ The executor (`executor.py`) turns a claimed task into a model run. It assembles
 2. **Emissaries**: constitutional principles from `config/emissaries.md` (skipped for briefings)
 3. **Worldview**: the positions the agent judges from, `config/worldview.md`, under `worldview_enabled` (skipped for briefings)
 4. **Persona**: the operator's `PERSONA.md` at the file root, the same for every user and every room; while that file is unreadable, the last good copy recorded by the sync, then the shipped `config/persona.md`. An empty operator file means the shipped persona (skipped for briefings)
-5. **Workspace layout** (`## User's accessible resources`): one line about the workspace, and the calendars that CalDAV discovery found
+5. **Workspace layout** (`## User's accessible resources`): one line about the workspace, the folders of the user's groups, the calendars that CalDAV discovery found, the calendars shared with Istota as a feed and Istota's own, and the folders shared over Open Cloud Mesh. What another server shares is listed by id, host and access only, because its name is somebody else's text
 6. **Tools**: available tools documentation (file access, browser, CalDAV, email)
 7. **Rules**: resource restrictions, confirmation flow, subtask creation, output format
 8. **Guidelines**: channel-specific formatting from `config/guidelines/{source_type}.md`
@@ -31,12 +31,14 @@ An assignment wake adds a `## Assignment` section after the persona (its guideli
 6. **My notes**: in a shared room, the principal's private notes about it (`config/rooms/<token>.md` in their own workspace)
 7. **Dated memories**: last N days of extracted memories (via `auto_load_dated_days`)
 8. **Recalled memories**: BM25 search results (when `auto_recall` is enabled)
-9. **Learned playbooks**: `_recall_playbooks()` BM25/vector hits over `source_type="playbook"` (when `playbooks.enabled`; skipped for automated / `skip_memory` tasks)
+9. **Learned playbooks**: `_recall_playbooks()` BM25/vector hits over `source_type="playbook"` (when `playbooks.enabled`; skipped for automated / `skip_memory` tasks, except an assignment wake)
 10. **Conversation context**: previous messages (selected by the context module)
 11. **Linked room**: for a private-room turn that replies about a shared room, that room's recent transcript, fenced
-12. **Confirmation context**: previous bot output for confirmed actions
+12. **Confirmation context**: previous bot output for confirmed actions, and the web addresses that the approval opened
 13. **Relay context**: for a Talk, web, SMS or WhatsApp task that is a relay's recipient task, the question another user relayed to this one
-14. **Request**: a `Replying to` quote when the turn replies to a message, then the actual prompt text + file attachments
+14. **Assignment notices**: for a turn in an assignment's home room, the assignments whose notice there still waits for the user, by id and title
+15. **Mail notes**: for a keeper of an account nobody signs in to, the notes that the message may answer, each with the mail's sender and subject, fenced
+16. **Request**: a `Replying to` quote when the turn replies to a message, then the actual prompt text + file attachments. For a scheduled job with a `precheck`, the command's output follows, fenced
 
 "Skipped for briefings" means the briefing skill sets `exclude_memory` / `exclude_persona`. A shared room also leaves the sender's ambient memory out (`USER.md`, pins, recall, knowledge facts, playbooks), and a withheld `memory` scope drops recall.
 
@@ -91,6 +93,8 @@ The `TaskStreamAdapter.on_event` mapping:
 - **ToolUseEvent** -> `tool_start` (gated by `progress_show_tool_use`); NativeBrain also emits `ToolEndEvent` -> `tool_end` and `ToolProgressEvent` -> `tool_progress`
 - **TextEvent** -> `progress_text` (gated by `progress_show_text`); per-token `TextDeltaEvent` -> coalesced `text_delta` on stream surfaces only
 - **ThinkingEvent / ThinkingDeltaEvent** -> coalesced `thinking` (stream surfaces only)
+- **SteerEvent** -> `steer`, one per `!steer` note the model got
+- **TaskNotificationEvent**: a new turn began after one that had answered. It has no event kind of its own; on stream surfaces the text held so far goes out as a finished answer
 - **ResultEvent**: the final result, in `BrainResult.result_text`
 - **ContextManagementEvent** -> `context_management`, and a `cm_boundary` marker in the trace
 
@@ -100,9 +104,11 @@ Cancellation is polled between events via the `cancel_check` callback, which cal
 
 ## Result composition
 
-The result goes through `_compose_full_result()` (defined with its helpers in `session/result.py`), which has two mechanisms that share a `_last_substantial_region()` walker. Both replace `result_text`; neither glues recovered text to the model's final output.
+The result goes through `_compose_full_result()` (defined with its helpers in `session/result.py`), which has two mechanisms that share a `_last_substantial_region()` walker. Both replace `result_text` within one turn of the model; neither glues recovered text to that turn's final output.
 
-**After a compaction.** When any `cm_boundary` events exist in the trace, segments the trace at those boundaries and returns the last region whose text is at least 200 chars (`_CM_SEGMENT_MIN_CHARS`). Always runs when CM events are present, including for automated tasks (scheduled / briefing / heartbeat). Falls back to `result_text` if no segment qualifies.
+**When the run had more than one turn.** A `notification` entry in the trace marks a turn that began after an answer: a background task reported, or a `!steer` note arrived with the answer. For an interactive task each turn is composed on its own. The earlier answers are then joined to the last one with a blank line, without the parts that the last one repeats. An automated task gets the last answer.
+
+**After a compaction.** When any `cm_boundary` events exist in the trace, segments the trace at those boundaries and returns the last region whose text is at least 200 chars (`_CM_SEGMENT_MIN_CHARS`). Always runs when CM events are present, including for automated tasks (scheduled / briefing / heartbeat). A `result_text` that already holds the whole region stands, unless it also repeats text from outside the region. Falls back to `result_text` if no segment qualifies.
 
 **When the answer is too short.** Otherwise it segments the trace by both `tool` and `cm_boundary` events and returns the last region of at least 500 chars (`_TRAILING_REGION_MIN_CHARS`). Gated by **both** `_is_automated_task(task)` returning False **and** `_is_terse(result_text)` returning True (text shorter than 150 chars or matching a short reference regex like "see above" / "done" / "ok"). Tasks with structured output and answers of ordinary length are left alone.
 

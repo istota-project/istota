@@ -97,7 +97,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 
 ### Intervals of zero
 
-A gate whose interval is 0 or less runs on every tick, unless its `enabled` condition tests the interval too. Most gates with a config key do, so 0 turns them off: the `TASKS.md` poll and the briefing trigger files with it, the shared-file organizer, the tree watch, heartbeats, `db-health`, the doctor run, the worktree reap, the cache sweep, the overlay reindex, the avatar import, both backups, the stats line, the two host-pressure gates and push. The email poll and the gates on `briefing_check_interval` have no such test, so a 0 there runs them on every tick.
+A gate whose interval is 0 or less runs on every tick, unless its `enabled` condition tests the interval too. Most gates with a config key do, so 0 turns them off: the `TASKS.md` poll and the briefing trigger files with it, the shared-file organizer, the tree watch, heartbeats, `db-health`, the doctor run, the worktree reap, the cache sweep, the recent-files index, the overlay reindex, the avatar import, both backups, the stats line, the two host-pressure gates and push. The email poll and the gates on `briefing_check_interval` have no such test, so a 0 there runs them on every tick.
 
 ### Reading a Nextcloud mount less often
 
@@ -146,7 +146,7 @@ A gate marked background runs on a thread of its own, because it can outlast a t
 | `sharing-ics-poll`, `model-catalogue` | network I/O to hosts outside the deployment |
 | `heartbeats` | the `self-check` type runs the whole doctor registry; the sweep commits per check so it holds no long write transaction |
 
-`_spawn_background_check(name, fn, inflight, *, overlap_expected=False)` starts a `bgcheck-<name>` daemon thread. It skips the tick when the last run under that name is still going, so a stuck check cannot pile up threads. The skip is logged. `overlap_expected=True` lowers that line to DEBUG for the checks that often run longer than their interval: sleep cycles, travel timezone, email poll, ICS poll, browser instances, translations, heartbeats and push. Exceptions are contained and logged.
+`_spawn_background_check(name, fn, inflight, *, overlap_expected=False)` starts a `bgcheck-<name>` daemon thread. It skips the tick when the last run under that name is still going, so a stuck check cannot pile up threads. The skip is logged. `overlap_expected=True` lowers that line to DEBUG for the checks that often run longer than their interval: sleep cycles, travel timezone, email poll, ICS poll, the recent-files index, browser instances, translations, heartbeats and push. Exceptions are contained and logged.
 
 The clock advances when the thread starts. The backup staleness alert therefore reads the last good run from the database instead, which only a finished backup writes.
 
@@ -275,8 +275,9 @@ Runs every `briefing_check_interval`:
 - Prune `processed_emails` rows older than `processed_email_retention_days` (90, floored at `email_retention_days + 1`), except those the stored transcript still refers to. A row on an email thread the bot is switched off in is stripped to its Message-ID instead
 - Blank the bodies of signup mail and of mail to an alias past `[email] signup_body_retention_days`, delete signup aliases whose credential was never stored, and prune email sender flags past `email_sender_flag_window_days` (90)
 - Prune the `message_deletions` ledger (fixed 30 days) which tells a client that reconnects what was deleted while it was away
-- Prune speech-gate decisions past `[speech_gate] decision_retention_days`
+- Prune speech-gate decisions past `[speech_gate] decision_retention_days`, and rows of the mail log queue older than 90 days, written or not
 - Close open [notification](web.md#notifications) rows that announce an event and are older than 14 days, then delete closed rows past 30 days. Each is its own transaction, and the delete runs in chunks of 500, so that neither holds the write lock for long. A row that stands for an object is never closed by age, and neither is one whose source failed to load in this process, since the web process may still show it
+- For accounts nobody signs in to: tell the admins, at most once a day for each account, when nobody is left to receive its notices, and tell its keepers about mail whose run was cut off in the last hour
 - Delete processed emails from IMAP older than `email_retention_days` (7), via one server-side `BEFORE` search
 - Trim the Talk message cache to `talk_cache_max_per_conversation` (200) per conversation
 - Delete temp files older than `temp_file_retention_days` (7)
