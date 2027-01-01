@@ -385,7 +385,7 @@
     </LoadState>
   </div>
 
-  <Traffic />
+  <Traffic sites={view?.sites ?? []} onrule={startAdding} />
 </div>
 
 {#if deciding}

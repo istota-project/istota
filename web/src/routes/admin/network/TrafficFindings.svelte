@@ -5,6 +5,7 @@
     AuthError,
     TrafficConflictError,
     setTrafficFinding,
+    type SiteRule,
     type Traffic,
     type TrafficFinding,
     type TrafficState,
@@ -21,6 +22,7 @@
     taskPage,
     transcriptPage,
   } from '$lib/admin/traffic';
+  import { ruleItems, siteOf, type SiteRuleDraft } from '$lib/admin/sites';
   import { getCurrentUser } from '$lib/userContext';
   import {
     Badge,
@@ -44,12 +46,14 @@
   interface Props {
     findings: TrafficFinding[];
     paths: Traffic['paths'];
+    sites: SiteRule[];
+    onrule: (draft: SiteRuleDraft) => void;
     /** A finding as the server has it now, which the list may hold already. */
     onchanged: (finding: TrafficFinding) => void;
     /** The list is out of date. */
     onstale: () => void;
   }
-  let { findings, paths, onchanged, onstale }: Props = $props();
+  let { findings, paths, sites, onrule, onchanged, onstale }: Props = $props();
 
   type Closing = Exclude<TrafficState, 'open'>;
 
@@ -110,12 +114,14 @@
   }
 
   function actionsOf(finding: TrafficFinding): KebabItem[] {
-    return finding.state === 'open'
-      ? [
-          { label: STATE.expected.mark, onSelect: () => startClosing(finding, 'expected') },
-          { label: STATE.real.mark, onSelect: () => startClosing(finding, 'real') },
-        ]
-      : [{ label: 'Reopen', onSelect: () => reopening.ask(finding) }];
+    const answers: KebabItem[] =
+      finding.state === 'open'
+        ? [
+            { label: STATE.expected.mark, onSelect: () => startClosing(finding, 'expected') },
+            { label: STATE.real.mark, onSelect: () => startClosing(finding, 'real') },
+          ]
+        : [{ label: 'Reopen', onSelect: () => reopening.ask(finding) }];
+    return [...answers, ...ruleItems(siteOf(finding.destination, [finding.path]), sites, onrule)];
   }
 
   /** What a mark does to the next hit, which differs by rule. */

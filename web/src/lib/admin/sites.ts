@@ -1,5 +1,6 @@
 /** The words Admin > Network access has for allowed and blocked sites. */
 import type { NetworkPerson, SiteRule, SiteRuleKind } from '$lib/api';
+import type { BadgeVariant, KebabItem } from '@minot/ui';
 
 /** What the form for a rule opens with. `user_id` is empty for everyone. */
 export interface SiteRuleDraft {
@@ -10,9 +11,9 @@ export interface SiteRuleDraft {
 
 type Who = NetworkPerson | null;
 
-export const RULE: Record<SiteRuleKind, { label: string; done: string }> = {
-  allow: { label: 'Allow', done: 'Allowed' },
-  block: { label: 'Block', done: 'Blocked' },
+export const RULE: Record<SiteRuleKind, { label: string; done: string; variant: BadgeVariant }> = {
+  allow: { label: 'Allow', done: 'Allowed', variant: 'success' },
+  block: { label: 'Block', done: 'Blocked', variant: 'danger' },
 };
 
 export const EVERYONE = 'Everyone';
@@ -57,18 +58,96 @@ export const added = (host: string, rule: SiteRuleKind, user: Who) =>
 export const removed = ({ host, rule, user }: SiteRule) =>
   `${host} is no longer ${RULE[rule].done.toLowerCase()} for ${scope(rule, user)}.`;
 
+/** Whether a rule for `entry` takes in `host`. A block has the names below its own too. */
+const reaches = (rule: SiteRuleKind, entry: string, host: string) =>
+  host === entry || (rule === 'block' && host.endsWith(`.${entry}`));
+
 /** Whether `other` goes on doing for `site` what `site` does. */
 function covers(other: SiteRule, site: SiteRule): boolean {
   if (other === site || other.rule !== site.rule || other.blocked_by) return false;
   if (site.user && other.user && other.user.user_id !== site.user.user_id) return false;
   if (other.host === site.host) return other.user?.user_id !== site.user?.user_id;
-  // A block takes in the names below its own, an allow does not.
-  return site.rule === 'block' && site.host.endsWith(`.${other.host}`);
+  return reaches(site.rule, other.host, site.host);
 }
 
-function list(names: string[]): string {
+export function list(names: string[]): string {
   if (names.length > 2) return `${names.length} users`;
   return names.join(' and ');
+}
+
+/** The site a task contacted. An address, or a port of its own, can be blocked alone. */
+export interface Site {
+  host: string;
+  allowable: boolean;
+}
+
+const ALLOWED_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const BLOCKED_LABEL = /^[a-z0-9_-]{1,63}$/;
+const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
+
+/** The site in a destination of the traffic, or null for a recipient and a row with a note. */
+export function siteOf(destination: string | undefined, paths: string[]): Site | null {
+  if (!destination || /[\s@/\\?#%*]/.test(destination)) return null;
+  if (paths.every((path) => path === 'mail' || path === 'share')) return null;
+  // Only an IPv6 address on the usual port has colons and no brackets.
+  const bare = destination.split(':').length > 2 && !destination.startsWith('[');
+  let url: URL;
+  try {
+    url = new URL(`https://${bare ? `[${destination}]` : destination}`);
+  } catch {
+    return null;
+  }
+  const host = url.hostname.replace(/^\[|\]$|\.$/g, '');
+  if (host.includes(':') || IPV4.test(host)) return { host, allowable: false };
+  const labels = host.split('.');
+  if (labels.length < 2 || !labels.every((label) => BLOCKED_LABEL.test(label))) return null;
+  return { host, allowable: !url.port && labels.every((label) => ALLOWED_LABEL.test(label)) };
+}
+
+/** What stands over a site. No `users` is everyone. */
+export interface Standing {
+  rule: SiteRuleKind;
+  users: NetworkPerson[];
+  /** The rules behind it, where one is for a name above this one. */
+  title?: string;
+}
+
+/** The rules that hold for a site now, as the server reads them. */
+export function rulesOn(site: Site | null, sites: SiteRule[]): Standing[] {
+  if (!site) return [];
+  return (['allow', 'block'] as const).flatMap((rule) => {
+    if (rule === 'allow' && !site.allowable) return [];
+    const found = sites.filter(
+      (other) => other.rule === rule && !other.blocked_by && reaches(rule, other.host, site.host),
+    );
+    if (!found.length) return [];
+    const everyone = found.filter((other) => !other.user);
+    const shown = everyone.length ? everyone : found;
+    const users = new Map(shown.flatMap(({ user }) => (user ? [[user.user_id, user]] : [])));
+    const above = shown.some((other) => other.host !== site.host);
+    return {
+      rule,
+      users: [...users.values()],
+      ...(above && { title: shown.map(named).join('; ') }),
+    };
+  });
+}
+
+/** What a menu offers for a site: to open the form, and nothing that stands for everyone. */
+export function ruleItems(
+  site: Site | null,
+  sites: SiteRule[],
+  open: (draft: SiteRuleDraft) => void,
+): KebabItem[] {
+  if (!site) return [];
+  const standing = rulesOn(site, sites).filter(({ users }) => !users.length);
+  return (['allow', 'block'] as const)
+    .filter((rule) => rule === 'block' || site.allowable)
+    .filter((rule) => !standing.some((other) => other.rule === rule))
+    .map((rule) => ({
+      label: `${RULE[rule].label} site…`,
+      onSelect: () => open({ host: site.host, rule, user_id: '' }),
+    }));
 }
 
 /** What happens once `site` is removed from `sites`. */

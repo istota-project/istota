@@ -66,10 +66,7 @@
 </script>
 
 {#snippet ruleBadge(site: SiteRule)}
-  <Badge
-    size="sm"
-    variant={site.rule === 'block' ? 'danger' : site.blocked_by ? 'neutral' : 'success'}
-  >
+  <Badge size="sm" variant={site.blocked_by ? 'neutral' : RULE[site.rule].variant}>
     {RULE[site.rule].done}
   </Badge>
 {/snippet}

@@ -89,7 +89,7 @@
         <StatTile label="Contacts" value={figures.contacts.toLocaleString()} />
         <StatTile label="Destinations" value={figures.destinations.toLocaleString()} />
         <StatTile label="Sent" value={size(figures.bytes_sent)} />
-        <StatTile label="Refused" value={figures.refusals.toLocaleString()} />
+        <StatTile label="Blocked" value={figures.refusals.toLocaleString()} />
         <StatTile label="New findings" value={figures.findings.toLocaleString()} />
       </div>
     {/if}

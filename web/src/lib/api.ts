@@ -9769,7 +9769,16 @@ interface TrafficCounts {
   /** Null where the path cannot count, never 0. */
   bytes_sent: number | null;
   bytes_received: number | null;
+  /** What was blocked in all. The four below are parts of it, and not always the whole. */
   refusals: number;
+  /** By an administrator. */
+  blocked: number;
+  /** Not on the allowed list. */
+  unlisted: number;
+  /** Put to the user as a question. */
+  held: number;
+  /** A risky web address. */
+  stopped: number;
   other_keys: number;
   last_seen: string;
 }
