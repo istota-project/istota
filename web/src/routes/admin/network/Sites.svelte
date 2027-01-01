@@ -84,7 +84,7 @@
       <p class="caption">No effect, blocked by {site.blocked_by}</p>
     {/if}
     {#if site.note}<p class="caption">{site.note}</p>{/if}
-    <p class="caption set">
+    <p class="caption" class:set={site.set_by} class:card-only={!site.set_by}>
       <span class="card-only">{who(site)}{site.set_by ? ' · ' : ''}</span>
       {#if site.set_by}Set by {site.set_by.display_name}, <Timestamp value={site.set_at} />{/if}
     </p>
