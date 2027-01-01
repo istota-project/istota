@@ -24,7 +24,8 @@ still keep different labels — one returns Talk's ``displayName``, the other a
 registry name a user may have typed into web chat, which is not Nextcloud
 content. Sharing the mechanism is the point; sharing the wording would be wrong.
 
-Converted: ``skills/nextcloud``, ``skills/rooms``, ``skills/email`` and
+Converted: ``skills/nextcloud``, ``skills/rooms``, ``skills/email``,
+``skills/browse``, ``skills/feeds``, ``skills/bookmarks`` and
 ``session/tools/web_fetch``. ``skills/tasks`` and ``image_attachments`` keep a
 fence shape of their own and share the matching through ``redact_markers``.
 
@@ -51,6 +52,7 @@ stdlib-only leaf: imports nothing, never raises.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 #: What either marker becomes when it turns up inside the content.
 MARKER_REDACTION = "[delimiter removed]"
@@ -158,6 +160,44 @@ def frame_untrusted(text: object, label: str) -> str:
     body = redact_markers(text, label)
     open_marker, close_marker = _markers(label)
     return f"{open_marker}\n{body}\n{close_marker}"
+
+
+def frame_fields(record: dict, keys: Iterable[str], label: str) -> dict:
+    """A copy of ``record`` with the text under ``keys`` fenced.
+
+    A missing key stays missing, and ``None`` stays ``None``.
+    """
+    fenced = dict(record)
+    for key in keys:
+        value = fenced.get(key)
+        if value and isinstance(value, str):
+            fenced[key] = frame_untrusted(value, label)
+    return fenced
+
+
+def frame_sentences(record: dict, keys: Iterable[str], label: str) -> dict:
+    """`frame_fields` for ids an outside party picks: one with no space in it stays
+    bare, to be used as it is, and one that could be a sentence does not."""
+    return frame_fields(
+        record, [key for key in keys if len(str(record.get(key) or "").split()) > 1], label)
+
+
+def frame_tree(value: object, label: str, *, keep: frozenset[str] = frozenset()) -> object:
+    """Every string in a JSON value fenced; keys never, and a string under ``keep`` not.
+
+    For a value whose shape the caller does not know field by field, so a field
+    nobody has named yet is fenced.
+    """
+    if isinstance(value, str):
+        return frame_untrusted(value, label)
+    if isinstance(value, list):
+        return [frame_tree(item, label, keep=keep) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: (item if key in keep and isinstance(item, str) else frame_tree(item, label, keep=keep))
+            for key, item in value.items()
+        }
+    return value
 
 
 _MARKER_LINE = re.compile(r"\[(END )?UNTRUSTED [^\]\n]+\]")

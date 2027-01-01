@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, limited_refusal
+from istota.lib.untrusted import frame_fields, frame_sentences
 from istota.sandbox.host_paths import stage_resolved, write_resolved
 from istota.skills._cli import (
     emit,
@@ -69,8 +70,35 @@ def _run(args: list[str], *, gmail=None) -> dict:
         return {"status": "ok", "raw": output}
 
 
+LABEL = "FEED CONTENT"
+
+_WRITTEN_BY_A_FEED = {
+    "feeds": ("title",),
+    "entries": ("title", "author"),
+    "mail_feeds": ("title",),
+    "removed_mail_feeds": ("title",),
+}
+
+
+def _mark(data):
+    """The answer with what a feed or a mail wrote marked as somebody else's text."""
+    if not isinstance(data, dict):
+        return data
+    data = frame_fields(data, ("raw",), LABEL)
+    for name, keys in _WRITTEN_BY_A_FEED.items():
+        if isinstance(data.get(name), list):
+            data[name] = [_mark_row(row, keys) for row in data[name]]
+    return data
+
+
+def _mark_row(row, keys):
+    if not isinstance(row, dict):
+        return row
+    return frame_sentences(frame_fields(row, keys, LABEL), ("guid", "identity"), LABEL)
+
+
 def _output(data) -> None:
-    emit(data)
+    emit(_mark(data))
 
 
 # ---------------------------------------------------------------------------

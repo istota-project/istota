@@ -147,11 +147,12 @@ def _render_source(gs: GatheredSource) -> str:
     if gs.provenance:
         header += f" ({gs.provenance})"
     header += " ---"
+    notes: list[str] = []
     content: list[str] = []
     if gs.kind == "email":
-        content.append(_EMAIL_DISCRIMINATION_NOTE)
+        notes.append(_EMAIL_DISCRIMINATION_NOTE)
     if any(item.get("section") for item in gs.items):
-        content.append(_TODO_SECTION_NOTE)
+        notes.append(_TODO_SECTION_NOTE)
     current_section: str | None = None
     if gs.text.strip():
         content.append(gs.text.strip())
@@ -183,7 +184,7 @@ def _render_source(gs: GatheredSource) -> str:
     if gs.untrusted and content:
         from istota.lib.untrusted import frame_untrusted
         content = [frame_untrusted("\n".join(content), "CONTENT")]
-    return "\n".join([header, *content])
+    return "\n".join([header, *notes, *content])
 
 
 def _default_directive(block: BriefingBlock) -> str:

@@ -54,9 +54,10 @@ from istota.skills._credref import (
     CARD, OTP_PAIR, PAIR, RECOVERY_PAIR, RECOVERY_FILL, CardSecret, CredentialPair, OtpPair, RecoveryTarget, credential_ref,
 )
 from istota.skills._hostpath import WRITE, host_path
-from istota.lib.untrusted import frame_untrusted
+from istota.lib.untrusted import frame_fields, frame_sentences, frame_untrusted
 
 DEFAULT_API_URL = "http://localhost:9223"
+PAGE_LABEL = "WEB CONTENT"
 # Where a screenshot lands with no `--output`: `screenshots/` under the task's
 # own per-user temp directory. A subdirectory rather than the temp dir itself,
 # so a run of captures stays legible beside the deferred-op files and the
@@ -2309,6 +2310,49 @@ def _isolated_refusal(raw) -> str | None:
     return None
 
 
+def _mark_call_log(row, key):
+    """The browser's own message is its first line. The log below it quotes the page's HTML."""
+    first, line_end, log = str(row.get(key) or "").partition("\n")
+    return {**row, key: f"{first}\n{frame_untrusted(log, PAGE_LABEL)}"} if line_end else row
+
+
+def _mark_element(element, keys):
+    element = frame_sentences(element, ("id", "name", "type", "data-link-name"), PAGE_LABEL)
+    return frame_fields(element, keys, PAGE_LABEL)
+
+
+def _mark_page_text(data):
+    """The finished answer with what the page wrote marked as somebody else's text.
+
+    Last, because the credential scrub, the link parser and the session lookups
+    work on the values as they came. An address and a class stay bare.
+    """
+    if not isinstance(data, dict):
+        return data
+
+    def rows(name, mark):
+        if isinstance(data.get(name), list):
+            data[name] = [mark(row) if isinstance(row, dict) else row for row in data[name]]
+
+    def action(row):
+        row = _mark_call_log(row, "detail")
+        element = row.get("element")
+        if not isinstance(element, dict):
+            return row
+        return {**row, "element": _mark_element(element, ("text",))}
+
+    data = _mark_call_log(data, "error")
+    data = frame_fields(data, ("title", "text", "markdown"), PAGE_LABEL)
+    rows("links", lambda row: frame_fields(row, ("text",), PAGE_LABEL))
+    rows("elements", lambda row: _mark_element(row, ("text", "html", "alt", "value")))
+    rows("actions", action)
+    return data
+
+
+def _marked(command):
+    return lambda args: _mark_page_text(command(args))
+
+
 def main(argv=None):
     parser = build_parser()
     if browser_profile() == ISOLATED_PROFILE:
@@ -2324,12 +2368,12 @@ def main(argv=None):
         parser.error("--fill-card requires --purchase")
 
     commands = {
-        "get": cmd_get,
-        "render": cmd_render,
+        "get": _marked(cmd_get),
+        "render": _marked(cmd_render),
         "screenshot": cmd_screenshot,
-        "extract": cmd_extract,
-        "interact": cmd_interact,
-        "links": cmd_links,
+        "extract": _marked(cmd_extract),
+        "interact": _marked(cmd_interact),
+        "links": _marked(cmd_links),
         "exits": cmd_exits,
         "challenge": cmd_challenge,
         "close": cmd_close,

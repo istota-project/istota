@@ -16,8 +16,9 @@ A guest's message and a correspondent's mail are outside text, and the user's gr
 credentials say nothing for a turn somebody else wrote.
 
 Outside text gives its URLs. It is a web result, the page of a `browse` command, and what
-a skill command fenced, as the proxy that ran it reports (`Origins.skill_printed`). A fence in
-any other result gives none, since a program of the model's can print one.
+a skill command fenced, as the proxy that ran it reports (`Origins.skill_printed`); `feeds`
+and `bookmarks` give all that is in their rows. A fence in any other result gives none, since a program
+of the model's can print one.
 
 Not thread-safe: `checkpoint.Checkpoint` holds its lock around every call. Nothing here
 is written anywhere, except the kinds in `kinds`, which come from a closed list.
@@ -57,8 +58,8 @@ WEB_TOOLS = frozenset({"WebFetch", "WebSearch"})
 #: The fence labels a row may name. A command can print any label it likes, so a label
 #: that is not one of ours is `_OTHER_KIND` and never its own text.
 FENCE_KINDS = frozenset({
-    "assignment inbox", "assignment notice", "calendar feed", "contact", "content",
-    "email content", "group briefing edition", "group memory", "group value",
+    "assignment inbox", "assignment notice", "bookmark content", "calendar feed", "contact",
+    "content", "email content", "feed content", "group briefing edition", "group memory", "group value",
     "guest message", "image text", "job precheck output", "mail sender",
     "nextcloud content", "note about a mail", "parent room transcript", "pinned files",
     "purchase description", "quoted message", "relay context", "room name", "room notes",
@@ -349,13 +350,18 @@ class Origins:
         self._read(whole, CONTENT, given=None)
         self._keep(text)
 
-    def skill_printed(self, stdout: str) -> None:
+    def skill_printed(self, stdout: str, *, every_url: bool = False) -> None:
         """The output of a skill command, from the proxy that ran it and before its caller
         has it. What it fenced is outside text. Its arguments were `called` before it ran,
         as they may hold a URL that the shell put together, and that the skill, or the page
-        it opens, only repeats."""
-        for _label, body in split_fences(_unescaped(stdout[:_MAX_SCAN_CHARS]))[1]:
-            self._read(body, CONTENT, given=True)
+        it opens, only repeats. `every_url` is for a skill that prints what the user saved:
+        its rows are outside text in every field."""
+        rows, others = _printed(stdout)
+        for text in rows if every_url else ():
+            self._read(_unescaped(text), CONTENT, given=True)
+        for text in others if every_url else itertools.chain(rows, others):
+            for _label, body in split_fences(_unescaped(text))[1]:
+                self._read(body, CONTENT, given=True)
 
     def read_kind(self, label: str) -> None:
         kind = label.strip().lower()
@@ -506,6 +512,28 @@ def _strings(value: object) -> Iterator[str]:
             waiting.extend(item.values())
         elif isinstance(item, (list, tuple)):
             waiting.extend(item)
+
+
+def _printed(stdout: str) -> tuple[list[str], list[str]]:
+    """The texts of a command's answer: those in its rows, and those beside them, which
+    may repeat an argument in other words, as an error does.
+
+    Decoded, so that an argument it repeats is read as `Origins.called` read it. In the
+    JSON it has one more level of escapes, and a URL could end at another place.
+    """
+    try:
+        answer = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return [], [stdout[:_MAX_SCAN_CHARS]]
+    fields = answer.values() if isinstance(answer, dict) else [answer]
+    rows: list[str] = []
+    others: list[str] = []
+    left = _MAX_SCAN_CHARS
+    for field in fields:
+        for text in _strings(field):
+            (others if isinstance(field, str) else rows).append(text[:left])
+            left = max(0, left - len(text))
+    return rows, others
 
 
 # --- what the database knows about a task ------------------------------------

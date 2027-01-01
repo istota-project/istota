@@ -45,7 +45,7 @@ from istota.outbound import recipients
 from istota.outbound.client import OutboundRefused
 from istota.sandbox import guarded_http, net_guard
 from istota.sandbox.net_guard import resolve_host
-from istota.lib.untrusted import frame_untrusted
+from istota.lib.untrusted import frame_tree, frame_untrusted
 
 from .sites import SiteError, check_bound
 
@@ -422,23 +422,14 @@ def selectors(values) -> list:
 
 
 def fence_tree(value, *, keep: frozenset[str] = frozenset()):
-    """Every string in a JSON value fenced; keys never, and values under `keep` not.
+    """`frame_tree` with the WordPress markers.
 
     For content whose shape the skill does not know field by field: ACF values,
     registered meta, site settings, a generic route's body. Keys are field
     names the model has to echo back exactly, so they stay bare, and so does a
     value under a key in `keep` (``acf_fc_layout`` names a layout, a selector).
     """
-    if isinstance(value, str):
-        return fence(value)
-    if isinstance(value, list):
-        return [fence_tree(item, keep=keep) for item in value]
-    if isinstance(value, dict):
-        return {
-            key: (item if key in keep and isinstance(item, str) else fence_tree(item, keep=keep))
-            for key, item in value.items()
-        }
-    return value
+    return frame_tree(value, LABEL, keep=keep)
 
 
 def fence_keys(value, keys: frozenset[str]):
