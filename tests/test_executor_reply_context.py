@@ -67,6 +67,35 @@ class TestForceInclude:
         assert history[0].result == "the long answer"
         assert history[0].prompt == "the long question"
 
+    @pytest.mark.parametrize("cited_by", ("message", "talk"))
+    @pytest.mark.parametrize("days, whole", ((6, True), (8, False)))
+    def test_a_parent_past_its_retention_leaves_the_snapshot_alone(
+        self, tmp_path, conn, cited_by, days, whole,
+    ):
+        """A traffic finding keeps its tasks for longer, and such a turn can hold what a
+        hostile page made the bot say."""
+        from istota.executor import _detect_notification_reply, _ensure_reply_parent_in_history
+
+        db_path = conn.execute("PRAGMA database_list").fetchone()["file"]
+        config = _config(tmp_path, db_path)
+        config.scheduler.task_retention_days = 7
+        parent = _completed(conn, "the long question", "the long answer", talk_message_id=777)
+        conn.execute(
+            "UPDATE tasks SET source_type = 'scheduled', completed_at = datetime('now', ?) WHERE id = ?",
+            (f"-{days} days", parent))
+        msg_id = db.add_message(
+            conn, "room1", role="assistant", body="the long answer",
+            origin_surface="web", task_id=parent,
+        )
+        cited = {"reply_to_message_id": msg_id} if cited_by == "message" else {"reply_to_talk_id": 777}
+        task = db.Task(
+            id=parent + 500, user_id="alice", prompt="no, the second one",
+            source_type="web", conversation_token="room1", status="running", **cited,
+        )
+        history, _ = _ensure_reply_parent_in_history(task, [], config, conn)
+        assert [turn.id for turn in history] == ([parent] if whole else [])
+        assert (_detect_notification_reply(task, config, conn) is not None) is whole
+
     def test_canonical_id_never_resolves_through_the_talk_column(
         self, tmp_path, conn,
     ):

@@ -13782,12 +13782,14 @@ def get_reply_parent_task(
     conn: sqlite3.Connection,
     conversation_token: str,
     reply_to_talk_id: int,
+    retention_days: int | None = None,
 ) -> Task | None:
     """
     Find the task whose Talk message matches the replied-to ID.
 
     Checks both talk_message_id (user's message) and talk_response_id (bot's response)
-    to find the conversation exchange being replied to.
+    to find the conversation exchange being replied to. One past ``retention_days``
+    counts as gone (`within_retention_sql`).
     """
     cursor = conn.execute(
         f"""
@@ -13798,10 +13800,11 @@ def get_reply_parent_task(
         AND ((status = 'completed' AND result IS NOT NULL)
              OR {_unapproved_sql(conn, conversation_token, "tasks")})
         AND {TURN_KEPT_SQL}
+        AND {within_retention_sql()}
         ORDER BY created_at DESC
         LIMIT 1
         """,
-        (conversation_token, reply_to_talk_id, reply_to_talk_id),
+        (conversation_token, reply_to_talk_id, reply_to_talk_id, retention_days),
     )
     row = cursor.fetchone()
     if not row:
@@ -13813,6 +13816,7 @@ def get_reply_parent_task_by_message_id(
     conn: sqlite3.Connection,
     conversation_token: str,
     reply_to_message_id: int,
+    retention_days: int | None = None,
 ) -> Task | None:
     """The task behind a cited canonical message, or None: a completed one, or
     one that ended on an answer asking for approval.
@@ -13826,7 +13830,8 @@ def get_reply_parent_task_by_message_id(
 
     Returns None for the three cases that correctly fall through to the stored
     snapshot alone: a `role='system'` row (no task), a turn whose task retention
-    deleted, and any other turn that failed, was cancelled, or is still running.
+    deleted, or would have if no traffic finding kept it (``retention_days``), and
+    any other turn that failed, was cancelled, or is still running.
     """
     row = conn.execute(
         f"""
@@ -13840,8 +13845,9 @@ def get_reply_parent_task_by_message_id(
         AND ((status = 'completed' AND result IS NOT NULL)
              OR {_unapproved_sql(conn, conversation_token, "tasks")})
         AND {TURN_KEPT_SQL}
+        AND {within_retention_sql()}
         """,
-        (reply_to_message_id, conversation_token, conversation_token),
+        (reply_to_message_id, conversation_token, conversation_token, retention_days),
     ).fetchone()
     return _row_to_task(row) if row else None
 
