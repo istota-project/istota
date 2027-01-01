@@ -6,7 +6,7 @@ import logging
 import os
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -169,10 +169,12 @@ def _address(url) -> tuple[str, str, int] | None:
         return None
     web = _WEB_SCHEME.match(url)
     scheme, rest = (web[1].lower(), url[web.end():]) if web else ("https", url.lstrip("/\\"))
+    # A backslash is a slash there, up to the query.
+    path = re.match(r"[^?#]*", rest)[0]
+    rest = path.replace("\\", "/") + rest[len(path):]
     try:
-        # A backslash ends the host there, as a slash does.
-        parts = urlsplit(f"{scheme}://" + rest.replace("\\", "/"))
-        host, port = parts.hostname or "", parts.port
+        parts = urlsplit(f"{scheme}://{rest}")
+        host, port = unquote(parts.hostname or ""), parts.port
         # Chrome answers with this spelling, and a host is one row.
         host = host if host.isascii() else host.encode("idna").decode("ascii")
     except ValueError:

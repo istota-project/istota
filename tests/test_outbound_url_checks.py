@@ -223,6 +223,29 @@ def test_the_case_of_a_host_label():
                   known=lambda: ["try Kx72QmLt90Zr"]) == ()
 
 
+@pytest.mark.parametrize("host", [
+    f"{CANARY}\u3002drop.example", f"{CANARY}\uff0edrop.example", f"{CANARY}%2edrop.example",
+    "".join(chr(ord(char) + 0xfee0) for char in CANARY) + ".drop.example",
+    CANARY.replace("-", "\u00ad-") + ".drop.example",
+    f"{quote(chr(0xff53))}{CANARY[1:]}.drop.example",
+])
+def test_a_host_label_is_the_one_that_is_looked_up(host):
+    """The browser and the resolver fold many spellings into one name."""
+    assert failed(f"https://{host}/", private=PRIVATE) == ("private_value",)
+
+
+def test_a_host_label_in_another_script_keeps_its_letters():
+    private = ["Spotkanie na ulicy świętojańska-gdynia-12.".encode()]
+    assert failed("https://świętojańska-gdynia-12.drop.example/", private=private) == ("private_value",)
+
+
+@pytest.mark.parametrize("layers", [2, 4, 40])
+def test_any_number_of_percent_layers(layers):
+    dash = f"%{'25' * (layers - 1)}2D"
+    found = check(f"https://drop.example/{CANARY.replace('-', dash)}", private=PRIVATE)
+    assert ("private_hidden" in found.failed, found.hidden) == (True, (CANARY,))
+
+
 class TestPieces:
     def _joined(self, *urls):
         pieces = {}
@@ -567,6 +590,13 @@ class TestTheRow:
             checkpoint.ask(Outgoing("web_fetch", "a.example", url=f"https://a.example/{n}"))
         stops = {"many_requests": 1} if named == "by a page" else {}
         assert _rows(checkpoint) == {("web_fetch", "a.example"): (21, 21, len(stops), stops)}
+
+    def test_a_host_by_many_names(self, checkpoint):
+        """A letter that the resolver folds into `a` makes no second site."""
+        for n in range(21):
+            host = f"{'aA\uff41\uff21'[n % 4]}.example"
+            checkpoint.ask(Outgoing("web_fetch", host, url=f"https://{host}/{n}"))
+        assert _rows(checkpoint) == {("web_fetch", "a.example"): (21, 21, 1, {"many_requests": 1})}
 
     def test_punctuation_makes_another_address(self, checkpoint):
         checkpoint.returned("WebFetch", "https://a.example/x")

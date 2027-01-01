@@ -4494,8 +4494,11 @@ class TestTheOutboundCheckpoint:
         ("//shop.example/a", ("https://shop.example/a", "shop.example", 443)),
         ("/\\shop.example/a", ("https://shop.example/a", "shop.example", 443)),
         ("https://żółw.example/", ("https://żółw.example/", "xn--w-uga1v8h.example", 443)),
-        # Chrome ends the host at the backslash, `urlsplit` at the `@`.
-        ("https://drop.example\\@shop.example/", ("https://drop.example\\@shop.example/", "drop.example", 443)),
+        # Chrome ends the host at the backslash, `urlsplit` at the `@`. Past the path it
+        # sends one as it is.
+        ("https://drop.example\\@shop.example/", ("https://drop.example/@shop.example/", "drop.example", 443)),
+        ("https://shop.example\\a\\b?c=\\d#\\e", ("https://shop.example/a/b?c=\\d#\\e", "shop.example", 443)),
+        ("https://shop%2Eexample/a%2Eb", ("https://shop%2Eexample/a%2Eb", "shop.example", 443)),
         ("file:///etc/hosts", None),
         ("chrome-error://chromewebdata/", None),
         ("", None),

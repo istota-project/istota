@@ -27,6 +27,7 @@ import re
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from encodings import idna
 from typing import Any, NamedTuple
 from urllib.parse import unquote, urlsplit
 
@@ -61,6 +62,8 @@ MAX_POSITIONS = 250
 MAX_JOINS = 100
 
 _PERCENT_LAYERS = 3
+#: A percent sign, however often it was itself encoded.
+_NESTED_PERCENT = re.compile(r"%(?:25)+")
 _TWO_LAYERS = re.compile(r"%25[0-9a-fA-F]{2}")
 #: A return address inside a link has a few characters in two layers.
 _MAX_TWO_LAYERS = 10
@@ -175,8 +178,24 @@ def _taken_apart(url: str) -> tuple[list[str], list[str], str, str, str]:
         return [], [], "", "", url
     # `hostname` is lowercase, which would lose what a label spells.
     user, _, host = parts.netloc.rpartition("@")
-    labels = [] if ":" in address else host.partition(":")[0].strip(".").split(".")
+    labels = [] if ":" in address else _labels(host.partition(":")[0])
     return labels, parts.path.split("/"), parts.query, parts.fragment, user
+
+
+def _labels(host: str) -> list[str]:
+    """The labels of ``host`` as they are looked up. The browser undoes one layer of percent
+    encoding in a name, and it and the resolver fold other scripts' dots, letters and dashes."""
+    name = unquote(host)
+    # No host has a percent sign left, so what was coded twice stays as it is written.
+    labels = idna.dots.sub(".", host if "%" in name else name).strip(".").split(".")
+    return [label if label.isascii() else _folded(label) for label in labels]
+
+
+def _folded(label: str) -> str:
+    try:
+        return idna.nameprep(label)
+    except UnicodeError:
+        return label
 
 
 def _in_fragment(fragment: str) -> list[str]:
@@ -194,7 +213,7 @@ def _unquoted(text: str) -> str:
     for _ in range(_PERCENT_LAYERS):
         if "%" not in text:
             break
-        text = unquote(text)
+        text = unquote(_NESTED_PERCENT.sub("%", text))
     return text
 
 

@@ -30,7 +30,7 @@ from istota import db
 from istota.outbound import client, origin, recipients, rules, store, url_checks
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
-from istota.sandbox.net_guard import is_own_host, normal_host
+from istota.sandbox.net_guard import is_own_host, resolved_name
 from istota.sandbox.unix_server import UnixSocketServer
 from istota.webui.origin import own_hosts
 
@@ -228,7 +228,7 @@ class Checkpoint:
         """Mark the path if this answer is from a host nobody asked about. The caller
         holds the lock."""
         found = _FETCHED_HOST.match(text, len(_FETCHED))
-        if found is None or normal_host(urlsplit(found[0]).hostname) not in self._fetched:
+        if found is None or resolved_name(urlsplit(found[0]).hostname) not in self._fetched:
             self._row("web_fetch", store.ANY, store.NOTE_INCOMPLETE)
 
     def _observe(self, note: Callable[[origin.Origins], None]) -> None:
@@ -326,7 +326,7 @@ class Checkpoint:
         """How many different URLs went to this host, this one included. Counted before
         the verdict, so that calls side by side see each other. A redirect is no choice
         of the task's. The caller holds the lock."""
-        host = normal_host(out.destination)
+        host = resolved_name(out.destination)
         if out.path == "web_fetch":
             self._fetched.add(host)
         if not out.url or out.redirect:
@@ -428,7 +428,7 @@ def _written(path: str, destination: str, port: int) -> str:
     if path in ("mail", "share"):
         name = destination.strip().lower()
     else:
-        name = normal_host(destination)
+        name = resolved_name(destination)
         if port != 443:
             name = f"[{name}]:{port}" if ":" in name else f"{name}:{port}"
     if not name:
@@ -441,7 +441,7 @@ def _host(path: str, destination: str) -> str:
     of a share its recipient."""
     if path == "share":
         return destination.strip().lower()
-    return normal_host(destination.rpartition("@")[2] if path == "mail" else destination)
+    return resolved_name(destination.rpartition("@")[2] if path == "mail" else destination)
 
 
 def _checked(message: dict[str, Any], fields: dict[str, type]) -> dict[str, Any]:
