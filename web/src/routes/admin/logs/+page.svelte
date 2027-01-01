@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { X } from '@lucide/svelte';
+  import { ArrowUpRight, X } from '@lucide/svelte';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { page } from '$app/state';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
@@ -25,6 +25,7 @@
     LogPane,
   } from '@minot/ui';
   import { mergeRecords, trimBuffer } from '$lib/admin/logRecords';
+  import { taskPage } from '$lib/admin/traffic';
   import { notifyError } from '@minot/ui/stores/notices';
   import { latest } from '@minot/ui/ui/latest';
   import {
@@ -493,6 +494,12 @@
               >
                 task {record.task_id}
               </button>
+              <a
+                class="log-open"
+                href={taskPage(record.task_id, 'logs')}
+                title="Open this task"
+                aria-label="Open task {record.task_id}"><Icon icon={ArrowUpRight} size="xs" /></a
+              >
               {#if record.user_id}<span class="log-user">{record.user_id}</span>{/if}
             {:else if record.logger}
               {record.logger}
@@ -644,6 +651,14 @@
 
   .log-task:hover {
     text-decoration: underline;
+  }
+
+  .log-open {
+    color: var(--text-dim);
+  }
+
+  .log-open:hover {
+    color: var(--link);
   }
 
   .log-user {

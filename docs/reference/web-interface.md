@@ -117,6 +117,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/admin/languages` | Languages | Admins |
 | `/admin/browsers` | Browsers | Admins |
 | `/admin/logs` | Logs | Admins |
+| `/admin/tasks` | [One task](#one-task), opened from Logs or Network access | Admins |
 | `/login` | Sign-in | Signed out |
 | `/auth/sign-in-code` | Enter an emailed code | Signed out |
 | `/auth/reset` | Ask for a password link | Signed out |
@@ -221,9 +222,21 @@ Changing your password and "Sign out everywhere" end every session, also the one
 | Connections | Whether WhatsApp, Google and other services are set up. Google's card has the callback address and the allowed access. It does not test the credentials |
 | Languages | [Translations](languages.md) |
 | Browsers | Running browsers of users. View shows and controls one, after the admin gives their password or a mailed code. "View only" takes no input. It closes after an hour, or when the admin's rights change. [A proxy of your own](../how-to/operate/set-up-ingress-and-tls.md#behind-a-reverse-proxy) has to pass WebSockets |
-| Logs | The service's log and those of tasks, which hold parts of requests and answers |
+| Logs | The service's log and those of tasks, which hold parts of requests and answers. The arrow beside a task number opens [the task](#one-task) |
 
 "Last active" in the list of users counts only what they did themselves, not their jobs and briefings. A cost is shown only where money was charged.
+
+### One task
+
+The page of one task shows the user it ran for, what started it, its times and its model, each step it took, and its answer. It is read-only, and opens from the arrow beside a task number in Logs or from a task number in Network access.
+
+| Not shown | Why |
+|---|---|
+| The question a task asks its user for approval, and an answer that can quote it | It is the user's. The page says only that approval was asked for |
+| Notes the user sent while it ran | They are the user's |
+| The steps and output of a job that runs a command | No steps are recorded, and the output is the user's |
+| A task in a group's room | Only to admins outside the group |
+| A task that ended more than `[scheduler] task_retention_days` ago | It is deleted |
 
 ## A user's settings
 

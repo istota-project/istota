@@ -403,9 +403,9 @@ describe('traffic', () => {
     expect(table).toHaveTextContent(/Named by\s*What it read/);
     expect(table).toHaveTextContent(/Sent\s*1\.3 MB/);
     expect(table).toHaveTextContent(/Limit\s*4 KB, after 2 KB for each contact/);
-    expect(within(table).getByRole('link', { name: 'Log of task 790' })).toHaveAttribute(
+    expect(within(table).getByRole('link', { name: 'Task 790' })).toHaveAttribute(
       'href',
-      expect.stringContaining('/admin/logs/?source=tasks&task=790'),
+      expect.stringContaining('/admin/tasks/?task=790&from=network'),
     );
   });
 
@@ -523,7 +523,7 @@ describe('traffic', () => {
     expect(table).toHaveTextContent(/Checks failed\s*Encoded data 5/);
     expect(table).toHaveTextContent(/Had read\s*Email content/);
     expect(table).toHaveTextContent('The newest 1 of 34.');
-    expect(within(table).getByRole('link', { name: 'Log of task 812' })).toBeInTheDocument();
+    expect(within(table).getByRole('link', { name: 'Task 812' })).toBeInTheDocument();
   });
 
   it('sorts by the flagged contacts', async () => {

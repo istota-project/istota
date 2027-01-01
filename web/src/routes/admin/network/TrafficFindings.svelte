@@ -14,7 +14,7 @@
     findingDestination,
     pathLabel,
     ruleLabel,
-    taskLog,
+    taskPage,
   } from '$lib/admin/traffic';
   import { getCurrentUser } from '$lib/userContext';
   import {
@@ -240,7 +240,7 @@
       <dt>{finding.task_ids.length === 1 ? 'Task' : 'Tasks, the newest first'}</dt>
       <dd class="tasks">
         {#each finding.task_ids as id (id)}
-          <a class="num" href={taskLog(id)} aria-label="Log of task {id}">#{id}</a>
+          <a class="num" href={taskPage(id, 'network')} aria-label="Task {id}">#{id}</a>
         {/each}
       </dd>
     </div>
