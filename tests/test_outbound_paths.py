@@ -494,8 +494,8 @@ class TestTheSharingGuard:
         assert found == SAYS_IF_PUBLIC, (
             "a verb that passes `public=` can keep a write out of the record. Pass it only "
             "where the result is not public, test both answers, and name the function here")
-        for function in (client.WordPressClient.request, generic.run_ability):
-            assert inspect.signature(function).parameters["public"].default is True
+        for function, default in ((client.WordPressClient.request, None), (generic.run_ability, True)):
+            assert inspect.signature(function).parameters["public"].default is default
         assert client._GIVES_NOTHING == {"GET", "HEAD", "OPTIONS", "DELETE"}
 
     def test_control_a_verb_that_says_it_is_not_public(self):

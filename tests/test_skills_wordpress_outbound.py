@@ -1,7 +1,7 @@
 """Which WordPress writes the outbound checkpoint hears of, and what it may stop.
 
 Every write goes through `WordPressClient.request`, which asks unless the verb says that
-its result is not public. Driven through `main` with the fake site of
+its result is not public, or is a delete. Driven through `main` with the fake site of
 `tests/test_skills_wordpress.py` and a real checkpoint.
 """
 
@@ -15,6 +15,7 @@ from istota.skills.wordpress.common import reaches_readers
 from tests import test_skills_wordpress as base
 from tests.support.share_attempt import share_attempt
 from tests.test_skills_wordpress import HOST, Posts, run
+from tests.test_skills_wordpress_admin import ability
 from tests.test_skills_wordpress_connector import Connector
 from tests.test_skills_wordpress_fields import Fields, edit
 from tests.test_skills_wordpress_media import UPDATE_SCHEMA, Media, own, writes
@@ -112,7 +113,7 @@ class TestTheOtherVerbs:
         })
         for argv in (
             ["users", "create", "--username", "anna", "--email", "anna@example.org", "--role", "author"],
-            ["users", "update", "--id", "7", "--email", "anna.berg@example.org"],
+            ["users", "update", "--id", "7", "--email", "anna.berg@example.org", "--role", "editor"],
             ["plugins", "install", "--slug", "garden"],
             ["plugins", "activate", "--plugin", "garden/garden"],
         ):
@@ -120,6 +121,28 @@ class TestTheOtherVerbs:
             assert code == 0, out
         assert len(writes(env.site)) == 4
         assert attempt.rows() == {}
+
+    def test_the_name_of_an_author_stands_on_the_site(self, env, attempt, capsys):
+        account = {"id": 7, "username": "anna", "name": "Anna", "roles": ["author"]}
+        env.site.routes.update({
+            ("GET", "/wp-json/wp/v2/users/7"): account, ("POST", "/wp-json/wp/v2/users/7"): account})
+        code, out = run(["users", "update", "--id", "7", "--name", "Anna Berg", "--confirmed"], capsys)
+        assert code == 0, out
+        assert attempt.rows() == published(1)
+
+    @pytest.mark.parametrize("notes,method,times", [
+        ({}, "POST", 1),
+        ({"destructive": True}, "POST", 1),
+        # The site chooses the method by what it says of the ability, so the method tells nothing.
+        ({"destructive": True, "idempotent": True}, "DELETE", 1),
+        ({"readonly": True}, "GET", 0),
+    ])
+    def test_an_ability_asks_unless_it_only_reads(self, env, attempt, capsys, notes, method, times):
+        calls = ability(env, **notes)
+        code, out = run(["abilities", "run", "acme/do-thing", "--confirmed"], capsys)
+        assert code == 0, out
+        assert [call.method for call in calls] == [method]
+        assert attempt.rows() == published(times)
 
     @pytest.mark.parametrize("method,times", [("POST", 1), ("PUT", 1), ("PATCH", 1), ("DELETE", 0), ("GET", 0)])
     def test_a_raw_route(self, env, attempt, capsys, method, times):

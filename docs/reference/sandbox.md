@@ -323,7 +323,7 @@ These are recorded as shares, with who received them:
 | A new public Talk conversation | Public |
 | A file, folder or move into [a folder from another server](sharing.md#folders) | The account that owns the folder |
 | `ntfy send` to another topic than the user's own | The topic |
-| A change to a WordPress site that its readers can see, and every upload | Public |
+| A change to a WordPress site that its readers can see, every upload, and `abilities run` with an ability that the site does not mark as read-only | Public |
 | Access to a Drive file or to a whole Google calendar | The mail address, the organisation, or Public |
 | Guests of an event in Google Calendar | Each mail address |
 | A message in Google Chat, and a new member of a space there | The space, or the mail address |

@@ -200,7 +200,7 @@ Where each path asks:
     - Nextcloud: `nextcloud.shares.ask_recipient`, in front of both functions that POST a share, and `_post_into` and `cmd_talk_create` in the skill. Posts into a conversation are cleared, because their readers were checked.
     - A folder from another server: `skills/shares._open(write=True)`, about its owner. That the user accepted the folder clears nothing, since its owner is who would plant an instruction. The folder's name and the owner's display name are not passed on as names the user may have said, because the owner chooses them.
     - ntfy: `cmd_send`, for a topic that is not the user's own.
-    - WordPress: `WordPressClient.request`, for every write unless the verb passes `public=False`.
+    - WordPress: `WordPressClient.request`, for every write but a DELETE, unless the verb passes `public=`. `run_ability` asks for each ability that the site does not mark as readonly, whatever its method, since the site's own notes choose that.
     - Google Workspace: `google_workspace/recipients.py` reads the recipients out of the arguments, directly before `gws` replaces the process.
     - What a person releases: `checkpoint.may_share`, in `private_replies.deliver_request`, `relays.deliver_question` and `webui/app.relic_share_answer`. Its caller holds no write transaction. It asks for a new delivery only, never for the recovery of a stale claim.
 - **Skill commands.** `istota.skills` installs a Python audit hook that asks at each name lookup, once for each host and process. After a refusal, every error envelope of the command has the reason `outbound_refused`. A skill plugin gets no socket and is not covered.

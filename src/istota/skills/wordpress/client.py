@@ -218,7 +218,7 @@ class WordPressClient:
         headers: dict | None = None,
         timeout: float | None = None,
         definite_codes: frozenset[str] = frozenset(),
-        public: bool = True,
+        public: bool | None = None,
     ) -> tuple[object, httpx.Headers]:
         """One call to ``{base}/wp-json/{route}``: ``(parsed JSON, headers)``.
 
@@ -228,8 +228,8 @@ class WordPressClient:
         that is not idempotent, mean nothing was stored, because the server
         answers them before it writes (``rest_upload_sideload_error``). Such an
         answer is a refusal rather than ``outcome_unknown``.
-        `public` is whether a write reaches the site's readers; see the module's
-        docstring.
+        `public` is whether the call changes what the site's readers see; see the
+        module's docstring. Left out, every method that writes does, but for DELETE.
         """
         method = method.upper()
         if idempotent is None:
@@ -239,7 +239,9 @@ class WordPressClient:
             check_bound(url, self._bound)
         except SiteError as exc:
             raise WordPressError(str(exc), exc.reason) from None
-        if public and method not in _GIVES_NOTHING:
+        if public is None:
+            public = method not in _GIVES_NOTHING
+        if public:
             self._ask_to_publish()
         parts = urlsplit(url)
         host = parts.hostname or ""

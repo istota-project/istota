@@ -217,8 +217,9 @@ def cmd_users_update(args) -> dict:
     shown_id = current.get("id") if isinstance(current.get("id"), int) else ident
     label = f"user #{shown_id} {fence(current.get('name'))}".rstrip()
     gate(args, ctx, [f"update {label}: {'; '.join(changes)}"])
+    # Of these, only the name stands on the site, beside what the user wrote.
     user, _ = ctx.client.request("POST", f"wp/v2/users/{ident}", json=body, base=ctx.base,
-                                 idempotent=True, public=False)
+                                 idempotent=True, public=args.name is not None)
     if not isinstance(user, dict):
         raise WordPressError("The site answered with something that is not a user.",
                              "bad_response")
