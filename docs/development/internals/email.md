@@ -20,6 +20,7 @@ Tasks are created inside the poll's own transaction, together with the ledger ro
 | `thread_room`, `plus_address`, `sender_match` | Routed to a user by thread, recipient or sender |
 | `room_veto`, `room_off` | The off switch, or mail to a room that is off. Nothing else is recorded |
 | `quiet`, `throttled` | Filed without a task |
+| `auto_reply` | An automatic reply. No task and no question. `thread_id` is set when it is a message in a thread's room |
 | `shared` | Sent to the shared address. No task, and every user can read it |
 | `discarded` | No user found |
 | `alias` | Sent to a live alias: stored, or only counted when its purpose is `discard` |
@@ -33,6 +34,22 @@ Tasks are created inside the poll's own transaction, together with the ledger ro
 A first mail answered without the user's yes has `answered_unknown` set, and the log has one line, `answered unknown sender user=<id> task=<id>`, with no address.
 
 **Order matters.** The sender check runs before the quiet filter and the volume budget, since a quiet sender's mail is still evidence about the mail path. Both run before the hold, because neither leaves a task to hold. The budget is counted from recent tasks in the database, so a restart grants nothing. Over-budget mail is filed and not dropped, which is why this is not in the shared `ingest.py`: that path has no mailbox to leave a message in.
+
+**Automatic replies.** `mail.marks` reads the headers and `mail.ownership.is_automatic_reply` decides. The subject and the text are never looked at, since a person can write "Automatic reply" too.
+
+| Header | Counts |
+|---|---|
+| `Auto-Submitted: auto-replied`, a non-empty `X-Autoreply` or `X-Autorespond`, `Precedence: auto_reply` | Always. `Auto-Submitted: no` overrides the last three |
+| `Auto-Submitted: auto-generated` | Only when the mail answers one that went out from the mailbox, and also has an empty return path or Exchange's `X-MS-Exchange-Generated-Message-Source: Mailbox Rules Agent` |
+| `Precedence: bulk`, `List-Id`, anything else | Never |
+
+`auto-generated` needs the other signs because notifications and help desks use it as well, and Exchange puts the same headers on mail that an inbox rule forwards. A delivery report is never an automatic reply, though mail servers mark it `auto-replied`.
+
+The check runs after everything that takes a mail for another purpose (aliases, signup addresses, answers by mail, calendar replies, the room switch) and after the quiet filter. It runs before the volume budget, which such a mail neither uses nor is stopped by. In an existing thread room, mail that the hold would let through is recorded as a turn without a task (`IncomingMessage.record_only`) and no classifier is asked. Everywhere else, and for a sender the hold would stop, there is only the ledger row, and the mail stays in the mailbox. The row has no `recipients`, so `threads.reply_all` never takes an automatic reply for the newest word on who is on the thread.
+
+Whether a mail answers one that went out is the caller's to say (`sent_here`). The poll looks in `sent_emails`.
+
+`email watch` asks the same function for a job that answers as a correspondent, and its cursor moves past the mail. A job that runs with its owner's context is shown it. Sends from a connected account are not in `sent_emails`. On Gmail, which may replace a Message-ID, the watch searches the sent mail for the first five ids the mail names. On other accounts it knows the ids Istota makes, 32 hex digits at the domain of the account's address, so an answer to a mail the user wrote in another program does not count there. A program that answers without any of these headers is stopped by the volume budget alone.
 
 **The queue.** Inbound mail runs on `email_task_queue`, `background` by default. Mail is the one surface where a stranger can create work, so it does not compete for the slots of a live chat. Briefings and jobs run at a higher priority. The rule of one turn at a time in a room holds on the foreground queue only, so a mail turn and a chat turn in one room can overlap.
 

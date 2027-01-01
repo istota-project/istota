@@ -5222,8 +5222,52 @@ def _watch_is_own(app_config, user_id: str, account: Account):
     return is_own
 
 
-def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
+def _job_answers_mail(app_config, user_id: str, job_id: int) -> bool:
+    """Whether the job answers the watched mail as its correspondent, which is
+    when it goes past automatic replies. One that reads the mailbox as the user
+    is shown those too, since it may be there to read them.
+    """
+    from ... import db
+    with db.get_db(app_config.db_path) as conn:
+        row = conn.execute(
+            "SELECT precheck, send_mail, mail_posture FROM scheduled_jobs "
+            "WHERE id = ? AND user_id = ?", (job_id, user_id),
+        ).fetchone()
+    return row is not None and job_posture.effective(
+        precheck=row["precheck"] or "", send_mail=row["send_mail"] or "",
+        mail_posture=row["mail_posture"] or "",
+    ) == job_posture.CORRESPONDENT
+
+
+# A connected account's sends are in no `sent_emails` row (`_record_sent`), so
+# what went out from it is told by the mailbox or by the id itself.
+
+#: How many of the ids a mail names Gmail is asked about.
+_SENT_LOOKUPS = 5
+_SEARCHABLE_ID = re.compile(r"<([A-Za-z0-9.!#$%&'*+/=?^_`|~@-]+)>")
+
+
+def _sent_from_gmail(token: str, message_ids: list[str], client) -> bool:
+    """Gmail may replace the Message-ID of what Istota sends, so it is asked."""
+    from ...mail import gmail_api
+    for message_id in message_ids[:_SENT_LOOKUPS]:
+        plain = _SEARCHABLE_ID.fullmatch(message_id)
+        if plain and gmail_api.list_messages(
+            token, q=f"in:sent rfc822msgid:{plain.group(1)}", max_results=1, client=client,
+        ).get("messages"):
+            return True
+    return False
+
+
+def _sent_by_istota_as(address: str, message_ids: list[str]) -> bool:
+    """Whether an id is one `_generate_message_id` makes for a mail from ``address``."""
+    ours = re.compile(r"<[0-9a-f]{32}@" + re.escape(_address_domain(address)) + ">", re.IGNORECASE)
+    return any(ours.fullmatch(message_id) for message_id in message_ids)
+
+
+def _watch_gmail(account: Account, folder: str, cursor, filters, is_own, answers_mail: bool):
     from ...mail import gmail_api, watch
+    from ...mail.ownership import is_automatic_reply
     with gmail_api.new_client() as client, _auth_mail_check() as withheld:
         label_id = _gmail_label_id(account, folder, client)
 
@@ -5237,7 +5281,9 @@ def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
                     return None
                 raise
             email = gmail_full_email(message, token=account.gmail_token, client=client)
-            if withheld(email):
+            if withheld(email) or (answers_mail and is_automatic_reply(
+                email, sent_here=lambda ids: _sent_from_gmail(account.gmail_token, ids, client),
+            )):
                 return None
             email.sender_verified = _gmail_sender_verified(message)
             return email
@@ -5248,10 +5294,11 @@ def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
         )
 
 
-def _watch_imap(account: Account, folder: str, cursor, filters, is_own):
+def _watch_imap(account: Account, folder: str, cursor, filters, is_own, answers_mail: bool):
     from imap_tools import U
 
     from ...mail import watch
+    from ...mail.ownership import is_automatic_reply
     config = account.config
     with imap_session(config) as mailbox, _auth_mail_check() as withheld:
         _select(mailbox, folder, config)
@@ -5294,7 +5341,11 @@ def _watch_imap(account: Account, folder: str, cursor, filters, is_own):
                 build=_msg_to_email,
                 unparsed=lambda _uid: _unreadable_email(uid, seen_by_uid.get(str(uid))),
             )
-            return found[0] if found and not withheld(found[0]) else None
+            if not found or withheld(found[0]) or (answers_mail and is_automatic_reply(
+                found[0], sent_here=lambda ids: _sent_by_istota_as(account.from_address, ids),
+            )):
+                return None
+            return found[0]
 
         return watch.imap_next(
             cursor, uidvalidity=uidvalidity, uidnext=uidnext, account=account.slug,
@@ -5391,10 +5442,11 @@ def cmd_watch(args) -> tuple[dict, int]:
         stored = db.kv_get(conn, user_id, watch.NAMESPACE, watch.cursor_key(job_id, account.slug))
     cursor = stored["value"] if stored else None
     is_own = _watch_is_own(app_config, user_id, account)
+    answers_mail = _job_answers_mail(app_config, user_id, job_id)
     if _is_gmail_account(account):
-        outcome = _watch_gmail(account, folder, cursor, filters, is_own)
+        outcome = _watch_gmail(account, folder, cursor, filters, is_own, answers_mail)
     else:
-        outcome = _watch_imap(account, folder, cursor, filters, is_own)
+        outcome = _watch_imap(account, folder, cursor, filters, is_own, answers_mail)
 
     if outcome.status != "new":
         envelope = {"status": "none", "account": account.slug,

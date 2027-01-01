@@ -109,6 +109,9 @@ class IncomingMessage:
     # The caller reacts to an ack after its commit (ISSUE-655); see
     # `record_inbound`'s parameter of the same name.
     can_react: bool = False
+    # Stored as a turn that no task answers, whatever the speech gate says: an
+    # automatic reply on an email thread.
+    record_only: bool = False
     output_target: str | None = None  # "talk"|"email"|"ntfy"|comma list|None
     model: str | None = None          # !model override (canonical id)
     effort: str | None = None

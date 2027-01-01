@@ -17,6 +17,11 @@ looked at, so mail that quotes a code stays readable.
 **A delivery report** (a bounce, a read receipt) carries the mail it is about, so
 `mail.ownership` places it by that mail. `report`, `null_path` and `reported_id`
 are what it needs: the signs of one, and the Message-ID of the mail returned.
+
+**An automatic reply** (an absence notice, "we got your message") is told by its
+headers alone, never by its subject or text, which a person can write the same.
+`mail.ownership.is_automatic_reply` decides, from `auto_reply` and
+`auto_generated`.
 """
 
 from __future__ import annotations
@@ -44,6 +49,13 @@ _MAX_DEPTH = 3
 _MAX_SOURCE_DEPTH = 10
 _QUERY_IDS = 500
 _SNIFF_BYTES = 65536
+# Responders that predate RFC 3834's `Auto-Submitted`, and some that send both.
+_RESPONDER_HEADERS = ("x-autoreply", "x-autorespond")
+# Exchange's word for mail its mailbox rules sent, absence notices included.
+_EXCHANGE_SOURCE = "x-ms-exchange-generated-message-source"
+_RULES_AGENT = "mailbox rules agent"
+# The value before any parameter or comment, past a leading comment.
+_KEYWORD = re.compile(r"\s*(?:\([^()]*\)\s*)*([^\s;()]+)")
 # The header block some mail servers copy into the text of a plain bounce.
 _ID_LINE = re.compile(r"^[> \t]*message-id:\s*(<[^>\s]+>)", re.IGNORECASE | re.MULTILINE)
 
@@ -63,6 +75,11 @@ class MessageMarks:
     reported_id: str | None = None
     #: A report about delivery itself, not a read receipt.
     undelivered: bool = False
+    #: Says it is an automatic reply.
+    auto_reply: bool = False
+    #: Says only that a program made it, as notifications do, but is sent the way
+    #: a responder sends: with the null return path or by Exchange's rules.
+    auto_generated: bool = False
 
 
 class _Found:
@@ -75,6 +92,9 @@ class _Found:
         self.undelivered = False
         self.reported_id: str | None = None
         self.id_in_text: str | None = None
+        self.auto_submitted: str | None = None
+        self.responder = False
+        self.by_rules_agent = False
 
     def headers(self, headers, *, nested: bool) -> None:
         from istota.mail.ownership import parse_message_ids
@@ -90,6 +110,14 @@ class _Found:
                     self.reported_id = ids[0]
             elif not nested and name == "return-path":
                 self.null_path = self.null_path or str(value).strip() == "<>"
+            elif not nested and name == "auto-submitted":
+                self.auto_submitted = self.auto_submitted or _keyword(value)
+            elif not nested and name in _RESPONDER_HEADERS:
+                self.responder = self.responder or _keyword(value) not in ("", "no")
+            elif not nested and name == "precedence":
+                self.responder = self.responder or _keyword(value) == "auto_reply"
+            elif not nested and name == _EXCHANGE_SOURCE:
+                self.by_rules_agent = str(value).strip().lower() == _RULES_AGENT
 
     def text(self, text: str) -> None:
         match = _ID_LINE.search(text) if self.id_in_text is None else None
@@ -100,7 +128,16 @@ class _Found:
         return MessageMarks(
             self.auth_mail, tuple(dict.fromkeys(self.nested_ids)), self.report,
             self.null_path, self.reported_id or self.id_in_text, self.undelivered,
+            auto_reply=self.auto_submitted == "auto-replied" or (
+                self.responder and self.auto_submitted != "no"),
+            auto_generated=self.auto_submitted == "auto-generated" and (
+                self.null_path or self.by_rules_agent),
         )
+
+
+def _keyword(value) -> str:
+    match = _KEYWORD.match(str(value))
+    return match.group(1).lower() if match else ""
 
 
 def marks_of(message) -> MessageMarks:

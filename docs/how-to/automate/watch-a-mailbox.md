@@ -71,7 +71,7 @@ If nothing happens, open the job's page. It shows the last error. No error and n
 
 ## What the bot has when it answers
 
-Such a job treats the mail like one from a stranger, though the job is yours. It reaches the message it answers, not the rest of your mailbox, and none of your files or memories. With Gmail it also sees its own answers on the thread, and what came from the same address after them if Gmail confirmed the address's domain. It is told when something was left out.
+Such a job treats the mail like one from a stranger, though the job is yours. It passes over [automatic replies](../../reference/messaging/email.md#automatic-replies), such as absence notices. It reaches the message it answers, not the rest of your mailbox, and none of your files or memories. With Gmail it also sees its own answers on the thread, and what came from the same address after them if Gmail confirmed the address's domain. It is told when something was left out.
 
 **A sender's address can be forged.** A message under a forged address still starts the job. With Gmail the bot is told when Gmail could not confirm the sender's domain. That also happens with real mail from a domain that has no DMARC policy, and a confirmed domain does not prove which person there wrote. With other accounts the bot is told nothing. Have answers wait for you where a wrong one would cost you something.
 

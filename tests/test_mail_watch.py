@@ -191,7 +191,7 @@ def gmail(store, channel, monkeypatch):
     monkeypatch.setattr("istota.credentials.google_tokens.access_token_for", access_token_for)
     state = {
         "now": "500", "pages": [{"history": []}], "messages": {},
-        "history_status": None, "status": None,
+        "history_status": None, "status": None, "sent": set(),
     }
     calls: list[httpx.Request] = []
 
@@ -208,6 +208,11 @@ def gmail(store, channel, monkeypatch):
                 {"id": "INBOX", "name": "INBOX", "type": "system"},
                 {"id": "Label_7", "name": "Flat", "type": "user"},
             ]})
+        if path == "messages":
+            # Gmail's search for a sent mail by its Message-ID.
+            sent, _, wanted = request.url.params["q"].partition(" rfc822msgid:")
+            found = sent == "in:sent" and wanted in state["sent"]
+            return httpx.Response(200, json={"messages": [{"id": "18f0"}]} if found else {})
         if path == "history":
             if state["history_status"]:
                 return httpx.Response(state["history_status"], json={})
