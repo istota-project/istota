@@ -23,6 +23,7 @@ import argparse
 import os
 
 from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, limited_refusal
+from istota.lib.untrusted import frame_fields, frame_tree
 from istota.sandbox import service_http
 from istota.sandbox.service_http import path_segment
 from istota.skills._cli import fail, parse_and_resolve, run_skill_cli
@@ -217,6 +218,24 @@ def get_client() -> KarakeepClient:
     )
 
 
+LABEL = "BOOKMARK CONTENT"
+
+#: What stays bare in a whole bookmark: the user's own words, and what Karakeep
+#: wrote. Any other text in it is the page's, a field of a later release included.
+_OURS = frozenset({
+    "note", "name", "attachedBy", "id", "userId", "source", "type", "createdAt", "modifiedAt",
+    "taggingStatus", "summarizationStatus", "crawlStatus", "crawledAt", "datePublished",
+    "dateModified", "url", "sourceUrl", "imageUrl", "favicon", "assetId", "assetType",
+    "contentType", "imageAssetId", "screenshotAssetId", "pdfAssetId", "fullPageArchiveAssetId",
+    "precrawledArchiveAssetId", "videoAssetId", "contentAssetId",
+})
+
+
+def _whole(bm: dict) -> dict:
+    """A bookmark as the API gave it, with the page's text marked."""
+    return {key: value if key in _OURS else frame_tree(value, LABEL, keep=_OURS) for key, value in bm.items()}
+
+
 def format_bookmark(bm: dict) -> dict:
     """Format a raw API bookmark into a concise summary dict."""
     content = bm.get("content", {})
@@ -235,12 +254,12 @@ def format_bookmark(bm: dict) -> dict:
         result["url"] = content.get("url")
     elif content_type == "text":
         result["text"] = content.get("text")
-    return result
+    return frame_fields(result, ("title", "summary", "text"), LABEL)
 
 
 def format_highlight(h: dict) -> dict:
     """Format a raw API highlight into a concise summary dict."""
-    return {
+    return frame_fields({
         "id": h["id"],
         "bookmark_id": h.get("bookmarkId"),
         "text": h.get("text"),
@@ -249,7 +268,7 @@ def format_highlight(h: dict) -> dict:
         "created": h.get("createdAt"),
         "start_offset": h.get("startOffset"),
         "end_offset": h.get("endOffset"),
-    }
+    }, ("text",), LABEL)
 
 
 # --- Command handlers ---
@@ -294,7 +313,7 @@ def cmd_get(args) -> dict:
     bookmark = client.get_bookmark(args.bookmark_id, include_content=args.include_content)
     return {
         "status": "ok",
-        "bookmark": format_bookmark(bookmark) if not args.include_content else bookmark,
+        "bookmark": format_bookmark(bookmark) if not args.include_content else _whole(bookmark),
     }
 
 
@@ -376,7 +395,7 @@ def cmd_list_bookmarks(args) -> dict:
 def cmd_summarize(args) -> dict:
     client = get_client()
     result = client.summarize(args.bookmark_id)
-    return {"status": "ok", **result}
+    return {"status": "ok", **_whole(result)}
 
 
 def cmd_stats(args) -> dict:

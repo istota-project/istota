@@ -60,6 +60,9 @@ MAX_ACCESS_REQUESTS = 5
 #: Their output is what a program of the model's printed, which can print a fence too.
 RUNS_MODEL_PROGRAMS = frozenset({"devbox"})
 
+#: Skills that print the addresses a feed or a bookmark holds, in a bare `url`.
+PRINTS_SAVED_LINKS = frozenset({"feeds", "bookmarks"})
+
 #: What a task is told when it asks for a value only the daemon may read.
 _DAEMON_ONLY_MESSAGES = {
     "otp_not_found": "No OTP secret was found in the selected text.",
@@ -1072,7 +1075,8 @@ class SkillProxy:
                         self.revoke_pid(pid)
                     # Before any answer.
                     if self.checkpoint is not None:
-                        self.checkpoint.skill_printed(output)
+                        self.checkpoint.skill_printed(
+                            output, every_url=skill in PRINTS_SAVED_LINKS)
                 if skill == "code_review":
                     _log_code_review_result(self.task_id, result.stdout, result.returncode)
                 self._send_response(conn, {

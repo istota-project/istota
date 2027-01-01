@@ -101,6 +101,7 @@ class TestRss:
         )
         assert gs.ok is True
         assert gs.items[0]["title"] == "Recent"
+        assert gs.untrusted is True
 
     def test_a_stored_unsafe_entry_link_is_not_passed_on(self, tmp_path):
         """ISSUE-774. A row stored before ingestion checked a scheme can hold
@@ -262,6 +263,7 @@ class TestEmail:
 
         gs = _call_email(email_mod, {"mode": "shared"}, ctx)
         assert gs.ok is True
+        assert gs.untrusted is True
         assert len(gs.items) == 1
         assert gs.items[0]["sender"] == "news@semafor.com"
         assert "Semafor body" in gs.items[0]["body"]
