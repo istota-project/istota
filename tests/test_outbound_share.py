@@ -397,22 +397,32 @@ class TestPublic:
         room = self._room(config, "look at garden.example", *["thanks"] * 10)
         assert _share(config, _task(config, conversation_token=room), PUBLIC, names=names) is None
 
-    def test_a_job_and_an_assignment(self, config):
+    def test_a_job(self, config):
         with db.get_db(config.db_path) as conn:
             job = conn.execute(
                 "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt) "
                 "VALUES (?, 'weekly', '0 9 * * *', 'p')", (USER,)).lastrowid
-            number = assignment_store.insert_assignment(
-                conn, user_id=USER, slug="s", title="Posts", goal="Publish a post for anna",
-                budget={"max_cost_usd": 1, "max_wakes": 1, "per_wake_minutes": 5, "per_wake_turns": 5},
-                dir_relpath="assignments/s")
         fields = {"source_type": "scheduled", "scheduled_job_id": job}
         assert _share(config, _task(config, "Publish the weekly post", **fields), PUBLIC) == "user"
         command = "istota-skill nextcloud share link --path /a"
         assert _share(config, _task(config, "", command=command, **fields), PUBLIC) == "user"
-        wake = _task(config, "wake", source_type="assignment", assignment_id=number)
+
+    @pytest.mark.parametrize("goal,names,public", [
+        ("Publish a post for anna every week", (), "user"),
+        ("Keep garden.example tidy for anna", ("garden.example",), "user"),
+        # Nothing that every charter says asks for it.
+        ("Water the plants for anna", ("garden.example",), None),
+    ])
+    def test_an_assignments_charter(self, config, goal, names, public):
+        """Its goal is why each wake posts. The wake's own prompt is not the user's."""
+        with db.get_db(config.db_path) as conn:
+            number = assignment_store.insert_assignment(
+                conn, user_id=USER, slug="s", title="Garden", goal=goal,
+                budget={"max_cost_usd": 1, "max_wakes": 1, "per_wake_minutes": 5, "per_wake_turns": 5},
+                dir_relpath="assignments/s")
+        wake = _task(config, "publish it", source_type="assignment", assignment_id=number)
         assert _share(config, wake, ANNA) == "user"
-        assert _share(config, wake, PUBLIC) is None, "a charter stands for weeks"
+        assert _share(config, wake, PUBLIC, names=names) == public
 
 
 # --- the rule ---------------------------------------------------------------------

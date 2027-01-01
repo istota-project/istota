@@ -472,7 +472,7 @@ def _turn_texts(conn: sqlite3.Connection, root: Task) -> Iterator[tuple[str, boo
     if root.assignment_id is not None:
         from istota.assignments import charter
 
-        yield charter.render_current(conn, root.assignment_id), False
+        yield charter.render_current(conn, root.assignment_id), True
         return
     yield _typed(root.prompt or "", root.source_type == "email", root.attachments), True
     yield root.command or "", True
