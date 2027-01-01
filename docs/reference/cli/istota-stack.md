@@ -14,7 +14,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 |---|---|
 | `update` | Verifies a release, builds it and switches to it. See [Update and rollback](#update-and-rollback) |
 | `rollback` | Goes back to the previous release, when that one can run the database |
-| `local-layers` | Builds Claude Code and Chrome on images that were loaded and not built |
+| `local-layers` | Builds Claude Code and Chrome on images that were loaded and not built, and a missing devbox image in the Mac app's VM |
 | `latest-tag` | Prints what `update --unsigned latest` would install |
 | `check-image` | Exits 2 when the image lacks what `config.toml` needs |
 | `release-key` | Prints the key that releases are verified against, and the retired ones |
@@ -132,6 +132,8 @@ istota-stack local-layers --status           # one JSON line each: absent, build
 ```
 
 A release's images do not hold Claude Code or Google Chrome, which may not be passed on. This builds them on the machine: Claude Code as `istota:TAG-cc` and Chrome as `istota-browser:TAG`. `ISTOTA_LOCAL_LAYERS` in `host.env` says which; both when it is not set. `update --images` runs it. **A new layer restarts a running stack on the new image, which interrupts running tasks.** A Chrome layer built for another version than the one the release pins, older or newer, is built again. A Claude Code layer that `ISTOTA_LOCAL_LAYERS` no longer names goes out of use. Node.js, for tasks that build JavaScript projects, goes into the Claude Code layer when [`INSTALL_NODE`](../environment-variables.md) says so. If it cannot be installed, Claude Code goes in without it and the exit code is 1. A layer that fails leaves the stack on the release's own image, is tried again next time, and gives exit code 1.
+
+In the Mac app's VM it also builds the [devbox](../stack.md#devboxes) image when one is wanted and missing, and starts the devboxes. It does this only while the stack is running. `--status` does not list that image, and a failed build gives exit code 1.
 
 ### The release key
 

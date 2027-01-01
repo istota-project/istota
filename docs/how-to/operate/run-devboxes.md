@@ -32,7 +32,19 @@ This guide shows you how to give a user a devbox, a Linux container of their own
 
    On a Mac with the command-line install, leave out `sudo` for `istota-stack`, and find the release with `istota-stack status`. Do not run `update` for the Mac app's VM, which gets its releases from the app.
 
-`update` is needed the first time, because nothing else builds the image. After that, a change to `users` made with `istota-stack apply` or on the Configuration page adds or removes the containers. After an edit by hand, run `update` again as above.
+A change made with `istota-stack apply` or on the Configuration page needs no `update`. It restarts the stack, builds the image if there is none, and adds or removes the containers. After an edit by hand, run `update` as above.
+
+### In the Mac app's VM
+
+The app's releases come without the devbox image. Change the settings in this guide on the Configuration page or with `istota-stack apply`.
+
+The stack restarts without the devboxes first. Then it builds the image, which needs the internet and takes a few minutes, and starts them. An update from the app does the same. If the build fails, the rest of the stack keeps running. The Configuration page does not show that, so [check that the devbox runs](#check-that-it-worked). With the stack up, try again:
+
+```bash
+istota-stack local-layers
+```
+
+The output of a failed build is in `/srv/app/istota/local-layers/devbox.log` in the VM.
 
 ## Let a build fetch private code
 

@@ -92,7 +92,11 @@ case " $* " in
         if [ -n "${STUB_BUILD_NEW_ID:-}" ]; then echo "$a=$STUB_BUILD_NEW_ID" >> "$STUB_CALLS.ids"; fi
       fi
       prev="$a"
-    done ;;
+    done
+    # The devbox image is a compose build, whose tag no argument names.
+    case "$args" in *" build devbox-"*)
+      [ "${STUB_BUILD_RC:-0}" != 0 ] || echo "istota-devbox:${ISTOTA_TAG:-v0}" >> "$STUB_CALLS.built" ;;
+    esac ;;
   *" image inspect "*"-cc "*)
     # No Claude Code layer exists, as on a server, unless a build made one or
     # STUB_CC_IMAGES names it; STUB_IMAGE_ENV_CC is its environment.
@@ -184,7 +188,7 @@ case "$args" in
     exit "${STUB_COMPOSE_LOGS_RC:-0}" ;;
   *" config --services "*)
     if [ -n "${STUB_SERVICES:-}" ]; then printf '%b' "$STUB_SERVICES"; else printf 'daemon\nweb\nnginx\n'; fi
-    case "$args" in *compose.devbox.yml*) echo devbox-alice ;; esac ;;
+    case "$args" in *compose.devbox.yml*) printf '%b' "${STUB_DEVBOX_SERVICES:-devbox-alice\n}" ;; esac ;;
   *" build "*) exit "${STUB_BUILD_RC:-0}" ;;
   *" up -d "*) exit "${STUB_UP_RC:-0}" ;;
   *" restart ") exit "${STUB_RESTART_RC:-0}" ;;
@@ -10999,6 +11003,162 @@ class TestLocalLayers:
         assert result.returncode == 1
         assert "istota-stack update" in result.stderr
         assert _layer_builds(fx) == []
+
+
+class TestDevboxesOnTheAppsVm:
+    """The app's VM starts with `up --no-build`, which fails for the whole stack
+    when one service has no image, and no release carries the devbox's (#1645).
+    The stack comes up without it, and then the image is built and started."""
+
+    MISSING = "istota-devbox:v0"
+    RENDERED = '{"services": {"devbox-alice": {"image": "x"}, "devbox-bob": {"image": "x"}}}'
+
+    @pytest.fixture
+    def app(self, fx) -> Fixture:
+        host = fx.stack / "host.env"
+        host.write_text(host.read_text() + "ISTOTA_DESKTOP_APP=1\n")
+        fx.env |= {"STUB_MISSING_IMAGES": self.MISSING, "STUB_DEVBOX_COMPOSE": self.RENDERED,
+                   "STUB_DEVBOX_SERVICES": "devbox-alice\\ndevbox-bob\\n"}
+        return fx
+
+    @staticmethod
+    def _enabled(fx: Fixture) -> None:
+        path = fx.stack / "compose.devbox.yml"
+        path.write_text(TestDevboxesOnTheAppsVm.RENDERED)
+        path.chmod(0o644)
+
+    @staticmethod
+    def _apply(fx: Fixture, **env: str) -> subprocess.CompletedProcess:
+        plan = fx.root / "plan.toml"
+        plan.write_text("[config]\n")
+        return fx.run("apply", str(plan), STUB_APPLY_RC="2", **env)
+
+    @staticmethod
+    def _ups(calls: list[str]) -> list[int]:
+        return [i for i, call in enumerate(calls) if " up -d " in f"{call} "]
+
+    @staticmethod
+    def _builds(calls: list[str]) -> list[int]:
+        return [i for i, call in enumerate(calls) if call.endswith(" build devbox-alice devbox-bob")]
+
+    def test_a_config_change_starts_the_stack_then_builds_and_starts_them(self, app):
+        """One image for every devbox: none of them has it, and one build
+        gives it to all."""
+        result = self._apply(app)
+        assert result.returncode == 2, result.stdout + result.stderr
+        calls = app.docker_calls()
+        first, last = self._ups(calls)
+        restart = next(i for i, call in enumerate(calls) if call.endswith(" restart"))
+        [build] = self._builds(calls)
+        assert first < restart < build < last
+        assert calls[first].split()[-3:] == ["daemon", "web", "nginx"]
+        assert "no image for devbox-alice devbox-bob" in result.stderr
+        assert "--no-build" in calls[last].split() and "daemon" not in calls[last].split()
+
+    def test_a_failed_build_is_a_warning_and_owes_no_restart(self, app):
+        owed = app.stack / ".restart-owed"
+        owed.touch()
+        result = self._apply(app, STUB_BUILD_FAIL="build devbox-alice")
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert "WARNING" in result.stderr and "`istota-stack local-layers`" in result.stderr
+        assert not owed.exists()
+        calls = app.docker_calls()
+        assert any(call.endswith(" restart") for call in calls)
+        assert len(self._ups(calls)) == 1
+        assert "network request failed" in (app.stack / "local-layers" / "devbox.log").read_text()
+
+    def test_a_start_that_fails_after_the_build_is_a_warning(self, app):
+        """The stack is up already, so the config change did not fail."""
+        write_stub(Path(app.env["PATH"].split(":")[0]) / "docker", DOCKER_STUB.replace(
+            '*" up -d "*) exit "${STUB_UP_RC:-0}" ;;',
+            '*" up -d "*) ! grep -qx "istota-devbox:v0" "$STUB_CALLS.built" 2>/dev/null; exit ;;'))
+        result = self._apply(app)
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert "WARNING" in result.stderr and "`istota-stack up`" in result.stderr
+        assert not (app.stack / ".restart-owed").exists()
+
+    def test_a_stack_that_is_down_waits_for_no_build(self, app):
+        """A restore runs `local-layers` for Claude Code before the first
+        start, with the devbox file in place already."""
+        result = self._apply(app, STUB_STACK_DOWN="1")
+        assert result.returncode == 2, result.stdout + result.stderr
+        layers = app.run("local-layers", STUB_IMAGE_ENV_CC=CC_ENV, STUB_STACK_DOWN="1")
+        assert layers.returncode == 0, layers.stdout + layers.stderr
+        calls = app.docker_calls()
+        assert not self._builds(calls) and not self._ups(calls), calls
+        for output in (result.stderr, layers.stdout):
+            assert "not built while the stack is down" in output and "`istota-stack local-layers`" in output
+
+    @pytest.mark.parametrize("address_owed", [False, True])
+    def test_an_up_starts_the_rest_and_builds_nothing(self, app, address_owed):
+        """A boot too, whose unit has a start timeout no build may use up: a
+        change of the public address that died is finished there."""
+        self._enabled(app)
+        if address_owed:
+            (app.stack / ".restart-owed").write_text("public-address\n")
+        result = app.run("up")
+        assert result.returncode == 0, result.stdout + result.stderr
+        calls = app.docker_calls()
+        [up] = self._ups(calls)
+        assert calls[up].split()[-3:] == ["daemon", "web", "nginx"]
+        assert any(call.endswith(" restart") for call in calls) is address_owed
+        assert not self._builds(calls)
+        assert "no image for devbox-alice devbox-bob" in result.stdout
+        assert "`istota-stack local-layers`" in result.stdout
+
+    def test_with_the_image_they_come_up_with_the_rest(self, app):
+        self._enabled(app)
+        result = app.run("up", STUB_MISSING_IMAGES="")
+        assert result.returncode == 0, result.stdout + result.stderr
+        [up] = self._ups(app.docker_calls())
+        assert app.docker_calls()[up].endswith("up -d --remove-orphans --no-build")
+
+    def test_local_layers_is_the_retry(self, app):
+        self._enabled(app)
+        failed = app.run("local-layers", STUB_IMAGE_ENV_CC=CC_ENV, STUB_BUILD_FAIL="build devbox-alice")
+        assert failed.returncode == 1, failed.stdout + failed.stderr
+        assert "WARNING" in failed.stdout
+        app.calls.unlink()
+        result = app.run("local-layers", STUB_CC_IMAGES="istota:v0-cc", STUB_IMAGE_ENV_CC=CC_ENV)
+        assert result.returncode == 0, result.stdout + result.stderr
+        calls = app.docker_calls()
+        [build] = self._builds(calls)
+        assert [i for i in self._ups(calls) if i > build]
+        assert not (app.stack / "local-layers" / "devbox.log").exists()
+        # The app reads the layers' names, and this is none.
+        _status(app)
+
+    def test_local_layers_with_a_failed_layer_still_builds_them(self, app):
+        self._enabled(app)
+        result = app.run("local-layers", STUB_BUILD_FAIL="istota:v0-cc")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert self._builds(app.docker_calls())
+
+    def test_services_compose_cannot_list_build_nothing(self, app):
+        """With no list of the release's own services, every service would count
+        as a devbox, and the build would replace the release's images."""
+        self._enabled(app)
+        bindir = Path(app.env["PATH"].split(":")[0])
+        write_stub(bindir / "docker", DOCKER_STUB.replace(
+            'args=" $* "\n',
+            'args=" $* "\ncase "$args" in *compose.devbox.yml*) ;; *" config --services "*) exit 1 ;; esac\n', 1))
+        result = _source(app, "build_devbox_images v0 || echo refused")
+        assert result.stdout.strip() == "refused", result.stdout + result.stderr
+        assert not any(" build " in f"{call} " for call in app.docker_calls())
+
+    def test_a_server_builds_with_the_up_as_before(self, app):
+        (app.stack / "host.env").write_text("INGRESS=local\n")
+        result = self._apply(app)
+        assert result.returncode == 2, result.stdout + result.stderr
+        calls = app.docker_calls()
+        [up] = self._ups(calls)
+        assert calls[up].endswith("up -d --remove-orphans")
+        assert not self._builds(calls)
+
+    def test_the_image_is_the_one_the_services_name(self, fx):
+        from istota.devbox.compose_file import IMAGE
+
+        assert _source(fx, 'echo "$DEVBOX_IMAGE"').stdout.strip() == IMAGE.partition(":")[0]
 
 
 # Development tasks that run in the daemon's container: no devbox takes them.

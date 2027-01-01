@@ -3516,11 +3516,11 @@ stack_up() {
     fi
     # The app's images came from a release archive: an `up` that built one
     # would fetch from the network (Chrome, for the browser's), which a VM
-    # with none fails half-way. What a local layer has not made yet waits
-    # for run_local_layers, which starts it.
+    # with none fails half-way. What has no image yet waits for the build that
+    # starts it: run_local_layers, or build_missing_devboxes.
     if desktop_app; then
         up_args+=(--no-build)
-        missing="$(missing_service_images "$tag")"
+        missing="$(missing_service_images "$tag"; missing_devbox_services "$tag")"
         if [ -n "$missing" ]; then
             log "no image for $(echo "$missing" | tr '\n' ' ')on ${tag} yet (\`istota-stack local-layers\` makes it); starting the rest"
         fi
@@ -3572,14 +3572,59 @@ build_images() {
         compose build $services
 }
 
-build_devbox_images() {
-    local tag="$1" core devbox
+# The services compose.devbox.yml adds to the release's own, one per line. Fails
+# when compose cannot list either: with nothing to take out, every service of
+# the stack would count as a devbox.
+devbox_services() {
+    local tag="$1" core all
     [ -s "$DEVBOX_COMPOSE" ] || return 0
-    core="$(WITHOUT_DEVBOX=1 ISTOTA_TAG="$tag" compose config --services)"
-    devbox="$(ISTOTA_TAG="$tag" compose config --services | grep -vxF -f <(printf '%s\n' "$core") || true)"
+    core="$(WITHOUT_DEVBOX=1 ISTOTA_TAG="$tag" compose config --services)" || return 1
+    all="$(ISTOTA_TAG="$tag" compose config --services)" || return 1
+    [ -n "$core" ] || return 1
+    lines_without "$all" "$core"
+}
+
+# The devbox services when the tag has no devbox image, which they all share.
+missing_devbox_services() {
+    [ -s "$DEVBOX_COMPOSE" ] || return 0
+    docker image inspect "${DEVBOX_IMAGE}:$1" >/dev/null 2>&1 || devbox_services "$1" || true
+}
+
+build_devbox_images() {
+    local tag="$1" devbox
+    devbox="$(devbox_services "$tag")" || return 1
     [ -n "$devbox" ] || return 0
     # shellcheck disable=SC2086
     BUILDX_BUILDER=default ISTOTA_TAG="$tag" compose build $devbox
+}
+
+# The app's VM alone, whose `up` builds nothing: the devbox image no release
+# carries, and then the devboxes started. Only while the stack runs, so that no
+# start of it waits for a build, and never inside `up`, whose unit has a start
+# timeout. Non-zero when it failed; `local-layers` tries again. No layer of
+# --status, whose names the Mac app reads.
+build_missing_devboxes() {
+    local tag output="${LOCAL_LAYERS_DIR}/devbox.log"
+    desktop_app || return 0
+    tag="$(env_get "$ENV_FILE" ISTOTA_TAG)"
+    [ -n "$(missing_devbox_services "$tag")" ] || return 0
+    if [ -z "$(compose ps -q "$(main_service)" 2>/dev/null)" ]; then
+        log "the devbox image for ${tag} is not built while the stack is down; once it is up, \`istota-stack local-layers\` builds it"
+        return 0
+    fi
+    install -d -m 0700 "$LOCAL_LAYERS_DIR"
+    log "building the devbox image for ${tag}"
+    if ! build_devbox_images "$tag" > "$output" 2>&1; then
+        log "WARNING: the devbox image did not build: ${output}. The rest of the stack is not affected; \`istota-stack local-layers\` tries again."
+        return 1
+    fi
+    rm -f -- "$output"
+    log "starting the devboxes"
+    # In a subshell, where a `die` ends this start and not a caller that is done.
+    if ! (stack_up); then
+        log "WARNING: the devbox image is built, and the devboxes did not start; \`istota-stack up\` tries again."
+        return 1
+    fi
 }
 
 # One variable of an image's environment, or nothing.
@@ -3979,6 +4024,8 @@ LOCAL_LAYERS_DIR="${STACK}/local-layers"
 LOCAL_LAYER_NAMES="claude-code chrome"
 BROWSER_BASE_IMAGE=istota-browser-base
 BROWSER_IMAGE=istota-browser
+# compose_file.IMAGE's name.
+DEVBOX_IMAGE=istota-devbox
 
 # host.env's ISTOTA_LOCAL_LAYERS, separated by spaces or commas, quotes
 # dropped; every layer when the key is absent.
@@ -4294,10 +4341,12 @@ cmd_local_layers() {
         "") ;;
         *) usage >&2; exit 64 ;;
     esac
-    local tag
+    local tag rc=0
     tag="$(env_get "$ENV_FILE" ISTOTA_TAG)"
     [ -n "$tag" ] || die "no release is installed yet: \`istota-stack update <tag>\` first."
-    run_local_layers "$tag" || exit 1
+    run_local_layers "$tag" || rc=1
+    build_missing_devboxes || rc=1
+    exit "$rc"
 }
 
 cmd_update() {
@@ -4447,7 +4496,7 @@ cmd_update_from_checkout() {
 
 update_from_checkout() {
     local tag="$1" unsigned="$2" before="$3" current current_unsigned previous previous_unsigned up_rc=0 began
-    local object="" previous_object
+    local object="" previous_object devboxes_later=""
     began="$(date +%s)"
     current="$(env_get "$ENV_FILE" ISTOTA_TAG)"
     current_unsigned="$(env_get "$ENV_FILE" ISTOTA_TAG_UNSIGNED)"
@@ -4461,13 +4510,19 @@ update_from_checkout() {
             die "refs/tags/${tag} is not the commit the update verified; .env, the checkout and the running stack are unchanged."
         fi
     fi
-    if [ -n "$images_loaded" ]; then
+    # The app's devboxes wait until the stack is up, with the local layers: an
+    # update with no network would otherwise be refused over them.
+    if [ -n "$images_loaded" ] && desktop_app; then
+        devboxes_later=1
+        log "${tag}'s images came from its signed archive"
+    elif [ -n "$images_loaded" ]; then
         log "${tag}'s images came from its signed archive; building only the devbox images"
     else
         log "building ${tag}"
     fi
     if { [ -z "$images_loaded" ] && ! build_images "$tag"; } \
-            || ! render_devbox_compose "$tag" || ! build_devbox_images "$tag"; then
+            || ! render_devbox_compose "$tag" \
+            || { [ -z "$devboxes_later" ] && ! build_devbox_images "$tag"; }; then
         verified_git checkout --quiet --detach "$before" || true
         die "building ${tag} failed; .env, the checkout and the running stack are unchanged."
     fi
@@ -4503,6 +4558,7 @@ update_from_checkout() {
     # back; it reports, and the next `local-layers` tries again.
     if [ -n "$images_loaded" ] && [ "$up_rc" -eq 0 ] && [ -f "${CONFIG_DIR}/config.toml" ]; then
         run_local_layers "$tag" || log "WARNING: a local layer did not build (\`istota-stack local-layers --status\`); the stack runs ${tag}'s own images, or the layer built before."
+        build_missing_devboxes || true
     fi
     copy_stack_env_out
     reclaim_hint
@@ -5958,8 +6014,14 @@ copy_stack_env_out() {
 # have changed, and bring a running stack onto both. `up -d` creates an added
 # user's devbox and recreates the daemon with its socket volumes; `restart` is what
 # makes every other service read the new config.toml. A stack that is down
-# stays down.
+# stays down. The restart is done, and no longer owed, whatever becomes of the
+# devbox image.
 restart_for_config() {
+    restart_onto_config || return $?
+    build_missing_devboxes || true
+}
+
+restart_onto_config() {
     render_devbox_compose "$(env_get "$ENV_FILE" ISTOTA_TAG)" \
         || log "the devbox services were not re-rendered; run \`istota-stack update <tag>\`"
     if [ -z "$(compose ps -q "$(main_service)" 2>/dev/null)" ]; then
@@ -6781,7 +6843,7 @@ cmd_up() {
     # A change of the public address that died: web would go on with its old settings.
     if address_owed; then
         if [ -n "$(compose ps -q web 2>/dev/null)" ]; then
-            restart_for_config
+            restart_onto_config
         else
             stack_up
             rm -f "$RESTART_OWED"

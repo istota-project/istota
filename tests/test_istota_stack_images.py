@@ -317,6 +317,27 @@ class TestUpdateFromTheImagesArchive:
         assert "browser" in later[-1].split() or not any(
             s in later[-1].split() for s in ("daemon", "web", "nginx")), later[-1]
 
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_the_apps_update_does_not_wait_for_the_devbox_image(self, fx, fails):
+        """No release carries it, so an app's update with no network would be
+        refused over it (#1645): it is built after the stack is on the release."""
+        bundle = _signed_release(fx)
+        release = _release_images(fx, "v1", key=fx.release_key)
+        host = fx.stack / "host.env"
+        host.write_text(host.read_text() + "ISTOTA_DESKTOP_APP=1\n")
+        result = fx.run("update", "v1", "--bundle", str(bundle), "--images", str(release),
+                        STUB_LOAD_IDS=_load_ids(_images("v1")), STUB_MISSING_IMAGES="istota-devbox:v1",
+                        STUB_DEVBOX_COMPOSE='{"services": {"devbox-alice": {"image": "x"}}}',
+                        STUB_IMAGE_ENV_CC=stack_tests.CC_ENV,
+                        **({"STUB_BUILD_FAIL": "build devbox-alice"} if fails else {}))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ISTOTA_TAG=v1\n" in fx.env_text()
+        calls = fx.docker_calls()
+        build = next(i for i, c in enumerate(calls) if c.endswith(" build devbox-alice"))
+        ups = [i for i, c in enumerate(calls) if " up -d " in f"{c} "]
+        assert ups[0] < build
+        assert (ups[-1] > build) is not fails
+
     def test_a_layer_that_fails_does_not_fail_the_update(self, fx):
         bundle = _signed_release(fx)
         release = _release_images(fx, "v1", key=fx.release_key)
