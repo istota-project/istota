@@ -32,6 +32,7 @@
   import {
     actionableCount,
     dismissNotification,
+    dismissNotifications,
     markPanelSeen,
     notificationItems,
     notificationPanelRequested,
@@ -44,7 +45,8 @@
     takeNotificationPanelRequest,
     type NotificationFilter,
   } from '$lib/stores/notifications';
-  import { Alert, EmptyState, ToggleGroup } from '@minot/ui';
+  import { Alert, Button, ConfirmDialog, EmptyState, ToggleGroup } from '@minot/ui';
+  import { clearable, dismissAllLines } from './dismissAll';
   import NotificationDetail from './NotificationDetail.svelte';
   import NotificationItem from './NotificationItem.svelte';
 
@@ -78,6 +80,22 @@
   let detailItem = $state<ResolvedNotification | null>(null);
   // `total_open` leaves the quiet rows out, so what is held against it does too.
   const countedRows = $derived($notificationItems.filter((item) => !item.quiet).length);
+  const unlisted = $derived(Math.max(0, $notificationTotalOpen - countedRows));
+  const canClear = $derived(clearable($notificationItems));
+
+  // Taken when the button is pressed, so an item that arrives while the dialog
+  // is open is not cleared unread.
+  let clearing = $state<ResolvedNotification[]>([]);
+  let clearingOpen = $state(false);
+  let clearingLines = $state<string[]>([]);
+
+  function askDismissAll() {
+    clearing = canClear;
+    clearingLines = dismissAllLines(clearing, $notificationItems.length, unlisted);
+    clearingOpen = true;
+    // The panel would sit above the dialog; see `openDetail`.
+    open = false;
+  }
 
   async function load(next: NotificationFilter) {
     filter = next;
@@ -109,6 +127,7 @@
     // A request from outside the bell can arrive with a detail open; the panel
     // would sit above the modal (see `openDetail`), so the detail gives way.
     detailItem = null;
+    clearingOpen = false;
     void load('all');
   }
 
@@ -189,10 +208,17 @@
            way, so on "Needs action" this reads "Showing 4 of 60 open" — which is
            what that tab means. Gated on `all`, the one tab that can hide rows
            without saying so was the filtered one. -->
-      {#if $notificationTotalOpen > countedRows}
-        <p class="panel-foot caption">
-          Showing {countedRows} of {$notificationTotalOpen} open.
-        </p>
+      {#if unlisted || canClear.length}
+        <div class="panel-foot">
+          {#if unlisted}
+            <span class="caption">Showing {countedRows} of {$notificationTotalOpen} open.</span>
+          {/if}
+          {#if canClear.length}
+            <div class="panel-clear">
+              <Button variant="secondary" size="sm" onclick={askDismissAll}>Dismiss all</Button>
+            </div>
+          {/if}
+        </div>
       {/if}
     </Popover.Content>
   </Popover.Portal>
@@ -208,6 +234,22 @@
   {onDismiss}
 />
 
+<ConfirmDialog
+  bind:open={clearingOpen}
+  title={clearing.length === 1
+    ? 'Dismiss 1 notification'
+    : `Dismiss ${clearing.length} notifications`}
+  confirmLabel="Dismiss"
+  busyLabel="Dismissing…"
+  onConfirm={() => dismissNotifications(clearing)}
+>
+  {#snippet body()}
+    {#each clearingLines as line (line)}
+      <p class="clearing-line">{line}</p>
+    {/each}
+  {/snippet}
+</ConfirmDialog>
+
 <style>
   /* Portalled to <body>, so the class arrives as a prop string Svelte cannot
      hash — global, like HintPopover's own content class. */
@@ -216,7 +258,8 @@
     width: 24rem;
     max-width: calc(100vw - var(--space-4));
     max-height: 70dvh;
-    overflow: auto;
+    /* The list scrolls, so the filter and the button stay in reach. */
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
@@ -278,6 +321,9 @@
   .panel-list {
     display: flex;
     flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .panel-loading {
@@ -289,9 +335,25 @@
   }
 
   .panel-foot {
-    margin: 0;
-    padding: 0 var(--space-2);
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-2) 0;
     border-top: 1px solid var(--border-subtle);
-    padding-top: var(--space-2);
+  }
+
+  .panel-clear {
+    margin-left: auto;
+  }
+
+  .clearing-line {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    line-height: var(--leading-normal);
+  }
+
+  .clearing-line + .clearing-line {
+    margin-top: var(--space-2);
   }
 </style>

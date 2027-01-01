@@ -814,7 +814,6 @@ const mockNotifications = [
       },
     ],
     status_note: null,
-    dismissible: true,
     dismissed: false,
   },
   // Erin's "Weekend shopping" of `MOCK_RELICS_READ`, which is in the user's
@@ -844,7 +843,6 @@ const mockNotifications = [
       },
     ],
     status_note: null,
-    dismissible: true,
     dismissed: false,
   },
   {
@@ -892,8 +890,34 @@ const mockNotifications = [
     status_note: 'Nothing to do — this is a record of something that already happened.',
     dismissed: false,
   },
-  // An assignment hand-off: link actions only, so the row carries `dismissible`
-  // and the detail offers Dismiss beside them (ISSUE-1297).
+  {
+    id: 95,
+    source: 'invoice_schedule',
+    severity: 'warning' as const,
+    actionable: false,
+    title: 'Invoice 2026-014 to Orchard Studio is overdue',
+    body: 'The total is $1,840.00 and it was due 12 days ago.',
+    link: null,
+    occurrences: 1,
+    created_at: new Date(Date.now() - 26 * 3600_000).toISOString(),
+    updated_at: new Date(Date.now() - 26 * 3600_000).toISOString(),
+    seen_at: null,
+    object_type: 'invoice',
+    object_id: '2026-014',
+    actions: [
+      {
+        id: 'open',
+        label: 'Open invoices',
+        kind: 'default' as const,
+        method: 'LINK' as const,
+        endpoint: null,
+        href: '/money/invoices',
+      },
+    ],
+    status_note: 'This stays open until the invoice is paid or voided, or you dismiss it.',
+    dismissed: false,
+  },
+  // An assignment hand-off.
   {
     id: 94,
     source: 'assignment',
@@ -938,7 +962,6 @@ const mockNotifications = [
     ],
     status_note:
       "Clears when you report the step done, on its page or in chat. Dismiss only hides it here: the step stays open on the assignment's page.",
-    dismissible: true,
     dismissed: false,
     // The hand-off it is about, so marking it done closes the row (mock only).
     mock_handoff_id: 7,
@@ -8199,7 +8222,6 @@ function mockKeptRow(id: number, account: string, minutes: number, rest: Record<
     object_id: null,
     actions: [],
     status_note: 'This notice stays until somebody dismisses it.',
-    dismissible: true,
     from_account: { id: account, label: account === 'frontdesk' ? 'Front desk' : 'Bookings' },
     dismissed: false,
     ...rest,
@@ -8233,7 +8255,6 @@ const mockKeptQuestion = (task: number, question: string) => ({
   object_id: String(task),
   actions: mockKeptActions('Approve', 'Decline', `/chat/tasks/${task}`, ['confirm', 'cancel']),
   status_note: null,
-  dismissible: null,
   approval: { question },
 });
 const MOCK_ANSWERED_BY_ANOTHER = 40202;
@@ -8267,7 +8288,6 @@ mockNotifications.unshift(
       object_id: '301',
       actions: mockKeptActions('Send', 'Discard', '/chat/drafts/301', ['approve', 'discard']),
       status_note: null,
-      dismissible: null,
     }),
     mockKeptRow(153, 'frontdesk', 15, {
       title: 'School Office, office@school.example.com, wrote to Front desk',
@@ -8322,9 +8342,27 @@ const notificationsHandler: MockHandler = ({ url, method, body }) => {
     const filter = new URLSearchParams(url.split('?')[1] ?? '').get('filter') ?? 'all';
     const rows = filter === 'action' ? open().filter((n) => n.actionable) : open();
     return {
-      notifications: rows.map(({ dismissed: _dismissed, mock_handoff_id: _handoff, ...n }) => n),
+      notifications: rows.map(({ dismissed: _dismissed, mock_handoff_id: _handoff, ...n }) => ({
+        ...n,
+        // As the resolvers: an item that its own buttons close has no Dismiss.
+        dismissible: !(
+          ['confirmation', 'outbound_draft'].includes(n.source) &&
+          n.actions.some((action) => action.method === 'POST')
+        ),
+        needs_action: n.actionable,
+      })),
       total_open: counted().length,
     };
+  }
+  if (path === '/istota/api/notifications/dismiss' && method === 'POST') {
+    let dismissed = 0;
+    for (const sent of body?.dismiss ?? []) {
+      const row = open().find((n) => n.id === sent.id && n.updated_at === sent.updated_at);
+      if (!row) continue;
+      row.dismissed = true;
+      dismissed += 1;
+    }
+    return { dismissed };
   }
   if (path.endsWith('/dismiss') && method === 'POST') {
     const row = mockNotifications.find((n) => n.id === Number(path.split('/').at(-2)));
@@ -14761,7 +14799,6 @@ const mockSiteNotice = (hours: number, rest: Record<string, unknown>) => ({
   object_type: 'network_request',
   actions: [],
   status_note: null,
-  dismissible: null,
   dismissed: false,
   ...rest,
 });
@@ -14786,7 +14823,6 @@ if (mockSites.requests.some((row) => row.status === 'pending'))
           href: '/admin/network',
         },
       ],
-      dismissible: true,
     }) as any,
   );
 if (mockSites.requests.length > 0)
@@ -15750,7 +15786,6 @@ if (MOCK_NOTIFIES)
             href: '/admin/network',
           },
         ],
-        dismissible: true,
       }) as any,
     );
 

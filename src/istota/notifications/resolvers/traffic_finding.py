@@ -164,7 +164,6 @@ class TrafficFindingResolver:
             actions=(NotificationAction(
                 id="review", label="Review", kind="primary", method="LINK", href=PAGE,
             ),),
-            dismissible=True,
         )
 
     def _finding_text(

@@ -186,3 +186,13 @@ def test_an_offer_dropped_for_a_full_inbox_tells_the_recipient(config, sender): 
     rows = {row["dedup_key"]: row for row in _rows(config)}
     assert FOLDER not in rows[shared_source.TURNED_AWAY_KEY]["body"]
     assert rows[shared_source.TURNED_AWAY_KEY]["title"] == shared_source.TURNED_AWAY_TITLE
+
+
+def test_dismiss_all_leaves_offers_stored_before_they_were_actionable(config, sender):  # noqa: F811
+    _receive(config, _offer(sender))
+    with db.get_db(config.db_path) as conn:
+        shared_source.write_turned_away(conn, "alice")
+        conn.execute("UPDATE notifications SET actionable = 0")
+        conn.commit()
+    rows, _ = _panel(config)
+    assert [row.needs_action for row in rows] == [True, True]

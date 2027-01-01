@@ -28,6 +28,7 @@ import {
   markNotificationsSeen,
   runNotificationAction,
   dismissNotification as apiDismissNotification,
+  dismissNotifications as apiDismissNotifications,
   type NotificationAction,
   type NotificationCounts,
   type NotificationSeen,
@@ -342,6 +343,20 @@ export async function dismissNotification(id: number): Promise<boolean> {
   invalidateNotificationCounts();
   void refreshItems();
   return true;
+}
+
+/** Clear several rows at once. Throws with a message for the dialog that asked,
+ * which stays open and shows it. */
+export async function dismissNotifications(items: ResolvedNotification[]): Promise<void> {
+  try {
+    await apiDismissNotifications(seenPairs(items));
+  } catch {
+    throw new Error('Could not dismiss them. Try again.');
+  }
+  const gone = new Set(items.map((item) => item.id));
+  notificationItems.update((rows) => rows.filter((row) => !gone.has(row.id)));
+  invalidateNotificationCounts();
+  void refreshItems();
 }
 
 /** Report what the panel rendered, as `(id, updated_at)` pairs.

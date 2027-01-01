@@ -119,7 +119,7 @@ class RoomOfferResolver:
             title=f'{host} offered {f"“{name}”" if name else "a room"} to the group {group}',
             body=("If you accept, the group's owners in the room decide its settings, and one "
                   "of them takes over if the host leaves."),
-            severity="info", actions=tuple(actions), dismissible=True)
+            severity="info", actions=tuple(actions))
 
 
 RESOLVER = RoomOfferResolver()

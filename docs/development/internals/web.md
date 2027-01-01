@@ -183,7 +183,7 @@ Five ways, and the first is the one that normally happens:
 1. **The producer closes it** when it closes the object. Approving a confirmation, sending a draft, reconnecting a service, reviewing a panel.
 2. **The liveness backstop.** Every time the panel opens, each open row is re-checked against the thing it is about. An item answered over Talk, by email, or by timeout is found already handled and marked stale. This is why a question answered on another surface can never sit in the panel looking unanswered.
 3. **Seeing it**, for fire-and-forget rows.
-4. **Dismiss**, on a row with no actions or one whose view is marked dismissible. A view can also withhold it, as a held mail does while it is being sent.
+4. **Dismiss**, on every row whose view does not withhold it. A view withholds it where its own actions close the row either way, and while a held mail is being sent. **Dismiss all** closes the rows on screen that can be dismissed and do not need action.
 5. **Age**, for fire-and-forget rows nobody ever rendered — see retention below.
 
 The backstop is a backstop. Every producer closes its own rows; the re-check exists so that nothing depends on a producer having remembered to.
@@ -350,6 +350,7 @@ A request body under `/istota/api/` may be at most 1 MB. The uploads, and the ro
 | `/istota/api/notifications/count` | Bell badge: `{"open": N, "actionable": M}`. Plain SQL, no resolver pass — the layout polls it every 30s from every route |
 | `/istota/api/notifications` | The panel's rendered rows plus `total_open`; `?filter=` and `?limit=` |
 | `/istota/api/notifications/{id}/dismiss` | Close one row. Another user's row is a 404, never a 403 |
+| `/istota/api/notifications/dismiss` | Close several rows at once. The body carries the same pairs as `seen`, and a row bumped since the fetch stays open. Answers `{"dismissed": N}` |
 | `/istota/api/notifications/seen` | Mark rendered rows seen. The body carries `(id, updated_at)` pairs, so a row bumped between the fetch and the POST is stamped but not closed |
 | `/istota/api/map/basemap` | The resolved map tile spec for this user — style URLs and attribution, never a bare key. Reads the same resolver as doctor's `web.basemap` check, so the check cannot pass while the map is blank. See [`[web.map]`](../../reference/configuration/core.md#webmap) |
 

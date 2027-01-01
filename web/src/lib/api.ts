@@ -7024,9 +7024,11 @@ export interface ResolvedNotification {
   object_id: string | null;
   actions: NotificationAction[];
   status_note: string | null;
-  /** True: Dismiss beside the actions, on a row whose actions are all links
-   *  (ISSUE-1297). False: no Dismiss on a row with no actions (#1379). */
-  dismissible?: boolean | null;
+  /** False where the item's own buttons close it, or a mail is being sent. */
+  dismissible?: boolean;
+  /** Whether it waits for an answer or an action. Unlike `actionable`, also true
+   *  where the panel has no button for it. */
+  needs_action?: boolean;
   /** What a parked answer asks for, drawn in place of `body`. */
   approval?: NotificationApproval | null;
   /** The account the row is about, where it is not the viewer's own but one
@@ -7131,6 +7133,16 @@ export function listNotifications(
 
 export function dismissNotification(id: number): Promise<{ status: string }> {
   return apiFetch(`/notifications/${id}/dismiss`, { method: 'POST' });
+}
+
+/** Clear the rendered rows at once. One that changed since stays, so `dismissed`
+ *  can be lower than the number sent. */
+export function dismissNotifications(dismiss: NotificationSeen[]): Promise<{ dismissed: number }> {
+  return apiFetch('/notifications/dismiss', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dismiss }),
+  });
 }
 
 export function markNotificationsSeen(seen: NotificationSeen[]): Promise<{ status: string }> {

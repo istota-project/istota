@@ -68,6 +68,7 @@ beforeEach(async () => {
   api.markNotificationsSeen.mockResolvedValue({ status: 'ok' });
   api.runNotificationAction.mockResolvedValue({});
   api.dismissNotification.mockResolvedValue({ status: 'dismissed' });
+  api.dismissNotifications.mockReset().mockResolvedValue({ dismissed: 1 });
   vi.useFakeTimers();
   store = await import('./notifications');
 });
@@ -494,6 +495,30 @@ describe('actions', () => {
     expect(await store.dismissNotification(1)).toBe(true);
     expect(api.dismissNotification).toHaveBeenCalledWith(1);
     expect(get(store.notificationItems)).toEqual([]);
+  });
+
+  it('dismisses several at once by the version shown, and counts again at once', async () => {
+    const items = [row(1), row(2)];
+    api.listNotifications.mockResolvedValue({ notifications: items, total_open: 2 });
+    await store.refreshItems('all');
+    api.listNotifications.mockResolvedValue({ notifications: [items[1]], total_open: 1 });
+    api.getNotificationCounts.mockResolvedValue({ open: 1, actionable: 1 });
+    await store.dismissNotifications([items[0]] as never);
+    expect(api.dismissNotifications).toHaveBeenCalledWith([
+      { id: 1, updated_at: '2026-08-01T00:00:00.000Z' },
+    ]);
+    expect(get(store.notificationItems)).toEqual([items[1]]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get(store.notificationCounts).open).toBe(1);
+  });
+
+  it('keeps every row when the dismissal of several fails', async () => {
+    const items = [row(1), row(2)];
+    api.listNotifications.mockResolvedValue({ notifications: items, total_open: 2 });
+    await store.refreshItems('all');
+    api.dismissNotifications.mockRejectedValue(new Error('500'));
+    await expect(store.dismissNotifications(items as never)).rejects.toThrow('Could not dismiss');
+    expect(get(store.notificationItems)).toEqual(items);
   });
 });
 

@@ -100,7 +100,6 @@ class CronEntryResolver:
             actions=(NotificationAction(
                 id="open", label="Open scheduled jobs", kind="primary", method="LINK", href=PAGE,
             ),),
-            dismissible=True,
         )
 
 

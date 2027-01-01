@@ -90,7 +90,6 @@ class RelicShareResolver:
             body=f"{title}\nShared by {owner}",
             severity="info",
             actions=(NotificationAction(id="open", label="Open relics", kind="primary", method="LINK", href=LINK),),
-            dismissible=True,
         )
 
 

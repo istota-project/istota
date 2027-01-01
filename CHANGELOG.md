@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Ask before a web address gives something away.** A hostile page can talk the bot into putting your data into an address and opening it. With `url_checks = "hold"` in the new `[security.outbound]` section, such an address stays closed and you are asked in your chat, with the whole address decoded. Where nobody can be asked, as in a job, it is refused and the admins are told. It is off by default: read the counts of your install first. See docs/how-to/operate/review-task-traffic.md.
 - **Allow or block a site.** Under Admin > Network access, an admin can allow a site or block one, for everyone or for one user, from a form or from the menu of a row in the traffic. A block covers the names below the site, wins over every permission and holds for programs, web pages, the browser and skill commands in all tasks. Web addresses of an allowed site are checked only for private data in coded form, and the same now goes for sites that were approved before, for chats and for jobs with full access. See docs/how-to/operate/review-network-requests.md.
 - **A page for each task.** Admins can open any task from a line in Admin > Logs or from a task number under Admin > Network access, and read who it ran for, what started it, its steps and its answer. The question a task asks its user for approval stays private, and a task in a group's room is shown only to members of the group.
+- **Dismiss all.** One button under the bell clears the notifications that need nothing from you. Questions, held mail, failed jobs and whatever else waits for you stay, and it asks before it clears anything.
 
 ### Changed
 
@@ -71,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Automatic replies start nothing.** An absence notice or a "we got your message" no longer makes the bot answer or asks you to approve it. On a thread it is shown in the thread's room, and elsewhere it stays in the mailbox. A job that answers a mailbox's mail as a correspondent passes over them too. See docs/reference/messaging/email.md.
 - **The Claude program reaches its model and nothing else.** Each run of the `claude` program now gets a network of its own, whose one way out is a proxy to the address of its model, so its telemetry to other companies stays in. A proxy you have configured for the daemon is still used for the model. The web service no longer starts the program and asks the daemon instead. This needs the sandbox and its network isolation, and `istota doctor` says whether you have it. See docs/reference/sandbox.md.
 - **Smaller count badges.** Counts of unread and waiting items are smaller everywhere and have the accent color, and the one on the bell no longer hides the bell. In the light theme the accent is a stronger orange, for links too.
+- **Dismiss on more notifications.** Dismiss is now there for failed and paused jobs, disconnected services, overdue invoices and everything else whose own buttons do not close it.
 
 ### Fixed
 
