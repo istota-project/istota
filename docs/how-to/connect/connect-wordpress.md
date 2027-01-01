@@ -76,7 +76,7 @@ What the bot wrote stays on the site. If you made a user for it, WordPress asks 
 
 ## For the operator: a site in your own network
 
-A site at a private address is refused until you allow its exact host name, and restart:
+A site at a private address is refused until you allow its host name, and restart:
 
 ```toml
 [private_hosts]

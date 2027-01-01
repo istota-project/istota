@@ -34,6 +34,8 @@ A plugin can use Python's standard library and what Istota itself is installed w
 
 The versions are those of the installed release, and an update can change them or drop a library that Istota no longer needs.
 
+In a task, each host that the program looks up goes into the [record of traffic](sandbox.md#the-record-of-traffic). For a site that an admin [blocked](sandbox.md#allowed-and-blocked-sites), the lookup raises an `OSError` whose text begins with `outbound_blocked`.
+
 ## Manifest
 
 The fields between the `---` lines of `skill.md`. Each is on one line, except that a list may have one `- ` item per line.
