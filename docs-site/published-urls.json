@@ -2203,7 +2203,15 @@
     "if-credentials-came-from-a-keepass-file",
     "if-tasks-could-not-use-credentials-before",
     "if-people-send-voice-messages",
-    "if-the-database-should-give-back-its-space"
+    "if-the-database-should-give-back-its-space",
+    "if-developer-has-git-tokens",
+    "if-the-bot-mails-other-people",
+    "if-newsletters-come-to-the-bots-address",
+    "if-ntfy-or-karakeep-is-on-a-private-address",
+    "if-a-proxy-of-your-own-is-in-front",
+    "if-your-own-scripts-or-jobs-call-istota",
+    "if-you-removed-users-before",
+    "if-you-installed-on-a-mac-from-the-command-line"
   ],
   "/how-to/operate/users-and-access/": [],
   "/how-to/operate/verify-and-rotate-the-release-key/": [
@@ -2470,7 +2478,8 @@
     "where-a-call-runs",
     "sets-in-the-key-value-store",
     "calendar-ranges",
-    "used-by"
+    "used-by",
+    "text-from-outside"
   ],
   "/reference/cli/istota-stack-on-the-mac/": [
     "verbs",
@@ -3326,7 +3335,8 @@
     "admin",
     "a-users-settings",
     "on-a-home-screen",
-    "used-by"
+    "used-by",
+    "users"
   ],
   "/reference/wordpress/": [
     "sites",
