@@ -41,8 +41,8 @@ class Lane:
     """One kind of question: its queue, what answers it, and how many at once."""
 
     namespace: str
-    #: ``run(config, request, waited)``, ``waited`` being the seconds it stood in
-    #: line here. What it raises is logged by type and answered with ``{}``.
+    #: ``run(config, request, waited)``, ``waited`` being the seconds since it was
+    #: asked. What it raises is logged by type and answered with ``{}``.
     run: Callable[["Config", dict, float], dict]
     at_once: int
     #: A request left lying for longer has nobody waiting for it.
@@ -114,7 +114,8 @@ def _look_until_stopped(
                 for request in daemon_requests.take(
                     conn, lane.namespace, within=lane.take_within, keep=keep,
                 ):
-                    lines[lane.namespace].put((request, time.monotonic()))
+                    lines[lane.namespace].put(
+                        (request, time.monotonic() - daemon_requests.age(request)))
 
 
 def _answer_in_turn(config: "Config", lane: Lane, line: SimpleQueue) -> None:
@@ -122,18 +123,22 @@ def _answer_in_turn(config: "Config", lane: Lane, line: SimpleQueue) -> None:
         answer(config, lane, *job)
 
 
-def answer(config: "Config", lane: Lane, request: dict, taken_at: float) -> None:
-    """Answer one request, unless it was taken back while it stood in line. Never raises."""
+def answer(config: "Config", lane: Lane, request: dict, asked_at: float) -> None:
+    """Answer one request, unless it was taken back while it stood in line. Never raises.
+
+    ``asked_at`` is on the monotonic clock.
+    """
     from istota import db
 
+    result: dict | None = None
     try:
         with db.get_db(config.db_path) as conn:
-            if not daemon_requests.still_waiting(conn, lane.namespace, request["id"]):
+            if not daemon_requests.begin(conn, lane.namespace, request["id"]):
                 return
-        result = lane.run(config, request, time.monotonic() - taken_at)
+        result = {}
+        result = lane.run(config, request, time.monotonic() - asked_at)
     except Exception as exc:  # noqa: BLE001 - the thread answers the next one too
         # The type alone, since a message can quote the request.
         logger.warning("web_request_failed namespace=%s id=%s err=%s",
                        lane.namespace, request["id"], type(exc).__name__)
-        result = {}
     daemon_requests.record_answered(config, lane.namespace, request, result)

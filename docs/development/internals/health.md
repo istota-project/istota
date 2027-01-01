@@ -25,9 +25,9 @@ The web process cannot build a sandbox, so an extract route leaves a request (`e
 
 `ocr.py` reads a PDF with `pdftotext`. With at least 200 characters the text goes to the model. Otherwise the model gets the file through its `Read` tool, inside a sandbox. Tesseract is not used here. A brain call that would grant the tool without a sandbox is refused.
 
-The explainer's model call runs in the daemon too (`explain_requests.py`). The route leaves the prompt's fields and waits up to 125 s, and the daemon's [lane](scheduler.md#answers-to-the-web-process) builds the prompt, asks the model and parses the answer. At most two wait for each user. The cache, the locks and the wait after a failure are in the web process.
+The explainer's model call runs in the daemon too (`explain_requests.py`). The route leaves the prompt's fields. It waits 10 s for the daemon to take them and up to 125 s for the answer. The daemon's [lane](scheduler.md#answers-to-the-web-process) builds the prompt, asks the model and parses the answer. At most two wait for each user. The cache, the locks and the wait after a failure are in the web process.
 
-The explainer's prompt forbids a diagnosis, a prescription and a quantified risk, and its answer is parsed strictly. Without a usable answer the page shows fixed text, which is not cached, and the model is not asked again about that marker and direction for an hour. A name that is neither in the reference table nor among the user's confirmed results gets a 404.
+The explainer's prompt forbids a diagnosis, a prescription and a quantified risk, and its answer is parsed strictly. Without a usable answer the page shows fixed text, which is not cached. If the model was asked and failed, it is not asked again about that marker and direction for an hour. If it was not asked, because two requests were waiting or the daemon was down, the next visit asks it. A name that is neither in the reference table nor among the user's confirmed results gets a 404.
 
 ## Writes from a task
 

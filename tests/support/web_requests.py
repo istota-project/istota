@@ -16,7 +16,8 @@ def answer_waiting(config, lane) -> None:
             conn, lane.namespace, within=lane.take_within, keep=lane.keep(config),
         )
     for request in requests:
-        daemon_answers.answer(config, lane, request, time.monotonic())
+        asked_at = time.monotonic() - daemon_requests.age(request)
+        daemon_answers.answer(config, lane, request, asked_at)
 
 
 def answer_at_once(monkeypatch, lane) -> None:

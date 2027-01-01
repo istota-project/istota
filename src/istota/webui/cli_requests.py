@@ -88,7 +88,7 @@ def _run(config: "Config", request: dict, waited: float) -> dict:
     if call is None or not all(isinstance(text, str) and text for text in texts):
         logger.warning("web_cli_request_refused id=%s", request["id"])
         return {}
-    # The caller's time started when it asked.
+    # The caller's time started when it asked, and `waited` counts from there.
     call["timeout"] -= waited
     if call["timeout"] < 1:
         logger.warning("web_cli_out_of_time id=%s user=%s", request["id"], user_id)
