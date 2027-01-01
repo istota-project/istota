@@ -17,6 +17,9 @@ and the daemon's answer to it, and `_health_extract`, a health document
 extraction the web process handed to the daemon and its result, and
 `_health_explain`, the biomarker explainer's question handed over the same way
 (a marker of the user's and which way it is out of range), and
+`_web_cli`, a classifier's prompt the web process handed over the same way (the
+prompt quotes messages, and a task that could write one could have the daemon run
+it as another user), and
 `_avatar_upload`, a picture upload handed over the same way, and
 `_money_classify`, an import batch's request for the money classifier pass
 (a task that could write one would make the daemon send a user's transactions
@@ -49,7 +52,7 @@ rows are written by the daemon, by the host-side `memory` skill CLI, by the
 Both KV tables, not only the per-user one: `skills/kv` applies this in `main`
 before it dispatches a verb, so `--shared` — which reads and writes the
 deployment-wide `shared_kv` — is covered by the same line. `_avatar_import`,
-`_session_log_sweep`, `_health_explain`, `_avatar_upload`, `_mail_account_test`, `_mail_probe`, `_money_classify`, `_money_convert`, `_notification_delivery`, `_operator_persona`, `_vpn_watch` and `_config_writes` are `shared_kv` namespaces and
+`_session_log_sweep`, `_health_explain`, `_web_cli`, `_avatar_upload`, `_mail_account_test`, `_mail_probe`, `_money_classify`, `_money_convert`, `_notification_delivery`, `_operator_persona`, `_vpn_watch` and `_config_writes` are `shared_kv` namespaces and
 would otherwise be reachable; `_credential_backup`, `_credential_migration` and `_briefing_digest` are per-user namespaces.
 
 The rule is a name prefix rather than a list, so a further reserved namespace

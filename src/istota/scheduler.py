@@ -7683,8 +7683,9 @@ def web_request_lanes() -> list:
     build the `claude` CLI's network namespace, and no gate because the gates run
     once per `poll_interval`."""
     from istota.health import explain_requests
+    from istota.webui import cli_requests
 
-    return [explain_requests.LANE]
+    return [cli_requests.LANE, explain_requests.LANE]
 
 
 def poll_avatar_uploads(config: Config, inflight: dict) -> None:
@@ -14291,7 +14292,8 @@ def run_daemon(
     from .llm import discovery as _discovery
     _discovery.boot_refresh(config)
 
-    # Before the slower parts of the start, since web requests may be waiting already.
+    # After the model lists, which name the classifiers' model, and before the
+    # slower parts of the start, since web requests may be waiting already.
     from .webui import daemon_answers
     stop_answering_web_requests = daemon_answers.start(config, web_request_lanes())
 

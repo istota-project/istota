@@ -362,9 +362,9 @@ services:
       # The VPN's key files, as the daemon service is told of them.
       ISTOTA_VPN_KEY_SET: ${ISTOTA_VPN_KEY_SET:-}
       ISTOTA_VPN_PRESHARED_KEY_SET: ${ISTOTA_VPN_PRESHARED_KEY_SET:-}
-    # The web process calls a model on its own (the biomarker explainer, which
-    # grants no tool) and talks to Nextcloud, so it needs the daemon's
-    # credentials: the same files, read the same way.
+    # The web process asks a model for its two message classifiers (on the native
+    # brain; the `claude` CLI runs in the daemon) and talks to Nextcloud, so it
+    # needs the daemon's credentials: the same files, read the same way.
     secrets: *istota_secrets
     # Dropped first, as the daemon's uid like everything else that writes under
     # /data: a root-owned database sidecar locks the daemon out (ISSUE-458).
