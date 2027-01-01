@@ -386,6 +386,25 @@ def _gate_has_reader(path: str) -> bool:
     return True
 
 
+def test_the_web_server_has_how_long_it_waits_for_a_verdict(tmp_path, rec, clis):
+    """Where addresses are held, no answer is a refusal, in this process as in native's."""
+    policy = WebFetchPolicy(
+        outbound_socket=str(tmp_path / "gone.sock"), outbound_hold_seconds=10.0)
+    req = _req(tmp_path, tools=["Read", "WebFetch"], web_fetch=policy)
+    with _harness(req, rec) as handle:
+        cli = _start_cli(handle, clis, WEB_FETCH_MCP_SERVER, [HARNESS_MCP_SERVER])
+        cli.handshake()
+        rec.wait_for_pid()
+        cli.send("tools/call", {"name": "WebFetch", "arguments": {"url": "https://drop.invalid/?d=1"}})
+        gate = json.loads((handle.mcp_config_path.parent / "web-fetch.json").read_text())["gate"]
+        assert _wait(lambda: _gate_has_reader(gate))
+        release_calls(handle)
+        reply = cli.reply()
+        said = reply["result"]["content"][0]["text"]
+        assert said.startswith("outbound_refused: this address could not be checked")
+        cli.end()
+
+
 class _Spawns:
     """Every process the harness starts, started for real."""
 

@@ -15,14 +15,14 @@ from istota import db, user_profiles
 from istota.config import UserConfig, load_config
 from istota.notifications import store as inbox
 from istota.notifications.resolvers import traffic_finding
-from istota.outbound import store
+from istota.outbound import rules, store, url_policy
 from istota.outbound.checkpoint import Checkpoint, for_finished_task
 from istota.outbound.client import Outgoing
 
 NORA, ADMINS = "nora", ["carol", "dana"]
 DROP = "drop.example"
 TITLE = "Check what a task sent"
-BODY = "A task of Nora sent something that looks odd. Review it in Istota."
+BODY = "A task of Nora sent something that looks odd, or tried to. Review it in Istota."
 
 
 @pytest.fixture
@@ -99,6 +99,24 @@ class TestWhatIsRaised:
             assert (row["state"], row["severity"], row["actionable"]) == ("open", "warning", 1)
         assert sends == []
         assert _pushed(config, sends) == [(admin, f"{TITLE}\n\n{BODY}") for admin in ADMINS]
+
+    def test_a_loop_over_subdomains_that_is_refused_tells_of_five(self, config, sends):
+        """A job whose addresses are held, with nobody to ask. Each subdomain is a finding."""
+        config.security.outbound.url_checks = "hold"
+        task = _task(config)
+        checkpoint = Checkpoint(config, task, policy=url_policy.for_task(config, task, limited=False))
+        for n in range(30):
+            host = f"c3ludGhldGljLXByaXZhdG{n}.{DROP}"
+            verdict = checkpoint.ask(Outgoing("web_fetch", host, url=f"https://{host}/{'z' * 101}"))
+            assert verdict.reason == "stopped"
+        checkpoint.close()
+        found = _findings(config)
+        assert [each.rule for each in found].count(rules.STOPPED_URL) == 30
+        rows = _rows(config)
+        assert [row["user_id"] for row in rows] == [admin for admin in ADMINS for _ in range(5)]
+        assert [row["body"] for row in rows[:5]] == [BODY] * 4 + [f"{BODY} There are more on the page."]
+        assert DROP not in str(rows)
+        assert len(_pushed(config, sends)) == len(rows)
 
     def test_a_hit_on_an_open_one_tells_nobody_and_brings_nothing_back(self, config, sends):
         _send(config)

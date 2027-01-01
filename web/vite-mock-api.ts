@@ -15341,7 +15341,7 @@ if (MOCK_TRAFFIC !== 'quiet')
         actionable: true,
         occurrences: finding.hits,
         title: 'Check what a task sent',
-        body: `A task of ${finding.user_id === 'bob' ? 'Bob' : 'Erin'} sent something that looks odd. Review it in Istota.`,
+        body: `A task of ${finding.user_id === 'bob' ? 'Bob' : 'Erin'} sent something that looks odd, or tried to. Review it in Istota.`,
         link: '/admin/network',
         object_type: 'traffic_finding',
         object_id: String(finding.id),

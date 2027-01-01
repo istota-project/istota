@@ -371,6 +371,21 @@ class TestTheInput:
             "row": shared, "user": NORA, "path": "share", "destination": "public",
             "named_by": "unknown", "tasks": 1, "contacts": 2, "days": 1}
 
+    def test_what_became_of_the_addresses_that_were_stopped(self, config, model, clock, row):
+        """Numbers alone: a question about an address is its user's."""
+        row(would_stop=5, held=2, stopped=1, cleared=1, refusals=3, checks='{"encoded": 5}')
+        other = row("other.example")
+        _find(config, DROP, rule=rules.STOPPED_URL, at=clock.ago(days=1), stopped=1, checks="encoded")
+        review.run_due(config)
+        lines, findings, outside = _fenced(model.prompts[0])
+        asked, plain = lines
+        assert {name: asked[name] for name in ("failed_checks", "held", "stopped", "cleared", "refusals")} == {
+            "failed_checks": 5, "held": 2, "stopped": 1, "cleared": 1, "refusals": 3}
+        assert plain["row"] == other and not {"held", "stopped", "cleared"} & plain.keys()
+        assert findings[0]["evidence"] == {"stopped": 1, "checks": "encoded"}
+        for name in ("held", "stopped", "cleared"):
+            assert f"`{name}`" in outside
+
     def test_what_comes_first_and_what_is_left_out(self, config, model, clock, row, monkeypatch):
         newest = row("a.example", days=1)
         older = row("b.example", days=2)

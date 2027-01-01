@@ -1554,7 +1554,7 @@ class TestTrafficFinding(_NetworkRequests):
         [view], total = store.list_open(config, conn, "carol")
         assert total == 1
         assert (view.title, view.link) == ("Check what a task sent", "/admin/network")
-        assert view.body == "A task of Alice sent something that looks odd. Review it in Istota."
+        assert view.body == "A task of Alice sent something that looks odd, or tried to. Review it in Istota."
         [review] = view.actions
         assert (review.label, review.method, review.href) == ("Review", "LINK", "/admin/network")
         assert view.dismissible is True
