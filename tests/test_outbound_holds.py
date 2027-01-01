@@ -13,18 +13,20 @@ import logging
 import random
 import sqlite3
 import threading
+import time
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
 
 import pytest
 
 from istota import confirmations, db
-from istota.config import EmailConfig, OutboundConfig, SchedulerConfig
+from istota.config import EmailConfig, OutboundConfig, PushConfig, SchedulerConfig
 from istota.notifications import store as inbox
 from istota.notifications.resolvers import confirmation
 from istota.outbound import client, holds, store, url_policy
 from istota.outbound.checkpoint import Checkpoint
 from istota.outbound.client import Outgoing, Verdict
+from istota.push import apns, devices, dispatch
 from istota.relay import requests
 from istota.relay.requests import RequestError
 from istota.rooms import approval_records
@@ -706,6 +708,59 @@ class TestWhereItIsAsked:
             assert confirmations.cancel_for_conversation(conn, room, "alice") == 0
         _approve(config, task.id)
         assert _run(config, URL) == [OPENED]
+
+    @pytest.mark.parametrize("where", ["own room", "private room", "no room but the bell"])
+    def test_no_push_has_the_address(self, config, where, monkeypatch, tmp_path):
+        """A lock screen is outside the chat, and the address may be the private data."""
+        pushed, alerts = [], []
+        monkeypatch.setattr(
+            "istota.notifications.delivery.send_notification",
+            lambda _config, _user, message, **fields: pushed.append((message, str(fields))) or True)
+
+        def send(_push_config, device, payload, **_kwargs):
+            alerts.append(json.loads(payload)["aps"].get("alert"))
+            return apns.ApnsResult(status=200, badge=0, device_created_at=device["created_at"])
+
+        monkeypatch.setattr(apns, "send", send)
+        key = tmp_path / "test-key.p8"
+        key.write_text("unused")
+        config.push = PushConfig(enabled=True, apns_key_path=str(key), chat_delay_seconds=0)
+        with db.get_db(config.db_path) as conn:
+            devices.register_device(
+                conn, "alice", "ab" * 32, "sandbox", auth_method="nextcloud", auth_epoch=0)
+            dispatch._dispatch_user(config, "alice", [], 0, time.time())    # what was there before
+            shared = _shared_web(conn) if where != "own room" else None
+            own = _web_room(conn) if where != "no room but the bell" else None
+        if shared is None:
+            _task(config, room=own, status="pending")
+        else:
+            self._turn(config, "web", shared)
+        assert _run(config, URL) == [HELD]
+        dispatch.run_push_dispatch(config)
+        bodies = [alert["body"] for alert in alerts if alert]
+        assert pushed and confirmation.OUTBOUND_URL_TITLE in str(pushed) + str(alerts)
+        for secret in (DROP, "/collect", CODED, CANARY, "Site"):
+            assert secret not in str(alerts) + str(pushed)
+        assert (dispatch.WEB_ADDRESS_PUSH_BODY in bodies) is (where == "private room")
+
+    def test_the_push_of_another_question_is_as_it_was(self, config):
+        from istota.rooms.private_replies import asks_about_web_address, question_key
+
+        with db.get_db(config.db_path) as conn:
+            _web_room(conn)
+            room = _shared_web(conn)
+        task = self._turn(config, "web", room)
+        _run(config, URL)
+        own = f"private-confirmation:{task.id}:{question_key(QUESTION)}"
+        # Nothing is known of the question by then but its digest.
+        with db.get_db(config.db_path) as conn:
+            confirmations.decline(conn, db.get_task(conn, task.id))
+        _sweep(config)
+        with db.get_db(config.db_path) as conn:
+            assert asks_about_web_address(conn, own)
+            for other in (f"private-confirmation:{task.id}:{question_key('May I?')}",
+                          own.replace("confirmation", "proposal"), f"private-note:{task.id}", None):
+                assert not asks_about_web_address(conn, other)
 
     def test_a_group_asks_in_the_users_own_whatsapp_chat(self, config, sent):  # noqa: F811
         with db.get_db(config.db_path) as conn:
