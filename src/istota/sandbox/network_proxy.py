@@ -421,10 +421,11 @@ class Upstream:
 class NetworkProxy:
     """CONNECT proxy on a Unix socket with domain allowlist.
 
-    With no ``socket_path`` it listens on 127.0.0.1 instead, at ``port``, and serves
-    whoever connects, since TCP names no peer. Only `sandbox.cli_proxy` does that, for a
-    process that is outside the sandbox and has the daemon's network anyway. ``dial_http``
-    and ``http_hosts`` are for that process too: its model endpoint may be plain http.
+    With no ``socket_path`` it serves 127.0.0.1 instead, at ``port``, and whoever connects,
+    since TCP names no peer. Only `sandbox.cli_proxy` does that, for the `claude` CLI. Where
+    that CLI has a network namespace, ``listener`` is the socket opened inside it, which
+    nothing outside can reach. Without one the CLI has the daemon's network anyway.
+    ``dial_http`` and ``http_hosts`` are for it too: its model endpoint may be plain http.
 
     Usage::
 
@@ -453,6 +454,7 @@ class NetworkProxy:
         dial_http: Callable[[str, int], HttpHop] | None = None,
         http_hosts: Iterable[str] = (),
         on_refused: Callable[[str], None] | None = None,
+        listener: socket.socket | None = None,
     ):
         self.allowed_hosts = allowed_hosts
         # Connects to an allowed host some other way; no address is looked up here then.
@@ -490,7 +492,7 @@ class NetworkProxy:
             self._server = self._loopback = LoopbackServer(
                 handler, name="network-proxy", label="Loopback network proxy",
                 backlog=LISTEN_BACKLOG, logger=logger, max_connections=max_connections,
-                busy_reply=BUSY_REPLY,
+                busy_reply=BUSY_REPLY, listener=listener,
             )
         else:
             self._server = UnixSocketServer(

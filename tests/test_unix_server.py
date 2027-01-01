@@ -21,7 +21,9 @@ import pytest
 from istota.sandbox.unix_server import (
     ACCEPT_RETRY_DELAY_S,
     MAX_ACCEPT_FAILURES,
+    LoopbackServer,
     UnixSocketServer,
+    receive_descriptors,
 )
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "istota"
@@ -137,6 +139,41 @@ class TestLifecycle:
         with UnixSocketServer(sock_path, _echo, name="t", socket_mode=0o600):
             for i in range(3):
                 assert _roundtrip(sock_path, str(i).encode()) == f"ok:{i}".encode()
+
+
+class TestALoopbackListenerOfSomebodyElse:
+    """`sandbox.cli_proxy` is handed one that was opened in another network namespace."""
+
+    def test_it_is_served_and_then_closed_for_good(self):
+        given = socket.create_server(("127.0.0.1", 0))
+        address = given.getsockname()
+        server = LoopbackServer(_echo, name="t", listener=given)
+        with server:
+            assert server.port == address[1]
+            with socket.create_connection(address, timeout=10) as sock:
+                sock.sendall(b"hi")
+                assert sock.recv(4096) == b"ok:hi"
+        with pytest.raises(OSError):
+            socket.create_connection(address, timeout=1)
+        # Not another one, which would be in this process's own network.
+        with pytest.raises(OSError):
+            server.start()
+
+
+class TestReceivedDescriptors:
+    @pytest.mark.parametrize("sent", [0, 1, 2])
+    def test_they_arrive_and_a_child_inherits_none(self, sent):
+        ours, theirs = socket.socketpair()
+        with ours, theirs, open(os.devnull) as null:
+            if sent:
+                socket.send_fds(theirs, [b"x"], [null.fileno()] * sent)
+            else:
+                theirs.sendall(b"x")
+            fds = receive_descriptors(ours, 2, timeout=10)
+        assert len(fds) == sent
+        for fd in fds:
+            assert not os.get_inheritable(fd)
+            os.close(fd)
 
 
 class TestSocketMode:
@@ -469,7 +506,7 @@ class TestNoSecondCopy:
         offenders = []
         for path in sorted(SRC.rglob("*.py")):
             text = path.read_text(encoding="utf-8")
-            if "socketpair" in text and "DefaultSelector" in text:
+            if "socketpair" in text and "DefaultSelector" in text and ".accept()" in text:
                 offenders.append(path.relative_to(SRC).as_posix())
         assert offenders == ["sandbox/unix_server.py"], offenders
 

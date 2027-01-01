@@ -924,6 +924,19 @@ class TestTheRuntimeBuildsIt:
         assert runtime.proxy_ctx.base_env[EGRESS_LOG_VAR] == str(log)
 
 
+class TestAListenerOfSomebodyElse:
+    def test_it_is_served_and_then_closed(self):
+        given = socket.create_server(("127.0.0.1", 0))
+        address = given.getsockname()
+        with NetworkProxy(None, {"allowed.example:443"}, listener=given) as proxy:
+            assert proxy.port == address[1]
+            with socket.create_connection(address, timeout=5) as client:
+                client.sendall(b"CONNECT other.example:443 HTTP/1.1\r\n\r\n")
+                assert client.recv(4096).startswith(b"HTTP/1.1 403 ")
+        with pytest.raises(OSError):
+            socket.create_connection(address, timeout=1)
+
+
 class TestPlainHttpForwarding:
     """What `dial_http` turns on for the `claude` CLI's own proxy."""
 

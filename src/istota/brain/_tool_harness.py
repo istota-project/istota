@@ -98,7 +98,7 @@ from istota.sandbox.peer_process import (
 )
 from istota.sandbox.process_group import kill_group_if_live, kill_process_group
 from istota.sandbox.shell_exec import on_daemon_path
-from istota.sandbox.unix_server import UnixSocketServer
+from istota.sandbox.unix_server import UnixSocketServer, receive_descriptors
 from istota.session.tools.dispatch import HARNESS_TEXT_CAP_CHARS
 
 from ._cli_config_dir import _write_new_file, make_cli_config_dir
@@ -368,16 +368,6 @@ def write_git_stub(bin_dir: Path) -> Path:
 
 class _StartFailed(Exception):
     pass
-
-
-def _receive_stdio(conn: socket.socket) -> list[int]:
-    """The descriptors a relay sent, close-on-exec. Any number but three is not
-    what ``stdio_relay`` sends, so there is room for one more than that."""
-    conn.settimeout(_HANDOVER_TIMEOUT_SECONDS)
-    _, fds, _, _ = socket.recv_fds(conn, 16, 4, getattr(socket, "MSG_CMSG_CLOEXEC", 0))
-    for fd in fds:
-        os.set_inheritable(fd, False)
-    return fds
 
 
 @dataclass(eq=False)
@@ -701,7 +691,7 @@ class _DirectHarness:
             with self._lock:
                 refusal = self._web_refusal(pid)
             if refusal is None:
-                fds = _receive_stdio(conn)
+                fds = receive_descriptors(conn, 4, timeout=_HANDOVER_TIMEOUT_SECONDS)
                 if len(fds) != 3:
                     refusal = "it did not hand over its stdio"
             if refusal is None:
