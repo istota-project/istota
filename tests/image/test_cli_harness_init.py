@@ -564,9 +564,10 @@ given = {"PATH": os.environ["PATH"], "HOME": home, "CLAUDE_CONFIG_DIR": home,
 found = {}
 for name in ("held", "not held"):
     asked.clear()
-    with cli_proxy.held_to_endpoint(given) as held:
-        run = subprocess.run(["claude", "-p", "hi", "--tools", "", "--strict-mcp-config"],
-                             env=held if name == "held" else given, cwd=home,
+    with cli_proxy.held_to_endpoint(
+            ["claude", "-p", "hi", "--tools", "", "--strict-mcp-config"], given, cwd=home,
+            namespace=False) as held:
+        run = subprocess.run(held.argv, env=held.env if name == "held" else given, cwd=home,
                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     found[name] = {"asked": sorted(set(asked)), "said": (run.stdout + run.stderr)[-300:]}
 print(json.dumps(found))

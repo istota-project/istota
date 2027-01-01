@@ -46,6 +46,13 @@ def private_ca(tmp_path_factory):
     return SimpleNamespace(tls=server_context(authority, "localhost"), file=str(file))
 
 
+@contextmanager
+def _held(env):
+    """The environment of a CLI that is held with no namespace."""
+    with held_to_endpoint(["claude"], env, cwd="/", namespace=False) as held:
+        yield held.env
+
+
 def _first_bytes(conn, answer):
     """What a tunnel's server is sent first. With an ``answer`` it is an operator's proxy,
     which reads the tunnel's first bytes too."""
@@ -160,7 +167,7 @@ class TestADirectConnection:
         hello = _client_hello("localhost")
         with _listening() as endpoint:
             base = f"https://localhost:{endpoint.port}"
-            with held_to_endpoint({**TOKEN, "ANTHROPIC_BASE_URL": base}) as env:
+            with _held({**TOKEN, "ANTHROPIC_BASE_URL": base}) as env:
                 assert _connect(env, f"localhost:{endpoint.port}", hello).endswith("200 Connection Established")
                 assert endpoint.done.acquire(timeout=5)
                 for _ in range(2):
@@ -170,7 +177,7 @@ class TestADirectConnection:
 
     def test_every_proxy_setting_names_it_and_it_ends_with_the_block(self):
         given = {**TOKEN, "NO_PROXY": "*", "PATH": "/bin"}
-        with held_to_endpoint(given) as env:
+        with _held(given) as env:
             address = urlsplit(env["https_proxy"])
             assert address.hostname == "127.0.0.1"
             assert {env[name] for name in PROXY_NAMES} == {address.geturl()}
@@ -191,7 +198,7 @@ class TestAPlainHttpEndpoint:
             given = {**TOKEN, "ANTHROPIC_BASE_URL": base}
             if bypassed:
                 given |= {"HTTP_PROXY": "http://proxy.invalid:3128", "NO_PROXY": "localhost"}
-            with held_to_endpoint(given) as env:
+            with _held(given) as env:
                 assert env["NO_PROXY"] == env["no_proxy"] == ""
                 assert _post(env, f"{base}/v1/messages?beta=true", b"{1}") == (200, ANSWER)
                 assert _post(env, f"http://{TELEMETRY}/v1/input")[0] == 403
@@ -208,7 +215,7 @@ class TestAPlainHttpEndpoint:
             given = {**TOKEN, "ANTHROPIC_BASE_URL": "http://gateway.lan:4000",
                      "HTTPS_PROXY": f"{scheme}://me:p%40ss@localhost:{corporate.port}",
                      "NODE_EXTRA_CA_CERTS": private_ca.file}
-            with held_to_endpoint(given) as env:
+            with _held(given) as env:
                 assert _post(env, "http://gateway.lan:4000/v1/messages", b"{1}") == (200, ANSWER)
                 assert _post(env, f"http://{TELEMETRY}/v1/input")[0] == 403
         [sent] = corporate.got
@@ -219,7 +226,7 @@ class TestAPlainHttpEndpoint:
     def test_one_that_cannot_be_reached_says_so(self, caplog):
         with socket.create_server(("127.0.0.1", 0)) as taken:
             base = f"http://localhost:{taken.getsockname()[1]}"
-        with held_to_endpoint({**TOKEN, "ANTHROPIC_BASE_URL": base}) as env:
+        with _held({**TOKEN, "ANTHROPIC_BASE_URL": base}) as env:
             assert _post(env, f"{base}/v1/messages")[0] == 502
         assert f"could not reach {base.removeprefix('http://')}" in caplog.text
 
@@ -232,7 +239,7 @@ class TestBehindTheOperatorsProxy:
         with _listening(ACCEPTED, tls=private_ca.tls if scheme == "https" else None) as corporate:
             given = {**TOKEN, name: f"{scheme}://me:p%40ss@localhost:{corporate.port}",
                      "SSL_CERT_FILE": private_ca.file}
-            with held_to_endpoint(given) as env:
+            with _held(given) as env:
                 assert " 200 " in _connect(env, ANTHROPIC, hello)
                 assert corporate.done.acquire(timeout=5)
                 assert " 403 " in _connect(env, f"{TELEMETRY}:443")
@@ -246,14 +253,14 @@ class TestBehindTheOperatorsProxy:
         with _listening() as endpoint, _listening(ACCEPTED) as corporate:
             given = {**TOKEN, "ANTHROPIC_BASE_URL": f"https://localhost:{endpoint.port}",
                      "HTTPS_PROXY": f"http://127.0.0.1:{corporate.port}", "NO_PROXY": "localhost"}
-            with held_to_endpoint(given) as env:
+            with _held(given) as env:
                 assert " 200 " in _connect(env, f"localhost:{endpoint.port}", hello)
                 assert endpoint.done.acquire(timeout=5)
         assert endpoint.got == [hello] and corporate.got == []
 
     def test_its_refusal_is_a_failed_connection_and_says_which(self, caplog):
         with _listening(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n") as corporate:
-            with held_to_endpoint({**TOKEN, "HTTPS_PROXY": f"http://me:secret@127.0.0.1:{corporate.port}"}) as env:
+            with _held({**TOKEN, "HTTPS_PROXY": f"http://me:secret@127.0.0.1:{corporate.port}"}) as env:
                 assert " 502 " in _connect(env, ANTHROPIC)
         assert "the proxy answered 407" in caplog.text
         assert "secret" not in caplog.text
@@ -262,7 +269,7 @@ class TestBehindTheOperatorsProxy:
         with _listening(ACCEPTED, tls=private_ca.tls) as corporate:
             given = {**TOKEN, "HTTPS_PROXY": f"https://me:secret@localhost:{corporate.port}",
                      "NODE_EXTRA_CA_CERTS": "/nowhere/ca.pem"}
-            with held_to_endpoint(given) as env:
+            with _held(given) as env:
                 assert " 502 " in _connect(env, ANTHROPIC)
                 assert corporate.done.acquire(timeout=5)
         assert corporate.got == []
@@ -275,10 +282,10 @@ class TestBehindTheOperatorsProxy:
         with _listening() as endpoint:
             given = {**TOKEN, "ANTHROPIC_BASE_URL": f"https://localhost:{endpoint.port}",
                      "HTTPS_PROXY": "socks5://me:secret@proxy.invalid:1080"}
-            with held_to_endpoint(given) as env:
+            with _held(given) as env:
                 for _ in range(2):
                     assert " 502 " in _connect(env, f"localhost:{endpoint.port}")
-            with held_to_endpoint({**given, "NO_PROXY": "localhost"}) as env:
+            with _held({**given, "NO_PROXY": "localhost"}) as env:
                 assert " 200 " in _connect(env, f"localhost:{endpoint.port}", hello)
                 assert endpoint.done.acquire(timeout=5)
         assert endpoint.got == [hello]
@@ -367,7 +374,7 @@ class TestEveryCliRunHasOne:
                 patch("istota.brain.claude_code.held_to_endpoint", wraps=held_to_endpoint) as held:
             assert ClaudeCodeBrain(block).execute(req).success
         assert " 403 " in answers["telemetry"]
-        assert list(held.call_args.args[1]) == ["mirror.example"]
+        assert list(held.call_args.kwargs["extra_hosts"]) == ["mirror.example"]
         # A reroute or a retry gets this request again, and the proxy is gone by then.
         assert "https_proxy" not in req.env
 

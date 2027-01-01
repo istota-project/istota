@@ -1,12 +1,17 @@
 """Holds a `claude` CLI process to the model endpoint, through a proxy of its own.
 
-The CLI runs outside the sandbox, in the daemon's network, and sends telemetry to
-third parties unless a switch tells it not to. `held_to_endpoint` gives one CLI run a
-`NetworkProxy` on 127.0.0.1 that carries the endpoint and refuses the rest, so the
-telemetry stays in even when the switch does not work.
+The CLI runs outside the sandbox and sends telemetry to third parties unless a switch
+tells it not to. `held_to_endpoint` gives one CLI run a `NetworkProxy` on 127.0.0.1 that
+carries the endpoint and refuses the rest.
 
-It is no boundary against a CLI that ignores its proxy settings: nothing here takes the
-daemon's network away from it. Nor does it stop what is sent to the endpoint itself.
+With ``namespace`` the CLI starts in a network namespace that holds a loopback and
+nothing else. `cli_launcher` opens the listening socket in there and hands it to
+`_Handover`, whose proxy answers on it and dials from the daemon's network. So the proxy
+is the only thing the CLI can connect to, whatever it makes of its settings. Its files,
+its uid and the daemon's processes stay as they are.
+
+Without ``namespace`` the proxy is no boundary against a CLI that ignores its proxy
+settings. Neither shape stops what is sent to the endpoint itself.
 
 The endpoint is read from the environment the CLI gets (`llm.providers.cli_auth_env`), so
 the two cannot disagree. Every way to it goes through the proxy: https as a tunnel, plain
@@ -18,23 +23,33 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
+import secrets
 import selectors
+import shutil
 import socket
 import ssl
+import sys
+import tempfile
 import threading
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import SplitResult, unquote, urlsplit
 from urllib.request import proxy_bypass_environment  # type: ignore[attr-defined]
 
 from istota.sandbox.network_proxy import (
+    BRIDGE_PORT,
+    PEER_REGISTRATION_GRACE_SECONDS,
     HttpHop,
     NetworkProxy,
     _enable_tcp_keepalive,
     authority,
 )
-from istota.sandbox.unix_server import arm_until
+from istota.sandbox.peer_process import PeerRoots, peer_pid
+from istota.sandbox.unix_server import UnixSocketServer, arm_until, receive_descriptors
 
 logger = logging.getLogger("istota.sandbox.cli_proxy")
 
@@ -55,6 +70,13 @@ _MAX_ANSWER_BYTES = 65536
 _MAX_WAITING_BYTES = 256 * 1024
 #: Node adds the first to its own roots, and the second is OpenSSL's.
 _CA_FILE_NAMES = ("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
+
+#: Where the proxy answers in a CLI's namespace. A task's own namespace has the same
+#: number for its bridge, and no two share a loopback.
+CLI_PROXY_PORT = BRIDGE_PORT
+_HANDOVER_READ_SECONDS = 5
+#: Each spawn needs one. More are strangers, or a CLI that found the socket.
+_MAX_HANDOVER_CONNECTIONS = 8
 
 _logged: set[str] = set()
 
@@ -237,13 +259,206 @@ def connect_through(
         raise
 
 
+@dataclass
+class HeldCli:
+    """One CLI run that is held to its model endpoint."""
+
+    #: What to start.
+    argv: list[str]
+    env: dict[str, str]
+    #: To be called with the pid at once after each spawn. In a namespace the CLI
+    #: does not run before it.
+    started: Callable[[int], None]
+    #: Why the last spawn never became the CLI, or None.
+    problem: Callable[[], str | None]
+    namespaced: bool
+
+
+def _has_own_network(pid: int) -> bool:
+    """Whether ``pid`` is in another network namespace than this process."""
+    try:
+        return os.readlink(f"/proc/{pid}/ns/net") != os.readlink("/proc/self/ns/net")
+    except OSError:
+        return False
+
+
+def _is_listening(sock: socket.socket) -> bool:
+    try:
+        return bool(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+    except OSError:
+        # macOS cannot say. It has no network namespaces either.
+        return sys.platform != "linux"
+
+
+def _is_loopback_listener(sock: socket.socket) -> bool:
+    return (
+        sock.family == socket.AF_INET and sock.type == socket.SOCK_STREAM
+        and sock.getsockname()[0] == "127.0.0.1" and _is_listening(sock)
+    )
+
+
+def _received_listener(conn: socket.socket) -> socket.socket:
+    """The one listening socket a launcher sends."""
+    fds = receive_descriptors(conn, 2, timeout=_HANDOVER_READ_SECONDS)
+    if len(fds) == 1:
+        with suppress(OSError):
+            sock = socket.socket(fileno=fds[0])
+            fds.clear()
+            if _is_loopback_listener(sock):
+                return sock
+            sock.close()
+    for fd in fds:
+        os.close(fd)
+    raise OSError("it sent something other than one listener on 127.0.0.1")
+
+
+class _Handover:
+    """The daemon's end of `cli_launcher`, for every spawn of one run.
+
+    It serves the listener it is sent with a proxy from ``make_proxy``, and only then
+    answers, so no CLI runs before its proxy does. One proxy lives at a time.
+    """
+
+    def __init__(self, make_proxy: Callable[[socket.socket], NetworkProxy]):
+        self._make_proxy = make_proxy
+        self._roots = PeerRoots()
+        self._lock = threading.Lock()
+        self._proxy: NetworkProxy | None = None
+        self._spawned = self._taken = self._closed = False
+        self._reason = ""
+        # Beside the task proxies' sockets, which no sandbox sees either. A path in the
+        # harness directory can pass the 107 bytes a socket's may have.
+        name = f"istota-cli-{os.getpid()}-{secrets.token_hex(4)}.sock"
+        self._server = UnixSocketServer(
+            Path(tempfile.gettempdir()) / name, self._on_launcher,
+            name="cli-handover", label="CLI handover socket", socket_mode=0o600,
+            logger=logger, max_connections=_MAX_HANDOVER_CONNECTIONS,
+        )
+
+    @property
+    def socket_path(self) -> Path:
+        return self._server.socket_path
+
+    def start(self) -> None:
+        self._server.start()
+
+    def close(self) -> None:
+        self._server.stop()
+        with self._lock:
+            self._closed = True
+            self._stop_proxy()
+
+    def started(self, pid: int) -> None:
+        with self._lock:
+            for earlier in self._roots.pids:
+                self._roots.revoke(earlier)
+            self._roots.authorize(pid)
+            self._spawned, self._taken, self._reason = True, False, ""
+
+    def problem(self) -> str | None:
+        with self._lock:
+            if not self._spawned or self._taken:
+                return None
+            return self._reason or "its launcher handed over no listener"
+
+    def _stop_proxy(self) -> None:
+        if self._proxy is not None:
+            self._proxy.stop()
+            self._proxy = None
+
+    def _on_launcher(self, conn: socket.socket) -> None:
+        """One connection to the socket, on a thread of its own."""
+        with conn:
+            pid = peer_pid(conn)
+            try:
+                if pid is None or not self._roots.contains(
+                        pid, grace_seconds=PEER_REGISTRATION_GRACE_SECONDS):
+                    raise OSError("it is not from the process that was started")
+                if not _has_own_network(pid):
+                    raise OSError("it has no network of its own")
+                listener = _received_listener(conn)
+                try:
+                    self._serve(conn, pid, listener)
+                except BaseException:
+                    listener.close()
+                    raise
+            except Exception as exc:  # noqa: BLE001 - `problem` tells the caller
+                with self._lock:
+                    self._reason = str(exc)
+                    closed = self._closed
+                if not closed:
+                    logger.warning("The claude CLI's handover socket refused pid %s: %s", pid, exc)
+
+    def _serve(self, conn: socket.socket, pid: int, listener: socket.socket) -> None:
+        with self._lock:
+            if self._closed:
+                raise OSError("the run is over")
+            # Asked again: another CLI may have been started since.
+            if not self._roots.contains(pid, grace_seconds=0):
+                raise OSError("it is not from the process that was started")
+            if self._taken:
+                raise OSError("a listener was already handed over")
+            self._stop_proxy()
+            proxy = self._make_proxy(listener)
+            proxy.start()
+            # Before the answer: the CLI may have run and ended before this goes on.
+            self._proxy, self._taken = proxy, True
+            try:
+                conn.sendall(b"K")
+            except OSError:
+                self._stop_proxy()
+                self._taken = False
+                raise
+
+
+def _in_namespace(
+    argv: list[str], env: Mapping[str, str], cwd: Path | str, handover: Path,
+) -> list[str]:
+    """``argv`` in a network namespace of its own, with the daemon's view of the rest.
+
+    Not `system_namespace`, which hides the files and the processes. The CLI needs its
+    files, and the pid that `tool_launcher` reports has to mean the same out here. No
+    ``--disable-userns``: the tool server's bwrap below this one makes its own.
+    """
+    from istota.executor import _bwrap_requires_unshare_user
+    from istota.sandbox.shell_exec import on_daemon_path
+
+    command = shutil.which(argv[0], path=env.get("PATH") or os.defpath)
+    if command is None:
+        raise FileNotFoundError(argv[0])
+    bwrap = on_daemon_path("bwrap")
+    if bwrap is None:
+        raise OSError("bwrap is not on the daemon's PATH")
+    wrapped = [bwrap]
+    if _bwrap_requires_unshare_user():
+        wrapped.append("--unshare-user")
+    return [
+        *wrapped, "--unshare-net", "--dev-bind", "/", "/", "--die-with-parent",
+        "--chdir", str(cwd), "--",
+        sys.executable, "-I", "-m", "istota.sandbox.cli_launcher",
+        str(handover), str(CLI_PROXY_PORT), "--", os.path.abspath(command), *argv[1:],
+    ]
+
+
+def _told_of(env: Mapping[str, str], port: int) -> dict[str, str]:
+    """``env`` with every proxy setting naming the run's own proxy."""
+    held = dict(env)
+    held.update({name: f"http://127.0.0.1:{port}" for name in _PROXY_NAMES})
+    held.update({name: "" for name in _NO_PROXY_NAMES})
+    return held
+
+
 @contextmanager
 def held_to_endpoint(
-    env: Mapping[str, str], extra_hosts: Iterable[str] = (),
-) -> Iterator[dict[str, str]]:
-    """``env`` for one CLI run, with every proxy setting naming a proxy that lives as long
-    as the block. An OSError from a listener that cannot start is the caller's: a CLI is
-    not run without one."""
+    argv: list[str], env: Mapping[str, str], *, cwd: Path | str,
+    extra_hosts: Iterable[str] = (), namespace: bool,
+) -> Iterator[HeldCli]:
+    """What to start for one CLI run, whose proxy lives as long as the block.
+
+    With ``namespace`` the CLI may be started again inside it, in a new namespace each
+    time. An OSError from a listener that cannot start is the caller's: a CLI is not run
+    without one.
+    """
     endpoint = urlsplit(env.get("ANTHROPIC_BASE_URL") or DEFAULT_ENDPOINT)
     upstream = _first(env, _PROXY_NAMES)
     bypass = {"no": _first(env, _NO_PROXY_NAMES)}
@@ -276,15 +491,27 @@ def held_to_endpoint(
     def refused(target: str) -> None:
         _warn_once(f"The claude CLI was refused {target[:200]!r}, which is not its model endpoint")
 
-    with NetworkProxy(
-        None, allowed_hosts(env, extra_hosts),
-        dial=lambda host, port: reach(host, port, tunnel=True).sock,
-        dial_http=lambda host, port: reach(host, port, tunnel=False),
-        http_hosts={authority(endpoint)} if endpoint.scheme == "http" else (),
-        on_refused=refused,
-    ) as own:
-        address = f"http://127.0.0.1:{own.port}"
-        held = dict(env)
-        held.update({name: address for name in _PROXY_NAMES})
-        held.update({name: "" for name in _NO_PROXY_NAMES})
-        yield held
+    hosts = allowed_hosts(env, extra_hosts)
+    http_hosts = {authority(endpoint)} if endpoint.scheme == "http" else set()
+
+    def proxy_on(listener: socket.socket | None) -> NetworkProxy:
+        return NetworkProxy(
+            None, hosts,
+            dial=lambda host, port: reach(host, port, tunnel=True).sock,
+            dial_http=lambda host, port: reach(host, port, tunnel=False),
+            http_hosts=http_hosts, on_refused=refused, listener=listener,
+        )
+
+    if not namespace:
+        with proxy_on(None) as own:
+            yield HeldCli(argv, _told_of(env, own.port), started=lambda pid: None,
+                          problem=lambda: None, namespaced=False)
+        return
+    handover = _Handover(proxy_on)
+    wrapped = _in_namespace(argv, env, cwd, handover.socket_path)
+    handover.start()
+    try:
+        yield HeldCli(wrapped, _told_of(env, CLI_PROXY_PORT), started=handover.started,
+                      problem=handover.problem, namespaced=True)
+    finally:
+        handover.close()

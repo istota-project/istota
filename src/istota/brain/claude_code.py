@@ -1752,11 +1752,11 @@ class ClaudeCodeBrain:
 
             cmd = self._build_command(req)
 
-            with self._held(req.env) as env:
-                held = dataclasses.replace(req, env=env)
+            with self._held(cmd, req.env, req.cwd) as held:
+                held_req = dataclasses.replace(req, env=held.env)
                 if req.streaming:
-                    return self._execute_streaming(cmd, held)
-                return self._execute_simple(cmd, held)
+                    return self._execute_streaming(held.argv, held_req)
+                return self._execute_simple(held.argv, held_req)
         except FileNotFoundError:
             return BrainResult(
                 success=False,
@@ -1801,12 +1801,16 @@ class ClaudeCodeBrain:
             run.expected_tools = frozenset(harness_builtin_tools(req)) | set(handle.mcp_tools)
             run.expected_servers = handle.mcp_servers
             cmd = self._build_command(req, mcp_config_path=handle.mcp_config_path)
-            with self._held(_harness_cli_env(req, handle)) as run.env:
-                return self._execute_streaming(cmd, req, harness=run)
+            with self._held(cmd, _harness_cli_env(req, handle), handle.cwd) as held:
+                run.env = held.env
+                return self._execute_streaming(held.argv, req, harness=run)
 
-    def _held(self, env: dict[str, str]):
-        """``env`` with a proxy that carries the model endpoint alone, for one attempt."""
-        return held_to_endpoint(env, getattr(self._config, "extra_hosts", ()))
+    def _held(self, cmd: list[str], env: dict[str, str], cwd: Path):
+        """What to start for one attempt, with a proxy that carries the model endpoint alone."""
+        return held_to_endpoint(
+            cmd, env, cwd=cwd, extra_hosts=getattr(self._config, "extra_hosts", ()),
+            namespace=False,
+        )
 
     @staticmethod
     def _build_command(
