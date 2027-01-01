@@ -262,6 +262,8 @@ The `task_usage_models` foreign key is there for the reader only. Istota never s
 | `task_traffic` | Where a task sent something: one row per task, path and destination, with counts and byte totals that every attempt adds to. The byte columns are NULL where the path cannot count, never 0. A destination of `*` stands for more than one, and `note` says why: `cut` past 200 destinations, `incomplete` when the record has gaps |
 | `traffic_findings` | What a fixed rule found in those rows, with the numbers it looked at, and whether an admin closed it as expected or real |
 
+On the path `share`, `destination` is who received something, in lower case, as `outbound/recipients.py` spells it: a mail address as it is, `user/<id>`, `group/<id>`, `cloud/<account>@<server>`, `room/<token>`, `space/<id>`, `domain/<domain>`, `topic/<name>`, `public` for everybody or everybody with the link, and `unnamed`. No host and no mail address holds a slash, so these cannot be taken for one. An address has no prefix, which makes one that the user named for a mail known for a share too.
+
 `outbound/store.py` owns both. Like `task_usage` they have no foreign key to `tasks`, name their user themselves and store ISO-Z times. They are pruned at `traffic_retention_days` (90), except findings that are still open. A row holds no path, query, subject or body. What writes and reads them: [Network access](egress.md#the-record-of-traffic).
 
 See [token usage and cost](../../reference/usage.md) for what is recorded and how it is read back.

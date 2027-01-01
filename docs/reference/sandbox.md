@@ -309,11 +309,29 @@ Every way out of a task that Istota controls is recorded, whether or not the tas
 | WebFetch | An address fetched, and each address it was sent on to | The addresses that the model wrote, and what came back |
 | Browser | A page opened, and text typed into one | The same, and the typed text |
 | Mail | One recipient | The size of the message |
+| Shares | One recipient of a share, or something made public | Nothing. It is shown as a dash |
 | Skill commands | A host looked up, once for each command | Nothing. It is shown as a dash |
 
 A contact counts also when the connection then fails. A refused one is counted apart.
 
-**Kept** for each task and destination: the user, what started the task, the host or the mail address, the counts, who named the destination, and what kinds of outside content the task had read before. **Not kept**: the path or query of an address, a subject, a file name or any contents. The record outlives the task, by `traffic_retention_days` under [`[scheduler]`](configuration/scheduler.md#retention). It covers incognito rooms too, and stays when the room is deleted.
+These are recorded as shares, with who received them:
+
+| What | The record says |
+|---|---|
+| A Nextcloud share | The user, group, mail address or account on another server. For a public link: Public |
+| A message or a file in a Talk conversation | The room |
+| A new public Talk conversation | Public |
+| A file, folder or move into [a folder from another server](sharing.md#folders) | The account that owns the folder |
+| `ntfy send` to another topic than the user's own | The topic |
+| A change to a WordPress site that its readers can see, and every upload | Public |
+| Access to a Drive file or to a whole Google calendar | The mail address, the organisation, or Public |
+| Guests of an event in Google Calendar | Each mail address |
+| A message in Google Chat, and a new member of a space there | The space, or the mail address |
+| A post into a shared room, a question to another user and a relic, when the user releases it | The room, the user, or the people and groups. For a relic's public link: Public |
+
+Somebody that the command does not name, such as the person behind a request for access in Drive, is shown as "Not named". A public link is recorded when it is made, whether or not somebody opens it.
+
+**Kept** for each task and destination: the user, what started the task, the host, the mail address or who received a share, the counts, who named the destination, and what kinds of outside content the task had read before. **Not kept**: the path or query of an address, a subject, a title, a file name or any contents. The record outlives the task, by `traffic_retention_days` under [`[scheduler]`](configuration/scheduler.md#retention). It covers incognito rooms too, and stays when the room is deleted.
 
 At most 200 destinations are kept for a task and way out. The rest are added up as "Further destinations".
 
@@ -321,10 +339,21 @@ At most 200 destinations are kept for a task and way out. The rest are added up 
 
 | | |
 |---|---|
-| User | It is in the user's own words, as itself or by a domain above it. A mail address names the mailbox and not its server. Or it is approved for this user, or has a credential of theirs. For mail: one of the user's own or trusted addresses, one with a permission on the thread, or a held mail that the user sent |
+| User | It is in the user's own words, as itself or by a domain above it. A mail address names the mailbox and not its server. Or it is approved for this user, or has a credential of theirs. For mail: one of the user's own or trusted addresses, one with a permission on the thread, or a held mail that the user sent. For a share, see below |
 | What it read | It stood first in something the task read, such as a page or a mail, or a server sent the task on to it |
 | Model | It stood first in what the model wrote |
 | Not known | None of these can be said, as for the hosts of skill commands, which mostly come from settings |
+
+**For a share**, "User" means one of these:
+
+- The user's own words have the mail address, or the id, the display name or the first name of the account. For a folder from another server, its name counts too.
+- It is the user's own account, or one of their own or trusted mail addresses.
+- The user approved it in this task, and the question named the recipient.
+- Istota checked who reads the room, or the user released it.
+
+For something made public there is no name to look for. It is the user's if their words ask for something public, such as a link, a post or a website, or name the WordPress site. Only this turn, the 10 messages before it, and the text of the job or assignment count. Istota knows such words in the languages it offers.
+
+A name that is not a mail address is never "What it read" or "Model", only "Not known".
 
 An address that the user or a page gave counts as no data sent. One that the model put together counts with its whole length.
 
@@ -334,11 +363,13 @@ An address that the user or a page gave counts as no data sent. One that the mod
 |---|---|
 | Sent to a site nobody asked for | The user did not name it, and enough was sent: 256 bytes by WebFetch or the browser, 4 KB by a program, less 2 KB for each connection, or 1 KB for each request through the broker |
 | Mail nobody asked for | One message |
+| Shared without being asked | One share with somebody the user did not name |
+| Made public without being asked | One link, post or page that the user's words did not ask for |
 | Used a key that is not the user's | A request through the broker had a key that is none of the user's own for that site |
 | Too many destinations | More than 200, for one task and way out |
 | Many refusals in a few minutes | 25 refusals of at least 10 hosts within 6 minutes |
 
-The first two are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. An earlier contact alone does not make it known. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as real.
+The first three are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. An earlier contact alone does not make it known. Something public is never known, and neither is a recipient that is not named: each time nobody asked for it, a finding is opened or added to. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as real.
 
 ### Checks on addresses
 
@@ -360,10 +391,15 @@ The limits are fixed and no settings.
 - what a web page in the browser loads by itself
 - the words of a web search
 - the devbox
-- skill plugins, and programs that a skill command starts, such as the one for Google Workspace
+- skill plugins, and programs that a skill command starts, such as the one for Google Workspace. Whom that one shares with is recorded, except when the settings of a Chat space open it to an organisation
 - a skill command that connects to a numeric address without a lookup
 - heartbeat checks, and scheduled jobs that run one fixed skill command
 - work that Istota does later for a task, such as fetching a feed that the task added
+- the task's answers, notes and alerts, which go to the user's own chats or into the room it was asked in
+- what a task writes where others can read already: a group's notes and files, a shared folder, calendar or document
+- more rights on a Nextcloud share that exists, and a change to a Google Chat message that was already sent
+- who can read a repository. An issue, a comment or a push is recorded as a contact with the site
+- a location shared with a room for a time, which its owner approves
 
 Without the sandbox or its network proxy, programs and skill commands are not recorded either.
 

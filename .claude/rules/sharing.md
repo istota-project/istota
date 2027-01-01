@@ -69,6 +69,10 @@ An `active` or `error` share is a `share:<id>` place (`workspace/places.py`): no
 
 Reach is `skill` in a private room and on a member's turn when `shares` is advertised, `none` for a guest or an unasked task. Not built: writes from the Files page (upload, new folder, delete), pins naming a share (`workspace_pins.provider` is `CHECK`ed to `workspace` and `drive`, so it needs a table rebuild), and the dev mock's share file routes.
 
+## What a task puts into a folder
+
+`skills/shares._open(write=True)` records the folder's owner at the outbound checkpoint as `cloud/<owner>` (sandbox.md), once per command, after the access check and before the first write. `delete` passes `gives=False`. That the user accepted the share clears nothing.
+
 ## Doctor
 
 `sharing.ics_feeds` and `sharing.ocm` are in `.claude/rules/doctor.md`.

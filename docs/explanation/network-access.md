@@ -62,7 +62,7 @@ The exception is a site for which you stored a credential and gave the task acce
 
 ## Looking afterwards
 
-The rules above decide where a task may send. Where one may send anywhere, nobody would notice a leak. So Istota writes down which hosts a task contacted and whom it wrote to, who named each of them, and how much went. Four fixed rules look for the odd send, and an administrator [reads the result](../how-to/operate/review-task-traffic.md). Paths, queries and contents are not written down, since the record would then be a second copy of what it is there to protect.
+The rules above decide where a task may send. Where one may send anywhere, nobody would notice a leak. So Istota writes down which hosts a task contacted, and whom it wrote to and shared with, who named each of them, and how much went. Four fixed rules look for the odd send, and an administrator [reads the result](../how-to/operate/review-task-traffic.md). Paths, queries and contents are not written down, since the record would then be a second copy of what it is there to protect.
 
 **This finds things afterwards and stops nothing.** It also sees less than it may seem to:
 
@@ -71,6 +71,16 @@ The rules above decide where a task may send. Where one may send anywhere, nobod
 - A small secret, such as a password, stays below the limits. The checks on addresses can point to it, and they do not raise a finding.
 - An instruction that reached the bot in an earlier turn or through its memory does not show as outside content that this task had read.
 - Some ways out are not recorded, among them the devbox and what a page loads by itself. [The reference](../reference/sandbox.md#what-is-not-recorded) has the list.
+
+### What it cannot see about a share
+
+A page can also have a task give a stranger access to a folder. That sends nothing to a strange host, since the share is made at the Nextcloud you use every day. So who received each share is written down for itself, and one that nobody asked for is a finding. It is judged by the words you wrote, and that has limits:
+
+- **The first public link settles it for the whole task.** If you asked for one link, the task can make ten.
+- **A word can mean something else.** "Summarize the publication" reads as if you wanted something public. So does a request for a link to your photos, when the task also reads a hostile page.
+- **A page can name somebody you know.** If you mentioned Anna in the room, a share with Anna counts as yours, whoever had the idea.
+- **Only names count.** "Share it with my sister" opens a finding, since the account is not called that. An administrator closes it.
+- **More access to the same people is no new share.** Write access on a folder that was shared for reading is not recorded, and nor is what a task writes where others can read already.
 
 The names are recorded for incognito rooms too, and stay when such a room is deleted. If deleting the room took them away, it would be the way to hide a leak.
 
