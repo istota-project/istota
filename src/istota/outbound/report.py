@@ -31,6 +31,8 @@ MAX_ROWS = 500
 #: The newest rows behind a group.
 MAX_ENTRIES = 10
 MAX_INCOMPLETE = 50
+#: Parts of `refusals`. What is left of it was refused for another reason.
+REASONS = ("blocked", "unlisted", "held", "stopped")
 
 _WHERE = """
     last_seen >= :since AND (:user = '' OR user_id = :user) AND (:path = '' OR path = :path)
@@ -83,7 +85,8 @@ def _rows(
             json_group_array(DISTINCT note) AS notes,
             SUM(count) AS count, SUM(composed) AS composed, SUM(would_stop) AS would_stop,
             SUM(bytes_sent) AS bytes_sent, SUM(bytes_received) AS bytes_received,
-            SUM(refusals) AS refusals, SUM(other_keys) AS other_keys,
+            SUM(refusals) AS refusals, {", ".join(f"SUM({name}) AS {name}" for name in REASONS)},
+            SUM(other_keys) AS other_keys,
             COUNT(*) AS entries_total,
             MIN(first_seen) AS first_seen, MAX(last_seen) AS last_seen
         FROM task_traffic WHERE {_WHERE} GROUP BY key
@@ -117,7 +120,7 @@ def _entries(
         SELECT * FROM (
             SELECT {key} AS key, id, task_id, user_id, source_type, job_name, path, destination,
                 note, named_by, read_first, count, would_stop, bytes_sent, bytes_received,
-                refusals, other_keys, last_seen,
+                refusals, {", ".join(REASONS)}, other_keys, last_seen,
                 ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY last_seen DESC, id DESC) AS place
             FROM task_traffic
             WHERE {_WHERE} AND {key} IN (SELECT value FROM json_each(:keys))
