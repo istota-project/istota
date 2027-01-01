@@ -399,7 +399,7 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     -- `/removed` once the account is removed.
     user_id TEXT,
     task_id INTEGER,
-    -- plus_address (a user's own address, either spelling), signup, sender_match, thread_match, thread_room, discarded, quiet, read_error, throttled.
+    -- plus_address (a user's own address, either spelling), signup, sender_match, thread_match, thread_room, discarded, quiet, auto_reply, read_error, throttled.
     -- No user's mailbox mail (`mail.ownership.PRIVATE_ROUTES`): alias (filed or counted), alias_unknown, alias_revoked, alias_orphaned (its user is gone),
     -- alias_off (catch-all mode is), alias_throttled, reserved (an address the mail server keeps), own_domain (a sender at the bot's domain),
     -- probe (Istota's own test of the mailbox, mail/probe.py).

@@ -670,7 +670,8 @@ def record_inbound(
     # never rooms. The caller has already registered the room; this turn then
     # takes the room-surface path.
     room_container: bool = False,
-    # Commands and consumed confirmation answers are turns without new tasks.
+    # Commands, consumed confirmation answers and automatic replies by mail are
+    # turns without new tasks.
     record_only: bool = False,
     # A turn the daemon records for the member (ISSUE-608's `room
     # answer-privately`): the shared room it is linked to, set directly rather
@@ -1239,4 +1240,5 @@ def ingest(conn, config: "Config", msg: IncomingMessage) -> InboundResult:
         host_absent=msg.host_absent,
         mail_meta=msg.mail_meta,
         can_react=msg.can_react,
+        record_only=msg.record_only,
     )

@@ -1049,8 +1049,10 @@ def _inbox(monkeypatch, capsys, user="alice"):
 class TestTheSignupMail:
     """The one mail that starts work, which a stranger can send."""
 
-    def test_the_first_starts_one_task_and_no_notice(self, config, box, signup):
-        uid = box.put(("To", signup))
+    @pytest.mark.parametrize("headers", [
+        [], [("Auto-Submitted", "auto-generated")], [("Auto-Submitted", "auto-replied")]])
+    def test_the_first_starts_one_task_and_no_notice(self, config, box, signup, headers):
+        uid = box.put(("To", signup), *headers)
         [task_id] = poll_emails(config)
         [task] = _tasks(config)
         assert (task["id"], task["user_id"], task["source_type"]) == (task_id, "alice", "signup")

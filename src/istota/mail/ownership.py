@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from email.utils import getaddresses, parseaddr
 
@@ -82,6 +82,9 @@ PRIVATE_ROUTES = frozenset({
 })
 #: `processed_emails.routing_method` of mail filed as everybody's.
 SHARED_ROUTE = "shared"
+#: And of an automatic reply (`is_automatic_reply`), which is its user's mail and
+#: asks nothing either.
+AUTO_REPLY_ROUTE = "auto_reply"
 
 
 @dataclass(frozen=True)
@@ -604,6 +607,36 @@ def thread_reply_from_correspondent(sent: "db.SentEmail | None", sender: str | N
     return False
 
 
+def _from_mail_server(email) -> bool:
+    """Whether the sender is the name a mail server writes its reports under."""
+    sender = parseaddr(getattr(email, "sender", "") or "")[1]
+    return sender.split("@")[0].lower() in _REPORT_SENDERS
+
+
+def is_automatic_reply(email, *, sent_here: Callable[[list[str]], bool]) -> bool:
+    """Whether a program answered with ``email``: an absence notice, a receipt.
+
+    Read off its headers (`mail.marks`), which are the sender's own word; one who
+    forges them keeps only their own mail from being answered. ``auto-generated``
+    is also what notifications and help desks put on mail, a person's answer
+    included, so it counts only beside a responder's other signs and when the
+    mail answers one that went out from the mailbox: ``sent_here`` says whether
+    any of the Message-IDs it names did. A delivery report says ``auto-replied``
+    too and is none.
+    """
+    marks = getattr(email, "marks", None)
+    if marks is None or marks.report or _from_mail_server(email):
+        return False
+    if marks.auto_reply:
+        return True
+    # Newest first, for a caller that asks about a few only.
+    named = list(dict.fromkeys([
+        *parse_message_ids(getattr(email, "in_reply_to", None)),
+        *reversed(parse_message_ids(getattr(email, "references", None))),
+    ]))
+    return marks.auto_generated and bool(named) and sent_here(named)
+
+
 def _report_owner(conn, email) -> str:
     """Whose a delivery report is: the user the mail it returns was sent for.
 
@@ -865,7 +898,7 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
     # automatic reply has the null path too.
     is_report = getattr(marks, "report", False) or (not sender_user and (
         getattr(marks, "null_path", False)
-        or parseaddr(sender)[1].split("@")[0].lower() in _REPORT_SENDERS
+        or _from_mail_server(email)
     ))
     own = _own_record(conn, email, filing=shared) if conn is not None else None
     if own and not is_report:
