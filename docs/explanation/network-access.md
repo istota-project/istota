@@ -97,6 +97,7 @@ The names are recorded for incognito rooms too, and stay when such a room is del
 - **Search terms go to the search provider**, and stock symbols to the price service. This is so in limited tasks too.
 - **Your own approval.** A draft that you send, or a link in a message that you open, is your decision, even if a page wrote the text.
 - **Without the sandbox** there is no list for programs. Only the page reader and the skills are still held to it.
+- **The `claude` program**, where the bot runs on it, stands outside these rules. It can connect to the address of its model and to what the operator added, and nobody looks at what it sends there, its telemetry to that company included. Without the sandbox or its network isolation, only its own settings hold it to that.
 
 The limits are about places. They keep a task that nobody watches from sending your data to a place that you did not name, as far as the list above allows. They do not judge what goes to a place that you did.
 

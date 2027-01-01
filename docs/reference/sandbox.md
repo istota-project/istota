@@ -284,7 +284,16 @@ These fail in a task until you add their host to `extra_hosts`, or in one user's
 
 ### The `claude` program's connections
 
-The `claude` program runs outside the sandbox, so the list above does not apply to it. Each run gets a proxy of its own, which carries the model endpoint and refuses everything else. This keeps the program's telemetry to other companies in, also when its own switch for that fails. The daemon's log names a refused host once.
+The `claude` program runs outside the sandbox, so the list above does not apply to it. Each run, with tools or without, gets a proxy that carries the model endpoint and refuses everything else. This keeps the program's telemetry to other companies in, also when its own switch for that fails. The daemon's log names a refused host once.
+
+Each run also gets a network namespace of its own, in which that proxy is the only thing to connect to. The program has no route to the internet, the local network or the daemon's own ports, whatever it makes of its proxy settings. If the namespace cannot be set up, the program is not started, and the task fails with the reason.
+
+| Setup | What holds the program to its endpoint |
+|---|---|
+| Linux, with `sandbox_enabled` in `[security]` and `enabled` in `[security.network]` on, as they are by default | The namespace |
+| One of the two off, or another system than Linux | Its proxy settings only, which is no barrier against a program that ignores them |
+
+[`istota doctor`](doctor-checks.md#security) tries it, as `security.cli_network`.
 
 | How it signs in | It may reach |
 |---|---|
@@ -292,11 +301,23 @@ The `claude` program runs outside the sandbox, so the list above does not apply 
 | An API key | The host of `[providers.anthropic] base_url` |
 | `claude login`, on a development machine | `api.anthropic.com`, and `platform.claude.com` to renew the sign-in |
 
-`[brain.claude_code] extra_hosts` adds to that. WebSearch runs at Anthropic, and WebFetch does not go through this proxy.
+`[brain.claude_code] extra_hosts` adds to that, each host at port 443 or the port it names. WebSearch runs at Anthropic. WebFetch is a server of Istota's outside the namespace, with [its own rules](configuration/models-and-brain.md#brainnativeweb_fetch).
 
-With `HTTPS_PROXY` or `HTTP_PROXY` in the daemon's environment, the model endpoint is reached through that proxy, and `NO_PROXY` is followed. That proxy must be an `http://` one. Behind any other kind, or with a plain HTTP endpoint behind a proxy, the program keeps your settings and is not held to its endpoint, and the log says so.
+The daemon makes the connection to the endpoint, so your own network settings apply:
 
-It is no barrier against a `claude` program that ignores its proxy settings, and it does not see what is sent to the model endpoint.
+| In the daemon's environment | Effect |
+|---|---|
+| `HTTPS_PROXY` or `HTTP_PROXY` | The endpoint is reached through that proxy, an `http://` or an `https://` one. The program does not support a SOCKS proxy, and cannot reach its model through one |
+| `NO_PROXY` | An endpoint it names is reached directly |
+| `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` | Files with more certificate authorities to trust. The program reads them for the endpoint, and the daemon for an `https://` proxy |
+
+A model endpoint on plain HTTP works as well.
+
+What this leaves open:
+
+- What the program sends to the model endpoint is not looked at, telemetry to that host included. The same goes for a host in `extra_hosts`.
+- The program can ask WebFetch for a page, as the model can. That follows WebFetch's rules and is [recorded](#the-record-of-traffic).
+- Its files are the daemon's. It can read and write what the daemon can, connect to a Unix socket by its path, and send signals to the daemon's processes. In its namespace it cannot read their memory or environment.
 
 ## The record of traffic
 
@@ -419,13 +440,13 @@ Some tasks run with part of the user's things withheld:
 
 ## Model calls that are not tasks
 
-Health's text recognition, the code reviewer and `istota doctor`'s model probe give a model tools with no task behind them. They run in the same kind of sandbox, but with no network proxy, and they share the daemon's network.
+Health's text recognition, the code reviewer and `istota doctor`'s model probe give a model tools with no task behind them. They run in the same kind of sandbox, but with no network of their own and no proxy for it. Started by the `claude` program, they share [the network of that run](#the-claude-programs-connections). On the native brain they share the daemon's.
 
 | Call | Tools |
 |---|---|
 | Text recognition | Read |
 | The code reviewer | Read, Grep, Glob |
-| Doctor's model probe, with a fixed prompt | Bash, which can reach what the daemon can |
+| Doctor's model probe, with a fixed prompt. It runs with the `claude` program only | Bash, which can reach the model endpoint at most, or what the daemon can where the program has no namespace |
 
 The code reviewer's own git commands, the worktree cleanup and the repositories migration run outside a task, over directories a task can write. Each git command that reads a repository runs in a namespace that holds one user's repositories and no network. For the reviewer they are read-only. Where bubblewrap is not available, these run without it.
 
