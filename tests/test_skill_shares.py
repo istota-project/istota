@@ -32,6 +32,7 @@ from istota.sharing import sources
 from tests.support.broker import broker_off
 from tests.support.ocm_dav import BASE, SECRET, Dav
 from tests.support.ocm_dav import seed_share as _seed_share
+from tests.support.share_attempt import share_attempt
 from tests.support.skill_cli import run_skill_main
 
 REPO = Path(__file__).resolve().parent.parent
@@ -243,6 +244,71 @@ class TestWriting:
                      ("move", share.ref, f"{share.ref}:elsewhere")):
             assert share.run(*argv).envelope["reason"] == "invalid_path"
         assert "DELETE" not in share.dav.methods() and "MOVE" not in share.dav.methods()
+
+
+class TestWhoReceivesIt:
+    """Writing into the folder gives something to its owner, `carol` in `seed_share`."""
+
+    WRITES = {
+        "put": ("put", "{home}/a.txt", "{home}/b.txt", "--to", "{ref}"),
+        "mkdir": ("mkdir", "{ref}:new"),
+        "move": ("move", "{ref}:old.txt", "{ref}:new.txt"),
+    }
+
+    @pytest.fixture
+    def run(self, share):
+        """One of the commands by name, against a folder that holds ``old.txt``."""
+        for name in ("a.txt", "b.txt"):
+            (share.home / name).write_bytes(b"x")
+        share.dav.files["old.txt"] = b"o"
+
+        def run(*argv):
+            return share.run(*(word.format(home=share.home, ref=share.ref) for word in argv))
+        return run
+
+    @staticmethod
+    def _owner(share):
+        return f"cloud/carol@{share.dav.host}"
+
+    @pytest.mark.parametrize("prompt,named_by", [
+        ("what is new?", None),
+        ("put it into Taxes 2026", "user"),
+        ("send it to Carol Reed", "user"),
+    ])
+    @pytest.mark.parametrize("verb", WRITES)
+    def test_a_write_is_asked_about_once(self, share, run, monkeypatch, verb, prompt, named_by):
+        with db.get_db(share.db_path) as conn:
+            extras = {**sources.get_source(conn, share.id, "alice").extras, "owner_display_name": "Carol Reed"}
+            conn.execute("UPDATE shared_sources SET extras = ? WHERE id = ?", (json.dumps(extras), share.id))
+        with share_attempt(share.config, monkeypatch, prompt) as attempt:
+            result = run(*self.WRITES[verb])
+            assert result.exit_code == 0, result.stdout
+            assert attempt.rows() == {self._owner(share): (1, 0, named_by)}
+
+    def test_what_gives_nothing_is_not_asked_about(self, share, run, monkeypatch):
+        with share_attempt(share.config, monkeypatch) as attempt:
+            assert run("ls", "{ref}").exit_code == 0
+            assert run("get", "{ref}:old.txt", "--dest", "{home}/in").exit_code == 0
+            assert run("delete", "{ref}:old.txt", "--confirmed").exit_code == 0
+            share.dav.permissions = "RG"
+            assert run(*self.WRITES["mkdir"]).envelope["reason"] == "read_only_share"
+            assert attempt.rows() == {}
+
+    @pytest.mark.parametrize("verb", WRITES)
+    def test_a_refusal_writes_nothing(self, share, run, monkeypatch, capsys, caplog, verb):
+        with share_attempt(share.config, monkeypatch) as attempt:
+            attempt.refuse()
+            result = run(*self.WRITES[verb])
+            assert (result.exit_code, result.envelope["reason"]) == (1, "outbound_refused")
+            assert set(share.dav.methods()) == {"PROPFIND"}
+            assert "carol" not in result.stdout + capsys.readouterr().err + caplog.text
+            assert attempt.rows() == {self._owner(share): (0, 1, None)}
+
+    def test_a_dead_socket_stops_nothing(self, share, run, monkeypatch):
+        with share_attempt(share.config, monkeypatch) as attempt:
+            attempt.lose_the_socket()
+            assert run(*self.WRITES["mkdir"]).exit_code == 0
+            assert "new" in share.dav.dirs
 
 
 # --------------------------------------------------------------------------- #

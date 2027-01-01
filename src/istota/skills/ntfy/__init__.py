@@ -30,6 +30,8 @@ import httpx
 
 from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, limited_refusal
 from istota.notifications import ntfy_headers
+from istota.outbound import recipients
+from istota.outbound.client import OutboundRefused
 from istota.sandbox import service_http
 from .._cli import emit, error_envelope, parse_and_resolve, status_exit_code
 
@@ -84,6 +86,14 @@ def _scrub(value: str) -> str:
     return ntfy_headers.encode_header_value(value)
 
 
+def _others_topic(args: argparse.Namespace) -> str | None:
+    """``--topic`` as a recipient, unless it is the user's own configured one."""
+    topic = (getattr(args, "topic", None) or "").strip()
+    if not topic or topic == (os.environ.get("NTFY_TOPIC") or "").strip():
+        return None
+    return recipients.named("topic", topic)
+
+
 def cmd_send(args: argparse.Namespace) -> int:
     # --topic overrides the configured default for this one call (ISSUE-166):
     # one server, many topics (per-device / per-category routing).
@@ -102,6 +112,13 @@ def cmd_send(args: argparse.Namespace) -> int:
             "status": "error",
             "error": "ntfy topic is malformed (allowed: A-Z a-z 0-9 _ -, max 64 chars).",
         })
+
+    recipient = _others_topic(args)
+    if recipient is not None:
+        try:
+            recipients.ask(recipient)
+        except OutboundRefused as e:
+            return _emit(error_envelope(str(e)))
 
     server = os.environ.get("NTFY_SERVER_URL") or DEFAULT_SERVER
 
@@ -179,6 +196,9 @@ def main() -> int:
     args = parse_and_resolve(parser)
     if args.command == "send":
         if args.topic and egress_limited():
+            recipient = _others_topic(args)
+            if recipient is not None:
+                recipients.refused(recipient)
             return _emit(error_envelope(
                 limited_refusal("--topic"), reason=EGRESS_LIMITED_REASON,
             ))

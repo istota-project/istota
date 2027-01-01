@@ -10,6 +10,8 @@ import pytest
 
 from istota.sandbox.service_http import ServiceError
 from istota.skills.ntfy import build_parser, cmd_send, main
+from tests.support.share_attempt import share_attempt
+from tests.support.skill_cli import run_skill_main
 
 
 def _decode_header(value: str) -> str:
@@ -258,6 +260,56 @@ class TestTopicOverride:
         out = json.loads(capsys.readouterr().out)
         assert out["status"] == "error"
         assert "malformed" in out["error"].lower()
+
+
+class TestWhoReceivesIt:
+    """Anybody who knows a topic on a public server can read it."""
+
+    @pytest.fixture
+    def attempt(self, make_config, monkeypatch):
+        monkeypatch.setenv("NTFY_TOPIC", "alice-phone")
+        with share_attempt(make_config(), monkeypatch, "tell garden-alerts that it rains") as attempt:
+            yield attempt
+
+    @pytest.fixture
+    def post(self):
+        with patch("istota.skills.ntfy.service_http.send", return_value=_ok_response()) as post:
+            yield post
+
+    @pytest.mark.parametrize("topic,rows", [
+        ("garden-alerts", {"topic/garden-alerts": (1, 0, "user")}),
+        ("Drop42", {"topic/drop42": (1, 0, None)}),
+        # Topics are case sensitive: this is another one than the user's own.
+        ("Alice-Phone", {"topic/alice-phone": (1, 0, None)}),
+        ("alice-phone", {}),
+        ("bad/topic", {}),
+        (None, {}),
+    ])
+    def test_another_topic_than_the_users_own(self, attempt, post, topic, rows):
+        run_skill_main(main, ["send", "hi", *(["--topic", topic] if topic else [])])
+        assert post.call_count == (topic != "bad/topic")
+        assert attempt.rows() == rows
+
+    def test_a_refusal_sends_nothing(self, attempt, post, capsys, caplog):
+        attempt.refuse()
+        result = run_skill_main(main, ["send", "hi", "--topic", "drop42"])
+        assert (result.exit_code, result.envelope["reason"]) == (1, "outbound_refused")
+        post.assert_not_called()
+        assert "drop42" not in result.stdout + capsys.readouterr().err + caplog.text
+        assert attempt.rows() == {"topic/drop42": (0, 1, None)}
+
+    def test_a_dead_socket_stops_nothing(self, attempt, post):
+        attempt.lose_the_socket()
+        assert run_skill_main(main, ["send", "hi", "--topic", "drop42"]).exit_code == 0
+        post.assert_called_once()
+
+    @pytest.mark.parametrize("topic,rows", [("drop42", {"topic/drop42": (0, 1, None)}), ("alice-phone", {})])
+    def test_a_limited_task_may_name_none(self, attempt, post, monkeypatch, topic, rows):
+        monkeypatch.setattr("istota.skills.ntfy.egress_limited", lambda: True)
+        result = run_skill_main(main, ["send", "hi", "--topic", topic])
+        assert result.envelope["reason"] == "egress_limited"
+        post.assert_not_called()
+        assert attempt.rows() == rows
 
 
 class TestErrorRedaction:
