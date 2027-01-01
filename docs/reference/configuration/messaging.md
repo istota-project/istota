@@ -325,7 +325,7 @@ A server on a private, loopback or reserved address, such as one in the local ne
 
 Without it, nothing is sent. Settings refuses to save the address and names the line to add. The log says the same for an address that is already stored, and so does the [`services.user_addresses`](../doctor-checks.md#connections-and-sharing) check.
 
-ntfy carries heartbeat alerts and the output of scheduled jobs with `output_target = "ntfy"`, always at priority `3`. It is one-way: nothing can be answered through it.
+ntfy carries heartbeat alerts and the output of scheduled jobs with `target = "ntfy"`, always at priority `3`. It is one-way: nothing can be answered through it.
 
 ## Used by
 

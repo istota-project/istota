@@ -18,7 +18,7 @@ Everything Istota does for a user is a task: an answer in a chat, a scheduled jo
 
 A question that the bot asked in private about a shared room is not cancelled by a new message in that room.
 
-In one conversation, a chat message waits while an earlier one is `locked`, `running` or `pending_confirmation`.
+In one conversation, a chat message waits while an earlier one is `locked` or `running`. It does not wait behind a question: a message that was already queued runs while the question is open, and if its own turn asks something, that question takes the place of the older one.
 
 Tasks that are `completed`, `failed` or `cancelled` are deleted after 7 days. One behind a traffic finding [stays longer](sandbox.md#findings). The conversation itself stays.
 

@@ -83,13 +83,15 @@ Doctor found a wheel in `plugins/src/` and no plugin from it.
    |---|---|
    | `available` | The bot is offered it. Ask for it by name |
    | `disabled by config` | It is under Disabled skills, in the user's Settings > Preferences or in the install's configuration, or it needs a service that is not set up |
+   | `not available to you` | Its manifest asks for a permission that this user does not have. An admin [gives it](../operate/manage-users.md#let-the-bot-write-code-for-a-user) |
    | Nothing about the plugin, only a list | No skill has this name |
 
 3. If it says `Access: admin only`, others are not offered it.
 4. If it says that a credential is missing, look in Settings > Plugins. Each user has their own values.
 5. If only a scheduled job fails, with `egress_not_approved`, its owner has to [approve the plugin](install-a-plugin.md#let-a-job-use-it).
-6. If its package cannot be imported, the log of the daemon has one ERROR line with the plugin's name after each start: `sudo istota-stack logs --since 24h | grep "skill plugin"`. It is not tried again until the next restart.
-7. If its `setup_env` fails, there is a WARNING at each task instead: `sudo istota-stack logs --since 24h | grep "setup_env() failed"`. The skill then runs without the values that this function gives it.
+6. If an answer has `outbound_blocked`, an admin [blocked the site](../../reference/sandbox.md#allowed-and-blocked-sites) that it calls.
+7. If its package cannot be imported, the log of the daemon has one ERROR line with the plugin's name after each start: `sudo istota-stack logs --since 24h | grep "skill plugin"`. It is not tried again until the next restart.
+8. If its `setup_env` fails, there is a WARNING at each task instead: `sudo istota-stack logs --since 24h | grep "setup_env() failed"`. The skill then runs without the values that this function gives it.
 
 ## Check that it worked
 

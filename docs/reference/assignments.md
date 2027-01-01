@@ -81,7 +81,7 @@ A wake is a task of its own. It is not retried when it fails, and it cannot star
 |---|---|
 | Your files, calendar and contacts | As in your private chat |
 | Stored credentials | The ones you approved under "Credentials" on its page, on their own sites, until the assignment is completed or abandoned. Access given to all rooms [does not count](credentials.md#assignments-and-jobs-without-a-room). While the [credential broker](sandbox.md) is off, every one that tasks can use |
-| The network | The services Istota is set up with, and the hosts and skills you added under "Network access". Those stay until you remove them |
+| The network | The services Istota is set up with, and the hosts and skills you added under "Network access". Those stay until you remove them. A site that an admin [blocked](sandbox.md#allowed-and-blocked-sites) is closed all the same |
 | The browser, the devbox, Google Workspace, questions to other users and every other skill that sends data out | Only if you added the skill |
 | Mail | Mail to your own addresses is sent. Any other waits as a draft, whatever your Sending mail setting |
 | Posting to other rooms | Refused |

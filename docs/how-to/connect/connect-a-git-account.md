@@ -50,6 +50,7 @@ Ask in a private chat: "Which merge requests are open in `example/widget`?" On t
 | The bot says that no account is connected, or it finds only public projects | Look at the card. "Reconnect needed" means that the stored token can no longer be read, so enter it again. "No access" means that no room may use it: choose rooms in Settings > Credentials |
 | The server refuses the token | It has expired, was revoked, or lacks a scope. Make another, then choose Edit and enter it |
 | Not found, for a project that exists | The account is not a member of it, or the token was made for other repositories |
+| The bot stops and asks whether the repository moved | It has a copy of a repository with the same owner and name from another server. If it is the same one at a new address, say that it moved. If they are two, the bot can have a copy of only one of them, so one needs another name |
 | The form refuses the server's address, because it is on a private network | The operator has to [allow the server](#for-the-operator-a-server-in-your-own-network) |
 
 ## Know whose account a shared room uses

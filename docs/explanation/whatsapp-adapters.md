@@ -52,9 +52,13 @@ For the same reason Istota does not switch from one adapter to the other when on
 
 Istota knows a person by the account that WhatsApp names, and that differs between the two.
 
-Through Meta, the id is WhatsApp's own, and the phone number only serves to recognise a person the first time. If the number is given up and somebody else gets it, their id is a different one, and the message is refused.
+Through Meta, the id is WhatsApp's own, and the phone number only serves to recognise a person the first time. If the number is given up and somebody else gets it, their id is a different one.
 
-With pairing, the id contains the phone number. **Whoever gets the number later is that user for Istota**, with access to all they have. Istota remembers which WhatsApp account the number belonged to, and alerts the user and the admins when a message comes from a different one. The message is still accepted, because WhatsApp does not say whether a person who only sets up their own number again keeps the same account id. The alert is also no guarantee: WhatsApp does not always send that id. So a user who gives up a number should have an admin remove it from their account first.
+With pairing, the id contains the phone number, so the next person who gets the number writes with the same id. Istota therefore also remembers the encryption key of the user's main phone and the WhatsApp account behind the number, and compares them with each message.
+
+When one of these is different, on either adapter, the number is [put on hold](../reference/messaging/whatsapp.md#a-number-on-another-phone): nothing from it runs as the user until somebody confirms that it is still theirs. Istota asks rather than refuses, because a person who only changes phones looks the same from outside as a new holder.
+
+The hold is no guarantee. With pairing, **whoever gets a number before the user's own phone has written to the bot is that user for Istota**, since there is nothing to compare with yet. So a user who gives up a number should have an admin remove it from their account first.
 
 Neither way helps when the person's phone or account is in other hands. Whoever has it writes as that user.
 

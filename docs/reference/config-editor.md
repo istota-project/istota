@@ -38,9 +38,9 @@ A change, and a backup with credentials, need the account password of the admin 
 | Table | Settings |
 |---|---|
 | `[web]` | `auth`, `auth_new_browser_code`, `oauth2_provider`, `oauth2_client_id`, `oauth2_client_secret`, `oauth2_token_endpoint`, `oauth2_userinfo_endpoint`, `trusted_proxy_hops`, `auth_throttle_window_seconds`, `auth_throttle_max_email`, `auth_throttle_max_ip` |
-| `[email]` | `outbound_approval_floor`, `outbound_approval_default`, `answer_unknown_senders_default`, `confirm_sender_match`, `catchall_domain`, `send_as` |
+| `[email]` | `outbound_approval_floor`, `outbound_approval_default`, `answer_unknown_senders_default`, `answer_senders_without_dmarc`, `confirm_sender_match`, `catchall_domain`, `send_as` |
 | `[security]` | `sandbox_enabled`, `sandbox_ro_paths`, `passthrough_env_vars`, `scheduled_job_max_unapproved`, `skill_proxy_enabled`, `allow_unsandboxed_multi_user_vaults`, `enabled` and `extra_hosts` in `[security.network]`, `url_checks` in `[security.outbound]`, `enabled` and `enforce_reveal` in `[security.credential_broker]` |
-| `[brain]` | `kind`, `fallback`, `room_selectable`, and `base_url` in `[brain.native]` |
+| `[brain]` | `kind`, `fallback`, `room_selectable`, `extra_hosts` in `[brain.claude_code]`, and `base_url` in `[brain.native]` |
 | `[providers.<id>]` | `base_url` |
 | Others | `forge_users` in `[devbox]`, `enabled` in `[sharing.ocm]`, all of `[private_hosts]` |
 | Admins | Any change to the list |

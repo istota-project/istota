@@ -9,6 +9,7 @@ This guide shows you how to give a user a devbox, a Linux container of their own
 ## Before you start
 
 - Turn on the developer skill, in `config.toml` or in the terminal setup (`istota-stack setup --force`). Setup also writes the directories the devboxes need, but it resets every setting it does not ask about, and it only writes files. [Go through setup again](manage-the-stack.md#go-through-setup-again) says what that resets and how to finish.
+- Do not turn devboxes on in the Mac app's VM. Nothing builds their image there until the app's next update, and the stack does not start without it. If you did and it no longer starts, set `enabled = false` again and run `istota-stack up`.
 - Decide who gets one. Each devbox may use up to 4 GB of memory, two CPUs and a quarter of the machine's disk, unless [`[devbox]`](../../reference/configuration/integrations.md#devbox) says otherwise.
 
 ## Give a user a devbox
@@ -30,7 +31,7 @@ This guide shows you how to give a user a devbox, a Linux container of their own
 
    If `ISTOTA_TAG_UNSIGNED=1`, add `--unsigned` and use the name in `ISTOTA_TAG`, such as `main-<commit>`. Do not use `latest`, which would also move you to a newer commit.
 
-   On a Mac with the command-line install, leave out `sudo` for `istota-stack`, and find the release with `istota-stack status`. Do not run `update` for the Mac app's VM, which gets its releases from the app.
+   On a Mac with the command-line install, leave out `sudo` for `istota-stack`, and find the release with `istota-stack status`.
 
 `update` is needed the first time, because nothing else builds the image. After that, a change to `users` made with `istota-stack apply` or on the Configuration page adds or removes the containers. After an edit by hand, run `update` again as above.
 

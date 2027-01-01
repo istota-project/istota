@@ -127,7 +127,7 @@ Two users of one install do not wait for each other. A site sees them as one add
 | `Shift-A` | Mark all as read, in the feed or category you are in. It asks first, and cannot be undone. Not while a post is open |
 | `←` and `→` | The previous and next post, in an open one |
 
-A post is marked as read when half of it, or half a screen of it, was on the screen for a second and a half. The [search](../search.md) finds posts by title, author and text.
+A post is marked as read when half of it, or half a screen of it, was on the screen for a second and a half. It then has a green check at the bottom. The [search](../search.md) finds posts by title, author and text.
 
 A picture that a newer post showed already is hidden in the older one, with a note. Nothing is deleted for that, and it looks only at what you have open.
 

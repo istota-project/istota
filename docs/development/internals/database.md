@@ -163,7 +163,7 @@ See [notifications and the inbox](web.md#notifications).
 | `recovery_fill_authorizations` | One explicit approval to fill one recovery code on one host |
 | `wallet_cards` / `wallet_policies` | A user's payment cards (label, brand, last four, expiry; the card details themselves are `secrets` rows under service `wallet`) and their spending limits |
 | `wallet_purchases` | Purchase requests: merchant, amount, state, approval and fill count. Expired by the cleanup pass |
-| `egress_grants` | What an owner approved for a subject's network reach (`cron:<name>` or `assignment:<id>`), or an admin for a user's own chats (`chat`): a host, a skill, or a public or open reach. A row means approved |
+| `egress_grants` | What an owner approved for a subject's network reach (`cron:<name>` or `assignment:<id>`), or an admin for a user's own chats (`chat`): a host, a skill, a stored credential, a public or open reach, or a job's mail that follows the owner's setting for sending mail. A row means approved |
 | `network_requests` | A user's request that their own chats may reach one public host: host, reason, whether it came from a chat or from Settings, status, and who decided. `created_via = 'admin'` is an admin who allowed the host with no request. One pending row per user and host. Grants nothing: an approval is an `egress_grants` row under `chat`. A settled row is pruned after 180 days, except an approval still in force |
 | `site_rules` | A site that an admin allowed for everyone, or blocked for everyone (`user_id = ''`) or one user: host, rule, note, who set it and when. An allow for one user is not here but in `egress_grants`, under `chat`. A block covers the names below its host. `rooms/network_decisions.py` is the only writer, and the removal of a user deletes their rows. A release without the table ignores it |
 | `egress_refused` | What a subject tried and was refused, with a hit count, for the owner to review. Grants nothing |
@@ -192,7 +192,7 @@ See [Messaging](messaging.md) and [Connections](connections.md).
 
 | Table | Purpose |
 |---|---|
-| `scheduled_jobs` | Cron job definitions (synced from CRON.md, plus the auto-seeded `_module.*` rows): schedule, timezone, prompt, command or skill, model, effort and brain overrides, the failure counters and `auto_disabled_at`, the job's network `reach` and `egress_request`, `send_mail` (`held` \| `policy`), the `precheck` command and `mail_posture` (empty derives it, or `correspondent` \| `owner`) |
+| `scheduled_jobs` | Cron job definitions (synced from CRON.md, plus the auto-seeded `_module.*` rows): schedule, timezone, prompt, command or skill, model, effort and brain overrides, the failure counters and `auto_disabled_at`, the job's network `reach` and `egress_request`, `send_mail` (`held` \| `policy`), the `precheck` command, `mail_posture` (empty derives it, or `correspondent` \| `owner`), and `file_error`, why the job's entry in the file does not load. A job with a `file_error` keeps its row and its approvals and does not run |
 | `briefing_state` | Last-run timestamps per briefing per user |
 | `shared_block_configs` | Admin-managed definitions of module-owned shared briefing blocks (cron, render mode, trust flag, sources JSON). Seeded once from config, DB-authoritative thereafter |
 | `briefing_shared_block_state` | Last-run timestamps for shared-block generation (global, not per user) |
@@ -226,7 +226,7 @@ Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like
 
 | Table | Purpose |
 |---|---|
-| `sleep_cycle_state` | Per-user nightly memory extraction state |
+| `sleep_cycle_state` | Per-user nightly memory extraction state, and `facts_reviewed_at`, the last review of facts nobody has confirmed for a while |
 | `channel_sleep_cycle_state` | Per-channel memory extraction state |
 | `memory_chunks` | Text chunks for hybrid search; carries `valid_from` / `valid_until` episode-window columns, after which a chunk is no longer recalled. `user_id` and the nullable `room_namespace` both read a row, see [Memory](memory.md#who-reads-a-row) |
 | `memory_chunks_fts` | FTS5 virtual table (trigger-synced from memory_chunks; the update trigger fires on `content` only) |

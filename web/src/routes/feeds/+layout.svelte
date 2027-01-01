@@ -285,7 +285,11 @@
           <Chip
             icon
             onclick={handleMarkAllRead}
-            title={$selectedFeedId ? 'Mark this feed as read' : 'Mark every feed as read'}
+            title={$selectedFeedId
+              ? 'Mark this feed as read'
+              : $selectedCategoryId
+                ? 'Mark this category as read'
+                : 'Mark every feed as read'}
           >
             <Icon icon={CheckCheck} size="sm" />
           </Chip>

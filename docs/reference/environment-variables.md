@@ -364,7 +364,7 @@ Read by the Mac's own `istota-stack`, `istota` and the installer:
 
 These belong to a checkout. The pages that use them describe them:
 
-- [Testing](../development/testing.md): `QTEST_SLOTS`, `QTEST_TIMEOUT`, `QTEST_LOCK_DIR`, `QTEST_DISABLE`, `ISTOTA_UPDATE_GOLDEN`
+- [Testing](../development/testing.md): `QTEST_NEED`, `QTEST_WORKERS`, `QTEST_TIMEOUT`, `QTEST_LOCK_DIR`, `QTEST_DISABLE`, `ISTOTA_UPDATE_GOLDEN`
 - [Test tiers](../development/test-tiers.md): `ISTOTA_LINUX_TIER_MODE` and the other settings of the tiers, `ISTOTA_IMAGE_TAG`, `ISTOTA_KEEP_TEST_IMAGES`
 - [Secret scanning](../development/secret-scanning.md): `PRECOMMIT_SCANS_REQUIRED`
 - [Run the native brain locally](../development/run-the-native-brain-locally.md): `ISTOTA_NATIVE_RECORD`

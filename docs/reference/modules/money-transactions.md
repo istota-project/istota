@@ -86,7 +86,7 @@ Two sources that map to one account over the same dates give the notice "Overlap
 | Hold classifier tags | On unless changed. A transaction that comes into this ledger only by a tag which the model proposed waits for your Accept |
 | Books from | Rows dated before it are not booked here. Recent ones wait in Review, and older ones are left out. What is booked already stays |
 
-An account that the ledger allows only some currencies for, in its `open` line, holds a row in another one with the reason "currency not allowed".
+An account that the ledger allows only some currencies for, in its `open` line, holds a row in another one. It waits in Review under "Held for a ledger", which names the account and the currency.
 
 ## Rules
 
@@ -187,6 +187,12 @@ The bot reads Monarch and writes nothing back to it. A sync runs once a day at 8
 | A deleted one | Waits in Review after two syncs. Nothing is removed by itself |
 | A pending one | Left out until it is posted |
 | A split one | The whole shows as missing, and the parts as new. Remove the whole |
+
+A sync that the bot runs lists the transactions it stored or booked again, each with its account and where it stands in each ledger: 50 at most, with a count of the rest. The older sync below has no such list. The bot reads all of an import or a sync, 50 rows at a time, or up to 500 with `--limit`, with:
+
+```bash
+istota-skill money import-batch show BATCH --rows --offset 50
+```
 
 A sync cannot be undone as an import can, since the next one would store the same transactions again.
 

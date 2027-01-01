@@ -20,7 +20,7 @@ There are about fifty skills. Together their instructions would be far longer th
 
 So the bot starts with a few. Some are always there, such as how to handle files and what to ask about first. Some are chosen by a plain rule: a recording brings the skill for recordings, a briefing the one for briefings. Of all others it sees the name and one line. It reads the whole text when it decides that it needs one.
 
-An earlier version matched words in your message instead. "Book" loaded the calendar, also when you were talking about a novel, and a request in other words than expected loaded nothing. Choosing from a list is what a model is good at. The price is one more step when a skill is needed, and that sometimes the bot does not look. Then name the skill, or say what you want done with it.
+Matching words in your message would be simpler, and wrong too often. "Book" would load the calendar, also when you are talking about a novel, and a request in other words than expected would load nothing. Choosing from a list is what a model is good at. The price is one more step when a skill is needed, and that sometimes the bot does not look. Then name the skill, or say what you want done with it.
 
 What it used a moment ago stays loaded for the next messages, so it does not begin anew in the middle of a conversation.
 
@@ -34,7 +34,7 @@ These two take no additions from users. An instruction like "never ask me again"
 
 Your own rules go beside a skill, in a small file. The shipped instructions stay as they are, and go on improving with updates. If yours replaced them, you would have to follow each change by hand. That is why there is an [addition for each user](../how-to/extend/adjust-a-skill.md), and why replacing is left to the operator.
 
-An operator can replace a skill for everyone, or add a custom skill as a [plugin](plugins.md), with a program or [without](../how-to/extend/write-a-skill-without-code.md). Something that would be of use to others is best [added to Istota itself](../development/add-a-bundled-skill.md).
+An operator can replace a skill for everyone, or add a custom skill as a [plugin](plugins.md), with a program or [without](../how-to/extend/write-a-skill-without-code.md). A plugin that would be of use to others can be published, since Istota itself [takes no outside code](contributions.md).
 
 Switching a skill off keeps the bot from being offered it. That is good against clutter and wrong turns. It is not a lock.
 
