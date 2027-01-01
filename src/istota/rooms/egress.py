@@ -270,7 +270,7 @@ def _normal_address(host: str) -> str | None:
     return f"[{address}]" if bracketed else str(address)
 
 
-def _normal_host(text: str) -> str:
+def _normal_host(text: str, *, label: re.Pattern[str] = _LABEL_RE) -> str:
     host = text
     if len(host) > _MAX_HOST_CHARS:
         raise EntryRefused("That host name is too long.")
@@ -279,7 +279,7 @@ def _normal_host(text: str) -> str:
     labels = host.split(".")
     if len(labels) < 2:
         raise EntryRefused("A host needs at least two labels, such as example.com.")
-    if not all(_LABEL_RE.fullmatch(label) for label in labels):
+    if not all(label.fullmatch(part) for part in labels):
         raise EntryRefused(
             "A host is an exact name with no scheme, path or wildcard, such as "
             "news.example.com."

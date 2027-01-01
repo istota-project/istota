@@ -164,6 +164,10 @@ class TestBlockTarget:
         ("co.uk", "co.uk"), ("bücher.example", BUECHER), (BUECHER, BUECHER),
         (ADDRESS, ADDRESS), (V6, V6), (f"[{V6}]", V6), ("2001:DB8:0::7", V6),
         (f"::ffff:{ADDRESS}", ADDRESS), ("10.0.0.1", "10.0.0.1"),
+        # No name a public registry sells, and hosts that are opened all the same.
+        ("My_Bucket.example.net", "my_bucket.example.net"), ("_dmarc.example.com", "_dmarc.example.com"),
+        ("a_.example.com", "a_.example.com"), ("-a.example.com", "-a.example.com"),
+        ("a.0_1", "a.0_1"),
     ])
     def test_a_name_or_an_address_in_its_normal_form(self, text, host):
         assert site_rules.block_target(text) == host
@@ -175,6 +179,9 @@ class TestBlockTarget:
         ".example.com", "a..example.com", "exa mple.com", "user@example.com", "ex%61mple.com",
         "skill:browse", "3325256711", "198.51.25607", "0x7f.0.0.1", "198.51.100.999", "fe80::1%eth0",
         f"{'a' * 64}.example", ".".join(["a" * 60] * 5), None, 7, ["example.com"],
+        "my_bucket", "_", f"{'_' * 64}.example", ".".join(["a_" * 30] * 5), "a_b.7", "a_b.0x7f",
+        "a_b.example.com:443", "https://a_b.example.com", "a_b.example.com/x", "*.a_b.example.com",
+        "a_b..example.com", "a_b%2Eexample.com",
     ])
     def test_anything_else_is_refused_with_a_reason_for_the_form(self, text):
         with pytest.raises(RequestRefused) as refused:

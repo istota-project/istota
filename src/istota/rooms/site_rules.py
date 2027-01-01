@@ -33,6 +33,10 @@ _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 #: decimal, octal or hexadecimal, the last of which fills what is left.
 _NUMBERS = re.compile(r"(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+)){0,3}")
 
+#: One label of a name that can be blocked: the letters of `_HOST_NAME`, since a host such
+#: as `my_bucket.example.net` is opened too.
+_BLOCK_LABEL = re.compile(r"[a-z0-9_-]{1,63}")
+
 
 @dataclass(frozen=True)
 class SiteRules:
@@ -104,7 +108,7 @@ def block_target(text: object) -> str:
     if address is not None:
         return str(address)
     try:
-        return egress._normal_host(name)
+        return egress._normal_host(name, label=_BLOCK_LABEL)
     except egress.EntryRefused as exc:
         raise RequestRefused("invalid_host", str(exc)) from None
 
