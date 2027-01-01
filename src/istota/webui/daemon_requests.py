@@ -4,8 +4,9 @@ A reserved `shared_kv` namespace per kind of work, written by the web route and
 the daemon and never by a task. Keys are `request:<id>` and `answered:<id>`. A
 request names its user and stays until it is answered, so a daemon restarted
 mid-run answers it on its next tick. An answer is removed when its owner reads
-it; one never collected is pruned after a day. Callers:
-`health/extract_requests.py` and `webui/avatar_requests.py`.
+it; one never collected is pruned after a day, and an answer to a request taken
+back is not written. Callers: `health/extract_requests.py`,
+`health/explain_requests.py` and `webui/avatar_requests.py`.
 
 An upload that goes with a request is staged in a daemon-private directory
 (`sandbox/daemon_staging.py`), which both containers see through `/data` and no
@@ -102,18 +103,36 @@ def still_waiting(conn, namespace: str, request_id: str) -> bool:
     return db.shared_kv_get(conn, namespace, REQUEST_PREFIX + request_id) is not None
 
 
-def requests_pending(config: "Config", namespace: str) -> bool:
-    """Whether any request is waiting. One indexed read, for the dispatch loop."""
+def requests_pending(
+    config: "Config", namespace: str, *, older_than_seconds: int | None = None,
+) -> bool:
+    """Whether any request is waiting, or a row of either kind is older than
+    `older_than_seconds`. One indexed read, for the dispatch loop."""
     if not Path(config.db_path).exists():
         return False
     from istota import db
 
+    # A NULL modifier makes `datetime` NULL, so then no row counts as old.
+    age = None if older_than_seconds is None else f"-{older_than_seconds} seconds"
     with db.get_db(config.db_path, busy_timeout_ms=_POLL_BUSY_MS) as conn:
         row = conn.execute(
-            "SELECT 1 FROM shared_kv WHERE namespace = ? AND key LIKE ? LIMIT 1",
-            (namespace, REQUEST_PREFIX + "%"),
+            "SELECT 1 FROM shared_kv WHERE namespace = ? "
+            "AND (key LIKE ? OR updated_at < datetime('now', ?)) LIMIT 1",
+            (namespace, REQUEST_PREFIX + "%", age),
         ).fetchone()
     return row is not None
+
+
+def clear_older(config: "Config", namespace: str, seconds: int) -> None:
+    """Remove requests and answers older than `seconds`, for a namespace whose
+    web half has stopped waiting by then."""
+    from istota import db
+
+    with db.get_db(config.db_path) as conn:
+        conn.execute(
+            "DELETE FROM shared_kv WHERE namespace = ? AND updated_at < datetime('now', ?)",
+            (namespace, f"-{seconds} seconds"),
+        )
 
 
 def next_request(config: "Config", namespace: str) -> dict | None:
@@ -147,7 +166,8 @@ def next_request(config: "Config", namespace: str) -> dict | None:
 
 def record_answered(config: "Config", namespace: str, request: dict, result: dict) -> None:
     """Record a request's result and remove the request, in one transaction,
-    pruning answers nobody collected. Never raises."""
+    pruning answers nobody collected. A request taken back meanwhile gets none,
+    since nobody would read it. Never raises."""
     from istota import db
 
     request_id = request["id"]
@@ -163,8 +183,8 @@ def record_answered(config: "Config", namespace: str, request: dict, result: dic
                 "AND updated_at < datetime('now', ?)",
                 (namespace, ANSWERED_PREFIX + "%", _ANSWER_RETENTION),
             )
-            db.shared_kv_set(conn, namespace, ANSWERED_PREFIX + request_id, value, "daemon")
-            db.shared_kv_delete(conn, namespace, REQUEST_PREFIX + request_id)
+            if db.shared_kv_delete(conn, namespace, REQUEST_PREFIX + request_id):
+                db.shared_kv_set(conn, namespace, ANSWERED_PREFIX + request_id, value, "daemon")
     except Exception as exc:  # noqa: BLE001 - a record of the run, not the run
         logger.warning(
             "daemon_answer_unwritten namespace=%s id=%s err=%s", namespace, request_id, exc,
