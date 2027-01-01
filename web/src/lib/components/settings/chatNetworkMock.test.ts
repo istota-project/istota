@@ -3,6 +3,8 @@ import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ViteDevServer } from 'vite';
 import { mockApi } from '../../../../vite-mock-api';
+import { rulesOn, siteOf } from '$lib/admin/sites';
+import { whyBlocked } from '$lib/admin/traffic';
 
 function mockServer() {
   let middleware: (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
@@ -111,4 +113,30 @@ it("answers for an admin's rules as the server does", async () => {
     expect((await remove()).status).toBe(404);
   }
   expect(await listed('maps.example')).toEqual([]);
+});
+
+it('has traffic for each badge of a site, with the reasons adding up', async () => {
+  const request = mockServer();
+  const { sites } = (await request('GET', '/admin/network')).body;
+  const { rows } = (await request('GET', '/admin/traffic')).body;
+  const badges = (destination: string) => {
+    const row = rows.find((other: any) => other.destination === destination);
+    return rulesOn(siteOf(row.destination, row.paths), sites).map(({ rule, users }) =>
+      [rule, ...users.map((user) => user.user_id)].join(' '),
+    );
+  };
+  expect(badges('images.gallery.example')).toEqual(['allow']);
+  expect(badges('api.recipes.example')).toEqual(['allow carol']);
+  expect(badges('pixel.adverts.example')).toEqual(['block']);
+  expect(badges('192.0.2.7:8080')).toEqual(['block']);
+  expect(badges('reader.example.com')).toEqual(['allow', 'block erin']);
+  expect(badges('play.arcade.example')).toEqual(['block dave erin']);
+
+  const reasons = new Set<string>();
+  for (const row of rows) {
+    const why = whyBlocked(row);
+    why.forEach(({ label }) => reasons.add(label));
+    expect(why.reduce((total, { count }) => total + count, 0)).toBe(row.refusals);
+  }
+  expect([...reasons].sort()).toEqual(['By an administrator', 'Not on the allowed list', 'Other']);
 });

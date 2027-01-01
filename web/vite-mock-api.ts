@@ -14701,6 +14701,14 @@ const mockSites: {
       set_by: 'carol',
       set_at: mockSiteAgo(24 * 10 - 1),
     },
+    ...['dave', 'erin'].map((user_id): MockSiteRule => ({
+      host: 'arcade.example',
+      rule: 'block',
+      user_id,
+      note: '',
+      set_by: 'alice',
+      set_at: mockSiteAgo(24 * 12),
+    })),
     {
       host: '192.0.2.7',
       rule: 'block',
@@ -15132,7 +15140,11 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
  * which draws no card.
  * `hold` is an install that holds the addresses which fail a check, `hold-classifier` one
  * where a model may clear them, and `hold-quiet` the first with nobody notified. Each has
- * three refused ones and findings 417 and 418 about them. Any other state only counts.
+ * four blocked ones, findings 417 and 418 about three of them, and the reasons that come from
+ * the checks. board.allotment.example has every reason at once. Any other state only counts.
+ * The badges come from the sites above: images.gallery.example is allowed for everyone,
+ * api.recipes.example for one user, pixel.adverts.example is under a block, reader.example.com
+ * has both rules and play.arcade.example a block for two users.
  * An answer lasts until the server restarts. Two findings refuse one: reopening the
  * expected one about api.partner.example, which has a newer one open, and closing the one
  * about paste.notes.example, which another admin closes first.
@@ -15162,7 +15174,10 @@ interface MockTrafficRow {
   checks: Record<string, number>;
   bytes_sent: number | null;
   bytes_received: number | null;
+  /** All of `blocked`, `unlisted`, `held` and `stopped`, and what has no reason of its own. */
   refusals: number;
+  blocked: number;
+  unlisted: number;
   other_keys: number;
   first_seen: string;
   last_seen: string;
@@ -15194,7 +15209,9 @@ const mockTrafficRow = (
   checks: {},
   bytes_sent: null,
   bytes_received: null,
-  refusals: 0,
+  refusals: (rest.blocked ?? 0) + (rest.unlisted ?? 0) + (rest.held ?? 0) + (rest.stopped ?? 0),
+  blocked: 0,
+  unlisted: 0,
   other_keys: 0,
   first_seen: mockSiteAgo(hours + 0.05),
   last_seen: mockSiteAgo(hours),
@@ -15238,6 +15255,11 @@ const mockTrafficRows: MockTrafficRow[] =
             bytes_sent: 9_400,
             bytes_received: 18_300,
           }),
+          mockTrafficRow(task, 1.3, 'shell', 'images.gallery.example', {
+            count: 5,
+            bytes_sent: 1_900,
+            bytes_received: 7_400_000,
+          }),
           mockTrafficRow(task, 1.3, 'mail', 'accounts@billing-desk.example', {
             named_by: 'content',
             read_first: ['email content'],
@@ -15261,6 +15283,11 @@ const mockTrafficRows: MockTrafficRow[] =
             checks: { long_query: 1 },
             bytes_sent: 412,
             bytes_received: 3_900_000,
+          }),
+          mockTrafficRow(task, 4, 'browser', 'pixel.adverts.example', {
+            named_by: 'content',
+            count: 0,
+            blocked: 14,
           }),
           mockTrafficRow(task, 4, 'share', 'user/anna'),
           mockTrafficRow(task, 4, 'web_fetch', 'docs.example.org', {
@@ -15305,15 +15332,26 @@ const mockTrafficRows: MockTrafficRow[] =
             note: 'cut',
             named_by: null,
             count: 61,
-            refusals: 3,
+            unlisted: 3,
             bytes_sent: 126_000,
             bytes_received: 310_000,
           }),
           mockTrafficRow(task, 20, 'shell', 'telemetry.tools.example', {
             named_by: null,
             count: 0,
-            refusals: 27,
+            unlisted: 27,
           }),
+          // Some of these got through, and some were blocked for a reason with no name.
+          mockTrafficRow(task, 20, 'shell', 'mirrors.packages.example', {
+            count: 12,
+            bytes_sent: 3_100,
+            bytes_received: 44_000_000,
+            unlisted: 6,
+            refusals: 9,
+          }),
+          mockTrafficRow(task, 20, 'shell', '192.0.2.44', { count: 0, refusals: 2 }),
+          mockTrafficRow(task, 20, 'shell', '192.0.2.7:8080', { count: 0, blocked: 3 }),
+          mockTrafficRow(task, 20, 'shell', 'play.arcade.example', { count: 0, blocked: 4 }),
         ]),
         // The same job on the days before, so its detail has more tasks than it shows.
         ...Array.from({ length: 24 }, (_, day) =>
@@ -15327,6 +15365,19 @@ const mockTrafficRows: MockTrafficRow[] =
         ),
         mockTrafficRow([8655, 'erin', 'briefing', 'Morning'], 50, 'skill', 'news.example', {
           named_by: null,
+        }),
+        mockTrafficRow([8816, 'carol', 'web'], 7, 'shell', 'api.recipes.example', {
+          count: 3,
+          bytes_sent: 840,
+          bytes_received: 52_000,
+        }),
+        mockTrafficRow([8812, 'erin', 'web'], 9, 'web_fetch', 'reader.example.com', {
+          count: 0,
+          blocked: 1,
+        }),
+        mockTrafficRow([8812, 'erin', 'web'], 9, 'browser', 'play.arcade.example', {
+          count: 0,
+          blocked: 2,
         }),
         mockTrafficRow([8655, 'erin', 'briefing', 'Morning'], 50, 'mail', 'erin@example.org', {
           bytes_sent: 71_000,
@@ -15363,7 +15414,20 @@ const mockTrafficRows: MockTrafficRow[] =
                 checks: { long_query: 3, private_value: 2 },
                 bytes_sent: 420,
                 bytes_received: 61_000,
-                refusals: 3,
+              }),
+              mockTrafficRow([8820, 'bob', 'web'], 5, 'web_fetch', 'board.allotment.example', {
+                count: 0,
+                composed: 5,
+                would_stop: 5,
+                held: 4,
+                stopped: 1,
+                checks: { private_value: 4, encoded: 1 },
+              }),
+              mockTrafficRow([8820, 'bob', 'web'], 5, 'shell', 'board.allotment.example', {
+                count: 0,
+                blocked: 2,
+                unlisted: 9,
+                refusals: 12,
               }),
               mockTrafficRow(
                 [8823, 'erin', 'scheduled', 'news-digest'],
@@ -15380,7 +15444,6 @@ const mockTrafficRows: MockTrafficRow[] =
                   checks: { private_hidden: 2, encoded: 2 },
                   bytes_sent: 0,
                   bytes_received: 0,
-                  refusals: 2,
                 },
               ),
               mockTrafficRow(
@@ -15396,7 +15459,6 @@ const mockTrafficRows: MockTrafficRow[] =
                   would_stop: 1,
                   stopped: 1,
                   checks: { long_host: 1, private_hidden: 1, encoded: 1 },
-                  refusals: 1,
                 },
               ),
             ]
@@ -15876,6 +15938,8 @@ function mockAdminTraffic(query: URLSearchParams) {
       | 'stopped'
       | 'cleared'
       | 'refusals'
+      | 'blocked'
+      | 'unlisted'
       | 'other_keys',
   ) => rows.reduce((total, row) => total + row[name], 0);
   const bytes = (rows: MockTrafficRow[], name: 'bytes_sent' | 'bytes_received') =>
@@ -15929,6 +15993,10 @@ function mockAdminTraffic(query: URLSearchParams) {
         composed: sum(members, 'composed'),
         would_stop: sum(members, 'would_stop'),
         refusals: sum(members, 'refusals'),
+        blocked: sum(members, 'blocked'),
+        unlisted: sum(members, 'unlisted'),
+        held: sum(members, 'held'),
+        stopped: sum(members, 'stopped'),
         other_keys: sum(members, 'other_keys'),
         checks: checksOf(members),
         bytes_sent: bytes(members, 'bytes_sent'),
