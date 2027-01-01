@@ -761,6 +761,8 @@ class TestWhereItIsAsked:
             for other in (f"private-confirmation:{task.id}:{question_key('May I?')}",
                           own.replace("confirmation", "proposal"), f"private-note:{task.id}", None):
                 assert not asks_about_web_address(conn, other)
+            conn.execute("UPDATE whatsapp_skill_requests SET kind = 'purchase'")
+            assert not asks_about_web_address(conn, own)
 
     def test_a_group_asks_in_the_users_own_whatsapp_chat(self, config, sent):  # noqa: F811
         with db.get_db(config.db_path) as conn:

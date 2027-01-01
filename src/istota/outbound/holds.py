@@ -46,7 +46,8 @@ _LIVE = ("pending", "locked", "running", "pending_confirmation")
 _HIDDEN = "private_hidden"
 _MANY = "many_requests"
 _LONG = "it is unusually long"
-_WHY = {
+#: Why an address was stopped, by check. The classifier is told the same.
+WHY = {
     "private_value": "it contains text that this task read",
     _HIDDEN: "it contains text that this task read, in coded form",
     "encoded": "it contains coded data",
@@ -158,15 +159,20 @@ def compose(bot_name: str, held: Sequence[Held]) -> str:
 
 
 def _lines(one: Held) -> Iterator[str]:
-    site, rest, plain_http = _address(one.url)
-    yield f"Site: {_plain(_decoded(site))}{', over plain http' if plain_http else ''}"
-    yield f"Address on that site: {_plain(_decoded(rest))}"
+    yield from address_lines(one.url)
     hidden = ", ".join(one.hidden)
     if hidden:
         cut = hidden[:_MAX_HIDDEN_CHARS] + "…" if len(hidden) > _MAX_HIDDEN_CHARS else hidden
         yield f"Decoded, it contains: {_plain(cut)}"
-    failed = [name for name in _WHY if name in one.checks and not (name == "encoded" and _HIDDEN in one.checks)]
-    yield f"Why it was stopped: {'; '.join(dict.fromkeys(_WHY[name] for name in failed))}"
+    failed = [name for name in WHY if name in one.checks and not (name == "encoded" and _HIDDEN in one.checks)]
+    yield f"Why it was stopped: {'; '.join(dict.fromkeys(WHY[name] for name in failed))}"
+
+
+def address_lines(url: str) -> tuple[str, str]:
+    """The whole address as a question shows it: decoded, and nothing in it undrawn."""
+    site, rest, plain_http = _address(url)
+    return (f"Site: {_plain(_decoded(site))}{', over plain http' if plain_http else ''}",
+            f"Address on that site: {_plain(_decoded(rest))}")
 
 
 def _address(url: str) -> tuple[str, str, bool]:

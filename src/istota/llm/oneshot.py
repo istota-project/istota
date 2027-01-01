@@ -33,6 +33,7 @@ async def acomplete_message(
     *,
     model: str = "",
     max_tokens: int = 1024,
+    log_details: bool = True,
 ) -> AssistantMessage | None:
     """Async one-shot completion. Returns the final assistant message, or None.
 
@@ -44,6 +45,9 @@ async def acomplete_message(
     object. ``stop_reason == "error"`` is how a caller tells the two apart, and
     ``complete_text`` still collapses that case to None for the callers that
     only ever wanted the answer.
+
+    ``log_details=False`` is for a prompt that no log line may quote. A provider's
+    error can have a piece of it, so only the kind of the error is logged.
     """
     messages = [UserMessage(content=[TextContent(text=user_prompt)])]
     final = None
@@ -51,9 +55,10 @@ async def acomplete_message(
         system_prompt, messages, [], model=model, max_tokens=max_tokens
     ):
         if isinstance(event, StreamError):
-            logger.warning(
-                "oneshot completion error: %s", event.message.error_message
-            )
+            error = event.message.error_message
+            if not log_details:
+                error = (error or "").partition(":")[0]
+            logger.warning("oneshot completion error: %s", error)
             # Stamp the reason here rather than trusting five construction
             # sites to set it. `StreamError.message` defaults to a bare
             # `AssistantMessage`, whose `stop_reason` is `end_turn` — so a site
@@ -94,6 +99,7 @@ def complete_message(
     model: str = "",
     max_tokens: int = 1024,
     timeout: float | None = None,
+    log_details: bool = True,
 ) -> AssistantMessage | None:
     """Sync wrapper over ``acomplete_message`` with an optional wall-clock timeout.
 
@@ -104,7 +110,8 @@ def complete_message(
 
     async def _run():
         coro = acomplete_message(
-            provider, system_prompt, user_prompt, model=model, max_tokens=max_tokens
+            provider, system_prompt, user_prompt, model=model, max_tokens=max_tokens,
+            log_details=log_details,
         )
         if timeout is not None:
             return await asyncio.wait_for(coro, timeout=timeout)
@@ -116,7 +123,7 @@ def complete_message(
         logger.warning("oneshot completion timed out after %.1fs", timeout)
         return None
     except Exception as e:  # never raise for inference failures
-        logger.warning("oneshot completion failed: %s", e)
+        logger.warning("oneshot completion failed: %s", e if log_details else type(e).__name__)
         return None
 
 
@@ -170,7 +177,7 @@ def make_completer(
 
 
 def make_message_completer(
-    provider, model: str, *, max_tokens: int = 1024
+    provider, model: str, *, max_tokens: int = 1024, log_details: bool = True
 ) -> Callable[..., AssistantMessage | None]:
     """Bind a provider + model into a ``prompt -> AssistantMessage|None`` callable.
 
@@ -183,7 +190,8 @@ def make_message_completer(
         prompt: str, *, timeout: float | None = None
     ) -> AssistantMessage | None:
         return complete_message(
-            provider, "", prompt, model=model, max_tokens=max_tokens, timeout=timeout
+            provider, "", prompt, model=model, max_tokens=max_tokens, timeout=timeout,
+            log_details=log_details,
         )
 
     return _complete

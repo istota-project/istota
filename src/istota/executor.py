@@ -3115,6 +3115,7 @@ def fallback_notice_text(primary_kind, reason, fallback_kind, model, dropped_pin
 
 def _build_native_completer(
     native_config, timeout: float, *, spec=None, on_usage=None, close_after_call: bool = False,
+    log_details: bool = True,
 ):
     """A `prompt -> raw_output | None` one-shot completer over the native provider.
 
@@ -3145,7 +3146,7 @@ def _build_native_completer(
         # Generous output budget: a JSON id array is short, but reasoning
         # models burn tokens thinking first and would otherwise return empty.
         completer = make_message_completer(
-            provider, native_config.model, max_tokens=4096
+            provider, native_config.model, max_tokens=4096, log_details=log_details,
         )
     except Exception:
         logger.warning(
@@ -3304,6 +3305,7 @@ def build_oneshot_completer(
     origin: str,
     model: str | None = None,
     close_after_call: bool = False,
+    log_details: bool = True,
 ):
     """A task-free one-shot completer, routed through the brain the arguments name.
 
@@ -3327,6 +3329,7 @@ def build_oneshot_completer(
     the native brain's own model.
     ``close_after_call`` closes the native provider after each call, for a
     caller that builds a completer per call and uses it once.
+    ``log_details`` is ``llm.oneshot.acomplete_message``'s.
     """
     from .brain import resolve_brain_kind
 
@@ -3349,6 +3352,7 @@ def build_oneshot_completer(
             config, user_id=user_id, source_type=source_type, origin=origin,
         ),
         close_after_call=close_after_call,
+        log_details=log_details,
     )
     if completer is None:
         return lambda _prompt: None
@@ -3419,6 +3423,7 @@ def build_narrow_completer(
     origin: str,
     label: str,
     brain_kind: str | None = None,
+    log_details: bool = True,
 ):
     """A cheap, tool-less classifier completer. Always returns a completer.
 
@@ -3427,7 +3432,9 @@ def build_narrow_completer(
     context triage uses, with the model resolved in the CLI's namespace.
     Either way the spend is a task-less ``task_usage`` row under ``origin``,
     and ``label`` names the caller in the CLI path's log lines. A failed call
-    returns None; what that means is the caller's.
+    returns None; what that means is the caller's. ``log_details=False`` keeps
+    what the model or its provider said of a failure out of the log, for a prompt
+    that no log line may quote.
 
     Built to be used once: a native provider is closed after its call, so a
     caller making several calls builds one completer per call.
@@ -3441,6 +3448,7 @@ def build_narrow_completer(
         origin=origin,
         model=model,
         close_after_call=True,
+        log_details=log_details,
     )
     if completer is not None:
         return completer
@@ -3455,6 +3463,7 @@ def build_narrow_completer(
 
         return _claude_cli_triage(
             prompt, cli_model_name(model), timeout, config, sink, label=label,
+            log_details=log_details,
         )
 
     return _cli

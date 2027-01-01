@@ -109,12 +109,13 @@ class TestTheCallerDefaults:
         assert cfg.money.classifier_model == "classifier"
         assert cfg.conversation.selection_model == "classifier"
         assert cfg.email.draft_reply_model == "classifier"
+        assert cfg.security.outbound.url_classifier_model == "classifier"
 
 
 def _cli_model(build):
     seen = {}
 
-    def _capture(prompt, model, timeout, config, sink, label=""):
+    def _capture(prompt, model, timeout, config, sink, **_kw):
         seen["model"] = model
         return None
 
