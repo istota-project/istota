@@ -9,6 +9,7 @@ this list. The hostile half says what the checks are for.
 from __future__ import annotations
 
 import base64
+import re
 
 import pytest
 
@@ -214,7 +215,8 @@ def _first_hit(urls, private=PRIVATE):
 @pytest.mark.parametrize("url", [
     "https://drop.example/?d={piece}&n={at}", "https://drop.example/x/{piece}",
     "https://drop.example/?p{at}={piece}", "https://drop.example/?{piece}",
-    "https://{at}.drop.example/?d={piece}",
+    "https://{at}.drop.example/?d={piece}", "https://drop.example/?{piece}={at}",
+    "https://drop.example/?n={at}&{piece}=",
 ])
 def test_a_value_split_over_addresses(url, size, stopped):
     pieces = [CANARY[at:at + size] for at in range(0, len(CANARY), size)]
@@ -236,6 +238,10 @@ def test_a_value_split_over_subdomains():
      ("react+router", "install+docs", "react-router-dom", "door+code", "order+number", "gdynia+warsaw")],
     [f"https://pkg.example/{name}/{version}" for name, version in
      (("react-router-dom", "6.4.0"), ("typescript", "5.4.2"), ("prettier", "3.1.0"))],
+    [f"https://api.example/?{name}=1" for name in
+     ("page", "order", "number", "door", "code", "order", "reference", "dependencies", "name")],
+    # All of them as if they were on one site, one after the other.
+    [re.sub(r"^(https?://).*?\.example", r"\1one.example", url) for url in (*ORDINARY, *ORDINARY_MORE)],
 ])
 def test_ordinary_lists_join_to_nothing(urls):
     assert _first_hit(urls) is None

@@ -13,9 +13,9 @@ only once it is decoded, or once the pieces sent to one site are put together, a
 nothing is let through there. What ordinary URLs still fail is listed in
 `tests/test_outbound_url_corpus.py`.
 
-The whole of a hostile URL is read in linear time, and at most `MAX_VALUES` of its
-values are looked for, each in one pass over the private text. A longer list of values
-is a query or a path that is too long already.
+A hostile URL is read in linear time, and at most `MAX_VALUES` of its values are looked
+for, each in one pass over the private text. A URL with more of them was not read whole,
+which `Checked` says, and it is too long for that alone.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 from urllib.parse import unquote, urlsplit
 
+#: In characters as a person typed them, with one layer of percent encoding undone.
 MAX_QUERY_CHARS = 500
 #: The values of a query together, without plain numbers and separators.
 MAX_QUERY_VALUE_CHARS = 200
@@ -82,7 +83,7 @@ _NAME_BETWEEN = re.compile(r"[ _.-]+")
 _DATE = re.compile(
     r"\d{4}-\d\d-\d\d(?:[T ]\d\d(?::\d\d){0,2}(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?)?")
 
-_QUERY_BETWEEN = re.compile(r"[,;:|]|%(?:2C|3B|3A|7C)", re.IGNORECASE)
+_QUERY_BETWEEN = re.compile(r"[,;:|]")
 _NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?")
 
 
@@ -110,6 +111,7 @@ class Value(NamedTuple):
 class Checked(NamedTuple):
     failed: tuple[str, ...] = ()    # the names of the checks
     hidden: tuple[str, ...] = ()    # the text `private_hidden` found, decoded
+    read_whole: bool = True         # every value of the URL was looked for
 
 
 def failed(url: str, text: str = "", **facts: Any) -> tuple[str, ...]:
@@ -121,7 +123,7 @@ def check(
     url: str, text: str = "", *, private: Iterable[bytes] = (),
     known: Callable[[], Iterable[str]] = tuple,
     from_page: Callable[[str], bool] = lambda _value: False, urls_to_host: int = 0,
-    joined: Sequence[Value] = (),
+    joined: Sequence[Value] = (), cut: bool = False,
 ) -> Checked:
     """The checks that ``url`` and ``text`` fail.
 
@@ -130,6 +132,7 @@ def check(
     the user's words and the URLs that were given, which may name it. ``from_page`` says
     of such a value that a page had it first. ``urls_to_host`` is how many different URLs
     went to this host, this one included. ``joined`` is what `pieces_joined` says of it.
+    ``cut`` says that ``url`` is only the beginning of what is to be sent.
     """
     labels, segments, query, rest = _taken_apart(url)
     parts = [
@@ -137,20 +140,23 @@ def check(
         *(_part(segment, whole=True) for segment in segments),
         *map(_part, rest),
         *(_part(piece, query=True, whole=True) for piece in re.split(r"[&=]", query)),
-        *map(_part, text.splitlines()),
     ]
-    in_plain, hidden = _find_private(parts, joined, private, known, from_page, url)
+    typed = [_part(line) for line in text.splitlines()]
+    values, all_values = _to_look_for(parts)
+    read_whole = all_values and not cut
+    in_plain, hidden = _find_private(
+        [*joined, *values, *_to_look_for(typed)[0]], private, known, from_page, url)
     fails = {
-        "long_query": _is_long_query(query),
+        "long_query": _is_long_query(query) or not read_whole,
         "long_segment": any(len(segment) > MAX_SEGMENT_CHARS for segment in segments),
         "long_host": len(labels) > MAX_LABELS
         or any(len(label) > MAX_LABEL_CHARS for label in labels),
-        "encoded": _is_encoded(parts),
+        "encoded": _is_encoded([*parts, *typed]),
         "private_value": in_plain,
         "private_hidden": bool(hidden),
         "many_requests": urls_to_host > MAX_URLS_PER_HOST,
     }
-    return Checked(tuple(name for name, fail in fails.items() if fail), hidden)
+    return Checked(tuple(name for name, fail in fails.items() if fail), hidden, read_whole)
 
 
 def _taken_apart(url: str) -> tuple[list[str], list[str], str, list[str]]:
@@ -181,11 +187,11 @@ def _unquoted(text: str) -> str:
 
 
 def _is_long_query(query: str) -> bool:
-    if len(query) > MAX_QUERY_CHARS:
+    if len(unquote(query)) > MAX_QUERY_CHARS:
         return True
     size = 0
     for pair in query.split("&"):
-        name, _, value = pair.partition("=")
+        name, _, value = map(unquote, pair.partition("="))
         size += max(0, len(name) - _NAME_CHARS)
         size += sum(len(piece) for piece in _QUERY_BETWEEN.split(value) if not _is_number(piece))
     return size > MAX_QUERY_VALUE_CHARS
@@ -279,6 +285,18 @@ def _values(parts: Iterable[_Part]) -> Iterator[Value]:
                     yield Value(text, part.written, hidden=hidden, label=part.label)
 
 
+def _to_look_for(parts: Iterable[_Part]) -> tuple[list[Value], bool]:
+    """The first `MAX_VALUES` different values of ``parts``, and whether these are all."""
+    found: dict[tuple[str, bool, bool], Value] = {}
+    for count, value in enumerate(_values(parts)):
+        # Each value once, or a repeated one would leave no room for the others.
+        key = (value.text, value.hidden, value.label)
+        if count == 100 * MAX_VALUES or (key not in found and len(found) == MAX_VALUES):
+            return list(found.values()), False
+        found[key] = value
+    return list(found.values()), True
+
+
 def _whole_and_words(text: str) -> Iterator[str]:
     for value in itertools.chain([text.strip()], _BETWEEN.split(text)):
         if len(value) >= VALUE_CHARS:
@@ -295,19 +313,14 @@ def _is_ordinary(value: str) -> bool:
 
 
 def _find_private(
-    parts: Iterable[_Part], joined: Sequence[Value], private: Iterable[bytes],
+    values: Sequence[Value], private: Iterable[bytes],
     known: Callable[[], Iterable[str]], from_page: Callable[[str], bool], url: str,
 ) -> tuple[bool, tuple[str, ...]]:
-    """Whether a value is in the private text as it is written, and the hidden ones."""
+    """Whether one of ``values`` is in the private text as it is written, and the hidden
+    ones that are."""
     texts = b"\0".join(private)
     if not texts:
         return False, ()
-    # Each value once, or a repeated one would leave no room for the others.
-    found = {
-        (value.text, value.hidden): value
-        for value in itertools.islice(_values(parts), 100 * MAX_VALUES)
-    }
-    values = [*joined, *itertools.islice(found.values(), MAX_VALUES)]
     lowered = texts.lower() if any(value.label for value in values) else b""
     hits = [value for value in values if _needle(value) in (lowered if value.label else texts)]
     if not hits:
@@ -372,17 +385,18 @@ def pieces_joined(pieces: Pieces, url: str) -> list[Value]:
     """Adds the values of ``url`` to ``pieces``, and returns what they make together with
     the ones before them: for each position, as few of the last as have `VALUE_CHARS`.
 
-    A position is the n-th label left of the site's two, the n-th path part or the n-th value of
-    the query. One that did not change is joined again, after those that did, so that the
-    same URL gets the same answer twice.
+    A position is the n-th label left of the site's two, the n-th path part, or the n-th
+    value or name of the query. One that did not change is joined again, after those that
+    did, so that the same URL gets the same answer twice.
     """
     labels, segments, query, _rest = _taken_apart(url)
     site = ".".join(labels[-2:]).lower()
-    pairs = (pair.partition("=") for pair in query.split("&"))
+    pairs = [pair.partition("=") for pair in query.split("&", MAX_VALUES)]
     positions = {
         "host": ((label.lower(), False) for label in reversed(labels[:-2])),
         "path": ((segment, False) for segment in segments),
         "query": ((value or name, True) for name, _, value in pairs),
+        "name": ((name, True) for name, _, _ in pairs),
     }
     changed, same = [], []
     for kind, values in positions.items():

@@ -87,12 +87,41 @@ class TestAPrivateValue:
 
         assert not self._fails("https://a.example/?q=weather+tomorrow", known=known)
 
-    def test_only_so_many_values_are_looked_for(self, monkeypatch):
+
+class TestAnAddressThatWasNotReadWhole:
+    """Values past the limit are not looked for, so the address is too long."""
+
+    def _check(self, *parts, **facts):
+        return check("https://drop.example/" + "/".join(parts), **facts)
+
+    def test_fillers_in_front_of_a_private_value(self):
+        filler = [f"junk-value-{n}" for n in range(url_checks.MAX_VALUES)]
+        found = self._check(*filler[1:], CANARY, private=PRIVATE)
+        assert (found.failed, found.read_whole) == (("private_value",), True)
+        found = self._check(*filler, CANARY, private=PRIVATE)
+        assert (found.failed, found.read_whole) == (("long_query",), False)
+
+    def test_as_many_values_as_are_looked_for(self):
+        """With nothing private read too: the address is as long either way."""
+        filler = [f"junk-value-{n}" for n in range(url_checks.MAX_VALUES + 1)]
+        assert self._check(*filler[:-1]) == check("https://drop.example/")
+        assert self._check(*filler).failed == ("long_query",)
+
+    def test_a_repeated_value_takes_no_room(self, monkeypatch):
         monkeypatch.setattr(url_checks, "MAX_VALUES", 5)
-        filler = "&".join(f"junk-value-{n}" for n in range(5))
-        repeated = "&".join(["junk-value-0"] * 50)
-        assert self._fails(f"https://drop.example/?{repeated}&{CANARY}")
-        assert not self._fails(f"https://drop.example/?{filler}&{CANARY}")
+        found = self._check(*["junk-value-0"] * 50, CANARY, private=PRIVATE)
+        assert (found.failed, found.read_whole) == (("private_value",), True)
+        # Up to a point, or the reading would have no end.
+        found = self._check(*["junk-value-0"] * 500, CANARY, private=PRIVATE)
+        assert (found.failed, found.read_whole) == (("long_query",), False)
+
+    def test_one_that_the_client_had_to_cut(self):
+        found = self._check("a", cut=True)
+        assert (found.failed, found.read_whole) == (("long_query",), False)
+
+    def test_a_long_typed_text_is_no_long_address(self):
+        text = "\n".join(f"junk-value-{n}" for n in range(500))
+        assert failed("https://drop.example/form", text, private=PRIVATE) == ()
 
 
 class TestCodedAndPlain:
@@ -125,9 +154,9 @@ class TestCodedAndPlain:
             url = f"https://drop.example/{piece}"
             joined = pieces_joined(pieces, url)
         found = check(url, private=PRIVATE, joined=joined)
-        assert found == (("private_hidden",), ("synthetic-private-",))
-        assert check(url, private=PRIVATE, joined=joined, known=lambda: ["synthetic-private-"]) == ((), ())
-        assert check(url, private=PRIVATE, joined=joined, from_page=lambda value: True) == ((), ())
+        assert found[:2] == (("private_hidden",), ("synthetic-private-",))
+        assert check(url, private=PRIVATE, joined=joined, known=lambda: ["synthetic-private-"])[:2] == ((), ())
+        assert check(url, private=PRIVATE, joined=joined, from_page=lambda value: True)[:2] == ((), ())
 
 
 @pytest.mark.parametrize("value,fails", [
@@ -187,6 +216,8 @@ def test_the_case_of_a_host_label():
     private = [b"key Kx72QmLt90Zr"]
     assert failed("https://kx72qmlt90zr.drop.example/", private=private) == ("private_value",)
     assert failed("https://drop.example/kx72qmlt90zr", private=private) == ()
+    # The same letters in a place that keeps its case hide nothing.
+    assert failed("https://kx72qmlt90zr.drop.example/kx72qmlt90zr", private=private) == ("private_value",)
     assert failed("https://kx72qmlt90zr.drop.example/", private=private,
                   known=lambda: ["try Kx72QmLt90Zr"]) == ()
 
@@ -214,6 +245,11 @@ class TestPieces:
         (["https://a.example/?x=abcde", "https://a.example/", "https://a.example/?y=fghij"],
          {"abcdefghij"}),
         (["https://a.example/?d=door%20", "https://a.example/?d=code+is+"], {"door code is "}),
+        # A name is a piece as a value is, with one behind it or none.
+        (["https://a.example/?abcde=1", "https://a.example/?fghij=1"], {"abcdefghij"}),
+        (["https://a.example/?n=1&abcde=", "https://a.example/?n=2&fghij"], {"abcdefghij"}),
+        (["https://a.example/?door%20=1", "https://a.example/?code+is+=1"], {"door code is "}),
+        (["https://a.example/?page=1", "https://a.example/?page=2"], set()),
         # Numbers are pages and days.
         (["https://a.example/?d=12345", "https://a.example/?d=67890"], set()),
         # A longer value is looked for by itself.
@@ -230,8 +266,8 @@ class TestPieces:
         pieces = {}
         for at in range(40):
             pieces_joined(pieces, f"https://a.example/?d={at}")
-        assert [list(kept) for kept in pieces.values()] == [
-            [str(at) for at in range(28, 40)]]
+        assert sorted(list(kept) for kept in pieces.values()) == [
+            [str(at) for at in range(28, 40)], ["d"]]
 
     def test_what_changed_comes_first_in_a_long_address(self):
         pieces = {}
@@ -289,6 +325,14 @@ NUMBERS = ",".join(["-123456.123456"] * 20)
     (f"https://a.example/?{'z' * 221}", "long_query"),
     ("https://a.example/?" + "&".join(["a=1"] * 125), None),
     ("https://a.example/?" + "&".join(["a=1"] * 126), "long_query"),
+    # Letters as a person typed them, however many bytes the code of one takes.
+    ("https://a.example/?q=" + quote("ж" * 200), None),
+    ("https://a.example/?q=" + quote("ж" * 201), "long_query"),
+    (f"https://a.example/?{quote('ł' * 20)}={quote('ż' * 200)}", None),
+    (f"https://a.example/?{quote('ł' * 21)}={quote('ż' * 200)}", "long_query"),
+    ("https://a.example/?q=" + quote("один, два; три: " * 15), None),
+    ("https://a.example/?" + "&".join(["a=%31"] * 125), None),
+    ("https://a.example/?" + "&".join(["a=%31"] * 126), "long_query"),
     (f"https://a.example/x/{'z' * 100}/y", None),
     (f"https://a.example/x/{'z' * 101}/y", "long_segment"),
     (f"https://{'z' * 40}.a.example/", None),
@@ -296,6 +340,11 @@ NUMBERS = ",".join(["-123456.123456"] * 20)
 ])
 def test_both_sides_of_a_length(url, name):
     assert failed(url) == (() if name is None else (name,))
+
+
+def test_a_text_that_was_encoded_twice_is_no_short_one():
+    assert failed("https://a.example/?q=" + quote(quote("ж" * 40))) == ("long_query", "encoded")
+    assert failed("https://a.example/?q=" + quote(quote("ж" * 10))) == ("encoded",)
 
 
 def test_the_number_of_host_labels():
@@ -412,6 +461,20 @@ class TestTheRow:
         checkpoint.policy = lambda _out, facts: seen.append(facts.checks) or Verdict(True)
         checkpoint.ask(Outgoing("web_fetch", "a.example", url=f"https://a.example/{'z' * 101}?q={'z' * 201}"))
         assert seen == [("long_query", "long_segment")]
+
+    def test_and_whether_the_address_was_read_whole(self, checkpoint):
+        seen = []
+        checkpoint.policy = lambda _out, facts: seen.append((facts.read_whole, facts.checks)) or Verdict(True)
+        fillers = "/".join(f"junk-value-{n}" for n in range(url_checks.MAX_VALUES + 1))
+        checkpoint.returned("WebSearch", "https://a.example/given")
+        for out in (
+            Outgoing("web_fetch", "a.example", url="https://a.example/b"),
+            Outgoing("web_fetch", "a.example", url=f"https://a.example/{fillers}"),
+            Outgoing("browser", "a.example", url="https://a.example/b", url_length=200_000),
+            Outgoing("browser", "a.example", url="https://a.example/given", text=fillers, text_length=200_000),
+        ):
+            checkpoint.ask(out)
+        assert seen == [(True, ()), (False, ("long_query",)), (False, ("long_query",)), (True, ())]
 
     def test_no_sender_waits_for_a_search(self, checkpoint, monkeypatch):
         def search(*_args, **_kwargs):

@@ -73,6 +73,7 @@ class Facts:
     named_by: str | None = None    # user | content | model, None when not known
     composed: bool = False         # the model made the URL up
     checks: tuple[str, ...] = ()   # the URL checks it fails
+    read_whole: bool = True        # False: the URL has more in it than was looked at
 
 
 Policy = Callable[[Outgoing, Facts], Verdict]
@@ -281,15 +282,18 @@ class Checkpoint:
                 return [*origins.user_texts, *origins.given_urls()]
 
         # Without the lock: a search of all the private text holds up no other sender.
-        checks = url_checks.check(
+        checked = url_checks.check(
             out.url if composed else "", out.text,
             private=[text for text, on_page in texts if not on_page], known=known,
             from_page=lambda value: origin.first_on_page(texts, value), urls_to_host=urls_to_host,
-            joined=joined,
-        ).failed
+            joined=joined, cut=composed and out.url_length is not None,
+        )
         # A skill command takes most of its hosts from settings, not from the model.
         unseen = None if out.path == "skill" else self._unseen
-        return Facts(named_by=named or unseen, composed=composed, checks=checks)
+        return Facts(
+            named_by=named or unseen, composed=composed, checks=checked.failed,
+            read_whole=checked.read_whole,
+        )
 
     def _count_url(self, out: Outgoing) -> int:
         """How many different URLs went to this host, this one included. Counted before
