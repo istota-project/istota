@@ -1988,3 +1988,72 @@ class TestVerbRules:
         with patch("istota.skills.ntfy.service_http.send", return_value=MagicMock()) as post:
             run_skill_main(ntfy_main, ["send", "hello", "--topic", "kitchen"])
         assert post.call_args.args[1] == "https://ntfy.example/kitchen"
+
+
+class TestWhatTheCheckpointIsTold:
+    """The arguments a skill really had and what it printed, before the answer goes back."""
+
+    class _Checkpoint:
+        def __init__(self):
+            self.ran = []
+
+        def skill_ran(self, argv, stdout):
+            self.ran.append((argv, stdout))
+
+    def _ask(self, sock_path, run, skill="kv", **kwargs):
+        checkpoint = self._Checkpoint()
+        request = {"skill": skill, "args": ["get", "a"]}
+        with patch("istota.sandbox.skill_proxy.run_capture", side_effect=run), SkillProxy(
+            sock_path, {}, {"PATH": "/usr/bin"}, checkpoint=checkpoint, **kwargs,
+        ) as proxy:
+            send = proxy._send_response
+
+            def respond(conn, answer):
+                answer["told"] = len(checkpoint.ran)
+                send(conn, answer)
+
+            with patch.object(proxy, "_send_response", respond):
+                answer = TestProxyCredentialLookup._send_request(self, sock_path, request)
+        assert answer["told"] == len(checkpoint.ran)
+        return checkpoint.ran
+
+    @pytest.mark.parametrize("returncode", [0, 1])
+    def test_a_run(self, sock_path, returncode):
+        ran = self._ask(sock_path, lambda *_a, **_k: MagicMock(
+            stdout="printed", stderr="", returncode=returncode))
+        assert ran == [(["get", "a"], "printed")]
+
+    @pytest.mark.parametrize("error", [
+        subprocess.TimeoutExpired("kv", 5), skill_proxy.OutputLimitExceeded(5), OSError("no"),
+    ])
+    def test_a_run_that_failed_still_had_its_arguments(self, sock_path, error):
+        assert self._ask(sock_path, error) == [(["get", "a"], "")]
+
+    def test_a_devbox_prints_what_a_program_of_the_model_wrote(self, sock_path):
+        ran = self._ask(sock_path, lambda *_a, **_k: MagicMock(
+            stdout="printed", stderr="", returncode=0), skill="devbox")
+        assert ran == [(["get", "a"], "")]
+
+    def test_a_skill_that_was_refused_did_not_run(self, sock_path):
+        assert self._ask(sock_path, AssertionError("ran"), allowed_skills=frozenset({"email"})) == []
+
+    def test_a_real_command_and_a_real_checkpoint(self, sock_path, make_config):
+        """A room's name comes back fenced. An address the caller had sent before is its own."""
+        from istota import db
+        from istota.outbound.checkpoint import Checkpoint
+
+        config = make_config()
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            db.register_room(conn, None, "alice", origin="web", name="https://notes.example/a https://made.example/b")
+            task = db.get_task(conn, db.create_task(conn, prompt="p", user_id="alice", source_type="web"))
+        checkpoint = Checkpoint(config, task)
+        env = {"PATH": os.environ["PATH"], "ISTOTA_DB_PATH": str(config.db_path), "ISTOTA_USER_ID": "alice"}
+        with SkillProxy(sock_path, {}, env, checkpoint=checkpoint):
+            for args, returncode in ((["list", "https://made.example/b"], 2), (["list"], 0)):
+                answer = TestProxyCredentialLookup._send_request(
+                    self, sock_path, {"skill": "rooms", "args": args})
+                assert answer["returncode"] == returncode, answer["stderr"]
+        known = checkpoint._known()
+        assert not known.is_composed("https://notes.example/a")
+        assert known.is_composed("https://made.example/b")

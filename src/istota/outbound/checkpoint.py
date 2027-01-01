@@ -6,7 +6,8 @@ sender.
 
 It keeps what it learns in memory and writes once, in `close`, so an `ask` never
 waits for the database. A daemon that is killed loses the rows of what was running.
-What the model called and what came back reach it as the brains' `ToolObserver`.
+What the model called and what came back reach it as the brains' `ToolObserver`, and what
+a skill command printed from the proxy that ran it.
 Nothing here raises into a sender: a failure inside is `client.ON_FAILURE`, one
 WARNING per attempt that names no destination, and an `incomplete` row for the path.
 """
@@ -20,7 +21,7 @@ import socket
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -74,6 +75,8 @@ class Facts:
     composed: bool = False         # the model made the URL up
     checks: tuple[str, ...] = ()   # the URL checks it fails
     read_whole: bool = True        # False: the URL has more in it than was looked at
+    hidden: tuple[str, ...] = ()   # the private text that was found coded, decoded
+    request: str = ""              # the user's own words of this turn, or nobody's
 
 
 Policy = Callable[[Outgoing, Facts], Verdict]
@@ -197,6 +200,15 @@ class Checkpoint:
         """A note the user sent to the running task."""
         self._observe(lambda origins: origins.user_said(text))
 
+    def remembered(self, text: str) -> None:
+        """Memory that stands in the prompt of this attempt."""
+        self._observe(lambda origins: origins.remembered(text))
+
+    def skill_ran(self, argv: Sequence[str], stdout: str) -> None:
+        """One skill command: the arguments it really had, and what it printed. Call it
+        before its caller gets the output."""
+        self._observe(lambda origins: origins.skill_ran(argv, stdout))
+
     def called(self, name: str, args: object) -> None:
         self._observe(lambda origins: origins.called(args))
 
@@ -273,9 +285,13 @@ class Checkpoint:
             # A redirect can carry on only what the first request sent.
             composed = bool(out.url) and not out.redirect and origins.is_composed(out.url)
             urls_to_host = self._count_url(out)
+            if named == origin.USER:
+                # As many as it takes on a site the user named.
+                urls_to_host = 0
             # Before the verdict, so that a refused URL stays one of the pieces.
             joined = url_checks.pieces_joined(self._pieces, out.url) if composed else ()
             texts = tuple(origins.texts) if composed or out.text else ()
+            request = origins.request
 
         def known() -> list[str]:
             with self._lock:
@@ -292,7 +308,7 @@ class Checkpoint:
         unseen = None if out.path == "skill" else self._unseen
         return Facts(
             named_by=named or unseen, composed=composed, checks=checked.failed,
-            read_whole=checked.read_whole,
+            read_whole=checked.read_whole, hidden=checked.hidden, request=request,
         )
 
     def _count_url(self, out: Outgoing) -> int:
@@ -307,7 +323,7 @@ class Checkpoint:
         urls = self._urls.setdefault(host, set())
         # One past the limit says it all.
         if len(urls) <= url_checks.MAX_URLS_PER_HOST:
-            urls.add(hash(origin.url_key(out.url)))
+            urls.add(hash(origin.sent_key(out.url)))
         return len(urls)
 
     def _known(self) -> origin.Origins:

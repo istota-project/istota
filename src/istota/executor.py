@@ -10617,6 +10617,13 @@ def execute_task(
         _net_proxy_sock = _runtime.net_proxy_sock
         _checkpoint = _runtime.checkpoint
         _outbound_socket = str((_checkpoint and _checkpoint.socket_path) or "")
+        if _checkpoint is not None:
+            for _memory in (
+                user_memory, group_memory, channel_memory, dated_memories, recalled_memories,
+                knowledge_facts_text,
+            ):
+                if _memory:
+                    _checkpoint.remembered(_memory)
         _extra_ro_binds = _runtime.extra_ro_binds
         authorized_skills = _runtime.authorized_skills
 

@@ -757,6 +757,7 @@ def build_task_runtime(
             alias_mint_limit=config.security.alias_mints_per_task,
             config=config,
             user_id=task.user_id,
+            checkpoint=checkpoint,
         )
         # The program that reaches that socket, written whether or not the
         # namespace has anything in it: writing it is cheaper than deciding not

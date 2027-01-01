@@ -398,7 +398,8 @@ def pieces_joined(pieces: Pieces, url: str) -> list[Value]:
         "query": ((value or name, True) for name, _, value in pairs),
         "name": ((name, True) for name, _, _ in pairs),
     }
-    changed, same = [], []
+    changed: list[Value] = []
+    same: list[Value] = []
     for kind, values in positions.items():
         for at, (written, is_query) in enumerate(itertools.islice(values, MAX_VALUES)):
             value = _unquoted(written.replace("+", " ") if is_query else written)

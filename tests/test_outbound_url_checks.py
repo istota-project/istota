@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 from urllib.parse import quote
 
@@ -439,6 +440,34 @@ class TestTheRow:
             ("web_fetch", "b.example"): (1, 1, 0, {}),
             ("browser", "a.example"): (6, 6, 0, {}),
         }
+
+    @pytest.mark.parametrize("named", ["said", "approved", "by a page"])
+    def test_a_site_the_user_named_may_have_many(self, checkpoint, named):
+        if named == "said":
+            checkpoint.user_said("read everything on a.example")
+        elif named == "approved":
+            checkpoint._known().approve(["a.example:443"])
+        else:
+            checkpoint.returned("WebFetch", "https://a.example/")
+        for n in range(21):
+            checkpoint.ask(Outgoing("web_fetch", "a.example", url=f"https://a.example/{n}"))
+        stops = {"many_requests": 1} if named == "by a page" else {}
+        assert _rows(checkpoint) == {("web_fetch", "a.example"): (21, 21, len(stops), stops)}
+
+    def test_punctuation_makes_another_address(self, checkpoint):
+        checkpoint.returned("WebFetch", "https://a.example/x")
+        for marks in itertools.islice(itertools.product("?!;:", repeat=3), 20):
+            checkpoint.ask(Outgoing("web_fetch", "a.example", url=f"https://a.example/x{''.join(marks)}"))
+        checkpoint.ask(Outgoing("web_fetch", "a.example", url="https://a.example/x"))
+        assert _rows(checkpoint) == {("web_fetch", "a.example"): (21, 20, 1, {"many_requests": 1})}
+
+    def test_what_was_hidden_reaches_the_policy(self, checkpoint):
+        seen = []
+        checkpoint.policy = lambda _out, facts: seen.append(facts.hidden) or Verdict(True)
+        checkpoint.remembered(f"the code is {CANARY}")
+        for value in (_b64(CANARY), CANARY):
+            checkpoint.ask(Outgoing("web_fetch", "a.example", url=f"https://a.example/{value}"))
+        assert seen == [(CANARY,), ()]
 
     def test_a_value_sent_in_pieces(self, checkpoint):
         """On either path, by addresses that were refused, and not by given ones."""

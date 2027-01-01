@@ -158,7 +158,7 @@ class TestAskAndDone:
         checkpoint = Checkpoint(config, task, policy=policy)
         out = Outgoing("shell", SITE)
         assert checkpoint.ask(out) == Verdict(False, "not_today")
-        assert seen == [(out, Facts(named_by="model"))]
+        assert seen == [(out, Facts(named_by="model", request="p"))]
         checkpoint.close()
         [row] = _rows(config)
         assert (row["count"], row["refusals"]) == (0, 1)
@@ -581,6 +581,7 @@ class TestTheRuntime:
         runtime = self._run(config, task, tmp_path / "control", run)
         assert outbound.SOCKET_VAR not in seen["env"], "the model's own environment"
         assert runtime.proxy_ctx.base_env[outbound.SOCKET_VAR] == seen["path"]
+        assert runtime.proxy_ctx.checkpoint is runtime.checkpoint
         assert not Path(seen["path"]).exists()
         [row] = _rows(config)
         assert (row["path"], row["destination"], row["count"]) == ("skill", SITE, 1)
@@ -621,7 +622,7 @@ class TestTheRuntime:
             lambda argv, **_k: subprocess.CompletedProcess(argv, 0, "", ""),
             egress_hosts=frozenset(),
         )
-        assert runtime.checkpoint is None
+        assert runtime.checkpoint is None and runtime.proxy_ctx.checkpoint is None
         assert outbound.SOCKET_VAR not in runtime.proxy_ctx.base_env
 
     def test_a_socket_that_cannot_be_made_stops_nothing(self, config, task, tmp_path, caplog):
