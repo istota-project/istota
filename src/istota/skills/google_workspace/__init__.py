@@ -27,6 +27,8 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
+from istota.outbound import recipients as outbound_recipients
+from istota.outbound.client import OutboundRefused
 from istota.sandbox.host_paths import (
     memory_refusal,
     resolve_host_path,
@@ -376,6 +378,24 @@ def refused_argument(argv: list[str]) -> str | None:
     return _gmail_refusal(argv) or _gmail_read_refusal(argv)
 
 
+def _ask_who_receives_it(argv: list[str]) -> str | None:
+    """Ask the outbound checkpoint about everybody ``argv`` gives something to: why gws
+    must not run, or None. What cannot be read stops nothing."""
+    from .recipients import of_command
+
+    try:
+        given_to = of_command(argv)
+    except Exception as exc:  # noqa: BLE001 - recording never decides
+        logger.warning("Who a gws command shares with could not be read: %s", type(exc).__name__)
+        # No destination marks the record as incomplete.
+        given_to = [""]
+    try:
+        outbound_recipients.ask(*given_to)
+    except OutboundRefused as exc:
+        return str(exc)
+    return None
+
+
 def main() -> None:
     """Run gws with read-only input copies owned and reaped by the skill proxy.
 
@@ -414,6 +434,9 @@ def main() -> None:
         argv, refusal = scan_argv(sys.argv[1:], stage=stage)
         if refusal is not None:
             fail(refusal, reason="host_path_refused")
+        refusal = _ask_who_receives_it(argv)
+        if refusal is not None:
+            fail(refusal, reason="outbound_refused")
         # gws trusts the Discovery documents it caches in its config dir and
         # sends the bearer token to the `baseUrl` they name, so the dir is a
         # fresh one no task can write, never one inherited (#1059). The parent
