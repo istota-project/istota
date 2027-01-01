@@ -77,7 +77,8 @@ def ask(*recipients: str, names: Iterable[str] = (), cleared: bool = False) -> N
     """Ask about every recipient, before anything is shared. Raises `OutboundRefused` if
     one of them is refused, which names nobody.
 
-    ``names`` is what else the user may call them, and ``cleared`` says that a check or a
+    ``names`` is what else the user may call them. Never pass a name that the recipient
+    chose, since an ordinary word would be one the user has said. ``cleared`` says that a check or a
     person stands behind them. Without a checkpoint, as in the daemon, nothing is asked.
     """
     global _was_refused

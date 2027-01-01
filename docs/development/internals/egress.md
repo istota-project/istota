@@ -198,7 +198,7 @@ Where each path asks:
 - **Mail.** `mail.send.deliver`, directly before the backend, for every recipient. If one is refused, the mail goes to none.
 - **Shares.** `outbound.recipients.ask`, once for each recipient and before anything is made. If one is refused, nothing is shared. Both byte columns stay NULL and there is no `done` afterwards, since no command can say how much somebody received. An attempt counts, also one that the server then refuses. The places:
     - Nextcloud: `nextcloud.shares.ask_recipient`, in front of both functions that POST a share, and `_post_into` and `cmd_talk_create` in the skill. Posts into a conversation are cleared, because their readers were checked.
-    - A folder from another server: `skills/shares._open(write=True)`, about its owner. That the user accepted the folder clears nothing, since its owner is who would plant an instruction.
+    - A folder from another server: `skills/shares._open(write=True)`, about its owner. That the user accepted the folder clears nothing, since its owner is who would plant an instruction. The folder's name and the owner's display name are not passed on as names the user may have said, because the owner chooses them.
     - ntfy: `cmd_send`, for a topic that is not the user's own.
     - WordPress: `WordPressClient.request`, for every write unless the verb passes `public=False`.
     - Google Workspace: `google_workspace/recipients.py` reads the recipients out of the arguments, directly before `gws` replaces the process.

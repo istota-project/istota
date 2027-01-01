@@ -270,16 +270,20 @@ class TestWhoReceivesIt:
     def _owner(share):
         return f"cloud/carol@{share.dav.host}"
 
+    # Its owner chooses what the folder and the owner are called, so neither names anybody.
     @pytest.mark.parametrize("prompt,named_by", [
         ("what is new?", None),
-        ("put it into Taxes 2026", "user"),
-        ("send it to Carol Reed", "user"),
+        ("put it into Taxes 2026", None),
+        ("send it to Carol Reed", None),
+        ("put it into {ref}", "user"),
+        ("send it to carol@{host}", "user"),
     ])
     @pytest.mark.parametrize("verb", WRITES)
     def test_a_write_is_asked_about_once(self, share, run, monkeypatch, verb, prompt, named_by):
         with db.get_db(share.db_path) as conn:
             extras = {**sources.get_source(conn, share.id, "alice").extras, "owner_display_name": "Carol Reed"}
             conn.execute("UPDATE shared_sources SET extras = ? WHERE id = ?", (json.dumps(extras), share.id))
+        prompt = prompt.format(ref=share.ref, host=share.dav.host)
         with share_attempt(share.config, monkeypatch, prompt) as attempt:
             result = run(*self.WRITES[verb])
             assert result.exit_code == 0, result.stdout

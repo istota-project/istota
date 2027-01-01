@@ -180,9 +180,9 @@ class TestAsking:
     def test_what_else_the_user_may_call_it_goes_along(self, served):
         seen = []
         served.policy = lambda out, _facts: seen.append(out.names) or Verdict(True)
-        recipients.ask("cloud/bob@cloud.example.net", names=(n for n in ("Photos", "b" * 500, *"cdefg")))
+        recipients.ask("cloud/bob@cloud.example.net", names=(n for n in ("share:7", "b" * 500, *"cdefg")))
         recipients.ask(ANNA)
-        assert seen == [("Photos", "b" * 120, "c", "d", "e"), ()]
+        assert seen == [("share:7", "b" * 120, "c", "d", "e"), ()]
 
 
 # --- who named it ---------------------------------------------------------------
@@ -223,12 +223,12 @@ class TestTheUsersWords:
         assert _origins(f"What is this?\n\n{quoted}").given_to(ANNA) is None
 
     def test_by_what_else_it_is_called(self):
-        origins = _origins("put it into Garden photos")
+        origins = _origins("put it into share:7")
         folder = "cloud/bob@cloud.example.net"
-        assert origins.given_to(folder, ("share:7", "garden photos")) == "user"
-        assert origins.given_to(folder, ("share:7", "garden")) == "user"
-        assert origins.given_to(folder, ("share:7", "Garden tools")) is None, "a name counts whole"
-        assert origins.given_to(UNNAMED, ("garden photos",)) is None
+        assert origins.given_to(folder, ("share:7",)) == "user"
+        assert origins.given_to(folder, ("share:70",)) is None, "a name counts whole"
+        assert _origins("put it into share:70").given_to(folder, ("share:7",)) is None
+        assert origins.given_to(UNNAMED, ("share:7",)) is None
 
     @pytest.mark.parametrize("said,by_user", [
         ("share it with Anna Berg", True), ("share it with anna", True),

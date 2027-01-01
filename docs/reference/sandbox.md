@@ -346,7 +346,7 @@ At most 200 destinations are kept for a task and way out. The rest are added up 
 
 **For a share**, "User" means one of these:
 
-- The user's own words have the mail address, or the id, the display name or the first name of the account. For a folder from another server, its name counts too.
+- The user's own words have the mail address, or the id, the display name or the first name of the account. For a folder from another server, they have its owner's whole account, such as `bob@cloud.example.net`, or the folder's number, such as `share:7`. What the folder and its owner are called does not count, since the owner chooses both.
 - It is the user's own account, or one of their own or trusted mail addresses.
 - The user approved it in this task, and the question named the recipient.
 - Istota checked who reads the room, or the user released it.

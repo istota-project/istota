@@ -317,7 +317,8 @@ class Origins:
 
     def given_to(self, recipient: str, names: Iterable[str] = ()) -> str | None:
         """`named_by` for who receives a share, as `outbound.recipients` spells them.
-        ``names`` is what else the user may call them.
+        ``names`` is what else the user may call them, and never a name that the recipient
+        chose.
 
         Only an address can be ``content`` or ``model``: a bare name in a page proves
         nothing, so it is not looked for.

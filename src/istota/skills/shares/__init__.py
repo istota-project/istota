@@ -314,13 +314,13 @@ def _ask_owner(source) -> None:
     """Ask at the outbound checkpoint about the folder's owner, who reads what is put there.
 
     That the user accepted the folder clears nothing: its owner is who would plant an
-    instruction to write into it.
+    instruction to write into it. They also choose what the folder and they themselves are
+    called, so neither name is given as one the user may say.
     """
     owner = source.extras.get("owner")
-    called = (f"{PREFIX}{source.id}", source.extras.get("name"), source.extras.get("owner_display_name"))
     recipients.ask(
         recipients.named("cloud", owner) if owner else recipients.UNNAMED,
-        names=[name for name in called if name])
+        names=[f"{PREFIX}{source.id}"])
 
 
 def _open(ref: Ref, *, write: bool, gives: bool = True) -> _Session:

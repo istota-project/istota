@@ -71,7 +71,7 @@ Reach is `skill` in a private room and on a member's turn when `shares` is adver
 
 ## What a task puts into a folder
 
-`skills/shares._open(write=True)` records the folder's owner at the outbound checkpoint as `cloud/<owner>` (sandbox.md), once per command, after the access check and before the first write. `delete` passes `gives=False`. That the user accepted the share clears nothing.
+`skills/shares._open(write=True)` records the folder's owner at the outbound checkpoint as `cloud/<owner>` (sandbox.md), once per command, after the access check and before the first write. `delete` passes `gives=False`. That the user accepted the share clears nothing. Its `names` are `share:<id>` alone: the folder's name and the owner's display name are the owner's choice, and a folder called "notes" would be named by the user.
 
 ## Doctor
 
