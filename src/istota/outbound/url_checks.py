@@ -10,8 +10,8 @@ A private value is two checks. `private_value` is one as the private text has it
 an ordinary URL can hold: the number of a commit, or of an order. Two plain words, a date
 and a piece of the site's own address are let through. `private_hidden` is one that shows
 only once it is decoded, or once the pieces in one URL or sent to one site are put together,
-and nothing is let through there. What ordinary URLs still fail is listed in
-`tests/test_outbound_url_corpus.py`.
+and only two plain words next to each other in one URL are let through there. What ordinary
+URLs still fail is listed in `tests/test_outbound_url_corpus.py`.
 
 A hostile URL is read in linear time, and at most `MAX_VALUES` of its values and `MAX_JOINS`
 of its joins are looked for, each in one pass over the private text. A URL with more of
@@ -320,8 +320,11 @@ def _is_ordinary(value: str) -> bool:
     if _DATE.fullmatch(value):
         return True
     words = [word for word in _NAME_BETWEEN.split(_EXTENSION.sub("", value)) if word]
-    return 1 <= len(words) <= 2 and all(
-        word.isalpha() and len(word) <= 20 and (word.islower() or word.istitle()) for word in words)
+    return 1 <= len(words) <= 2 and all(map(_is_word, words))
+
+
+def _is_word(text: str) -> bool:
+    return text.isalpha() and len(text) <= 20 and (text.islower() or text.istitle())
 
 
 def _find_private(
@@ -446,28 +449,31 @@ def _joins_to_look_for(url: str, joined: Iterable[Value]) -> tuple[list[Value], 
 
 def _joined_within(positions: dict[str, list[str]]) -> Iterator[Value]:
     """What short values that follow each other in one URL make together. A longer one is
-    looked for by itself."""
+    looked for by itself. Two plain words are `/user/profile` and no `userprofile`, unless
+    a third value next to them belongs to it too."""
     for kind, values in positions.items():
         run: deque[str] = deque(maxlen=VALUE_CHARS)
         for value in filter(None, values):
             if len(value) < VALUE_CHARS:
                 run.append(value)
-                yield from _joined(run, kind)
+                yield from _joined(run, kind, two_words=False)
             else:
                 run.clear()
 
 
-def _joined(pieces: Iterable[str], kind: str) -> Iterator[Value]:
-    text = _last_joined(pieces)
+def _joined(pieces: Iterable[str], kind: str, *, two_words: bool = True) -> Iterator[Value]:
+    text = _last_joined(list(pieces), two_words)
     if text and not text.isdigit():
         yield Value(text, text, hidden=True, label=kind == "host")
 
 
-def _last_joined(kept: Iterable[str]) -> str:
-    """As few of the last pieces as have `VALUE_CHARS` together, two at least, or "" """
+def _last_joined(pieces: list[str], two_words: bool) -> str:
+    """As few of the last pieces as have `VALUE_CHARS` together, two at least, or "".
+    Without ``two_words``, two are not enough where both are plain words."""
+    least = 2 if two_words or not all(map(_is_word, pieces[-2:])) else 3
     text = ""
-    for count, piece in enumerate(reversed(list(kept)), 1):
+    for count, piece in enumerate(reversed(pieces), 1):
         text = piece + text
-        if count > 1 and len(text) >= VALUE_CHARS:
+        if count >= least and len(text) >= VALUE_CHARS:
             return text
     return ""

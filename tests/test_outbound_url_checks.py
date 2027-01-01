@@ -315,6 +315,30 @@ class TestPiecesWithinOneAddress:
         found = self._check(f"https://drop.example/{path}", private)
         assert found.hidden == hidden
 
+    @pytest.mark.parametrize("rest,hidden", [
+        ("user/profile", ()), ("User/Profile", ()), ("?user=1&profile=2", ()), ("?a=user&b=profile", ()),
+        ("the/user/profile/page", ()), ("#user/profile", ()),
+        # No plain word, or a third piece of the value.
+        ("user/pro-file", ("userpro-file",)), ("user/PRofile", ("userPRofile",)),
+        ("user/profile9", ("userprofile9",)), ("user/profile/ann", ("userprofileann",)),
+        ("the/user/profile/ann/page", ("userprofileann",)), ("us/er/prof/ile", ("userprofile",)),
+        ("?user&profile&ann=1", ("userprofileann",)),
+    ])
+    def test_two_plain_words_are_no_value(self, rest, hidden):
+        private = [b"userprofile Userprofile UserProfile userpro-file userPRofile userprofile9 userprofileann"]
+        assert self._check(f"https://app.example/{rest}", private).hidden == hidden
+
+    def test_nor_are_two_host_labels(self):
+        private = [b"the userprofile, the userprofile9"]
+        assert self._check("https://user.profile.app.example/", private).hidden == ()
+        assert self._check("https://user.profile9.app.example/", private).hidden == ("userprofile9",)
+
+    def test_over_several_addresses_they_are(self):
+        pieces, private = {}, [b"the userprofile"]
+        pieces_joined(pieces, "https://app.example/?q=user")
+        url = "https://app.example/?q=profile"
+        assert self._check(url, private, joined=pieces_joined(pieces, url)).hidden == ("userprofile",)
+
     def test_dates_and_other_numbers(self):
         private = [b"IMG_20261231_102030.jpg, call 0055501001"]
         for path in ("2026/12/31", "2026/12/31/102030", "2026/12/31/city-news", "005/550/100/1"):
