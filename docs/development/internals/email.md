@@ -143,6 +143,8 @@ The gate (`mail/outbound_policy.py`) resolves the policy and checks every recipi
 
 The `send`, `reply`, `reply-all` and `forward` verbs reach the gate during the turn, so the model learns of a hold and can say so. A reply through `email output` is a deferred file that the scheduler sends after the task. A hold there raises a notification at once, since the model has already told the user that the reply went out.
 
+A task with an email target that composed no mail sends none, since the model may have sent it during the run. Two source types are exceptions: a briefing's text is its mail, and a scheduled job's answer is mailed to its user (`outbound._job_mail`), unless it is blank or `sent_emails` has a mail from the same task to one of the user's own addresses.
+
 **Forwarding.** A forward starts a new conversation. Its body is a note, the original's header lines and its plain text. Attachments are not copied: the bot saves them to the workspace and attaches them, so a held forward can still send them.
 
 **Drafts** (`mail/drafts.py`, table `outbound_drafts`). A release sends the bytes that were held, with the recipients and headers of that time. If the process dies between claiming a draft and recording the send, the row stays in `sending`, and no surface offers an action. A draft holds one body, so a held briefing loses its HTML. A missing attachment in the workspace refuses the hold.

@@ -1,8 +1,9 @@
-"""A quiet job (`silent_unless_action`) is delivered where its target says.
+"""A scheduled job is delivered where its target says.
 
-The `ACTION:` / `NO_ACTION:` markers decide whether the answer is posted, the
-delivery plan where, and no destination is sent the marker (ISSUE-1632). Every
-case runs `process_one_task` over a stubbed model answer.
+A quiet job's (`silent_unless_action`) `ACTION:` / `NO_ACTION:` markers decide
+whether the answer is posted, the delivery plan where, and no destination is
+sent the marker (ISSUE-1632). The email leg and publishing cover ordinary jobs
+too. Every case runs `process_one_task` over a stubbed answer.
 """
 
 import asyncio
@@ -17,7 +18,9 @@ from istota.config import (
     WhatsAppConfig,
 )
 from istota.mail.send import Sent
-from istota.scheduler import process_one_task
+from istota.scheduler import (
+    SkillRun, _create_scheduled_job_task, process_one_task,
+)
 
 from .support.rooms import plain_talk_room, promoted_room
 
@@ -89,7 +92,8 @@ def talk_room(config):
         return promoted_room(conn, USER)
 
 
-def _run(config, room, target, answer, *, silent=True, before=None, job=None):
+def _run(config, room, target, answer, *, silent=True, before=None, job=None,
+         ok=True):
     with db.get_db(config.db_path) as conn:
         task_id = db.create_task(
             conn, prompt="look at the river", user_id=USER, source_type="scheduled",
@@ -98,7 +102,7 @@ def _run(config, room, target, answer, *, silent=True, before=None, job=None):
         )
     if before:
         before(task_id)
-    with patch("istota.scheduler.execute_task", return_value=(True, answer, None, None)):
+    with patch("istota.scheduler.execute_task", return_value=(ok, answer, None, None)):
         process_one_task(config)
     return task_id
 
@@ -244,8 +248,8 @@ class TestTheMarkersDecideWhether:
 
 
 class TestTheEmailLeg:
-    """An ordinary job's prose is not mailed, since the model may have sent its
-    mail itself. A quiet job's answer is the message, so it is."""
+    """A job's answer is the message, quiet or not, unless the job composed one
+    or has already mailed its user (ISSUE-1646)."""
 
     def _compose(self, config, body):
         return lambda task_id: _deferred_file(
@@ -277,19 +281,94 @@ class TestTheEmailLeg:
         ("me@example.com", []), ("friend@example.com, Me <ME@example.com>", []),
         ("friend@example.com", [("email", NEWS)]),
     ])
+    @pytest.mark.parametrize("silent", [True, False])
     def test_a_job_that_mailed_its_user_itself_does_not_mail_twice(
-        self, config, sent, to, mailed,
+        self, config, sent, to, mailed, silent,
     ):
         def mail_it(task_id):
             with db.get_db(config.db_path) as conn:
                 db.record_sent_email(conn, user_id=USER, message_id="<own@example.com>",
                                      to_addr=to, task_id=task_id)
-        _run(config, None, "email", f"ACTION: {NEWS}", before=mail_it)
+        _run(config, None, "email", f"ACTION: {NEWS}" if silent else NEWS,
+             silent=silent, before=mail_it)
         assert sent == mailed
 
-    def test_an_ordinary_jobs_prose_is_still_not_mailed(self, config, sent):
-        _run(config, None, "email", NEWS, silent=False)
+    @pytest.mark.parametrize("target", ["email", "talk,email", "both", "all"])
+    @pytest.mark.parametrize("answer", [
+        NEWS, f"ACTION: {NEWS}", "The log says NO_ACTION: again.",
+    ])
+    def test_an_ordinary_jobs_answer_is_mailed_as_it_is(
+        self, config, sent, fake_talk, talk_room, target, answer,
+    ):
+        task_id = _run(config, talk_room.canonical, target, answer, silent=False)
+        assert [body for surface, body in sent if surface == "email"] == [answer]
+        assert _status(config, task_id) == "completed"
+
+    def test_an_ordinary_jobs_composed_mail_goes_instead_of_its_answer(self, config, sent):
+        _run(config, None, "email", "Mail written.", silent=False,
+             before=self._compose(config, NEWS))
+        assert sent == [("email", NEWS)]
+
+    @pytest.mark.parametrize("silent", [True, False])
+    @pytest.mark.parametrize("answer", ["", " \n", "(no output)"])
+    def test_nothing_to_say_mails_nothing(self, config, sent, silent, answer):
+        task_id = _run(config, None, "email", answer, silent=silent)
         assert sent == []
+        assert _status(config, task_id) == "completed"
+
+    def test_a_failed_run_mails_nothing(self, config, sent):
+        def last_attempt(task_id):
+            with db.get_db(config.db_path) as conn:
+                conn.execute("UPDATE tasks SET attempt_count = max_attempts - 1 "
+                             "WHERE id = ?", (task_id,))
+        task_id = _run(config, None, "email", "the gauge is broken", silent=False,
+                       ok=False, before=last_attempt)
+        assert sent == []
+        assert _status(config, task_id) == "failed"
+
+    # A `once` job's row is deleted before its mail goes out.
+    @pytest.mark.parametrize("once", [0, 1])
+    def test_a_command_jobs_output_is_mailed_under_its_name(self, config, sent, once):
+        config.admin_users = {USER}
+        with db.get_db(config.db_path) as conn:
+            job = conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, "
+                "command, output_target, once, enabled) "
+                "VALUES (?, 'river gauge', '0 7 * * *', '', 'gauge', 'email', ?, 1)",
+                (USER, once)).lastrowid
+            _create_scheduled_job_task(conn, config, db.get_scheduled_job(conn, job))
+        mails = []
+
+        def mail(_config, _task, mail, **_kwargs):
+            mails.append((mail.subject, mail.to, mail.body))
+            return Sent("<m@example.com>", None, "none")
+
+        with patch("istota.scheduler._execute_command_task",
+                   return_value=SkillRun(True, NEWS, 0, NEWS)), \
+             patch("istota.cron_loader.remove_finished_once_job", return_value="removed"), \
+             patch("istota.transport.email.outbound._send_task_mail", mail):
+            process_one_task(config)
+        assert mails == [("[Istota] river gauge", ("me@example.com",), NEWS)]
+        with db.get_db(config.db_path) as conn:
+            assert (db.get_scheduled_job(conn, job) is None) == bool(once)
+
+    @pytest.mark.parametrize("target,composed,kept", [
+        ("email", None, NEWS), ("email", "the composed mail", "the composed mail"),
+        ("talk,email", None, None),
+    ])
+    def test_a_mail_that_cannot_be_sent_leaves_the_answer_under_the_bell(
+        self, config, sent, talk_room, target, composed, kept,
+    ):
+        """Where another leg has the answer, nothing is lost."""
+        with patch("istota.transport.email.outbound._send_task_mail",
+                   side_effect=OSError("smtp down")):
+            task_id = _run(config, talk_room.canonical, target, NEWS, silent=False,
+                           before=composed and self._compose(config, composed))
+        assert _status(config, task_id) == "failed"
+        with db.get_db(config.db_path) as conn:
+            bodies = [r[0] for r in conn.execute("SELECT body FROM notifications")]
+        assert len(bodies) == (1 if kept else 0)
+        assert not kept or kept in bodies[0]
 
 
 class TestPublishing:

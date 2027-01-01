@@ -115,6 +115,13 @@ default `general` room, **not** the job's `room` field), bare `"talk"` (the
 room named by `room`, or the user's resolved notification channel), `"none"`,
 and a comma-separated list of any of these.
 
+With `"email"`, the answer itself is mailed to the user, and so is what a
+`command` job printed. Write the prompt for the answer and do not have it send
+the user a mail too. A run that has already mailed the user from the bot's own
+address sends no second one, but a send through `--account`, or with the user in
+`--bcc`, is not recognised, so the user would get both. Mail the job sends to
+somebody else does not count.
+
 `room:<token>` also works, and means "this room, whichever surfaces it is on at
 the time the job runs". The token must be the room's **canonical** one, the
 `room` value in the table above, which is what `rooms list` and the prompt

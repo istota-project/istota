@@ -4947,6 +4947,7 @@ def _process_one_task(
     # room is not the one the canonical row went to. See `_talk_result_mirror_body`.
     post_talk_mirror_body = None
     post_email = False
+    command_job_name = None
     is_failure_notify = False
     # A user-facing notice for a task whose plan has no room leg to carry one
     # (ISSUE-255). Buffered rather than sent inline for the reason every other
@@ -5860,6 +5861,9 @@ def _process_one_task(
                 # Track scheduled job success
                 if task.scheduled_job_id:
                     job = db.get_scheduled_job(conn, task.scheduled_job_id)
+                    if job and job.command:
+                        # Read here: a `once` job's row is gone when the mail goes out.
+                        command_job_name = " ".join(job.name.split())
                     # The message this task answered is done, so its precheck
                     # moves past it. A failed task leaves it to be reported again.
                     if task.trigger_cursor is not None:
@@ -6576,6 +6580,14 @@ def _process_one_task(
             email_subject = briefing_title or briefing_title_for_task(config, task)
         else:
             email_result = answer_text
+            if command_job_name:
+                email_subject = f"[{config.bot_name}] {command_job_name}"
+        # A job with no other leg. Read before the send, which drops the
+        # composed mail whether it goes out or not.
+        undelivered_job_mail = None
+        if task.source_type == "scheduled" and {d.surface for d in plan} == {"email"}:
+            from .transport.email.outbound import composed_email_body
+            undelivered_job_mail = composed_email_body(config, task, email_result)
         email_ok = asyncio.run(post_result_to_email(
             config, task, email_result, subject=email_subject,
             briefing_document=briefing_document,
@@ -6604,6 +6616,13 @@ def _process_one_task(
                     f"{email_transcript_body(email_result)}"
                 )
                 failure_alert_title = f"Could not send the email reply — task #{task.id}"
+                failure_alert_push = task_alert_source.undelivered_push(failure_alert_title)
+            elif undelivered_job_mail is not None:
+                failure_alert = (
+                    "The answer is below so it is not lost:\n\n"
+                    f"{undelivered_job_mail}"
+                )
+                failure_alert_title = f"Could not mail a scheduled job's answer — task #{task.id}"
                 failure_alert_push = task_alert_source.undelivered_push(failure_alert_title)
     if (success and task.source_type == "email" and not is_confirmation_request):
         if task.guest_participant_id is not None:

@@ -21,6 +21,7 @@ from istota import db
 from istota.rooms import veto as room_veto
 from istota.mail.support import get_email_config, own_addresses
 from istota.lib.llm_json import find_fenced_block
+from istota.session.result import is_blank_result
 from istota.notifications.resolvers import outbound_draft as draft_source
 from istota.notifications.store import RaiseResult, deliver_pending
 from istota.mail import note_answers
@@ -662,17 +663,20 @@ def _briefing_email_bodies(
     return plain, render_briefing_html(body) or None, "plain"
 
 
-def _quiet_job_mail(
+def _job_mail(
     config: "Config", task: db.Task, message: str, composed: dict | None,
 ) -> dict | None:
-    """The mail a quiet job's answer goes out as, or None for none (ISSUE-1632).
+    """The mail a scheduled job's answer goes out as, or None for none
+    (ISSUE-1632, ISSUE-1646).
 
-    A composed mail is held to a marker it starts with, since the model may
-    write one there; further in, the same word is the mail's own text. With none
-    composed the answer itself is the message, unlike an ordinary job's, unless
-    the job has already mailed its user from the bot's address.
+    With none composed the answer itself is the message, unless it is blank or
+    the job has already mailed its user from the bot's address. A quiet job's
+    composed mail is held to a marker it starts with, since the model may write
+    one there; further in, the same word is the mail's own text.
     """
     if composed is not None:
+        if not task.heartbeat_silent:
+            return composed
         body = str(composed["body"]).lstrip()
         if not body.startswith(("ACTION:", "NO_ACTION:")):
             return composed
@@ -683,6 +687,9 @@ def _quiet_job_mail(
             db.log_task(conn, task.id, "info",
                         "Silent scheduled job: the composed mail says there is "
                         "nothing to send, so it was not sent")
+        return None
+    if is_blank_result(message):
+        logger.info("Task %d has nothing to say; no mail is sent", task.id)
         return None
     own = own_addresses(config, task.user_id)
     with db.get_db(config.db_path) as conn:
@@ -702,8 +709,9 @@ async def deliver_email_result(
 ) -> bool:
     """Send task result as email reply, or fresh email for scheduled/briefing jobs.
 
-    ``subject`` overrides the subject line for a fresh send. The briefing path
-    supplies its deterministic title (``scheduler.briefing_title_for_task``) so
+    ``subject`` is the subject line of a fresh send whose mail names none. A
+    command job supplies its name, having no prompt to take one from. The
+    briefing path supplies its deterministic title (``scheduler.briefing_title_for_task``) so
     the inbox and the web archive name the same run identically; without one the
     briefing branch derives a subject from the prompt, as it always did.
 
@@ -712,8 +720,9 @@ async def deliver_email_result(
     # Prefer deferred email output file (tool-based, no transcription risk)
     # over inline JSON parsing (legacy, subject to smart-quote corruption).
     # If neither source provides structured output, fall back to legacy briefing
-    # path (raw model output stripped of markdown) for briefing tasks, or skip
-    # sending for other tasks (Claude likely sent directly via `email send`).
+    # path (raw model output stripped of markdown) for briefing tasks, to the
+    # answer itself for a scheduled job (`_job_mail`), or skip sending for other
+    # tasks (Claude likely sent directly via `email send`).
     #
     # **Peeked, not consumed.** The file is the only copy of the composed body —
     # `task.result` holds the model's prose, not this envelope — so deleting it
@@ -727,8 +736,8 @@ async def deliver_email_result(
         or _parse_email_output(message)
     )
 
-    if task.heartbeat_silent:
-        parsed = _quiet_job_mail(config, task, message, parsed)
+    if task.source_type == "scheduled":
+        parsed = _job_mail(config, task, message, parsed)
         if parsed is None:
             _consume_deferred_email_output(config, task)
             return True
@@ -850,7 +859,7 @@ async def deliver_email_result(
     if task.source_type == "briefing" and briefing_document is not None:
         subject = subject or briefing_document["title"]
     else:
-        subject = parsed["subject"] or f"[{config.bot_name}] {task.prompt[:80]}"
+        subject = parsed["subject"] or subject or f"[{config.bot_name}] {' '.join(task.prompt.split())[:80]}"
 
     # Addressed to the user's own address, so every policy clears it: checked
     # anyway, because "this branch only ever mails the user" is an invariant

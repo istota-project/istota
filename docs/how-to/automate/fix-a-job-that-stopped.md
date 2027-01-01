@@ -86,6 +86,7 @@ Dismissing does not release a job that runs once. Take out what it asks for, or 
 
 - **Delivery** names another room, or none. `CRON.md` without a `target` posts nowhere.
 - **"Stay quiet unless there is something to act on"** is on. Nothing is posted when the answer says `NO_ACTION:`.
+- **Delivery is Email.** The answer goes to the first address in your profile. Check that it is the right one, and look in the spam folder. An empty answer is not mailed. One that could not be sent is under the bell.
 - **It failed.** A failed job does not write in its room. Look under the bell and at "Last error".
 
 ## It is not in the list

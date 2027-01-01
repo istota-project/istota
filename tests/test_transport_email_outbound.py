@@ -252,6 +252,18 @@ class TestFreshSendBranch:
         assert subject == f"[Istota] {task.prompt[:80]}"
 
     @pytest.mark.asyncio
+    async def test_a_jobs_answer_gets_a_one_line_subject(self, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        task = _make_task(db_path, source_type="scheduled",
+                          prompt="\nLook at the calendar.\n\nSay what is on.\n")
+
+        with capture_sends(message_id="<fresh-4@bot.example.com>") as sent:
+            assert await deliver_email_result(config, task, "All done.") is True
+
+        assert sent.mail.subject == "[Istota] Look at the calendar. Say what is on."
+        assert sent.mail.body == "All done."
+
+    @pytest.mark.asyncio
     async def test_fresh_send_records_sent_email(self, db_path, tmp_path):
         config = _config(
             db_path, tmp_path,
@@ -442,6 +454,24 @@ class TestNoStructuredOutputSkip:
             ok = await deliver_email_result(config, task, "I sent the email already.")
 
         assert ok is True
+        assert len(sent) == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("source_type", ["subtask", "cli", "talk", "istota_file"])
+    async def test_only_a_scheduled_jobs_prose_is_mailed(
+        self, db_path, tmp_path, source_type,
+    ):
+        """A job's subtask keeps the old rule, though the job is its parent."""
+        config = _config(db_path, tmp_path)
+        job = _make_task(db_path, source_type="scheduled")
+        with db.get_db(db_path) as conn:
+            task = db.get_task(conn, db.create_task(
+                conn, prompt="p", user_id="alice", source_type=source_type,
+                parent_task_id=job.id, output_target="email"))
+
+        with capture_sends() as sent:
+            assert await deliver_email_result(config, task, "Found three.") is True
+
         assert len(sent) == 0
 
 
