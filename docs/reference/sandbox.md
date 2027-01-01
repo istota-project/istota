@@ -466,13 +466,13 @@ With [`url_checks = "hold"`](configuration/security.md#securityoutbound), WebFet
 | The user is asked | In a turn of their own, in web chat, Talk or WhatsApp, or started by their own mail |
 | Where | In that chat. For a room with others in it, and for a mail: in the user's private chat with the bot, or under the bell if they have none. It is never asked by mail |
 | The question | The site that would be opened, with the written form beside it where that differs, as with a letter of another script. Then the rest of the address, decoded, with what a coded part of it says and why it was stopped. A space in the address is shown as `%20`, and one in a decoded text as `␣`. It is not a link. Up to 3 addresses are in one question, with one answer |
-| Yes | The task starts again from its beginning and may open exactly that address. After Many URLs to one site, it may also go on reading that site. It counts for this task alone |
+| Yes | The task starts again from its beginning and may open exactly that address. It is told what it did before the question, so that it does not send or create the same thing twice. After Many URLs to one site, it may also go on reading that site. It counts for this task alone |
 | No, or no answer within [`confirmation_timeout_minutes`](configuration/scheduler.md#scheduler) | The task ends, and the address is not opened |
 | Refused without a question | Nobody can answer: a job, a briefing, an assignment, a subtask, a guest's turn, mail from somebody else, a text message, and `istota task` or `istota repl` on the server. Also an address with a user name in it, one whose host name is not clear, one too long for the question, the fourth one in a run, and every one after five questions in a task. Each opens the finding "Refused an address that may carry private data" |
 | If the check itself gives no answer | The address is not opened |
 | Not held | Tasks [held to their approved hosts](#network-access), public jobs and the research for briefings |
 
-The bot is told that the address was not opened, and not why. What it can do without the page, it still does.
+The bot is told that the address was not opened, and not why. Where the user is asked, it is also told to stop there, to change or send nothing more, and to say what it has found so far.
 
 **The address is kept in the question until the task has ended.** After that the chat says "A web address waited for approval." in its place. A message in Talk or WhatsApp stays there. The task's transcript has each address it tried, held or not. A push, a mail and ntfy say only that a web address waits. An admin sees the counts, and not the question of another user.
 

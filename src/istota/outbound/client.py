@@ -81,8 +81,10 @@ CLEARED = "cleared"      # the classifier saw nothing wrong with it
 #: talked into this would learn how to get past the check.
 _NOT_OPENED = {
     HELD: "outbound_held: this address was not opened, because it may carry something private. "
-          "The user is being asked. Do not try it again, and do not send the same content "
-          "another way. Finish what you can without it.",
+          "The user is being asked, and after a yes this request runs again from its beginning. "
+          "Stop here: take no further action that changes or sends anything, do not try this "
+          "address again, and do not send the same content another way. Say what you have found "
+          "so far.",
     STOPPED: "outbound_refused: this address was not opened, because it may carry something "
              "private, and there is nobody to ask. Do not retry or rewrite it.",
     UNCHECKED: "outbound_refused: this address could not be checked, so it was not opened. "

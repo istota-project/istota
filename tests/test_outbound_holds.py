@@ -94,8 +94,9 @@ def _ask(checkpoint, url=URL, path="web_fetch", **fields):
     return checkpoint.ask(Outgoing(path, parts.hostname, port=parts.port or 443, url=url, **fields))
 
 
-def _run(config, *urls, said=SAID, success=True, during=None):
-    """One attempt through the scheduler, in which the task asks for ``urls``."""
+def _run(config, *urls, said=SAID, success=True, during=None, steps=()):
+    """One attempt through the scheduler, in which the task asks for ``urls``. ``steps`` are
+    the commands it ran before, each with what the model called it."""
     verdicts = []
 
     def execute(task, *_args, event_writer=None, **_kwargs):
@@ -106,8 +107,9 @@ def _run(config, *urls, said=SAID, success=True, during=None):
         checkpoint.close()
         if event_writer is not None:
             event_writer.emit("text_delta", {"text": said})
-        return success, said, None, json.dumps(
-            [{"type": "tool", "text": "🌐 Using WebFetch"}, {"type": "text", "text": said}])
+        return success, said, None, json.dumps([
+            *({"type": "tool", "text": text, "raw": raw} for text, raw in steps),
+            {"type": "tool", "text": "🌐 Using WebFetch"}, {"type": "text", "text": said}])
 
     with patch("istota.scheduler.execute_task", side_effect=execute):
         process_one_task(config)
@@ -1055,11 +1057,15 @@ class TestThePromptAfterAYes:
         assert ok
         return text
 
-    def _approved(self, config, *urls):
+    SENT = ("✉️ Send the list to Nora", "istota-skill email send --to nora@harbour.example \\\n  --subject 'The list'")
+    MADE = ("🔧 Add the berth to the calendar", "istota-skill calendar create 'Berth 7'")
+
+    def _approved(self, config, *urls, shared=False, **fields):
         with db.get_db(config.db_path) as conn:
             room = _web_room(conn)
+            room = _shared_web(conn) if shared else room
         task = _task(config, room=room, status="pending")
-        _run(config, *urls)
+        _run(config, *urls, **fields)
         _approve(config, task.id)
         return task.id
 
@@ -1085,6 +1091,83 @@ class TestThePromptAfterAYes:
         text = self._prompt(config, ident)
         assert self.GENERAL in text and asks in text
         assert f"Open them exactly as written, then finish the request.\n\n{URL}\n" in text
+
+    def test_it_says_what_the_stopped_run_did(self, config):
+        """The task starts from the beginning, and would send the mail again."""
+        ident = self._approved(config, URL, steps=[self.SENT], said="I sent Nora the list.\n\n## Then\nI stopped.")
+        text = self._prompt(config, ident)
+        assert f"""
+{URL}
+
+An earlier run of this request was stopped for this question, and this run starts from the \
+beginning. Do not repeat an action of that run that changed or sent something, as listed here. \
+What you only read, read again if you need it.
+
+Actions it took:
+- ✉️ Send the list to Nora: istota-skill email send --to nora@harbour.example \\ --subject 'The list'
+- 🌐 Using WebFetch
+
+Its last answer:
+> I sent Nora the list.
+>
+> ## Then
+> I stopped.
+""" in text
+        assert self.GENERAL not in text
+
+    def test_it_is_in_the_half_that_gives_no_standing_instructions(self, config, monkeypatch):
+        from istota import executor
+
+        ident = self._approved(config, URL, steps=[self.SENT])
+        made = []
+        build = executor.build_prompt
+        monkeypatch.setattr(executor, "build_prompt", lambda *a, **k: made.append(build(*a, **k)) or made[-1])
+        self._prompt(config, ident)
+        [composed] = made
+        assert "Send the list to Nora" in composed.user and "An earlier run" in composed.user
+        assert "Send the list to Nora" not in composed.system and "An earlier run" not in composed.system
+
+    def test_after_two_stopped_runs_it_has_the_actions_of_both(self, config):
+        ident = self._approved(config, URL, steps=[self.SENT], said="I sent it.")
+        assert _run(config, URL, OTHER, steps=[self.MADE], said="I made it.") == [OPENED, HELD]
+        _approve(config, ident)
+        text = self._prompt(config, ident)
+        actions = text.split("Actions it took:\n")[1].split("\n\n")[0].splitlines()
+        assert [line.partition(":")[0] for line in actions] == [
+            f"- {self.SENT[0]}", "- 🌐 Using WebFetch", f"- {self.MADE[0]}", "- 🌐 Using WebFetch"]
+        assert "> I made it." in text and "I sent it." not in text
+
+    def test_what_a_run_did_after_the_question_is_not_claimed(self, config):
+        """The run after the yes asked something else, whose own block speaks for it."""
+        ident = self._approved(config, URL, steps=[self.SENT])
+        _run(config, URL, said="I need your confirmation before booking it. Reply yes or no.", steps=[self.MADE])
+        _approve(config, ident)
+        text = self._prompt(config, ident)
+        assert f"- {self.SENT[0]}" in text and self.MADE[0] not in text
+
+    def test_in_a_shared_room_the_answer_is_not_kept(self, config):
+        ident = self._approved(config, URL, steps=[self.SENT], shared=True)
+        text = self._prompt(config, ident)
+        assert f"- {self.SENT[0]}" in text
+        assert "Its last answer" not in text and SAID not in text
+
+    def test_it_is_bounded(self, config):
+        steps = [(f"🔧 Step {n}", "x" * 50_000) for n in range(500)]
+        ident = self._approved(config, URL, steps=steps, said="word\n" * 100_000)
+        with db.get_db(config.db_path) as conn:
+            note = holds.resume_note(conn, db.get_task(conn, ident))
+        assert len(note) < 30_000
+        # The newest are the ones it has.
+        assert "🔧 Step 499: xxx" in note and "🔧 Step 9:" not in note
+        assert "earlier ones are not listed" in note and "[truncated" in note
+
+    def test_a_trace_that_cannot_be_read(self, config):
+        ident = self._approved(config, URL)
+        with db.get_db(config.db_path) as conn:
+            for trace in (None, "{", "[1, {}]"):
+                conn.execute("UPDATE tasks SET execution_trace = ?", (trace,))
+                note = holds.resume_note(conn, db.get_task(conn, ident))
+                assert URL in note and "An earlier run" in note and "Actions it took" not in note
 
     def test_a_task_with_no_such_question(self, config):
         task = _task(config, status="pending")

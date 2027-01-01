@@ -22,8 +22,11 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote, urlsplit
 
 from istota import db
-from istota.confirmations import OUTBOUND_GATE_TEXT, check_preview_delivery, flatten
+from istota.confirmations import (
+    GATE_TRACE_TYPE, OUTBOUND_GATE_TEXT, _trace_entries, check_preview_delivery, flatten,
+)
 from istota.credentials.recovery_fill import INTERACTIVE_SOURCE_TYPES
+from istota.lib.head_tail import head_and_tail
 from istota.lib.visible_text import visible_line
 from istota.outbound.origin import sent_key
 from istota.outbound.url_checks import MAX_URLS_PER_HOST, site_of
@@ -57,6 +60,11 @@ WHY = {
 }
 _MAX_HIDDEN_CHARS = 200
 _PERCENT_LAYERS = 3
+
+#: What the run after a yes is told of the one before it.
+_MAX_ACTIONS = 60
+_MAX_ACTION_CHARS = 300
+_MAX_ANSWER_CHARS = 4000
 
 
 @dataclass(frozen=True)
@@ -293,15 +301,51 @@ def approved(conn: sqlite3.Connection, task: db.Task) -> Approved:
 
 
 def resume_note(conn: sqlite3.Connection, task: db.Task) -> str | None:
-    """What the prompt of the run after a yes says, or None where there was none."""
-    urls = list(dict.fromkeys(url for _, url, _ in _approved(conn, task)))
+    """What the prompt of the run after a yes says, or None where there was none. It is for
+    the user half: the record of the run before is the model's own words, and those can repeat
+    what it read."""
+    found = _approved(conn, task)
+    urls = list(dict.fromkeys(url for _, url, _ in found))
     if not urls:
         return None
     # As JSON where an address could end its line, which is how a tool is called with it.
     written = [url if url == visible_line(url) else json.dumps(url) for url in urls]
     return "\n".join([
         "The user allowed this task to open these addresses. Open them exactly as written,"
-        " then finish the request.", "", *written])
+        " then finish the request.", "", *written, "",
+        "An earlier run of this request was stopped for this question, and this run starts from"
+        " the beginning. Do not repeat an action of that run that changed or sent something, as"
+        " listed here. What you only read, read again if you need it.",
+        *_record(task, {preview for preview, _, _ in found})])
+
+
+def _record(task: db.Task, previews: set[str]) -> Iterator[str]:
+    """What the runs up to the last of these questions did, and the last thing they said, as
+    the trace has it. In a shared room the trace has no answer."""
+    from istota.rooms.private_replies import question_key
+
+    entries = [entry for entry in _trace_entries(task.execution_trace) or [] if isinstance(entry, dict)]
+    keys = {question_key(preview) for preview in previews}
+    asked = [at for at, entry in enumerate(entries) if entry.get("type") == GATE_TRACE_TYPE
+             and (entry.get("text") == OUTBOUND_GATE_TEXT or entry.get("asked") in keys)]
+    before = entries[:asked[-1]] if asked else []
+    actions = [_action(entry) for entry in before if entry.get("type") == "tool"]
+    if actions:
+        yield from ("", "Actions it took:")
+        if len(actions) > _MAX_ACTIONS:
+            yield f"- ({len(actions) - _MAX_ACTIONS} earlier ones are not listed)"
+        yield from (f"- {action}" for action in actions[-_MAX_ACTIONS:])
+    answers = [str(entry.get("text") or "") for entry in before if entry.get("type") == "text"]
+    if answers and answers[-1].strip():
+        answer, _cut, _total = head_and_tail(answers[-1].strip(), _MAX_ANSWER_CHARS)
+        # Quoted, so that no line of it stands as one of this note.
+        yield from ("", "Its last answer:", *(f"> {line}".rstrip() for line in answer.splitlines()))
+
+
+def _action(entry: dict) -> str:
+    """One step on one line: what the model called it, and the command it was."""
+    line = " ".join(": ".join(filter(None, (str(entry.get(name) or "") for name in ("text", "raw")))).split())
+    return line if len(line) <= _MAX_ACTION_CHARS else f"{line[:_MAX_ACTION_CHARS]}…"
 
 
 def asked_last(conn: sqlite3.Connection, task: db.Task) -> bool:
