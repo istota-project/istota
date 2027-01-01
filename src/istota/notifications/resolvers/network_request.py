@@ -98,7 +98,6 @@ class NetworkRequestResolver:
             actions=(NotificationAction(
                 id="review", label="Review", kind="primary", method="LINK", href=PAGE,
             ),),
-            dismissible=True,
         )
 
 

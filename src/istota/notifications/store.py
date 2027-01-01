@@ -165,7 +165,10 @@ class ResolvedNotification:
     object_id: str | None
     actions: tuple[NotificationAction, ...] = ()
     status_note: str | None = None
-    dismissible: bool | None = None
+    dismissible: bool = True
+    # Not `actionable`, which is also false for a question this view offers no
+    # button for.
+    needs_action: bool = False
     approval: "sources.ApprovalRequest | None" = None
     # Listed, and left out of every count.
     quiet: bool = False
@@ -192,6 +195,7 @@ class ResolvedNotification:
             "actions": [a.to_dict() for a in self.actions],
             "status_note": self.status_note,
             "dismissible": self.dismissible,
+            "needs_action": self.needs_action,
             "approval": self.approval.to_dict() if self.approval else None,
         }
 
@@ -891,6 +895,30 @@ def dismiss(conn: sqlite3.Connection, notification_id: int, user_id: str,
         return False
 
 
+def dismiss_many(
+    conn: sqlite3.Connection, user_id: str, rendered: Sequence[tuple[int, str]],
+    *, by: str = "web", accounts: Sequence[str] = (),
+) -> int:
+    """Dismiss the rendered rows, and return how many that closed.
+
+    Takes the `(id, updated_at)` pairs the panel drew, as `mark_seen` does, so a
+    row that fired again since stays open. Somebody else's row, a closed one and
+    a changed one are skipped. Raises on failure, unlike `dismiss`: "0 closed"
+    would read as done.
+    """
+    owned, owners = _owned_by(user_id, accounts)
+    now = db.iso_utc_now()
+    return sum(
+        conn.execute(
+            "UPDATE notifications SET state = 'dismissed', resolved_at = ?, "
+            "resolved_by = ?, updated_at = ? "
+            f"WHERE id = ? AND updated_at = ? AND state = 'open' AND {owned}",
+            [now, by, now, notification_id, updated_at, *owners],
+        ).rowcount
+        for notification_id, updated_at in dict.fromkeys(rendered)
+    )
+
+
 def mark_stale(conn: sqlite3.Connection, notification_ids: list[int]) -> None:
     """Close rows whose resolver reported the underlying object gone.
 
@@ -1192,6 +1220,7 @@ def _fallback(row: NotificationRow, note: str) -> ResolvedNotification:
         object_id=row.object_id,
         actions=(),
         status_note=note,
+        needs_action=row.actionable,
         quiet=row.dedup_key.startswith(sources.QUIET_PREFIX),
     )
 
@@ -1223,6 +1252,7 @@ def _rendered(row: NotificationRow, view: NotificationView) -> ResolvedNotificat
         actions=tuple(view.actions or ()),
         status_note=view.status_note,
         dismissible=view.dismissible,
+        needs_action=row.actionable if view.needs_action is None else view.needs_action,
         approval=view.approval,
         quiet=row.dedup_key.startswith(sources.QUIET_PREFIX),
     )
@@ -1243,11 +1273,7 @@ def _held_open(row: NotificationRow, view: NotificationView) -> NotificationView
         row.source, row.dedup_key, sources.kept_until_dismissed(),
     ):
         return view
-    return replace(
-        view,
-        dismissible=True if view.dismissible is None else view.dismissible,
-        status_note=_KEPT_OPEN_NOTE if view.status_note else None,
-    )
+    return replace(view, status_note=_KEPT_OPEN_NOTE if view.status_note else None)
 
 
 def _scan_open(
@@ -1477,6 +1503,7 @@ __all__ = [
     "deliver_handed_off",
     "deliver_pending",
     "dismiss",
+    "dismiss_many",
     "hand_to_daemon",
     "handoffs_pending",
     "list_open",

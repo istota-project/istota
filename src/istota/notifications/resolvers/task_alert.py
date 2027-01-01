@@ -219,6 +219,7 @@ TALK_LEG_FAILED_DETAIL = (
 # Rows that are the user's only copy of what their push left out, so neither
 # being seen nor the alert clock closes them; Dismiss does.
 MAIL_PASSED_ON = "mail-passed-on"
+MAIL_FAILED = "mail-failed:"
 MAIL_DIGEST = "mail-digest:"
 KEPT_UNTIL_DISMISSED = ("undelivered:", "private-note:", MAIL_PASSED_ON)
 
@@ -379,7 +380,7 @@ PRIVATE_NOTE_POINTER = "Open your notifications in the web app to read it."
 
 # Rows that hold a whole text and push a fixed one, so theirs is kept at length.
 _BELL_ONLY = (
-    "undelivered:", "private-note:", "mail-note:", "mail-failed:", QUIET_PREFIX,
+    "undelivered:", "private-note:", "mail-note:", MAIL_FAILED, QUIET_PREFIX,
     MAIL_PASSED_ON, MAIL_DIGEST,
 )
 
@@ -429,7 +430,7 @@ def mail_quiet_key(task_id: int | str) -> str:
 
 def mail_failed_key(task_id: int | str) -> str:
     """A mail to an account nobody reads whose turn failed for good."""
-    return f"mail-failed:{_slug(task_id, limit=24, fallback='0')}"
+    return f"{MAIL_FAILED}{_slug(task_id, limit=24, fallback='0')}"
 
 
 def room_migration_key() -> str:
@@ -811,6 +812,9 @@ class TaskAlertResolver:
             actions=(),
             link=link,
             status_note=note,
+            # News, whatever grade it was written with, but for mail that
+            # still has no answer.
+            needs_action=(row.dedup_key or "").startswith((MAIL_PASSED_ON, MAIL_FAILED)),
         )
 
 

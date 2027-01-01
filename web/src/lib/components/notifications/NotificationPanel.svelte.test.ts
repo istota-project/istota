@@ -31,11 +31,13 @@ vi.mock('$lib/stores/notifications', async (importOriginal) => {
     markPanelSeen: vi.fn(),
     runAction: vi.fn(),
     dismissNotification: vi.fn(),
+    dismissNotifications: vi.fn(),
   };
 });
 
 import {
   dismissNotification,
+  dismissNotifications,
   markPanelSeen,
   notificationCounts,
   notificationItems,
@@ -107,6 +109,7 @@ beforeEach(() => {
   vi.mocked(markPanelSeen).mockReset();
   vi.mocked(runAction).mockReset();
   vi.mocked(dismissNotification).mockReset();
+  vi.mocked(dismissNotifications).mockReset();
   set(notificationItems, []);
   set(notificationTotalOpen, 0);
   set(notificationCounts, { open: 0, actionable: 0 });
@@ -443,8 +446,6 @@ describe('actions', () => {
   });
 
   it('dismisses from the detail modal', async () => {
-    // No actions: Dismiss is offered only where the row has nothing else that
-    // would clear it, so a row carrying Confirm/Discard has no Dismiss to click.
     set(notificationItems, [row(1, { actions: [], status_note: 'Nothing to do.' })]);
     await openPanel();
     await fireEvent.click(await screen.findByLabelText('Open notification: Question 1'));
@@ -494,5 +495,75 @@ describe('the phone sheet', () => {
     const phoneRule = source.slice(source.indexOf('@media (max-width: 768px)'));
     expect(phoneRule).toMatch(/[\s;{]width:\s*var\(--bits-popover-content-available-width/);
     expect(phoneRule).not.toMatch(/[\s;{]width:\s*calc\(/);
+  });
+});
+
+describe('Dismiss all', () => {
+  const question = row(1, { dismissible: false, needs_action: true });
+  const pausedJob = row(2, { source: 'cron_job', dismissible: true, needs_action: true });
+  const textQuestion = row(3, { actionable: false, actions: [], needs_action: true });
+  const overdue = row(4, {
+    source: 'invoice_schedule',
+    title: 'Invoice overdue',
+    actionable: false,
+    needs_action: false,
+  });
+  const alert = row(5, { title: 'An alert', actionable: false, actions: [], needs_action: false });
+
+  async function ask(items: ResolvedNotification[], total = items.length) {
+    set(notificationItems, items);
+    set(notificationTotalOpen, total);
+    await openPanel();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Dismiss all' }));
+  }
+
+  it('clears what needs no answer, after asking, and keeps the rest', async () => {
+    await ask([question, pausedJob, textQuestion, overdue, alert], 7);
+    const dialog = await screen.findByRole('dialog', { name: 'Dismiss 2 notifications' });
+    expect(dialog).toHaveTextContent('3 that need an answer or an action stay.');
+    expect(dialog).toHaveTextContent('2 more that the list does not show also stay.');
+    expect(dialog).not.toHaveTextContent('gone for everyone');
+    // The panel is drawn above a dialog, so it closes first.
+    expect(screen.queryByText('Notifications', { selector: '.micro-label' })).toBeNull();
+    expect(dismissNotifications).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(dismissNotifications).toHaveBeenCalledWith([overdue, alert]);
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('clears only what was there when it asked', async () => {
+    await ask([overdue]);
+    await screen.findByRole('dialog', { name: 'Dismiss 1 notification' });
+    set(notificationItems, [overdue, alert]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(dismissNotifications).toHaveBeenCalledWith([overdue]);
+  });
+
+  it('changes nothing on Cancel', async () => {
+    await ask([overdue]);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(dismissNotifications).not.toHaveBeenCalled();
+  });
+
+  it('says whose items go for other people too', async () => {
+    const from_account = { id: 'frontdesk', label: 'Front desk' };
+    await ask([overdue, { ...alert, from_account }]);
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      '1 is from Front desk, and will be gone for everyone who sees them.',
+    );
+  });
+
+  it('keeps the dialog open with the reason when it fails', async () => {
+    vi.mocked(dismissNotifications).mockRejectedValue(new Error('Could not dismiss them.'));
+    await ask([overdue]);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Dismiss' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not dismiss them.');
+  });
+
+  it('is not offered where nothing can go', async () => {
+    set(notificationItems, [question, pausedJob, textQuestion]);
+    await openPanel();
+    await screen.findByText('Question 1');
+    expect(screen.queryByRole('button', { name: 'Dismiss all' })).toBeNull();
   });
 });

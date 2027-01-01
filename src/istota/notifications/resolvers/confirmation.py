@@ -435,7 +435,7 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
         actions.extend(_open_action(conn, row, task))
     return NotificationView(
         title=confirmations.describe_title(conn, task), body=body,
-        severity=row.severity, actions=tuple(actions),
+        severity=row.severity, actions=tuple(actions), dismissible=False,
     )
 
 
@@ -489,8 +489,6 @@ class ConfirmationResolver:
                 status_note=f"Reply by {label} to answer this question.",
                 severity=row.severity,
                 actions=_open_action(conn, row, task),
-                # Open answers nothing, so Dismiss stays beside it.
-                dismissible=True,
             )
 
         if task.whatsapp_confirmation_request_id:
@@ -516,6 +514,8 @@ class ConfirmationResolver:
                 ),
                 *_open_action(conn, row, task),
             ),
+            # Decline is what closes it unanswered.
+            dismissible=False,
         )
 
 

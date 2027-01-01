@@ -154,11 +154,12 @@ class NotificationView:
     actions: tuple[NotificationAction, ...] = ()
     link: str | None = None
     status_note: str | None = None
-    # Dismiss beside the actions. The bell offers it only on a row with none,
-    # since an answering action is what closes a row; a source whose actions
-    # are all links, and so answer nothing, sets this (ISSUE-1297). False
-    # withholds it from a row with no actions (#1379).
-    dismissible: bool | None = None
+    # Every item can be dismissed, except one whose own buttons already close
+    # it either way, and a mail that is being sent (#1379, #1644).
+    dismissible: bool = True
+    # Whether the item waits for an answer or an action, which Dismiss all
+    # leaves alone. None is what the row was stored with.
+    needs_action: bool | None = None
     # Drawn in place of `body`, as the approval card draws it.
     approval: ApprovalRequest | None = None
 

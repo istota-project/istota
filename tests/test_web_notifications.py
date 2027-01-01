@@ -1,14 +1,15 @@
-"""The four notification-inbox routes.
+"""The notification-inbox routes.
 
     GET  /istota/api/notifications/count
     GET  /istota/api/notifications?filter=all|action&limit=50
     POST /istota/api/notifications/{id}/dismiss
+    POST /istota/api/notifications/dismiss
     POST /istota/api/notifications/seen
 
 Three properties carry the weight here, and each is a defect this suite exists
 to catch rather than a restatement of the handler:
 
-**Auth.** All four are `Depends(_require_api_auth)`. A notification body carries
+**Auth.** All are `Depends(_require_api_auth)`. A notification body carries
 a stranger's subject line and a bot-composed question; an unauthenticated read
 of the count alone would still leak how much is waiting on a named user.
 
@@ -21,6 +22,7 @@ not from `/count`: `list_open` returns the post-sweep total, so a label reading
 "Needs action (3)" can never sit above a visibly shorter list.
 """
 
+import sqlite3
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -150,6 +152,7 @@ class TestAuth:
         ("GET", "/istota/api/notifications/count"),
         ("GET", "/istota/api/notifications"),
         ("POST", "/istota/api/notifications/1/dismiss"),
+        ("POST", "/istota/api/notifications/dismiss"),
         ("POST", "/istota/api/notifications/seen"),
     ])
     async def test_requires_a_session(self, client, method, path):
@@ -157,7 +160,7 @@ class TestAuth:
         assert resp.status_code == 401
 
     async def test_mutations_check_the_origin(self, client):
-        """CSRF: the two POSTs carry `_verify_origin` like every other mutation.
+        """CSRF: the POSTs carry `_verify_origin` like every other mutation.
 
         A cross-site form POST to `/seen` would silently resolve a user's
         fire-and-forget rows; one to `/dismiss` would clear a held question.
@@ -166,6 +169,7 @@ class TestAuth:
         nid = _bare_row()
         for path, body in (
             (f"/istota/api/notifications/{nid}/dismiss", None),
+            ("/istota/api/notifications/dismiss", {"dismiss": []}),
             ("/istota/api/notifications/seen", {"seen": []}),
         ):
             resp = await client.post(
@@ -394,6 +398,72 @@ class TestDismiss:
 
 
 # ---------------------------------------------------------------------------
+# POST /notifications/dismiss
+# ---------------------------------------------------------------------------
+
+
+def _pairs(*ids):
+    return {"dismiss": [{"id": n, "updated_at": _row(n)["updated_at"]} for n in ids]}
+
+
+class TestDismissMany:
+    async def _post(self, client, body, username="alice"):
+        cookies = await _login(client, username)
+        return await client.post("/istota/api/notifications/dismiss", json=body,
+                                 cookies=cookies, headers=ORIGIN)
+
+    async def test_closes_what_it_names_and_drops_the_count(self, client):
+        a, b, kept = (_bare_row(key=k) for k in "abc")
+        resp = await self._post(client, _pairs(a, b))
+        assert (resp.status_code, resp.json()) == (200, {"dismissed": 2})
+        assert [_row(n)["state"] for n in (a, b, kept)] == ["dismissed", "dismissed", "open"]
+        assert _row(a)["resolved_by"] == "web"
+        count = await client.get("/istota/api/notifications/count",
+                                 cookies=await _login(client, "alice"))
+        assert count.json()["open"] == 1
+
+    async def test_a_row_that_fired_again_stays_open(self, client):
+        nid = _bare_row()
+        body = _pairs(nid)
+        with db.get_db(_db_path()) as conn:
+            conn.execute("UPDATE notifications SET updated_at = '2099-01-01T00:00:00.000Z', "
+                         "occurrences = 2 WHERE id = ?", (nid,))
+        assert (await self._post(client, body)).json() == {"dismissed": 0}
+        assert _row(nid)["state"] == "open"
+
+    async def test_another_users_row_is_skipped(self, client):
+        mine, theirs = _bare_row(user_id="bob"), _bare_row(user_id="alice")
+        resp = await self._post(client, _pairs(mine, theirs), username="bob")
+        assert resp.json() == {"dismissed": 1}
+        assert _row(theirs)["state"] == "open"
+
+    async def test_a_kept_accounts_row_goes_and_a_closed_one_is_not_rewritten(
+        self, client, monkeypatch,
+    ):
+        from istota.notifications import keepers
+        monkeypatch.setattr(keepers, "accounts_kept_by", lambda *a, **k: ["bob"])
+        kept, closed = _bare_row(user_id="bob"), _bare_row(key="closed")
+        with db.get_db(_db_path()) as conn:
+            conn.execute("UPDATE notifications SET state = 'resolved', resolved_by = 'system' "
+                         "WHERE id = ?", (closed,))
+        assert (await self._post(client, _pairs(kept, closed))).json() == {"dismissed": 1}
+        assert _row(kept)["state"] == "dismissed"
+        assert _row(closed)["resolved_by"] == "system"
+
+    def test_a_failed_write_raises_and_closes_nothing(self, client):
+        """`dismiss` swallows its own. Here that would read as "0 dismissed"."""
+        from istota.notifications.store import dismiss_many
+        rows = [_bare_row(key=k) for k in "ab"]
+        pairs = [(n, _row(n)["updated_at"]) for n in rows]
+        with pytest.raises(sqlite3.Error, match="refused"), db.get_db(_db_path()) as conn:
+            conn.execute(
+                "CREATE TEMP TRIGGER refuse BEFORE UPDATE ON notifications "
+                f"WHEN old.id = {rows[1]} BEGIN SELECT RAISE(FAIL, 'refused'); END")
+            dismiss_many(conn, "alice", pairs)
+        assert [_row(n)["state"] for n in rows] == ["open", "open"]
+
+
+# ---------------------------------------------------------------------------
 # POST /notifications/seen
 # ---------------------------------------------------------------------------
 
@@ -440,7 +510,9 @@ class TestSeen:
         )
         assert resp.status_code == 200
 
-    async def test_a_malformed_body_is_a_422(self, client):
+    @pytest.mark.parametrize("route", ["seen", "dismiss"])
+    async def test_a_malformed_body_is_a_422(self, client, route):
+        """Both routes that take rows as the panel drew them read one body."""
         cookies = await _login(client, "alice")
         for body in (
             {"seen": "everything"},
@@ -457,9 +529,13 @@ class TestSeen:
             {"seen": [{"id": "1", "updated_at": "x"}]},
             {"seen": [{"updated_at": "x"}]},
             {"seen": [None]},
+            {"seen": [{"id": 2**63, "updated_at": "x"}]},
+            {"seen": [{"id": n, "updated_at": "x"} for n in range(1, 502)]},
         ):
+            if isinstance(body, dict):
+                body = {route: body["seen"]}
             resp = await client.post(
-                "/istota/api/notifications/seen", json=body,
+                f"/istota/api/notifications/{route}", json=body,
                 cookies=cookies, headers=ORIGIN,
             )
             assert resp.status_code == 422, body

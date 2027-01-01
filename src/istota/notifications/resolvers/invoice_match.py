@@ -174,7 +174,7 @@ class InvoiceMatchResolver:
         return NotificationView(
             title=flatten(f"Payment needs an invoice: {amount} on {match['txn_date']}"),
             body=flatten_body(body), severity=row.severity, actions=tuple(actions),
-            status_note="This review stays open until decided or dismissed.",
+            status_note="This review stays open until you decide.", dismissible=False,
         )
 
 

@@ -49,7 +49,8 @@ def write(conn: "sqlite3.Connection", user_id: str) -> "RaiseResult | None":
 
     return write_notification(
         conn, user_id, source=SOURCE, dedup_key=DEDUP_KEY, title=TITLE, body=BODY,
-        severity="info", object_type="shared_offers", object_id=user_id, link=LINK,
+        severity="info", actionable=True, object_type="shared_offers", object_id=user_id,
+        link=LINK,
     )
 
 
@@ -59,8 +60,8 @@ def write_turned_away(conn: "sqlite3.Connection", user_id: str) -> "RaiseResult 
 
     return write_notification(
         conn, user_id, source=SOURCE, dedup_key=TURNED_AWAY_KEY, title=TURNED_AWAY_TITLE,
-        body=TURNED_AWAY_BODY, severity="warning", object_type="shared_offers", object_id=user_id,
-        link=LINK,
+        body=TURNED_AWAY_BODY, severity="warning", actionable=True, object_type="shared_offers",
+        object_id=user_id, link=LINK,
     )
 
 
@@ -105,7 +106,8 @@ class SharedSourceResolver:
             review = NotificationAction(id="review", label="Review", kind="primary",
                                         method="LINK", href=LINK)
             return NotificationView(title=TURNED_AWAY_TITLE, body=TURNED_AWAY_BODY,
-                                    severity="warning", link=LINK, actions=(review,))
+                                    severity="warning", link=LINK, actions=(review,),
+                                    needs_action=True)
         review = NotificationAction(
             id="review", label="Review", kind="default" if len(offers) == 1 else "primary",
             method="LINK", href=LINK,
@@ -127,6 +129,8 @@ class SharedSourceResolver:
             severity="info",
             link=LINK,
             actions=actions,
+            # Said here too, for a row stored before offers were `actionable`.
+            needs_action=True,
         )
 
 

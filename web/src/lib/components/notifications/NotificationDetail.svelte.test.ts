@@ -156,74 +156,25 @@ describe('actions', () => {
     expect(seen).toEqual(['open:false']);
   });
 
-  it('still dismisses from Dismiss, on a row that has one', async () => {
+  it('offers Dismiss beside actions that do not close the row', async () => {
     const seen: string[] = [];
     render(NotificationDetail, {
-      item: item({ actions: [] }),
+      item: item({ actions: [action({ id: 'enable', label: 'Re-enable' })] }),
       open: true,
       onOpenChange: noop,
       onAction: noop,
       onDismiss: () => seen.push('dismiss'),
     });
+    expect(screen.getByText('Re-enable')).toBeInTheDocument();
     await fireEvent.click(screen.getByText('Dismiss'));
     expect(seen).toEqual(['dismiss']);
   });
 
-  it('offers Dismiss on a row nobody can explain', () => {
-    // The case it exists for: a row whose source is gone has no actions at all,
-    // so without Dismiss there would be nothing on the modal that clears it.
-    open({ actions: [], status_note: "This notification's source is no longer available." });
-    expect(screen.getByText('Dismiss')).toBeInTheDocument();
-  });
-
-  it('does not offer Dismiss beside real actions', () => {
-    // Close / Dismiss / Confirm / Discard is two pairs the reader cannot tell
-    // apart. Answering the question is what closes a held email; Close closes
-    // the window. So Dismiss is not offered when the row has actions of its own.
-    open({ actions: [action(), action({ id: 'discard', label: 'Discard', kind: 'danger' })] });
+  it('offers no Dismiss where the server withholds it', () => {
+    open({ dismissible: false });
     expect(screen.getByText('Confirm')).toBeInTheDocument();
     expect(screen.getByText('Close')).toBeInTheDocument();
     expect(screen.queryByText('Dismiss')).not.toBeInTheDocument();
-  });
-
-  it('offers Dismiss beside link actions on a row marked dismissible', async () => {
-    // ISSUE-1297: an assignment notice's actions only open pages, so none of them
-    // answers it, and without Dismiss nothing on the modal would clear it.
-    const seen: string[] = [];
-    render(NotificationDetail, {
-      item: item({
-        dismissible: true,
-        actions: [
-          action({
-            id: 'open-assignment',
-            label: 'Open assignment',
-            method: 'LINK',
-            endpoint: null,
-            href: '/settings/assignments/open/41',
-          }),
-        ],
-      }),
-      open: true,
-      onOpenChange: noop,
-      onAction: noop,
-      onDismiss: () => seen.push('dismiss'),
-    });
-    expect(screen.getByText('Open assignment')).toBeInTheDocument();
-    await fireEvent.click(screen.getByText('Dismiss'));
-    expect(seen).toEqual(['dismiss']);
-  });
-
-  it('offers no Dismiss where the server withholds it from a row with no actions', () => {
-    // #1379: a held mail that is being sent. Cleared now, the question would be
-    // lost if the send fails.
-    open({ actions: [], dismissible: false, status_note: 'This message is being sent.' });
-    expect(screen.getByText('Close')).toBeInTheDocument();
-    expect(screen.queryByText('Dismiss')).not.toBeInTheDocument();
-  });
-
-  it('offers Dismiss on a row with no actions when the server says nothing', () => {
-    open({ actions: [], dismissible: null });
-    expect(screen.getByText('Dismiss')).toBeInTheDocument();
   });
 
   it('does not offer an action whose path fails the allowlist', () => {

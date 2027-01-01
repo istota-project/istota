@@ -20,8 +20,7 @@ one row per object: `handoff:<id>:<action id>` and `report:<id>:<event id>`.
 A pause, a proposal or a budget warning that comes back after the user cleared
 it reopens its row, and a reopen delivers.
 
-**Dismiss is offered on every kind** (`NotificationView.dismissible`,
-ISSUE-1297). The three actions are links, so none of them answers a row, and
+**Dismiss is offered on every kind** (ISSUE-1297). The three actions are links, so none of them answers a row, and
 an object-backed row would otherwise stay in the bell until its condition
 cleared, with nothing there to clear it. Dismissing hides the row and changes
 nothing on the assignment.
@@ -847,8 +846,7 @@ class AssignmentResolver:
             severity=row.severity,
             actions=_actions(conn, assignment),
             status_note=_STATUS_NOTE.get(kind),
-            # Every action is a link, so none of them answers the row (ISSUE-1297).
-            dismissible=True,
+            needs_action=kind in OBJECT_BACKED_KINDS,
         )
 
 

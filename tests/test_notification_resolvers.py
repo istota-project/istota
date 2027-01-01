@@ -32,6 +32,7 @@ from istota.notifications.resolvers import confirmation as confirmation_source
 from istota.notifications.resolvers import connected_service as service_source
 from istota.notifications.resolvers import cron_job as cron_source
 from istota.notifications.resolvers import outbound_draft as draft_source
+from istota.notifications.resolvers import task_alert
 
 
 @pytest.fixture(autouse=True)
@@ -490,6 +491,43 @@ def _disabled_job(conn, *, name="nightly-digest", failures=5, user="alice"):
         cron_expression="0 7 * * *", last_error="boom",
     )
     return job_id
+
+
+class TestWhatDismissAllLeaves:
+    """`dismissible` and `needs_action`, the two things the bell asks (#1644)."""
+
+    def _shown(self, config, conn):
+        [item], _total = store.list_open(config, conn, "alice")
+        shown = item.to_dict()
+        return shown["dismissible"], shown["needs_action"]
+
+    def test_an_item_its_own_buttons_close_has_no_dismiss(self, config, conn):
+        _held_task(conn)
+        assert self._shown(config, conn) == (False, True)
+
+    def test_a_held_reply_has_none_either(self, config, conn):
+        _held_draft(conn)
+        assert self._shown(config, conn) == (False, True)
+
+    def test_a_problem_to_fix_can_be_dismissed_and_still_needs_action(self, config, conn):
+        service_source.write(conn, "alice", service="garmin")
+        assert self._shown(config, conn) == (True, True)
+
+    def test_an_alert_is_news_whatever_grade_it_was_stored_with(self, config, conn):
+        store.write_notification(conn, "alice", source="task_alert", dedup_key="k",
+                                 title="Mail held back", actionable=True)
+        assert self._shown(config, conn) == (True, False)
+
+    @pytest.mark.parametrize("key", [task_alert.MAIL_PASSED_ON, task_alert.mail_failed_key(7)])
+    def test_mail_without_an_answer_waits_for_somebody(self, config, conn, key):
+        task_alert.write(conn, "alice", dedup_key=key, title="Mail", body="1 not answered.")
+        assert self._shown(config, conn) == (True, True)
+
+    def test_a_row_that_cannot_be_drawn_keeps_what_it_was_stored_with(self, config, conn):
+        """A resolver that failed for now may have a question behind it."""
+        store.write_notification(conn, "alice", source="nobody", dedup_key="k",
+                                 title="Something", actionable=True)
+        assert self._shown(config, conn) == (True, True)
 
 
 class TestCronJobResolver:

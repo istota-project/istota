@@ -331,6 +331,8 @@ class OutboundDraftResolver:
                     endpoint=f"/chat/drafts/{draft_id}/dismiss",
                 ),),
                 status_note=_INTERRUPTED_NOTE,
+                # The button above also settles the draft.
+                dismissible=False,
             )
 
         actions = [
@@ -355,7 +357,7 @@ class OutboundDraftResolver:
                 ))
         return NotificationView(
             title=title, body=body, severity=row.severity,
-            actions=tuple(actions), status_note=note,
+            actions=tuple(actions), status_note=note, dismissible=False,
         )
 
 

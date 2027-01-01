@@ -17989,7 +17989,7 @@ def _chat_answered_data(task_id: int) -> dict:
 
 # --- the notification inbox ----------------------------------------------
 #
-# Four routes over `notification_store`, all scoped by the *session's* user id,
+# Five routes over `notification_store`, all scoped by the *session's* user id,
 # and the accounts that user keeps at the request (`notifications.keepers`),
 # and never by a value off the request. There is deliberately no generic
 # `/act` dispatcher: an action's `endpoint` is an existing producer path
@@ -18002,7 +18002,7 @@ def _chat_answered_data(task_id: int) -> dict:
 # `/api/notifications/...` beside producer routes spelled `/chat/...` yields
 # `/istota/api/api/notifications/...` through the same fetcher.
 
-# The most ids one `seen` batch may carry. Not an arbitrary ceiling: `list_open`
+# The most ids one batch may carry, seen or dismissed. Not an arbitrary ceiling: `list_open`
 # clamps its render limit to `notification_store.LIVENESS_SCAN_MAX`, so no honest
 # client can ever have rendered more rows than that, and anything above it is a
 # list the caller did not render arriving at a write path. Restated rather than
@@ -18083,6 +18083,51 @@ def _notification_dismiss(username: str, notification_id: int) -> bool:
         return notification_store.dismiss(
             conn, notification_id, username, by="web", accounts=_bell_accounts(conn, username),
         )
+
+
+def _notification_dismiss_many(username: str, rendered: list[tuple[int, str]]) -> int:
+    from istota import db  # noqa: PLC0415
+    from istota.notifications import store as notification_store  # noqa: PLC0415
+
+    with db.get_db(_config.db_path) as conn:
+        return notification_store.dismiss_many(
+            conn, username, rendered, by="web", accounts=_bell_accounts(conn, username),
+        )
+
+
+async def _read_rendered_rows(request: Request, key: str) -> list[tuple[int, str]] | JSONResponse:
+    """The `{key: [{"id": N, "updated_at": "..."}]}` body of a route that takes
+    rows as the panel drew them, or the refusal."""
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    if not isinstance(data, dict) or not isinstance(data.get(key), list):
+        return JSONResponse(
+            {"error": f'body must be {{"{key}": [{{"id": N, "updated_at": "..."}}]}}'},
+            status_code=422,
+        )
+    entries = data[key]
+    if len(entries) > _SEEN_BATCH_MAX:
+        return JSONResponse(
+            {"error": "too many ids", "max": _SEEN_BATCH_MAX}, status_code=422,
+        )
+    rendered: list[tuple[int, str]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return JSONResponse({"error": "malformed entry"}, status_code=422)
+        notification_id = entry.get("id")
+        updated_at = entry.get("updated_at")
+        # `bool` is an `int` subclass, and `True` would index a row.
+        if isinstance(notification_id, bool) or not isinstance(notification_id, int):
+            return JSONResponse({"error": "malformed entry"}, status_code=422)
+        # Past SQLite's integer the query raises rather than finds nothing.
+        if not 0 < notification_id < 2**63:
+            return JSONResponse({"error": "malformed entry"}, status_code=422)
+        if not isinstance(updated_at, str) or len(updated_at) > _SEEN_VERSION_MAX_CHARS:
+            return JSONResponse({"error": "malformed entry"}, status_code=422)
+        rendered.append((notification_id, updated_at))
+    return rendered
 
 
 def _notification_mark_seen(username: str, seen: list[tuple[int, str]]) -> None:
@@ -18470,6 +18515,26 @@ async def notifications_dismiss(
     return {"status": "dismissed", "notification_id": notification_id}
 
 
+@api_router.post("/notifications/dismiss")
+async def notifications_dismiss_many(
+    request: Request,
+    user: dict = Depends(_require_api_auth),
+    _csrf: None = Depends(_verify_origin),
+):
+    """Clear the rows the panel drew, named as `/notifications/seen` names them.
+
+    A row that is not the caller's, is closed already or fired again since is
+    skipped, so ``dismissed`` can be lower than the number sent.
+    """
+    rendered = await _read_rendered_rows(request, "dismiss")
+    if isinstance(rendered, JSONResponse):
+        return rendered
+    dismissed = await asyncio.to_thread(
+        _notification_dismiss_many, user["username"], rendered,
+    )
+    return {"dismissed": dismissed}
+
+
 @api_router.post("/notifications/seen")
 async def notifications_seen(
     request: Request,
@@ -18489,34 +18554,9 @@ async def notifications_seen(
     An id belonging to another user is skipped inside the store rather than
     refused here — a partial batch is not worth failing a panel open over.
     """
-    try:
-        data = await request.json()
-    except Exception:
-        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
-    if not isinstance(data, dict) or not isinstance(data.get("seen"), list):
-        return JSONResponse(
-            {"error": 'body must be {"seen": [{"id": N, "updated_at": "..."}]}'},
-            status_code=422,
-        )
-    entries = data["seen"]
-    if len(entries) > _SEEN_BATCH_MAX:
-        return JSONResponse(
-            {"error": "too many ids", "max": _SEEN_BATCH_MAX}, status_code=422,
-        )
-    seen: list[tuple[int, str]] = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            return JSONResponse({"error": "malformed entry"}, status_code=422)
-        notification_id = entry.get("id")
-        updated_at = entry.get("updated_at")
-        # `bool` is an `int` subclass, and `True` would index a row.
-        if isinstance(notification_id, bool) or not isinstance(notification_id, int):
-            return JSONResponse({"error": "malformed entry"}, status_code=422)
-        if not isinstance(updated_at, str):
-            return JSONResponse({"error": "malformed entry"}, status_code=422)
-        if len(updated_at) > _SEEN_VERSION_MAX_CHARS:
-            return JSONResponse({"error": "malformed entry"}, status_code=422)
-        seen.append((notification_id, updated_at))
+    seen = await _read_rendered_rows(request, "seen")
+    if isinstance(seen, JSONResponse):
+        return seen
     await asyncio.to_thread(_notification_mark_seen, user["username"], seen)
     return {"status": "ok", "count": len(seen)}
 

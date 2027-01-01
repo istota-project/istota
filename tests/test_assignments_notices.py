@@ -171,6 +171,8 @@ class TestPaused:
         for n in range(3):
             assert f"round {n}" in row["body"]
         assert all("round" not in text for text in _pushed_texts(notify))
+        # Stored as news, and still something for the user to do (#1644).
+        assert not row["actionable"] and _view(config, "paused").needs_action is True
 
         with db.get_db(config.db_path) as conn:
             lifecycle.resume(conn, config.assignments, a, user_id="alice")
