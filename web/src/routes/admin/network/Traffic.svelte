@@ -18,6 +18,7 @@
   import { getCurrentUser } from '$lib/userContext';
   import {
     Badge,
+    Button,
     Card,
     DataTable,
     Disclosure,
@@ -89,6 +90,10 @@
     void load();
   }
 
+  /** What narrows the rows. The grouping and the period only arrange them. */
+  const NARROWING = { user: '', path: '', named_by: '' } satisfies Partial<TrafficFilters>;
+  const narrowed = $derived(!!(filters.user || filters.path || filters.named_by));
+
   /** Puts an answered finding in the list at once, and reads the list again. */
   function changed(finding: TrafficFinding) {
     if (shown) {
@@ -140,6 +145,7 @@
       label: 'Last',
       value: (path) => path.last_seen,
       width: '7rem',
+      align: 'end',
       cardHidden: true,
     },
   ];
@@ -156,7 +162,14 @@
   const gapColumns: DataTableColumn<Gap>[] = [
     { key: 'task', label: 'Incomplete', value: (gap) => gap.task_id, grow: true, primary: true },
     { key: 'path', label: 'Path', value: (gap) => gap.path, width: '13rem' },
-    { key: 'last', label: 'Last', value: (gap) => gap.last_seen, width: '7rem', cardHidden: true },
+    {
+      key: 'last',
+      label: 'Last',
+      value: (gap) => gap.last_seen,
+      width: '7rem',
+      align: 'end',
+      cardHidden: true,
+    },
   ];
 </script>
 
@@ -263,6 +276,9 @@
           minChars={16}
           onValueChange={(who) => filter({ named_by: who as TrafficFilters['named_by'] })}
         />
+        {#if narrowed}
+          <Button variant="secondary" onclick={() => filter(NARROWING)}>Clear filters</Button>
+        {/if}
       </div>
 
       <LoadState
@@ -313,40 +329,42 @@
         </Card>
       </LoadState>
 
-      <Disclosure variant="card" summary="Coverage">
-        {#snippet trailing()}
-          {#if view.paths.incomplete.length}<Badge size="sm" variant="warn">Gaps</Badge>{/if}
-        {/snippet}
-        {#if view.paths.incomplete.length}
+      <div class="coverage">
+        <Disclosure variant="card" summary="Coverage">
+          {#snippet trailing()}
+            {#if view.paths.incomplete.length}<Badge size="sm" variant="warn">Gaps</Badge>{/if}
+          {/snippet}
+          {#if view.paths.incomplete.length}
+            <DataTable
+              columns={gapColumns}
+              rows={view.paths.incomplete}
+              cell={gapCell}
+              rowKey={(gap) => gap.id}
+              label="Tasks with an incomplete record"
+              bleed
+              cards
+            />
+          {/if}
           <DataTable
-            columns={gapColumns}
-            rows={view.paths.incomplete}
-            cell={gapCell}
-            rowKey={(gap) => gap.id}
-            label="Tasks with an incomplete record"
+            columns={coveredColumns}
+            rows={view.paths.covered}
+            cell={coveredCell}
+            rowKey={(path) => path.key}
+            label="What is recorded"
             bleed
             cards
           />
-        {/if}
-        <DataTable
-          columns={coveredColumns}
-          rows={view.paths.covered}
-          cell={coveredCell}
-          rowKey={(path) => path.key}
-          label="What is recorded"
-          bleed
-          cards
-        />
-        <DataTable
-          columns={notCoveredColumns}
-          rows={view.paths.not_covered}
-          cell={notCoveredCell}
-          rowKey={(path) => path.key}
-          label="What is not recorded"
-          bleed
-          cards
-        />
-      </Disclosure>
+          <DataTable
+            columns={notCoveredColumns}
+            rows={view.paths.not_covered}
+            cell={notCoveredCell}
+            rowKey={(path) => path.key}
+            label="What is not recorded"
+            bleed
+            cards
+          />
+        </Disclosure>
+      </div>
     {/if}
   </LoadState>
 </section>
@@ -357,6 +375,14 @@
     flex-direction: column;
     gap: var(--space-4);
     margin-top: var(--space-4);
+  }
+  /* A floored label is centred in its floor, which looks like an indent. */
+  .filters :global(.ui-select-label) {
+    text-align: start;
+  }
+  /* One list after another: a band, as the card's own head is, starts the next. */
+  .coverage :global(.table-scroll:not(:first-child) thead) {
+    background: var(--card-head-bg);
   }
   .tiles {
     --card-min: 5.5rem;
@@ -383,12 +409,8 @@
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .filters > :global(:last-child) {
+    .filters > :global(:nth-child(n + 5)) {
       grid-column: 1 / -1;
-    }
-    /* A floored label is centred in its floor, which in a column looks like an indent. */
-    .filters :global(.ui-select-label) {
-      text-align: start;
     }
     .check {
       grid-template-columns: minmax(0, 1fr) max-content;

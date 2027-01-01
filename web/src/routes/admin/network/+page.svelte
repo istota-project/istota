@@ -392,7 +392,9 @@
               rowKey={(r) => r.id}
               rowLabel={(r) => `${r.host}, ${r.user.display_name}`}
               label="Waiting requests"
+              toggleOnRow
               bleed
+              onCard
               cards
             />
           {:else}
@@ -401,6 +403,9 @@
         </Card>
 
         <Card title="Approved">
+          {#snippet status()}
+            {#if view?.approved.length}<span class="caption num">{view.approved.length}</span>{/if}
+          {/snippet}
           {#if view.approved.length}
             <DataTable
               columns={grantColumns}
@@ -426,7 +431,9 @@
               rowKey={(d) => d.id}
               rowLabel={(d) => `${d.host}, ${d.user.display_name}`}
               label="Recent decisions"
+              toggleOnRow
               bleed
+              onCard
               cards
             />
           </Disclosure>
@@ -505,7 +512,7 @@
     margin-bottom: var(--space-3);
   }
   .facts {
-    padding-top: var(--space-2);
+    padding-bottom: var(--space-1);
   }
   /* The start of it. All of it is in the detail and in the dialog. */
   .reason {

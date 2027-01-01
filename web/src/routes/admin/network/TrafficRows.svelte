@@ -33,133 +33,81 @@
   /** The kinds of outside content read before, in the rows shown. */
   const kindsOf = (row: TrafficRow) => readBefore(row.entries.flatMap((entry) => entry.read_first));
   const failedChecks = (row: TrafficRow) => URL_CHECKS.filter((check) => row.checks[check.key]);
+  /** Whether the detail has anything to say that no column does. */
+  const hasFacts = (row: TrafficRow) =>
+    !!(row.refusals || row.other_keys || kindsOf(row) || failedChecks(row).length);
 
   const FLAGGED = 'Contacts that failed at least one URL check';
 
-  const shared: DataTableColumn<TrafficRow>[] = [
-    {
-      key: 'count',
-      label: 'Contacts',
-      value: (row) => row.count,
-      width: '6rem',
-      numeric: true,
-      sortable: true,
-      cardHidden: true,
-    },
-    {
-      key: 'flagged',
-      label: 'Flagged',
-      value: flagged,
-      width: '5.5rem',
-      numeric: true,
-      sortable: true,
-      headerTitle: FLAGGED,
-      cardHidden: true,
-    },
-    {
-      key: 'sent',
-      label: 'Sent',
-      value: (row) => row.bytes_sent,
-      width: '5rem',
-      numeric: true,
-      sortable: true,
-      cardHidden: true,
-    },
-    {
-      key: 'last',
-      label: 'Last',
-      value: (row) => row.last_seen,
-      width: '6.5rem',
-      sortable: true,
-      cardHidden: true,
-    },
-  ];
-  const users: DataTableColumn<TrafficRow> = {
-    key: 'users',
-    label: 'User',
-    value: names,
-    width: '7.5rem',
-    class: 'traffic-mid',
-    cardHidden: true,
+  /** The columns of both tables, so that a row in a detail stands under the one it belongs to. */
+  const COLUMNS = {
+    users: { label: 'User', width: '7.5rem', class: 'traffic-mid' },
+    paths: { label: 'Path', width: '9rem', class: 'traffic-wide' },
+    named: { label: 'Named by', width: '7.5rem', class: 'traffic-named' },
+    count: { label: 'Contacts', width: '6rem', numeric: true },
+    flagged: { label: 'Flagged', width: '5.5rem', numeric: true, headerTitle: FLAGGED },
+    sent: { label: 'Sent', width: '5rem', numeric: true },
+    received: { label: 'Received', width: '6.25rem', numeric: true, class: 'traffic-received' },
+    last: { label: 'Last', width: '6.5rem', align: 'end' as const },
   };
-  const pathColumn: DataTableColumn<TrafficRow> = {
-    key: 'paths',
-    label: 'Path',
-    value: pathNames,
-    width: '9rem',
-    class: 'traffic-wide',
-    cardHidden: true,
+  type Key = keyof typeof COLUMNS;
+  const KEYS = Object.keys(COLUMNS) as Key[];
+  const SORTABLE: Key[] = ['count', 'flagged', 'sent', 'received', 'last'];
+
+  const ROW_VALUES: Record<Key, (row: TrafficRow) => string | number | null> = {
+    users: names,
+    paths: pathNames,
+    named: namedBy,
+    count: (row) => row.count,
+    flagged,
+    sent: (row) => row.bytes_sent,
+    received: (row) => row.bytes_received,
+    last: (row) => row.last_seen,
   };
-  const COLUMNS: Record<TrafficGroup, DataTableColumn<TrafficRow>[]> = {
-    destination: [
-      { key: 'name', label: 'Destination', value: destinationOf, grow: true, primary: true },
-      users,
-      pathColumn,
-      {
-        key: 'named',
-        label: 'Named by',
-        value: namedBy,
-        width: '7.5rem',
-        class: 'traffic-named',
-        cardHidden: true,
-      },
-      ...shared,
-    ],
-    task: [
-      { key: 'name', label: 'Task', value: (row) => row.task_id, grow: true, primary: true },
-      users,
-      pathColumn,
-      {
-        key: 'destinations',
-        label: 'Sites',
-        value: (row) => row.destinations,
-        width: '4.5rem',
-        numeric: true,
-        class: 'traffic-wide',
-        cardHidden: true,
-      },
-      ...shared,
-    ],
+  const ENTRY_VALUES: Record<Key, (entry: TrafficEntry) => string | number | null> = {
+    users: (entry) => entry.user.display_name,
+    paths: (entry) => pathLabel(paths, entry.path),
+    named: (entry) => (entry.note ? null : NAMED_BY[entry.named_by ?? 'unknown']),
+    count: (entry) => entry.count,
+    flagged,
+    sent: (entry) => entry.bytes_sent,
+    received: (entry) => entry.bytes_received,
+    last: (entry) => entry.last_seen,
   };
 
-  const ENTRY_COLUMNS: DataTableColumn<TrafficEntry>[] = [
-    { key: 'name', label: '', value: () => null, grow: true, primary: true },
+  const columns = $derived<DataTableColumn<TrafficRow>[]>([
     {
-      key: 'path',
-      label: 'Path',
-      value: (entry) => pathLabel(paths, entry.path),
-      width: '9rem',
-      class: 'traffic-mid',
-      cardHidden: true,
+      key: 'name',
+      label: group === 'task' ? 'Task' : 'Destination',
+      value: (row) => (group === 'task' ? (row.task_id ?? null) : destinationOf(row)),
+      grow: true,
+      primary: true,
     },
-    {
-      key: 'named',
-      label: 'Named by',
-      value: (entry) => (entry.note ? null : NAMED_BY[entry.named_by ?? 'unknown']),
-      width: '7.5rem',
-      class: 'traffic-mid',
-      cardHidden: true,
-    },
-    ...shared.map(({ key, label, width, numeric, cardHidden }) => ({
+    ...KEYS.map((key) => ({
+      ...COLUMNS[key],
       key,
-      label,
-      width,
-      numeric,
-      cardHidden,
-      value: (entry: TrafficEntry) =>
-        ({
-          count: entry.count,
-          flagged: flagged(entry),
-          sent: entry.bytes_sent,
-          last: entry.last_seen,
-        })[key],
+      value: ROW_VALUES[key],
+      sortable: SORTABLE.includes(key),
+      cardHidden: true,
     })),
-  ];
-  const entryColumns = $derived(
-    ENTRY_COLUMNS.map((col) =>
-      col.key === 'name' ? { ...col, label: group === 'task' ? 'Destination' : 'Task' } : col,
-    ),
-  );
+  ]);
+  const entryColumns = $derived<DataTableColumn<TrafficEntry>[]>([
+    {
+      key: 'name',
+      label: group === 'task' ? 'Destination' : 'Task',
+      value: () => null,
+      grow: true,
+      primary: true,
+    },
+    ...KEYS.map((key) => ({
+      ...COLUMNS[key],
+      // The outer table's last cell holds the card's padding, and the detail holds it here.
+      ...(key === 'last' && { width: `calc(${COLUMNS.last.width} - var(--card-pad))` }),
+      key,
+      value: ENTRY_VALUES[key],
+      cardHidden: true,
+    })),
+  ]);
 </script>
 
 {#snippet summary(row: TrafficRow | TrafficEntry)}
@@ -181,81 +129,99 @@
   {#if !row.count && row.refusals}<Badge size="sm" variant="neutral">Refused</Badge>{/if}
 {/snippet}
 
-{#snippet cell(row: TrafficRow, col: DataTableColumn<TrafficRow>)}
-  {#if col.key === 'name'}
-    <span class="name">
-      <span class="title-card" class:muted={row.note}>
-        {#if group === 'task'}#{row.task_id}{:else}{destinationOf(row)}{/if}
-      </span>
-      {@render badges(row)}
-    </span>
-    {#if group === 'task'}<div class="caption">{startedBy(row)}</div>{/if}
-    <div class="caption card-only">{names(row)} · {@render summary(row)}</div>
-  {:else if col.key === 'sent'}
-    {size(row.bytes_sent)}
-  {:else if col.key === 'last'}
-    <Timestamp value={row.last_seen} format="relative" />
+<!-- A figure or a word of either table. Nothing counted, and nothing known, step back. -->
+{#snippet plain(key: string, value: string | number | null | undefined)}
+  {#if key === 'sent' || key === 'received'}
+    <span class:muted={!value}>{size(value as number | null)}</span>
+  {:else if key === 'last'}
+    <Timestamp value={value as string} format="relative" />
+  {:else if typeof value === 'number'}
+    <span class:muted={!value} class:flagged={key === 'flagged' && value > 0}
+      >{value.toLocaleString()}</span
+    >
   {:else}
-    {@const value = col.value(row)}
-    {typeof value === 'number' ? value.toLocaleString() : (value ?? '—')}
+    <span class:muted={!value}>{value ?? '—'}</span>
   {/if}
 {/snippet}
 
+{#snippet cell(row: TrafficRow, col: DataTableColumn<TrafficRow>)}
+  {#if col.key === 'name'}
+    <span class="name">
+      {#if group === 'task'}
+        <a
+          class="title-card num"
+          href={taskLog(row.task_id!)}
+          aria-label="Log of task {row.task_id}">#{row.task_id}</a
+        >
+        <span class="muted">{startedBy(row)}</span>
+      {:else}
+        <span class="title-card" class:muted={row.note}>{destinationOf(row)}</span>
+      {/if}
+      {@render badges(row)}
+    </span>
+    <div class="caption card-only">{names(row)} · {@render summary(row)}</div>
+  {:else if (col.key === 'paths' && row.paths.length > 1) || (col.key === 'named' && row.named_by.length > 1)}
+    <!-- Each has a row of its own in the detail. -->
+    <span class="muted" title={String(col.value(row))}>Several</span>
+  {:else}
+    {@render plain(col.key, col.value(row))}
+  {/if}
+{/snippet}
+
+<!-- Where a column is dropped for want of room, the name says it. -->
 {#snippet entryCell(entry: TrafficEntry, col: DataTableColumn<TrafficEntry>)}
   {#if col.key === 'name'}
     {#if group === 'task'}
-      <span class:muted={entry.note}>{destinationOf(entry)}</span>
+      <span class={entry.note ? 'muted' : 'destination'}>{destinationOf(entry)}</span>
     {:else}
       <a class="num" href={taskLog(entry.task_id)} aria-label="Log of task {entry.task_id}"
         >#{entry.task_id}</a
       >
-      <span class="muted">{startedBy(entry)}, {entry.user.display_name}</span>
+      <span class="muted"
+        >{startedBy(entry)}<span class="no-mid">, {entry.user.display_name}</span></span
+      >
     {/if}
-    <div class="caption card-only">
-      {pathLabel(paths, entry.path)} · {@render summary(entry)}
-    </div>
-  {:else if col.key === 'sent'}
-    {size(entry.bytes_sent)}
-  {:else if col.key === 'last'}
-    <Timestamp value={entry.last_seen} format="relative" />
+    <span class="muted no-wide">· {pathLabel(paths, entry.path)}</span>
+    <div class="caption card-only">{@render summary(entry)}</div>
+  {:else if col.key === 'users' && group === 'task'}
+    <!-- The task's own, in the row above. -->
   {:else}
-    {@const value = col.value(entry)}
-    {typeof value === 'number' ? value.toLocaleString() : (value ?? '—')}
+    {@render plain(col.key, col.value(entry))}
   {/if}
 {/snippet}
 
-{#snippet pair(label: string, value: string)}
-  <div>
+{#snippet pair(label: string, value: string, className = '')}
+  <div class={className}>
     <dt>{label}</dt>
     <dd>{value}</dd>
   </div>
 {/snippet}
 
-<!-- What neither the row nor the table under it says. -->
 {#snippet detail(row: TrafficRow)}
-  {@const failing = flagged(row)}
   <div class="vstack detail">
-    <dl class="kv-stacked">
-      {#if group === 'destination' && namedBy(row)}{@render pair('Named by', namedBy(row)!)}{/if}
-      {@render pair('Received', size(row.bytes_received))}
-      {#if failing !== null}
-        {@render pair('Flagged', `${failing.toLocaleString()} of ${counted(row.count, 'contact')}`)}
+    <div>
+      <DataTable
+        columns={entryColumns}
+        rows={row.entries}
+        cell={entryCell}
+        rowKey={(entry) => entry.id}
+        label={group === 'task'
+          ? `Destinations of task ${row.task_id}`
+          : `Tasks for ${nameOf(row)}`}
+        hideHeader
+        dense
+        flush
+        cards
+      />
+      {#if row.entries_total > row.entries.length}
+        <p class="caption more">
+          The newest {row.entries.length} of {row.entries_total.toLocaleString()}.
+        </p>
       {/if}
-      {#if row.refusals}{@render pair('Refused', row.refusals.toLocaleString())}{/if}
-      {#if row.other_keys}
-        {@render pair('With another key', row.other_keys.toLocaleString())}
-      {/if}
-      {#if kindsOf(row)}{@render pair('Had read', kindsOf(row))}{/if}
-      {#if group === 'task'}
-        <div>
-          <dt>Log</dt>
-          <dd>
-            <a href={taskLog(row.task_id!)} aria-label="Log of task {row.task_id}">Open</a>
-          </dd>
-        </div>
-      {/if}
+    </div>
+    <dl class="kv-stacked facts" class:no-received={!hasFacts(row)}>
       {#if failedChecks(row).length}
-        <div class="wide">
+        <div>
           <dt>Checks failed</dt>
           <dd class="checks">
             {#each failedChecks(row) as check (check.key)}
@@ -264,22 +230,14 @@
           </dd>
         </div>
       {/if}
+      {#if kindsOf(row)}{@render pair('Had read', kindsOf(row))}{/if}
+      {#if row.other_keys}
+        {@render pair('With another key', row.other_keys.toLocaleString())}
+      {/if}
+      {#if row.refusals}{@render pair('Refused', row.refusals.toLocaleString())}{/if}
+      {#if namedBy(row)}{@render pair('Named by', namedBy(row)!, 'no-named')}{/if}
+      {@render pair('Received', size(row.bytes_received), 'no-received')}
     </dl>
-    <DataTable
-      columns={entryColumns}
-      rows={row.entries}
-      cell={entryCell}
-      rowKey={(entry) => entry.id}
-      label={group === 'task' ? `Destinations of task ${row.task_id}` : `Tasks for ${nameOf(row)}`}
-      dense
-      flush
-      cards
-    />
-    {#if row.entries_total > row.entries.length}
-      <p class="caption">
-        The newest {row.entries.length} of {row.entries_total.toLocaleString()}.
-      </p>
-    {/if}
   </div>
 {/snippet}
 
@@ -295,13 +253,14 @@
       <!-- The columns, and which of them can sort, are read once. -->
       {#key group}
         <DataTable
-          columns={COLUMNS[group]}
+          {columns}
           {rows}
           {cell}
           {detail}
           rowKey={(row) => row.id}
           rowLabel={nameOf}
           label={group === 'task' ? 'Tasks that sent something' : 'Destinations'}
+          toggleOnRow
           bleed
           cards
           onCard
@@ -316,8 +275,9 @@
 </div>
 
 <style>
+  /* Both tables drop a column by the width of this box. */
   .rows {
-    display: contents;
+    container: traffic / inline-size;
   }
   .name {
     display: flex;
@@ -330,43 +290,74 @@
   .name > .title-card {
     min-width: 0;
   }
-  .wide {
-    grid-column: 1 / -1;
+  .flagged {
+    color: var(--status-warn-fg);
+    font-weight: var(--weight-medium);
   }
   .detail {
-    padding-top: var(--space-2);
+    padding-bottom: var(--space-1);
   }
-  /* A flush table inside a bleeding one takes the outer one's edge padding. */
-  .detail :global(.table--flush :is(th, td):first-child) {
-    padding-inline-start: 0;
+  /* Under the record they add up to, whose own figures lead. */
+  .detail :global(.table) {
+    color: var(--text-muted);
   }
-  .detail :global(.table.table--flush tr) {
-    padding-inline: 0;
+  .destination {
+    color: var(--text-primary);
   }
-  /* The row under the detail draws the line. */
-  .detail :global(.table--flush > tbody > tr:last-child),
-  .detail :global(.table--flush > tbody > tr:last-child > td) {
-    border-bottom: 0;
+  .more {
+    margin: var(--space-1) 0 0;
+  }
+  /* Packed from the start: stretched, they read as columns of the table above. */
+  .facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-8);
   }
   .checks {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-1) var(--space-4);
   }
-  /* The detail has these too, and the destination needs the room. */
-  @container (max-width: 70rem) {
+  .no-wide,
+  .no-received,
+  .no-named,
+  .no-mid {
+    display: none;
+  }
+  /* The detail has what a dropped column said, and the destination needs the room. */
+  @container traffic (max-width: 76rem) {
     .rows :global(.traffic-wide) {
       display: none;
     }
+    .no-wide {
+      display: revert;
+    }
   }
-  @container (max-width: 56rem) {
+  @container traffic (max-width: 66rem) {
+    .rows :global(.traffic-received) {
+      display: none;
+    }
+    .no-received {
+      display: revert;
+    }
+    .facts.no-received {
+      display: flex;
+    }
+  }
+  @container traffic (max-width: 56rem) {
     .rows :global(.traffic-named) {
       display: none;
     }
+    .no-named {
+      display: revert;
+    }
   }
-  @container (max-width: 50rem) {
+  @container traffic (max-width: 50rem) {
     .rows :global(.traffic-mid) {
       display: none;
+    }
+    .no-mid {
+      display: revert;
     }
   }
 </style>
