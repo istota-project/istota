@@ -218,22 +218,23 @@ class TestTheRows:
                 store.write(conn, task, [store.Row("web_fetch", SITE, **row)])
 
         attempt(first_seen="2026-01-01T00:00:00Z", last_seen="2026-01-01T00:00:00Z",
-                refusals=1)
+                refusals=3, blocked=2, unlisted=1)
         attempt(first_seen="2026-01-01T00:00:00Z", last_seen="2026-01-01T00:00:01Z", read_first=["web"],
                 count=1, composed=1, would_stop=1, checks={"encoded": 1}, bytes_received=5)
         attempt(first_seen="2026-01-01T00:01:00Z", last_seen="2026-01-01T00:01:01Z",
                 named_by="content", read_first=["mail"], count=2, composed=1, would_stop=1,
                 checks={"encoded": 1, "long_host": 1}, bytes_sent=7, bytes_received=5,
-                refusals=1, other_keys=1)
+                refusals=3, other_keys=1, held=1, blocked=1, unlisted=1)
         attempt(first_seen="2026-01-01T00:02:00Z", last_seen="2026-01-01T00:02:01Z",
                 named_by="user", read_first=["mail"], count=1)
         [row] = _rows(config)
         assert {k: row[k] for k in (
             "count", "composed", "would_stop", "bytes_sent", "bytes_received", "refusals",
-            "other_keys", "named_by", "first_seen", "last_seen",
+            "other_keys", "held", "blocked", "unlisted", "named_by", "first_seen", "last_seen",
         )} == {
             "count": 4, "composed": 2, "would_stop": 2, "bytes_sent": 7, "bytes_received": 10,
-            "refusals": 2, "other_keys": 1, "named_by": "content",
+            "refusals": 6, "other_keys": 1, "held": 1, "blocked": 3, "unlisted": 2,
+            "named_by": "content",
             "first_seen": "2026-01-01T00:00:00Z", "last_seen": "2026-01-01T00:02:01Z",
         }
         assert json.loads(row["checks"]) == {"encoded": 2, "long_host": 1}

@@ -3,7 +3,9 @@ counts as the person's yes to it, how long it is kept, and what it leaves alone.
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -365,3 +367,150 @@ def test_a_removed_users_requests_go_and_the_admins_are_no_longer_asked(config, 
         assert network_requests.list_for_user(conn, USER) == []
         assert [row["id"] for row in network_requests.list_pending(conn)] == [theirs]
     assert notified == [("close", waiting, "system")]
+
+
+# The table as it stood before an admin could allow a site nobody had asked for.
+_OLDER_DDL = """
+CREATE TABLE network_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    host TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_via TEXT NOT NULL CHECK (created_via IN ('chat', 'web')),
+    task_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'denied', 'withdrawn', 'revoked')),
+    note TEXT NOT NULL DEFAULT '',    -- the admin's, for the user
+    decided_by TEXT,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
+CREATE UNIQUE INDEX idx_network_requests_pending
+    ON network_requests(user_id, host) WHERE status = 'pending';
+CREATE INDEX idx_network_requests_status ON network_requests(status, created_at);
+INSERT INTO network_requests VALUES
+    (3, 'alice', 'api.example.com', 'For a list', 'chat', 7, 'approved', 'Fine', 'carol',
+     '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z'),
+    (5, 'alice', 'b.example.com', '', 'web', NULL, 'pending', '', NULL, '2026-12-03T00:00:00.000Z', NULL);
+UPDATE sqlite_sequence SET seq = 9 WHERE name = 'network_requests';
+"""
+
+
+def _rows(conn):
+    return [tuple(row) for row in conn.execute("SELECT * FROM network_requests ORDER BY id")]
+
+
+def _shape(conn, table):
+    """What the table and its indexes are declared as, comments and spacing aside."""
+    shape = []
+    for name, sql in conn.execute(
+        "SELECT name, sql FROM sqlite_master WHERE tbl_name = ? AND sql IS NOT NULL ORDER BY name", (table,),
+    ):
+        sql = re.sub(r"--[^\n]*", "", sql).replace('"', "").replace(" IF NOT EXISTS", "")
+        shape.append((name, re.sub(r"\s+", "", sql)))
+    return shape
+
+
+class TestAnOlderDatabase:
+    @pytest.fixture
+    def older(self, tmp_path):
+        path = tmp_path / "older.db"
+        db.init_db(path)
+        conn = sqlite3.connect(path)
+        conn.executescript("DROP TABLE network_requests; DROP TABLE site_rules;" + _OLDER_DDL)
+        conn.close()
+        return path
+
+    def test_it_gets_the_new_tables_and_keeps_every_request(self, config, older):
+        with db.get_db(older) as conn:
+            before = _rows(conn)
+        for _ in range(2):
+            db.init_db(older)
+            with db.get_db(config.db_path) as fresh, db.get_db(older) as upgraded:
+                for table in ("network_requests", "site_rules"):
+                    assert _shape(upgraded, table) == _shape(fresh, table) != []
+                assert _rows(upgraded) == before
+        with db.get_db(older) as conn:
+            conn.execute("INSERT INTO network_requests (user_id, host, created_via, status, created_at) "
+                         "VALUES ('bob', 'c.example.com', 'admin', 'approved', 't')")
+            # A notification names a request by its id, so a deleted one's is not given out again.
+            assert conn.execute("SELECT max(id) FROM network_requests").fetchone()[0] == 10
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute("UPDATE network_requests SET created_via = 'cli'")
+            with pytest.raises(sqlite3.IntegrityError):  # one waiting for a user and host
+                conn.execute("INSERT INTO network_requests (user_id, host, created_via, created_at) "
+                             "VALUES ('alice', 'b.example.com', 'web', 't')")
+
+    def test_ids_go_on_where_every_request_is_gone(self, older):
+        with db.get_db(older) as conn:
+            conn.execute("DELETE FROM network_requests")
+        db.init_db(older)
+        with db.get_db(older) as conn:
+            conn.execute("INSERT INTO network_requests (user_id, host, created_via, created_at) "
+                         "VALUES ('bob', 'c.example.com', 'web', 't')")
+            assert [row[0] for row in _rows(conn)] == [10]
+
+    def test_a_rebuild_that_fails_leaves_the_table_whole(self, older, monkeypatch, caplog):
+        with db.get_db(older) as conn:
+            before = _shape(conn, "network_requests"), _rows(conn)
+        broken = db._NETWORK_REQUESTS_DDL.replace("decided_by TEXT", "spare TEXT")
+        assert broken != db._NETWORK_REQUESTS_DDL
+        monkeypatch.setattr(db, "_NETWORK_REQUESTS_DDL", broken)
+        db.init_db(older)
+        with db.get_db(older) as conn:
+            assert (_shape(conn, "network_requests"), _rows(conn)) == before
+            assert _shape(conn, "network_requests_rebuild") == []
+        assert "network_requests rebuild failed" in caplog.text
+
+    def test_it_commits_what_it_inherited_first(self, older):
+        conn = sqlite3.connect(older)
+        try:
+            conn.execute("UPDATE network_requests SET note = 'Later' WHERE id = 3")
+            assert conn.in_transaction
+            db._migrate_network_requests_admin(conn)
+            assert not conn.in_transaction
+            assert conn.execute("SELECT note FROM network_requests WHERE id = 3").fetchone()[0] == "Later"
+            assert "'admin'" in _shape(conn, "network_requests")[-1][1]
+        finally:
+            conn.close()
+
+    def test_a_process_that_waited_for_the_rebuild_does_not_do_it_again(self, older):
+        ran = []
+
+        class Overtaken:
+            """A connection whose write lock comes only after a rival's whole rebuild."""
+
+            def __init__(self, conn):
+                self._conn = conn
+
+            def execute(self, sql, *args):
+                if sql == "BEGIN IMMEDIATE":
+                    with sqlite3.connect(older) as rival:
+                        db._migrate_network_requests_admin(rival)
+                ran.append(sql)
+                return self._conn.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        conn = sqlite3.connect(older)
+        try:
+            db._migrate_network_requests_admin(Overtaken(conn))
+            assert not conn.in_transaction
+        finally:
+            conn.close()
+        assert "BEGIN IMMEDIATE" in ran
+        assert not [sql for sql in ran if sql.startswith(("CREATE", "DROP", "ALTER"))]
+
+    def test_processes_started_together_lose_nothing(self, older):
+        with ThreadPoolExecutor(4) as pool:
+            for done in [pool.submit(db.init_db, older) for _ in range(4)]:
+                done.result()
+        with db.get_db(older) as conn:
+            assert [row[0] for row in _rows(conn)] == [3, 5]
+            assert "'admin'" in _shape(conn, "network_requests")[-1][1]
+
+    def test_a_database_without_the_table_is_left_to_the_schema(self):
+        conn = sqlite3.connect(":memory:")
+        db._migrate_network_requests_admin(conn)
+        assert _shape(conn, "network_requests") == []

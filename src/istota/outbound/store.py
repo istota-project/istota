@@ -69,6 +69,9 @@ class Row:
     held: int = 0
     stopped: int = 0
     cleared: int = 0
+    # Why, for those of `refusals` that an admin's block or the proxy's list refused.
+    blocked: int = 0
+    unlisted: int = 0
     first_seen: str = ""
     last_seen: str = ""
 
@@ -110,8 +113,9 @@ def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> list[Cha
             INSERT INTO task_traffic
                 (task_id, user_id, source_type, job_name, path, destination, note, named_by,
                  read_first, count, composed, would_stop, checks, bytes_sent, bytes_received,
-                 refusals, other_keys, held, stopped, cleared, first_seen, last_seen)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 refusals, other_keys, held, stopped, cleared, blocked, unlisted,
+                 first_seen, last_seen)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (task_id, path, destination, COALESCE(note, '')) DO UPDATE SET
                 named_by = COALESCE(named_by, excluded.named_by),
                 read_first = CASE count WHEN 0 THEN excluded.read_first ELSE read_first END,
@@ -127,6 +131,8 @@ def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> list[Cha
                 held = held + excluded.held,
                 stopped = stopped + excluded.stopped,
                 cleared = cleared + excluded.cleared,
+                blocked = blocked + excluded.blocked,
+                unlisted = unlisted + excluded.unlisted,
                 last_seen = MAX(last_seen, excluded.last_seen)
             """,
             (
@@ -134,7 +140,7 @@ def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> list[Cha
                 row.named_by, json.dumps(row.read_first), row.count, row.composed, row.would_stop,
                 json.dumps(checks, sort_keys=True), row.bytes_sent, row.bytes_received,
                 row.refusals, row.other_keys, row.held, row.stopped, row.cleared,
-                row.first_seen, row.last_seen,
+                row.blocked, row.unlisted, row.first_seen, row.last_seen,
             ),
         )
         written = _stored(conn, task.id, row)

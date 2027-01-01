@@ -582,7 +582,8 @@ CREATE TABLE IF NOT EXISTS network_requests (
     user_id TEXT NOT NULL,
     host TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
-    created_via TEXT NOT NULL CHECK (created_via IN ('chat', 'web')),
+    -- 'admin' where nobody asked. Rebuilt by db._migrate_network_requests_admin.
+    created_via TEXT NOT NULL CHECK (created_via IN ('chat', 'web', 'admin')),
     task_id INTEGER,
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'approved', 'denied', 'withdrawn', 'revoked')),
@@ -594,6 +595,20 @@ CREATE TABLE IF NOT EXISTS network_requests (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_network_requests_pending
     ON network_requests(user_id, host) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_network_requests_status ON network_requests(status, created_at);
+
+-- The sites an admin allowed for everyone, or blocked for everyone or for one user
+-- (`rooms/site_rules.py`). One user's allow is not here: it is `egress_grants`,
+-- subject 'chat'. A block covers what is below the name and wins over everything.
+CREATE TABLE IF NOT EXISTS site_rules (
+    host TEXT NOT NULL,               -- a name without a port, or for a block an IP address
+    user_id TEXT NOT NULL DEFAULT '', -- '' for everyone
+    rule TEXT NOT NULL CHECK (rule IN ('allow', 'block')),
+    note TEXT NOT NULL DEFAULT '',    -- the admin's, for other admins
+    set_by TEXT NOT NULL,
+    set_at TEXT NOT NULL,             -- ISO-Z
+    PRIMARY KEY (host, user_id, rule),
+    CHECK (rule = 'block' OR user_id = '')
+);
 
 -- What a subject tried and could not do: things the owner may want to add.
 -- Grants nothing. Holds names a hostile page chose, so only its owner reads it.
@@ -2482,6 +2497,8 @@ CREATE TABLE IF NOT EXISTS task_traffic (
     held INTEGER NOT NULL DEFAULT 0,   -- URLs that failed a check: the user was asked
     stopped INTEGER NOT NULL DEFAULT 0, -- nobody could be asked
     cleared INTEGER NOT NULL DEFAULT 0, -- the classifier let it through
+    blocked INTEGER NOT NULL DEFAULT 0, -- of `refusals`: an admin blocked the site
+    unlisted INTEGER NOT NULL DEFAULT 0, -- of `refusals`: not on the task's list
     note TEXT,                         -- cut | incomplete
     first_seen TEXT NOT NULL,          -- ISO-Z
     last_seen TEXT NOT NULL
