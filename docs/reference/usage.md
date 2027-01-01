@@ -31,6 +31,7 @@ Rows are kept for `[scheduler] usage_retention_days`, 180 by default, much longe
 |---|---|
 | `task` | A task |
 | `sleep_cycle` | The nightly memory pass |
+| `traffic_review` | The [scheduled review](configuration/scheduler.md#traffic) of where tasks sent something |
 | `shared_blocks` | Making a shared briefing block |
 | `code_review` | The reviewer of the `code_review` skill |
 | `context_triage` | Choosing the earlier messages a task gets |

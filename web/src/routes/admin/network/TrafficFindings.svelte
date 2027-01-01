@@ -10,12 +10,16 @@
     type TrafficState,
   } from '$lib/api';
   import {
+    WHEN,
     evidenceOf,
     findingDestination,
+    happenedAgain,
     marksKnown,
     pathLabel,
+    placesOf,
     ruleLabel,
     taskPage,
+    transcriptPage,
   } from '$lib/admin/traffic';
   import { getCurrentUser } from '$lib/userContext';
   import {
@@ -35,7 +39,6 @@
     type KebabItem,
   } from '@minot/ui';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
-  import type { DateFormatOptions } from '@minot/ui/dateFormat';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
 
   interface Props {
@@ -54,27 +57,33 @@
   const REASON_MAX = 300;
   const TASKS_MAX = 20;
 
+  /** `closed` is how the details head who closed it and when. */
   const STATE: Record<
     TrafficState,
-    { label: string; variant: BadgeVariant; mark: string; meaning: string }
+    { label: string; variant: BadgeVariant; mark: string; meaning: string; closed: string }
   > = {
-    open: { label: 'Open', variant: 'warn', mark: '', meaning: 'No admin has judged it yet' },
+    open: {
+      label: 'Open',
+      variant: 'warn',
+      mark: '',
+      meaning: 'It waits for an admin',
+      closed: 'Marked as a problem before',
+    },
     real: {
       label: 'Problem',
       variant: 'danger',
       mark: 'Mark as a problem',
       meaning: 'An admin found that this should not have been sent',
+      closed: 'Marked as a problem',
     },
     expected: {
       label: 'Expected',
       variant: 'neutral',
       mark: 'Mark as expected',
       meaning: 'An admin found that this was meant to happen',
+      closed: 'Marked as expected',
     },
   };
-
-  /** To the minute: the seconds of a finding say nothing, and made the line wrap. */
-  const WHEN: DateFormatOptions = { dateStyle: 'medium', timeStyle: 'short' };
 
   const identity = getCurrentUser();
 
@@ -112,7 +121,7 @@
   /** What a mark does to the next hit, which differs by rule. */
   function consequence({ finding, state }: { finding: TrafficFinding; state: Closing }): string {
     if (state === 'real')
-      return 'For something that should not have been sent. The finding stays in the list, and if it happens again, it is added to this one.';
+      return 'For something that should not have been sent. The finding stays in the list, and opens again if it happens again.';
     if (marksKnown(finding))
       return 'For something the task was meant to do. Sending there again does not open a finding for this user.';
     return 'For something the task was meant to do. If it happens again, a new finding opens.';
@@ -171,7 +180,7 @@
       key: 'state',
       label: 'State',
       value: (f) => STATE[f.state].label,
-      width: '6.5rem',
+      width: '8rem',
       cardHidden: true,
     },
     {
@@ -202,9 +211,18 @@
 </script>
 
 {#snippet stateBadge(finding: TrafficFinding)}
-  <Badge size="sm" variant={STATE[finding.state].variant} title={STATE[finding.state].meaning}
-    >{STATE[finding.state].label}</Badge
-  >
+  <span class="badges">
+    <Badge size="sm" variant={STATE[finding.state].variant} title={STATE[finding.state].meaning}
+      >{STATE[finding.state].label}</Badge
+    >
+    {#if happenedAgain(finding)}
+      <Badge
+        size="sm"
+        variant="danger"
+        title="An admin marked it as a problem, and it happened again">Again</Badge
+      >
+    {/if}
+  </span>
 {/snippet}
 
 {#snippet cell(finding: TrafficFinding, col: DataTableColumn<TrafficFinding>)}
@@ -268,17 +286,48 @@
       <dt>Last</dt>
       <dd><Timestamp value={finding.last_seen} format="datetime" options={WHEN} /></dd>
     </div>
+    {#if finding.destinations.length}
+      {@const places = placesOf(finding)}
+      <div class="wide">
+        <dt>Destinations</dt>
+        {#each places.listed as place, n (n)}<dd>{place}</dd>{/each}
+        {#if places.more}<dd class="muted">and {places.more.toLocaleString()} more</dd>{/if}
+      </div>
+    {/if}
     <div class="wide">
       <dt>{finding.task_ids.length === 1 ? 'Task' : 'Tasks, the newest first'}</dt>
       <dd class="tasks">
         {#each finding.task_ids as id (id)}
-          <a class="num" href={taskPage(id, 'network')} aria-label="Task {id}">#{id}</a>
+          <span class="task">
+            <a class="num" href={taskPage(id, 'network')} aria-label="Task {id}">#{id}</a>
+            {#if finding.transcripts.includes(id)}
+              <a href={transcriptPage(finding.id, id)} aria-label="Transcript of task {id}"
+                >Transcript</a
+              >
+            {/if}
+          </span>
         {/each}
       </dd>
+      {#if !finding.transcripts.length}
+        <dd class="muted">No transcript was kept.</dd>
+      {/if}
     </div>
+    {#if finding.comment}
+      <!-- Under its own label and never among the figures: a number in it is the model's. -->
+      <div class="wide comment">
+        <dt>Comment by the model</dt>
+        <dd>
+          {finding.comment.text}
+          <p class="caption">
+            {#if finding.comment.model}{finding.comment.model},{/if}
+            <Timestamp value={finding.comment.at} options={{ dateStyle: 'medium' }} />
+          </p>
+        </dd>
+      </div>
+    {/if}
     {#if finding.closed_at}
       <div class="wide">
-        <dt>{finding.state === 'real' ? 'Marked as a problem' : 'Marked as expected'}</dt>
+        <dt>{STATE[finding.state].closed}</dt>
         <dd>
           {#if finding.closed_by}{finding.closed_by.display_name},{/if}
           <Timestamp value={finding.closed_at} format="datetime" options={WHEN} />
@@ -381,6 +430,11 @@
     align-items: center;
     gap: var(--space-1) var(--space-2);
   }
+  .badges {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
   .destination {
     overflow-wrap: anywhere;
   }
@@ -393,13 +447,20 @@
   .wide {
     flex-basis: 100%;
   }
+  .comment {
+    max-width: 70ch;
+  }
   .no-wide {
     display: none;
   }
   .tasks {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-1) var(--space-3);
+    gap: var(--space-1) var(--space-4);
+  }
+  .task {
+    display: inline-flex;
+    gap: var(--space-2);
   }
   .subject {
     margin-bottom: var(--space-3);

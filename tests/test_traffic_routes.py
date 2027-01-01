@@ -14,7 +14,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from istota import db
-from istota.outbound import report, store
+from istota.outbound import evidence, report, store
 from istota.outbound.paths import NOT_COVERED, PATHS
 from istota.outbound.rules import Hit
 from istota.webui import traffic_routes
@@ -86,7 +86,8 @@ def _destinations(view):
 class TestWhoMayCallWhat:
     def test_these_are_all_the_routes(self):
         assert {(method, route.path) for route in traffic_routes.router.routes for method in route.methods} == {
-            ("GET", "/admin/traffic"), ("POST", "/admin/traffic/findings/{finding_id}")}
+            ("GET", "/admin/traffic"), ("POST", "/admin/traffic/findings/{finding_id}"),
+            ("GET", "/admin/traffic/findings/{finding_id}/transcript")}
 
     @pytest.mark.parametrize("who,status", [("alice", 403), (None, 401)])
     async def test_nobody_but_an_admin(self, app, config, sign_in, record, find, who, status):  # noqa: F811
@@ -144,6 +145,11 @@ class TestTheRows:
         assert (newest["task_id"], newest["user"], newest["job_name"], newest["path"]) == (
             2, BOB, "nightly", "shell")
         assert (older["read_first"], older["named_by"]) == (["WebFetch"], "content")
+
+    async def test_it_says_whether_admins_are_notified(self, carol, config):  # noqa: F811
+        assert (await _read(carol))["notify"] is True
+        config.traffic.notify = False
+        assert (await _read(carol))["notify"] is False
 
     async def test_a_size_nobody_counted_is_null(self, carol, record):  # noqa: F811
         record(1, "skill", "calendar.example")
@@ -276,7 +282,7 @@ class TestTheFindings:
         assert closed == {
             "id": expected, "rule": "unasked_send", "user": ALICE, "path": "shell",
             "destination": "e.example", "task_ids": [7], "hits": 1, "evidence": {"count": 2},
-            "state": "expected", "reason": "Backup",
+            "state": "expected", "reason": "Backup", "transcripts": [], "comment": None, "destinations": [],
             "closed_by": {"user_id": "dana", "display_name": "Dana"}, "closed_at": closed["closed_at"],
             "first_seen": closed["first_seen"], "last_seen": closed["last_seen"],
         }
@@ -302,6 +308,78 @@ class TestTheFindings:
         assert "canary" not in caplog.text and DROP not in caplog.text
         opened = (await _set(carol, finding_id, "open")).json()["finding"]
         assert (opened["state"], opened["reason"], opened["closed_by"]) == ("open", None, None)
+
+    @pytest.mark.parametrize("state", ["expected", "real"])
+    async def test_closing_takes_the_notification_from_every_admin(self, carol, config, find, state):  # noqa: F811
+        from istota.notifications.resolvers import traffic_finding
+
+        finding_id, other = find(), find("other.example")
+        with db.get_db(config.db_path) as conn:
+            traffic_finding.tell(conn, config, "alice", [finding_id, other])
+        await _set(carol, finding_id, state)
+
+        def told():
+            with db.get_db(config.db_path) as conn:
+                return [tuple(row) for row in conn.execute(
+                    "SELECT user_id, object_id, state FROM notifications "
+                    "WHERE source = 'traffic_finding' ORDER BY user_id, id")]
+
+        expected = [
+            (admin, str(found), "open" if found == other else "resolved")
+            for admin in ("carol", "dana") for found in (finding_id, other)]
+        assert told() == expected
+        await _set(carol, finding_id, "open")
+        assert told() == expected, "an admin who opens one again needs no notification of it"
+
+    async def test_marking_as_expected_deletes_the_transcript_unless_another_keeps_it(
+        self, carol, config, find,  # noqa: F811
+    ):
+        from istota.outbound import evidence
+
+        folder = evidence.root(config) / "alice"
+        folder.mkdir(parents=True)
+        with db.get_db(config.db_path) as conn:
+            conn.execute("INSERT INTO tasks (id, prompt, user_id, source_type, status) "
+                         "VALUES (7, 'p', 'alice', 'web', 'completed')")
+            conn.execute(
+                "INSERT INTO traffic_evidence (task_id, user_id, attempt, format, source, file, "
+                "bytes, created_at) VALUES (7, 'alice', 1, 'native', 's', 'task-7-1-1.jsonl', 3, 't')")
+        copy = folder / "task-7-1-1.jsonl"
+        copy.write_text("{}\n")
+        first, second = find(), find("other.example")
+        for finding_id, state, there in (
+            (first, "expected", True), (second, "real", True), (second, "open", True),
+            (second, "expected", False),
+        ):
+            assert (await _set(carol, finding_id, state)).status_code == 200
+            assert copy.exists() is there, state
+        with db.get_db(config.db_path) as conn:
+            assert evidence.copies(conn) == []
+
+    async def test_which_of_its_tasks_have_a_transcript(self, carol, config, find):  # noqa: F811
+        first, second = find(), find("other.example")
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE traffic_findings SET task_ids = '[9, 8, 7]' WHERE id = ?", (first,))
+            for task_id, attempt in ((8, 1), (9, 1), (9, 2)):
+                conn.execute(
+                    "INSERT INTO traffic_evidence (task_id, user_id, attempt, format, source, file, bytes, "
+                    "created_at) VALUES (?1, 'alice', ?2, 'native', ?2, ?1 || ?2, 1, 'now')", (task_id, attempt))
+        found = {finding["id"]: finding["transcripts"] for finding in (await _read(carol))["findings"]}
+        assert found == {first: [9, 8], second: []}
+        assert (await _set(carol, first, "real")).json()["finding"]["transcripts"] == [9, 8]
+
+    async def test_a_store_with_no_room_for_another_transcript(self, carol, monkeypatch):  # noqa: F811
+        assert (await _read(carol))["evidence_full"] is False
+        monkeypatch.setattr(evidence, "MAX_TOTAL_BYTES", 0)
+        assert (await _read(carol))["evidence_full"] is True
+
+    async def test_one_that_happened_again_says_who_closed_it(self, carol, find):  # noqa: F811
+        finding_id = find(state="real", reason="Not ours")
+        find()
+        [finding] = (await _read(carol))["findings"]
+        assert (finding["id"], finding["state"], finding["hits"]) == (finding_id, "open", 2)
+        assert (finding["closed_by"]["user_id"], finding["reason"]) == ("dana", "Not ours")
+        assert finding["closed_at"]
 
     async def test_the_second_answer_is_a_409_with_the_first(self, carol, config, find):  # noqa: F811
         finding_id = find(state="real", reason="Not ours")
@@ -337,3 +415,79 @@ class TestTheFindings:
         assert (response.status_code, response.json()["field"]) == (400, field)
         assert "canary" not in response.text
         assert _stored(config, finding_id).state == "open"
+
+
+@pytest.fixture
+def review(config):  # noqa: F811
+    """Stores a review, by default a finished one that said ``comments``."""
+    def _review(comments=None, *, days=0.0, failure=None, model="model-1", finish=True, **figures):
+        created = db.iso_utc_days_ago(days)
+        with db.get_db(config.db_path) as conn:
+            last = store.last_review(conn)
+            review_id = store.start_review(
+                conn, period_from=db.iso_utc_days_ago(days + 7), period_to=created, figures=figures,
+                now=created, after=last.id if last else None)
+            if failure:
+                store.fail_review(conn, review_id, failure, model=model)
+            elif finish:
+                store.finish_review(conn, review_id, comments=comments or {}, dropped=0, model=model)
+        return review_id
+    return _review
+
+
+class TestTheReview:
+    async def test_none_and_whether_it_is_on(self, carol, config):  # noqa: F811
+        view = await _read(carol)
+        assert (view["review"], view["reviews"]) == (False, [])
+        config.traffic.review = True
+        assert (await _read(carol))["review"] is True
+
+    async def test_the_newest_first_with_its_figures_and_no_comment(self, carol, find, review):  # noqa: F811
+        finding_id = find()
+        for days in range(14, 1, -1):
+            review(days=days)
+        newest = review({finding_id: "canary-comment"}, tasks=3, stopped=["mail"])
+        view = await _read(carol)
+        assert len(view["reviews"]) == 12
+        first = view["reviews"][0]
+        assert first == {
+            "id": newest, "state": "done", "failure": None, "period_from": first["period_from"],
+            "period_to": first["created_at"], "figures": {"tasks": 3, "stopped": ["mail"]},
+            "comments": 1, "created_at": first["created_at"]}
+        assert "canary" not in json.dumps(view["reviews"])
+
+    @pytest.mark.parametrize("stored,state,failure", [
+        ({"failure": "unreadable"}, "failed", "unreadable"),
+        ({"finish": False}, "running", None),
+        ({"finish": False, "days": 1 / 24}, "failed", None),
+    ], ids=["failed", "running", "its process died"])
+    async def test_one_that_did_not_finish(self, carol, review, stored, state, failure):  # noqa: F811
+        review(**stored)
+        [found] = (await _read(carol))["reviews"]
+        assert (found["state"], found["failure"]) == (state, failure)
+
+    async def test_a_finding_has_the_newest_comment(self, carol, find, review):  # noqa: F811
+        first, second, third = find(), find("b.example"), find("c.example")
+        review({first: "Old", second: "Kept"}, days=8, model="model-0")
+        review({first: "New"})
+        found = {finding["id"]: finding["comment"] for finding in (await _read(carol))["findings"]}
+        assert (found[first]["text"], found[first]["model"]) == ("New", "model-1")
+        assert (found[second]["text"], found[second]["model"]) == ("Kept", "model-0")
+        assert found[first]["at"] > found[second]["at"]
+        assert found[third] is None
+        assert (await _set(carol, first, "real")).json()["finding"]["comment"] == found[first]
+
+    async def test_a_finding_of_the_review_names_the_places(self, carol, config, record):  # noqa: F811
+        record(1, "shell", "b\u200b.example")
+        record(2, "mail", "a@desk.example")
+        record(3, "shell", "b\u200b.example")
+        record(4, "shell", "not-hers.example", user="bob")
+        with db.get_db(config.db_path) as conn:
+            for path, destination in (("*", "*"), ("shell", DROP)):
+                store.add_hit(
+                    conn, "alice", 1, Hit("review", path, destination, {"rows": [1, 2, 3, 4, 99], "count": 2}),
+                    db.iso_utc_now())
+        one, several = (await _read(carol))["findings"]
+        assert several["destinations"] == ["a@desk.example", "b\\u{200b}.example"]
+        assert one["destinations"] == []
+        assert several["evidence"] == one["evidence"] == {"count": 2}

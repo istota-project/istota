@@ -10,6 +10,8 @@ import os
 import smtplib
 import sqlite3
 import sys
+from contextlib import closing
+from dataclasses import asdict
 from pathlib import Path
 from typing import NoReturn
 
@@ -19,7 +21,7 @@ from . import user_profiles
 from .build_info import version_label
 from istota.sandbox.user_scope import is_scopable_user_id
 from .config import load_config
-from .lib.sqlite_util import is_locked_error
+from .lib.sqlite_util import connect_read_only, is_locked_error
 from .mail.ownership import user_id_refusal
 from .logging_setup import setup_logging
 from .storage import (
@@ -4884,6 +4886,40 @@ def cmd_memory_purge_program_output(args) -> int:
     return 0
 
 
+def _path_and_bytes(text: str) -> tuple[str, int]:
+    """One ``--limit`` or ``--allowance`` of `istota traffic try-limits`."""
+    path, _, value = text.partition("=")
+    try:
+        return path, int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not PATH=BYTES") from None
+
+
+def cmd_traffic(args) -> int:
+    """What other limits would have found in the record of traffic (#1638). Writes nothing."""
+    from .outbound import trial
+
+    try:
+        limits = trial.limits_with(
+            limit=dict(args.limit), allowance=dict(args.allowance),
+            refusals=args.refusals, hosts=args.hosts,
+        )
+    except trial.ValueRefused as exc:
+        print(f"istota traffic try-limits: {exc}", file=sys.stderr)
+        return 2
+    config = load_config(Path(args.config) if args.config else None)
+    if not config.db_path.exists():
+        print("Error: DB not found; run `istota init` first", file=sys.stderr)
+        return 1
+    with closing(connect_read_only(config.db_path)) as conn:
+        found = trial.run(conn, limits)
+    if args.json:
+        print(json.dumps(asdict(found), indent=2))
+    else:
+        print("\n".join(trial.describe(found)))
+    return 0
+
+
 def cmd_memory_compact(args) -> int:
     """Report the dead space of the database that holds the memory index; give it back with --apply."""
     from istota.memory import compact
@@ -6878,6 +6914,25 @@ def build_parser() -> argparse.ArgumentParser:
     egress_revoke.add_argument("user")
     egress_revoke.add_argument("subject")
     egress_revoke.add_argument("entry", help="A stored entry, as `istota egress list --json` shows it")
+    traffic_parser = subparsers.add_parser(
+        "traffic", help="The record of where tasks sent something", allow_abbrev=False,
+    )
+    traffic_subparsers = traffic_parser.add_subparsers(dest="traffic_action", required=True)
+    try_limits = traffic_subparsers.add_parser(
+        "try-limits", allow_abbrev=False,
+        help="What other limits would have found in the stored rows. Changes nothing",
+    )
+    try_limits.add_argument(
+        "--limit", metavar="PATH=BYTES", type=_path_and_bytes, action="append", default=[],
+        help="A send to a site nobody asked for is found from this size on. Repeatable",
+    )
+    try_limits.add_argument(
+        "--allowance", metavar="PATH=BYTES", type=_path_and_bytes, action="append", default=[],
+        help="What does not count for each contact, such as a handshake. Repeatable",
+    )
+    try_limits.add_argument("--refusals", type=int, metavar="N", help="Refusals within six minutes")
+    try_limits.add_argument("--hosts", type=int, metavar="N", help="The different hosts among them")
+    try_limits.add_argument("--json", action="store_true", help="Everything, as JSON")
     auth_parser = subparsers.add_parser("auth", help="Web login identities", allow_abbrev=False)
     auth_subparsers = auth_parser.add_subparsers(dest="auth_action", required=True)
     auth_subparsers.add_parser("list", help="List web identities and profile status", allow_abbrev=False)
@@ -7529,6 +7584,7 @@ def _main():
         "secret": cmd_secret,
         "auth": cmd_auth,
         "egress": cmd_egress,
+        "traffic": cmd_traffic,
         "web": cmd_web,
         "email": cmd_email,
         "repl": cmd_repl,

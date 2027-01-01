@@ -199,7 +199,11 @@ src/istota/
 │   ├── origin.py         # Who named a destination (user, content, model), and whether a URL was given or composed
 │   ├── url_checks.py     # The fixed checks on composed URLs and typed text; they count and refuse nothing
 │   ├── rules.py          # The four rules that turn rows into findings, as pure functions
-│   ├── store.py          # `task_traffic` and `traffic_findings`: write, close and reopen, prune
+│   ├── store.py          # `task_traffic`, `traffic_findings` and `traffic_reviews`: write, close and reopen, which tasks a finding keeps, prune
+│   ├── evidence.py       # The transcripts that findings keep, in `traffic-evidence/` beside the database: copy, limits, delete → maintenance.md
+│   ├── transcript.py     # Reading one of them, from both brains, and what another admin may see of it → sandbox.md
+│   ├── trial.py          # Other limits tried over the stored rows and findings; `istota traffic try-limits`, writes nothing
+│   ├── review.py         # The scheduled review by a model (`[traffic] review`): figures, prompt, what counts of the answer → sandbox.md
 │   ├── report.py         # What Admin > Network access reads of them, grouped in SQL → web-ui.md
 │   ├── paths.py          # The ways out that ask, what each can count, and the ways nothing asks about
 │   └── lookups.py        # The audit hook that asks about each host a skill command looks up → skills.md
@@ -261,7 +265,7 @@ src/istota/
 │   ├── i18n_routes.py    # Admin › Languages: each language's translations, with edit, review, reject and translate again → i18n.md
 │   ├── egress_routes.py  # A subject's network access for the job and assignment pages: a user's own approvals and refusals → sandbox.md
 │   ├── network_request_routes.py  # Network access for a user's own chats: the user's card in Settings, Credentials, and Admin › Network access → web-ui.md, sandbox.md
-│   ├── traffic_routes.py # Admin › Network access, Traffic: where tasks sent something, and an admin's answer to a finding → web-ui.md
+│   ├── traffic_routes.py # Admin › Network access, Traffic: where tasks sent something, an admin's answer to a finding, its transcript and the model review → web-ui.md
 │   ├── job_routes.py     # Settings, Scheduled jobs: a user's own jobs, the file merged with the table, and the writes → sandbox.md
 │   ├── assignment_routes.py  # Settings, Assignments: a user's own assignments, read and steered → assignments.md
 │   ├── alias_routes.py   # Settings, Email, Aliases: a user's own alias addresses and the mail filed under them, and the bell's link to one → web-ui.md

@@ -189,8 +189,10 @@ def open_regular(
         os.close(dir_fd)
 
 
-def open_or_create_dirs(root: Path, parts: list[str] | tuple[str, ...]) -> int:
-    """``open_dir`` that creates missing components, mode 0755.
+def open_or_create_dirs(
+    root: Path, parts: list[str] | tuple[str, ...], *, mode: int = 0o755,
+) -> int:
+    """``open_dir`` that creates missing components with ``mode``.
 
     ``root`` is created with its parents if missing, following links, as the
     anchor always is. The caller owns the returned descriptor. ``ValueError``
@@ -203,7 +205,7 @@ def open_or_create_dirs(root: Path, parts: list[str] | tuple[str, ...]) -> int:
     try:
         for part in parts:
             try:
-                os.mkdir(part, 0o755, dir_fd=fd)
+                os.mkdir(part, mode, dir_fd=fd)
             except FileExistsError:
                 pass
             nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)

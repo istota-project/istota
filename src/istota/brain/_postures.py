@@ -86,6 +86,15 @@ REGISTRY: tuple[TaskPosture, ...] = (
         ),
     ),
     TaskPosture(
+        name="traffic_review",
+        posture=POSTURE_SKIP,
+        call_site="istota.outbound.review:run_due -> istota.memory.sleep_cycle:_run_sleep_cycle_brain",
+        notes=(
+            "The scheduled review of where tasks sent something. Non-essential — waits "
+            "while the primary is degraded, without recording a failure. Implemented."
+        ),
+    ),
+    TaskPosture(
         name="shared_block_synthesis",
         posture=POSTURE_SKIP,
         call_site="istota.briefings.shared_blocks:_run_section_brain / scheduler._generate_shared_block",

@@ -2057,7 +2057,10 @@
     "see-what-is-not-recorded",
     "check-that-it-worked",
     "related",
-    "take-a-share-back"
+    "take-a-share-back",
+    "try-another-limit",
+    "turn-the-notifications-off",
+    "have-a-model-review-the-record"
   ],
   "/how-to/operate/review-translations/": [
     "offer-a-language",
@@ -2523,7 +2526,8 @@
     "migrations-into-the-stack",
     "used-by",
     "local-models",
-    "aliases"
+    "aliases",
+    "the-record-of-traffic"
   ],
   "/reference/command-line/": [],
   "/reference/commands/": [
@@ -2632,7 +2636,8 @@
     "briefings",
     "briefingsshared_blocks",
     "default_briefings",
-    "used-by"
+    "used-by",
+    "traffic"
   ],
   "/reference/configuration/security/": [
     "security",

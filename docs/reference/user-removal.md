@@ -46,6 +46,7 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Istota's own calendar | The user's events in it |
 | Location sharing | It stops. A position already posted in a room stays in its message |
 | Working files | The user's temporary task folders, after a running task has stopped |
+| Kept transcripts | The ones behind [findings](sandbox.md#findings) about the user's tasks |
 | Others | Scheduled jobs in the database (`CRON.md` is with the files), notifications, profile pictures |
 
 | Left in place | |

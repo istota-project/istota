@@ -615,3 +615,39 @@ class TestTheCliIsHeldToItsEndpoint:
         # Not told of its proxy it finds no model, so the proxy is what carried the two.
         case = found["not told"]
         assert not case["success"] and case["requests"] == 0, case
+
+
+class TestTheTranscriptThatAFindingKeeps:
+    """`outbound.evidence` looks for the CLI's own file and `outbound.transcript` reads it.
+    The CLI decides where that file is, what a line looks like and how long one may be."""
+
+    def test_it_is_where_keep_looks_and_has_the_longest_result_whole(self, istota_image):
+        result = run_in(
+            istota_image,
+            ["-c", "setpriv --reuid=10001 --regid=10001 --clear-groups -- "
+                   f"python3 {MOUNT}/cli_transcript_run.py"],
+            env={"HARNESS_BUILTINS": "WebSearch", "HARNESS_STRACE": "0", "HARNESS_STEER": "call",
+                 "PYTHONPATH": TESTBED_MOUNT},
+            volumes=[(HERE, MOUNT, "ro"), (REPO / "testbed", f"{TESTBED_MOUNT}/testbed", "ro")],
+            docker_args=["--network", "none", *_BWRAP_GRANT])
+        ran, copies = map(json.loads, assert_ok(result, "the transcript driver").strip().splitlines()[-2:])
+        assert ran["stop_reason"] == "completed", ran["result_text"]
+        # As on the stack, where the CLI is in a network namespace of its own.
+        assert ran["networks"]["cli"] != ran["networks"]["daemon"], ran["networks"]
+        [copy] = copies
+        assert (copy["format"], copy["left_out"]) == ("claude_code", 0)
+        entries = copy["entries"]
+        # Neither the prompt nor a line the reader does not know.
+        assert sorted((entry["kind"], entry["tool"]) for entry in entries) == [
+            ("call", "Bash"), ("call", "Read"), ("model", ""), ("result", "Bash"), ("result", "Read"),
+            ("steer", "")], entries
+        assert [entry["text"] for entry in entries if entry["kind"] == "steer"] == [ran["note"]]
+        assert entries[-1]["text"] == ran["answers"][1]
+
+        [sent] = [
+            block["content"] for message in ran["turns"][1]["messages"]
+            if isinstance(message["content"], list) for block in message["content"]
+            if block.get("tool_use_id") == "toolu_read"]
+        [read] = [entry["text"] for entry in entries if (entry["kind"], entry["tool"]) == ("result", "Read")]
+        assert read == "\n".join(block["text"] for block in sent)
+        assert len(read) >= 45_000, "the result is too short to say anything of the CLI's own limit"

@@ -33,6 +33,7 @@ _CATEGORY_LABELS = {
     "room_offer": "Rooms offered to your group",
     "network_request": "Network access requests",
     "network_request_answer": "Network access decisions",
+    "traffic_finding": "Network access findings",
 }
 
 

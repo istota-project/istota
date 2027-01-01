@@ -62,9 +62,11 @@ The exception is a site for which you stored a credential and gave the task acce
 
 ## Looking afterwards
 
-The rules above decide where a task may send. Where one may send anywhere, nobody would notice a leak. So Istota writes down which hosts a task contacted, and whom it wrote to and shared with, who named each of them, and how much went. Four fixed rules look for the odd send, and an administrator [reads the result](../how-to/operate/review-task-traffic.md). Paths, queries and contents are not written down, since the record would then be a second copy of what it is there to protect.
+The rules above decide where a task may send. Where one may send anywhere, nobody would notice a leak. So Istota writes down which hosts a task contacted, and whom it wrote to and shared with, who named each of them, and how much went. Four fixed rules look for the odd send, and the administrators are notified and [read the result](../how-to/operate/review-task-traffic.md). Paths, queries and contents are not written down, since the record would then be a second copy of what it is there to protect.
 
-**This finds things afterwards and stops nothing.** It also sees less than it may seem to:
+An operator can also have a model look at the record every few days, for a pattern over several tasks. It can add a finding and comment on one. It cannot close any, because what it reads was partly written by others: a host can be named like an instruction to ignore it. So a hostile name can at most keep the model from saying something, and never take away what a rule found.
+
+**This finds things afterwards and stops nothing.** The notification comes when the task ends, after the data has gone. The record also sees less than it may seem to:
 
 - What programs send is encrypted. The record has the host and the amount, and no single requests. Many small connections to a host also hide a large one, because each is allowed some overhead.
 - A leak to a site that you named looks like ordinary use, and so does one to a stranger's account on a site that you use. The exception is a request that carries somebody else's key through the credential broker.

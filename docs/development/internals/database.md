@@ -260,11 +260,13 @@ The `task_usage_models` foreign key is there for the reader only. Istota never s
 | Table | Purpose |
 |---|---|
 | `task_traffic` | Where a task sent something: one row per task, path and destination, with counts and byte totals that every attempt adds to. The byte columns are NULL where the path cannot count, never 0. A destination of `*` stands for more than one, and `note` says why: `cut` past 200 destinations, `incomplete` when the record has gaps |
-| `traffic_findings` | What a fixed rule found in those rows, with the numbers it looked at, and whether an admin closed it as expected or real |
+| `traffic_findings` | What a fixed rule found in those rows, with the numbers it looked at, and whether an admin closed it as expected or real. An open one with a `closed_at` was closed as real and happened again |
+| `traffic_evidence` | A transcript that a finding keeps: the task, the attempt, the brain, and the name and size of the copy in `traffic-evidence/<user>/` beside the database. Written and deleted by `outbound/evidence.py`. Backups hold the row and not the file, and the clean-up deletes a row that has none |
+| `traffic_reviews` | A [scheduled review](egress.md#the-record-of-traffic) of the other two: its period, the figures that code computed, the model's comments by finding, and how many entries of its answer did not count. Written as `failed` before the model is asked. With no `failure` such a row is still running, or its process died |
 
 On the path `share`, `destination` is who received something, in lower case, as `outbound/recipients.py` spells it: a mail address as it is, `user/<id>`, `group/<id>`, `cloud/<account>@<server>`, `room/<token>`, `space/<id>`, `domain/<domain>`, `topic/<name>`, `public` for everybody or everybody with the link, and `unnamed`. No host and no mail address holds a slash, so these cannot be taken for one. An address has no prefix, which makes one that the user named for a mail known for a share too.
 
-`outbound/store.py` owns both. Like `task_usage` they have no foreign key to `tasks`, name their user themselves and store ISO-Z times. They are pruned at `traffic_retention_days` (90), except findings that are still open. A row holds no path, query, subject or body. What writes and reads them: [Network access](egress.md#the-record-of-traffic).
+`outbound/store.py` owns all but `traffic_evidence`. Like `task_usage` the first two have no foreign key to `tasks`, name their user themselves and store ISO-Z times. They are pruned at `traffic_retention_days` (90), except findings that are still open. Reviews are pruned by their own age, and whatever deletes a finding takes the comments about it out of them, because the number of the last finding is given to the next one. `kept_tasks` works out from `task_ids` which tasks `cleanup_old_tasks` leaves: those of an open or real finding, until that many days after they ended. So a `tasks` row can be older than `task_retention_days`, and a reader that takes a row's presence for its age adds `db.within_retention_sql`. A row holds no path, query, subject or body. What writes and reads them: [Network access](egress.md#the-record-of-traffic).
 
 See [token usage and cost](../../reference/usage.md) for what is recorded and how it is read back.
 
@@ -385,7 +387,7 @@ is_task_cancelled(conn, task_id)                              # reads cancel_req
 ### Conversation history
 
 ```python
-get_conversation_history(conn, token, exclude_task_id=None, limit=10)
+get_conversation_history(conn, token, exclude_task_id=None, limit=10, retention_days=None)
 # Returns: list[ConversationMessage(id, prompt, result, created_at, actions_taken, source_type, user_id, ...)]
 ```
 
@@ -396,7 +398,7 @@ A running task is stopped by setting `tasks.cancel_requested = 1` (`!stop`, the 
 ```python
 expire_stale_confirmations(conn, timeout_minutes)  # -> list of expired tasks
 fail_ancient_pending_tasks(conn, fail_hours)        # -> list of failed tasks
-cleanup_old_tasks(conn, retention_days)             # -> count deleted
+cleanup_old_tasks(conn, retention_days, *, traffic_retention_days=90)  # -> count deleted
 prune_old_usage(conn, retention_days)               # -> count deleted (children first)
 ```
 

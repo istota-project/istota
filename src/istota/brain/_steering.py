@@ -33,6 +33,12 @@ def frame_steer(text: str) -> str:
     return STEER_FRAME.format(text=text)
 
 
+def is_steer_frame(text: str) -> bool:
+    """Whether a user turn holds a note. Anywhere in it, since the CLI can put several
+    messages in one turn."""
+    return STEER_FRAME.partition("{text}")[0].rstrip() in text
+
+
 def note_excerpt(text: str) -> str:
     """A note as the turn holds it, live and from the trace alike.
 

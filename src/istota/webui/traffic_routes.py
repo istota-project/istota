@@ -1,16 +1,19 @@
-"""Admin > Network access, Traffic: where tasks sent something, and what an admin makes
-of a finding.
+"""Admin > Network access, Traffic: where tasks sent something, what an admin makes of a
+finding, the transcript it kept, and what the scheduled review says.
 
 Admins see whose task it was and where it sent, in an incognito room too. A refusal and
 a log line name neither a destination nor a reason. A destination and a job's name are
-answered with undrawn characters spelled out, since a task chose them.
+answered with undrawn characters spelled out, since a task chose them. So is what a
+transcript holds, and who may read one is the admin task page's rule.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sqlite3
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -19,8 +22,11 @@ from fastapi.responses import JSONResponse
 
 from istota import db
 from istota.groups.policy import user_label
-from istota.lib.visible_text import visible_line
-from istota.outbound import report, store
+from istota.groups.rooms import task_readable_by
+from istota.lib.date_parse import iso_utc
+from istota.lib.visible_text import visible_line, visible_text
+from istota.notifications.resolvers import traffic_finding
+from istota.outbound import evidence, report, store, transcript
 from istota.outbound.paths import PATHS
 from istota.webui.router_stubs import require_auth, verify_origin
 from istota.webui.settings_http import (
@@ -76,8 +82,13 @@ async def admin_traffic(request: Request, _admin: dict = Depends(require_admin))
                 _name(config, item)
         for item in view["paths"]["incomplete"]:
             _name(config, item)
+        view_of = _finding_views(conn, config)
         return {
-            "findings": [_finding(config, finding) for finding in store.list_findings(conn)],
+            "notify": config.traffic.notify,
+            "evidence_full": evidence.is_full(config),
+            "findings": [view_of(finding) for finding in store.list_findings(conn)],
+            "review": config.traffic.review,
+            "reviews": [_review(review) for review in store.list_reviews(conn)],
             "users": users, **view,
         }
 
@@ -112,11 +123,36 @@ def _name(config, item: dict) -> None:
             item[name] = visible_line(item[name])
 
 
-def _finding(config, finding: store.Finding) -> dict:
-    view = asdict(finding)
-    _name(config, view)
-    view["closed_by"] = user_label(config, finding.closed_by) if finding.closed_by else None
-    return view
+def _finding_views(
+    conn: sqlite3.Connection, config, listed: Iterable[int] | None = None,
+) -> Callable[[store.Finding], dict]:
+    """A finding as the page gets it. ``listed`` bounds the tasks that are looked up."""
+    copied = {copy.task_id for copy in evidence.copies(conn, listed)}
+    comments = store.latest_comments(conn)
+
+    def view_of(finding: store.Finding) -> dict:
+        view = asdict(finding)
+        view["transcripts"] = [task_id for task_id in finding.task_ids if task_id in copied]
+        view["comment"] = comments.get(finding.id)
+        # Ids mean nothing to a reader, so the places stand in for them.
+        row_ids = view["evidence"].pop("rows", [])
+        view["destinations"] = [
+            visible_line(name) for name in store.destinations_of(conn, finding.user_id, row_ids)
+        ] if finding.destination == store.ANY else []
+        _name(config, view)
+        view["closed_by"] = user_label(config, finding.closed_by) if finding.closed_by else None
+        return view
+
+    return view_of
+
+
+def _review(review: store.Review) -> dict:
+    """Its comments are with the findings they are about, and only counted here."""
+    return {
+        "id": review.id, "state": "running" if store.is_running(review) else review.state,
+        "failure": review.failure, "period_from": review.period_from, "period_to": review.period_to,
+        "figures": review.figures, "comments": len(review.comments), "created_at": review.created_at,
+    }
 
 
 @router.post("/admin/traffic/findings/{finding_id}")
@@ -139,14 +175,23 @@ async def admin_traffic_finding(
             "reason")
 
     def work(conn):
-        return store.set_state(conn, parsed, state, admin=admin["username"], reason=reason)
+        decision = store.set_state(conn, parsed, state, admin=admin["username"], reason=reason)
+        if decision.done and state != store.OPEN:
+            traffic_finding.close(conn, parsed, by="web")
+        gone = []
+        if decision.done and state == store.EXPECTED and decision.finding is not None:
+            gone = evidence.drop_rows(conn, config, decision.finding.task_ids)
+        found = decision.finding
+        view = _finding_views(conn, config, found.task_ids)(found) if found is not None else None
+        return decision, gone, view
 
-    decision = await _in_db(config, work)
-    if isinstance(decision, JSONResponse):
-        return decision
+    answered = await _in_db(config, work)
+    if isinstance(answered, JSONResponse):
+        return answered
+    decision, gone, view = answered
+    await asyncio.to_thread(evidence.remove_files, config, gone)
     if decision.finding is None:
         return not_found()
-    view = _finding(config, decision.finding)
     if not decision.done:
         detail = (
             "This finding is already closed." if decision.finding.id == parsed
@@ -156,3 +201,64 @@ async def admin_traffic_finding(
             status_code=409, headers=NO_STORE)
     logger.info("traffic_finding id=%s state=%s admin=%r", parsed, state, admin["username"])
     return JSONResponse({"finding": view}, headers=NO_STORE)
+
+
+@router.get("/admin/traffic/findings/{finding_id}/transcript")
+async def admin_traffic_transcript(
+    finding_id: str, request: Request, admin: dict = Depends(require_admin),
+):
+    """A page of one copy of a task's transcript, the newest unless ``file`` names another.
+    One 404 for everything that is missing, misspelt or not for this reader."""
+    config, query = request_config(request), request.query_params
+    finding_key, task_id = parse_id(finding_id), parse_id(query.get("task", ""))
+    file_id, after = parse_id(query.get("file", "")), parse_id(query.get("after", "0"))
+    if finding_key is None or task_id is None or after is None or (file_id is None and "file" in query):
+        return not_found()
+    reader = admin["username"]
+
+    def work(conn):
+        finding = store.finding(conn, finding_key)
+        if finding is None or task_id not in finding.task_ids:
+            return None
+        task = db.get_task(conn, task_id)
+        # Asked first: a task that is gone is in no room that could refuse it.
+        if task is None or not task_readable_by(conn, task, reader):
+            return None
+        copies = evidence.copies(conn, [task_id])
+        chosen = [copy for copy in copies if file_id in (None, copy.id)]
+        if not chosen:
+            return None
+        view = _finding_views(conn, config, finding.task_ids)(finding)
+        return task, copies, chosen[-1], view
+
+    found = await _in_db(config, work)
+    if found is None:
+        return not_found()
+    if isinstance(found, JSONResponse):
+        return found
+    task, copies, copy, finding = found
+    owner, asked = task.user_id == reader, task.confirmation_prompt is not None
+
+    def read():
+        with os.fdopen(evidence.open_copy(config, copy), encoding="utf-8", errors="replace") as handle:
+            return transcript.page(handle, copy.format, owner=owner, asked=asked, after=after)
+
+    try:
+        entries, following = await asyncio.to_thread(read)
+    except OSError:
+        return not_found()
+    return JSONResponse({
+        "finding": finding,
+        "task": {
+            "id": task.id, "user": user_label(config, task.user_id), "source_type": task.source_type,
+            "created_at": iso_utc(task.created_at), "completed_at": iso_utc(task.completed_at),
+        },
+        "asked": visible_text(task.prompt[:transcript.MAX_ENTRY_CHARS]),
+        "files": [
+            {"id": each.id, "attempt": each.attempt, "format": each.format, "left_out": each.left_out}
+            for each in copies],
+        "file": copy.id,
+        "entries": [asdict(entry) for entry in entries],
+        "next": following,
+        "model_text_hidden": asked and not owner,
+    }, headers=NO_STORE)

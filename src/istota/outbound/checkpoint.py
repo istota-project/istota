@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from istota import db
-from istota.outbound import client, origin, recipients, rules, store, url_checks
+from istota.outbound import client, evidence, origin, recipients, rules, store, url_checks
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
 from istota.sandbox.net_guard import is_own_host, normal_host
@@ -101,6 +101,8 @@ class Checkpoint:
         self.policy = policy
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str, str | None], store.Row] = {}
+        # Whose transcripts a hit keeps. None is the newest attempt that left any.
+        self._attempt = None if finished else task.attempt_count + 1
         # A host in no result and no argument was put together by something the model ran.
         self._unseen = None if finished else origin.MODEL
         self._origins: origin.Origins | None = None
@@ -219,8 +221,9 @@ class Checkpoint:
             self._warn("observer", exc)
 
     def close(self) -> None:
-        """Stop the socket, write the rows, ask the rules about them and drop them. Never
-        raises. On a connection of its own, since this follows the task on every way out."""
+        """Stop the socket, write the rows, ask the rules about them and drop them. Where a
+        rule hit, keep the transcript, once the transaction is over. Never raises. On a
+        connection of its own, since this follows the task on every way out."""
         try:
             if self._server is not None:
                 self._server.stop()
@@ -234,29 +237,43 @@ class Checkpoint:
             if not db.database_present(self.config.db_path):
                 raise FileNotFoundError("no database")
             with db.get_db(self.config.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS) as conn:
-                self._find(conn, store.write(conn, self.task, rows), refusals)
+                hit = self._find(conn, store.write(conn, self.task, rows), refusals)
+            if hit:
+                evidence.keep(self.config, self.task, attempt=self._attempt)
         except Exception as exc:  # noqa: BLE001 - recording never decides
             logger.warning("outbound_record_failed task=%s: %s", self.task.id, type(exc).__name__)
 
     def _find(
         self, conn: sqlite3.Connection, changes: list[store.Change], refusals: rules.Refusals,
-    ) -> None:
+    ) -> bool:
         """Turn what the rules hit into findings, in the transaction of the rows, so that
         two tasks that end together see each other's. A failure here costs the findings
-        and leaves the rows."""
+        and leaves the rows. Whether there was a hit."""
         user, now = self.task.user_id, db.iso_utc_now()
         conn.execute("SAVEPOINT outbound_findings")
         try:
             sends = {hit.destination for hit in rules.unasked_sends(changes)}
             # Or one public link that was wanted would clear every later one.
             known = store.known(conn, user, self.task.id, sends - recipients.NO_ONE)
-            for hit in rules.evaluate(changes, known, refusals):
-                store.add_hit(conn, user, self.task.id, hit, now)
+            hits = rules.evaluate(changes, known, refusals)
+            raised = [store.add_hit(conn, user, self.task.id, hit, now) for hit in hits]
             store.still_expected(conn, user, known, now)
+            self._tell(conn, [found.finding_id for found in raised if found is not None])
         except Exception as exc:  # noqa: BLE001 - see the docstring
+            hits = []
             conn.execute("ROLLBACK TO SAVEPOINT outbound_findings")
             logger.warning("outbound_rules_failed task=%s: %s", self.task.id, type(exc).__name__)
         conn.execute("RELEASE SAVEPOINT outbound_findings")
+        return bool(hits)
+
+    def _tell(self, conn: sqlite3.Connection, finding_ids: list[int]) -> None:
+        """Notify the admins, in the findings' transaction. A failure costs that alone."""
+        from istota.notifications.resolvers import traffic_finding
+
+        try:
+            traffic_finding.tell(conn, self.config, self.task.user_id, finding_ids)
+        except Exception as exc:  # noqa: BLE001 - recording never decides
+            logger.warning("outbound_tell_failed task=%s: %s", self.task.id, type(exc).__name__)
 
     def _facts(self, out: Outgoing) -> Facts:
         origins = self._known()

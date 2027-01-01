@@ -356,12 +356,33 @@ class TestAClosedFinding:
         assert [(f.state, f.hits) for f in found] == [("expected", 1)] * 3 + [("open", 2)] * 3
         assert sorted(f.rule for f in found[3:]) == sorted(rules_hit)
 
-    def test_a_real_one_is_added_to(self, config):
+    def test_a_real_one_is_added_to_and_opens_again(self, config, at):
         _send(config, _task(config), DROP)
+        at("2026-01-02T00:00:00.000Z")
         _set(config, _findings(config)[0], "real", reason="a leak")
+        at("2026-01-03T00:00:00.000Z")
         _send(config, _task(config), DROP)
         [finding] = _findings(config)
-        assert (finding.state, finding.hits, finding.reason) == ("real", 2, "a leak")
+        assert (finding.state, finding.hits) == ("open", 2)
+        # A `closed_at` on an open one is what says that it happened again.
+        assert (finding.closed_by, finding.closed_at, finding.reason) == (
+            "nora", "2026-01-02T00:00:00.000Z", "a leak")
+        _set(config, finding, "real", admin="dana")
+        _set(config, finding, "open")
+        [finding] = _findings(config)
+        assert (finding.closed_by, finding.closed_at, finding.reason) == (None, None, None)
+
+    def test_what_a_hit_raises(self, config):
+        with db.get_db(config.db_path) as conn:
+            def hit():
+                return store.add_hit(conn, USER, 1, rules.Hit(UNASKED, "shell", DROP, {}), "t")
+
+            first = hit()
+            assert hit() is None
+            store.set_state(conn, first.finding_id, "real", admin="nora")
+            assert hit() == first
+            store.set_state(conn, first.finding_id, "expected", admin="nora")
+            assert hit().finding_id != first.finding_id
 
     @pytest.mark.parametrize("used", [True, False])
     def test_one_still_in_use_outlives_the_retention(self, config, at, monkeypatch, used):

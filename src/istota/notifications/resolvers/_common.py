@@ -8,7 +8,7 @@ at a fourth — "verbatim — see the confirmation source", which is a comment w
 an import belongs, and which is exactly the shape the audit found had already
 gone stale elsewhere in the tree.
 
-Four of the helpers each replace a body that was byte-identical bar a noun:
+Most of the helpers each replace a body that was byte-identical bar a noun:
 
 - :func:`object_dedup_key` — the ``{prefix}:{id}`` spelling. The *prefix* stays
   in each source, because that literal is the load-bearing half: idempotency
@@ -22,6 +22,8 @@ Four of the helpers each replace a body that was byte-identical bar a noun:
   it as ``None`` are the same call.
 - :func:`resolve_for` — the close, which is one ``resolve_by_object`` call in
   all five object-backed sources.
+- :func:`resolve_for_everyone` — the same close for an object whose rows several
+  users hold.
 - :func:`coerce_object_id` — ``object_id`` read back as an integer.
 
 **A view's body is markdown**, drawn by one renderer in the bell
@@ -172,6 +174,26 @@ def resolve_for(
     return resolve_by_object(
         conn, user_id, source, object_type, str(object_id), by=by,
     )
+
+
+def resolve_for_everyone(
+    conn: "sqlite3.Connection",
+    source: str,
+    object_type: str,
+    object_id: object,
+    *,
+    by: str,
+) -> None:
+    """Close the open rows of one object, whoever holds them.
+
+    By row and not by who would get one now: an admin may have lost that since."""
+    holders = conn.execute(
+        "SELECT user_id FROM notifications "
+        "WHERE source = ? AND object_type = ? AND object_id = ? AND state = 'open'",
+        (source, object_type, str(object_id)),
+    ).fetchall()
+    for (user_id,) in holders:
+        resolve_for(conn, user_id, source, object_type, object_id, by=by)
 
 
 def coerce_object_id(

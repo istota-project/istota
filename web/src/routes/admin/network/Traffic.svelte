@@ -17,6 +17,7 @@
   } from '$lib/admin/traffic';
   import { getCurrentUser } from '$lib/userContext';
   import {
+    Alert,
     Badge,
     Button,
     Card,
@@ -33,6 +34,7 @@
   import { latest } from '@minot/ui/ui/latest';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
   import TrafficFindings from './TrafficFindings.svelte';
+  import TrafficReview from './TrafficReview.svelte';
   import TrafficRows from './TrafficRows.svelte';
 
   const identity = getCurrentUser();
@@ -220,7 +222,12 @@
 <section class="traffic" aria-labelledby="traffic-title">
   <header>
     <h2 class="title-page" id="traffic-title">Traffic</h2>
-    <p class="description">What tasks sent out. Nothing is blocked, and nobody is notified.</p>
+    <p class="description">
+      What tasks sent out. Nothing is blocked.
+      {#if shown}{shown.view.notify
+          ? 'Admins are notified of findings.'
+          : 'Nobody is notified.'}{/if}
+    </p>
   </header>
 
   <LoadState
@@ -234,12 +241,20 @@
   >
     {#if shown}
       {@const view = shown.view}
+      {#if view.evidence_full}
+        <Alert appearance="inline">
+          There is no room for more transcripts. Close findings to make room.
+        </Alert>
+      {/if}
       <TrafficFindings
         findings={view.findings}
         paths={view.paths}
         onchanged={changed}
         onstale={load}
       />
+      {#if view.review || view.reviews.length}
+        <TrafficReview on={view.review} reviews={view.reviews} paths={view.paths} />
+      {/if}
 
       <div class="filters toolbar control-row">
         <Select

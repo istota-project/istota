@@ -130,6 +130,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("phone-room-backfill", None),
     # Turns that ended on a question nobody approved (ISSUE-1543).
     ("closed-question-index", None),
+    # The review of the outbound record, an hourly look; the last one decides.
+    ("traffic-review", None),
     # The string catalog's translator (i18n-catalog spec, Stage 3).
     ("i18n-translate", None),
     ("whatsapp-pairing", None),
@@ -178,6 +180,7 @@ EXPECTED_BACKGROUND = {
     "room-offers",
     "phone-room-backfill",
     "closed-question-index",
+    "traffic-review",
     "i18n-translate",
     "assignments",
     "sleep-cycles",
@@ -355,6 +358,20 @@ class TestTheFieldBindings:
         monkeypatch.setattr(discovery, "refresh_all", lambda config: seen.append(config))
         config = Config()
         {g.name: g for g in build_interval_gates(config)}["model-catalogue"].run(0.0)
+        assert seen == [config]
+
+    def test_the_traffic_review_looks_every_hour_where_it_is_on(self, monkeypatch):
+        from istota.outbound import review
+
+        config = Config()
+        gate = _by_name(config)["traffic-review"]
+        assert gate.interval(config) == 3600 and gate.background and not gate.one_shot
+        assert gate.enabled(config) is False
+        config.traffic.review = True
+        assert gate.enabled(config) is True
+        seen = []
+        monkeypatch.setattr(review, "run_due", lambda config: seen.append(config))
+        gate.run(0.0)
         assert seen == [config]
 
     def test_the_operator_persona_gate_needs_a_file_root(self, tmp_path):
