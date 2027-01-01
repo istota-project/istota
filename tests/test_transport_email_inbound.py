@@ -24,6 +24,7 @@ from istota.transport.email.inbound import (
     poll_emails,
 )
 from istota.skills.email import Email, EmailConfig, EmailEnvelope
+from tests.support.stranger_mail import AUTHSERV, sender_pass
 
 _INBOUND = "istota.transport.email.inbound"
 _PROMPT = "istota.notifications.delivery.send_confirmation_prompt"
@@ -994,8 +995,18 @@ class TestAnsweringUnknownSenders:
 
     @staticmethod
     def _stranger(id="au1", sender="stranger@evil.com", **kw):
+        kw.setdefault("authentication_results_all", (sender_pass(sender),))
         return _email(id=id, sender=sender, to=("bot+carol@test.com",),
                       message_id=f"<{id}@evil.com>", **kw)
+
+    @pytest.fixture
+    def mail_config(self, mail_config):
+        """On a server that checks senders, with no classifier."""
+        def _make(users=None, **settings):
+            return mail_config(users, **{"authserv_id": AUTHSERV, "stranger_classifier": False,
+                                         **settings})
+        return _make
+
 
     def test_first_contact_runs_without_asking_and_is_recorded(self, mail_config, caplog):
         config = mail_config(_users("carol", answer_unknown_senders="on"))

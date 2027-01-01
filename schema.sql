@@ -399,7 +399,8 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     -- `/removed` once the account is removed.
     user_id TEXT,
     task_id INTEGER,
-    -- plus_address (a user's own address, either spelling), signup, sender_match, thread_match, thread_room, discarded, quiet, auto_reply, read_error, throttled.
+    -- plus_address (a user's own address, either spelling), signup, sender_match, thread_match, thread_room, discarded, quiet, auto_reply, read_error, throttled,
+    -- passed_on (left for a person), spam, bulk, not_answered (the classifier's `file`).
     -- No user's mailbox mail (`mail.ownership.PRIVATE_ROUTES`): alias (filed or counted), alias_unknown, alias_revoked, alias_orphaned (its user is gone),
     -- alias_off (catch-all mode is), alias_throttled, reserved (an address the mail server keeps), own_domain (a sender at the bot's domain),
     -- probe (Istota's own test of the mailbox, mail/probe.py).
@@ -421,6 +422,15 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     -- it was: a header's name, or `to_cc` (`mail/ownership.py`). NULL otherwise.
     recipient TEXT,
     recipient_source TEXT,
+    -- An account that answers strangers (`mail/stranger_limits.py`): the limit a
+    -- run counts toward, `first` (a stranger's first mail) or `thread` (later mail
+    -- on a thread one opened), NULL for every other run.
+    stranger_run TEXT,
+    no_run_reason TEXT,  -- why such a mail started no run, a slug (`mail/filed_mail.py` words it)
+    classifier_answer TEXT,  -- answer | person | file | failed; NULL = the classifier was not asked
+    -- Who asked for a filed mail to be answered. Without a task the next poll
+    -- reads the mail again; with one it is who let the run start.
+    released_by TEXT,
     UNIQUE (uidvalidity, email_id),
     FOREIGN KEY (task_id) REFERENCES tasks(id)
 );
@@ -1326,6 +1336,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     outbound_approval TEXT NOT NULL DEFAULT '',          -- outbound email approval: '' = unset (follow [email] outbound_approval_default, never below the floor) | off | outside_threads | untrusted | all
     answer_unknown_senders TEXT NOT NULL DEFAULT '',     -- a stranger's first mail to the plus address runs without asking: '' = unset (follow [email] answer_unknown_senders_default) | on | off
     correspondent_user_md TEXT NOT NULL DEFAULT '',      -- USER.md and skill overlays on correspondent turns: '' = unset (on unless answer_unknown_senders resolves on) | on | off
+    mail_model TEXT NOT NULL DEFAULT '',                 -- model[:effort] the turns for this user's mail run on, unless the thread's room has a model of its own: '' = the deployment's
     external_turn_display TEXT NOT NULL DEFAULT 'collapsed', -- external-origin turn body in web chat: full | collapsed | hidden (the turn itself always renders)
     relay_delivery TEXT NOT NULL DEFAULT '',             -- where relay questions from other users reach this user: '' (asker's choice) | room | whatsapp | sms
     calendar_delivery TEXT NOT NULL DEFAULT 'invite',    -- how events on Istota's calendar reach this user: invite | feed (feed whenever [email] is off)
@@ -1831,6 +1842,9 @@ CREATE TABLE IF NOT EXISTS rooms (
     -- `correspondent_user_md = on`, whatever answering says later.
     -- db._migrate_room_answered_unknown adds it.
     answered_unknown INTEGER NOT NULL DEFAULT 0,
+    -- The newest message when a person last wrote or approved an answer on this
+    -- email thread: later answers count toward its limit (`db.answers_since_person`).
+    person_step_id INTEGER NOT NULL DEFAULT 0,
     -- The group that runs a linked Talk or WhatsApp room its host handed over,
     -- or NULL. Counts only while it equals `group_id` (db.is_group_run_room),
     -- so another link ends it, also under a release that ignores the column.

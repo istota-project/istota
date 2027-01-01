@@ -750,6 +750,7 @@ CLASSIFIERS = {
     # In the daemon alone, so they need no entry in `web_classifier_calls`.
     "scheduler.py:classify_confirmation", "money/kv_requests.py:narrow_completer",
     "i18n/translate.py:_ask", "outbound/url_policy.py:classify",
+    "mail/stranger_triage.py:sort_mail",
 }
 
 

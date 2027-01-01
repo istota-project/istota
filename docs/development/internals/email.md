@@ -20,6 +20,7 @@ Tasks are created inside the poll's own transaction, together with the ledger ro
 | `thread_room`, `plus_address`, `sender_match` | Routed to a user by thread, recipient or sender |
 | `room_veto`, `room_off` | The off switch, or mail to a room that is off. Nothing else is recorded |
 | `quiet`, `throttled` | Filed without a task |
+| `passed_on`, `spam`, `bulk`, `not_answered` | On an account that answers strangers: left for a person, or filed. `no_run_reason` says why |
 | `auto_reply` | An automatic reply. No task and no question. `thread_id` is set when it is a message in a thread's room |
 | `shared` | Sent to the shared address. No task, and every user can read it |
 | `discarded` | No user found |
@@ -33,7 +34,15 @@ Tasks are created inside the poll's own transaction, together with the ledger ro
 
 A first mail answered without the user's yes has `answered_unknown` set, and the log has one line, `answered unknown sender user=<id> task=<id>`, with no address.
 
-**Order matters.** The sender check runs before the quiet filter and the volume budget, since a quiet sender's mail is still evidence about the mail path. Both run before the hold, because neither leaves a task to hold. The budget is counted from recent tasks in the database, so a restart grants nothing. Over-budget mail is filed and not dropped, which is why this is not in the shared `ingest.py`: that path has no mailbox to leave a message in.
+**Order matters.** The sender check runs before the quiet filter and the volume budget, since a quiet sender's mail is still evidence about the mail path. The budget counts a mail that the hold would stop as well, since that one costs a run once it is approved. The limits for strangers are asked before the budget, and the classifier last, when nothing else stops the mail. The budget is counted from recent tasks in the database, so a restart grants nothing. Over-budget mail is filed and not dropped, which is why this is not in the shared `ingest.py`: that path has no mailbox to leave a message in.
+
+**Strangers' mail** (`mail/stranger_limits.py`). On an account that answers strangers, `first_mail_stop`, `later_mail_stop` and, for an unproved sender whom only a trust pattern lets in, `pattern_mail_stop` say what stops a mail, and the poll writes their `Stop` as the row's `routing_method` and `no_run_reason`. Nothing before them in the message's transaction has written, so the classifier's call (`mail/stranger_triage.py`) holds no lock.
+
+- `processed_emails.stranger_run` is `first` or `thread` for a run that counts toward one of the limits for all strangers. `db.count_recent_email_tasks` leaves these runs out of the account's hourly budget.
+- `no_run_reason` is set only on such an account. Without it, nobody is told of the mail and nobody can have it answered, as for any throttled mail elsewhere.
+- `rooms.person_step_id` is the newest message of the thread when a person last stepped in. `db.answers_since_person` counts the answers sent after it and the runs under way. `db.note_person_step` moves it, from the poll (the host's own mail), the send (`outbound.py`, for an approved, asked-for or released answer), `settle_draft_mail`, the release of any draft (`drafts._record_provenance`) and `threads.register_sent_thread` (a mail sent from a chat).
+- `inbound.stranger_refusal` is the strict check below, and `_aligned_dkim_pass` its one exception. A mail which only the exception would let through has the reason `sender_dkim_only` while the setting is off.
+- `mail/filed_mail.py` reads the rows back: the one open notification for passed-on mail, the daily list (the `mail-digest` gate), and `request_answer`, which sets `released_by`. The next poll fetches such a mail by its UID beside its own batch and takes no cursor from it, and the row it writes replaces the first.
 
 **Automatic replies.** `mail.marks` reads the headers and `mail.ownership.is_automatic_reply` decides. The subject and the text are never looked at, since a person can write "Automatic reply" too.
 
@@ -71,7 +80,7 @@ Four readers use it, with different strictness:
 |---|---|
 | The canary, `_check_dmarc_canary` | Warns, and never blocks. It runs on mail that names a user's own address. One alert per sender and verdict in 24 hours; the log line comes every time |
 | `confirm_sender_match = "verify"`, `_own_address_claim_counts` | A pass runs, and anything else, no verdict included, is held |
-| Answers by mail and sender flags, `_strict_dmarc_refusal` | The topmost header must be ours and pass, with a `header.from` that is present and aligned, and no other header of ours may disagree |
+| Answers by mail, sender flags and answering a stranger, `_strict_dmarc_refusal` | The topmost header must be ours and pass, with a `header.from` that is present and aligned, and no other header of ours may disagree |
 | `email read --headers`, `_authentication` in the email skill | The same rule, reported and never acted on. Without a header that is known to be the server's, there is no verdict. A lower header of ours that disagrees gives `conflicting` |
 
 `confirm_sender_match` is one rule on every route. Which route a mail takes depends on the recipient, which the sender chooses, so the same claim has to get the same answer everywhere. `verify` without `authserv_id` fails the config load. The booleans of older configs still load: `false` is `off`, `true` is `gate`.

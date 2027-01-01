@@ -22,6 +22,11 @@ are what it needs: the signs of one, and the Message-ID of the mail returned.
 headers alone, never by its subject or text, which a person can write the same.
 `mail.ownership.is_automatic_reply` decides, from `auto_reply` and
 `auto_generated`.
+
+**Bulk mail** (`bulk`) is a mailing list's or a newsletter's, by the headers that
+name one. **`server_headers`** are the lines above the topmost `Received`. A mail
+server writes its own line on top of what it was handed, so nothing a sender wrote
+is above it, and a verdict read there is the server's (`mail.stranger_limits`).
 """
 
 from __future__ import annotations
@@ -54,6 +59,8 @@ _RESPONDER_HEADERS = ("x-autoreply", "x-autorespond")
 # Exchange's word for mail its mailbox rules sent, absence notices included.
 _EXCHANGE_SOURCE = "x-ms-exchange-generated-message-source"
 _RULES_AGENT = "mailbox rules agent"
+_BULK_HEADERS = ("list-id", "list-unsubscribe")
+_MAX_SERVER_HEADERS = 50
 # The value before any parameter or comment, past a leading comment.
 _KEYWORD = re.compile(r"\s*(?:\([^()]*\)\s*)*([^\s;()]+)")
 # The header block some mail servers copy into the text of a plain bounce.
@@ -80,6 +87,10 @@ class MessageMarks:
     #: Says only that a program made it, as notifications do, but is sent the way
     #: a responder sends: with the null return path or by Exchange's rules.
     auto_generated: bool = False
+    #: Sent by a mailing list or as bulk mail, by its own headers.
+    bulk: bool = False
+    #: The lines above the topmost ``Received``, as (lowercased name, value).
+    server_headers: tuple[tuple[str, str], ...] = ()
 
 
 class _Found:
@@ -95,12 +106,21 @@ class _Found:
         self.auto_submitted: str | None = None
         self.responder = False
         self.by_rules_agent = False
+        self.bulk = False
+        self.server_headers: list[tuple[str, str]] = []
+        self.received = False
 
     def headers(self, headers, *, nested: bool) -> None:
         from istota.mail.ownership import parse_message_ids
 
         for name, value in headers:
             name = str(name).lower()
+            if not nested:
+                self.received = self.received or name == "received"
+                if not self.received and len(self.server_headers) < _MAX_SERVER_HEADERS:
+                    self.server_headers.append((name, str(value)))
+                self.bulk = self.bulk or name in _BULK_HEADERS or (
+                    name == "precedence" and _keyword(value) in ("bulk", "list"))
             if name == AUTH_HEADER.lower():
                 self.auth_mail = True
             elif nested and name in _ID_HEADERS:
@@ -132,6 +152,9 @@ class _Found:
                 self.responder and self.auto_submitted != "no"),
             auto_generated=self.auto_submitted == "auto-generated" and (
                 self.null_path or self.by_rules_agent),
+            bulk=self.bulk,
+            # With no such line, no line is known to be the server's.
+            server_headers=tuple(self.server_headers) if self.received else (),
         )
 
 

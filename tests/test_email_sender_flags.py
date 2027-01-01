@@ -34,6 +34,7 @@ from . import test_email_thread_rooms as _thread_rooms
 from . import test_email_volume_budget as _budget
 from . import test_scheduler_deferred as _deferred
 from .test_email_confirmation_answer import _poll as _answer_poll
+from tests.support.stranger_mail import answer_strangers
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -899,7 +900,7 @@ class TestTheHold:
         """#1325: the switch clears the trust gate, never the flag hold."""
         config = _front_desk(make_config)
         config.users["alice"].trusted_email_senders = []
-        config.users["alice"].answer_unknown_senders = "on"
+        answer_strangers(config, "alice")
         _seed_flags(config)
 
         (held,), sent = _budget._run_poll(config, _budget.FakeMailbox([1]))
@@ -911,7 +912,7 @@ class TestTheHold:
     def test_control_answering_unknown_senders_runs_an_unflagged_one(self, make_config):
         config = _front_desk(make_config)
         config.users["alice"].trusted_email_senders = []
-        config.users["alice"].answer_unknown_senders = "on"
+        answer_strangers(config, "alice")
         _seed_flags(config, times=2)
 
         _, sent = _budget._run_poll(config, _budget.FakeMailbox([1]))

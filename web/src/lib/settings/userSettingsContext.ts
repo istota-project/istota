@@ -16,6 +16,8 @@ const USER_SETTINGS = Symbol('user-settings');
  */
 export interface UserSettingsContext {
   readonly profile: UserProfile | null;
+  /** The record as it was last loaded or saved. */
+  readonly savedProfile: UserProfile | null;
   readonly allModules: string[];
   readonly allSkills: string[];
   readonly loading: boolean;

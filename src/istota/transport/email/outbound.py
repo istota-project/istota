@@ -484,7 +484,7 @@ _MAIL_SUBJECT_MAX_CHARS = 200
 def _stamp_thread_mail(
     config: "Config", message_id: int | None, plan: "email_threads.ReplyAll", *,
     subject: str, body: str, state: str, draft_id: int | None = None,
-    markdown: bool = False,
+    markdown: bool = False, person_step_in: str | None = None,
 ) -> None:
     """Record on the room's row what became of the mail it sent (ISSUE-612).
 
@@ -508,6 +508,8 @@ def _stamp_thread_mail(
             if db.mailed_body_differs(row["body"], body):
                 mail["body"] = body
             db.set_outgoing_mail(conn, message_id, mail)
+            if person_step_in:
+                db.note_person_step(conn, person_step_in)
     except Exception as e:  # noqa: BLE001 — see the docstring
         logger.warning("Could not record the thread mail on message %s: %s", message_id, e)
 
@@ -536,6 +538,7 @@ async def _send_thread_reply(
     subject: str, body: str, content_type: str = "plain",
     html_body: str | None = None, room_token: str | None = None,
     approved: bool = False, message_id: int | None = None,
+    person_step: bool = False,
 ) -> bool:
     """Reply-all on an email thread room's thread, or the reply to the user in
     their private email room, through the outbound gate.
@@ -546,6 +549,8 @@ async def _send_thread_reply(
     question on the thread (ISSUE-607), which the gate does not hold.
     ``message_id`` is the room's row for this mail, stamped with its
     recipients and outcome so web chat shows it as a sent mail.
+    ``person_step`` is that a person wrote or let go this answer
+    (`db.note_person_step`).
 
     The operator's disclosure footer, when turned on, goes on here so every
     mail into the thread carries it, a held draft included (ISSUE-605).
@@ -569,7 +574,8 @@ async def _send_thread_reply(
     def stamp(state: str, draft: int | None = None) -> None:
         _stamp_thread_mail(config, message_id, plan, subject=subject,
                            body=mailed, state=state, draft_id=draft,
-                           markdown=markdown)
+                           markdown=markdown,
+                           person_step_in=room_token if person_step and state == "sent" else None)
 
     try:
         result = _send_task_mail(
@@ -794,6 +800,12 @@ async def deliver_email_result(
             email_threads.host_asked(conn, config, thread_room, task, thread_reply)
             or note_answers.releases(conn, config, thread_room, task, thread_reply)
         )
+        # Whether somebody let this answer go, which starts the thread's count
+        # of answers nobody saw again (`stranger_limits`).
+        person_step = host_asked or bool(task.confirmed_at) or conn.execute(
+            "SELECT 1 FROM processed_emails WHERE task_id = ? AND released_by IS NOT NULL",
+            (task.id,),
+        ).fetchone() is not None
         # The answer the scheduler already stored in the room, which the mail
         # is recorded on.
         answer_row = conn.execute(
@@ -812,6 +824,7 @@ async def deliver_email_result(
             # The room, so a held draft is filed where its card is.
             room_token=thread_room,
             message_id=answer_row["id"] if answer_row is not None else None,
+            person_step=person_step,
         )
 
     if unanswerable:

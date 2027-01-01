@@ -25,6 +25,7 @@ from istota.transport.email import threads
 from istota.transport.email.inbound import poll_emails
 from istota.transport.email.outbound import deliver_email_result
 from tests.support.mail_sends import capture_sends
+from tests.support.stranger_mail import answer_strangers, sender_pass
 
 HOST = "carol"
 HOST_ADDR = "carol@test.com"
@@ -71,7 +72,7 @@ _UID = [100]
 
 
 def _poll(config, *, sender, to=(BOT,), cc=(), message_id, references=None,
-          subject="Dinner plans", body="hello"):
+          subject="Dinner plans", body="hello", auth=None):
     """Poll one message; return the created task ids."""
     _UID[0] += 1
     uid = str(_UID[0])
@@ -84,7 +85,7 @@ def _poll(config, *, sender, to=(BOT,), cc=(), message_id, references=None,
         date="Mon, 01 Jan 2026 12:00:00 +0000",
         body=body, attachments=[], message_id=message_id,
         references=references, to=tuple(to), cc=tuple(cc),
-        authentication_results=None,
+        authentication_results=auth, authentication_results_all=(auth,) if auth else (),
     )
     with (
         patch("istota.transport.email.inbound.list_emails", return_value=[envelope]),
@@ -1073,10 +1074,11 @@ class TestAYesGrantsTheNewcomer:
         """Spec 4's switch admits without a yes, so it grants nothing: only a
         human act on the thread does."""
         config.users[HOST].trusted_email_senders = []
-        config.users[HOST].answer_unknown_senders = "on"
+        answer_strangers(config, HOST)
         config.email.outbound_approval_floor = "outside_threads"
         (task_id,) = _poll(config, sender=MALLORY, to=("bot+carol@test.com",),
-                           message_id="<first@elsewhere.example>", subject="Hello")
+                           message_id="<first@elsewhere.example>", subject="Hello",
+                           auth=sender_pass(MALLORY))
         with db.get_db(db_path) as conn:
             task = db.get_task(conn, task_id)
         assert task.status == "pending"

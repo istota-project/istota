@@ -14,7 +14,7 @@
   } from '@minot/ui';
   import { notifyError } from '@minot/ui/stores/notices';
   import { formatList, parseList } from '@minot/ui/ui/parse';
-  import { AliasesCard, MailAccountsCard } from '$lib/components/settings';
+  import { AliasesCard, MailAccountsCard, MailModelFields } from '$lib/components/settings';
   import { getCurrentUser } from '$lib/userContext';
   import { getUserSettings } from '$lib/settings/userSettingsContext';
   import { isManaged, managedBadge, MANAGED_BADGE } from '$lib/settings/managed';
@@ -170,7 +170,7 @@
           label="Mail from people you don't know"
           badge={managedBadge(profile, 'answer_unknown_senders')}
           description="The first mail someone sends to your Istota address."
-          hint="Mail that claims to be from you and mail from flagged senders is still held. Mail over your volume limit or from quiet senders is filed without an answer. People added to an existing thread are still asked about. Replies follow your Sending mail setting, and a thread started this way is never treated as one you're part of."
+          hint="Spam, bulk mail and mail over the limits is filed without an answer and listed for you once a day. Mail Istota should not answer alone is passed on to you. Mail that claims to be from you and mail from flagged senders is still held, and people added to an existing thread are still asked about. Replies follow your Sending mail setting, and a thread started this way is never treated as one you're part of."
         >
           <Select
             value={choiceValue(profile.answer_unknown_senders)}
@@ -253,6 +253,24 @@
         </Field>
       </Card>
     {/if}
+  {/if}
+
+  <!-- Absent on a server that predates the setting. -->
+  {#if profile?.mail_model !== undefined}
+    <Card
+      title="Model for mail"
+      description="Used for all your mail. A thread with a model of its own keeps it."
+    >
+      <MailModelFields
+        value={profile.mail_model}
+        stored={settings.savedProfile?.mail_model ?? ''}
+        badge={managedBadge(profile, 'mail_model')}
+        disabled={isManaged(profile, 'mail_model')}
+        onChange={(next) => {
+          if (profile) profile.mail_model = next;
+        }}
+      />
+    </Card>
   {/if}
 
   {#if accountsState === 'shown'}

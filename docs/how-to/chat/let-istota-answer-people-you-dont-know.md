@@ -14,9 +14,9 @@ It applies to mail that people send to your own address at Istota: the bot's add
 
 For such a mail the bot has a short list of tools: it can reply, read what was attached, and look up public market prices. It does not have your files, passwords, calendar, memory or web search, unless your operator added something. The operator can tell you, and what they added a stranger can ask for too.
 
-There is a limit on how much mail is answered: 20 mails an hour from one address and 60 in all, if your operator has not changed it. The rest is only stored. On an install without a sandbox the limits on files are weaker. Do not use this there.
+There are limits, which your operator can change: 10 first mails an hour and 30 a day, and 6 answers on a thread until you step in. Newsletters, spam and mail that needs no answer are left out as well. You find [what was not answered](#see-what-was-not-answered) under the bell. On an install without a sandbox the limits on files are weaker. Do not use this there.
 
-Ask your operator whether [the sender check](../connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours) is set up. Without it, somebody who keeps trying to mislead the bot is never held.
+Ask your operator whether [the sender check](../connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours) is set up. **Without it strangers get no answer**: their mail is passed on to you.
 
 ## Turn it on
 
@@ -30,6 +30,20 @@ Ask your operator whether [the sender check](../connect/set-up-the-bot-mailbox.m
 The step above lets the bot read and write. Sending is a second setting. Under "Ask me, except for people I trust" each answer to a stranger waits for you, and so it does under "Ask me, except for people I trust and threads I'm part of", until you have approved one for that person on that thread.
 
 For answers that go out at once, choose "Never ask me" under [Sending mail](approve-or-discard-held-mail.md#have-less-mail-held). **That applies to all mail the bot writes for you, not only to strangers**, and it can agree to a price or a date. If your operator does not allow the choice, the answers wait.
+
+## See what was not answered
+
+Mail that you should decide about is passed on to you, as one item under the bell for all of it. Each day at 8 there is a list of everything that was not answered, with the reason. Each mail in it has a number.
+
+- To have one answered, tell the bot in a chat: "answer mail 123". It is answered within a few minutes.
+- Do that within the time the list names, a week in most cases. After that the mail is deleted.
+- To see them at any time, ask "which mail was not answered?".
+
+On a thread where the bot has answered 6 times, it goes on once you take part: write on the thread, or have the waiting mail answered.
+
+## Choose a model for your mail
+
+Under Settings > Email, "Model for mail" sets the model that answers mail. A smaller one costs less. Leave it empty for the usual one.
 
 ## Check that it works
 

@@ -47,6 +47,14 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 | `email_rate_limit_messages` | `60` | Tasks that mail may start for one user in the window. Mail over the limit is filed as `throttled` and left in the mailbox, with one alert per window. `email from-senders` still reads it. `0` is unlimited |
 | `email_sender_rate_limit_messages` | `20` | The same for one sender to one user. `0` is unlimited |
 | `email_rate_limit_window_seconds` | `3600` | That window. Throttle alerts and collapsed prompts use it too |
+| `email_stranger_hourly_limit` | `10` | The first of eight limits on [an account that answers strangers](../messaging/email.md#answering-people-the-user-does-not-know). Each is for one account, and `0` switches it off. This one is the first mails from strangers that are answered in an hour, all strangers together. A sender who is not proved and whom only a pattern on the trusted list names counts as a stranger. Mail over it is filed, with one alert per window |
+| `email_stranger_daily_limit` | `30` | The same in 24 hours |
+| `email_stranger_thread_daily_limit` | `60` | Tasks in 24 hours for later mail on the threads that strangers opened. Mail over it is passed on to a person |
+| `email_stranger_sender_daily_limit` | `10` | Tasks in 24 hours for one stranger. A first mail over it is filed, a later one passed on |
+| `email_trusted_sender_daily_limit` | `60` | The same for an address on the trusted list, when the mail server proved it. Passed on |
+| `email_stranger_thread_answers` | `6` | Answers on one thread before a person has to step in. Mail after that is passed on |
+| `email_trusted_thread_answers` | `20` | The same for a trusted sender that the mail server proved |
+| `email_stranger_classifier_daily_limit` | `200` | First mails that the small model reads in 24 hours. Those after that are passed on |
 | `email_confirmation_prompts_per_window` | `3` | Questions about one unknown sender in the window before they become one notice. The mail stays held and can still be approved with `!confirm <task-id>`. A sender held by flags gets one. `0` never collapses them |
 | `email_sender_flag_hold_threshold` | `3` | Flags after which a sender's mail is held for the user's approval before a model sees it. A flag records a mail that looked like an injection attempt, and only mail that passed aligned DMARC earns one. `0` or less holds nothing; flags are still recorded |
 | `email_sender_flag_window_days` | `90` | Days a flag counts. `0` or less counts it for good |

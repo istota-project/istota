@@ -4924,6 +4924,7 @@ async def admin_user_update(
                 # Off the loop: `document_languages` may ask Tesseract.
                 updates[field] = await asyncio.to_thread(
                     coerce_profile_field, field, value, user_id, getattr(current, field, None),
+                    by_admin=True,
                 )
         except ValueError as exc:
             return _FieldRefusal(400, "invalid_field", [field], str(exc)).response()
@@ -14871,6 +14872,24 @@ def _model_catalogue(username: str, brain_config, provider: str | None) -> dict:
     return {"model_aliases": aliases, "models": models, "default_model": default_model}
 
 
+@api_router.get("/settings/mail-model-choices")
+async def settings_mail_model_choices(user: dict = Depends(_require_api_auth)):
+    """What may be picked as the model for mail: the signed-in user's own set on
+    the brain and provider mail runs on (`correspondence.mail_model_selection`).
+    The admin editor reads it too, since the writer's set is what counts there.
+    """
+    from istota.brain import resolve_brain_kind
+    from istota.brain._resolve import effective_provider
+
+    brain_config = resolve_brain_kind("email", _config.brain)
+    await asyncio.to_thread(_install_model_caches)
+    catalogue = await asyncio.to_thread(_model_catalogue, user["username"], brain_config, None)
+    # An admin's list spans every provider, and no other one can be picked here.
+    provider = effective_provider(_config, brain_config.kind, None)
+    models = [m for m in catalogue["models"] if not provider or m["provider"] == provider]
+    return JSONResponse({**catalogue, "models": models, "providers": []}, headers=_NO_STORE)
+
+
 @api_router.get("/settings/jobs/model-choices")
 async def settings_job_model_choices(
     brain: str | None = None,
@@ -22293,6 +22312,7 @@ _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "outbound_approval":      {"type": "outbound_approval"},
     "answer_unknown_senders": {"type": "enum", "values": correspondence.SETTING_VALUES},
     "correspondent_user_md":  {"type": "enum", "values": correspondence.SETTING_VALUES},
+    "mail_model":             {"type": "mail_model"},
     "max_foreground_workers": {"type": "int"},
     "max_background_workers": {"type": "int"},
     # Admin-only, below: the authority table says who may send them.
@@ -22768,7 +22788,7 @@ def _validate_descriptor_surfaces(descriptor: str) -> None:
 
 
 def coerce_profile_field(
-    field: str, value: object, user_id: str, stored: object = None,
+    field: str, value: object, user_id: str, stored: object = None, *, by_admin: bool = False,
 ) -> object:
     """Validate + coerce a profile field. Raises ValueError on bad input.
 
@@ -22785,6 +22805,9 @@ def coerce_profile_field(
     so editing the alert route re-submits the log route unchanged — and an
     operator-set log route would then 400 the user's own edit, on a row the
     settings page offers no way to correct.
+
+    ``by_admin`` is an admin writing to another account: a model is then judged
+    by what an admin may pick.
     """
     spec = _PROFILE_FIELD_SPECS.get(field)
     if spec is None:
@@ -22798,6 +22821,15 @@ def coerce_profile_field(
             return normalize_folder(_config, user_id, value)
         except QuickNoteError as exc:
             raise ProfileFieldRefused(exc.status, exc.code, exc.message) from None
+    if t == "mail_model":
+        if isinstance(value, str) and value.strip() == (stored or ""):
+            return value.strip()
+        if _config is None:
+            raise ValueError("config not loaded")
+        _install_model_caches()
+        return correspondence.mail_model_selection(
+            _config, value, is_admin=by_admin or _config.is_admin(user_id),
+        )
     if t == "correspondent_scopes":
         return user_profiles.validate_correspondent_scopes(value)
     if t == "weak_turn_scopes":
@@ -23117,6 +23149,7 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "answer_unknown_senders": profile.answer_unknown_senders or "",
         "answer_unknown_senders_default": bool(_config.email.answer_unknown_senders_default),
         "answer_unknown_senders_effective": answers_unknown,
+        "mail_model": profile.mail_model or "",
         "correspondent_user_md": profile.correspondent_user_md or "",
         "correspondent_user_md_default": unmonitored or not answers_unknown,
         "unmonitored": unmonitored,

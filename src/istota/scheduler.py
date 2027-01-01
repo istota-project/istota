@@ -12827,6 +12827,11 @@ def build_interval_gates(
 
         account_log.drain(config)
 
+    def _mail_digest(now: float) -> None:
+        from .mail import filed_mail
+
+        filed_mail.write_digests(config)
+
     def _room_offers(now: float) -> None:
         check_room_offers(config)
 
@@ -13385,6 +13390,14 @@ def build_interval_gates(
             name="mail-log",
             run=_mail_log,
             fixed_interval=30,
+            background=True,
+        ),
+        # The daily list of mail an account that answers strangers did not
+        # answer, once its hour has come on the account's own clock.
+        IntervalGate(
+            name="mail-digest",
+            run=_mail_digest,
+            fixed_interval=600,
             background=True,
         ),
         # The bell rows of the owners a room was offered to. Two reads when

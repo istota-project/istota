@@ -1241,6 +1241,8 @@ def _record_provenance(
             subject=draft.subject, body=sent_text, task_id=draft.task_id,
             markdown=markdown,
         )
+        if room is not None:
+            db.note_person_step(conn, room.token)
     except Exception as e:  # noqa: BLE001 — provenance is not the send
         # Losing this row costs reply routing on this thread, not the send,
         # and the status update before it is worth keeping. Swallowed

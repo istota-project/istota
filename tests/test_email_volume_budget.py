@@ -38,6 +38,7 @@ from istota.config import Config, EmailConfig as AppEmailConfig, UserConfig
 from istota.skills.email import Email, EmailEnvelope
 from istota.transport.email import inbound
 from istota.transport.email.inbound import poll_emails
+from tests.support.stranger_mail import answer_strangers, sender_pass
 
 
 @pytest.fixture
@@ -132,6 +133,8 @@ class FakeMailbox:
             references=None,
             to=("bot+alice@test.com",),
             cc=(),
+            authentication_results=sender_pass(self.sender_for(email_id)),
+            authentication_results_all=(sender_pass(self.sender_for(email_id)),),
         )
 
 
@@ -344,7 +347,7 @@ class TestPerSenderBudget:
         """#1325: the switch answers a stranger without asking, and the
         budget is what bounds what that stranger can cost."""
         config = make_config()
-        config.users["alice"].answer_unknown_senders = "on"
+        answer_strangers(config, "alice")
         config.scheduler.email_rate_limit_messages = 100
         config.scheduler.email_sender_rate_limit_messages = 3
         mailbox = FakeMailbox(range(1, 8), senders={1: "primer@example.com"})

@@ -939,6 +939,19 @@ def record_inbound(
                 )
                 client_msg_id = None
 
+    # The user's own choice for their mail, under the room's. Outside the room
+    # arm, since held mail is a task with no room. A room with a model, brain or
+    # provider of its own is left as it is: the choice was made for the brain
+    # and provider mail runs on by default.
+    if source_type == "email" and apply_room_default and not (model or brain or provider):
+        from istota.mail.correspondence import mail_model
+
+        chosen = mail_model(config, user_id)
+        if chosen:
+            model, chosen_effort = _selection_for_task(config, chosen, source_type=source_type, brain=None)
+            effort = effort or chosen_effort
+            model_namespace = _live_pin_namespace(config, conn, room_token, source_type)
+
     # 2c. Record a surface-native reply parent canonically too, so the web
     #     transcript renders a Talk-origin reply as a reply rather than as an
     #     ordinary message. Resolved here because this is where the conn and

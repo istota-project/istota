@@ -605,6 +605,20 @@ describe('the admin user editor', () => {
     );
   });
 
+  it("sets the model a user's mail runs on, and shows a refusal beside it", async () => {
+    const { dialog } = await open(detail({ profile: { ...detail().profile, mail_model: '' } }));
+    const model = within(dialog).getByRole('combobox', { name: /^Model for mail/ });
+    await fireEvent.input(model, { target: { value: 'fast' } });
+    api.updateAdminUser.mockRejectedValueOnce(
+      new api.AdminUserWriteError('no model', ['mail_model']),
+    );
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(api.updateAdminUser).toHaveBeenCalledWith('bob', { mail_model: 'fast' }),
+    );
+    await waitFor(() => expect(model).toHaveAttribute('aria-invalid', 'true'));
+  });
+
   describe('who the account answers to', () => {
     const choices = {
       users: [{ user_id: 'carol', display_name: 'Carol' }],

@@ -580,9 +580,31 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # Answer the first mail a stranger (no trust, no thread) sends to a user's plus
 # address without asking the user first, for every user who has not chosen in
 # Settings. Mail claiming to be from the user or from a flagged sender is still
-# held, mail over the volume limit or from a quiet sender is filed without an
-# answer, and replies still follow the outbound policy.
+# held, and replies still follow the outbound policy. Only a sender the mail
+# server proves is answered (set authserv_id), within the email_stranger_*
+# limits under [scheduler]. Other mail is filed or passed on to a person.
 # answer_unknown_senders_default = false
+#
+# Also answer a stranger whose domain has no DMARC policy, when one of the
+# domain's own DKIM signatures passed. Off, such mail is passed on, and
+# `sender_dkim_only` in processed_emails.no_run_reason counts it.
+# answer_senders_without_dmarc = false
+#
+# The header in which your mail server writes its spam verdict. A stranger's
+# first mail is filed when its value starts with Yes, True or Spam. Only a line
+# above the topmost Received counts. Empty reads none.
+# spam_header = "X-Spam-Status"
+#
+# Have a small model, with no tools, read a stranger's first mail before it is
+# answered: answer it, leave it for a person, or file it. When the call fails,
+# a person gets the mail.
+# stranger_classifier = true
+# stranger_classifier_model = "classifier"  # role alias, resolved per brain
+# stranger_classifier_timeout_seconds = 20.0  # at least 1
+#
+# The hour (0 to 23, in the account's timezone) at which an account that answers
+# strangers gets its daily list of mail that was not answered.
+# filed_mail_digest_hour = 8
 #
 # How long the one-use link to review a held email, and send or discard it,
 # stays usable, in seconds. Clamped to 300..172800.
@@ -851,6 +873,23 @@ email_poll_batch_size = 50
 email_rate_limit_messages = 60          # email tasks per user per window
 email_sender_rate_limit_messages = 20   # …and per sender, so one loud correspondent throttles alone
 email_rate_limit_window_seconds = 3600
+# Limits of an account that answers mail from strangers without asking
+# ([email] answer_unknown_senders_default, or the user's own setting). Each is
+# for one account, and 0 disables it.
+# First mail from strangers that is answered. Over it, the mail is filed.
+email_stranger_hourly_limit = 10
+email_stranger_daily_limit = 30
+# Later mail on the threads strangers opened, all together. Over this and the
+# rest below, mail is passed on to a person.
+email_stranger_thread_daily_limit = 60
+# One sender in a day. The second is for a trusted sender the mail server proved.
+email_stranger_sender_daily_limit = 10
+email_trusted_sender_daily_limit = 60
+# Answers on one thread before a person has to step in.
+email_stranger_thread_answers = 6
+email_trusted_thread_answers = 20
+# First mails the small model reads in a day.
+email_stranger_classifier_daily_limit = 200
 # Mail flagged as a suspected prompt injection, per user and address. At the
 # threshold the address's mail is held for the user's approval before any model
 # sees it. 0 or less turns holding off; flags are still recorded.
@@ -2023,6 +2062,9 @@ timezone = "America/New_York"  # IANA timezone for briefing scheduling
                                # someone else's mail: on | off. Omit for on, unless
                                # unknown senders are answered for this user and the
                                # account does not answer to somebody else.
+                               # Read only before the user has a profile row.
+# mail_model = "general:low"  # model the turns for this user's mail run on, with
+                               # an optional :effort. Omit for the deployment's own.
                                # Read only before the user has a profile row.
 # answers_to = "group:support"  # for an account nobody signs in to: who receives
                                # what it reports and may answer for it,

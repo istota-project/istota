@@ -37,6 +37,7 @@ Rows are kept for `[scheduler] usage_retention_days`, 180 by default, much longe
 | `context_triage` | Choosing the earlier messages a task gets |
 | `speech_gate` | Deciding whether to answer in a [shared room](shared-rooms.md#when-a-message-is-answered) |
 | `outbound_url_check` | Deciding whether a web address that [failed a check](sandbox.md#when-an-address-is-held) may be opened |
+| `mail_triage` | Sorting the [first mail of a stranger](messaging/email.md#first-mail-from-a-stranger) |
 | `reply_answer` | Reading a reply that may answer a held draft or a question |
 | `confirmation_detector` | Deciding whether an answer asks for a confirmation |
 | `money_classifier` | Sorting transactions |

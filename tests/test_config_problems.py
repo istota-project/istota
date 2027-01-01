@@ -121,6 +121,8 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "secret_links.job_link_ttl_seconds": 5,
     "email.draft_link_ttl_seconds": 5,
     "email.draft_reply_timeout_seconds": 0.2,
+    "email.stranger_classifier_timeout_seconds": 0.2,
+    "email.filed_mail_digest_hour": 24,
     "email.draft_reply_decision_retention_days": -1,
     "email.thread_grant_idle_days": "soon",
     "email.alias.recipient_headers": [],

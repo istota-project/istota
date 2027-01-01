@@ -31,7 +31,7 @@ def test_it_warns_with_a_count_when_a_user_answers_and_authserv_id_is_unset():
     assert result.status == doctor.WARN
     assert "1 user(s)" in result.detail
     assert "authserv_id" in result.remedy
-    assert "plus address" in result.remedy
+    assert "passed on" in result.remedy
     for text in (result.detail, result.remedy):
         assert "front" not in text
 

@@ -295,17 +295,19 @@ def test_chat_read_on_view_snapshot_apply(install, enabled):
     assert engine.execute_plan(operations, context).exit_code == 0
 
 
-@pytest.mark.parametrize("field", ["answer_unknown_senders", "correspondent_user_md"])
-def test_correspondence_settings_snapshot_apply(install, field):
+@pytest.mark.parametrize("field,value", [
+    ("answer_unknown_senders", "on"), ("correspondent_user_md", "on"), ("mail_model", "fast:low"),
+])
+def test_correspondence_settings_snapshot_apply(install, field, value):
     from istota.settings_plan.profiles import snapshot_profile
 
     _, database = install
     assert snapshot_profile(user_profiles.UserProfile("alice"))["profile"][field] == ""
-    desired = snapshot_profile(user_profiles.UserProfile("alice", **{field: "on"}))
-    assert desired["profile"][field] == "on"
+    desired = snapshot_profile(user_profiles.UserProfile("alice", **{field: value}))
+    assert desired["profile"][field] == value
     context, operations = preview(install, {"alice": desired})
     assert engine.execute_plan(operations, context).exit_code == 2
-    assert getattr(user_profiles.get_profile(database, "alice"), field) == "on"
+    assert getattr(user_profiles.get_profile(database, "alice"), field) == value
     context, operations = preview(install, {"alice": desired})
     assert engine.execute_plan(operations, context).exit_code == 0
 

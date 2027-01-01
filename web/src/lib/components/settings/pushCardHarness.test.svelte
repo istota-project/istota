@@ -11,6 +11,7 @@
   });
   setUserSettings({
     profile: null,
+    savedProfile: null,
     allModules: [],
     allSkills: [],
     loading: false,

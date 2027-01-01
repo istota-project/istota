@@ -346,6 +346,22 @@ class EmailConfig:
     # not chosen (`user_profiles.answer_unknown_senders`). Changes nothing
     # outbound. See istota.mail.correspondence.
     answer_unknown_senders_default: bool = False
+    # An unknown sender is answered only when the mail server proves the
+    # address. True also takes a domain with no DMARC policy, when one of its
+    # own DKIM signatures passed.
+    answer_senders_without_dmarc: bool = False
+    # The header the mail server puts its spam verdict in, read on a stranger's
+    # first mail. It counts only above the topmost Received line, where a sender
+    # cannot write. Blank reads none.
+    spam_header: str = "X-Spam-Status"
+    # Whether a small model reads a stranger's first mail before a run starts
+    # (`mail.stranger_triage`), which one, and a hang bound on the call.
+    stranger_classifier: bool = True
+    stranger_classifier_model: str = "classifier"
+    stranger_classifier_timeout_seconds: float = 20.0
+    # The hour, on the account's own clock, its daily list of mail nobody
+    # answered is written (`mail.filed_mail`).
+    filed_mail_digest_hour: int = 8
     # How long a held draft's one-use review link stays usable, clamped to
     # `DRAFT_LINK_TTL_RANGE`. Its own key: `[secret_links] ttl_seconds` caps
     # at an hour, and a held mail is often answered the next day.
@@ -996,6 +1012,18 @@ class SchedulerConfig:
     email_rate_limit_messages: int = 60  # email-origin tasks per user per window
     email_sender_rate_limit_messages: int = 20  # …and per (user, sender), so one loud correspondent throttles alone
     email_rate_limit_window_seconds: int = 3600  # the sliding window both counts run over
+    # The limits of an account that answers strangers (#1643,
+    # `mail/stranger_limits.py`). Counted in the database, so a restart grants
+    # nothing. Mail over the first two or the sender's is filed; over the rest it
+    # is left for a person. 0 disables one.
+    email_stranger_hourly_limit: int = 10  # strangers' first mails answered per account per hour, all strangers together
+    email_stranger_daily_limit: int = 30  # …and per day
+    email_stranger_thread_daily_limit: int = 60  # runs per day for later mail on the threads strangers opened
+    email_stranger_sender_daily_limit: int = 10  # runs per day for one stranger's address
+    email_trusted_sender_daily_limit: int = 60  # …and for a trusted address whose mail passes the sender check
+    email_stranger_thread_answers: int = 6  # answers on a stranger's thread before a person has to step in
+    email_trusted_thread_answers: int = 20  # …and on a thread a trusted sender writes on
+    email_stranger_classifier_daily_limit: int = 200  # first mails the classifier reads per account per day; past it they are left for a person
     email_sender_flag_hold_threshold: int = 3  # counted injection flags that hold an address's mail; 0 or less turns holding off, flags are still recorded
     email_sender_flag_window_days: int = 90  # age past which a flag stops counting and is pruned; 0 or less means flags never age
     # Which queue inbound mail lands on. Background by default: email is the one
@@ -1449,6 +1477,9 @@ class UserConfig:
     # correspondent_user_md is on unless answering resolves on.
     answer_unknown_senders: str = ""
     correspondent_user_md: str = ""
+    # model[:effort] the turns for this user's mail run on; "" is the
+    # deployment's own. Resolved by istota.mail.correspondence.
+    mail_model: str = ""
     # Who reads for an account nobody signs in to. A seed for the profile row,
     # which is what istota.notifications.keepers reads.
     answers_to: str = ""
@@ -4353,6 +4384,7 @@ def _parse_user_data(user_data: dict, user_id: str) -> UserConfig:
         outbound_approval=str(user_data.get("outbound_approval", "") or ""),
         answer_unknown_senders=_on_off_setting(user_data.get("answer_unknown_senders", "")),
         correspondent_user_md=_on_off_setting(user_data.get("correspondent_user_md", "")),
+        mail_model=str(user_data.get("mail_model") or "").strip(),
         answers_to=_answers_to_value(user_id, user_data.get("answers_to", "")),
         answers_to_room=str(user_data.get("answers_to_room") or "").strip(),
         external_turn_display=str(
@@ -7020,6 +7052,8 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "secret_links.ttl_seconds": _between(*SECRET_LINK_TTL_RANGE),
     "secret_links.job_link_ttl_seconds": _between(*DRAFT_LINK_TTL_RANGE),
     "email.draft_link_ttl_seconds": _between(*DRAFT_LINK_TTL_RANGE),
+    "email.stranger_classifier_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
+    "email.filed_mail_digest_hour": _between(0, 23),
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,
     "email.thread_grant_idle_days": _thread_grant_idle_days,

@@ -7,9 +7,10 @@ alert" or a "your emailed request failed" notice. So this source is the one with
 ``auto_resolve_on_seen = True``: the row closes when the panel is opened with it
 visible, and :func:`istota.notifications.store.sweep_expired_alerts` is the
 backstop for rows that fell below the render limit or belong to a user who never
-opens the panel. Two kinds are exempt and stay until dismissed
+opens the panel. Three kinds are exempt and stay until dismissed
 (``KEPT_UNTIL_DISMISSED``): ``undelivered:`` and ``private-note:`` rows hold
-text their push no longer carries, so the row is the user's copy (#638).
+text their push no longer carries, so the row is the user's copy (#638), and
+``mail-passed-on`` is mail somebody still has to look at.
 
 Each producer writes here under its own key:
 
@@ -53,6 +54,13 @@ Each producer writes here under its own key:
                                      listed, never counted or pushed
 ``mail-failed:{task_id}``            a mail to such an account whose turn
                                      failed for good
+``mail-passed-on``                   mail an account that answers strangers
+                                     left for a person, one row for all of it
+                                     (``mail.filed_mail``)
+``mail-digest:{day}``                that account's daily list of mail it did
+                                     not answer
+``mail-not-answered:{number}``       one of those a person asked to have
+                                     answered, which could not be read again
 ===================================  ==================================
 
 ``vault-unscoped`` is a fixed key, like ``room-migration:partial`` — one row
@@ -210,7 +218,9 @@ TALK_LEG_FAILED_DETAIL = (
 
 # Rows that are the user's only copy of what their push left out, so neither
 # being seen nor the alert clock closes them; Dismiss does.
-KEPT_UNTIL_DISMISSED = ("undelivered:", "private-note:")
+MAIL_PASSED_ON = "mail-passed-on"
+MAIL_DIGEST = "mail-digest:"
+KEPT_UNTIL_DISMISSED = ("undelivered:", "private-note:", MAIL_PASSED_ON)
 
 # Why there are no buttons. `status_note` exists precisely so this is
 # distinguishable from "no actions because nobody registered this source".
@@ -368,7 +378,10 @@ PRIVATE_NOTE_POINTER = "Open your notifications in the web app to read it."
 
 
 # Rows that hold a whole text and push a fixed one, so theirs is kept at length.
-_BELL_ONLY = ("undelivered:", "private-note:", "mail-note:", "mail-failed:", QUIET_PREFIX)
+_BELL_ONLY = (
+    "undelivered:", "private-note:", "mail-note:", "mail-failed:", QUIET_PREFIX,
+    MAIL_PASSED_ON, MAIL_DIGEST,
+)
 
 
 def _row_body(dedup_key: str | None, body: str | None) -> str:

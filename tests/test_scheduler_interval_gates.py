@@ -126,6 +126,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("room-notices", None),
     # Entries owed to the mail log of an account nobody reads.
     ("mail-log", None),
+    # The daily list of mail an account that answers strangers did not answer.
+    ("mail-digest", None),
     ("room-offers", None),
     ("phone-room-backfill", None),
     # Turns that ended on a question nobody approved (ISSUE-1543).
@@ -177,6 +179,7 @@ EXPECTED_BACKGROUND = {
     "whatsapp-requests",
     "room-notices",
     "mail-log",
+    "mail-digest",
     "room-offers",
     "phone-room-backfill",
     "closed-question-index",

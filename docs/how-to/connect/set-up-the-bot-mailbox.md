@@ -196,7 +196,7 @@ If you turn `catchall_domain` off later, the short form stops working. Subscribe
 
 A new install holds each mail to somebody whom the user has not trusted, until the user approves it. No user can choose less than `outbound_approval_floor` allows. Lower that only if you want users to be able to let mail go out unread. Under `off`, that includes replies that agree to a price or a date. The levels are in [Email](../../reference/messaging/email.md#which-outgoing-mail-waits).
 
-`answer_unknown_senders_default` decides for users who have not chosen whether a stranger's first mail is answered without asking them. It is off. Read [about trust in email](../../explanation/email-trust.md) before you turn it on.
+`answer_unknown_senders_default` decides for users who have not chosen whether a stranger's first mail is answered without asking them. It is off, and it needs `authserv_id`, since only [a sender the mail server proved](../../reference/messaging/email.md#which-senders-count-as-proved) is answered. Read [about trust in email](../../explanation/email-trust.md) before you turn it on.
 
 ## Related
 
