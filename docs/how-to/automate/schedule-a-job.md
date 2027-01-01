@@ -32,7 +32,7 @@ The bot writes the job and says what it set up. Then [look at it](#check-that-it
 
 4. Under Timezone, leave your own if the job goes by your day. It then moves with you when you travel. Choose a zone by name for a time that belongs to a place, such as a market that closes at 16:00 in New York.
 5. Under Prompt, write what the bot is to do, as you would in a chat. It has not read the chat you have open. Name the files, the length and what to leave out.
-6. Under Delivery, choose where the answer goes, and the room if you are asked for one.
+6. Under Delivery, choose where the answer goes, and the room if you are asked for one. For Email, say in the prompt that the bot is to mail you the result: only a [quiet job](#make-it-quiet) has its answer mailed by itself.
 7. Under Access, leave Limited unless the job needs the web. [Give a job network access](give-a-job-network-access.md) explains the three.
 8. Leave "Mail this job sends" on "Held for my approval". What the job writes to other people then waits for you, unless you give it full access and your own setting lets mail out.
 9. Choose Create job. For about a minute it says "Waiting for the next sync".

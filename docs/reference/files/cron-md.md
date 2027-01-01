@@ -13,7 +13,7 @@ A user's scheduled jobs, in their folder at `Users/<user>/<bot>/config/CRON.md`.
 [[jobs]]
 name = "daily-check"
 cron = "0 9 * * *"
-prompt = "Look at my calendar for today and tell me what is coming up"
+prompt = "Look at my calendar for today and send me a mail with what is coming up"
 target = "email"
 
 [[jobs]]
@@ -181,7 +181,8 @@ It runs in the job's sandbox with the job's access. Its own output is posted now
 | `room:<token>` | That room, wherever it is open at the time |
 | `web` | The user's [default room](../delivery-routing.md#the-default-room), and not the job's `room` |
 | `talk` | The Talk side of `room`. Without a `room`, or with one that is only in web chat, it arrives nowhere |
-| `email`, `ntfy`, `sms`, `whatsapp` | The user's own address, topic or phone. `sms` and `whatsapp` are left out where the channel is off, and no job posts in a WhatsApp group |
+| `email` | The user's own address. Only a [quiet job](#quiet-jobs) has its answer mailed as it is. Any other job has to write the mail itself, so the prompt must ask for one, and a command's output is not mailed |
+| `ntfy`, `sms`, `whatsapp` | The user's own topic or phone. `sms` and `whatsapp` are left out where the channel is off, and no job posts in a WhatsApp group |
 | `both`, `all` | `talk` and `email`; `talk`, `email` and `ntfy` |
 
 Several are separated with commas. The bot can list a user's rooms with their tokens and a ready `target` (`istota-skill rooms list`). A room made in web chat has a token that starts with `web-`.
@@ -213,8 +214,10 @@ The prompt has to tell the bot about the markers. What is posted goes to every p
 | `reach` | Private data | WebFetch | Shell commands |
 |---|---|---|---|
 | `limited` | The user's files, memory and skills. A skill that reaches out itself, such as `browse`, only with approval | The approved hosts | The services that the operator set up, and the approved hosts and `host:port` entries |
-| `public` | None: no files, memory, credentials or notes of the room | Any public host | The services that the operator set up only |
-| `full` | Everything, with the user's browser profile and every skill | Any public host | As under `limited` |
+| `public` | None: no files, memory, credentials or notes of the room | Any public host | The Python package index and the services that the operator set up, and no approved host |
+| `full` | Everything, with the user's browser profile and every skill | Any public host | As under `limited`, with the package registries, the hosts that the user's skills use, and the sites that an admin [allowed for everyone](../sandbox.md#allowed-and-blocked-sites) |
+
+A site that an admin [blocked](../sandbox.md#allowed-and-blocked-sites) stays closed to every job, also when its owner approved it.
 
 How far a job gets without approval is the operator's setting [`scheduled_job_max_unapproved`](../configuration/security.md):
 
