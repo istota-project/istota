@@ -210,13 +210,24 @@ class TestTheUsersWords:
         ("the families may see it", "group/family", False),
         ("for bob@cloud.example.net", "cloud/bob@cloud.example.net", True),
         ("for Bob", "cloud/bob@cloud.example.net", False),
-        ("tell garden-alerts", "topic/garden-alerts", True),
+        ("tell the ntfy topic garden-alerts", "topic/garden-alerts", True),
+        ("send it to garden-alerts by NTFY", "topic/garden-alerts", True),
+        ("both topics, garden and notes", "topic/notes", True),
+        # A page can pick any word as its topic, so the word alone is not enough.
+        ("put it in my notes", "topic/notes", False),
+        ("the topical notes", "topic/notes", False),
+        ("tell garden-topic", "topic/garden-topic", False),
+        ("read the topic", "topic/topic", False),
+        ("the topic is the ntfy topic", "topic/topic", True),
         ("post it in space aaaa1111", "space/aaaa1111", True),
         ("share it with b", "user/b", False),
         ("give me the link for anybody, unnamed", UNNAMED, False),
     ])
     def test_a_recipient_by_kind(self, said, recipient, by_user):
         assert (_origins(said).given_to(recipient) == "user") is by_user
+
+    def test_a_topic_and_the_word_for_it_stand_in_one_text(self):
+        assert _origins("read my notes", "what is ntfy?").given_to("topic/notes") is None
 
     @pytest.mark.parametrize("quoted", ["> share it with anna", "[UNTRUSTED NOTE — x]\nanna\n[END UNTRUSTED NOTE]"])
     def test_what_they_quoted_is_not_theirs(self, quoted):
@@ -400,6 +411,20 @@ class TestPublic:
             assert _share(config, _task(config, prompt), PUBLIC, names=names) == named_by, prompt
         room = self._room(config, "look at garden.example", *["thanks"] * 10)
         assert _share(config, _task(config, conversation_token=room), PUBLIC, names=names) is None
+
+    @pytest.mark.parametrize("said,by_user", [
+        ("fix https://garden.example/a", True), ("Garden.Example: fix it", True),
+        ("write to info@garden.example", False), ("fix garden.example.org", False),
+        ("fix my.garden.example", False), ("fix garden.example-old.org", False),
+    ])
+    def test_a_site_named_by_its_host_is_that_host(self, config, said, by_user):
+        """A short name that is a host too, and one that is a word."""
+        named_by = "user" if by_user else None
+        for names in (("garden.example",), ("other.example", "garden.example")):
+            assert _share(config, _task(config, said), PUBLIC, names=names) == named_by
+            action = _task(config, action=said)
+            assert _share(config, action, PUBLIC, names=names) == named_by
+        assert _share(config, _task(config, said), PUBLIC, names=("garden",)) == "user"
 
     def test_a_job(self, config):
         with db.get_db(config.db_path) as conn:

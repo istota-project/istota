@@ -347,11 +347,12 @@ At most 200 destinations are kept for a task and way out. The rest are added up 
 **For a share**, "User" means one of these:
 
 - The user's own words have the mail address, or the id, the display name or the first name of the account. For a folder from another server, they have its owner's whole account, such as `bob@cloud.example.net`, or the folder's number, such as `share:7`. What the folder and its owner are called does not count, since the owner chooses both.
+- For an ntfy topic, one of their messages has its name and the word "ntfy" or "topic".
 - It is the user's own account, or one of their own or trusted mail addresses.
 - The user approved it in this task, and the question named the recipient.
 - Istota checked who reads the room, or the user released it.
 
-For something made public there is no name to look for. It is the user's if their words ask for something public, such as a link, a post or a website, or name the WordPress site. Only this turn, the 10 messages before it, and the text of the job or assignment count. Istota knows such words in the languages it offers.
+For something made public there is no name to look for. It is the user's if their words ask for something public, such as a link, a post or a website, or name the WordPress site, by its host or its short name. The server of a mail address is no site here either. Only this turn, the 10 messages before it, and the text of the job or assignment count. Istota knows such words in the languages it offers.
 
 A name that is not a mail address is never "What it read" or "Model", only "Not known".
 

@@ -268,7 +268,7 @@ class TestWhoReceivesIt:
     @pytest.fixture
     def attempt(self, make_config, monkeypatch):
         monkeypatch.setenv("NTFY_TOPIC", "alice-phone")
-        with share_attempt(make_config(), monkeypatch, "tell garden-alerts that it rains") as attempt:
+        with share_attempt(make_config(), monkeypatch, "tell the topic garden-alerts that it rains") as attempt:
             yield attempt
 
     @pytest.fixture
