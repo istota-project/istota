@@ -128,6 +128,7 @@ A message, for everyone in the room:
 | Its stars, and its entry in the search index | The task that belongs to it, with its text and log, until finished tasks are deleted, after [7 days](configuration/scheduler.md) unless set otherwise |
 | Its copy in Talk, where Talk allows it | Files that were attached |
 | | The [transcript](configuration/models-and-brain.md#brainnativesession_log) of the task on the native brain, 14 days unless set otherwise |
+| | A task behind a [traffic finding](sandbox.md#findings), and the copy of its transcript, for up to 90 days. Admins can read both |
 | | Backups, for as long as they are kept |
 
 In a room with other people you delete only your own messages and the answers to them. A turn that is still running cannot be deleted. A failed or stopped answer is seen only by whoever asked, and only they can delete it.
@@ -194,7 +195,7 @@ An approval request stays where it was asked, with one of these:
 | Not answered | You sent another message in its place |
 | Not approved | The task was cancelled some other way |
 
-The question, how it ended and when are kept for as long as the message they belong to. For an approved request that is the answer, and otherwise your own message, so deleting your message deletes them too. The steps shown above the question go with the finished task, after [7 days](configuration/scheduler.md) unless set otherwise, and so does Retry. In a room with other people only you read the question. The others see that you were asked, where the bot then answered.
+The question, how it ended and when are kept for as long as the message they belong to. For an approved request that is the answer, and otherwise your own message, so deleting your message deletes them too. The steps shown above the question go with the finished task, after [7 days](configuration/scheduler.md) unless set otherwise, and so does Retry. For a task behind a traffic finding, both [stay longer](#what-deleting-removes). In a room with other people only you read the question. The others see that you were asked, where the bot then answered.
 
 ## Mail and messages from outside
 
