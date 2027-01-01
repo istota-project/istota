@@ -372,8 +372,10 @@ class TestTheWriterHasOneSetOfCallers:
             if imports.search(path.read_text())
         ]
         assert offenders == []
-        # The network_access skill files through this one, which may only read.
-        assert "network_decisions" not in (SRC / "rooms" / "network_requests.py").read_text()
+        # A skill may import these two, so neither may name the module that writes. The
+        # network_access skill files through the first.
+        for module in ("network_requests.py", "site_rules.py"):
+            assert "network_decisions" not in (SRC / "rooms" / module).read_text()
 
 
 class TestRefusals:
