@@ -294,7 +294,6 @@
   .feature-count {
     display: flex;
     flex: none;
-    margin-left: auto;
   }
   /* Size the glyph in CSS rather than through lucide's `size` prop, which
 	   bakes a px number into the width/height attributes and so wouldn't
