@@ -49,8 +49,7 @@ from ..credentials.forge_accounts import (
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from ..outbound import url_policy
-from ..outbound.checkpoint import Checkpoint
-from ..outbound.client import HOLD_VAR, SOCKET_VAR
+from ..outbound.checkpoint import Checkpoint, socket_path
 from ..rooms.site_rules import SiteRules
 from .claude_runtime_env import without_claude_runtime_env
 from .developer_dir import DEVELOPER_DIR_NAME
@@ -512,11 +511,10 @@ def build_task_runtime(
 
     # Before the proxies, which ask it. Its socket is bound into no sandbox.
     checkpoint = None
-    checkpoint_sock = Path(tempfile.gettempdir()) / f"istota-out-{os.getpid()}-{task.id}.sock"
     if record_traffic:
         policy = url_policy.for_task(config, task, limited=egress_hosts is not None)
         checkpoint = Checkpoint(
-            config, task, socket_path=checkpoint_sock, policy=policy,
+            config, task, socket_path=socket_path(task), policy=policy,
             hold_seconds=url_policy.hold_seconds(config, policy),
             # Never the allows: they are grants, and nothing else here reads them.
             site_rules=SiteRules(blocked=site_rules.blocked),
@@ -645,8 +643,7 @@ def build_task_runtime(
         if egress_log is not None:
             proxy_base_env[EGRESS_LOG_VAR] = str(egress_log)
         if checkpoint is not None:
-            proxy_base_env[SOCKET_VAR] = str(checkpoint_sock)
-            proxy_base_env[HOLD_VAR] = str(checkpoint.hold_seconds)
+            proxy_base_env.update(checkpoint.sender_env())
         if egress_hosts is not None:
             proxy_base_env[EGRESS_LIMITED_VAR] = "1"
         else:

@@ -36,6 +36,8 @@ logger = logging.getLogger(__name__)
 SOCKET_VAR = "ISTOTA_OUTBOUND_SOCKET"
 #: Beside it, `Checkpoint.hold_seconds`.
 HOLD_VAR = "ISTOTA_OUTBOUND_HOLD_SECONDS"
+#: And "1" where `Checkpoint.strict` is true.
+STRICT_VAR = "ISTOTA_OUTBOUND_STRICT"
 
 #: One request or answer, its newline included.
 MAX_LINE_BYTES = 256 * 1024
@@ -47,6 +49,8 @@ MAX_NAMES = 5
 MAX_NAME_CHARS = 120
 #: For one whole exchange, but where an address waits for its verdict.
 TIMEOUT_SECONDS = 2.0
+#: For the checks and the database, where the sender refuses after it.
+VERDICT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,11 @@ _NOT_OPENED = {
 }
 
 
+def code(verdict: Verdict) -> str:
+    """The word `refusal` begins with, for an envelope's `reason`."""
+    return refusal(verdict, "").partition(":")[0]
+
+
 def refusal(verdict: Verdict, destination: str) -> str:
     """What a sender answers after ``verdict``. The word before the colon is its code."""
     return _NOT_OPENED.get(verdict.reason) or (
@@ -115,9 +124,12 @@ def is_judged(out: Outgoing) -> bool:
     return out.path in URL_PATHS and bool(out.url) and not out.redirect
 
 
-def on_failure(out: Outgoing, *, hold: bool) -> Verdict:
-    """The answer when there is none. ``hold`` says that addresses are refused here."""
-    return Verdict(False, UNCHECKED) if hold and is_judged(out) else Verdict(True)
+def on_failure(out: Outgoing, *, hold: bool, strict: bool = False) -> Verdict:
+    """The answer when there is none. ``hold`` says that addresses are refused here, and
+    ``strict`` that some site is blocked, which this one may be. Only a client passes
+    ``strict``: a daemon that got as far as failing has compared already."""
+    refused = (strict and out.path in BLOCKABLE_PATHS) or (hold and is_judged(out))
+    return Verdict(False, UNCHECKED) if refused else Verdict(True)
 
 
 class OutboundRefused(OSError):
@@ -169,16 +181,22 @@ class Client:
     """Asks a `Checkpoint` over its socket. Safe to use from several threads.
 
     ``hold_seconds`` is `Checkpoint.hold_seconds`: how long an address waits for its
-    verdict, without which it is then refused. 0 where nothing is refused.
+    verdict, without which it is then refused. 0 where nothing is refused. ``strict`` is
+    `Checkpoint.strict`: without an answer, no site is contacted.
     """
 
-    def __init__(self, socket_path: str, hold_seconds: float = 0.0):
+    def __init__(self, socket_path: str, hold_seconds: float = 0.0, *, strict: bool = False):
         self.socket_path = socket_path
         self.hold_seconds = hold_seconds
+        self.strict = strict
 
     def ask(self, out: Outgoing) -> Verdict:
         hold = self.hold_seconds > 0
-        seconds = self.hold_seconds if hold and is_judged(out) else TIMEOUT_SECONDS
+        seconds = TIMEOUT_SECONDS
+        if hold and is_judged(out):
+            seconds = self.hold_seconds
+        elif self.strict and out.path in BLOCKABLE_PATHS:
+            seconds = VERDICT_SECONDS
         try:
             answer = self._exchange({"op": "ask", **_fields(out)}, seconds)
             allowed, reason = answer["allowed"], answer["reason"]
@@ -187,7 +205,7 @@ class Client:
             return Verdict(allowed, reason)
         except Exception as exc:  # noqa: BLE001 - whatever it is, there is no verdict
             _failed(out.path, exc)
-            return on_failure(out, hold=hold)
+            return on_failure(out, hold=hold, strict=self.strict)
 
     def done(
         self, path: str, destination: str, *, port: int = 443,
@@ -251,15 +269,17 @@ _process_lock = threading.Lock()
 
 
 def process_client() -> Client | None:
-    """This process's client, or None where it has no checkpoint.
+    """This process's client, or None where it has no checkpoint. One without a path is
+    for a process that must refuse when it cannot ask.
 
-    Takes the path and the time out of the environment, so programs this process starts
-    do not inherit them.
+    Takes what it was given out of the environment, so programs this process starts do not
+    inherit it.
     """
     global _process_client
     with _process_lock:
         path = os.environ.pop(SOCKET_VAR, "")
         hold_seconds = float(os.environ.pop(HOLD_VAR, "") or 0)
-        if _process_client is None and (path or hold_seconds):
-            _process_client = Client(path, hold_seconds)
+        strict = bool(os.environ.pop(STRICT_VAR, ""))
+        if _process_client is None and (path or hold_seconds or strict):
+            _process_client = Client(path, hold_seconds, strict=strict)
         return _process_client

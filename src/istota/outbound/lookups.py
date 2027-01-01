@@ -19,7 +19,7 @@ import threading
 from typing import Any
 
 from istota.outbound.client import (
-    Client, Outgoing, OutboundRefused, Verdict, process_client, refusal,
+    BLOCKED, Client, Outgoing, OutboundRefused, Verdict, code, process_client, refusal,
 )
 from istota.sandbox import net_guard
 
@@ -44,10 +44,13 @@ def watch() -> None:
     sys.addaudithook(hook)
 
 
-def refused() -> bool:
-    """Whether this process was refused a host."""
+def refused() -> str:
+    """The code of a refusal this process had, or "". A block before any other, since it
+    says more: an admin decided, and no other try helps."""
     with _lock:
-        return any(not verdict.allowed for verdict in _verdicts.values())
+        verdicts = [verdict for verdict in _verdicts.values() if not verdict.allowed]
+    verdicts.sort(key=lambda verdict: verdict.reason != BLOCKED)
+    return code(verdicts[0]) if verdicts else ""
 
 
 def _ask(client: Client, host: object, port: object = None) -> None:

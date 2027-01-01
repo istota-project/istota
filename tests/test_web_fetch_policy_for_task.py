@@ -250,14 +250,15 @@ class TestBothBrains:
         assert harness_web_fetch_policy(config, ["WebFetch"]).vpn == VpnRoute()
 
     @pytest.mark.parametrize("egress_hosts", [None, frozenset({HOST})])
-    def test_both_policies_carry_the_checkpoints_socket(self, config, tmp_path, egress_hosts):
+    def test_both_policies_carry_what_the_checkpoint_says(self, config, tmp_path, egress_hosts):
         """An open task's too, which has no refusal log."""
         carried = {"egress_hosts": egress_hosts, "outbound_socket": "/run/out.sock",
-                   "outbound_hold_seconds": 25.0}
+                   "outbound_hold_seconds": 25.0, "outbound_strict": True}
         harness = harness_web_fetch_policy(config, ["WebFetch"], **carried)
         native = self._native_policy(self._request(tmp_path, **carried))
         assert harness.outbound_socket == native.outbound_socket == "/run/out.sock"
         assert harness.outbound_hold_seconds == native.outbound_hold_seconds == 25.0
+        assert harness.outbound_strict is native.outbound_strict is True
 
     def _request(self, tmp_path, **kwargs):
         return BrainRequest(

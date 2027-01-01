@@ -81,14 +81,15 @@ def _with_refusal(payload: Any) -> Any:
     of a host or of somebody to share with.
 
     A refused lookup reaches the command as a failed connection, and a command words
-    that in its own way: "could not be reached" would have the model try again.
+    that in its own way: "could not be reached" would have the model try again. The reason
+    says whether an admin blocked it.
     """
     if not is_error(payload):
         return payload
     from istota.outbound import lookups, recipients
 
-    refused = lookups.refused() or recipients.was_refused()
-    return {**payload, "reason": "outbound_refused"} if refused else payload
+    refused = lookups.refused() or ("outbound_refused" if recipients.was_refused() else "")
+    return {**payload, "reason": refused} if refused else payload
 
 
 def status_exit_code(payload: Any) -> int:

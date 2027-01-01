@@ -576,8 +576,9 @@ async def _fetch(url, policy, corpus, abort, client):
     deadline = loop.time() + policy.timeout_seconds
     current = url
     outbound = None
-    if policy.outbound_socket or policy.outbound_hold_seconds:
-        outbound = Client(policy.outbound_socket, policy.outbound_hold_seconds)
+    if policy.outbound_socket or policy.outbound_hold_seconds or policy.outbound_strict:
+        outbound = Client(
+            policy.outbound_socket, policy.outbound_hold_seconds, strict=policy.outbound_strict)
 
     async def off_the_clock(call, *args, **kwargs):
         """The checkpoint's answer. A slow one costs the fetch none of its own time."""

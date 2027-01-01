@@ -11,9 +11,9 @@ if "ISTOTA_CRED_FD" in _os.environ:
         # Resolution reports the invalid channel as a refusal before dispatch.
         pass
 
-# Takes the socket out of the environment, for the same tools. `client.SOCKET_VAR`,
-# spelled out so that a command without a checkpoint loads nothing for it.
-if "ISTOTA_OUTBOUND_SOCKET" in _os.environ:
+# Takes the socket out of the environment, for the same tools. `client.SOCKET_VAR` and
+# `STRICT_VAR`, spelled out so that a command without a checkpoint loads nothing for it.
+if "ISTOTA_OUTBOUND_SOCKET" in _os.environ or "ISTOTA_OUTBOUND_STRICT" in _os.environ:
     from istota.outbound.lookups import watch as _watch
 
     _watch()

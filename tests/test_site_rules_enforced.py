@@ -6,10 +6,12 @@ block covers, has its tables in `test_site_rules.py`.
 
 from __future__ import annotations
 
+import itertools
 import os
 import socket
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,6 +30,7 @@ from istota.rooms import egress
 from istota.rooms.site_rules import SiteRules
 from istota.sandbox import task_env
 from istota.sandbox.network_proxy import NetworkProxy
+from istota.sandbox.skill_proxy import SkillProxy
 from istota.scheduler import _execute_command_task
 
 USER = "alice"
@@ -36,6 +39,7 @@ BELOW = "a.tracker.example"
 OTHER = "news.example"
 RULES = SiteRules(blocked=frozenset({SITE, "198.51.100.7"}))
 BLOCKED = Verdict(False, outbound.BLOCKED)
+UNCHECKED = Verdict(False, outbound.UNCHECKED)
 #: No lookup, no connection: a refusal comes before both.
 REPLY = (b"HTTP/1.1 403 Forbidden\r\nX-Istota-Refused: blocked_by_admin\r\n"
          b"Connection: close\r\n\r\n")
@@ -272,6 +276,106 @@ class TestTheCheckpoint:
         assert SITE not in said
 
 
+class TestASenderWithoutAnAnswer:
+    """WebFetch, the browser and skill commands ask over a socket. What they do without an
+    answer is `Checkpoint.strict`, which the daemon tells them."""
+
+    PAGE = f"https://{OTHER}/a"
+    TO_A_SITE = [
+        Outgoing("web_fetch", OTHER, url=PAGE), Outgoing("web_fetch", OTHER, url=PAGE, redirect=True),
+        Outgoing("browser", OTHER, url=PAGE), Outgoing("browser", "", text="typed"),
+        Outgoing("skill", OTHER), Outgoing("shell", OTHER), Outgoing("broker", OTHER),
+    ]
+    TO_PEOPLE = [Outgoing("mail", f"evelyn@{OTHER}"), Outgoing("share", "user/evelyn")]
+
+    @pytest.fixture(autouse=True)
+    def fresh_process(self, monkeypatch):
+        monkeypatch.setattr(outbound, "_failures", itertools.count())
+        monkeypatch.setattr(outbound, "_process_client", None)
+        for name in (outbound.SOCKET_VAR, outbound.HOLD_VAR, outbound.STRICT_VAR):
+            monkeypatch.delenv(name, raising=False)
+
+    @pytest.fixture
+    def sock_path(self):
+        path = Path(tempfile.gettempdir()) / f"istota-test-strict-{os.getpid()}.sock"
+        yield path
+        path.unlink(missing_ok=True)
+
+    def test_it_follows_from_the_blocks_and_from_nothing_else(self, config, task):
+        assert Checkpoint(config, task, site_rules=RULES).strict is True
+        allows = SiteRules(allowed=frozenset({OTHER}))
+        assert Checkpoint(config, task, site_rules=allows, hold_seconds=10.0).strict is False
+
+    @pytest.mark.parametrize("path", ["", "/nowhere/out.sock"])
+    def test_with_blocks_nothing_goes_to_a_site(self, path, caplog):
+        strict, as_before = Client(path, strict=True), Client(path)
+        for out in self.TO_A_SITE:
+            assert (strict.ask(out), as_before.ask(out)) == (UNCHECKED, Verdict(True)), out
+        for out in self.TO_PEOPLE:
+            assert strict.ask(out) == Verdict(True), out
+        assert OTHER not in caplog.text
+
+    def test_a_daemon_that_answers_has_compared(self, config, task, sock_path):
+        """A recorder that fails after that stops no other site, or a locked database would
+        end all of a task's web access."""
+        checkpoint = Checkpoint(
+            config, task, socket_path=sock_path, site_rules=RULES, policy=lambda *_: 1 / 0)
+        checkpoint.start()
+        client = Client(str(sock_path), strict=True)
+        try:
+            assert client.ask(Outgoing("web_fetch", OTHER, url=self.PAGE)) == Verdict(True)
+            assert client.ask(Outgoing("web_fetch", SITE, url=f"https://{SITE}/")) == BLOCKED
+        finally:
+            checkpoint.close()
+
+    @pytest.mark.parametrize("hold_seconds,wait", [(0.0, 10), (25.0, 25)])
+    def test_it_waits_as_long_as_a_verdict_takes(self, monkeypatch, hold_seconds, wait):
+        """An answer that came too late would refuse a site that is not blocked."""
+        waits = []
+        monkeypatch.setattr(
+            outbound, "_arm", lambda _sock, deadline: waits.append(deadline - time.monotonic()))
+        client = Client("/nowhere/out.sock", hold_seconds, strict=True)
+        client.ask(Outgoing("web_fetch", OTHER, url=self.PAGE))
+        client.ask(Outgoing("browser", OTHER, text="typed"))
+        client.ask(Outgoing("share", "public"))
+        assert [round(seconds) for seconds in waits] == [wait, 10, 2]
+
+    def test_a_command_is_told_by_its_environment_without_a_socket_too(self, monkeypatch):
+        monkeypatch.setenv(outbound.STRICT_VAR, "1")
+        client = outbound.process_client()
+        assert client is not None and (client.socket_path, client.strict) == ("", True)
+        assert outbound.STRICT_VAR not in os.environ
+
+    def test_a_checkpoint_says_what_its_senders_need(self, config, task, sock_path):
+        def env(**kwargs):
+            return Checkpoint(config, task, socket_path=sock_path, **kwargs).sender_env()
+
+        assert env(hold_seconds=10.0) == {
+            outbound.SOCKET_VAR: str(sock_path), outbound.HOLD_VAR: "10.0"}
+        assert env(site_rules=RULES) == {
+            outbound.SOCKET_VAR: str(sock_path), outbound.HOLD_VAR: "0.0", outbound.STRICT_VAR: "1"}
+
+    def test_one_that_keeps_no_record(self, config, task, sock_path):
+        """It reads nothing of the task's, asks no policy, and leaves no row, not even for a
+        request it could not read."""
+        seen = []
+        checkpoint = Checkpoint(
+            config, task, socket_path=sock_path, site_rules=RULES, record=False,
+            policy=lambda *asked: seen.append(asked) or Verdict(False))
+        with patch("istota.outbound.checkpoint.origin.load") as load:
+            checkpoint.start()
+            client = Client(str(sock_path), strict=True)
+            try:
+                assert client.ask(Outgoing("skill", OTHER)) == Verdict(True)
+                assert client.ask(Outgoing("skill", BELOW)) == BLOCKED
+                client.done("browser", OTHER, bytes_sent=7, given_text="words of a page")
+                assert client.ask(Outgoing("skill", OTHER, port="x")) == UNCHECKED  # type: ignore[arg-type]
+            finally:
+                checkpoint.close()
+        load.assert_not_called()
+        assert seen == [] and _rows(config) == {}
+
+
 class TestTheRuntimeOfATask:
     """The rules come from the database at the start of an attempt and reach both the proxy
     and the checkpoint, by each of the two callers."""
@@ -346,6 +450,33 @@ class TestTheRuntimeOfATask:
         with patch("istota.executor.make_brain", make), \
                 patch("istota.executor._bwrap_available", return_value=True):
             return execute_task(task, config, [])
+
+    @pytest.mark.parametrize("kind", ["native", "claude_code"])
+    @pytest.mark.parametrize("blocks", [True, False])
+    def test_every_sender_is_told_whether_there_are_blocks(self, config, task, kind, blocks):
+        """WebFetch on each brain, and the skill commands, but never the model."""
+        from istota.brain._types import BrainResult
+
+        config.brain.kind = kind
+        if blocks:
+            _block(config)
+        envs, asked = [], []
+        real = SkillProxy.__init__
+
+        def proxy(self, sock, credentials, base_env, *args, **kwargs):
+            envs.append(base_env)
+            real(self, sock, credentials, base_env, *args, **kwargs)
+
+        with patch.object(SkillProxy, "__init__", proxy):
+            ok, said, *_ = self._brain(
+                config, task, lambda req: asked.append(req) or BrainResult(success=True, result_text="ok"))
+        assert ok, said
+        [req], [env] = asked, envs
+        assert req.outbound_strict is blocks
+        if kind == "claude_code":
+            assert req.harness.web_fetch.outbound_strict is blocks
+        assert env.get(outbound.STRICT_VAR) == ("1" if blocks else None)
+        assert outbound.STRICT_VAR not in req.env
 
     def test_a_model_task(self, config, task):
         from istota.brain._types import BrainResult

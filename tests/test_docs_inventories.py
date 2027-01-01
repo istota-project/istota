@@ -2278,6 +2278,8 @@ FILLED_IN = {
     "proxy_base_env.update(skill_cli_tls_env(proxy_base_env, credential_env))": "SKILL_CLI_TLS_VARS",
     "proxy_base_env.update(servarr_daemon_keyed_env(os.environ))": "SERVARR_DAEMON_KEYED_VAR",
     "proxy_base_env.update(mount_env())": ("ISTOTA_WORKSPACE_FSTYPE", "ISTOTA_WORKSPACE_MARKER_REQUIRED"),
+    "proxy_base_env.update(checkpoint.sender_env())": (
+        "ISTOTA_OUTBOUND_SOCKET", "ISTOTA_OUTBOUND_HOLD_SECONDS", "ISTOTA_OUTBOUND_STRICT"),
 }
 
 

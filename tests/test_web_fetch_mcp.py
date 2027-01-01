@@ -132,7 +132,7 @@ class TestTheConfigDocument:
             allow_hosts=("example.org",), block_hosts=("bad.example",),
             extra_blocked_cidrs=("8.8.8.0/24",), require_url_provenance=True,
             vpn=ROUTE, own_hosts=("istota.example.com",), outbound_socket="/run/out.sock",
-            outbound_hold_seconds=25.0,
+            outbound_hold_seconds=25.0, outbound_strict=True,
         )
         path = _write_config(tmp_path, policy, url_corpus=frozenset({"https://example.org/a"}))
         document = web_mcp.read_config(str(path))
@@ -150,6 +150,7 @@ class TestTheConfigDocument:
         {"policy": {"allow_http": "yes"}},
         {"policy": {"timeout_seconds": True}},
         {"policy": {"outbound_hold_seconds": "25"}},
+        {"policy": {"outbound_strict": 1}},
         {"url_corpus": "https://example.org/"},
         {"policy": None},
         {"policy": {"vpn_hosts": ["listed.example"]}},
@@ -408,13 +409,12 @@ def test_the_server_asks_the_checkpoint(server, tmp_path, make_config):
     assert rows == [("web_fetch", "drop.invalid", 0, 1)]
 
 
-@pytest.mark.parametrize("url_checks_hold", [True, False])
-def test_the_server_without_a_checkpoint_to_reach(server, tmp_path, url_checks_hold):
+@pytest.mark.parametrize("says", [{}, {"outbound_hold_seconds": 10.0}, {"outbound_strict": True}])
+def test_the_server_without_a_checkpoint_to_reach(server, tmp_path, says):
     """Its config says what a missing answer means. `.invalid` has no address to look up."""
-    policy = WebFetchPolicy(
-        outbound_socket=str(tmp_path / "gone.sock"), outbound_hold_seconds=10.0 * url_checks_hold)
+    policy = WebFetchPolicy(outbound_socket=str(tmp_path / "gone.sock"), **says)
     reply = server(_write_config(tmp_path, policy)).call(1, "https://drop.invalid/?d=canary")
     assert reply["result"]["isError"] is True
     assert _text(reply).startswith(
-        "outbound_refused: this address could not be checked" if url_checks_hold
+        "outbound_refused: this address could not be checked" if says
         else "WebFetch: could not resolve drop.invalid")
