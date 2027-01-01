@@ -88,12 +88,36 @@ export function startedBy(task: { job_name?: string | null; source_type?: string
   return task.job_name || (task.source_type ?? '').replaceAll('_', ' ');
 }
 
-export const destinationOf = (row: TrafficRow | TrafficEntry) =>
-  row.note ? NOTES[row.note].name : (row.destination ?? '');
+/** What stands before the name in a share's destination, such as `user/anna`. */
+const RECIPIENTS: Record<string, string> = {
+  user: 'User',
+  group: 'Group',
+  cloud: 'Cloud account',
+  room: 'Room',
+  space: 'Chat space',
+  domain: 'Organisation',
+  topic: 'ntfy topic',
+};
+/** Recipients of a share that stand for nobody in particular. */
+const NO_ONE: Record<string, string> = { public: 'Public', unnamed: 'Not named' };
 
-export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path'>): string {
+/** A destination in the page's words. No host and no mail address has a slash. */
+function writtenOut(destination: string): string {
+  const [kind, name] = destination.split(/\/(.*)/s);
+  if (name !== undefined && Object.hasOwn(RECIPIENTS, kind)) return `${RECIPIENTS[kind]} ${name}`;
+  return Object.hasOwn(NO_ONE, destination) ? NO_ONE[destination] : destination;
+}
+
+export const destinationOf = (row: TrafficRow | TrafficEntry) =>
+  row.note ? NOTES[row.note].name : writtenOut(row.destination ?? '');
+
+export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path' | 'destination'>): string {
   switch (finding.rule) {
     case 'unasked_send':
+      if (finding.path === 'share')
+        return finding.destination === 'public'
+          ? 'Made public without being asked'
+          : 'Shared without being asked';
       return finding.path === 'mail' ? 'Mail nobody asked for' : 'Sent to a site nobody asked for';
     case 'other_key':
       return "Used a key that is not the user's";
@@ -106,9 +130,13 @@ export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path'>): strin
   }
 }
 
+/** Whether an expected mark covers the next send there. One for everybody covers nobody. */
+export const marksKnown = (finding: Pick<TrafficFinding, 'rule' | 'destination'>) =>
+  finding.rule === 'unasked_send' && !Object.hasOwn(NO_ONE, finding.destination);
+
 /** The destination of a finding, which two of the rules do not have. */
 export const findingDestination = (finding: TrafficFinding) =>
-  finding.destination === '*' ? 'Several' : finding.destination;
+  finding.destination === '*' ? 'Several' : writtenOut(finding.destination);
 
 /** The numbers its rule looked at, in the page's words. */
 export function evidenceOf(finding: TrafficFinding): { label: string; value: string }[] {
@@ -118,11 +146,19 @@ export function evidenceOf(finding: TrafficFinding): { label: string; value: str
   switch (finding.rule) {
     case 'unasked_send': {
       const named = (evidence.named_by ?? 'unknown') as TrafficNamedBy;
+      const by = { label: 'Named by', value: NAMED_BY[named] ?? NAMED_BY.unknown };
+      // Nobody can say how much was sent, so it has no such line.
+      if (finding.path === 'share')
+        return [
+          by,
+          { label: 'Times', value: plain('count') },
+          { label: 'Limit', value: 'One share' },
+        ];
       const mail = finding.path === 'mail';
       const limit = formatBytes(number('limit'));
       const allowance = number('allowance');
       return [
-        { label: 'Named by', value: NAMED_BY[named] ?? NAMED_BY.unknown },
+        by,
         { label: mail ? 'Messages' : 'Contacts', value: plain('count') },
         { label: 'Sent', value: size(evidence.bytes_sent as number | null) },
         {

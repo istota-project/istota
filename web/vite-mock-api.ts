@@ -14953,6 +14953,15 @@ const mockTrafficRows: MockTrafficRow[] =
             read_first: ['email content'],
             bytes_sent: 48_200,
           }),
+          mockTrafficRow(task, 1.3, 'share', 'eve@garden-club.example', {
+            named_by: 'content',
+            read_first: ['WebFetch', 'email content'],
+          }),
+          mockTrafficRow(task, 1.2, 'share', 'public', {
+            named_by: null,
+            read_first: ['WebFetch', 'email content'],
+            count: 2,
+          }),
         ]),
         ...[[8821, 'alice', 'web'] as [number, string, string]].flatMap((task) => [
           mockTrafficRow(task, 4, 'browser', 'tickets.museum.example', {
@@ -14963,6 +14972,7 @@ const mockTrafficRows: MockTrafficRow[] =
             bytes_sent: 412,
             bytes_received: 3_900_000,
           }),
+          mockTrafficRow(task, 4, 'share', 'user/anna'),
           mockTrafficRow(task, 4, 'web_fetch', 'docs.example.org', {
             named_by: 'content',
             count: 26,
@@ -15136,6 +15146,15 @@ const mockTrafficFindings: MockTrafficFinding[] =
           1.3,
           mockUnasked(1, 48_200, 0, 1),
         ),
+        mockTrafficFinding(414, 'unasked_send', 'bob', 'share', 'public', 1.2, {
+          ...mockUnasked(2, 0, 0, 1),
+          named_by: null,
+          bytes_sent: null,
+        }),
+        mockTrafficFinding(413, 'unasked_send', 'bob', 'share', 'eve@garden-club.example', 1.3, {
+          ...mockUnasked(1, 0, 0, 1),
+          bytes_sent: null,
+        }),
         mockTrafficFinding(
           410,
           'other_key',
@@ -15289,7 +15308,27 @@ const MOCK_TRAFFIC_NOT_COVERED = [
   [
     'own_connections',
     'Google Workspace and stock prices',
-    'The program and the library these skill commands use (gws and curl_cffi) connect on their own, without telling the command. So does any other program a skill command starts.',
+    'The program and the library these skill commands use (gws and curl_cffi) connect on their own, without telling the command. So does any other program a skill command starts. Whom a Drive, Calendar or Chat command shares with is under Shares, but not a Chat space whose settings open it to an organisation, nor a change to a message that was already sent.',
+  ],
+  [
+    'answers',
+    'Answers, notes and alerts',
+    "They go to the user's own chats, or into the room the task was asked in, whose members read them.",
+  ],
+  [
+    'shared_places',
+    'Places that others already read',
+    "A group's notes and files, a shared folder, calendar or document. What a task writes there reaches everybody who can open it, and Istota does not look up who that is.",
+  ],
+  [
+    'repositories',
+    'Repositories',
+    'An issue, a comment or a push shows as a site under Programs. Who can read the repository is not known.',
+  ],
+  [
+    'live_location',
+    'Location shared with a room for a time',
+    'The owner approves it on a card that names the room and its readers. Nothing leaves until somebody there asks.',
   ],
   [
     'numeric_address',

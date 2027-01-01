@@ -12,6 +12,7 @@
   import {
     evidenceOf,
     findingDestination,
+    marksKnown,
     pathLabel,
     ruleLabel,
     taskPage,
@@ -112,7 +113,7 @@
   function consequence({ finding, state }: { finding: TrafficFinding; state: Closing }): string {
     if (state === 'real')
       return 'For something that should not have been sent. The finding stays in the list, and if it happens again, it is added to this one.';
-    if (finding.rule === 'unasked_send')
+    if (marksKnown(finding))
       return 'For something the task was meant to do. Sending there again does not open a finding for this user.';
     return 'For something the task was meant to do. If it happens again, a new finding opens.';
   }
@@ -214,7 +215,7 @@
     </span>
     <!-- On a phone all of it is in one cell, so that it lines up under the name. -->
     {#if finding.destination !== '*'}
-      <div class="card-only destination">{finding.destination}</div>
+      <div class="card-only destination">{findingDestination(finding)}</div>
     {/if}
     <div class="caption card-only">
       {finding.user.display_name} · <Timestamp value={finding.last_seen} format="relative" />
@@ -343,7 +344,7 @@
       <dd>{ruleLabel(finding)}</dd>
       {#if finding.destination !== '*'}
         <dt>Destination</dt>
-        <dd>{finding.destination}</dd>
+        <dd>{findingDestination(finding)}</dd>
       {/if}
       <dt>User</dt>
       <dd>{finding.user.display_name}</dd>
