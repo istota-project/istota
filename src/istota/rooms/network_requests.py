@@ -78,25 +78,17 @@ def public_host(text: object) -> str:
 def confirmed_host(task: "db.Task", host: str) -> bool:
     """Whether a person said yes, in this task, to an action that names this exact host.
 
-    The daemon keeps the approved action on the task's last gate entry, where the
-    sandbox cannot write it. A whole word of it has to be the host, since a longer name
-    holding it is somebody else's. The word is taken from what a phone prompt shows, so
-    a name past its cut, which that person never saw, does not count.
+    A whole word of the action has to be the host, since a longer name holding it is
+    somebody else's.
     """
-    if not task.confirmed_at:
-        return False
-    # An earlier question's yes leaves `confirmed_at` set while a later one is open.
-    asked = confirmations.gates_of(task.execution_trace)
-    if not asked or asked[-1].get("outcome") != "approved":
-        return False
-    action = confirmations.declared_action(task)
+    action = confirmations.approved_action(task)
     if action is None:
         return False
     try:
         wanted = public_host(host)
     except RequestRefused:
         return False
-    for word in confirmations.phone_action(action).split():
+    for word in action.split():
         named = word.strip(_AROUND_A_HOST)
         # Lowercasing turns a few other letters, such as the Kelvin sign, into ASCII.
         if named.isascii() and named.lower() == wanted:
