@@ -222,7 +222,8 @@ def _ask_landed(client, out: Outgoing | None, answer: dict) -> Verdict:
     since the browser is there already. Where some site is blocked, a page that nobody can
     name is refused too, and so is one that could not be asked about."""
     try:
-        has_page = any(answer.get(name) for name in (*_PAGE_FIELDS, _PICTURE))
+        has_page = any(answer.get(name) for name in (*_PAGE_FIELDS, _PICTURE, "recovery")) or any(
+            action.get("candidates") for action in _dicts(answer.get("actions")))
         landed = _address(answer.get("url"))
         if landed is None:
             return Verdict(not (client.strict and has_page), UNCHECKED)

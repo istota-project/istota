@@ -1208,7 +1208,7 @@ def test_browse_scrubs_before_text_and_link_windows():
 
 
 def test_card_failure_does_not_log_value(monkeypatch, caplog):
-    page = mock.Mock()
+    page = mock.Mock(url="https://shop.example/pay")
     secret = "4242" * 4
     monkeypatch.setattr(browse_api, "_credential_values", {secret})
     monkeypatch.setattr(browse_api, "_cleanup_expired", lambda **kw: None)
@@ -1222,7 +1222,7 @@ def test_card_failure_does_not_log_value(monkeypatch, caplog):
         "session_id": "s1", "actions": [{"type": "fill", "credential": True, "card_field": "number"}],
     }))
     result, status = browse_api.interact()
-    assert status == 500
+    assert status == 500 and result["url"] == page.url
     assert secret not in str(result)
     assert secret not in caplog.text
 
@@ -1291,7 +1291,7 @@ def test_card_scrub_preserves_session_identifier(monkeypatch, endpoint):
     ({"expires_at": 90}, "credential_origin_mismatch"),
 ])
 def test_failed_sensitive_fill_stops_before_submit(monkeypatch, fill_metadata, error):
-    page = mock.Mock()
+    page = mock.Mock(url="https://shop.example/pay")
     monkeypatch.setattr(browse_api, "_credential_values", set())
     monkeypatch.setattr(browse_api, "_cleanup_expired", lambda **kw: None)
     monkeypatch.setattr(browse_api, "_get_session", lambda _: {"page": page})
@@ -1314,6 +1314,7 @@ def test_failed_sensitive_fill_stops_before_submit(monkeypatch, fill_metadata, e
     assert result["status"] == "error"
     assert result["error"] == error
     assert result["actions_not_run"] == 1
+    assert result["url"] == page.url
 
 
 @pytest.mark.parametrize("origin,hosts", [
@@ -1369,8 +1370,9 @@ def test_an_over_broad_recovery_read_registers_nothing(monkeypatch):
     assert not browse_api._credential_values
 
 
-def test_interact_returns_codes_beside_a_scrubbed_response(monkeypatch):
-    page = mock.Mock()
+@pytest.mark.parametrize("captcha", [False, True])
+def test_interact_returns_codes_beside_a_scrubbed_response(monkeypatch, captcha):
+    page = mock.Mock(url="https://acme.example/codes")
     codes = "1111-aaaa-2222\n3333-bbbb-4444"
 
     def read(_page, action):
@@ -1384,15 +1386,18 @@ def test_interact_returns_codes_beside_a_scrubbed_response(monkeypatch):
     monkeypatch.setattr(browse_api, "_session_page", lambda _: page)
     monkeypatch.setattr(browse_api.chrome, "connect_cdp", lambda _: None)
     monkeypatch.setattr(browse_api, "_foreground_tabs", lambda _: ([], []))
-    monkeypatch.setattr(browse_api.browsing, "detect_captcha", lambda _: False)
+    monkeypatch.setattr(browse_api.browsing, "detect_captcha", lambda _: captcha)
+    monkeypatch.setattr(browse_api, "_solve_challenge", lambda *a, **kw: "not_cleared")
+    monkeypatch.setattr(browse_api, "_request_instance", mock.Mock())
     monkeypatch.setattr(browse_api.browsing, "extract_page_content",
-                        lambda *a, **kw: {"text": "Save these: " + codes})
+                        lambda *a, **kw: {"url": page.url, "text": "Save these: " + codes})
     monkeypatch.setattr(browse_api, "jsonify", lambda value: value)
     monkeypatch.setattr(browse_api, "request", types.SimpleNamespace(get_json=lambda: {
         "session_id": "s1", "actions": [{"type": "read_recovery", "selector": "#codes",
                                          "bound_hosts": ["acme.example"], "credential": True}],
     }))
     result = browse_api.interact()
+    assert (result["status"], result["url"]) == ("captcha" if captcha else "ok", page.url)
     assert result["recovery"] == [codes]
     assert result["actions"][0]["recovery"] == 0
     without = {key: value for key, value in result.items() if key != "recovery"}

@@ -4161,7 +4161,7 @@ def interact():
                 results.append(read)
                 if read.get("ok") is False:
                     result = _scrub_extracted({
-                        "status": "error", "actions": results,
+                        "status": "error", "actions": results, "url": page.url,
                         "error": read.get("error", "recovery_read_failed"),
                         "actions_not_run": len(actions) - len(results),
                     }, _credential_values, mask_secrets=data.get("mask_secrets", False))
@@ -4176,7 +4176,7 @@ def interact():
                 stop_on_refusal = action.get("card_field") or (action.get("credential") and "expires_at" in action)
                 if stop_on_refusal and results[-1].get("ok") is False:
                     result = _scrub_extracted({
-                        "status": "error", "actions": results,
+                        "status": "error", "actions": results, "url": page.url,
                         "error": results[-1].get("error", "credential_fill_failed"),
                         "actions_not_run": len(actions) - len(results),
                     }, _credential_values, mask_secrets=data.get("mask_secrets", False))
@@ -4212,16 +4212,18 @@ def interact():
 
         solved = None
         if browsing.detect_captcha(page):
+            at = _scrub_extracted({"url": page.url}, _credential_values,
+                                  mask_secrets=data.get("mask_secrets", False))
             # Not when this list already pressed something (the checkbox, or a
             # point on it): a second press starts the challenge over. A refused
             # action pressed nothing and does not count.
             if any(r.get("action") in ("click_challenge", "click_at") and r.get("ok")
                    for r in results):
-                return _captcha_response(session_id, actions=results, recovery=recovered)
+                return _captcha_response(session_id, actions=results, recovery=recovered, **at)
             solved = _solve_challenge(session_id, page)
             if solved != CHALLENGE_CLEARED:
                 return _captcha_response(session_id, actions=results, challenge_press=solved,
-                                         recovery=recovered)
+                                         recovery=recovered, **at)
 
         content = browsing.extract_page_content(
             page, scrub=lambda value: _scrub_extracted(value, _credential_values, mask_secrets=data.get("mask_secrets", False)),
@@ -4252,7 +4254,7 @@ def interact():
             log.warning("Interact failed after %d action(s): %s",
                         len(results), e, exc_info=True)
         result = _scrub_extracted({
-            "status": "error", "actions": results, "error": str(e),
+            "status": "error", "actions": results, "error": str(e), "url": page.url,
         }, _credential_values, mask_secrets=data.get("mask_secrets", False))
         result["session_id"] = session_id
         result["recovery"] = recovered

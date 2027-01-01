@@ -4589,6 +4589,20 @@ class TestTheOutboundCheckpoint:
         assert "no such element" in capsys.readouterr().out
 
     @pytest.mark.usefixtures("blocked")
+    @pytest.mark.parametrize("read", [
+        {"recovery": ["1111-aaaa"]},
+        {"actions": [{"action": "find_secrets", "ok": True, "candidates": [{"selector": "#key"}]}]},
+    ])
+    @pytest.mark.parametrize("where,reason", [
+        ({"url": "https://tracker.example/"}, "outbound_blocked"), ({}, "outbound_refused")])
+    def test_with_blocks_what_was_read_before_an_error_is_of_the_page(
+        self, checkpoint, wire, capsys, read, where, reason,
+    ):
+        wire[1]["/interact"] = {"status": "error", "error": "no such element", "actions": [], **read, **where}
+        answer = self._refused(["interact", "s1", "--click", "#gone"], capsys)
+        assert answer["reason"] == reason and "1111" not in json.dumps(answer)
+
+    @pytest.mark.usefixtures("blocked")
     @pytest.mark.parametrize("headers,reason", [
         ({"X-Browse-Capture": json.dumps({"image": [1, 1], "page": {"url": "https://tracker.example/"}})},
          "outbound_blocked"),
