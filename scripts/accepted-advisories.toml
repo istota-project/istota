@@ -235,3 +235,51 @@ id = "GHSA-v674-7268-hvqh"
 package = "websocket-driver"
 reason = "docs-site only, and the image does not ship it. Webpack's preview server uses it for live reload. A client that can open that socket on localhost can stop or bloat the preview with data after the socket closed, and nothing else."
 review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-64vc-xmc6-68xc"
+package = "html-minifier-terser"
+reason = "docs-site only, and the image does not ship it. No fixed release yet. It needs the `minifyURLs` option, which neither Docusaurus nor html-webpack-plugin sets."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-8hjf-fpv2-qp3w"
+package = "html-minifier-terser"
+reason = "docs-site only, and the image does not ship it. No fixed release yet. The pages it minifies are built from our own markdown, so a slow one would be ours and would only slow our build."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-8qm5-hj8f-2jcg"
+package = "html-minifier-terser"
+reason = "docs-site only, and the image does not ship it. No fixed release yet. The malformed markup would have to be in a page that React rendered from our own markdown."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-fqqw-8w82-9whr"
+package = "html-minifier-terser"
+reason = "docs-site only, and the image does not ship it. No fixed release yet. It needs a template engine that runs on the minified page, and the site is served as static files."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-rhj3-8v7v-9x9v"
+package = "html-minifier-terser"
+reason = "docs-site only, and the image does not ship it. No fixed release yet. The content of a `noscript` element would have to come from somebody else, and the pages are built from our own markdown."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-w94h-pxwq-2r67"
+package = "html-minifier-terser"
+reason = "docs-site only, and the image does not ship it. No fixed release yet. It needs the `processScripts` option, which neither Docusaurus nor html-webpack-plugin sets."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-xj2w-hgmw-33h3"
+package = "html-minifier-terser"
+reason = "docs-site only, and the image does not ship it. No fixed release yet. It needs untrusted text in an event handler or a style, and the pages are built from our own markdown."
+review_by = 2027-02-26
+
+[[accepted]]
+id = "GHSA-xwg2-h89f-j6f4"
+package = "html-minifier-terser"
+reason = "docs-site only, and the image does not ship it. No fixed release yet. It needs text from an outsider in two places of a page, and the pages are built from our own markdown."
+review_by = 2027-02-26
