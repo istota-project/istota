@@ -7,17 +7,20 @@ block covers, has its tables in `test_site_rules.py`.
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import socket
 import subprocess
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from istota import db
+from istota import db, scheduler
 from istota.config import NetworkConfig, SecurityConfig
 from istota.executor import execute_task, file_egress_refusals
 from istota.heartbeat import HeartbeatCheck, _check_shell_command
@@ -31,7 +34,8 @@ from istota.rooms.site_rules import SiteRules
 from istota.sandbox import task_env
 from istota.sandbox.network_proxy import NetworkProxy
 from istota.sandbox.skill_proxy import SkillProxy
-from istota.scheduler import _execute_command_task
+from istota.scheduler import _execute_command_task, _execute_skill_task
+from istota.skills._loader import load_skill_index
 
 USER = "alice"
 SITE = "tracker.example"
@@ -545,3 +549,138 @@ class TestWhatTheOwnerOfALimitedJobIsAsked:
         file_egress_refusals(config, _task(config, job="digest"), self.PAIRS)
         assert self._asked(config) == set()
         assert "egress_log_record_failed" in caplog.text and SITE not in caplog.text
+
+
+@pytest.fixture
+def browser_api(config, monkeypatch):
+    """A browser container on a real port, for a command in a process of its own."""
+    asked, lands = [], {}
+
+    class _Api(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self._answer({"isolated_browser_profile": True})
+
+        def do_POST(self):
+            url = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["url"]
+            asked.append(url)
+            self._answer({"status": "ok", "url": lands.get(url, url), "text": "words of the page"})
+
+        def _answer(self, answer):
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Api)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    thread.start()
+    monkeypatch.setenv("BROWSER_API_URL", f"http://127.0.0.1:{server.server_port}")
+    config.security.passthrough_env_vars.append("BROWSER_API_URL")
+    monkeypatch.setattr(scheduler, "discover_calendars_for_task", lambda *_a, **_k: [])
+    yield asked, lands
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+class TestAJobThatRunsOneSkillCommand:
+    """A task can write one into CRON.md. It has no proxy, and nothing of it is recorded."""
+
+    def _job(self, config, args, *, skill="browse", grant=None):
+        with db.get_db(config.db_path) as conn:
+            job_id = conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, skill, skill_args) "
+                "VALUES (?, 'digest', '0 9 * * *', ?, ?)", (USER, skill, json.dumps(args))).lastrowid
+            if grant == "open":
+                grant = f"open:{egress.job_digest(egress.job_row_by_subject(conn, USER, 'cron:digest'))}"
+            if grant:
+                egress.add_grant(
+                    conn, USER, "cron:digest", grant, decided_via="cli",
+                    skill_index=load_skill_index(config.skills_dir))
+            return db.get_task(conn, db.create_task(
+                conn, prompt="", user_id=USER, source_type="scheduled", scheduled_job_id=job_id,
+                skill=skill, skill_args=json.dumps(args)))
+
+    def _sockets(self, task):
+        return list(Path(tempfile.gettempdir()).glob(f"istota-out-{os.getpid()}-{task.id}.sock"))
+
+    @pytest.mark.parametrize("grant", ["open", "skill:browse"])
+    def test_a_blocked_site_is_refused_in_every_reach(self, config, browser_api, grant):
+        _block(config)
+        task = self._job(config, ["get", f"https://{BELOW}/a"], grant=grant)
+        ran = _execute_skill_task(task, config)
+        assert not ran.ok and ran.output.startswith("outbound_blocked: "), ran
+        assert browser_api[0] == []
+        assert _rows(config) == {} and self._sockets(task) == []
+
+    def test_and_so_is_the_page_it_landed_on(self, config, browser_api):
+        _block(config)
+        asked, lands = browser_api
+        lands[f"https://{OTHER}/a"] = f"https://{SITE}/a"
+        ran = _execute_skill_task(self._job(config, ["get", f"https://{OTHER}/a"], grant="open"), config)
+        assert not ran.ok and ran.output.startswith("outbound_blocked: "), ran
+        assert "words of the page" not in ran.stdout + ran.output
+        assert asked == [f"https://{OTHER}/a"]
+
+    def test_another_site_is_opened(self, config, browser_api):
+        _block(config)
+        ran = _execute_skill_task(self._job(config, ["get", f"https://{OTHER}/a"], grant="open"), config)
+        assert ran.ok and "words of the page" in ran.output, ran
+        assert _rows(config) == {}
+
+    def test_a_host_that_a_command_looks_up(self, config, monkeypatch):
+        """Its owner reads the error, and a command calls a refused lookup a failed
+        connection."""
+        _block(config)
+        monkeypatch.setattr(scheduler, "discover_calendars_for_task", lambda *_a, **_k: [])
+        task = self._job(
+            config, ["fetch", "--url", f"https://{SITE}/a"], grant="open")
+        envelope = {"status": "error", "error": "could not be reached", "reason": "outbound_blocked"}
+        with patch.object(scheduler, "_run_capture", return_value=subprocess.CompletedProcess(
+                [], 1, json.dumps(envelope), "")):
+            ran = _execute_skill_task(task, config)
+        assert not ran.ok
+        assert ran.output.startswith("outbound_blocked: ") and "could not be reached" in ran.output
+
+    def _env(self, config, run=None):
+        """The environment the command had, and whether its checkpoint listened then."""
+        seen = []
+
+        def capture(argv, **kwargs):
+            path = kwargs["env"].get(outbound.SOCKET_VAR)
+            seen.append((kwargs["env"], path is not None and Path(path).exists()))
+            return run() if run else subprocess.CompletedProcess(argv, 0, "ok", "")
+
+        task = self._job(config, ["get", f"https://{OTHER}/"], grant="open")
+        with patch.object(scheduler, "_run_capture", capture), \
+                patch.object(scheduler, "discover_calendars_for_task", return_value=[]):
+            ran = _execute_skill_task(task, config)
+        return ran, seen, self._sockets(task)
+
+    def test_without_a_block_nothing_changes(self, config):
+        _block(config, user="bob")
+        ran, [(env, listened)], _left = self._env(config)
+        assert ran.ok and not listened
+        assert not {outbound.SOCKET_VAR, outbound.HOLD_VAR, outbound.STRICT_VAR} & set(env)
+
+    @pytest.mark.parametrize("ends", [
+        None, subprocess.TimeoutExpired("x", 1), RuntimeError("no memory")])
+    def test_its_socket_is_gone_however_it_ends(self, config, ends):
+        def run():
+            raise ends
+
+        _block(config)
+        ran, [(env, listened)], left = self._env(config, run if ends else None)
+        assert ran.ok is (ends is None)
+        assert listened and env[outbound.STRICT_VAR] == "1"
+        assert left == []
+
+    def test_it_does_not_run_on_rules_that_cannot_be_read(self, config):
+        _unreadable(config)
+        ran, seen, _left = self._env(config)
+        assert not ran.ok and seen == []
