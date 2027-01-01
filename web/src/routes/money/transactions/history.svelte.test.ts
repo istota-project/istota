@@ -25,7 +25,12 @@ vi.mock('$lib/money/api', async (original) => ({
 }));
 
 import { getAccounts, getTransactions, getPostings } from '$lib/money/api';
-import { selectedAccount, selectedYear, filterText } from '$lib/money/stores/transactions';
+import {
+  selectedAccount,
+  selectedReportYear,
+  selectedYear,
+  filterText,
+} from '$lib/money/stores/transactions';
 import { selectedLedger } from '$lib/money/stores/ledger';
 import type { User } from '$lib/api';
 import Harness from '$lib/currentUserHarness.test.svelte';
@@ -106,7 +111,7 @@ describe('transaction selection history', () => {
     'carries the chosen account and year %s from a statement into the reader',
     async (year) => {
       __history.reset('/istota/money/reports/balance-sheet/');
-      selectedYear.set(year);
+      selectedReportYear.set(year);
       render(BalanceSheetPage);
       await fireEvent.click(await screen.findByRole('button', { name: 'Checking' }));
       const target = vi.mocked(goto).mock.calls.at(-1)?.[0];
@@ -126,12 +131,13 @@ describe('transaction selection history', () => {
     },
   );
 
-  it('keeps the current year default for a bare URL', async () => {
+  it('opens a bare URL on all years and leaves the reports on theirs', async () => {
+    selectedReportYear.set(2026);
     mount();
-    await waitFor(() =>
-      expect(currentUrl()).toBe(`/istota/money/transactions/?year=${new Date().getFullYear()}`),
-    );
-    expect(get(selectedYear)).toBe(new Date().getFullYear());
+    await waitFor(() => expect(currentUrl()).toBe('/istota/money/transactions/?year=all'));
+    expect(get(selectedYear)).toBe(0);
+    expect(getTransactions).toHaveBeenLastCalledWith(expect.objectContaining({ year: undefined }));
+    expect(get(selectedReportYear)).toBe(2026);
     expect(__history.entries).toHaveLength(1);
   });
 
@@ -299,10 +305,8 @@ describe('transaction selection history', () => {
     __history.reset('/istota/money/transactions/?account=Assets%3AChecking&year=2200');
     mount();
     await waitFor(() => expect(get(selectedAccount)).toBe('Assets:Checking'));
-    expect(get(selectedYear)).toBe(new Date().getFullYear());
-    expect(currentUrl()).toBe(
-      `/istota/money/transactions/?account=Assets%3AChecking&year=${new Date().getFullYear()}`,
-    );
+    expect(get(selectedYear)).toBe(0);
+    expect(currentUrl()).toBe('/istota/money/transactions/?account=Assets%3AChecking&year=all');
   });
 });
 
