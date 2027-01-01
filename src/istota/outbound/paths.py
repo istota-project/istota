@@ -46,6 +46,11 @@ PATHS: dict[str, Path] = {
         "Mail", frozenset({"bytes_sent"}),
         "Every address the task sent mail to, with the size of the message.",
     ),
+    "share": Path(
+        "Shares", frozenset(),
+        "Who got access to a file, a page or an event, and what was made public. A public "
+        "link is recorded when it is made, whether or not somebody opens it.",
+    ),
     "skill": Path(
         "Skill commands", frozenset(),
         "Sites that Istota's own commands looked up, such as a calendar or a mail server. "
@@ -72,9 +77,30 @@ NOT_COVERED: dict[str, NotCovered] = {
     ),
     "own_connections": NotCovered(
         "Google Workspace and stock prices",
-        "The program and the library these skill commands use (gws and curl_cffi) connect "
-        "on their own, without telling the command. So does any other program a skill "
-        "command starts.",
+        "These programs connect on their own: gws, curl_cffi and any other that a skill "
+        "command starts. Whom a Drive, Calendar or Chat command shares with is under "
+        "Shares, except a Chat space opened by its settings and an edited Chat message.",
+    ),
+    "answers": NotCovered(
+        "Answers, notes and alerts",
+        "They go to the user's own chats, or into the room the task was asked in, whose "
+        "members read them.",
+    ),
+    "shared_places": NotCovered(
+        "Places that others already read",
+        "A group's notes and files, a shared folder, calendar or document. What a task "
+        "writes there reaches everybody who can open it, and Istota does not look up who "
+        "that is.",
+    ),
+    "repositories": NotCovered(
+        "Repositories",
+        "An issue, a comment or a push shows as a site under Programs. Who can read the "
+        "repository is not known.",
+    ),
+    "live_location": NotCovered(
+        "Location shared with a room for a time",
+        "The owner approves it on a card that names the room and its readers. Nothing "
+        "leaves until somebody there asks.",
     ),
     "numeric_address": NotCovered(
         "Skill commands that connect to a numeric address",

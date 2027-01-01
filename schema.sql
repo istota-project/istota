@@ -2466,7 +2466,9 @@ CREATE TABLE IF NOT EXISTS task_traffic (
     source_type TEXT NOT NULL,
     job_name TEXT,
     path TEXT NOT NULL,                -- a key of outbound.paths.PATHS
-    destination TEXT NOT NULL,         -- host, host:port, a mail address, or '*' with a note
+    -- host, host:port, a mail address, who received a share (outbound/recipients.py),
+    -- or '*' with a note
+    destination TEXT NOT NULL,
     named_by TEXT,                     -- user | content | model, NULL when not known
     read_first TEXT NOT NULL DEFAULT '[]', -- JSON: kinds of outside content read before
     count INTEGER NOT NULL DEFAULT 0,

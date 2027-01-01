@@ -44,7 +44,7 @@ from istota.sandbox.host_paths import write_resolved
 
 from . import acf, media
 from .client import WordPressError, fence, fence_tree, selector
-from .common import gate, live_clause, lookup, quoted, read_json_file
+from .common import gate, live_clause, lookup, quoted, reaches_readers, read_json_file
 from .connector import _shown, check_page, connector_ability, run_connector
 from .discovery import FIELD_ABILITIES
 from .generic import annotations, run_ability
@@ -767,7 +767,9 @@ def cmd_fields_edit(args) -> dict:
     try:
         result, _, _ = run_ability(args, ctx, FIELDS_EDIT, ability,
                                    {**target, "token": args.token.strip(), "ops": ops},
-                                   gated=False, hint=hint)
+                                   gated=False, hint=hint,
+                                   public=args.page is not None
+                                   or reaches_readers(read.get("post_status")))
     except WordPressError as exc:
         refusal = _site_refusal(exc)
         if uploaded:

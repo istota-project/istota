@@ -48,7 +48,7 @@ A clean-turn release does what `approve_request` does (queue, `approved_at`, `ap
 
 ## Delivery
 
-`drain_requests` hands every relay row to `relay.relays.deliver_question`, and `admit_request` decides the destination kind from `relay.relays.surface` and refuses a mismatch with the caller's surface.
+`drain_requests` hands every relay row to `relay.relays.deliver_question`, and `admit_request` decides the destination kind from `relay.relays.surface` and refuses a mismatch with the caller's surface. Before a fresh question goes out, on every surface, `_ask_to_send` records its recipient at the outbound checkpoint (`may_share`, sandbox.md), ahead of the claim and never again when a stale claim is recovered; a refusal closes the request `outbound_refused`.
 
 **A participant list that cannot be fetched is not a wrong audience.** `verify_private_audience` raises `AudienceUnavailable` when `get_participants` fails (a Nextcloud 5xx, a timeout), a `RequestError` subclass with the same `unsupported_origin` code so callers answering a person refuse as before. `deliver_question` catches it ahead of `RequestError`, for the asker-origin check and the room destination check alike: nothing is claimed yet, so the request stays `queued` and the next drain retries it through `_pending_requests`. Past `queue_deadline` it closes `queue_expired`, as an expired queue does in `admit_request`. Only a list that was fetched and is wrong closes the relay (`unsupported_origin` for the asker, `destination_not_private` for the room). `deliver_returns` has the same shape and still records a fetch failure as `blocked`.
 
