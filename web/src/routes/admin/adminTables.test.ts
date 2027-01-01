@@ -252,16 +252,6 @@ const TABLES: Table[] = [
     floor: 12,
   },
   {
-    // The Users page. Email is the unsized column and truncates with an
-    // ellipsis, so it can give more up than the others: five and a half rem
-    // on a phone, where the table fits the card rather than scrolling.
-    page: 'src/routes/admin/users/+page.svelte',
-    grid: '.users-grid',
-    unsized: '.col-email',
-    sized: ['.col-user', '.col-access', '.col-last-login', '.col-actions'],
-    floor: 5.5,
-  },
-  {
     // The Languages page. Translation holds the translated template or the
     // reason the English is used; fourteen rem keeps a short notice on a few
     // lines beside the sized English column.

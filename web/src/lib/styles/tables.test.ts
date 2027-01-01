@@ -90,8 +90,20 @@ describe('the table family in this app', () => {
   it('draws the admin users table on a card, interactive', () => {
     // minot pins what .table--on-card does; this pins the table that needs it.
     expect(readFileSync(join(SRC, 'routes/admin/users/+page.svelte'), 'utf8')).toMatch(
-      /<table\s+class="[^"]*table--interactive table--on-card/,
+      /<DataTable[^/]*onrowclick[^/]*\sonCard\s/,
     );
+  });
+
+  it('gives a user name way to nothing beside it', () => {
+    // A badge that holds its width on the name's line cuts the name in a
+    // narrow column, so the line wraps and the name has no ellipsis.
+    const rules = rulesOf(styleOf(join(SRC, 'lib/admin/UserCell.svelte')));
+    const props = (selector: string) =>
+      rules.filter((r) => r.selectors.includes(selector)).flatMap((r) => r.props);
+    expect(props('.who')).toContain('flex-wrap');
+    expect(props('.username')).toContain('overflow-wrap');
+    expect(props('.username')).not.toContain('white-space');
+    expect(props('.username')).not.toContain('overflow');
   });
 });
 
