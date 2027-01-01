@@ -87,7 +87,7 @@ _AUTOMATED_SOURCE_TYPES = frozenset({"scheduled", "briefing", "heartbeat", "subt
 # on the model's answer. The stoppable ones can be closed by something else
 # (a stop, a charter change) between the hold and the park, so the park
 # re-reads the request under the writer lock and cancels the task if it closed.
-_AUTHORIZATION_KINDS = ("purchase", "recovery_fill", "location_share", "assignment_activation")
+_AUTHORIZATION_KINDS = ("purchase", "recovery_fill", "location_share", "assignment_activation", "outbound_url")
 _STOPPABLE_AUTHORIZATION_KINDS = ("location_share", "assignment_activation")
 
 # How long a per-message deletion stays in the ledger the room stream tails.
@@ -5011,6 +5011,8 @@ def _process_one_task(
             if stopped_location is not None:
                 relay_question = dict(stopped_location)
     authorization_question = relay_question if relay_question and relay_question["kind"] in _AUTHORIZATION_KINDS else None
+    # Asked beside the answer, and its address is in no copy that outlives the task.
+    _url_question = authorization_question is not None and authorization_question["kind"] == "outbound_url"
     if authorization_question and not success:
         from istota.relay.relays import close_task_questions
         with db.get_db(config.db_path) as conn:
@@ -5346,7 +5348,9 @@ def _process_one_task(
                         task.execution_trace, attempt_trace,
                         prompt=(confirmations.LOCATION_GATE_TEXT
                                 if authorization_question and authorization_question["kind"] == "location_share"
+                                else confirmations.OUTBOUND_GATE_TEXT if _url_question
                                 else result),
+                        keep_answer=_url_question,
                         action=park_action,
                         private=_about is not None,
                         asked=(private_replies.question_key(result)
@@ -5409,8 +5413,9 @@ def _process_one_task(
                     ))
                 ))
                 if _about is not None:
-                    if _thread_token is not None and guest_route is None:
-                        # An email thread's question is the note for its mail.
+                    if _thread_token is not None and guest_route is None and not _url_question:
+                        # An email thread's question is the note for its mail. Not one about
+                        # a web address, which has to fit a phone whole and was sized alone.
                         private_park_body, _note_parts = private_replies.email_note(
                             conn, task, outcome="parked",
                             remark=private_replies.email_note_remark(result, None),
@@ -5513,6 +5518,7 @@ def _process_one_task(
                     _park_title = (confirmation_source.RECOVERY_FILL_TITLE if authorization_question["kind"] == "recovery_fill"
                                    else confirmation_source.LOCATION_SHARE_TITLE if authorization_question["kind"] == "location_share"
                                    else confirmation_source.ASSIGNMENT_ACTIVATION_TITLE if authorization_question["kind"] == "assignment_activation"
+                                   else confirmation_source.OUTBOUND_URL_TITLE if _url_question
                                    else confirmation_source.PURCHASE_TITLE)
                     _park_body = (confirmation_source.PARK_BELL_BODY if bell_only
                                   else confirmation_source.PARK_BODY)
@@ -6197,6 +6203,8 @@ def _process_one_task(
                                else result),
                     **({"preview": True}
                        if authorization_question or guest_route is not None else {}),
+                    # The client keeps the text it streamed, as the stored trace does.
+                    **({"after_answer": True} if _url_question else {}),
                     # Their cards are open in a chat with no stream of their own.
                     **({"superseded_tasks": superseded_questions}
                        if superseded_questions else {}),

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -98,6 +99,20 @@ def _warnings(caplog, event="outbound_checkpoint_unavailable"):
     return [r.getMessage() for r in caplog.records if event in r.getMessage()]
 
 
+UNCHECKED = Verdict(False, "unchecked")
+ADDRESS = f"https://{SITE}/x"
+#: Without a verdict only an address that the task chose to open is refused.
+FAILURES_IN_HOLD = [
+    (Outgoing("web_fetch", SITE, url=ADDRESS), UNCHECKED),
+    (Outgoing("browser", SITE, url=ADDRESS), UNCHECKED),
+    (Outgoing("web_fetch", SITE, url=ADDRESS, redirect=True), Verdict(True)),
+    (Outgoing("browser", SITE, text="typed"), Verdict(True)),
+    (Outgoing("shell", SITE), Verdict(True)), (Outgoing("skill", SITE), Verdict(True)),
+    (Outgoing("mail", "evelyn@news.example"), Verdict(True)),
+    (Outgoing("share", "user/evelyn", names=("Evelyn",)), Verdict(True)),
+]
+
+
 class TestAskAndDone:
     def test_one_row_per_path_and_destination_with_whose_task_it_was(self, config):
         task = _task(config, source_type="scheduled", job="digest")
@@ -159,7 +174,7 @@ class TestAskAndDone:
         checkpoint = Checkpoint(config, task, policy=policy)
         out = Outgoing("shell", SITE)
         assert checkpoint.ask(out) == Verdict(False, "not_today")
-        assert seen == [(out, Facts(named_by="model"))]
+        assert seen == [(out, Facts(named_by="model", request="p"))]
         checkpoint.close()
         [row] = _rows(config)
         assert (row["count"], row["refusals"]) == (0, 1)
@@ -180,6 +195,20 @@ class TestAskAndDone:
         assert row["named_by"] == "content", "the first contact settles it"
         assert (row["count"], row["composed"], row["would_stop"]) == (4, 3, 2)
         assert json.loads(row["checks"]) == {"encoded": 2, "long_query": 1}
+
+    def test_a_long_address_holds_up_no_other_sender(self, config, task, monkeypatch):
+        """Its pieces are joined without the lock."""
+        checkpoint = Checkpoint(config, task)
+        joined, held = checkpoint_module.url_checks._joined, []
+
+        def watched(*args, **kwargs):
+            held.append(checkpoint._lock.locked())
+            return joined(*args, **kwargs)
+
+        monkeypatch.setattr(checkpoint_module.url_checks, "_joined", watched)
+        for piece in ("synthe", "tic-pr"):
+            checkpoint.ask(Outgoing("web_fetch", SITE, url=f"https://{SITE}/{piece}"))
+        assert held and not any(held)
 
 
 class TestTheRows:
@@ -322,13 +351,27 @@ class TestAFailureInside:
     def test_a_policy_that_raises_lets_it_through_and_marks_the_path(self, config, task, caplog):
         checkpoint = Checkpoint(config, task, policy=_broken)
         for _ in range(3):
-            assert checkpoint.ask(Outgoing("shell", SITE)) == outbound.ON_FAILURE == Verdict(True)
+            assert checkpoint.ask(Outgoing("shell", SITE)) == Verdict(True)
         checkpoint.close()
         [row] = _rows(config)
         assert (row["path"], row["destination"], row["note"], row["count"]) == (
             "shell", "*", "incomplete", 0)
         [message] = _warnings(caplog)
         assert "path=shell" in message and SITE not in message
+
+    @pytest.mark.parametrize("out,verdict", FAILURES_IN_HOLD)
+    def test_where_addresses_are_refused_it_refuses_one(self, config, task, caplog, out, verdict):
+        checkpoint = Checkpoint(config, task, policy=_broken, hold_seconds=10.0)
+        assert checkpoint.ask(out) == verdict
+        checkpoint.close()
+        [row] = _rows(config)
+        assert (row["destination"], row["note"], row["count"], row["stopped"]) == ("*", "incomplete", 0, 0)
+        assert SITE not in caplog.text
+
+    def test_an_address_without_a_host(self, config, task):
+        for hold_seconds, verdict in ((0.0, Verdict(True)), (10.0, UNCHECKED)):
+            checkpoint = Checkpoint(config, task, hold_seconds=hold_seconds)
+            assert checkpoint.ask(Outgoing("browser", "", url="https:///x")) == verdict
 
     def test_a_path_nobody_listed(self, config, task, caplog, monkeypatch):
         checkpoint = Checkpoint(config, task, policy=_refuse)
@@ -449,6 +492,25 @@ class TestAClientWithoutAnAnswer:
         [message] = _warnings(caplog)
         assert "path=shell" in message and SITE not in message
 
+    @pytest.mark.parametrize("out,verdict", FAILURES_IN_HOLD)
+    @pytest.mark.parametrize("path", ["", "/nowhere/out.sock"])
+    def test_where_addresses_are_refused_it_refuses_one(self, caplog, path, out, verdict):
+        assert Client(path, hold_seconds=10.0).ask(out) == verdict
+        assert Client(path).ask(out) == Verdict(True)
+        assert len(_warnings(caplog)) == 1 and SITE not in caplog.text
+
+    @pytest.mark.parametrize("hold_seconds,out,wait", [
+        (25.0, Outgoing("web_fetch", SITE, url=ADDRESS), 25), (25.0, Outgoing("browser", SITE, text="x"), 2),
+        (25.0, Outgoing("skill", SITE), 2), (25.0, Outgoing("share", "public"), 2), (0.0, Outgoing("web_fetch", SITE, url=ADDRESS), 2),
+    ])
+    def test_how_long_it_waits(self, monkeypatch, hold_seconds, out, wait):
+        waits = []
+        monkeypatch.setattr(outbound, "_arm", lambda _sock, deadline: waits.append(deadline - time.monotonic()))
+        client = Client("/nowhere/out.sock", hold_seconds)
+        client.ask(out)
+        client.done(out.path, SITE)
+        assert [round(seconds) for seconds in waits] == [wait, 2]
+
     @pytest.mark.parametrize("reply", [
         b"", b"\n", b"{}\n", b"[]\n", b'{"allowed": "no", "reason": ""}\n', b'{"allowed": false',
         pytest.param(b"x" * (outbound.MAX_LINE_BYTES + 1), id="too-long"), None,
@@ -488,8 +550,18 @@ class TestAClientWithoutAnAnswer:
         monkeypatch.setenv(outbound.SOCKET_VAR, "/nowhere/out.sock")
         first = outbound.process_client()
         assert first is not None and first.socket_path == "/nowhere/out.sock"
+        assert first.hold_seconds == 0.0
         assert outbound.SOCKET_VAR not in os.environ
         assert outbound.process_client() is first
+
+    @pytest.mark.parametrize("path", ["", "/nowhere/out.sock"])
+    def test_and_how_long_to_wait(self, monkeypatch, path):
+        """Without a socket too, since an address is then refused and not let through."""
+        monkeypatch.setenv(outbound.SOCKET_VAR, path)
+        monkeypatch.setenv(outbound.HOLD_VAR, "25.0")
+        client = outbound.process_client()
+        assert (client.socket_path, client.hold_seconds) == (path, 25.0)
+        assert outbound.HOLD_VAR not in os.environ and outbound.SOCKET_VAR not in os.environ
 
     def test_the_client_needs_only_the_standard_library(self):
         """`istota_web` and every skill command import it."""
@@ -570,9 +642,11 @@ class TestTheRuntime:
                 pass
         return built[0]
 
-    @pytest.mark.parametrize("times_out", [False, True])
-    def test_a_command_is_served_while_it_runs(self, config, task, tmp_path, times_out):
+    @pytest.mark.parametrize("times_out,hold_seconds", [(False, 0.0), (True, 0.0), (False, 10.0)])
+    def test_a_command_is_served_while_it_runs(self, config, task, tmp_path, times_out, hold_seconds):
         seen = {}
+        if hold_seconds:
+            config.security.outbound.url_checks = "hold"
 
         def run(argv, *, env, **_kwargs):
             seen["env"] = env
@@ -585,18 +659,23 @@ class TestTheRuntime:
 
         runtime = self._run(config, task, tmp_path / "control", run)
         assert outbound.SOCKET_VAR not in seen["env"], "the model's own environment"
+        assert outbound.HOLD_VAR not in seen["env"]
         assert runtime.proxy_ctx.base_env[outbound.SOCKET_VAR] == seen["path"]
+        assert float(runtime.proxy_ctx.base_env[outbound.HOLD_VAR]) == hold_seconds
+        assert runtime.proxy_ctx.checkpoint is runtime.checkpoint
         assert not Path(seen["path"]).exists()
         [row] = _rows(config)
         assert (row["path"], row["destination"], row["count"]) == ("skill", SITE, 1)
 
-    @pytest.mark.parametrize("raises", [False, True])
-    def test_a_brain_is_served_while_it_runs(self, config, task, raises):
+    @pytest.mark.parametrize("raises,hold_seconds", [(False, 0.0), (True, 0.0), (False, 10.0)])
+    def test_a_brain_is_served_while_it_runs(self, config, task, raises, hold_seconds):
         from istota.brain import make_brain
         from istota.brain._types import BrainResult
         from istota.executor import execute_task
 
         path = Path(tempfile.gettempdir()) / f"istota-out-{os.getpid()}-{task.id}.sock"
+        if hold_seconds:
+            config.security.outbound.url_checks = "hold"
 
         def make(brain_config):
             brain = make_brain(brain_config)
@@ -604,6 +683,8 @@ class TestTheRuntime:
             def execute(req):
                 assert req.outbound_socket == str(path)
                 assert req.harness.web_fetch.outbound_socket == str(path)
+                assert req.outbound_hold_seconds == hold_seconds
+                assert req.harness.web_fetch.outbound_hold_seconds == hold_seconds
                 Client(str(path)).ask(Outgoing("skill", SITE))
                 if raises:
                     raise RuntimeError("the brain broke")
@@ -626,8 +707,9 @@ class TestTheRuntime:
             lambda argv, **_k: subprocess.CompletedProcess(argv, 0, "", ""),
             egress_hosts=frozenset(),
         )
-        assert runtime.checkpoint is None
+        assert runtime.checkpoint is None and runtime.proxy_ctx.checkpoint is None
         assert outbound.SOCKET_VAR not in runtime.proxy_ctx.base_env
+        assert outbound.HOLD_VAR not in runtime.proxy_ctx.base_env
 
     def test_a_socket_that_cannot_be_made_stops_nothing(self, config, task, tmp_path, caplog):
         with patch.object(

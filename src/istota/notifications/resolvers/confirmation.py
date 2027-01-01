@@ -70,6 +70,7 @@ _HELD_MAIL_PARAM = "held_mail"
 LOCATION_SHARE_TITLE = "Location sharing waiting for approval"
 ASSIGNMENT_ACTIVATION_TITLE = "Assignment waiting for approval"
 PURCHASE_TITLE = "Purchase waiting for approval"
+OUTBOUND_URL_TITLE = "Web address waiting for approval"
 ROOM_POST_TITLE = "Room post awaiting approval"
 ROOM_POST_BODY = "Open your private chat with the bot to review and approve it."
 # The same, for an owner with no private chat: the bell is the preview (#633).
@@ -400,6 +401,8 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
         label = "this recovery code"
     if request is not None and request["kind"] == "assignment_activation":
         label = "this assignment"
+    if request is not None and request["kind"] == "outbound_url":
+        label = "this web address"
     preview = task.confirmation_prompt or ""
     lines = [line for line in preview.splitlines() if line.strip()]
     actions = []

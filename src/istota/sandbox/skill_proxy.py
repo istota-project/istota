@@ -15,6 +15,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from time import monotonic, sleep, time
+from typing import TYPE_CHECKING
 
 from istota import skill_client
 from istota.lib.egress_log import EGRESS_LOG_VAR, append_refusal, refusal_advice
@@ -23,13 +24,16 @@ from istota.sandbox import peer_process
 from istota.sandbox.host_paths import skill_file_env
 from istota.credentials.names import VAULT_NAME_RE, label_for_display
 from istota.mail.aliases import MINT_COUNTED_VAR
-from istota.outbound.client import SOCKET_VAR
+from istota.outbound.client import HOLD_VAR, SOCKET_VAR
 from istota.rooms.scopes import WEAK_REQUEST_REFUSAL
 from istota.sandbox import cgroup as task_cgroup
 from istota.sandbox.process_group import OutputLimitExceeded, kill_group_if_live, run_capture
 from istota.sandbox.unix_server import (
     UnixSocketServer, arm_until, drain_queued, peer_has_closed,
 )
+
+if TYPE_CHECKING:
+    from istota.outbound.checkpoint import Checkpoint
 
 logger = logging.getLogger("istota.sandbox.skill_proxy")
 
@@ -52,6 +56,9 @@ VAULT_MODE_DEFAULT = "read"
 OTP_MIN_REMAINING_SECONDS = 10
 #: Credentials one run may ask its owner for. The page lists 20 requests per subject.
 MAX_ACCESS_REQUESTS = 5
+
+#: Their output is what a program of the model's printed, which can print a fence too.
+RUNS_MODEL_PROGRAMS = frozenset({"devbox"})
 
 #: What a task is told when it asks for a value only the daemon may read.
 _DAEMON_ONLY_MESSAGES = {
@@ -467,6 +474,7 @@ class SkillProxy:
         max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
         egress_withheld: frozenset[str] = frozenset(),
         egress_subject: str | None = None,
+        checkpoint: "Checkpoint | None" = None,
     ):
         # `Reach.egress_withheld`: refused like any skill off the list, and asked
         # for in the refusal log. Only names from this set reach the log.
@@ -526,6 +534,8 @@ class SkillProxy:
         self.vault_write_limit = vault_write_limit
         self.config = config
         self.user_id = user_id
+        # The task's outbound checkpoint, told of each skill command.
+        self.checkpoint = checkpoint
         self._vault_writes = 0
         self._vault_write_lock = threading.Lock()
         # `security.alias_mints_per_task`; 0 is none.
@@ -1022,9 +1032,13 @@ class SkillProxy:
                 if skill in self.plugin_skills:
                     # Somebody else's code, which nothing makes ask.
                     merged_env.pop(SOCKET_VAR, None)
+                    merged_env.pop(HOLD_VAR, None)
                     channel: AbstractContextManager[int | None] = nullcontext(None)
                 else:
                     channel = self._credential_channel(skill_timeout, skill)
+                output = ""
+                if self.checkpoint is not None:
+                    self.checkpoint.skill_started(args)
                 try:
                     with channel as credential_fd, \
                             task_cgroup.placement(self.task_cgroup) as place, \
@@ -1045,6 +1059,8 @@ class SkillProxy:
                             max_output_bytes=self.max_output_bytes,
                             on_spawn=self._track_child,
                         )
+                    if skill not in RUNS_MODEL_PROGRAMS:
+                        output = result.stdout
                 finally:
                     with self._live_children_lock:
                         self._live_children = {
@@ -1054,6 +1070,9 @@ class SkillProxy:
                     self._skill_slots.release()
                     for pid in spawned:
                         self.revoke_pid(pid)
+                    # Before any answer.
+                    if self.checkpoint is not None:
+                        self.checkpoint.skill_printed(output)
                 if skill == "code_review":
                     _log_code_review_result(self.task_id, result.stdout, result.returncode)
                 self._send_response(conn, {

@@ -83,7 +83,9 @@ async def admin_traffic(request: Request, _admin: dict = Depends(require_admin))
         for item in view["paths"]["incomplete"]:
             _name(config, item)
         view_of = _finding_views(conn, config)
+        outbound = config.security.outbound
         return {
+            "mode": {"url_checks": outbound.url_checks, "classifier": outbound.url_classifier},
             "notify": config.traffic.notify,
             "evidence_full": evidence.is_full(config),
             "findings": [view_of(finding) for finding in store.list_findings(conn)],

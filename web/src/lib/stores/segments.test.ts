@@ -257,6 +257,19 @@ describe('applyEvent reducer', () => {
     expect(texts(m)[0].text).toBe(long('A'));
   });
 
+  // The server asks about a web address beside the answer, which is no question.
+  it.each(['confirmation', 'confirmed'])('a %s after the answer keeps its text', (kind) => {
+    const m = freshAssistant();
+    feed(m, [
+      ['tool_start', { tool_call_id: 't1', tool_name: 'WebFetch', description: 'fetch' }],
+      ['tool_end', { tool_call_id: 't1', success: true }],
+      ['text_delta', { text: 'I could not open one page.' }],
+      [kind, { prompt: 'Site: drop.example', preview: true, after_answer: true }],
+    ]);
+    expect(m.segments.map((s) => s.kind)).toEqual(['tool', 'text', 'gate']);
+    expect(texts(m)).toMatchObject([{ text: 'I could not open one page.', settled: true }]);
+  });
+
   it('a replayed confirmed question renders answered, with no card', () => {
     const m = freshAssistant();
     feed(m, [

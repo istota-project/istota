@@ -2346,7 +2346,7 @@ def main(argv=None):
                 "Is the container running?"
             )
         if isinstance(exc, OutboundRefused):
-            return error_envelope(f"outbound_refused: {exc}", reason="outbound_refused")
+            return error_envelope(str(exc), reason=str(exc).partition(":")[0])
         # `str(exc)` alone is the same defect ISSUE-383 fixed one layer down:
         # httpx's ReadTimeout stringifies to "timed out" and several of its
         # siblings to the empty string, naming no verb, no URL and no class.

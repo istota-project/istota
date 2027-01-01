@@ -65,6 +65,10 @@ class Row:
     bytes_received: int | None = None
     refusals: int = 0
     other_keys: int = 0
+    # What became of the URLs in `would_stop`, where the mode is `hold`.
+    held: int = 0
+    stopped: int = 0
+    cleared: int = 0
     first_seen: str = ""
     last_seen: str = ""
 
@@ -106,8 +110,8 @@ def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> list[Cha
             INSERT INTO task_traffic
                 (task_id, user_id, source_type, job_name, path, destination, note, named_by,
                  read_first, count, composed, would_stop, checks, bytes_sent, bytes_received,
-                 refusals, other_keys, first_seen, last_seen)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 refusals, other_keys, held, stopped, cleared, first_seen, last_seen)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (task_id, path, destination, COALESCE(note, '')) DO UPDATE SET
                 named_by = COALESCE(named_by, excluded.named_by),
                 read_first = CASE count WHEN 0 THEN excluded.read_first ELSE read_first END,
@@ -120,13 +124,17 @@ def write(conn: sqlite3.Connection, task: Task, rows: Iterable[Row]) -> list[Cha
                     bytes_received + excluded.bytes_received, bytes_received, excluded.bytes_received),
                 refusals = refusals + excluded.refusals,
                 other_keys = other_keys + excluded.other_keys,
+                held = held + excluded.held,
+                stopped = stopped + excluded.stopped,
+                cleared = cleared + excluded.cleared,
                 last_seen = MAX(last_seen, excluded.last_seen)
             """,
             (
                 task.id, task.user_id, task.source_type, job, row.path, row.destination, row.note,
                 row.named_by, json.dumps(row.read_first), row.count, row.composed, row.would_stop,
                 json.dumps(checks, sort_keys=True), row.bytes_sent, row.bytes_received,
-                row.refusals, row.other_keys, row.first_seen, row.last_seen,
+                row.refusals, row.other_keys, row.held, row.stopped, row.cleared,
+                row.first_seen, row.last_seen,
             ),
         )
         written = _stored(conn, task.id, row)

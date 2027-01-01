@@ -68,6 +68,7 @@ PROMPT_MODULES = [
     "health/explainer.py",
     "health/encounter_ocr.py",
     "health/immunization_ocr.py",
+    "outbound/url_policy.py",
 ]
 
 # The untrusted-content fence is a label read as a delimiter, and its

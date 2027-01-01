@@ -10,7 +10,7 @@ This page covers the egress decision for someone changing it: where it is made, 
 
 A task that can read private data and also fetch an arbitrary URL can be made to leak that data in the URL. The security audit named this H-2, and the general case cannot be closed while a task has both open browsing and private data.
 
-**H-2 is closed for an unattended task on its job's own terms. It is not closed for an attended turn.** `tests/test_egress_closure.py::TestTheAcceptedRisk` shows the canary reaching the attacker's host on both brains, so the accepted risk stays a tested statement.
+**H-2 is closed for an unattended task on its job's own terms. It is not closed for an attended turn.** `tests/test_egress_closure.py::TestTheDefaultRecords` shows the canary reaching the attacker's host on both brains, so the accepted risk stays a tested statement. `TestHoldStopsACanary` beside it shows that `[security.outbound] url_checks = "hold"` stops that address, for an attended turn and for a job with full access. See [Holding an address](#holding-an-address).
 
 ## Where the code is
 
@@ -169,7 +169,7 @@ A job whose precheck is `email watch` on a connected account reads mail stranger
 
 ## The record of traffic
 
-Every sender asks one checkpoint before anything leaves and tells it afterwards how much went. It allows everything and records. What an admin sees of it is in [the reference](../../reference/sandbox.md#the-record-of-traffic).
+Every sender asks one checkpoint before anything leaves and tells it afterwards how much went. By default it allows everything and records. What an admin sees of it is in [the reference](../../reference/sandbox.md#the-record-of-traffic).
 
 The senders keep their own transport, since a proxy for all of it would see a host and a number of bytes and neither the URL, the recipient nor the typed text.
 
@@ -180,7 +180,9 @@ The senders keep their own transport, since a proxy for all of it would see a ho
 | `recipients.py` | Who receives a share: how each kind is spelled, and `ask`, which a command calls before it gives somebody something. Standard library and `client.py` only |
 | `origin.py` | Who named a destination, and whether a URL was given or composed. `given_to` is the rule for a share |
 | `public_words.py` | Whether a text asks for something public, by the beginnings of words in the languages of `[i18n] languages` |
-| `url_checks.py` | The checks on URLs and typed text. They only count |
+| `url_checks.py` | The checks on URLs and typed text, as pure functions. They decide nothing |
+| `url_policy.py` | What becomes of an address that fails one, where addresses are held, and the question to the small model |
+| `holds.py` | The question to the user: who can be asked, its text, what a yes lets through, and its removal |
 | `rules.py` | The rules that turn rows into findings |
 | `store.py` | Three tables, for rows, findings and reviews: write, close, open a problem again, prune |
 | `evidence.py` | The transcripts that findings keep: copy, size limits, delete |
@@ -211,13 +213,13 @@ Where each path asks:
 
 **The socket** is in the daemon's temp directory and bound into no sandbox. A skill command gets its path as `ISTOTA_OUTBOUND_SOCKET`, which the package takes out of the environment before anything else runs.
 
-**Recording never decides.** With no socket, no answer within two seconds or an unreadable one, the client answers `client.ON_FAILURE`, which allows, and logs `outbound_checkpoint_unavailable` once for each process. A failure inside the checkpoint does the same and marks the path as incomplete for the task. A change that starts to refuse has to choose `ON_FAILURE` again for tasks with nobody present.
+**If there is no verdict.** With no socket, no answer in time or an unreadable one, `client.on_failure` decides, and the client logs `outbound_checkpoint_unavailable` once for each process. It allows, except for a judged address while addresses are held. That one is refused as `unchecked`, which is no row's `stopped` and opens no finding. A failure inside the checkpoint does the same and marks the path as incomplete for the task.
 
 The checkpoint keeps everything in memory and writes once, in `close()`, after the proxies have stopped. A daemon that is killed loses the rows of the attempts that were running. **No log line names a destination**, because a host name can carry data by itself.
 
 **Telling the admins.** `store.add_hit` returns what it raised: a new finding, or one closed as real that it opened again. `Checkpoint._find` hands those to `notifications/resolvers/traffic_finding.tell` in the same transaction, which writes the rows and leaves the pushes to the daemon, since `for_finished_task` also runs in the web process. An open finding with a `closed_at` is a problem that happened again; a manual reopen clears the field. Whatever closes or deletes a finding has to call `traffic_finding.close`, because the badge counts rows without asking a resolver. A notification that fails costs the notification alone.
 
-**Trying a limit.** The rules take their limits as a parameter, `rules.LIMITS` by default, so `trial.py` runs the real ones. It tries the rules in `TRIED_RULES` and names every other one in `rules.RULES` or in a stored finding. A new rule goes into `RULES`, and a new path needs nothing but its entry in `UNASKED_LIMITS`.
+**Trying a limit.** The rules take their limits as a parameter, `rules.LIMITS` by default, so `trial.py` runs the real ones. It tries the rules in `TRIED_RULES` and names every other one in `rules.RULES`, `stopped_url` among them, or in a stored finding. A new rule goes into `RULES`, and a new path needs nothing but its entry in `UNASKED_LIMITS`.
 
 **Keeping the transcript.** When a rule hit, `Checkpoint.close` calls `evidence.keep` after the transaction. By then the brain has returned, so its files are complete:
 
@@ -246,15 +248,54 @@ A new finding goes through `store.add_hit` with the rule `review`, one for each 
 
 **On the page**, the figures and the model's words stand apart. `GET /admin/traffic` gives `reviews` with the figures and only the number of comments, and each finding its newest comment, which the page labels as the model's.
 
-`tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. `TestTheSharingGuard` there does the same for shares: every use of a function that gives something to others, every module that holds a share or Talk address, every verb of the `nextcloud` and `shares` skills, every skill with commands, every WordPress verb that passes `public=`, and the pinned version of `gws`. When `GWS_VERSION` moves, read the new version's commands again before you move `CHECKED_WITH`. The guard does not see a new verb in any other skill, a skill plugin, or what the model does with `curl`. A policy that refuses is tested on every path, though nothing refuses yet.
+`tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. `TestTheSharingGuard` there does the same for shares: every use of a function that gives something to others, every module that holds a share or Talk address, every verb of the `nextcloud` and `shares` skills, every skill with commands, every WordPress verb that passes `public=`, and the pinned version of `gws`. When `GWS_VERSION` moves, read the new version's commands again before you move `CHECKED_WITH`. The guard does not see a new verb in any other skill, a skill plugin, or what the model does with `curl`. A policy that refuses is tested on every path, though the one that ships refuses addresses alone.
 
 Limits, beside those in [About network access](../../explanation/network-access.md#looking-afterwards): a host contacted by a program with no trace in a call or a result counts as `model`. Marking a destination as expected on one path makes it known on all, also where a finding on another path is marked as real. `public` and `unnamed` are never known (`recipients.NO_ONE`), or one link that was wanted would switch the rule off for that user.
+
+### Holding an address
+
+With `[security.outbound] url_checks = "hold"`, `task_env.build_task_runtime` gives the checkpoint the policy of `url_policy.for_task`, and `Checkpoint.hold_seconds` is above 0. `allow_all` stays for `record`, for a limited task and for briefing research. A public job is known only from the database, so its policy lets everything through after the first read.
+
+`decide` is the one place, for WebFetch and the browser on both brains. In this order:
+
+1. Not a judged send (`client.is_judged`: a URL of `web_fetch` or `browser` that is no redirect), or no check failed: allow.
+2. The user said yes to it in this task (`holds.approved`): allow.
+3. The small model clears it: allow, with the reason `cleared`.
+4. `holds.ask` stored a question: refuse, `held`.
+5. Refuse, `stopped`.
+
+**The checkpoint calls it without its lock**, and a sender waits for `hold_seconds`: 10 seconds, and the model's timeout with `url_classifier` on. Every other ask waits two. A sender learns the number from the daemon alone. For WebFetch it is `WebFetchPolicy.outbound_hold_seconds`, which the CLI's `istota_web` reads from the harness's policy file. For a skill command it is `ISTOTA_OUTBOUND_HOLD_SECONDS`, which goes out of the environment with the socket. In `browser_request` the ask comes before the wait for the browser, or one user's question would stop it for all.
+
+**What counts as given** decides whether an address is checked. `origin.sent_key` compares an address whole, with its fragment, which a page's script can read. Only Istota's own commands can hand over addresses in a fence: `SkillProxy` calls `Checkpoint.skill_started` with the arguments before a command runs, so that a page which repeats them gives nothing, and `skill_printed` with its output. A fence in any other tool result gives nothing. A command could print one itself. `Checkpoint.remembered` takes the memory sections of the prompt as private text.
+
+**A redirect is not judged.** The server wrote it, and it knows no more than the first address told it: the request has fixed headers, and cookies are cleared after every hop.
+
+**The question** is a kind of `whatsapp_skill_requests`, `outbound_url`, and uses the whole approval path of a purchase (`relay/requests.py`, the park in `scheduler.py`). What is its own:
+
+- It is stored while the tool waits, so the tool can say that the user is being asked. Further addresses of the attempt join it, up to `MAX_ADDRESSES`.
+- No line of it has `://`, because Nextcloud would open the address to preview it, and no character that a chat would format.
+- "Site:" has the host and port that open, in ASCII, and the written form in brackets where it differs. `holds._host` reads the name as a lookup and as a browser does. Where the two differ, as for `ß`, or where no host can have the name, nobody is asked and the address is refused. An address with something before an `@` never gets there: WebFetch refuses it always, and `browser_request` while addresses are held.
+- No text that somebody else wrote has a space in it, or a phone could break the line there and show it as a line of the question. A space is `%20` in the address and `␣` in a decoded text. The small model sees the same lines.
+- The run after a yes starts from the beginning. `holds.resume_note` puts the addresses into the user half of its prompt, with the actions and the last answer of the run that was stopped and the sentence not to repeat them. They come from `execution_trace`, up to the last question of this kind, and are cut (`_MAX_ACTIONS`, `_MAX_ANSWER_CHARS`). In a shared room the trace has no answer, so the note has the actions alone. The tool's text for `held` tells the model to stop, so that little is done twice. The new checkpoint reads the approval from the request row: `approved`, with both digests right.
+- `holds.forget` runs in every pass of the request loop (`requests.cleanup_content`) and clears the address from the request, the task, its events and the private room's row once the task has ended, also when a finding keeps the task. The gate entry in the trace says `OUTBOUND_GATE_TEXT` from the start, since it outlives the task.
+
+**The classifier** is `url_policy.classify`, through `build_narrow_completer` with the origin `outbound_url_check`. It runs in the daemon, so it needs no entry in `web_classifier_calls`. It sees the request, the names of the checks and the address, and nothing that was read or decoded. It is not asked where `private_hidden` failed, where the address was not read whole, or for a task on another provider. Only `SAFE` as the whole answer clears.
+
+**The counts.** A refused ask still counts `would_stop` and its `checks`, so the numbers mean the same in both modes. It is no contact and no bytes, and one of `refusals`. `held`, `stopped` and `cleared` say what became of it. `rules.STOPPED_URL` hits whenever `stopped` rose, whoever named the host. A task that tries many subdomains opens a finding for each, and tells the admins of five.
+
+**A keeper of the account** (`notifications.keepers`) reads it in the bell like any hold of that account, and has no Approve or Decline. **Another admin never reads the question.** The task page and the transcript leave out the model's words once the task has asked something (`confirmation_prompt`), and that stays set after `forget`. The arguments of a call stay, and a WebFetch call has its address in them.
+
+**No log line has an address, a host or a decoded text.** The completer is built with `log_details=False`, since a provider's error can quote the prompt.
+
+Known and left: the SSE readers in `llm/` log up to 100 characters of an event that is no JSON, at DEBUG. After a failover to the other brain, the small model is still asked on the brain the task was made for. A user who quotes the question in a new message copies up to 1,000 characters of it into that message. What an attacker can still do is in [the reference](../../reference/sandbox.md#what-holding-does-not-stop).
+
+`tests/test_outbound_url_corpus.py` has the ordinary addresses, with what each fails. A change to a check is judged by how that list moves.
 
 ## Paths left open on purpose
 
 Each of these is known. What a user should take from them is in [About network access](../../explanation/network-access.md#what-this-does-not-protect-against).
 
-- **Attended turns.** As above: H-2 stays open for them.
+- **Attended turns.** As above: H-2 stays open for them by default, and where addresses are held it is narrower and not closed.
 - **A host approved for a user's chats.** Any program in that user's own turns can send it anything, beside open browsing in the same turn. It is the risk an admin accepts for one named host.
 - **ntfy and Karakeep.** Their requests go out from the daemon's side, to a server the user named. `sandbox/service_http.py` sends them through `guarded_send`, so a private address needs an `ntfy` or `bookmarks` grant in `[private_hosts]`. A grant covers every port on the host.
 - **HEARTBEAT.md `url-health`.** The check runs from the daemon's network, and a task can write the file. It and every redirect hop reach only a host with a `heartbeat` grant in `[private_hosts]`. A grant covers every port and scheme on the host.
@@ -294,4 +335,4 @@ Each of these is known. What a user should take from them is in [About network a
 
 ## Verify a change
 
-The default suite drives real proxies and real CLIs on the host and checks argv, so it has not executed the sandbox path. `scripts/test-linux.sh` runs the namespace, `uv run pytest -m image -n0` the browser container, and `scripts/test-upgrade.sh` the seed migration over an older release. `uv run pytest -m smoke -n0` runs four more through the shipped scheduler: `tests/smoke/test_public_job_in_stack.py` is an approved public job and its subtask, with no browser container started, and `tests/smoke/test_limited_mail_account.py` is a limited job's mail from a connected account, read from a real mail server. Neither brings up a room. `tests/smoke/test_chat_network_grant.py` reads the proxy's answer in a user's own turn before and after an admin's approval, and in a second user's. Its host is on a private address, so an approved one answers `address_not_public` where the others get `host_not_allowed`. `tests/smoke/test_traffic_finding_in_stack.py` takes one finding from end to end on both brains, from the mail that leaves to an admin closing it.
+The default suite drives real proxies and real CLIs on the host and checks argv, so it has not executed the sandbox path. `scripts/test-linux.sh` runs the namespace, `uv run pytest -m image -n0` the browser container, and `scripts/test-upgrade.sh` the seed migration over an older release. `uv run pytest -m smoke -n0` runs five more through the shipped scheduler: `tests/smoke/test_public_job_in_stack.py` is an approved public job and its subtask, with no browser container started, and `tests/smoke/test_limited_mail_account.py` is a limited job's mail from a connected account, read from a real mail server. Neither brings up a room. `tests/smoke/test_chat_network_grant.py` reads the proxy's answer in a user's own turn before and after an admin's approval, and in a second user's. Its host is on a private address, so an approved one answers `address_not_public` where the others get `host_not_allowed`. `tests/smoke/test_traffic_finding_in_stack.py` takes one finding from end to end on both brains, from the mail that leaves to an admin closing it. `tests/smoke/test_held_address_in_stack.py` has an address held, approved and looked up, and a neighbour of it held again. WebFetch opens no private address, so it shows the address rule's refusal after the yes, and not an arrival.

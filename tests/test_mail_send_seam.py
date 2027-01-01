@@ -1206,7 +1206,7 @@ class TestTheOutboundCheckpoint:
     def test_a_checkpoint_that_hangs_costs_a_long_list_a_bounded_time(self, config, attempt, smtp, monkeypatch):
         clock = [0.0]
 
-        def hang(_client, _message):
+        def hang(_client, _message, _seconds):
             clock[0] += outbound_client.TIMEOUT_SECONDS
             raise TimeoutError
 

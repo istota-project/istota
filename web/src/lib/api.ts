@@ -9663,7 +9663,12 @@ export type TrafficState = 'open' | 'expected' | 'real';
 export type TrafficNamedBy = 'user' | 'content' | 'model' | 'unknown';
 /** `review` is the model's, and the others are fixed rules. */
 export type TrafficRule =
-  'unasked_send' | 'other_key' | 'too_many_destinations' | 'refusal_burst' | 'review';
+  | 'unasked_send'
+  | 'other_key'
+  | 'too_many_destinations'
+  | 'refusal_burst'
+  | 'stopped_url'
+  | 'review';
 /** An empty filter filters nothing. */
 export interface TrafficFilters {
   days: '1' | '7' | '30' | '90';
@@ -9732,7 +9737,7 @@ export interface TrafficReview {
 }
 interface TrafficCounts {
   count: number;
-  /** Contacts that failed a check. Can be more than were composed. */
+  /** Addresses that failed a check, opened or not. Can be more than were composed. */
   would_stop: number;
   /** Null where the path cannot count, never 0. */
   bytes_sent: number | null;
@@ -9780,6 +9785,9 @@ export interface TrafficRow extends TrafficCounts {
   entries_total: number;
 }
 export interface Traffic {
+  /** What becomes of a web address that fails a check. An older server does not say, and
+   *  only counts. */
+  mode?: { url_checks: 'record' | 'hold'; classifier: boolean };
   /** Whether admins are told of a finding. */
   notify: boolean;
   /** No room for another transcript. */
@@ -9794,9 +9802,16 @@ export interface Traffic {
   rows: TrafficRow[];
   truncated: boolean;
   url_checks: {
+    /** Addresses that were opened. */
     count: number;
     composed: number;
     would_stop: number;
+    /** Not opened, and the user was asked. */
+    held: number;
+    /** Not opened, and there was nobody to ask. */
+    stopped: number;
+    /** Opened because a small model found them harmless. */
+    cleared: number;
     checks: Record<string, number>;
   };
   /** Not filtered either. */

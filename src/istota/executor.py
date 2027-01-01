@@ -3115,6 +3115,7 @@ def fallback_notice_text(primary_kind, reason, fallback_kind, model, dropped_pin
 
 def _build_native_completer(
     native_config, timeout: float, *, spec=None, on_usage=None, close_after_call: bool = False,
+    log_details: bool = True,
 ):
     """A `prompt -> raw_output | None` one-shot completer over the native provider.
 
@@ -3145,7 +3146,7 @@ def _build_native_completer(
         # Generous output budget: a JSON id array is short, but reasoning
         # models burn tokens thinking first and would otherwise return empty.
         completer = make_message_completer(
-            provider, native_config.model, max_tokens=4096
+            provider, native_config.model, max_tokens=4096, log_details=log_details,
         )
     except Exception:
         logger.warning(
@@ -3304,6 +3305,7 @@ def build_oneshot_completer(
     origin: str,
     model: str | None = None,
     close_after_call: bool = False,
+    log_details: bool = True,
 ):
     """A task-free one-shot completer, routed through the brain the arguments name.
 
@@ -3327,6 +3329,7 @@ def build_oneshot_completer(
     the native brain's own model.
     ``close_after_call`` closes the native provider after each call, for a
     caller that builds a completer per call and uses it once.
+    ``log_details`` is ``llm.oneshot.acomplete_message``'s.
     """
     from .brain import resolve_brain_kind
 
@@ -3349,6 +3352,7 @@ def build_oneshot_completer(
             config, user_id=user_id, source_type=source_type, origin=origin,
         ),
         close_after_call=close_after_call,
+        log_details=log_details,
     )
     if completer is None:
         return lambda _prompt: None
@@ -3419,6 +3423,7 @@ def build_narrow_completer(
     origin: str,
     label: str,
     brain_kind: str | None = None,
+    log_details: bool = True,
 ):
     """A cheap, tool-less classifier completer. Always returns a completer.
 
@@ -3427,7 +3432,9 @@ def build_narrow_completer(
     context triage uses, with the model resolved in the CLI's namespace.
     Either way the spend is a task-less ``task_usage`` row under ``origin``,
     and ``label`` names the caller in the CLI path's log lines. A failed call
-    returns None; what that means is the caller's.
+    returns None; what that means is the caller's. ``log_details=False`` keeps
+    what the model or its provider said of a failure out of the log, for a prompt
+    that no log line may quote.
 
     Built to be used once: a native provider is closed after its call, so a
     caller making several calls builds one completer per call.
@@ -3444,6 +3451,7 @@ def build_narrow_completer(
         origin=origin,
         model=model,
         close_after_call=True,
+        log_details=log_details,
     )
     if completer is not None:
         return completer
@@ -3459,6 +3467,7 @@ def build_narrow_completer(
         return run_narrow_cli(
             config, prompt, user_id=user_id, source_type=source_type,
             model=model, timeout=timeout, origin=origin, label=label,
+            log_details=log_details,
         )
 
     return _cli
@@ -3466,7 +3475,7 @@ def build_narrow_completer(
 
 def run_narrow_cli(
     config: Config, prompt: str, *, user_id: str, source_type: str,
-    model: str, timeout: float, origin: str, label: str,
+    model: str, timeout: float, origin: str, label: str, log_details: bool = True,
 ) -> str | None:
     """``build_narrow_completer``'s CLI half: one tool-less ``claude`` run in this
     process, its spend recorded here."""
@@ -3478,6 +3487,7 @@ def run_narrow_cli(
     )
     return _claude_cli_triage(
         prompt, cli_model_name(model), timeout, config, sink, label=label,
+        log_details=log_details,
     )
 
 
@@ -4477,6 +4487,7 @@ def harness_web_fetch_policy(
     refusal_log: Path | None = None,
     subject: str | None = None,
     outbound_socket: str = "",
+    outbound_hold_seconds: float = 0.0,
 ):
     """`HarnessSpec.web_fetch`: the daemon-side WebFetch's policy, or None.
 
@@ -4495,7 +4506,7 @@ def harness_web_fetch_policy(
     return web_fetch_policy_for_task(
         config.brain.native.web_fetch, egress_hosts, vpn=config.vpn.route("web_fetch"),
         own_hosts=own_hosts(config), refusal_log=refusal_log, subject=subject,
-        outbound_socket=outbound_socket,
+        outbound_socket=outbound_socket, outbound_hold_seconds=outbound_hold_seconds,
     )
 
 
@@ -8357,6 +8368,7 @@ def build_prompt(
     skills_index: str | None = None,
     confirmation_context: str | None = None,
     confirmed_action: str | None = None,
+    allowed_addresses: str | None = None,
     knowledge_facts: str | None = None,
     conn: "db.sqlite3.Connection | None" = None,
     effective_prompt: str | None = None,
@@ -8759,6 +8771,12 @@ The user reviewed and approved your previous response. Your previous output:
 {confirmation_context}
 
 Execute the action you proposed. If you drafted an email, send it now via `istota-skill email send`. Do not re-draft or ask for confirmation again.
+
+"""
+    if allowed_addresses:
+        confirmation_section += f"""## Web addresses you may open
+
+{allowed_addresses}
 
 """
 
@@ -9626,6 +9644,25 @@ def _mount_search_fallback(cli_skill_names) -> str:
     return " If a name search finds nothing, ask the user where the file is."
 
 
+def _addresses_allowed(
+    config: Config, conn: "db.sqlite3.Connection | None", task: db.Task,
+) -> tuple[str | None, bool]:
+    """The note on the web addresses the user let this task open (`outbound.holds`), and
+    whether the last yes was for one. Never raises: without it the task can ask again."""
+    from istota.outbound import holds
+
+    if not task.confirmed_at:
+        return None, False
+    try:
+        with db.get_db_if_present(config.db_path, conn) as c:
+            if c is None:
+                return None, False
+            return holds.resume_note(c, task), holds.asked_last(c, task)
+    except Exception as exc:  # noqa: BLE001 - see above
+        logger.warning("outbound_url_note_unreadable task=%s: %s", task.id, type(exc).__name__)
+        return None, False
+
+
 def _load_group_memory(
     config: Config,
     conn: "db.sqlite3.Connection | None",
@@ -10424,6 +10461,10 @@ def execute_task(
         _confirmation_context = task.confirmation_prompt
         from istota.confirmations import declared_action
         _confirmed_action = declared_action(task)
+    _allowed_addresses, _was_about_one = _addresses_allowed(config, conn, task)
+    if _was_about_one:
+        # There is no action the model proposed: the daemon wrote that question.
+        _confirmation_context = _confirmed_action = None
 
     composed = build_prompt(
         task, user_resources, config, skills_doc, conversation_context, user_memory,
@@ -10439,6 +10480,7 @@ def execute_task(
         skills_index=skills_index,
         confirmation_context=_confirmation_context,
         confirmed_action=_confirmed_action,
+        allowed_addresses=_allowed_addresses,
         knowledge_facts=knowledge_facts_text,
         group_memory=group_memory,
         group_ids=task_group_ids,
@@ -10659,6 +10701,14 @@ def execute_task(
         _net_proxy_sock = _runtime.net_proxy_sock
         _checkpoint = _runtime.checkpoint
         _outbound_socket = str((_checkpoint and _checkpoint.socket_path) or "")
+        _outbound_hold_seconds = _checkpoint.hold_seconds if _checkpoint is not None else 0.0
+        if _checkpoint is not None:
+            for _memory in (
+                user_memory, group_memory, channel_memory, dated_memories, recalled_memories,
+                knowledge_facts_text,
+            ):
+                if _memory:
+                    _checkpoint.remembered(_memory)
         _extra_ro_binds = _runtime.extra_ro_binds
         authorized_skills = _runtime.authorized_skills
 
@@ -10810,6 +10860,7 @@ def execute_task(
             vpn=config.vpn.route("web_fetch"),
             own_hosts=own_hosts(config),
             outbound_socket=_outbound_socket,
+            outbound_hold_seconds=_outbound_hold_seconds,
             # Non-sandbox path (Mac/dev/Docker): the REPL points the brain's
             # working directory at the launch dir directly. No blocklist here —
             # without bwrap the process already runs with the user's own FS
@@ -10960,6 +11011,7 @@ def execute_task(
                     config, allowed,
                     egress_hosts=_reach.egress_hosts, refusal_log=_egress_log,
                     subject=_reach.egress_subject, outbound_socket=_outbound_socket,
+                    outbound_hold_seconds=_outbound_hold_seconds,
                 ),
                 # Bound read-only by `_tool_server_wrap` above: where the
                 # harness hands the CLI-spawned tool server its hello and gate.

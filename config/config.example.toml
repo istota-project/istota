@@ -396,6 +396,17 @@ features = []
 # The CA stays in daemon state. Only sandbox commands receive its trust bundle.
 # See docs/explanation/credentials.md and docs/reference/credentials.md.
 
+# [security.outbound]
+# url_checks = "record"           # a web address that a task put together itself and that fails a
+#                                 # check, because it is too long, coded or holds something the
+#                                 # task read. "record" counts it under Admin > Network access and
+#                                 # opens it. "hold" asks the user first, and refuses it when
+#                                 # nobody can be asked.
+# url_classifier = false          # with "hold": ask a small model first, which can clear it. Never one with
+#                                 # a private value in coded form
+# url_classifier_model = "classifier"
+# url_classifier_timeout_seconds = 15.0  # at least 1
+
 # [security.network]
 # enabled = true                   # --unshare-net + CONNECT proxy (requires sandbox)
 # allow_pypi = true                # add pypi.org + files.pythonhosted.org to allowlist

@@ -38,7 +38,7 @@ A reminder or job made elsewhere can still deliver by SMS.
 | A question | By text |
 |---|---|
 | Asked by text in this chat | `yes` or `no`, or the same in other words and any language while it is the last thing in the chat. `!confirm` lists these questions only |
-| A relay question, a post into a room, a purchase, a recovery code, a location share, an assignment waiting for activation | `no` only. `yes` gets "This needs approval on the web, in Talk or in WhatsApp. It's in your notifications.", and the question goes on waiting |
+| A relay question, a post into a room, a purchase, a recovery code, a location share, a web address that was held, an assignment waiting for activation | `no` only. `yes` gets "This needs approval on the web, in Talk or in WhatsApp. It's in your notifications.", and the question goes on waiting |
 | Of a scheduled job that has this chat as its room | The same |
 | Waiting in another chat | Not listed. Its number is answered as one that does not exist |
 
@@ -50,6 +50,7 @@ What a text cannot approve is approved with the buttons under the bell, or on th
 
 | Request | Answer |
 |---|---|
+| A web address that [fails a check](../sandbox.md#when-an-address-is-held), where the install holds those | It is not opened, and nobody is asked |
 | A purchase, a recovery code, a location share | "This can't be asked by SMS. Ask from the web, Talk or WhatsApp." Also when skills were added |
 | A [relay question](../relay.md), a post into a room | Always held for approval, which a text cannot give |
 | A [secret link](../credentials.md#secret-links) | Goes to another private chat. Without one, none is sent |

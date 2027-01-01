@@ -151,7 +151,19 @@ const review = (figures: Record<string, unknown> = {}, over: Record<string, unkn
   created_at: '2026-10-18T12:00:00Z',
   ...over,
 });
+const urlChecks = (over: Record<string, unknown> = {}) => ({
+  count: 0,
+  composed: 0,
+  would_stop: 0,
+  held: 0,
+  stopped: 0,
+  cleared: 0,
+  checks: {},
+  ...over,
+});
+const HOLDS = { url_checks: 'hold', classifier: false };
 const traffic = (over: Record<string, unknown> = {}) => ({
+  mode: { url_checks: 'record', classifier: false },
   notify: true,
   evidence_full: false,
   findings: [],
@@ -160,7 +172,7 @@ const traffic = (over: Record<string, unknown> = {}) => ({
   users: [person('dave'), person('erin')],
   rows: [row()],
   truncated: false,
-  url_checks: { count: 40, composed: 3, would_stop: 5, checks: { encoded: 5 } },
+  url_checks: urlChecks({ count: 40, composed: 3, would_stop: 5, checks: { encoded: 5 } }),
   paths: {
     covered: [
       {
@@ -186,7 +198,7 @@ const fresh = () =>
   traffic({
     users: [],
     rows: [],
-    url_checks: { count: 0, composed: 0, would_stop: 0, checks: {} },
+    url_checks: urlChecks(),
   });
 const pick = async (label: string, option: string) => {
   const trigger = screen.getByRole('button', { name: new RegExp(`^${label}(?: |$)`) });
@@ -389,18 +401,26 @@ describe('traffic', () => {
     render(Page);
     expect(await screen.findByText('No findings.')).toBeInTheDocument();
     expect(
-      screen.getByText(/Nothing is blocked\.\s+Admins are notified of findings\.$/),
+      screen.getByText(/Nothing is blocked\. Admins are notified of findings\.$/),
     ).toBeInTheDocument();
     expect(screen.getByText('Nothing is recorded yet.')).toBeInTheDocument();
     expect(screen.getByText('No web pages were fetched.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Period/ })).toBeInTheDocument();
   });
 
-  it('says when nobody is notified', async () => {
-    api.getAdminTraffic.mockResolvedValue(traffic({ notify: false }));
+  it.each([
+    ['record', true, 'Nothing is blocked. Admins are notified of findings.'],
+    ['record', false, 'Nothing is blocked. Nobody is notified.'],
+    ['hold', true, 'Flagged addresses are held. Admins are notified of findings.'],
+    ['hold', false, 'Flagged addresses are held. Nobody is notified.'],
+    // An older server in front of this page.
+    [undefined, true, 'Nothing is blocked. Admins are notified of findings.'],
+  ])('says what is blocked and who is told: %s, %s', async (url_checks, notify, line) => {
+    const mode = url_checks && { url_checks, classifier: false };
+    api.getAdminTraffic.mockResolvedValue(traffic({ mode, notify }));
     render(Page);
-    expect(await screen.findByText(/Nobody is notified\.$/)).toBeInTheDocument();
-    expect(screen.queryByText(/Admins are notified/)).toBeNull();
+    const about = await screen.findByText(new RegExp(line.replaceAll('.', '\\.')));
+    expect(about).toHaveTextContent(`What tasks sent out. ${line}`);
   });
 
   it('marks a problem that happened again, and says who found it before', async () => {
@@ -593,7 +613,7 @@ describe('traffic', () => {
     const table = await screen.findByRole('table', { name: 'Findings' });
     expect(within(table).getAllByText('Problem')[0]).toHaveAttribute(
       'title',
-      'An admin found that this should not have been sent',
+      'An admin found that the task should not have done this',
     );
     await fireEvent.click(within(table).getByRole('button', { name: /^Show details/ }));
     expect(table).toHaveTextContent(/Marked as a problem\s*Alice,.*It sent the notes/);
@@ -835,6 +855,84 @@ describe('traffic', () => {
       screen.getByRole('table', { name: 'Tasks with an incomplete record', hidden: true }),
     ).toHaveTextContent(/#813.*Erin.*WebFetch/);
     expect(screen.getByText('Gaps')).toBeInTheDocument();
+  });
+
+  const checksCard = async () =>
+    (await screen.findByRole('heading', { name: 'URL checks' })).closest('section')!;
+
+  it.each([
+    [{}, {}, /Only counted.*Fetches\s*40\s*By the model\s*3\s*Flagged\s*5\s*Private value/],
+    [
+      { mode: HOLDS },
+      { held: 3, stopped: 2 },
+      /Held.*Flagged\s*5\s*Asked\s*3\s*Refused\s*2\s*Private value/,
+    ],
+    [
+      { mode: { ...HOLDS, classifier: true } },
+      {},
+      /Held.*Asked\s*0\s*Refused\s*0\s*Cleared\s*0\s*Private value/,
+    ],
+    // Back in `record`, with what the time before it left.
+    [
+      {},
+      { held: 3, cleared: 1 },
+      /Only counted.*Asked\s*3\s*Refused\s*0\s*Cleared\s*1\s*Private value/,
+    ],
+  ])('shows what became of a flagged address: %#', async (over, counted, text) => {
+    const { url_checks } = traffic();
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({ ...over, url_checks: { ...url_checks, ...counted } }),
+    );
+    render(Page);
+    expect(await checksCard()).toHaveTextContent(text);
+  });
+
+  it('measures a check against every address, also where none was opened', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        mode: HOLDS,
+        url_checks: urlChecks({
+          composed: 5,
+          would_stop: 5,
+          held: 3,
+          stopped: 2,
+          checks: { private_hidden: 5 },
+        }),
+      }),
+    );
+    render(Page);
+    const card = await checksCard();
+    expect(card).toHaveTextContent(/Private value, coded\s*5\s*of 5/);
+    expect(within(card).getByRole('meter', { name: /^Private value, coded/ })).toHaveAttribute(
+      'aria-valuemax',
+      '5',
+    );
+  });
+
+  it('has words for an address that was refused', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        findings: [
+          finding({
+            rule: 'stopped_url',
+            path: 'web_fetch',
+            evidence: { stopped: 2, checks: 'encoded, private_hidden' },
+          }),
+        ],
+      }),
+    );
+    render(Page);
+    const table = await screen.findByRole('table', { name: 'Findings' });
+    await fireEvent.click(
+      within(table).getByRole('button', {
+        name: /^Show.* Refused a risky web address, drop/,
+      }),
+    );
+    expect(table).toHaveTextContent(
+      /Refused\s*2\s*Checks failed\s*Encoded data · Private value, coded\s*Found/,
+    );
+    await act(/^Actions for Refused a risky web address/, 'Mark as expected');
+    expect(await screen.findByRole('dialog')).toHaveTextContent('a new finding opens');
   });
 
   const reviewCard = async () =>

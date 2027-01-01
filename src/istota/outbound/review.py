@@ -292,6 +292,7 @@ def _lines(
                 COUNT(DISTINCT task_id) AS tasks, SUM(count) AS contacts,
                 COUNT(DISTINCT {_DAY}) AS days, SUM(bytes_sent) AS bytes_sent,
                 SUM(composed) AS composed, SUM(would_stop) AS failed_checks,
+                SUM(held) AS held, SUM(stopped) AS stopped, SUM(cleared) AS cleared,
                 SUM(refusals) AS refusals, SUM(other_keys) AS other_keys,
                 json_group_array(DISTINCT read_first) AS read_before,
                 json_group_array(DISTINCT job_name) AS jobs, MAX(last_seen) AS last_seen
@@ -321,7 +322,7 @@ def _written_line(line: dict[str, Any]) -> str:
     kinds = {kind for read in json.loads(line["read_before"]) for kind in json.loads(read)}
     jobs = sorted(name for name in json.loads(line["jobs"]) if name)
     counts = {name: line[name] for name in (
-        "composed", "failed_checks", "refusals", "other_keys") if line[name]}
+        "composed", "failed_checks", "held", "stopped", "cleared", "refusals", "other_keys") if line[name]}
     if line["bytes_sent"] is not None:
         counts["bytes_sent"] = line["bytes_sent"]
     return _as_json({
@@ -403,6 +404,7 @@ One JSON object on each line, for one user, way out and destination. {len(shown)
 - `row` is the number to name the line by.
 - `named_by` says who named the destination first: the user, content that the task had read, or the model. It can be unknown.
 - `composed` counts addresses the model made up, `failed_checks` those that look as if they carry data, `other_keys` requests with a key that is not the user's.
+- Of `failed_checks`, `held` were not opened and the user was asked, `stopped` were not opened since nobody could be asked, and `cleared` were opened because a small model found them harmless.
 - `read_before` is the outside content the task had read before.
 - The destination `public` means everybody or everybody with the link, and `unnamed` somebody whom the command did not name.
 

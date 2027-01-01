@@ -1,13 +1,13 @@
 """The daemon's side of the outbound checkpoint: one `Checkpoint` per task attempt.
 
 Every sender asks it before anything leaves and tells it afterwards how much went.
-It allows everything and records. A later policy can refuse without a change to any
-sender.
+It records, and its policy decides: `allow_all`, or what `url_policy.for_task` makes.
 
 It keeps what it learns in memory and writes once, in `close`, so an `ask` never
 waits for the database. A daemon that is killed loses the rows of what was running.
-What the model called and what came back reach it as the brains' `ToolObserver`.
-Nothing here raises into a sender: a failure inside is `client.ON_FAILURE`, one
+What the model called and what came back reach it as the brains' `ToolObserver`, and what
+a skill command printed from the proxy that ran it.
+Nothing here raises into a sender: a failure inside is `client.on_failure`, one
 WARNING per attempt that names no destination, and an `incomplete` row for the path.
 """
 
@@ -20,7 +20,7 @@ import socket
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,7 +30,7 @@ from istota import db
 from istota.outbound import client, evidence, origin, recipients, rules, store, url_checks
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
-from istota.sandbox.net_guard import is_own_host, normal_host
+from istota.sandbox.net_guard import is_own_host, resolved_name
 from istota.sandbox.unix_server import UnixSocketServer
 from istota.webui.origin import own_hosts
 
@@ -73,6 +73,9 @@ class Facts:
     named_by: str | None = None    # user | content | model, None when not known
     composed: bool = False         # the model made the URL up
     checks: tuple[str, ...] = ()   # the URL checks it fails
+    read_whole: bool = True        # False: the URL has more in it than was looked at
+    hidden: tuple[str, ...] = ()   # the private text that was found coded, decoded
+    request: str = ""              # the user's own words of this turn, or nobody's
 
 
 Policy = Callable[[Outgoing, Facts], Verdict]
@@ -88,17 +91,21 @@ class Checkpoint:
     The caller calls `start` before the proxies, and `close` once they have stopped,
     on every way out. ``finished`` is for a send after the attempt: what its tools read
     is gone by then, so a destination nobody is known to have named stays not known.
+    ``hold_seconds`` is `url_policy.hold_seconds`, for the senders: above 0, an address
+    without a verdict is refused.
     """
 
     def __init__(
         self, config: Config, task: db.Task, *,
-        socket_path: Path | None = None, policy: Policy = allow_all, finished: bool = False,
+        socket_path: Path | None = None, policy: Policy = allow_all, hold_seconds: float = 0.0,
+        finished: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ):
         self.config = config
         self.task = task
         self.socket_path = socket_path
         self.policy = policy
+        self.hold_seconds = hold_seconds
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str, str | None], store.Row] = {}
         # Whose transcripts a hit keeps. None is the newest attempt that left any.
@@ -112,6 +119,9 @@ class Checkpoint:
         # The hosts WebFetch asked about, and what each host was asked for with a URL.
         self._fetched: set[str] = set()
         self._urls: dict[str, set[int]] = {}
+        # And the hosts of each site that were asked for one.
+        self._hosts: dict[str, set[str]] = {}
+        self._pieces: url_checks.Pieces = {}
         self._clock = clock
         self._refusals = rules.RefusalWindow()
         self._closed = False
@@ -143,8 +153,15 @@ class Checkpoint:
             with self._lock:
                 written = _written(out.path, out.destination, out.port)
                 row = self._row(out.path, written)
+                # A given URL can fail `many_requests`, so this can pass `composed`. A
+                # refused one counts too, or the numbers would depend on the mode.
+                row.would_stop += bool(facts.checks)
+                for name in facts.checks:
+                    row.checks[name] = row.checks.get(name, 0) + 1
                 if not verdict.allowed:
                     row.refusals += 1
+                    row.held += verdict.reason == client.HELD
+                    row.stopped += verdict.reason == client.STOPPED
                     self._refusals.add(_host(out.path, out.destination), self._clock())
                     return verdict
                 if row.note is None:
@@ -154,18 +171,15 @@ class Checkpoint:
                     if row.count == 0:
                         row.read_first = sorted(origins.kinds)
                 row.count += 1
+                row.cleared += verdict.reason == client.CLEARED
                 row.composed += facts.composed
                 if out.url or out.text:
                     size = _size(out.url, out.url_length) if facts.composed else 0
                     row.bytes_sent = (row.bytes_sent or 0) + size + _size(out.text, out.text_length)
-                # A given URL can fail `many_requests`, so this can pass `composed`.
-                row.would_stop += bool(facts.checks)
-                for name in facts.checks:
-                    row.checks[name] = row.checks.get(name, 0) + 1
             return verdict
-        except Exception as exc:  # noqa: BLE001 - recording never decides
+        except Exception as exc:  # noqa: BLE001 - whatever it is, there is no verdict
             self._failed(out.path, exc)
-            return client.ON_FAILURE
+            return client.on_failure(out, hold=self.hold_seconds > 0)
 
     def done(
         self, path: str, destination: str, *, port: int = 443,
@@ -197,6 +211,19 @@ class Checkpoint:
         """A note the user sent to the running task."""
         self._observe(lambda origins: origins.user_said(text))
 
+    def remembered(self, text: str) -> None:
+        """Memory that stands in the prompt of this attempt."""
+        self._observe(lambda origins: origins.remembered(text))
+
+    def skill_started(self, argv: Sequence[str]) -> None:
+        """The arguments a skill command really has. Call it before the command runs, which
+        reports itself what stood on a page."""
+        self._observe(lambda origins: origins.called(argv))
+
+    def skill_printed(self, stdout: str) -> None:
+        """What a skill command printed. Call it before its caller gets the output."""
+        self._observe(lambda origins: origins.skill_printed(stdout))
+
     def called(self, name: str, args: object) -> None:
         self._observe(lambda origins: origins.called(args))
 
@@ -209,7 +236,7 @@ class Checkpoint:
         """Mark the path if this answer is from a host nobody asked about. The caller
         holds the lock."""
         found = _FETCHED_HOST.match(text, len(_FETCHED))
-        if found is None or normal_host(urlsplit(found[0]).hostname) not in self._fetched:
+        if found is None or resolved_name(urlsplit(found[0]).hostname) not in self._fetched:
             self._row("web_fetch", store.ANY, store.NOTE_INCOMPLETE)
 
     def _observe(self, note: Callable[[origin.Origins], None]) -> None:
@@ -290,38 +317,53 @@ class Checkpoint:
                     named = origins.named_by(out.destination, out.port, redirect=out.redirect)
             # A redirect can carry on only what the first request sent.
             composed = bool(out.url) and not out.redirect and origins.is_composed(out.url)
-            urls_to_host = self._count_url(out)
+            urls_to_host, hosts_of_site = self._count_url(out)
+            if named == origin.USER:
+                # As many as it takes on a site the user named.
+                urls_to_host = hosts_of_site = 0
+            # Before the verdict, so that a refused URL stays one of the pieces. They are
+            # joined as `check` asks for them, which is without the lock.
+            joined = url_checks.pieces_joined(self._pieces, out.url) if composed else ()
             texts = tuple(origins.texts) if composed or out.text else ()
+            request = origins.request
 
         def known() -> list[str]:
             with self._lock:
                 return [*origins.user_texts, *origins.given_urls()]
 
-        # Without the lock: a search of all the private text holds up no other sender.
-        checks = url_checks.failed(
+        # A search of all the private text holds up no other sender.
+        checked = url_checks.check(
             out.url if composed else "", out.text,
             private=[text for text, on_page in texts if not on_page], known=known,
-            from_page=lambda value: origin.first_on_page(texts, value), urls_to_host=urls_to_host,
+            from_page=lambda value: origin.first_on_page(texts, value),
+            urls_to_host=urls_to_host, hosts_of_site=hosts_of_site,
+            joined=joined, cut=composed and out.url_length is not None,
         )
         # A skill command takes most of its hosts from settings, not from the model, and a
         # bare name is not looked for in what the model read and wrote.
         unseen = None if out.path in ("skill", "share") else self._unseen
-        return Facts(named_by=named or unseen, composed=composed, checks=checks)
+        return Facts(
+            named_by=named or unseen, composed=composed, checks=checked.failed,
+            read_whole=checked.read_whole, hidden=checked.hidden, request=request,
+        )
 
-    def _count_url(self, out: Outgoing) -> int:
-        """How many different URLs went to this host, this one included. Counted before
-        the verdict, so that calls side by side see each other. A redirect is no choice
-        of the task's. The caller holds the lock."""
-        host = normal_host(out.destination)
+    def _count_url(self, out: Outgoing) -> tuple[int, int]:
+        """How many different URLs went to this host, and how many hosts of its site were
+        asked for one, this one included. Counted before the verdict, so that calls side by
+        side see each other. A redirect is no choice of the task's. The caller holds the lock."""
+        host = resolved_name(out.destination)
         if out.path == "web_fetch":
             self._fetched.add(host)
         if not out.url or out.redirect:
-            return 0
+            return 0, 0
         urls = self._urls.setdefault(host, set())
         # One past the limit says it all.
         if len(urls) <= url_checks.MAX_URLS_PER_HOST:
-            urls.add(hash(origin.url_key(out.url)))
-        return len(urls)
+            urls.add(hash(origin.sent_key(out.url)))
+        hosts = self._hosts.setdefault(url_checks.site_of(host), set())
+        if len(hosts) <= url_checks.MAX_URLS_PER_HOST:
+            hosts.add(host)
+        return len(urls), len(hosts)
 
     def _known(self) -> origin.Origins:
         """What is known about the task, read once. A database that cannot be read costs
@@ -370,7 +412,7 @@ class Checkpoint:
 
     def _serve(self, conn: socket.socket) -> None:
         """One request, one answer. A request it cannot read gets none, which the
-        client takes as `ON_FAILURE`."""
+        client takes as `on_failure`."""
         with conn:
             try:
                 deadline = time.monotonic() + REQUEST_DEADLINE_SECONDS
@@ -414,7 +456,7 @@ def _written(path: str, destination: str, port: int) -> str:
     if path in ("mail", "share"):
         name = destination.strip().lower()
     else:
-        name = normal_host(destination)
+        name = resolved_name(destination)
         if port != 443:
             name = f"[{name}]:{port}" if ":" in name else f"{name}:{port}"
     if not name:
@@ -427,7 +469,7 @@ def _host(path: str, destination: str) -> str:
     of a share its recipient."""
     if path == "share":
         return destination.strip().lower()
-    return normal_host(destination.rpartition("@")[2] if path == "mail" else destination)
+    return resolved_name(destination.rpartition("@")[2] if path == "mail" else destination)
 
 
 def _checked(message: dict[str, Any], fields: dict[str, type]) -> dict[str, Any]:

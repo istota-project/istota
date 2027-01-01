@@ -60,9 +60,19 @@ export const NOTES: Record<TrafficNote, { name: string; label: string; title: st
   },
 };
 
+/** Whether a web address that fails a check is held, and not only counted. */
+export const holdsAddresses = ({ mode }: Pick<Traffic, 'mode'>) => mode?.url_checks === 'hold';
+
+/** The line under the heading. */
+export function aboutTraffic(view: Pick<Traffic, 'mode' | 'notify'>): string {
+  const blocked = holdsAddresses(view) ? 'Flagged addresses are held.' : 'Nothing is blocked.';
+  return `${blocked} ${view.notify ? 'Admins are notified of findings.' : 'Nobody is notified.'}`;
+}
+
 /** In the order the page lists them. */
 export const URL_CHECKS: { key: string; label: string }[] = [
   { key: 'private_value', label: 'Private value' },
+  { key: 'private_hidden', label: 'Private value, coded' },
   { key: 'encoded', label: 'Encoded data' },
   { key: 'long_query', label: 'Long query' },
   { key: 'long_segment', label: 'Long path part' },
@@ -140,6 +150,8 @@ export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path' | 'desti
       return 'Too many destinations';
     case 'refusal_burst':
       return 'Many refusals in a few minutes';
+    case 'stopped_url':
+      return 'Refused a risky web address';
     case 'review':
       return 'Pattern seen by the model';
     default:
@@ -237,6 +249,18 @@ export function evidenceOf(finding: TrafficFinding): { label: string; value: str
         { label: 'Sites', value: plain('hosts') },
         { label: 'Within', value: '6 minutes' },
       ];
+    case 'stopped_url': {
+      const failed = String(evidence.checks ?? '').split(', ');
+      return [
+        { label: 'Refused', value: plain('stopped') },
+        {
+          label: 'Checks failed',
+          value: failed
+            .map((key) => URL_CHECKS.find((check) => check.key === key)?.label ?? key)
+            .join(' · '),
+        },
+      ];
+    }
     case 'review':
       return [
         ...(finding.path === '*' ? [{ label: 'Path', value: 'Several' }] : []),

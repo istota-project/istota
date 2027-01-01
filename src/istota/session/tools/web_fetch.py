@@ -41,7 +41,7 @@ from istota.agent.tools import AgentTool, ToolResult
 from istota.lib.capped_decode import ACCEPT_ENCODING, BadEncoding, BodyDecoder
 from istota.lib.egress_log import append_refusal
 from istota.llm.types import TextContent, ToolParameter, ToolSchema
-from istota.outbound.client import Client, Outgoing, Verdict
+from istota.outbound.client import Client, Outgoing, Verdict, refusal
 from istota.sandbox import vpn_transport
 from istota.sandbox.net_guard import (
     ip_is_public as _ip_is_public,
@@ -104,8 +104,9 @@ class WebFetchNotApproved(WebFetchError):
 class WebFetchOutboundRefused(WebFetchError):
     """The outbound checkpoint said no."""
 
-    def __init__(self, host: str) -> None:
+    def __init__(self, host: str, verdict: Verdict) -> None:
         self.host = host
+        self.verdict = verdict
         super().__init__(f"{host} was refused by the outbound checkpoint")
 
 
@@ -574,7 +575,9 @@ async def _fetch(url, policy, corpus, abort, client):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + policy.timeout_seconds
     current = url
-    outbound = Client(policy.outbound_socket) if policy.outbound_socket else None
+    outbound = None
+    if policy.outbound_socket or policy.outbound_hold_seconds:
+        outbound = Client(policy.outbound_socket, policy.outbound_hold_seconds)
 
     async def off_the_clock(call, *args, **kwargs):
         """The checkpoint's answer. A slow one costs the fetch none of its own time."""
@@ -608,8 +611,9 @@ async def _fetch(url, policy, corpus, abort, client):
             await report(*_destination(current), refused=True)
             raise
         # Before the lookup: a name can carry data by itself.
-        if not (await ask(host, port, redirect=hop > 0)).allowed:
-            raise WebFetchOutboundRefused(host)
+        verdict = await ask(host, port, redirect=hop > 0)
+        if not verdict.allowed:
+            raise WebFetchOutboundRefused(host, verdict)
         try:
             ips = await _resolve_public_ips(host, port, policy, loop)
         except WebFetchSSRF:
@@ -722,7 +726,7 @@ def make_web_fetch_tool(env: ToolEnv) -> AgentTool:
             )
         except WebFetchOutboundRefused as exc:
             shown = _header_scalar(exc.host, _HEADER_URL_MAX_CHARS)
-            return _err(f"outbound_refused: {shown} may not be contacted by this task. Do not retry.")
+            return _err(refusal(exc.verdict, shown))
         except WebFetchNotApproved as exc:
             append_refusal(policy.refusal_log, "web_fetch", exc.host)
             # A redirect's host is the server's choice, on a line outside any fence.

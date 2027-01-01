@@ -56,6 +56,35 @@ def test_request_waits_before_http_and_releases_on_exception(tmp_path, monkeypat
         pass
 
 
+def test_the_checkpoint_has_answered_before_the_lock_is_taken(tmp_path, monkeypatch):
+    """An answer can take as long as a model call, and there is one browser for everybody."""
+    from istota.browser.admission import browser_admission, browser_request
+    from istota.outbound import client as outbound
+    import httpx
+
+    db_path = tmp_path / "istota.db"
+    steps, verdicts = [], iter([outbound.Verdict(True), outbound.Verdict(False, "held")])
+
+    def ask(_client, _out):
+        with browser_admission(db_path=db_path, queue_timeout=0.01):
+            steps.append("asked")
+        return next(verdicts)
+
+    monkeypatch.setattr(outbound, "_process_client", outbound.Client("/nowhere.sock"))
+    monkeypatch.setattr(outbound.Client, "ask", ask)
+    monkeypatch.setattr(
+        httpx, "post", lambda *_a, **_k: steps.append("sent") or httpx.Response(200, json={}))
+
+    def open_page():
+        browser_request("post", "http://browser/browse", db_path=db_path, timeout=5,
+                        json={"url": "https://drop.example/x"}, headers={"X-Istota-User": "alice"})
+
+    open_page()
+    with pytest.raises(outbound.OutboundRefused, match="^outbound_held: "):
+        open_page()
+    assert steps == ["asked", "sent", "asked"]
+
+
 def test_browse_cli_process_waits_for_daemon_lock(tmp_path, monkeypatch):
     from istota.browser.admission import browser_admission
 

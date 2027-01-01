@@ -80,7 +80,7 @@ def test_the_native_path_uses_the_callers_model_and_closes(config):
     )
     seen = []
 
-    def _fake(native, timeout, *, spec=None, on_usage=None, close_after_call=False):
+    def _fake(native, timeout, *, close_after_call=False, **_kw):
         seen.append((native.model, timeout, close_after_call))
         return lambda _p: '{"rows": []}'
 

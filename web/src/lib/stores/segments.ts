@@ -611,13 +611,24 @@ export function adoptStoredAnswer(m: ChatMessage, text: string): void {
 /** Put the question a task parked on into the turn as a gate segment. The
  * trailing open text block is that question as it streamed, so it becomes the
  * gate (the canonical prompt replacing the streamed one, as `result` replaces
- * the streamed answer); otherwise the gate is appended. */
-function placeGate(m: ChatMessage, prompt: string, record: GateRecord): void {
+ * the streamed answer); otherwise the gate is appended. `after_answer` says that
+ * the text is not the question: the server asks beside it, as about a web address
+ * the turn was not let open. */
+function placeGate(
+  m: ChatMessage,
+  prompt: string,
+  payload: Record<string, unknown>,
+  record: GateRecord,
+): void {
   const end = runEnd(m);
   const last = m.segments[end - 1];
   const gate: Segment = { kind: 'gate', id: nextTextId(), text: prompt, ...record };
-  if (last && last.kind === 'text' && !last.settled) m.segments[end - 1] = gate;
-  else m.segments.splice(end, 0, gate);
+  if (last && last.kind === 'text' && !last.settled && payload.after_answer !== true) {
+    m.segments[end - 1] = gate;
+    return;
+  }
+  if (last && last.kind === 'text') last.settled = true;
+  m.segments.splice(end, 0, gate);
 }
 
 /** Close the message's open question: its card stays, without the buttons, and
@@ -1071,7 +1082,7 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       m.text = prompt;
       m.confirmation = true;
       Object.assign(m, confirmationCardFields(payload));
-      placeGate(m, prompt, {
+      placeGate(m, prompt, payload, {
         ...cardParts(payload),
         action: m.approvalAction ?? undefined,
       });
@@ -1086,7 +1097,7 @@ export function applyEvent(m: ChatMessage, kind: string, payload: Record<string,
       // The same question, answered: `confirmations.approve` relabels the
       // `confirmation` row in place, so a replay of a confirmed task renders
       // the approved prompt above the re-run instead of re-arming the card.
-      placeGate(m, String(payload.prompt ?? ''), {
+      placeGate(m, String(payload.prompt ?? ''), payload, {
         ...cardParts(payload),
         action: confirmationCardFields(payload).approvalAction ?? undefined,
         outcome: 'approved',

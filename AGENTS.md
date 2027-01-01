@@ -192,13 +192,15 @@ src/istota/
 │   ├── vpn_session.py    # The same for `requests`, which Tumblr's API needs → sandbox.md
 │   └── vpn_transport.py  # The httpx transports WebFetch, the RSS poller and Are.na reach those hosts with → sandbox.md
 ├── outbound/             # The checkpoint every sender of a task asks before something leaves, and the record of where tasks sent → sandbox.md
-│   ├── client.py         # The sender's side: `Outgoing`, `Verdict`, `Client` over a socket; stdlib-only, and an `ask` that fails allows → sandbox.md
+│   ├── client.py         # The sender's side: `Outgoing`, `Verdict`, `Client` over a socket; stdlib-only; `on_failure` says what an `ask` without an answer means → sandbox.md
 │   ├── checkpoint.py     # The daemon's side: `Checkpoint`, one per task attempt, its socket, `for_finished_task`, `may_share` → sandbox.md
 │   ├── recipients.py     # Who receives a share, as it is recorded, and `ask`, which a command calls before it gives somebody something; stdlib-only → sandbox.md
 │   ├── public_words.py   # Whether the user's words ask for something public, in the languages Istota offers → sandbox.md
 │   ├── origin.py         # Who named a destination (user, content, model), and whether a URL was given or composed
-│   ├── url_checks.py     # The fixed checks on composed URLs and typed text; they count and refuse nothing
-│   ├── rules.py          # The four rules that turn rows into findings, as pure functions
+│   ├── url_checks.py     # The fixed checks on composed URLs and typed text; pure functions that decide nothing
+│   ├── url_policy.py     # What becomes of a composed URL that fails one (`[security.outbound] url_checks = "hold"`), and the small model that may clear it → sandbox.md
+│   ├── holds.py          # The question to the user about such a URL: who can be asked, its text, what a yes lets through, its removal → sandbox.md, relay.md
+│   ├── rules.py          # The five rules that turn rows into findings, as pure functions
 │   ├── store.py          # `task_traffic`, `traffic_findings` and `traffic_reviews`: write, close and reopen, which tasks a finding keeps, prune
 │   ├── evidence.py       # The transcripts that findings keep, in `traffic-evidence/` beside the database: copy, limits, delete → maintenance.md
 │   ├── transcript.py     # Reading one of them, from both brains, and what another admin may see of it → sandbox.md

@@ -30,6 +30,9 @@ from istota.config import (
     UserConfig,
 )
 from istota.health import explain_requests, explainer
+from istota.outbound import url_policy
+from istota.outbound.checkpoint import Facts
+from istota.outbound.client import Outgoing
 from istota.sandbox import cli_proxy
 from istota.webui import cli_requests, daemon_answers, daemon_requests, shutdown
 
@@ -217,6 +220,21 @@ class TestWhenItIsUsed:
         monkeypatch.setattr(cli_proxy, "sys", SimpleNamespace(platform="linux"))
         monkeypatch.setattr(executor, "_bwrap_available", lambda: False)
         self._ran_here(config, cli)
+
+    def test_the_check_of_an_address_is_the_daemons_own(self, config, cli, monkeypatch):
+        """A checkpoint asks it, in the daemon. A request for it would be refused there."""
+        monkeypatch.setattr(cli_proxy, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(executor, "_bwrap_available", lambda: False)
+        cli.answer = lambda _prompt: "SAFE"
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, db.create_task(
+                conn, prompt="p", user_id="alice", source_type="scheduled"))
+        out = Outgoing("web_fetch", "ferry.example", url="https://ferry.example/timetable")
+        facts = Facts("model", True, ("long_query",), (), "when does the ferry leave?")
+        assert url_policy.classify(config, task, out, facts) is True
+        assert len(cli.runs) == 1
+        assert [row[0] for row in _usage(config)] == ["outbound_url_check"]
+        assert "outbound_url_check" not in executor.web_classifier_calls(config)
 
     def test_not_where_the_web_process_can_make_a_namespace(
         self, config, web_container, cli, monkeypatch,
@@ -731,7 +749,7 @@ CLASSIFIERS = {
     "executor.py:build_speech_gate_completer", "rooms/offers.py:classify_reply",
     # In the daemon alone, so they need no entry in `web_classifier_calls`.
     "scheduler.py:classify_confirmation", "money/kv_requests.py:narrow_completer",
-    "i18n/translate.py:_ask",
+    "i18n/translate.py:_ask", "outbound/url_policy.py:classify",
 }
 
 

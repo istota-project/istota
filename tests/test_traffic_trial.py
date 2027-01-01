@@ -302,14 +302,14 @@ class TestWhatTheRowsDoNotSay:
 
     def test_rules_that_are_not_tried_are_named(self, config):
         """Also one that this release has no name for."""
-        assert _try(config, refusals=1).not_tried == ["other_key", "too_many_destinations"]
+        assert _try(config, refusals=1).not_tried == ["other_key", "too_many_destinations", "stopped_url"]
         _send(config, DROP, sent=1, path="broker", other_key=True)
         with db.get_db(config.db_path) as conn:
             store.add_hit(conn, NORA, 1, rules.Hit("later_rule", "*", "*", {}), "t")
         tried = _try(config, refusals=1)
-        assert tried.not_tried == ["other_key", "too_many_destinations", "later_rule"]
+        assert tried.not_tried == ["other_key", "too_many_destinations", "stopped_url", "later_rule"]
         assert tried.open == 0
-        assert "Not tried: other_key, too_many_destinations, later_rule." in trial.describe(tried)
+        assert "Not tried: other_key, too_many_destinations, stopped_url, later_rule." in trial.describe(tried)
 
     def test_more_findings_than_the_page_shows(self, config, monkeypatch):
         monkeypatch.setattr(store, "MAX_FINDINGS", 1)
@@ -357,7 +357,7 @@ class TestTheCommand:
             "Expected ones it would drop: 0 of 1", "New ones it would raise: 0",
             "Open findings it would not raise: 0 of 1", "",
             f"Rows from {day} to {day}. Nothing was changed.",
-            "Not tried: other_key, too_many_destinations."]
+            "Not tried: other_key, too_many_destinations, stopped_url."]
 
     def test_it_changes_nothing(self, labelled, run):
         before = labelled.db_path.read_bytes()

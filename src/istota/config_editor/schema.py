@@ -170,6 +170,8 @@ RISKY_KEYS: frozenset[tuple[str, ...]] = frozenset({
     ("security", "skill_proxy_enabled"),
     ("security", "credential_broker", "enabled"),
     ("security", "credential_broker", "enforce_reveal"),
+    # Back to "record", and an address that carries something private is opened.
+    ("security", "outbound", "url_checks"),
     ("brain", "kind"),
     ("brain", "fallback"),
     ("brain", "room_selectable"),
@@ -234,6 +236,7 @@ MODEL_FIELDS: dict[tuple[str, ...], ModelField] = {
     ("money", "classifier_model"): ModelField("any", effort=False),
     ("money", "statement_model"): ModelField("any", effort=False),
     ("scheduler", "confirmation_model"): ModelField("any", effort=False),
+    ("security", "outbound", "url_classifier_model"): ModelField("any", effort=False),
     ("traffic", "review_model"): ModelField("any", effort=True),
 }
 

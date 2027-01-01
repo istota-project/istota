@@ -481,7 +481,8 @@ class TestTheRule:
         checkpoint.ask(Outgoing("share", ANNA))
         checkpoint.done("share", EVE, refused=True)
         checkpoint.close()
-        assert [r["refusals"] for r in _rows(config)] == [1, 1]
+        assert [(r["refusals"], r["count"], r["would_stop"], r["held"], r["stopped"]) for r in _rows(config)] == [
+            (1, 0, 0, 0, 0)] * 2
         assert _findings(config) == []
 
     def test_an_expected_person_is_known_and_everybody_never_is(self, config):

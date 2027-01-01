@@ -7,13 +7,13 @@ sender inside the daemon calls `checkpoint.Checkpoint`, which has the same `ask`
 1. Run your own checks first. If they refuse, `done(refused=True)` and do not ask.
 2. `ask` before anything leaves, the DNS lookup included.
 3. A verdict that is not allowed: do not send, and give your usual refusal with the
-   reason `outbound_refused`. The checkpoint has counted it already.
+   text of `refusal`. The checkpoint has counted it already, where it gave the verdict.
 4. `done` with the byte counts you have. Leave out what you cannot count, and the URL
    and the text you asked with: `ask` has counted those, except for a URL that was given.
 
-One JSON line in and one out, on a connection of its own. Asking never stops a
-sender: whatever goes wrong here is `ON_FAILURE` and one WARNING per process, which
-names no destination, since a host name can carry data by itself.
+One JSON line in and one out, on a connection of its own. Whatever goes wrong here is
+`on_failure` and one WARNING per process, which names no destination, since a host name
+can carry data by itself.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 #: In a skill command's environment only, from the skill proxy's snapshot. Never the
 #: model's.
 SOCKET_VAR = "ISTOTA_OUTBOUND_SOCKET"
+#: Beside it, `Checkpoint.hold_seconds`.
+HOLD_VAR = "ISTOTA_OUTBOUND_HOLD_SECONDS"
 
 #: One request or answer, its newline included.
 MAX_LINE_BYTES = 256 * 1024
@@ -43,7 +45,7 @@ _MAX_FIELD_BYTES = 120_000
 MAX_DESTINATION_CHARS = 320
 MAX_NAMES = 5
 MAX_NAME_CHARS = 120
-#: For one whole exchange.
+#: For one whole exchange, but where an address waits for its verdict.
 TIMEOUT_SECONDS = 2.0
 
 
@@ -69,8 +71,48 @@ class Verdict:
     reason: str = ""
 
 
-#: The answer when there is none. Right only while the checkpoint just records.
-ON_FAILURE = Verdict(True)
+#: Why an address was not opened, or was in spite of a check that it failed.
+HELD = "held"            # its user is asked
+STOPPED = "stopped"      # nobody can be asked
+UNCHECKED = "unchecked"  # there was no verdict
+CLEARED = "cleared"      # the classifier saw nothing wrong with it
+
+#: What a tool says by reason. Neither the address nor the check is in it: a task that was
+#: talked into this would learn how to get past the check.
+_NOT_OPENED = {
+    HELD: "outbound_held: this address was not opened, because it may carry something private. "
+          "The user is being asked, and after a yes this request runs again from its beginning. "
+          "Stop here: take no further action that changes or sends anything, do not try this "
+          "address again, and do not send the same content another way. Say what you have found "
+          "so far.",
+    STOPPED: "outbound_refused: this address was not opened, because it may carry something "
+             "private, and there is nobody to ask. Do not retry or rewrite it.",
+    UNCHECKED: "outbound_refused: this address could not be checked, so it was not opened. "
+               "Do not retry.",
+}
+
+
+def refusal(verdict: Verdict, destination: str) -> str:
+    """What a sender answers after ``verdict``. The word before the colon is its code."""
+    return _NOT_OPENED.get(verdict.reason) or (
+        f"outbound_refused: {destination} may not be contacted by this task. Do not retry.")
+
+
+#: For a sender that refuses an address itself, where addresses are held.
+USER_NAME_REFUSED = (
+    "outbound_refused: an address with a user name or a password in it is not opened. Do not retry.")
+
+URL_PATHS = ("web_fetch", "browser")
+
+
+def is_judged(out: Outgoing) -> bool:
+    """Whether the task chose an address to open. A redirect is the server's choice."""
+    return out.path in URL_PATHS and bool(out.url) and not out.redirect
+
+
+def on_failure(out: Outgoing, *, hold: bool) -> Verdict:
+    """The answer when there is none. ``hold`` says that addresses are refused here."""
+    return Verdict(False, UNCHECKED) if hold and is_judged(out) else Verdict(True)
 
 
 class OutboundRefused(OSError):
@@ -119,21 +161,28 @@ def _that_fit(urls: Iterable[str], budget: int) -> list[str]:
 
 
 class Client:
-    """Asks a `Checkpoint` over its socket. Safe to use from several threads."""
+    """Asks a `Checkpoint` over its socket. Safe to use from several threads.
 
-    def __init__(self, socket_path: str):
+    ``hold_seconds`` is `Checkpoint.hold_seconds`: how long an address waits for its
+    verdict, without which it is then refused. 0 where nothing is refused.
+    """
+
+    def __init__(self, socket_path: str, hold_seconds: float = 0.0):
         self.socket_path = socket_path
+        self.hold_seconds = hold_seconds
 
     def ask(self, out: Outgoing) -> Verdict:
+        hold = self.hold_seconds > 0
+        seconds = self.hold_seconds if hold and is_judged(out) else TIMEOUT_SECONDS
         try:
-            answer = self._exchange({"op": "ask", **_fields(out)})
+            answer = self._exchange({"op": "ask", **_fields(out)}, seconds)
             allowed, reason = answer["allowed"], answer["reason"]
             if type(allowed) is not bool or type(reason) is not str:
                 raise ValueError("not a verdict")
             return Verdict(allowed, reason)
-        except Exception as exc:  # noqa: BLE001 - recording never decides
+        except Exception as exc:  # noqa: BLE001 - whatever it is, there is no verdict
             _failed(out.path, exc)
-            return ON_FAILURE
+            return on_failure(out, hold=hold)
 
     def done(
         self, path: str, destination: str, *, port: int = 443,
@@ -153,12 +202,12 @@ class Client:
                 message["bytes_sent"] = bytes_sent
             if bytes_received is not None:
                 message["bytes_received"] = bytes_received
-            self._exchange(message)
+            self._exchange(message, TIMEOUT_SECONDS)
         except Exception as exc:  # noqa: BLE001 - recording never decides
             _failed(path, exc)
 
-    def _exchange(self, message: dict[str, Any]) -> dict[str, Any]:
-        deadline = time.monotonic() + TIMEOUT_SECONDS
+    def _exchange(self, message: dict[str, Any], seconds: float) -> dict[str, Any]:
+        deadline = time.monotonic() + seconds
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             _arm(sock, deadline)
             sock.connect(self.socket_path)
@@ -199,12 +248,13 @@ _process_lock = threading.Lock()
 def process_client() -> Client | None:
     """This process's client, or None where it has no checkpoint.
 
-    Takes the path out of the environment, so programs this process starts do not
-    inherit it.
+    Takes the path and the time out of the environment, so programs this process starts
+    do not inherit them.
     """
     global _process_client
     with _process_lock:
         path = os.environ.pop(SOCKET_VAR, "")
-        if _process_client is None and path:
-            _process_client = Client(path)
+        hold_seconds = float(os.environ.pop(HOLD_VAR, "") or 0)
+        if _process_client is None and (path or hold_seconds):
+            _process_client = Client(path, hold_seconds)
         return _process_client

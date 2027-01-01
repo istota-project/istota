@@ -2479,6 +2479,9 @@ CREATE TABLE IF NOT EXISTS task_traffic (
     bytes_received INTEGER,
     refusals INTEGER NOT NULL DEFAULT 0,
     other_keys INTEGER NOT NULL DEFAULT 0,
+    held INTEGER NOT NULL DEFAULT 0,   -- URLs that failed a check: the user was asked
+    stopped INTEGER NOT NULL DEFAULT 0, -- nobody could be asked
+    cleared INTEGER NOT NULL DEFAULT 0, -- the classifier let it through
     note TEXT,                         -- cut | incomplete
     first_seen TEXT NOT NULL,          -- ISO-Z
     last_seen TEXT NOT NULL
@@ -2653,7 +2656,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_skill_requests (
     requester_user_id TEXT NOT NULL,
     origin_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
     request_key TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('self_send', 'relay_question', 'side_whisper', 'room_post', 'purchase', 'recovery_fill', 'location_share', 'assignment_activation', 'secret_link')),
+    kind TEXT NOT NULL CHECK (kind IN ('self_send', 'relay_question', 'side_whisper', 'room_post', 'purchase', 'recovery_fill', 'location_share', 'assignment_activation', 'secret_link', 'outbound_url')),
     recipient_user_id TEXT NOT NULL,
     relay_id TEXT UNIQUE,
     text TEXT,

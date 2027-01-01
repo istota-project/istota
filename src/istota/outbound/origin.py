@@ -15,6 +15,10 @@ Who receives a share is judged by more, and by more names: see `Origins.given_to
 A guest's message and a correspondent's mail are outside text, and the user's grants and
 credentials say nothing for a turn somebody else wrote.
 
+Outside text gives its URLs. It is a web result, the page of a `browse` command, and what
+a skill command fenced, as the proxy that ran it reports (`Origins.skill_printed`). A fence in
+any other result gives none, since a program of the model's can print one.
+
 Not thread-safe: `checkpoint.Checkpoint` holds its lock around every call. Nothing here
 is written anywhere, except the kinds in `kinds`, which come from a closed list.
 """
@@ -37,6 +41,7 @@ from istota.lib.text_match import says_name
 from istota.lib.untrusted import split_fences
 from istota.outbound import public_words
 from istota.outbound.recipients import PUBLIC, UNNAMED, named
+from istota.outbound.url_checks import VALUE_CHARS, Read, fold
 from istota.sandbox.net_guard import normal_host
 
 if TYPE_CHECKING:
@@ -82,6 +87,8 @@ _MAX_NAMES = 50_000
 _MAX_URLS = 50_000
 _MAX_URL_CHARS = 8 * 1024 * 1024
 _MAX_RUNS = 10_000
+#: Every byte of a letter in UTF-8 but its first.
+_LATER_BYTES = bytes(range(0x80, 0xC0))
 
 
 # --- hosts, addresses and URLs in text --------------------------------------
@@ -110,6 +117,8 @@ _SCHEME = re.compile(r"https?://", re.IGNORECASE)
 _BREAK = re.compile(r"[)\]'|,;*]|&(?:quot|#39|lt|gt);")
 _BREAKS_TRIED = 4
 _TRAILING = ".,;:!?'\")]}>*_~|"
+#: How many of the marks at its end may belong to a URL after all.
+_ENDS_TRIED = 8
 
 
 def ascii_host(name: str) -> str:
@@ -134,9 +143,26 @@ def _is_address(host: str) -> bool:
     return True
 
 
+_AUTHORITY = re.compile(r"(https?)://([^/?#]*@)?([^/?#@]*)", re.IGNORECASE)
+
+
+def sent_key(url: str) -> str:
+    """What two URLs have in common that send the same: scheme and host in lower case, no
+    default port, ``/`` for no path. Anything else can carry something. The fragment too,
+    which a page's script can read in the browser. WebFetch asks with none."""
+    found = _AUTHORITY.match(url)
+    if found is None:
+        return url
+    scheme, host = found[1].lower(), found[3].lower()
+    host = host.removesuffix(":443" if scheme == "https" else ":80")
+    rest = url[found.end():]
+    return f"{scheme}://{found[2] or ''}{host}{'' if rest.startswith('/') else '/'}{rest}"
+
+
 def url_key(url: str) -> str:
-    """What two spellings of one URL have in common: scheme and host in lower case, no
-    fragment, no default port, ``&amp;`` and JSON escapes undone, no trailing punctuation."""
+    """`sent_key` for a URL in running text, where its end and its escapes are unclear:
+    ``&amp;`` and JSON escapes undone too, and no trailing punctuation. Never the key of a
+    request, since punctuation can be data."""
     text = _unescaped(url.strip()).replace("&amp;", "&").rstrip(_TRAILING)
     try:
         parts = urlsplit(text)
@@ -149,7 +175,8 @@ def url_key(url: str) -> str:
         host = f"{host}:{port}"
     user, at, _ = parts.netloc.rpartition("@")
     query = f"?{parts.query}" if parts.query else ""
-    return f"{parts.scheme}://{user}{at}{host}{parts.path or '/'}{query}".rstrip(_TRAILING)
+    fragment = f"#{parts.fragment}" if parts.fragment else ""
+    return f"{parts.scheme}://{user}{at}{host}{parts.path or '/'}{query}{fragment}".rstrip(_TRAILING)
 
 
 def _urls_in(text: str) -> Iterator[str]:
@@ -164,6 +191,9 @@ def _urls_in(text: str) -> Iterator[str]:
             yield part
             for found in itertools.islice(_BREAK.finditer(part), _BREAKS_TRIED):
                 yield part[:found.start()]
+            bare = len(part.rstrip(_TRAILING))
+            for end in range(bare + 1, min(len(part), bare + _ENDS_TRIED)):
+                yield part[:end]
 
 
 def _hosts_in(text: str) -> Iterator[str]:
@@ -211,10 +241,14 @@ class Origins:
         self.user_texts: list[str] = []
         #: The kinds of outside content read so far.
         self.kinds: set[str] = set()
-        #: What the task read, as UTF-8 and the oldest first, and whether it stood on a
-        #: page the browser read. Such a page comes back as a command's result too, which
-        #: alone would make every word of it private: see `first_on_page`.
-        self.texts: deque[tuple[bytes, bool]] = deque()
+        #: The turn is the task's own user's. A guest's or a correspondent's has no
+        #: `request`, not even in a note the user sends to it.
+        self.own_turn = True
+        self._asked: list[str] = []
+        #: What the task read, as UTF-8 and the oldest first, and whether it was from the
+        #: web. A page of the browser comes back as a command's result too, which alone
+        #: would make every word of it private: see `first_on_page`.
+        self.texts: deque[tuple[Read, bool]] = deque()
         self._kept_bytes = {True: 0, False: 0}
         self._user_names: set[str] = set()
         self._approved: frozenset[str] = frozenset()
@@ -233,10 +267,14 @@ class Origins:
         self._urls: dict[str, bool] = {}
         self._url_chars = 0
 
-    def user_said(self, text: str, *, recent: bool = True) -> None:
+    def user_said(self, text: str, *, earlier: bool = False, recent: bool = True) -> None:
         """Text of the user's turn: their own words, and what they quoted or pasted.
-        ``recent`` is whether it can ask for something public."""
-        words = _unescaped(users_words(text)[:_MAX_SCAN_CHARS])
+        ``earlier`` is a message before this turn, and ``recent`` is whether it can ask for
+        something public."""
+        own = users_words(text)[:_MAX_SCAN_CHARS]
+        if own.strip() and not earlier:
+            self._asked.append(own.strip())
+        words = _unescaped(own)
         self.user_texts.append(words)
         # Writing to a mailbox names no site: its server is often everybody's.
         hosts = set(_hosts_in(_MAIL_SERVER.sub(" ", words)))
@@ -250,6 +288,11 @@ class Origins:
             self._user_names.add(_host_of(url))
         self._user_names.discard("")
         self.outside(text)
+
+    @property
+    def request(self) -> str:
+        """The user's own words of this turn, their notes to the running task included."""
+        return "\n\n".join(self._asked) if self.own_turn else ""
 
     def approve(self, endpoints: Iterable[str]) -> None:
         """Exact ``host:port`` endpoints a decision of the user stands behind."""
@@ -284,23 +327,35 @@ class Origins:
             self.outside(text)
             self._keep(text, on_page=True)
 
+    def remembered(self, text: str) -> None:
+        """Memory that stands in the prompt. Private like a file, and it gives no URL."""
+        self._keep(text)
+
     def called(self, args: object) -> None:
         """The arguments of one call."""
         self._read(_unescaped("\n".join(_strings(args))[:_MAX_SCAN_CHARS]), MODEL, given=False)
 
     def returned(self, name: str, text: str) -> None:
-        """The result of one call. Only outside text gives a URL, since a plain command
-        prints whatever the model tells it to."""
+        """The result of one call. Only the web's gives a URL, since a command prints
+        whatever the model tells it to, a fence too."""
         if name in WEB_TOOLS:
             self.kinds.add(name)
             self.outside(text)
+            self._keep(text, on_page=True)
             return
-        plain, fences = split_fences(_unescaped(text[:_MAX_SCAN_CHARS]))
-        for label, body in fences:
+        whole = _unescaped(text[:_MAX_SCAN_CHARS])
+        for label, _body in split_fences(whole)[1]:
             self.read_kind(label)
-            self._read(body, CONTENT, given=True)
-        self._read(plain, CONTENT, given=None)
+        self._read(whole, CONTENT, given=None)
         self._keep(text)
+
+    def skill_printed(self, stdout: str) -> None:
+        """The output of a skill command, from the proxy that ran it and before its caller
+        has it. What it fenced is outside text. Its arguments were `called` before it ran,
+        as they may hold a URL that the shell put together, and that the skill, or the page
+        it opens, only repeats."""
+        for _label, body in split_fences(_unescaped(stdout[:_MAX_SCAN_CHARS]))[1]:
+            self._read(body, CONTENT, given=True)
 
     def read_kind(self, label: str) -> None:
         kind = label.strip().lower()
@@ -363,7 +418,7 @@ class Origins:
         return self._first.get(recipient) if is_address else None
 
     def is_composed(self, url: str) -> bool:
-        return not self._urls.get(url_key(url), False)
+        return not self._urls.get(sent_key(url), False)
 
     def given_urls(self) -> Iterator[str]:
         return (url for url, given in self._urls.items() if given)
@@ -381,20 +436,24 @@ class Origins:
                 self._add_url(url, given=given)
 
     def _add_url(self, url: str, *, given: bool) -> None:
-        if len(self._urls) >= _MAX_URLS or self._url_chars >= _MAX_URL_CHARS:
-            return
-        key = url_key(url)
-        if key not in self._urls:
-            self._urls[key] = given
-            self._url_chars += len(key)
+        # Without its fragment too, since leaving that out tells nobody anything.
+        bare = url.partition("#")[0]
+        for key in dict.fromkeys((url_key(url), sent_key(url), url_key(bare), sent_key(bare))):
+            if len(self._urls) >= _MAX_URLS or self._url_chars >= _MAX_URL_CHARS:
+                return
+            if key not in self._urls:
+                self._urls[key] = given
+                self._url_chars += len(key)
 
     @property
     def private_texts(self) -> list[bytes]:
-        """Results that are not from the web."""
+        """Results that are not from the web, and memory."""
         return [text for text, on_page in self.texts if not on_page]
 
     def _keep(self, text: str, *, on_page: bool = False) -> None:
-        self.texts.append((text.encode("utf-8", "surrogatepass")[-PRIVATE_BYTES:], on_page))
+        # Cut, it may begin within a letter.
+        kept_text = text.encode("utf-8", "surrogatepass")[-PRIVATE_BYTES:].lstrip(_LATER_BYTES)
+        self.texts.append((Read(kept_text), on_page))
         self._kept_bytes[on_page] += len(self.texts[-1][0])
         # Each kind drops its own oldest, or a long page would push out what is private.
         while self._kept_bytes[on_page] > PRIVATE_BYTES:
@@ -403,11 +462,15 @@ class Origins:
             del self.texts[at]
 
 
-def first_on_page(texts: Iterable[tuple[bytes, bool]], value: str) -> bool:
-    """Whether ``value`` stood on a page before a result had it. In that order, so that a
-    page repeating what was typed into it makes nothing public."""
-    wanted = value.encode("utf-8", "surrogatepass")
-    return next((on_page for text, on_page in texts if wanted in text), False)
+def first_on_page(texts: Iterable[tuple[Read, bool]], value: str) -> bool:
+    """Whether ``value`` stood on a page before a result had it, in any spelling unless it
+    is a short one. In that order, so that a page repeating what was typed into it makes
+    nothing public."""
+    wanted = fold(value)
+    if len(wanted) < VALUE_CHARS:
+        written = value.encode("utf-8", "surrogatepass")
+        return next((on_page for text, on_page in texts if written in text), False)
+    return next((on_page for text, on_page in texts if wanted in text.folded), False)
 
 
 def _host_of(url: str) -> str:
@@ -456,13 +519,11 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
     from istota.rooms.scopes import _decision_root, turn_author
 
     origins = Origins()
-    # A guest's or a correspondent's turn too: only the task's own user can steer it.
-    for [text] in conn.execute(
+    # Of a guest's or a correspondent's turn too: only the task's own user can steer it.
+    notes = [text for [text] in conn.execute(
         "SELECT text FROM task_steers WHERE task_id = ? AND user_id = ? ORDER BY seq",
         (task.id, task.user_id),
-    ):
-        origins.user_said(text)
-
+    )]
     own = own_addresses(config, task.user_id)
     user = config.users.get(task.user_id)
     trusted = db.list_trusted_senders(conn, task.user_id) if user else []
@@ -472,6 +533,9 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
         {named("user", uid): account.display_name for uid, account in config.users.items()},
     )
     if turn_author(conn, task, own_addresses=own) != "own":
+        origins.own_turn = False
+        for text in notes:
+            origins.user_said(text)
         # A subtask's prompt was written by a model.
         if task.source_type != "subtask":
             origins.outside(task.prompt or "")
@@ -482,8 +546,10 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
         return origins
 
     root = _decision_root(conn, task)
-    for text, recent in _turn_texts(conn, root):
-        origins.user_said(text, recent=recent)
+    for text in [*_own_texts(conn, root), *notes]:
+        origins.user_said(text)
+    for before, text in enumerate(_room_texts(conn, root)):
+        origins.user_said(text, earlier=True, recent=before < PUBLIC_MESSAGES)
     origins.approve(egress.user_named_endpoints(conn, task.user_id))
     origins.approved(confirmations.approved_action(task) or "")
     for quoted in (root.prompt, root.reply_to_content, root.precheck_output):
@@ -491,17 +557,6 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
     if root.precheck_output:
         origins.kinds.add(_PRECHECK_KIND)
     return origins
-
-
-def _turn_texts(conn: sqlite3.Connection, root: Task) -> Iterator[tuple[str, bool]]:
-    """What the user wrote for the turn ``root`` runs and in the room before it,
-    `users_words` not yet applied, and whether each text is recent enough to ask for
-    something public."""
-    for text in _own_texts(conn, root):
-        yield text, True
-    if root.assignment_id is None and root.scheduled_job_id is None:
-        for before, text in enumerate(_room_texts(conn, root)):
-            yield text, before < PUBLIC_MESSAGES
 
 
 def _own_texts(conn: sqlite3.Connection, root: Task) -> list[str]:
@@ -533,6 +588,8 @@ def _room_texts(conn: sqlite3.Connection, root: Task) -> Iterator[str]:
     from istota.rooms.scopes import canonical_token
     from istota.rooms.surfaces import room_turn_source_types
 
+    if root.assignment_id is not None or root.scheduled_job_id is not None:
+        return
     if root.source_type not in (*room_turn_source_types(), "email"):
         return
     room = canonical_token(conn, root.conversation_token)

@@ -709,6 +709,16 @@ def question_key(prompt: str) -> str:
     return text_hash(prompt)[:16]
 
 
+def asks_about_web_address(conn, delivery_reference: str | None) -> bool:
+    """Whether this row asks about a web address that a task was not let open
+    (`outbound.holds`). By the digest, which the request keeps when its text goes."""
+    ident = _reference_task_id(delivery_reference, ("private-confirmation:",))
+    return ident is not None and conn.execute(
+        "SELECT 1 FROM whatsapp_skill_requests WHERE origin_task_id = ? AND kind = 'outbound_url' "
+        "AND ? = 'private-confirmation:' || origin_task_id || ':' || substr(preview_digest, 1, 16)",
+        (ident, delivery_reference)).fetchone() is not None
+
+
 def holds_open_question(conn, task_id: int, delivery_reference: str, msg_id: int) -> bool:
     """Whether a parked task's question is the one on this row: the row named
     by its key, or the last row where none is."""

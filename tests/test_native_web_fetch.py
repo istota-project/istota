@@ -1251,13 +1251,60 @@ class TestTheCheckpoint:
         assert self._rows(config, checkpoint, "path", "note", "count") == {"*": ("web_fetch", "incomplete", 0)}
         assert "a.example" not in caplog.text
 
+    @pytest.mark.parametrize("brain", BRAINS)
+    @pytest.mark.parametrize("reason,says", [
+        ("held", "outbound_held: "), ("stopped", "outbound_refused: this address was not opened"),
+        ("unchecked", "outbound_refused: this address could not be checked"),
+    ])
+    def test_what_it_says_of_an_address_that_was_stopped(
+        self, checkpoint, wire, tmp_path, brain, reason, says,
+    ):
+        """Neither the address nor why: a task that was talked into it would learn how to
+        get past the check."""
+        checkpoint.policy = lambda _out, _facts: Verdict(False, reason)
+        is_error, text = self._fetch(brain, "https://a.example/?d=canary", checkpoint, tmp_path)
+        assert is_error and text.startswith(says)
+        assert "a.example" not in text and "canary" not in text
+        assert wire == []
+
+    @pytest.mark.parametrize("brain", BRAINS)
+    def test_where_addresses_are_held_a_dead_socket_stops_one(
+        self, config, checkpoint, wire, tmp_path, brain, caplog,
+    ):
+        checkpoint._server.stop()
+        is_error, text = self._fetch(
+            brain, "https://a.example/?d=canary", checkpoint, tmp_path, outbound_hold_seconds=10.0)
+        assert is_error and text.startswith("outbound_refused: this address could not be checked")
+        assert wire == [], "not even looked up"
+        assert "a.example" not in caplog.text
+
+    def test_and_no_hop_after_it(self, checkpoint, wire, tmp_path):
+        """A redirect sends on what the first address said, which was checked."""
+        def policy(out, _facts):
+            if not out.redirect:
+                return Verdict(True)
+            raise RuntimeError
+
+        checkpoint.policy, checkpoint.hold_seconds = policy, 10.0
+        is_error, text = self._fetch(
+            "native", "https://a.example/?to=https://b.example/", checkpoint, tmp_path,
+            outbound_hold_seconds=10.0)
+        assert not is_error and ("request", "b.example") in wire
+
+    def test_without_a_socket(self, wire, tmp_path):
+        tool = make_web_fetch_tool(ToolEnv(
+            cwd=tmp_path, web_fetch=WebFetchPolicy(outbound_hold_seconds=10.0)))
+        result = asyncio.run(tool.execute("c1", {"url": "https://a.example/"}, None, None))
+        assert result.is_error and result.content[0].text.startswith("outbound_refused: ")
+        assert wire == []
+
     def test_a_silent_socket_costs_the_fetch_none_of_its_time(
         self, checkpoint, wire, tmp_path, monkeypatch,
     ):
         """Each wait is longer than the whole fetch may take, by the loop's own clock."""
         waits = []
 
-        def wait(_client, message):
+        def wait(_client, message, _seconds):
             waits.append(message["op"])
             raise TimeoutError
 

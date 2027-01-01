@@ -193,11 +193,13 @@ def _claude_cli_triage(
     on_usage: "UsageSink | None" = None,
     *,
     label: str = "Context triage",
+    log_details: bool = True,
 ) -> str | None:
     """Default triage inference: a one-shot, tool-less run through ``ClaudeCodeBrain``.
 
     ``label`` names the caller in the log lines, since the speech gate borrows
-    this path too.
+    this path too. ``log_details=False`` is for a prompt that no log line may
+    quote: the text of a failed run can have a piece of it.
 
     Returns the raw model output, or None on a failed attempt / timeout /
     missing CLI / any error. JSON parsing and validation stay in
@@ -273,7 +275,7 @@ def _claude_cli_triage(
         )
         result = ClaudeCodeBrain(config.brain.claude_code).execute(req)
     except Exception as e:  # never let triage crash context assembly
-        logger.warning("%s error: %s", label, e)
+        logger.warning("%s error: %s", label, e if log_details else type(e).__name__)
         return None
 
     _report_triage_usage(on_usage, result, model, label)
@@ -288,7 +290,7 @@ def _claude_cli_triage(
             "%s failed (stop_reason=%s): %s",
             label,
             result.stop_reason,
-            (result.result_text or "")[:200],
+            (result.result_text or "")[:200] if log_details else "(not logged)",
         )
         return None
     return result.result_text

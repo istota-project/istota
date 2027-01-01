@@ -178,7 +178,7 @@ New ones it would raise: 0
 Open findings it would not raise: 2 of 5
 
 Rows from 2027-01-01 to 2027-01-15. Nothing was changed.
-Not tried: other_key, too_many_destinations.
+Not tried: other_key, too_many_destinations, stopped_url.
 ```
 
 - **Problems** are findings marked as a problem, also when they happened again since.

@@ -61,8 +61,8 @@ def body_for(config: "Config", user_id: str, *, more: bool = False) -> str:
     from istota.notifications.keepers import account_label
 
     body = (
-        f"A task of {account_label(config, user_id)} sent something that looks odd. "
-        "Review it in Istota.")
+        f"A task of {account_label(config, user_id)} sent something that looks odd, "
+        "or tried to. Review it in Istota.")
     return f"{body} There are more on the page." if more else body
 
 

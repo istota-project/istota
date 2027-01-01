@@ -156,7 +156,7 @@ class TestChannelSleepCycle:
 
 
 def test_every_named_origin_is_reachable_from_its_module():
-    """The nine task-less origins, checked as source-level presence.
+    """The task-less origins, checked as source-level presence.
 
     Cheap and shallow on purpose — it catches a site losing its call or drifting
     to a different `origin` string, which is the failure the direct-writer tests
@@ -193,6 +193,7 @@ def test_every_named_origin_is_reachable_from_its_module():
         ),
         "src/istota/skills/code_review/__init__.py": ("code_review", None),
         "src/istota/executor.py": ("context_triage", None),
+        "src/istota/outbound/url_policy.py": ("outbound_url_check", "src/istota/executor.py"),
     }
     root = pathlib.Path(__file__).resolve().parent.parent
 

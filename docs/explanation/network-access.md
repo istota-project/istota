@@ -62,15 +62,15 @@ The exception is a site for which you stored a credential and gave the task acce
 
 ## Looking afterwards
 
-The rules above decide where a task may send. Where one may send anywhere, nobody would notice a leak. So Istota writes down which hosts a task contacted, and whom it wrote to and shared with, who named each of them, and how much went. Four fixed rules look for the odd send, and the administrators are notified and [read the result](../how-to/operate/review-task-traffic.md). Paths, queries and contents are not written down, since the record would then be a second copy of what it is there to protect.
+The rules above decide where a task may send. Where one may send anywhere, nobody would notice a leak. So Istota writes down which hosts a task contacted, and whom it wrote to and shared with, who named each of them, and how much went. Five fixed rules look for the odd send, and the administrators are notified and [read the result](../how-to/operate/review-task-traffic.md). Paths, queries and contents are not written down, since the record would then be a second copy of what it is there to protect.
 
 An operator can also have a model look at the record every few days, for a pattern over several tasks. It can add a finding and comment on one. It cannot close any, because what it reads was partly written by others: a host can be named like an instruction to ignore it. So a hostile name can at most keep the model from saying something, and never take away what a rule found.
 
-**This finds things afterwards and stops nothing.** The notification comes when the task ends, after the data has gone. The record also sees less than it may seem to:
+**This finds things afterwards.** The notification comes when the task ends. The data has gone by then, unless it was in an address that Istota did not open. The record also sees less than it may seem to:
 
 - What programs send is encrypted. The record has the host and the amount, and no single requests. Many small connections to a host also hide a large one, because each is allowed some overhead.
 - A leak to a site that you named looks like ordinary use, and so does one to a stranger's account on a site that you use. The exception is a request that carries somebody else's key through the credential broker.
-- A small secret, such as a password, stays below the limits. The checks on addresses can point to it, and they do not raise a finding.
+- A small secret, such as a password, stays below the limits. The checks on addresses can point to it, and they raise a finding only where an address was refused.
 - An instruction that reached the bot in an earlier turn or through its memory does not show as outside content that this task had read.
 - Some ways out are not recorded, among them the devbox and what a page loads by itself. [The reference](../reference/sandbox.md#what-is-not-recorded) has the list.
 
@@ -85,6 +85,20 @@ A page can also have a task give a stranger access to a folder. That sends nothi
 - **More access to the same people is no new share.** Write access on a folder that was shared for reading is not recorded, and nor is what a task writes where others can read already.
 
 The names are recorded for incognito rooms too, and stay when such a room is deleted. If deleting the room took them away, it would be the way to hide a leak.
+
+## Holding an address before it is opened
+
+A web address is the easiest thing to put data into, because opening it sends it. So addresses that a task put together itself go through [fixed checks](../reference/sandbox.md#checks-on-addresses): is something in it that the task read, is it coded, is it very long? By default Istota counts what fails and opens the address. An operator can [turn on holding](../how-to/operate/review-task-traffic.md#turn-on-holding). Then the address stays closed, and the person in the chat is asked.
+
+**It is off by default because ordinary addresses fail the checks too.** An order number in a tracking link stands in the user's mail, and a stolen secret would look the same. How often that happens depends on what an install is used for. Each time costs somebody a question, and a person who is asked too often says yes to everything.
+
+**Only the person can judge what was hidden.** The question shows the whole address, and what the coded part says. Nothing harmless needs your notes in Base64, so a model is never allowed to let that through, not even the small one that an operator can put in front of the questions. That one may clear an address that only looks odd. It reads the address, and whoever wrote the address could be talking to it.
+
+**A yes is narrow.** It is for exactly that address and this one task. An answer that covered the site would also cover the next address on it, with something else inside.
+
+**With nobody there, the answer is no.** A job with full access then misses that page, and the administrators get a finding. Tasks that are held to approved hosts are left alone: you allowed each host, knowing that the task can send it anything.
+
+This makes a leak harder and does not close it. Data can go in plain words, one or two at a time, or in the choice between links. It can be written backwards, or sent through a form on a page. [The reference](../reference/sandbox.md#what-holding-does-not-stop) has the list. The checks are for the plain attempt, which is the usual one.
 
 ## What this does not protect against
 

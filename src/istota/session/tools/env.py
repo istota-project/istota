@@ -68,6 +68,8 @@ class WebFetchPolicy:
     own_hosts: tuple[str, ...] = ()
     # The outbound checkpoint's socket, asked before every hop. Empty asks nobody.
     outbound_socket: str = ""
+    # `Checkpoint.hold_seconds`. Above 0 an address without a verdict is not fetched.
+    outbound_hold_seconds: float = 0.0
 
 
 def web_fetch_policy_from_config(cfg) -> WebFetchPolicy | None:
@@ -99,7 +101,7 @@ def web_fetch_policy_from_config(cfg) -> WebFetchPolicy | None:
 def web_fetch_policy_for_task(
     cfg, egress_hosts: frozenset[str] | None, *, vpn: VpnRoute = VpnRoute(),
     own_hosts: tuple[str, ...] = (), refusal_log=None, subject: str | None = None,
-    outbound_socket: str = "",
+    outbound_socket: str = "", outbound_hold_seconds: float = 0.0,
 ) -> WebFetchPolicy | None:
     """One task's policy: the configured one, narrowed to `Reach.egress_hosts`.
 
@@ -111,7 +113,8 @@ def web_fetch_policy_for_task(
     if policy is None:
         return None
     policy = replace(
-        policy, vpn=vpn, own_hosts=tuple(own_hosts), outbound_socket=outbound_socket)
+        policy, vpn=vpn, own_hosts=tuple(own_hosts), outbound_socket=outbound_socket,
+        outbound_hold_seconds=outbound_hold_seconds)
     if egress_hosts is None:
         return policy
     return replace(

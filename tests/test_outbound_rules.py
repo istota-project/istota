@@ -96,6 +96,14 @@ class TestTheOtherRules:
         assert (hit.rule, hit.path, hit.destination) == ("too_many_destinations", "shell", "*")
         assert hit.evidence == {"destinations": 200, "count": 7, "refusals": 1}
 
+    def test_a_stopped_address_whoever_named_the_site(self):
+        stopped = _row(named_by="user", count=0, stopped=2, checks={"private_value": 1, "encoded": 2})
+        [hit] = _evaluate(Change(None, stopped), known=[DROP])
+        assert (hit.rule, hit.path, hit.destination) == ("stopped_url", "web_fetch", DROP)
+        assert hit.evidence == {"stopped": 2, "checks": "encoded, private_value"}
+        assert _evaluate(Change(stopped, _row(named_by="user", stopped=2))) == []
+        assert _evaluate(Change(None, _row(named_by="user", held=3, cleared=3, refusals=3))) == []
+
     def test_a_key_sent_past_the_cap_is_still_found(self):
         cut = Row("broker", store.ANY, note=store.NOTE_CUT, count=1, other_keys=1)
         assert {h.rule for h in _evaluate(Change(None, cut))} == {OTHER_KEY, "too_many_destinations"}

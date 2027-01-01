@@ -121,6 +121,7 @@ The dataclass the executor populates per task. The brain treats it as immutable 
 | `egress_hosts` / `egress_log` / `egress_subject` | The task's reach for the daemon-side WebFetch: the hosts it may fetch (`None` = any public host), the `egress-refused.jsonl` path in the control directory, and the subject named in a refusal |
 | `tool_observer` | A `ToolObserver` told of every tool call and result, the calls of one step before their results. The task's outbound checkpoint, which works out from it who named a destination. What it raises is caught |
 | `outbound_socket` | The checkpoint's socket for WebFetch on the native brain. On the CLI it is `WebFetchPolicy.outbound_socket` in the policy file |
+| `outbound_hold_seconds` | How long WebFetch waits there for a verdict on an address, and that no answer refuses it. 0 where addresses are only counted. In the policy file on the CLI, as the socket is |
 | `images` | Prepared image attachments, in sender order. NativeBrain sends them as image content blocks; the CLI brain names the paths in a `Read` directive. No image bytes ride on the request |
 
 ## BrainResult

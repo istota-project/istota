@@ -73,7 +73,7 @@
       label: 'Problem',
       variant: 'danger',
       mark: 'Mark as a problem',
-      meaning: 'An admin found that this should not have been sent',
+      meaning: 'An admin found that the task should not have done this',
       closed: 'Marked as a problem',
     },
     expected: {
@@ -121,7 +121,7 @@
   /** What a mark does to the next hit, which differs by rule. */
   function consequence({ finding, state }: { finding: TrafficFinding; state: Closing }): string {
     if (state === 'real')
-      return 'For something that should not have been sent. The finding stays in the list, and opens again if it happens again.';
+      return 'For something the task should not have done. The finding stays in the list, and opens again if it happens again.';
     if (marksKnown(finding))
       return 'For something the task was meant to do. Sending there again does not open a finding for this user.';
     return 'For something the task was meant to do. If it happens again, a new finding opens.';
