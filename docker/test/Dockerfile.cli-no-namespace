@@ -1,0 +1,17 @@
+# Negative control for the network cases of the CLI credential witness: the `claude`
+# CLI gets no network namespace and is held by its proxy settings alone, as on an
+# installation where bwrap can make none.
+#
+#   docker build -f docker/test/Dockerfile.cli-no-namespace --build-arg BASE=<lean tag> \
+#       -t istota-test/cli-no-namespace:<suffix> docker/test
+#
+# Expected: test_the_cli_is_cut_off_from_the_daemons_network fails for the task and the
+# direct callers in tests/smoke/test_cli_credential_unreachable.py, and so do the cases
+# that place a direct caller's tool server. A task's tools have a namespace of their own
+# and stay green.
+ARG BASE
+FROM ${BASE}
+
+RUN sed -i '/^def namespace_wanted(block: object) -> bool:$/a\    return False  # control: no namespace' \
+        /app/src/istota/sandbox/cli_proxy.py \
+    && test "$(grep -c '# control: no namespace' /app/src/istota/sandbox/cli_proxy.py)" = 1

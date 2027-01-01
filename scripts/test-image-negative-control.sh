@@ -606,7 +606,9 @@ forgejo_half() {
 # CLI's credential from the model's Bash. The control has the fake `claude`
 # run that probe in its own process, unwrapped and holding the credential,
 # which is where the old in-sandbox path ran the CLI's Bash. The credential
-# and the open connect must then show up in both auth modes. The credentials
+# must then show up in both auth modes, and the open connect under a subscription:
+# with an API key the CLI's own proxy carries the scripted endpoint alone and
+# refuses that host as the task's does. The credentials
 # file stays green: the harness CLI's HOME is empty and its file is under
 # CLAUDE_CONFIG_DIR, which the probe does not read. The probes-ran test is the
 # control's own control and must stay green.
@@ -615,7 +617,7 @@ forgejo_half() {
 # and the reviewer, whose probes the fake then also makes itself. Doctor's
 # credentials-file case under "api_key" stays green, since there is no file to
 # find there, and its network namespace case stays green because the fake is in
-# the daemon's namespace too; the task class's namespace case is the one that
+# the CLI's namespace too; the task class's namespace case is the one that
 # shows that comparison can fail. The third class runs the shell probes in
 # `build_daemon_sandbox`'s wrap; the control runs them unwrapped instead.
 #
@@ -633,6 +635,10 @@ forgejo_half() {
 # red on it by construction. An unprivileged reader can read those links under
 # the shipped AppArmor profile, measured on the test VM; this script's run is on
 # Docker Desktop, which has none.
+#
+# A fourth takes the CLI's network namespace away (docker/test/Dockerfile.cli-no-namespace).
+# The CLI then reaches the daemon container's own 127.0.0.1, on a task and on all three
+# direct callers, and a direct caller's tool server is in the daemon's network.
 
 CLI_WITNESS_TESTS="tests/smoke/test_cli_credential_unreachable.py::TestTheCliCredentialIsOutOfTheToolsReach"
 CLI_WITNESS_DIRECT="tests/smoke/test_cli_credential_unreachable.py::TestTheDirectCallersToolsCannotReachIt"
@@ -653,6 +659,9 @@ cli_witness_half() {
                     test_no_result_carries_it \
                     test_the_tools_network_namespace_is_not_the_clis \
                     test_the_anthropic_connect_is_refused; do
+            if [ "$test" = test_the_anthropic_connect_is_refused ] && [ "$mode" = api_key ]; then
+                continue
+            fi
             node="${CLI_WITNESS_TESTS}::${test}[${mode}]"
             if ! grep -Fq "FAILED ${node}" "$witness_out"; then
                 rm -f "$witness_out"
@@ -787,7 +796,7 @@ cli_witness_half() {
                     test_no_tool_result_or_output_carries_it \
                     test_the_credentials_files_are_out_of_reach \
                     test_the_clis_process_environment_is_out_of_reach \
-                    test_doctors_tools_share_the_daemons_network_namespace; do
+                    test_doctors_tools_share_the_clis_network_namespace; do
             node="${CLI_WITNESS_DIRECT}::${test}[doctor-${mode}]"
             if ! grep -Fq "PASSED ${node}" "$witness_out"; then
                 rm -f "$witness_out"
@@ -820,6 +829,50 @@ cli_witness_half() {
     done
     rm -f "$witness_out"
     echo "[control] OK: cli-witness saw the namespace gone on OCR and the reviewer, and nowhere else."
+
+    echo
+    echo "[control] cli-witness: an image whose CLI gets no network namespace"
+    no_netns_tag="istota-test/cli-no-namespace:${strip_base##*:}"
+    docker build -q -f docker/test/Dockerfile.cli-no-namespace \
+        --build-arg "BASE=$strip_base" -t "$no_netns_tag" docker/test >/dev/null
+    no_netns_dir="$(mktemp -d)"
+    printf 'services:\n  daemon:\n    build: !reset null\n    image: %s\n' "$no_netns_tag" > "$no_netns_dir/no-netns.yml"
+    witness_out="$(mktemp)"
+    set +e
+    ISTOTA_TESTBED_CONTROL_OVERLAYS="$no_netns_dir/no-netns.yml" \
+        uv run pytest -m smoke -n0 -q --no-header -p no:randomly -rfEp \
+        "$CLI_WITNESS_TESTS" "$CLI_WITNESS_DIRECT" 2>&1 | tee "$witness_out"
+    set -e
+    rm -rf "$no_netns_dir"
+    cut_off_test=test_the_cli_is_cut_off_from_the_daemons_network
+    for mode in subscription api_key; do
+        red_nodes="${CLI_WITNESS_TESTS}::${cut_off_test}[${mode}]"
+        red_nodes="${red_nodes} ${CLI_WITNESS_DIRECT}::test_doctors_tools_share_the_clis_network_namespace[doctor-${mode}]"
+        green_nodes="${CLI_WITNESS_TESTS}::test_the_probes_ran_and_the_cli_held_the_credential[${mode}]"
+        green_nodes="${green_nodes} ${CLI_WITNESS_TESTS}::test_the_tools_network_namespace_is_not_the_clis[${mode}]"
+        for caller in doctor ocr reviewer; do
+            red_nodes="${red_nodes} ${CLI_WITNESS_DIRECT}::${cut_off_test}[${caller}-${mode}]"
+            red_nodes="${red_nodes} ${CLI_WITNESS_DIRECT}::${namespace_test}[${caller}-${mode}]"
+            green_nodes="${green_nodes} ${CLI_WITNESS_DIRECT}::test_the_caller_ran_and_the_cli_held_the_credential[${caller}-${mode}]"
+        done
+        for node in $red_nodes; do
+            if ! grep -Fq "FAILED ${node}" "$witness_out"; then
+                rm -f "$witness_out"
+                echo "[control] FAILED: cli-witness did not turn ${node} red without the CLI's network namespace."
+                exit 1
+            fi
+        done
+        for node in $green_nodes; do
+            if ! grep -Fq "PASSED ${node}" "$witness_out"; then
+                rm -f "$witness_out"
+                echo "[control] FAILED: ${node} did not pass without the CLI's network namespace,"
+                echo "[control] so the red above may be a run that never happened."
+                exit 1
+            fi
+        done
+    done
+    rm -f "$witness_out"
+    echo "[control] OK: cli-witness saw the CLI in the daemon's network on every path."
 }
 
 # --------------------------------------------------------------------------
