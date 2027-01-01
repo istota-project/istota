@@ -278,6 +278,12 @@ class TestTheQuestion:
         with pytest.raises(RequestError):
             holds.address_lines(url)
 
+    def test_a_name_longer_than_any_is_not_worked_out(self, monkeypatch):
+        """Its ASCII form takes minutes for 100,000 letters, and the other calls wait."""
+        monkeypatch.setattr(holds, "resolved_name", lambda name: pytest.fail("worked out"))
+        with pytest.raises(RequestError):
+            holds.address_lines(f"https://{'ń' * 300}.example/")
+
     def test_plain_http_is_said(self):
         text = _question("http://drop.example/a")
         assert "\nSite: drop.example\nIt would be opened without encryption.\nAddress on that site: /a\n" in text

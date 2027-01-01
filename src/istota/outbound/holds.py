@@ -196,6 +196,7 @@ def address_lines(url: str) -> list[str]:
 
 _NAME = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
 _IPV6 = re.compile(r"[0-9a-f:.]*:[0-9a-f:.]*")
+_MAX_NAME_CHARS = 253
 
 
 def _host(url: str) -> str | None:
@@ -205,6 +206,9 @@ def _host(url: str) -> str | None:
         parts = urlsplit(url)
         name, _port = unquote(parts.hostname or ""), parts.port
     except ValueError:
+        return None
+    # The ASCII form is never shorter, and slow to work out for a long name.
+    if len(name) > _MAX_NAME_CHARS:
         return None
     host = resolved_name(name)
     labels = unicodedata.normalize("NFKC", name).lower().strip(".").split(".")
