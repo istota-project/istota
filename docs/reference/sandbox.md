@@ -474,9 +474,9 @@ With [`url_checks = "hold"`](configuration/security.md#securityoutbound), WebFet
 
 The bot is told that the address was not opened, and not why. What it can do without the page, it still does.
 
-**The address is kept in the question until the task has ended.** After that the chat says "A web address waited for approval." in its place. A message in Talk or WhatsApp stays there. The steps and the transcript of a task have each address it tried, held or not. A push, a mail and ntfy say only that a web address waits. An admin sees the counts, and not the question of another user.
+**The address is kept in the question until the task has ended.** After that the chat says "A web address waited for approval." in its place. A message in Talk or WhatsApp stays there. The task's transcript has each address it tried, held or not. A push, a mail and ntfy say only that a web address waits. An admin sees the counts, and not the question of another user.
 
-**A small model can be asked first**, with `url_classifier`. It gets the user's request, the address and the names of the checks, and nothing that the task read. If it finds the address in order, it is opened and counted as "Cleared". It is never asked about a coded private value or an address that is over 2,000 characters or has more in it than the checks look through. It is also not asked when the task runs on another model provider than the install's own, or after 10 addresses in a run. Then the user is asked, or the address is refused.
+**A small model can be asked first**, with `url_classifier`. It gets the user's request, the address and the names of the checks, and nothing that the task read. If it finds the address harmless, it is opened and counted as "Cleared". It is never asked about a coded private value or an address that is over 2,000 characters or has more in it than the checks look through. It is also not asked when the task runs on another model provider than the install's own, or after 10 addresses in a run. Then the user is asked, or the address is refused.
 
 ### What holding does not stop
 

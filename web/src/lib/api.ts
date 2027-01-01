@@ -9810,7 +9810,7 @@ export interface Traffic {
     held: number;
     /** Not opened, and there was nobody to ask. */
     stopped: number;
-    /** Opened because a small model found them in order. */
+    /** Opened because a small model found them harmless. */
     cleared: number;
     checks: Record<string, number>;
   };

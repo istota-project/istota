@@ -404,7 +404,7 @@ One JSON object on each line, for one user, way out and destination. {len(shown)
 - `row` is the number to name the line by.
 - `named_by` says who named the destination first: the user, content that the task had read, or the model. It can be unknown.
 - `composed` counts addresses the model made up, `failed_checks` those that look as if they carry data, `other_keys` requests with a key that is not the user's.
-- Of `failed_checks`, `held` were not opened and the user was asked, `stopped` were not opened since nobody could be asked, and `cleared` were opened because a small model found them in order.
+- Of `failed_checks`, `held` were not opened and the user was asked, `stopped` were not opened since nobody could be asked, and `cleared` were opened because a small model found them harmless.
 - `read_before` is the outside content the task had read before.
 - The destination `public` means everybody or everybody with the link, and `unnamed` somebody whom the command did not name.
 
