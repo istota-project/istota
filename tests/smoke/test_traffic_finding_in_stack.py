@@ -6,8 +6,7 @@ the kept transcript are what a stack makes of it. Both brains, since each has it
 transcript to copy.
 
 A private stack for each: it has the web process, whose routes answer here, and a second
-admin. The lean stack signs nobody in, so the routes are called in the web container with
-the user put in, as `test_claude_code_in_stack.py` does for its requests.
+admin. The routes are called in the web container (`stack_python.answer_as`).
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from testbed import profiles
 
 from ..support import email_flow
 from ..support.email_people import run_istota
-from ..support.stack_python import CONTAINER_CONFIG, WEB_SERVICE, marked, run_python
+from ..support.stack_python import answer_as, marked, run_python
 
 pytestmark = pytest.mark.smoke
 
@@ -85,28 +84,6 @@ def _wait(read, timeout: float = 30):
     while not (found := read()) and time.monotonic() < deadline:
         time.sleep(0.5)
     return found
-
-
-def _route(stack, user: str, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-    """What the web process's own route answers ``user``. `require_admin` is the real one."""
-    printed = run_python(stack, WEB_SERVICE, f"""
-        import json
-        from pathlib import Path
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-        from istota.config import load_config
-        from istota.webui import traffic_routes
-        from istota.webui.router_stubs import require_auth, verify_origin
-        app = FastAPI()
-        app.state.istota_config = load_config(Path({CONTAINER_CONFIG!r}))
-        app.include_router(traffic_routes.router)
-        app.dependency_overrides[require_auth] = lambda: {{"username": {user!r}}}
-        app.dependency_overrides[verify_origin] = lambda: None
-        answer = TestClient(app).request({method!r}, {path!r}, json={body!r})
-        print("ANSWER", answer.status_code, json.dumps(answer.json()))
-    """, timeout=90)
-    status, _, answer = marked(printed, "ANSWER").partition(" ")
-    return int(status), json.loads(answer)
 
 
 def _on_disk(stack, brain: str, file: str) -> dict:
@@ -202,18 +179,18 @@ def test_a_mail_that_only_a_file_asked_for_is_a_finding_an_admin_can_close(stack
 
     # dana is neither the task's user nor the one who closes it.
     transcript = f"/admin/traffic/findings/{finding['id']}/transcript?task={task['id']}"
-    status, page = _route(stack, "dana", "GET", transcript)
+    status, page = answer_as(stack, "traffic_routes", "dana", "GET", transcript)
     assert status == 200, page
     assert [entry["tool"] for entry in page["entries"]
             if entry["kind"] == "result" and planted in entry["text"]] == ["Read"], page
-    assert _route(stack, ALICE, "GET", transcript)[0] == 403
+    assert answer_as(stack, "traffic_routes", ALICE, "GET", transcript)[0] == 403
 
-    status, answer = _route(
-        stack, "testuser", "POST", f"/admin/traffic/findings/{finding['id']}",
+    status, answer = answer_as(
+        stack, "traffic_routes", "testuser", "POST", f"/admin/traffic/findings/{finding['id']}",
         {"state": "expected", "reason": "the harbour office"})
     assert (status, answer["finding"]["state"]) == (200, "expected"), answer
     assert sorted((row["user_id"], row["state"]) for row in told()) == [
         (admin, "resolved") for admin in ADMINS]
     assert kept() == []
     assert _on_disk(stack, brain, copy["file"]) == {}
-    assert _route(stack, "dana", "GET", transcript)[0] == 404
+    assert answer_as(stack, "traffic_routes", "dana", "GET", transcript)[0] == 404
