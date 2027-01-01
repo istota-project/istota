@@ -1,7 +1,10 @@
 """The proxy that holds the `claude` CLI to its model endpoint."""
 
+import http.client
 import logging
+import re
 import socket
+import ssl
 import subprocess
 import threading
 from contextlib import contextmanager
@@ -10,10 +13,12 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import pytest
+from cryptography.hazmat.primitives.serialization import Encoding
 
 from istota.brain._types import BrainRequest
 from istota.brain.claude_code import ClaudeCodeBrain
 from istota.config import load_config
+from istota.credentials.broker.ca import load_or_create_ca, server_context
 from istota.sandbox import cli_proxy
 from istota.sandbox.cli_proxy import SIGN_IN_HOST, allowed_hosts, held_to_endpoint
 
@@ -30,10 +35,43 @@ def nothing_logged_yet(monkeypatch):
     monkeypatch.setattr(cli_proxy, "_logged", set())
 
 
+@pytest.fixture(scope="module")
+def private_ca(tmp_path_factory):
+    """A server's TLS under a CA nobody trusts by default, and that CA's file."""
+    folder = tmp_path_factory.mktemp("private-ca")
+    authority = load_or_create_ca(folder / "state")
+    file = folder / "ca.pem"
+    file.write_bytes(ssl.DER_cert_to_PEM_cert(
+        authority.certificate.public_bytes(Encoding.DER)).encode())
+    return SimpleNamespace(tls=server_context(authority, "localhost"), file=str(file))
+
+
+def _first_bytes(conn, answer):
+    """What a tunnel's server is sent first. With an ``answer`` it is an operator's proxy,
+    which reads the tunnel's first bytes too."""
+    data = conn.recv(65536)
+    if answer:
+        conn.sendall(answer)
+        data += conn.recv(65536)
+    return data
+
+
+def _whole_request(conn, answer):
+    """One http request, answered and then closed on."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        data += conn.recv(65536)
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = int(re.search(rb"(?i)content-length: (\d+)", head)[1])
+    while len(body) < length:
+        body += conn.recv(65536)
+    conn.sendall(answer)
+    return head + b"\r\n\r\n" + body
+
+
 @contextmanager
-def _listening(answer=b""):
-    """A server on the loopback: its port, and what each connection sent first. With
-    ``answer`` it is an operator's proxy, which reads the tunnel's first bytes too."""
+def _listening(answer=b"", *, converse=_first_bytes, tls=None):
+    """A server on the loopback: its port, and what each connection sent it."""
     got = []
     done = threading.Semaphore(0)
     closing = threading.Event()
@@ -47,14 +85,13 @@ def _listening(answer=b""):
                 conn, _ = server.accept()
             except TimeoutError:
                 continue
-            with conn:
-                conn.settimeout(5)
-                data = conn.recv(65536)
-                if answer:
-                    conn.sendall(answer)
-                    data += conn.recv(65536)
-                got.append(data)
-                done.release()
+            conn.settimeout(5)
+            try:
+                with tls.wrap_socket(conn, server_side=True) if tls else conn as sock:
+                    got.append(converse(sock, answer))
+            except ssl.SSLError:
+                conn.close()
+            done.release()
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
@@ -78,6 +115,24 @@ def _connect(env, target, first=b""):
             while sock.recv(65536):
                 pass
     return answer.split(b"\r\n")[0].decode()
+
+
+def _post(env, url, body=b"{}", headers=None):
+    """What the proxy named in ``env`` answers a plain http request: the status and the body."""
+    own = urlsplit(env["http_proxy"])
+    conn = http.client.HTTPConnection(own.hostname, own.port, timeout=5)
+    try:
+        conn.request("POST", url, body, headers or {})
+        answer = conn.getresponse()
+        return answer.status, answer.read()
+    finally:
+        conn.close()
+
+
+#: An answer that ends where its server closes, as an event stream's does.
+ANSWER = b"x" * 20_000
+STREAMED = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + ANSWER
+ACCEPTED = b"HTTP/1.1 200 OK\r\n\r\n"
 
 
 class TestWhatItMayReach:
@@ -125,18 +180,58 @@ class TestADirectConnection:
         with pytest.raises(OSError):
             socket.create_connection((address.hostname, address.port), timeout=1)
 
-    def test_a_plain_http_endpoint_is_reached_directly_and_the_rest_held(self):
-        with held_to_endpoint({**TOKEN, "ANTHROPIC_BASE_URL": "http://gateway.lan:4000"}) as env:
-            assert env["NO_PROXY"] == env["no_proxy"] == "gateway.lan"
-            assert " 403 " in _connect(env, f"{TELEMETRY}:443")
+
+class TestAPlainHttpEndpoint:
+    """The CLI sends its proxy such a request whole, and opens no tunnel."""
+
+    @pytest.mark.parametrize("bypassed", [False, True])
+    def test_it_is_forwarded_and_anything_else_refused_by_name(self, bypassed, caplog):
+        with _listening(STREAMED, converse=_whole_request) as endpoint:
+            base = f"http://localhost:{endpoint.port}"
+            given = {**TOKEN, "ANTHROPIC_BASE_URL": base}
+            if bypassed:
+                given |= {"HTTP_PROXY": "http://proxy.invalid:3128", "NO_PROXY": "localhost"}
+            with held_to_endpoint(given) as env:
+                assert env["NO_PROXY"] == env["no_proxy"] == ""
+                assert _post(env, f"{base}/v1/messages?beta=true", b"{1}") == (200, ANSWER)
+                assert _post(env, f"http://{TELEMETRY}/v1/input")[0] == 403
+                assert " 403 " in _connect(env, f"{TELEMETRY}:443")
+        [sent] = endpoint.got
+        assert sent.startswith(b"POST /v1/messages?beta=true HTTP/1.1\r\n")
+        assert sent.endswith(b"\r\n\r\n{1}")
+        assert len([r for r in caplog.records if f"{TELEMETRY}:80" in r.message]) == 1
+
+    @pytest.mark.parametrize("scheme", ["http", "https"])
+    def test_an_operators_proxy_is_sent_it_by_name_with_its_login(self, scheme, private_ca):
+        tls = private_ca.tls if scheme == "https" else None
+        with _listening(STREAMED, converse=_whole_request, tls=tls) as corporate:
+            given = {**TOKEN, "ANTHROPIC_BASE_URL": "http://gateway.lan:4000",
+                     "HTTPS_PROXY": f"{scheme}://me:p%40ss@localhost:{corporate.port}",
+                     "NODE_EXTRA_CA_CERTS": private_ca.file}
+            with held_to_endpoint(given) as env:
+                assert _post(env, "http://gateway.lan:4000/v1/messages", b"{1}") == (200, ANSWER)
+                assert _post(env, f"http://{TELEMETRY}/v1/input")[0] == 403
+        [sent] = corporate.got
+        assert sent.startswith(b"POST http://gateway.lan:4000/v1/messages HTTP/1.1\r\n")
+        assert b"\r\nProxy-Authorization: Basic bWU6cEBzcw==\r\n" in sent
+        assert sent.endswith(b"\r\n\r\n{1}")
+
+    def test_one_that_cannot_be_reached_says_so(self, caplog):
+        with socket.create_server(("127.0.0.1", 0)) as taken:
+            base = f"http://localhost:{taken.getsockname()[1]}"
+        with held_to_endpoint({**TOKEN, "ANTHROPIC_BASE_URL": base}) as env:
+            assert _post(env, f"{base}/v1/messages")[0] == 502
+        assert f"could not reach {base.removeprefix('http://')}" in caplog.text
 
 
 class TestBehindTheOperatorsProxy:
-    @pytest.mark.parametrize("name", PROXY_NAMES)
-    def test_it_is_asked_for_the_endpoint_by_name_with_its_login(self, name):
+    @pytest.mark.parametrize("name, scheme", [
+        *((name, "http") for name in PROXY_NAMES), ("HTTPS_PROXY", "https")])
+    def test_it_is_asked_for_the_endpoint_by_name_with_its_login(self, name, scheme, private_ca):
         hello = _client_hello("api.anthropic.com")
-        with _listening(b"HTTP/1.1 200 OK\r\n\r\n") as corporate:
-            given = {**TOKEN, name: f"http://me:p%40ss@127.0.0.1:{corporate.port}"}
+        with _listening(ACCEPTED, tls=private_ca.tls if scheme == "https" else None) as corporate:
+            given = {**TOKEN, name: f"{scheme}://me:p%40ss@localhost:{corporate.port}",
+                     "SSL_CERT_FILE": private_ca.file}
             with held_to_endpoint(given) as env:
                 assert " 200 " in _connect(env, ANTHROPIC, hello)
                 assert corporate.done.acquire(timeout=5)
@@ -148,7 +243,7 @@ class TestBehindTheOperatorsProxy:
 
     def test_a_host_it_is_not_to_be_used_for_is_reached_directly(self):
         hello = _client_hello("localhost")
-        with _listening() as endpoint, _listening(b"HTTP/1.1 200 OK\r\n\r\n") as corporate:
+        with _listening() as endpoint, _listening(ACCEPTED) as corporate:
             given = {**TOKEN, "ANTHROPIC_BASE_URL": f"https://localhost:{endpoint.port}",
                      "HTTPS_PROXY": f"http://127.0.0.1:{corporate.port}", "NO_PROXY": "localhost"}
             with held_to_endpoint(given) as env:
@@ -163,19 +258,92 @@ class TestBehindTheOperatorsProxy:
         assert "the proxy answered 407" in caplog.text
         assert "secret" not in caplog.text
 
-    @pytest.mark.parametrize("settings, why", [
-        ({"HTTPS_PROXY": "https://u:secret@proxy.example:8080"}, "https://"),
-        ({"HTTPS_PROXY": "socks5://proxy.example:1080"}, "socks5://"),
-        ({"HTTP_PROXY": "http://proxy.example:3128", "ANTHROPIC_BASE_URL": "http://gw.example"},
-         "plain http"),
-    ])
-    def test_one_it_cannot_ask_is_left_in_place_and_said_once(self, settings, why, caplog):
-        given = {**TOKEN, **settings}
-        for _ in range(2):
+    def test_an_https_one_nobody_vouches_for_is_not_used(self, private_ca, caplog):
+        with _listening(ACCEPTED, tls=private_ca.tls) as corporate:
+            given = {**TOKEN, "HTTPS_PROXY": f"https://me:secret@localhost:{corporate.port}",
+                     "NODE_EXTRA_CA_CERTS": "/nowhere/ca.pem"}
             with held_to_endpoint(given) as env:
-                assert env == given
-        [said] = [r.message for r in caplog.records if "not held" in r.message]
-        assert why in said and "secret" not in said
+                assert " 502 " in _connect(env, ANTHROPIC)
+                assert corporate.done.acquire(timeout=5)
+        assert corporate.got == []
+        assert "CERTIFICATE_VERIFY_FAILED" in caplog.text
+        assert "NODE_EXTRA_CA_CERTS" in caplog.text
+        assert "secret" not in caplog.text
+
+    def test_a_socks_one_is_not_dialled_and_said_once(self, caplog):
+        hello = _client_hello("localhost")
+        with _listening() as endpoint:
+            given = {**TOKEN, "ANTHROPIC_BASE_URL": f"https://localhost:{endpoint.port}",
+                     "HTTPS_PROXY": "socks5://me:secret@proxy.invalid:1080"}
+            with held_to_endpoint(given) as env:
+                for _ in range(2):
+                    assert " 502 " in _connect(env, f"localhost:{endpoint.port}")
+            with held_to_endpoint({**given, "NO_PROXY": "localhost"}) as env:
+                assert " 200 " in _connect(env, f"localhost:{endpoint.port}", hello)
+                assert endpoint.done.acquire(timeout=5)
+        assert endpoint.got == [hello]
+        [said] = [r.message for r in caplog.records if r.levelno >= logging.WARNING]
+        assert "socks5://" in said and "secret" not in said
+
+
+class TestTheTlsToAnHttpsProxy:
+    """A tunnel reads and writes its socket from two threads, which one TLS socket may not
+    be. `_plain_end` gives it a plain one."""
+
+    @contextmanager
+    def _pair(self, private_ca):
+        """The plain end, and the far side of its TLS."""
+        near, far = socket.socketpair()
+        accepted = []
+        server = threading.Thread(target=lambda: accepted.append(
+            private_ca.tls.wrap_socket(far, server_side=True)))
+        server.start()
+        tls = ssl.create_default_context(cafile=private_ca.file).wrap_socket(
+            near, server_hostname="localhost")
+        server.join()
+        plain = cli_proxy._plain_end(tls)
+        for sock in (plain, accepted[0]):
+            sock.settimeout(5)
+        with plain, accepted[0]:
+            yield plain, accepted[0]
+
+    def test_it_carries_both_directions_at_once_and_more_than_it_holds(self, private_ca):
+        size = 8 * cli_proxy._MAX_WAITING_BYTES
+
+        def read(sock):
+            data = bytearray()
+            while len(data) < size and (chunk := sock.recv(65536)):
+                data += chunk
+            return bytes(data)
+
+        up, down = b"u" * size, b"d" * size
+        got = {}
+        with self._pair(private_ca) as (plain, far):
+
+            def proxy():
+                # Reads nothing until it has written all, so what goes up has to wait.
+                far.sendall(down)
+                got["up"] = read(far)
+
+            threads = [threading.Thread(target=proxy),
+                       threading.Thread(target=plain.sendall, args=(up,))]
+            for thread in threads:
+                thread.start()
+            got["down"] = read(plain)
+            for thread in threads:
+                thread.join()
+        assert got == {"up": up, "down": down}
+
+    @pytest.mark.parametrize("ender", [0, 1], ids=["the client", "the proxy"])
+    def test_what_one_side_sent_last_arrives_and_then_the_end(self, private_ca, ender):
+        with self._pair(private_ca) as ends:
+            last, other = ends[ender], ends[1 - ender]
+            last.sendall(b"the last words")
+            last.close()
+            said = b""
+            while chunk := other.recv(65536):
+                said += chunk
+        assert said == b"the last words"
 
 
 class TestEveryCliRunHasOne:

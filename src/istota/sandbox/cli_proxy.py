@@ -9,23 +9,31 @@ It is no boundary against a CLI that ignores its proxy settings: nothing here ta
 daemon's network away from it. Nor does it stop what is sent to the endpoint itself.
 
 The endpoint is read from the environment the CLI gets (`llm.providers.cli_auth_env`), so
-the two cannot disagree. An operator's own proxy is asked in turn. Where that one cannot
-be (`https://` or SOCKS), or carries a plain-http endpoint, the CLI keeps the operator's
-settings and is not held, which is logged once.
+the two cannot disagree. Every way to it goes through the proxy: https as a tunnel, plain
+http as a request sent on, and either one directly or through the operator's own `http://`
+or `https://` proxy. A SOCKS proxy is not dialled, since the CLI itself supports none.
 """
 
 from __future__ import annotations
 
 import base64
 import logging
+import selectors
 import socket
+import ssl
+import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from urllib.parse import SplitResult, unquote, urlsplit
 from urllib.request import proxy_bypass_environment  # type: ignore[attr-defined]
 
-from istota.sandbox.network_proxy import NetworkProxy
+from istota.sandbox.network_proxy import (
+    HttpHop,
+    NetworkProxy,
+    _enable_tcp_keepalive,
+    authority,
+)
 from istota.sandbox.unix_server import arm_until
 
 logger = logging.getLogger("istota.sandbox.cli_proxy")
@@ -43,6 +51,10 @@ _NO_PROXY_NAMES = ("no_proxy", "NO_PROXY")
 CONNECT_TIMEOUT_SECONDS = 10
 PROXY_ANSWER_SECONDS = 30
 _MAX_ANSWER_BYTES = 65536
+#: What one direction of an ``https://`` proxy's connection holds for a slow reader.
+_MAX_WAITING_BYTES = 256 * 1024
+#: Node adds the first to its own roots, and the second is OpenSSL's.
+_CA_FILE_NAMES = ("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
 
 _logged: set[str] = set()
 
@@ -58,13 +70,6 @@ def _first(env: Mapping[str, str], names: Iterable[str]) -> str:
     return next((env[name] for name in names if env.get(name)), "")
 
 
-def _authority(url: SplitResult) -> str:
-    """``host:port`` as a CONNECT names it."""
-    host = url.hostname or ""
-    port = url.port or (80 if url.scheme == "http" else 443)
-    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-
-
 def allowed_hosts(env: Mapping[str, str], extra_hosts: Iterable[str] = ()) -> set[str]:
     """Each ``host:port`` a CLI with this environment may reach."""
     hosts = set()
@@ -74,28 +79,143 @@ def allowed_hosts(env: Mapping[str, str], extra_hosts: Iterable[str] = ()) -> se
             url = urlsplit(name if "://" in name else f"https://{name}")
             if not url.hostname:
                 raise ValueError("no host")
-            hosts.add(_authority(url))
+            hosts.add(authority(url))
         except ValueError:
             _warn_once(f"[brain.claude_code] extra_hosts: {name!r} names no host, ignored")
     endpoint = urlsplit(env.get("ANTHROPIC_BASE_URL") or DEFAULT_ENDPOINT)
     if endpoint.scheme == "https":
-        hosts.add(_authority(endpoint))
+        hosts.add(authority(endpoint))
     if not any(env.get(name) for name in _OWN_CREDENTIALS):
         hosts.add(SIGN_IN_HOST)
     return hosts
 
 
-def connect_through(proxy: SplitResult, host: str, port: int) -> socket.socket:
-    """A connection to ``host`` opened by an operator's http proxy. OSError if it will not."""
+def _proxy_trust(env: Mapping[str, str]) -> ssl.SSLContext:
+    """The daemon's own trust, and the CA files the CLI is told of."""
+    context = ssl.create_default_context()
+    for name in _CA_FILE_NAMES:
+        if env.get(name):
+            try:
+                context.load_verify_locations(cafile=env[name])
+            except OSError as exc:
+                _warn_once(f"The CA file in {name} could not be read: {exc}")
+    return context
+
+
+def _login(proxy: SplitResult) -> tuple[bytes, ...]:
+    """The header line that signs in to ``proxy``, if it has a login."""
+    if proxy.username is None:
+        return ()
+    login = f"{unquote(proxy.username)}:{unquote(proxy.password or '')}"
+    return (b"Proxy-Authorization: Basic " + base64.b64encode(login.encode()),)
+
+
+def _open_proxy(proxy: SplitResult, trust: ssl.SSLContext | None) -> socket.socket:
+    """A connection to an operator's proxy, in TLS where ``trust`` is given."""
     sock = socket.create_connection(
-        (proxy.hostname or "", proxy.port or 80), timeout=CONNECT_TIMEOUT_SECONDS)
+        (proxy.hostname or "", proxy.port or (80 if trust is None else 443)),
+        timeout=CONNECT_TIMEOUT_SECONDS)
+    if trust is None:
+        return sock
     try:
-        target = f"{host}:{port}"
-        request = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
-        if proxy.username is not None:
-            login = f"{unquote(proxy.username)}:{unquote(proxy.password or '')}"
-            request += f"Proxy-Authorization: Basic {base64.b64encode(login.encode()).decode()}\r\n"
-        sock.sendall(f"{request}\r\n".encode())
+        return trust.wrap_socket(sock, server_hostname=proxy.hostname)
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _carry_tls(tls: ssl.SSLSocket, plain: socket.socket) -> None:
+    """Move bytes between the two until either has ended and what it sent is delivered.
+
+    The plain side's end counts too. The proxy may keep its side open after the client
+    has gone, and this would then wait for good.
+    """
+    up, down = bytearray(), bytearray()
+    tls_open = plain_open = True
+    try:
+        while (tls_open or down) and (plain_open or up):
+            moved = False
+            waiting: dict[socket.socket, int] = {tls: 0, plain: 0}
+            if tls_open and len(down) < _MAX_WAITING_BYTES:
+                try:
+                    data = tls.recv(65536)
+                except ssl.SSLWantReadError:
+                    waiting[tls] |= selectors.EVENT_READ
+                except ssl.SSLWantWriteError:
+                    waiting[tls] |= selectors.EVENT_WRITE
+                except OSError:
+                    tls_open, moved = False, True
+                else:
+                    down += data
+                    tls_open, moved = bool(data), True
+            if up:
+                try:
+                    del up[:tls.send(up)]
+                    moved = True
+                except ssl.SSLWantReadError:
+                    waiting[tls] |= selectors.EVENT_READ
+                except ssl.SSLWantWriteError:
+                    waiting[tls] |= selectors.EVENT_WRITE
+                except OSError:
+                    # It takes no more, and may still have an answer to give.
+                    up.clear()
+                    moved = True
+            if plain_open and len(up) < _MAX_WAITING_BYTES:
+                try:
+                    data = plain.recv(65536)
+                    up += data
+                    plain_open, moved = bool(data), True
+                except BlockingIOError:
+                    waiting[plain] |= selectors.EVENT_READ
+            if down:
+                try:
+                    del down[:plain.send(down)]
+                    moved = True
+                except BlockingIOError:
+                    waiting[plain] |= selectors.EVENT_WRITE
+            if not moved:
+                with selectors.DefaultSelector() as selector:
+                    for sock, events in waiting.items():
+                        if events:
+                            selector.register(sock, events)
+                    # With the client gone, nothing else ends a proxy that stopped reading.
+                    if not selector.select(None if plain_open else CONNECT_TIMEOUT_SECONDS):
+                        return
+    except OSError as exc:
+        logger.debug("The connection to the operator's proxy ended: %s", exc)
+    finally:
+        plain.close()
+        # Says that this is the end, and waits for no answer: the socket does not block.
+        with suppress(OSError):
+            tls.unwrap()
+        tls.close()
+
+
+def _plain_end(tls: ssl.SSLSocket) -> socket.socket:
+    """One end of a socket pair that stands for ``tls``, which is the thread's from here on.
+
+    A tunnel reads and writes from two threads, and one TLS connection may not be used
+    from two at once.
+    """
+    _enable_tcp_keepalive(tls)
+    ours, theirs = socket.socketpair()
+    tls.setblocking(False)
+    ours.setblocking(False)
+    theirs.settimeout(CONNECT_TIMEOUT_SECONDS)
+    threading.Thread(
+        target=_carry_tls, args=(tls, ours), daemon=True, name="cli-proxy-tls").start()
+    return theirs
+
+
+def connect_through(
+    proxy: SplitResult, host: str, port: int, trust: ssl.SSLContext | None = None,
+) -> socket.socket:
+    """A connection to ``host`` opened by an operator's proxy. OSError if it will not."""
+    sock = _open_proxy(proxy, trust)
+    try:
+        target = f"{host}:{port}".encode()
+        lines = (b"CONNECT " + target + b" HTTP/1.1", b"Host: " + target, *_login(proxy))
+        sock.sendall(b"\r\n".join((*lines, b"", b"")))
         answer = b""
         deadline = time.monotonic() + PROXY_ANSWER_SECONDS
         while b"\r\n\r\n" not in answer:
@@ -108,6 +228,8 @@ def connect_through(proxy: SplitResult, host: str, port: int) -> socket.socket:
         if status != [b"200"]:
             code = status[0][:3].decode("ascii", "replace") if status else "nothing"
             raise OSError(f"the proxy answered {code}")
+        if isinstance(sock, ssl.SSLSocket):
+            return _plain_end(sock)
         sock.settimeout(CONNECT_TIMEOUT_SECONDS)
         return sock
     except BaseException:
@@ -123,45 +245,46 @@ def held_to_endpoint(
     as the block. An OSError from a listener that cannot start is the caller's: a CLI is
     not run without one."""
     endpoint = urlsplit(env.get("ANTHROPIC_BASE_URL") or DEFAULT_ENDPOINT)
-    plain_http = endpoint.scheme == "http"
     upstream = _first(env, _PROXY_NAMES)
     bypass = {"no": _first(env, _NO_PROXY_NAMES)}
     # A proxy named without a scheme is an http one.
     proxy = urlsplit(upstream if "://" in upstream else f"http://{upstream}") if upstream else None
+    trust = _proxy_trust(env) if proxy is not None and proxy.scheme == "https" else None
 
-    def proxied(host: str) -> bool:
-        return proxy is not None and not proxy_bypass_environment(host, bypass)
-
-    def dial(host: str, port: int) -> socket.socket:
+    def reach(host: str, port: int, *, tunnel: bool) -> HttpHop:
         name = host.strip("[]")
+        through = None if proxy_bypass_environment(name, bypass) else proxy
+        if through is not None and through.scheme not in ("http", "https"):
+            _warn_once(
+                f"The claude CLI cannot reach its model endpoint: the configured proxy is "
+                f"{through.scheme}://, and the CLI itself supports only http:// and https:// ones")
+            raise OSError("the configured proxy cannot be used")
         try:
-            if proxy is not None and proxied(name):
-                return connect_through(proxy, host, port)
-            return socket.create_connection((name, port), timeout=CONNECT_TIMEOUT_SECONDS)
+            if through is None:
+                return HttpHop(socket.create_connection(
+                    (name, port), timeout=CONNECT_TIMEOUT_SECONDS))
+            if tunnel:
+                return HttpHop(connect_through(through, host, port, trust))
+            sock = _open_proxy(through, trust)
+            if isinstance(sock, ssl.SSLSocket):
+                sock = _plain_end(sock)
+            return HttpHop(sock, proxied=True, headers=_login(through))
         except OSError as exc:
             logger.warning("The claude CLI could not reach %s:%s: %s", host, port, exc)
             raise
-
-    if proxy is not None and (
-        proxy.scheme != "http" or (plain_http and proxied(endpoint.hostname or ""))
-    ):
-        _warn_once(
-            "The claude CLI is not held to the model endpoint: "
-            + ("its endpoint is plain http behind the configured proxy" if proxy.scheme == "http"
-               else f"the configured proxy is {proxy.scheme}://, and only http:// can be asked"))
-        yield dict(env)
-        return
 
     def refused(target: str) -> None:
         _warn_once(f"The claude CLI was refused {target[:200]!r}, which is not its model endpoint")
 
     with NetworkProxy(
-        None, allowed_hosts(env, extra_hosts), dial=dial, on_refused=refused,
+        None, allowed_hosts(env, extra_hosts),
+        dial=lambda host, port: reach(host, port, tunnel=True).sock,
+        dial_http=lambda host, port: reach(host, port, tunnel=False),
+        http_hosts={authority(endpoint)} if endpoint.scheme == "http" else (),
+        on_refused=refused,
     ) as own:
         address = f"http://127.0.0.1:{own.port}"
         held = dict(env)
         held.update({name: address for name in _PROXY_NAMES})
-        # Plain http is not tunnelled, so such an endpoint is the one thing left out.
-        held.update({name: (endpoint.hostname or "") if plain_http else ""
-                     for name in _NO_PROXY_NAMES})
+        held.update({name: "" for name in _NO_PROXY_NAMES})
         yield held
