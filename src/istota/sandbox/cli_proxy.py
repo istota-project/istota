@@ -11,7 +11,8 @@ is the only thing the CLI can connect to, whatever it makes of its settings. Its
 its uid and the daemon's processes stay as they are.
 
 Without ``namespace`` the proxy is no boundary against a CLI that ignores its proxy
-settings. Neither shape stops what is sent to the endpoint itself.
+settings. Neither shape stops what is sent to the endpoint itself. `namespace_wanted` says
+which of the two an installation gets.
 
 The endpoint is read from the environment the CLI gets (`llm.providers.cli_auth_env`), so
 the two cannot disagree. Every way to it goes through the proxy: https as a tunnel, plain
@@ -81,11 +82,15 @@ _MAX_HANDOVER_CONNECTIONS = 8
 _logged: set[str] = set()
 
 
-def _warn_once(message: str) -> None:
+def _log_once(level: int, message: str) -> None:
     """Once per process: a CLI that tries a host tries it on every run."""
     if message not in _logged:
         _logged.add(message)
-        logger.warning("%s", message)
+        logger.log(level, "%s", message)
+
+
+def _warn_once(message: str) -> None:
+    _log_once(logging.WARNING, message)
 
 
 def _first(env: Mapping[str, str], names: Iterable[str]) -> str:
@@ -269,9 +274,35 @@ class HeldCli:
     #: To be called with the pid at once after each spawn. In a namespace the CLI
     #: does not run before it.
     started: Callable[[int], None]
-    #: Why the last spawn never became the CLI, or None.
-    problem: Callable[[], str | None]
+    #: Why the last spawn never became the CLI, or None. Given the process's stderr,
+    #: which alone says why nothing came to the handover.
+    problem: Callable[..., str | None]
     namespaced: bool
+
+
+def namespace_wanted(block: object) -> bool:
+    """Whether a CLI run gets a network namespace. ``block`` is ``[brain.claude_code]``.
+
+    Not with ``[security.network]`` off. A task's sandbox then has no network namespace of
+    its own, and its shell would lose the network that setting leaves it.
+    """
+    from istota.executor import _bwrap_available
+
+    boundary = getattr(block, "boundary", None) or {}
+    level = logging.INFO
+    if not boundary.get("sandbox", True):
+        reason = "[security] sandbox_enabled is off"
+    elif not boundary.get("network", True):
+        reason = "[security.network] enabled is off"
+    elif _bwrap_available():
+        return True
+    elif sys.platform == "linux":
+        level, reason = logging.WARNING, "bwrap cannot make a namespace here"
+    else:
+        reason = "only Linux has network namespaces"
+    _log_once(level, "The claude CLI is held to its model endpoint by its proxy settings "
+                     f"only: {reason}")
+    return False
 
 
 def _has_own_network(pid: int) -> bool:
@@ -355,11 +386,14 @@ class _Handover:
             self._roots.authorize(pid)
             self._spawned, self._taken, self._reason = True, False, ""
 
-    def problem(self) -> str | None:
+    def problem(self, stderr: str = "") -> str | None:
         with self._lock:
             if not self._spawned or self._taken:
                 return None
-            return self._reason or "its launcher handed over no listener"
+            # A refusal first: the launcher then says only that nobody took its listener.
+            # With none, bwrap or the launcher ended before it asked, and said why.
+            said = next((line.strip() for line in stderr.splitlines() if line.strip()), "")
+            return self._reason or said[:300] or "its launcher handed over no listener"
 
     def _stop_proxy(self) -> None:
         if self._proxy is not None:
@@ -505,7 +539,7 @@ def held_to_endpoint(
     if not namespace:
         with proxy_on(None) as own:
             yield HeldCli(argv, _told_of(env, own.port), started=lambda pid: None,
-                          problem=lambda: None, namespaced=False)
+                          problem=lambda stderr="": None, namespaced=False)
         return
     handover = _Handover(proxy_on)
     wrapped = _in_namespace(argv, env, cwd, handover.socket_path)

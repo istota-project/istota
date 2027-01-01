@@ -43,7 +43,8 @@ from ._events import (
 )
 from istota.agent.events import HARNESS_MCP_SERVER
 from istota.sandbox import cgroup as task_cgroup
-from istota.sandbox.cli_proxy import held_to_endpoint
+from istota.sandbox import cli_proxy
+from istota.sandbox.cli_proxy import HeldCli, held_to_endpoint
 from istota.sandbox.peer_process import report_child_reaped, reporting_pid
 from istota.usage import telemetry as usage_types
 from istota.llm.catalog import latest_shipped_id
@@ -1018,6 +1019,39 @@ def _signal_result(returncode: int | None, execution_trace: str | None) -> Brain
     )
 
 
+# What bwrap turns into an exit status of its own. Not SIGTERM, SIGINT or SIGHUP: the CLI
+# exits 143 on SIGTERM by its own choice, with or without bwrap.
+_DEATHS_BEHIND_BWRAP = frozenset(128 + signum for signum in (
+    signal.SIGKILL, signal.SIGSEGV, signal.SIGABRT, signal.SIGBUS, signal.SIGILL,
+    signal.SIGFPE, signal.SIGTRAP,
+))
+
+
+def _cli_returncode(returncode: int, namespaced: bool) -> int:
+    """The CLI's own return code. In a namespace the process that was started is bwrap,
+    which ends by itself and reports a child that signal N killed as 128 + N."""
+    if namespaced and returncode in _DEATHS_BEHIND_BWRAP:
+        return 128 - returncode
+    return returncode
+
+
+_LOGGED_NAMESPACE_FAILURES: set[str] = set()
+
+
+def _namespace_failure(held: HeldCli | None, returncode: int, stderr: str) -> str | None:
+    """Why the process that was started never became the CLI, or None where it did. Also
+    None where a signal ended it first: a timeout, a dead tool server or a restart of the
+    daemon is then reported as what it is."""
+    reason = held.problem(stderr) if held is not None and returncode >= 0 else None
+    if reason is None:
+        return None
+    text = f"The Claude Code CLI's network namespace could not be set up: {reason}"
+    if reason not in _LOGGED_NAMESPACE_FAILURES:
+        _LOGGED_NAMESPACE_FAILURES.add(reason)
+        logger.error("%s", text)
+    return text
+
+
 def _is_root() -> bool:
     """True when the process runs as uid 0 (Unix). `claude` refuses
     --dangerously-skip-permissions as root unless IS_SANDBOX=1 is set."""
@@ -1431,7 +1465,7 @@ class ClaudeCodeBrain:
         Optional because this class is constructed bare in several places, and
         None is honest for each: they only resolve model *names* (the web brain
         catalogue and the two alias validators in ``config.py``). A caller that
-        executes passes the block, which also holds ``extra_hosts``.
+        executes passes the block, which also holds ``extra_hosts`` and ``boundary``.
         """
         self._config = config
 
@@ -1754,9 +1788,10 @@ class ClaudeCodeBrain:
 
             with self._held(cmd, req.env, req.cwd) as held:
                 held_req = dataclasses.replace(req, env=held.env)
+                held_kw = {"held": held} if held.namespaced else {}
                 if req.streaming:
-                    return self._execute_streaming(held.argv, held_req)
-                return self._execute_simple(held.argv, held_req)
+                    return self._execute_streaming(held.argv, held_req, **held_kw)
+                return self._execute_simple(held.argv, held_req, **held_kw)
         except FileNotFoundError:
             return BrainResult(
                 success=False,
@@ -1803,13 +1838,19 @@ class ClaudeCodeBrain:
             cmd = self._build_command(req, mcp_config_path=handle.mcp_config_path)
             with self._held(cmd, _harness_cli_env(req, handle), handle.cwd) as held:
                 run.env = held.env
-                return self._execute_streaming(held.argv, req, harness=run)
+                held_kw = {"held": held} if held.namespaced else {}
+                return self._execute_streaming(held.argv, req, harness=run, **held_kw)
 
     def _held(self, cmd: list[str], env: dict[str, str], cwd: Path):
-        """What to start for one attempt, with a proxy that carries the model endpoint alone."""
+        """What to start for one attempt, with a proxy that carries the model endpoint alone.
+
+        Where ``namespaced`` is set, it goes down to the spawn as ``held``, which has to
+        report the pid. Only there, so that a test patching an attempt with the shorter
+        signature keeps working.
+        """
         return held_to_endpoint(
             cmd, env, cwd=cwd, extra_hosts=getattr(self._config, "extra_hosts", ()),
-            namespace=False,
+            namespace=cli_proxy.namespace_wanted(self._config),
         )
 
     @staticmethod
@@ -1877,7 +1918,9 @@ class ClaudeCodeBrain:
 
     # --- non-streaming path ---
 
-    def _execute_simple(self, cmd: list[str], req: BrainRequest) -> BrainResult:
+    def _execute_simple(
+        self, cmd: list[str], req: BrainRequest, *, held: HeldCli | None = None,
+    ) -> BrainResult:
         """Subprocess.run with auto-retry on transient API errors.
 
         Carries the last attempt's usage onto the two results this loop builds
@@ -1889,8 +1932,9 @@ class ClaudeCodeBrain:
         """
         last_error = ""
         last_usage = None
+        held_kw = {"held": held} if held is not None else {}
         for attempt in range(API_RETRY_MAX_ATTEMPTS):
-            result = self._execute_simple_once(cmd, req)
+            result = self._execute_simple_once(cmd, req, **held_kw)
             if result.usage is not None:
                 last_usage = result.usage
 
@@ -1938,7 +1982,9 @@ class ClaudeCodeBrain:
         )
 
     @staticmethod
-    def _execute_simple_once(cmd: list[str], req: BrainRequest) -> BrainResult:
+    def _execute_simple_once(
+        cmd: list[str], req: BrainRequest, *, held: HeldCli | None = None,
+    ) -> BrainResult:
         """One non-streaming attempt, with its usage attached to whatever it
         returns.
 
@@ -1962,7 +2008,7 @@ class ClaudeCodeBrain:
         # Nothing was parsed by then, so there is no usage to carry.
         accounting: dict = {}
         try:
-            result = ClaudeCodeBrain._execute_simple_once_inner(cmd, req, accounting)
+            result = ClaudeCodeBrain._execute_simple_once_inner(cmd, req, accounting, held=held)
         except subprocess.TimeoutExpired:
             logger.warning(
                 "claude timed out after %ss (non-streaming)", req.timeout_seconds
@@ -1978,7 +2024,7 @@ class ClaudeCodeBrain:
 
     @staticmethod
     def _execute_simple_once_inner(
-        cmd: list[str], req: BrainRequest, accounting: dict
+        cmd: list[str], req: BrainRequest, accounting: dict, *, held: HeldCli | None = None,
     ) -> BrainResult:
         # Still subprocess.run, and so still killing only the direct child on
         # timeout — the non-streaming path's grandchildren are orphaned the way
@@ -1992,7 +2038,8 @@ class ClaudeCodeBrain:
         # and `kill_process_group` therefore reaches it alone — its own timeout
         # is still the only thing that ends the tree, and nothing here wedges a
         # worker (on POSIX `subprocess.run` kills the child and `wait()`s, it
-        # does not re-drain the pipes).
+        # does not re-drain the pipes). In a network namespace the child is
+        # bwrap, and its `--die-with-parent` takes the CLI along.
         #
         # Placement is the one thing this path does get, because it costs a
         # keyword argument. `subprocess.run` takes `preexec_fn` like `Popen`
@@ -2010,8 +2057,17 @@ class ClaudeCodeBrain:
         # it every skill call on this path is refused. The same callback
         # records `worker_pid`, so `!stop` reaches this path now as well.
         # The reader also reports the reap, after the spawn report (ISSUE-823).
+        # In a network namespace the CLI waits for this report, so it goes to
+        # `held` first, and is made whether or not anybody asked for the pid.
+        def _report_pid(pid: int) -> None:
+            if held is not None and pid > 0:
+                held.started(pid)
+            if req.on_pid is not None:
+                req.on_pid(pid)
+
+        on_pid = req.on_pid if held is None else _report_pid
         with task_cgroup.placement(req.task_cgroup) as place_in_cgroup, \
-                reporting_pid(req.on_pid, place_in_cgroup, report_reap=True) as preexec:
+                reporting_pid(on_pid, place_in_cgroup, report_reap=True) as preexec:
             result = subprocess.run(
                 cmd,
                 input=req.prompt,
@@ -2023,6 +2079,7 @@ class ClaudeCodeBrain:
                 preexec_fn=preexec,
             )
 
+        returncode = _cli_returncode(result.returncode, held is not None)
         output = result.stdout.strip()
 
         # `--output-format json` gives either an array of the same frames the
@@ -2043,7 +2100,7 @@ class ClaudeCodeBrain:
         # Ahead of the signal classification, as on the streaming path: now that
         # this path reports its pid, `!stop` can SIGTERM the child, and that has
         # to read as a cancellation rather than a crash.
-        if result.returncode != 0 and req.cancel_check is not None:
+        if returncode != 0 and req.cancel_check is not None:
             try:
                 if req.cancel_check():
                     return BrainResult(
@@ -2054,7 +2111,13 @@ class ClaudeCodeBrain:
             except Exception:
                 logger.debug("cancel_check raised", exc_info=True)
 
-        signal_death = _signal_result(result.returncode, None)
+        namespace_failure = _namespace_failure(held, returncode, result.stderr)
+        if namespace_failure is not None:
+            return BrainResult(
+                success=False, result_text=namespace_failure, stop_reason="error",
+            )
+
+        signal_death = _signal_result(returncode, None)
         if signal_death is not None:
             return signal_death
 
@@ -2063,7 +2126,7 @@ class ClaudeCodeBrain:
         # answer), so classify both on the success branch too — otherwise they
         # default to stop_reason="completed", never match the fallback trigger
         # set, and get delivered to the user as the reply.
-        if result.returncode == 0 and output:
+        if returncode == 0 and output:
             reclassified = _result_frame_stop_reason(output, frame)
             if reclassified:
                 return BrainResult(
@@ -2072,7 +2135,7 @@ class ClaudeCodeBrain:
                     permanent_api_status=_permanent_api_status(reclassified, frame),
                 )
             return BrainResult(success=True, result_text=output)
-        if result.returncode == 0 and req.result_file and req.result_file.exists():
+        if returncode == 0 and req.result_file and req.result_file.exists():
             file_text = req.result_file.read_text(encoding="utf-8").strip()
             reclassified = _success_frame_stop_reason(file_text)
             if reclassified:
@@ -2095,7 +2158,7 @@ class ClaudeCodeBrain:
             )
         return BrainResult(
             success=False,
-            result_text=f"Claude Code produced no output (rc={result.returncode})",
+            result_text=f"Claude Code produced no output (rc={returncode})",
             stop_reason="error",
         )
 
@@ -2103,6 +2166,7 @@ class ClaudeCodeBrain:
 
     def _execute_streaming(
         self, cmd: list[str], req: BrainRequest, *, harness: "_HarnessRun | None" = None,
+        held: HeldCli | None = None,
     ) -> BrainResult:
         """Popen + stream-json parsing with auto-retry on transient API errors.
 
@@ -2123,9 +2187,11 @@ class ClaudeCodeBrain:
 
         # Passed only when set, so a test patching the attempt with the old
         # two-argument shape keeps working on every other path.
-        harness_kw = {"harness": harness} if harness is not None else {}
+        kw = {"harness": harness} if harness is not None else {}
+        if held is not None:
+            kw["held"] = held
         for attempt in range(API_RETRY_MAX_ATTEMPTS):
-            result = self._execute_streaming_once(cmd, req, **harness_kw)
+            result = self._execute_streaming_once(cmd, req, **kw)
             if result.usage is not None:
                 last_usage = result.usage
 
@@ -2189,6 +2255,7 @@ class ClaudeCodeBrain:
     @staticmethod
     def _execute_streaming_once(
         cmd: list[str], req: BrainRequest, *, harness: "_HarnessRun | None" = None,
+        held: HeldCli | None = None,
     ) -> BrainResult:
         """One streaming attempt, with its usage attached to whatever it returns.
 
@@ -2202,7 +2269,7 @@ class ClaudeCodeBrain:
         accounting: dict = {}
         try:
             result = ClaudeCodeBrain._execute_streaming_once_inner(
-                cmd, req, accounting, harness=harness,
+                cmd, req, accounting, harness=harness, held=held,
             )
         except Exception as e:
             # A raise past the inner body would otherwise discard everything
@@ -2236,7 +2303,7 @@ class ClaudeCodeBrain:
     @staticmethod
     def _execute_streaming_once_inner(
         cmd: list[str], req: BrainRequest, accounting: dict,
-        *, harness: "_HarnessRun | None" = None,
+        *, harness: "_HarnessRun | None" = None, held: HeldCli | None = None,
     ) -> BrainResult:
         """One streaming CLI run.
 
@@ -2246,6 +2313,9 @@ class ClaudeCodeBrain:
         only once ``system/init`` passed its check, and the outcome is read in
         this order: cancel, a dead tool server, a failed init check, timeout,
         signal. A SIGKILL from ``on_failure`` would otherwise read as ``oom``.
+
+        With ``held`` the process is bwrap, which waits for ``held.started`` before it
+        becomes the CLI. One that never did is the failure right after a cancel.
 
         A harness run can hold more than one turn, each opened by its own
         ``system/init`` and closed by its own ``result``: a note that arrives
@@ -2276,6 +2346,9 @@ class ClaudeCodeBrain:
         # they spawn in the daemon's own leaf forever (ISSUE-285). `preexec_fn`
         # is None on any deployment with no delegated subtree, which is the
         # spawn this path has always done.
+        #
+        # Wait for the process on this same thread. bwrap's `--die-with-parent`
+        # is about the thread that started it: when that ends, the CLI is killed.
         with task_cgroup.placement(req.task_cgroup) as place_in_cgroup:
             process = subprocess.Popen(
                 cmd,
@@ -2294,6 +2367,10 @@ class ClaudeCodeBrain:
                 start_new_session=True,
                 preexec_fn=place_in_cgroup,
             )
+
+        # Before anything slow: the CLI does not start until this is known.
+        if held is not None:
+            held.started(process.pid)
 
         # The child cannot report a failed placement, so the parent reads the
         # membership back. Only when placement actually engaged: where it did
@@ -2586,6 +2663,7 @@ class ClaudeCodeBrain:
         if harness is None:
             report_child_reaped(req.on_pid)
 
+        returncode = _cli_returncode(process.returncode, held is not None)
         actions_json = json.dumps(actions_descriptions) if actions_descriptions else None
         trace_json = json.dumps(execution_trace) if execution_trace else None
 
@@ -2606,6 +2684,12 @@ class ClaudeCodeBrain:
                 execution_trace=trace_json,
                 stop_reason="cancelled",
                 partial_text=last_text or None,
+            )
+
+        namespace_failure = _namespace_failure(held, returncode, "".join(stderr_lines))
+        if namespace_failure is not None:
+            return BrainResult(
+                success=False, result_text=namespace_failure, stop_reason="error",
             )
 
         if harness is not None and harness.handle.failure is not None:
@@ -2647,7 +2731,7 @@ class ClaudeCodeBrain:
         # from outside, so whatever it had (or hadn't) written to stdout says
         # nothing about why. The trace rides along — the tools that ran before
         # the kill are the only diagnostic left (ISSUE-183/191).
-        signal_death = _signal_result(process.returncode, trace_json)
+        signal_death = _signal_result(returncode, trace_json)
         if signal_death is not None:
             logger.warning(
                 "claude subprocess died on a signal: %s (stdout_lines=%d)",
@@ -2666,7 +2750,7 @@ class ClaudeCodeBrain:
             # the outcome of a turn that never finished.
             failure_text = stderr_output or (
                 f"The Claude Code CLI ended a follow-up turn with no result "
-                f"(rc={process.returncode})"
+                f"(rc={returncode})"
             )
             return BrainResult(
                 success=False,
@@ -2726,7 +2810,7 @@ class ClaudeCodeBrain:
 
         if req.result_file and req.result_file.exists():
             output = req.result_file.read_text(encoding="utf-8")
-            if process.returncode == 0:
+            if returncode == 0:
                 reclassified = _success_frame_stop_reason(output)
                 if reclassified:
                     return BrainResult(
@@ -2756,7 +2840,7 @@ class ClaudeCodeBrain:
 
         logger.warning(
             "No ResultEvent parsed from stream-json (rc=%s, stderr=%s, stdout_lines=%d)",
-            process.returncode,
+            returncode,
             stderr_output[:200] if stderr_output else "(empty)",
             stdout_line_count,
         )
@@ -2770,12 +2854,12 @@ class ClaudeCodeBrain:
         if stdout_line_count:
             return BrainResult(
                 success=False,
-                result_text=f"Stream parsing failed (rc={process.returncode}, {stdout_line_count} lines)",
+                result_text=f"Stream parsing failed (rc={returncode}, {stdout_line_count} lines)",
                 execution_trace=trace_json,
                 stop_reason="error",
             )
         return BrainResult(
             success=False,
-            result_text=f"Claude Code produced no output (rc={process.returncode})",
+            result_text=f"Claude Code produced no output (rc={returncode})",
             stop_reason="error",
         )

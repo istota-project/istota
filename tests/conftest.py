@@ -73,6 +73,7 @@ for _name, _value in SUITE_ENV_DEFAULTS.items():
 from istota import db
 from istota import logging_setup
 from istota.config import Config, UserConfig
+from istota.sandbox import cli_proxy
 
 
 def _use_the_suites_environment(monkeypatch) -> None:
@@ -334,6 +335,23 @@ def _no_real_model_cli(request, _refusing_claude_dir):
     See `tests/support/model_cli.py`."""
     with model_cli.no_real_claude(request.node, _refusing_claude_dir):
         yield
+
+
+_real_namespace_wanted = cli_proxy.namespace_wanted
+
+
+@pytest.fixture(autouse=True)
+def _no_cli_namespace(monkeypatch):
+    """On Linux the CLI brain would put its command behind bwrap, and about ninety
+    tests patch the spawn and read that command. The image and smoke tiers run the
+    shipped code, which this does not touch."""
+    monkeypatch.setattr(cli_proxy, "namespace_wanted", lambda block: False)
+
+
+@pytest.fixture
+def cli_namespace(_no_cli_namespace, monkeypatch):
+    """The real decision, for a test of the CLI's network namespace."""
+    monkeypatch.setattr(cli_proxy, "namespace_wanted", _real_namespace_wanted)
 
 
 @pytest.fixture(autouse=True)

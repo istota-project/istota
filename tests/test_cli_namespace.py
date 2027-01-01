@@ -15,40 +15,46 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
 
 from istota import executor
-from istota.sandbox import cli_proxy, network_proxy, shell_exec
+from istota.brain import claude_code
+from istota.brain._types import BrainRequest
+from istota.brain.claude_code import ClaudeCodeBrain
+from istota.sandbox import cli_proxy, network_proxy
 from istota.sandbox.cli_proxy import held_to_endpoint
+from tests.support.cli_namespace import stand_in_for_bwrap
 
 _TIMEOUT = 30
 OTHER_HOST = "telemetry.example:443"
 MODULE = [sys.executable, "-I", "-m", "istota.sandbox.cli_launcher"]
 
 #: Stands for the CLI: asks the proxy it was told of for a host that is not the endpoint.
-ASKS = f"""#!{sys.executable}
-import os, socket, sys
+ASK = f"""#!{sys.executable}
+import json, os, socket, sys
 from urllib.parse import urlsplit
 own = urlsplit(os.environ["https_proxy"])
-with socket.create_connection((own.hostname, own.port), timeout=10) as sock:
-    sock.sendall(b"CONNECT {OTHER_HOST} HTTP/1.1\\r\\n\\r\\n")
-    print(os.getpid(), sys.argv[1:], sock.recv(4096).split(b"\\r\\n")[0].decode(), flush=True)
-    sys.stdin.read()
+sock = socket.create_connection((own.hostname, own.port), timeout=10)
+sock.sendall(b"CONNECT {OTHER_HOST} HTTP/1.1\\r\\n\\r\\n")
+said = sock.recv(4096).split(b"\\r\\n")[0].decode()
+"""
+ASKS = ASK + """
+print(os.getpid(), sys.argv[1:], said, flush=True)
+sys.stdin.read()
+"""
+#: The same, as an answer the brain reads.
+ANSWERS = ASK + """
+print(json.dumps({"type": "result", "subtype": "success", "result": f"{said} on {own.port}"}))
 """
 
 
 @pytest.fixture(autouse=True)
-def no_bwrap(monkeypatch):
-    """A port that is free here, and answers for what only a Linux host could say."""
-    with socket.create_server(("127.0.0.1", 0)) as free:
-        monkeypatch.setattr(cli_proxy, "CLI_PROXY_PORT", free.getsockname()[1])
-    monkeypatch.setattr(cli_proxy, "_has_own_network", lambda pid: True)
+def no_bwrap(monkeypatch, tmp_path):
     monkeypatch.setattr(cli_proxy, "PEER_REGISTRATION_GRACE_SECONDS", 0.2)
-    monkeypatch.setattr(cli_proxy, "_logged", set())
-    monkeypatch.setattr(shell_exec, "on_daemon_path", lambda name: f"/opt/{name}")
-    monkeypatch.setattr(executor, "_bwrap_requires_unshare_user", lambda: False)
+    return stand_in_for_bwrap(monkeypatch, tmp_path)
 
 
 @pytest.fixture
@@ -121,12 +127,12 @@ def _sockets_left():
 
 class TestWhatIsStarted:
     @pytest.mark.parametrize("flag", [False, True])
-    def test_the_network_is_unshared_and_nothing_else(self, program, tmp_path, monkeypatch, flag):
+    def test_the_network_is_unshared_and_nothing_else(self, program, tmp_path, monkeypatch, no_bwrap, flag):
         monkeypatch.setattr(executor, "_bwrap_requires_unshare_user", lambda: flag)
         env = program()
         with _hold(env, tmp_path) as held:
             assert held.argv == [
-                "/opt/bwrap", *(["--unshare-user"] if flag else []), "--unshare-net",
+                str(no_bwrap), *(["--unshare-user"] if flag else []), "--unshare-net",
                 "--dev-bind", "/", "/", "--die-with-parent", "--chdir", str(tmp_path), "--",
                 *MODULE, _socket_path(held), str(cli_proxy.CLI_PROXY_PORT), "--",
                 str(tmp_path / "bin" / "claude"), "-p", "hi"]
@@ -220,7 +226,8 @@ class TestWhatIsRefused:
         monkeypatch.setattr(cli_proxy, "_has_own_network", lambda pid: False)
         with _hold(program(), tmp_path) as held:
             self._refused(held, launch)
-            assert "network of its own" in held.problem()
+            # The launcher's own line says only that nobody took its listener.
+            assert "network of its own" in held.problem("istota cli launcher: no")
 
     @pytest.mark.parametrize("kind", [
         "nothing", "two", "a file", "udp", "every address",
@@ -284,7 +291,9 @@ class TestWhatIsRefused:
         with _hold(program(), tmp_path) as held:
             assert held.problem() is None
             held.started(os.getpid())
-            assert held.problem() is not None
+            assert held.problem() == "its launcher handed over no listener"
+            # Then the process itself is the one that knows.
+            assert held.problem("\nbwrap: no permission\nmore\n") == "bwrap: no permission"
 
 
 class TestTheLauncherAlone:
@@ -301,3 +310,98 @@ class TestTheLauncherAlone:
         with _hold(program("#!/nowhere/interpreter\n"), tmp_path) as held:
             _, err = launch(held).communicate(timeout=_TIMEOUT)
         assert err.startswith("istota cli launcher: cannot run ")
+
+
+class TestWhenItGetsOne:
+    @pytest.fixture(autouse=True)
+    def _the_real_decision(self, cli_namespace):
+        pass
+
+    @pytest.mark.parametrize("block", [
+        None, SimpleNamespace(boundary={}), SimpleNamespace(boundary={"sandbox": True, "network": True})])
+    def test_wherever_bwrap_can_make_it(self, block):
+        assert cli_proxy.namespace_wanted(block) is True
+
+    @pytest.mark.parametrize("name, setting", [
+        ("sandbox", "sandbox_enabled"), ("network", "[security.network]")])
+    def test_not_where_the_operator_turned_it_off(self, name, setting, caplog):
+        caplog.set_level(logging.INFO)
+        block = SimpleNamespace(boundary={"sandbox": True, "network": True, name: False})
+        for _ in range(2):
+            assert cli_proxy.namespace_wanted(block) is False
+        said = [r for r in caplog.records if setting in r.getMessage()]
+        assert [r.levelno for r in said] == [logging.INFO]
+
+    @pytest.mark.parametrize("platform, level", [("linux", logging.WARNING), ("darwin", logging.INFO)])
+    def test_not_where_bwrap_cannot(self, platform, level, monkeypatch, caplog):
+        caplog.set_level(logging.INFO)
+        monkeypatch.setattr(executor, "_bwrap_available", lambda: False)
+        monkeypatch.setattr(cli_proxy.sys, "platform", platform)
+        for _ in range(2):
+            assert cli_proxy.namespace_wanted(None) is False
+        said = [r for r in caplog.records if "model endpoint" in r.getMessage()]
+        assert [r.levelno for r in said] == [level]
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "simple"])
+class TestThroughTheBrain:
+    """Both places that start a process, for a call without tools. The run with tools is
+    in `test_claude_code_harness.py`."""
+
+    @pytest.fixture(autouse=True)
+    def _with_a_namespace(self, cli_namespace, monkeypatch):
+        monkeypatch.setattr(claude_code, "_LOGGED_NAMESPACE_FAILURES", set())
+
+    def _run(self, env, tmp_path, streaming, **kwargs):
+        return ClaudeCodeBrain().execute(BrainRequest(**{
+            "prompt": "hi", "allowed_tools": [], "cwd": tmp_path, "env": env,
+            "timeout_seconds": _TIMEOUT, "model": "claude-x", "streaming": streaming, **kwargs}))
+
+    def test_it_is_registered_first_and_runs_behind_its_proxy(
+            self, program, tmp_path, monkeypatch, streaming):
+        calls = []
+        started = cli_proxy._Handover.started
+
+        def registered(handover, pid):
+            calls.append(("registered", pid))
+            started(handover, pid)
+
+        monkeypatch.setattr(cli_proxy._Handover, "started", registered)
+        result = self._run(program(ANSWERS), tmp_path, streaming,
+                           on_pid=lambda pid: calls.append(("on_pid", pid)))
+        assert result.success, result.result_text
+        assert result.result_text == f"HTTP/1.1 403 Forbidden on {cli_proxy.CLI_PROXY_PORT}"
+        pid = calls[0][1]
+        assert calls == [("registered", pid), ("on_pid", pid), ("on_pid", 0)]
+
+    def test_nobody_has_to_ask_for_the_pid(self, program, tmp_path, streaming):
+        result = self._run(program(ANSWERS), tmp_path, streaming)
+        assert result.result_text.endswith(f" on {cli_proxy.CLI_PROXY_PORT}"), result.result_text
+
+    def test_a_refused_handover_is_the_failure_and_is_logged_once(
+            self, program, tmp_path, monkeypatch, caplog, streaming):
+        monkeypatch.setattr(cli_proxy, "_has_own_network", lambda pid: False)
+        ran = tmp_path / "ran"
+        env = program(f"#!/bin/sh\ntouch {ran}\n")
+        for _ in range(2):
+            result = self._run(env, tmp_path, streaming)
+            assert (result.success, result.stop_reason) == (False, "error")
+            assert result.result_text == (
+                "The Claude Code CLI's network namespace could not be set up: "
+                "it has no network of its own")
+        assert not ran.exists()
+        assert [r.levelname for r in caplog.records if r.name == claude_code.logger.name] == ["ERROR"]
+        result = self._run(env, tmp_path, streaming, cancel_check=lambda: True)
+        assert result.stop_reason == "cancelled"
+
+    @pytest.mark.parametrize("does, seconds, reason", [
+        ("exec sleep 60", 0.3, "timeout"), ("kill -TERM $$", _TIMEOUT, "terminated")])
+    def test_one_ended_from_outside_before_the_handover_reads_as_that(
+            self, program, tmp_path, monkeypatch, streaming, does, seconds, reason):
+        stand_in_for_bwrap(monkeypatch, tmp_path, f"#!/bin/sh\n{does}\n")
+        result = self._run(program(), tmp_path, streaming, timeout_seconds=seconds)
+        assert result.stop_reason == reason, result.result_text
+
+    def test_a_cli_that_is_not_installed_reads_as_before(self, tmp_path, streaming):
+        result = self._run({"PATH": str(tmp_path)}, tmp_path, streaming)
+        assert result.stop_reason == "not_found"
