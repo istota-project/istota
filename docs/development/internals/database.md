@@ -176,7 +176,7 @@ See [wallet](../../reference/wallet.md), [Security](security.md) and [Network ac
 | `message_relays` | Relay questions between users: asker, recipient, destination surface, question, state, the answer and its return to the asker |
 | `relay_blocks` | A recipient's block on one asker. Asking is open by default between users of one installation |
 | `relay_reply_candidates` | A recipient's early reply quoting a relay question still being sent, held until ingest can match it |
-| `whatsapp_skill_requests` | Durable WhatsApp skill requests and relays awaiting approval or delivery: kind, recipient, previews and their digests, state |
+| `whatsapp_skill_requests` | Durable WhatsApp skill requests and relays awaiting approval or delivery: kind, recipient, previews and their digests, state. A held web address is the kind `outbound_url`, whose text is cleared once its task has ended |
 | `location_share_grants` | Consent for a location share into a room: precision, duration, audience, state. Metadata only; observations stay in the owner's `location.db` |
 | `location_share_cards` | One map card per share result: the projected observation and its map image, never a raw ping |
 | `shared_sources` | Things shared with Istota over open protocols: an ICS feed or an Open Cloud Mesh folder share. The bearer secret is never here |
@@ -259,7 +259,7 @@ The `task_usage_models` foreign key is there for the reader only. Istota never s
 
 | Table | Purpose |
 |---|---|
-| `task_traffic` | Where a task sent something: one row per task, path and destination, with counts and byte totals that every attempt adds to. The byte columns are NULL where the path cannot count, never 0. A destination of `*` stands for more than one, and `note` says why: `cut` past 200 destinations, `incomplete` when the record has gaps |
+| `task_traffic` | Where a task sent something: one row per task, path and destination, with counts and byte totals that every attempt adds to. `would_stop` counts addresses that failed a check, and `held`, `stopped` and `cleared` what became of them where addresses are held. The byte columns are NULL where the path cannot count, never 0. A destination of `*` stands for more than one, and `note` says why: `cut` past 200 destinations, `incomplete` when the record has gaps |
 | `traffic_findings` | What a fixed rule found in those rows, with the numbers it looked at, and whether an admin closed it as expected or real. An open one with a `closed_at` was closed as real and happened again |
 | `traffic_evidence` | A transcript that a finding keeps: the task, the attempt, the brain, and the name and size of the copy in `traffic-evidence/<user>/` beside the database. Written and deleted by `outbound/evidence.py`. Backups hold the row and not the file, and the clean-up deletes a row that has none |
 | `traffic_reviews` | A [scheduled review](egress.md#the-record-of-traffic) of the other two: its period, the figures that code computed, the model's comments by finding, and how many entries of its answer did not count. Written as `failed` before the model is asked. With no `failure` such a row is still running, or its process died |

@@ -216,7 +216,7 @@ portable  = true
 - A target for `anthropic` that is neither an alias nor a Claude model id gets a warning. Other targets are sent as written.
 - `[models.roles]` is the old name of this table and is no longer read. Efforts in the name, such as `opus-high`, are no longer read either.
 
-`classifier` is the default of `[speech_gate] model`, `[conversation] selection_model`, `[money] classifier_model`, `[scheduler] confirmation_model`, `[email] draft_reply_model` and `[i18n] check_model`. `general` is the default of the sleep cycles.
+`classifier` is the default of `[speech_gate] model`, `[conversation] selection_model`, `[money] classifier_model`, `[scheduler] confirmation_model`, `[email] draft_reply_model`, `[security.outbound] url_classifier_model` and `[i18n] check_model`. `general` is the default of the sleep cycles and of `[traffic] review_model`.
 
 ## `[models.overrides]`
 

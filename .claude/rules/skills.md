@@ -261,7 +261,7 @@ Feeds and money facades emit `{"status":"error","error":"…"}` via `_output()` 
 
 ## Outbound lookups
 
-A bundled command asks the task's outbound checkpoint (sandbox.md) at each name lookup, through an audit hook `istota/skills/__init__.py` installs, so a new skill needs nothing of its own. A command that also knows the URL, the recipient or typed text goes through the seam that asks for it: `browser.admission.browser_request`, `mail.send.deliver`. **A command that gives somebody something (a share, a post, an invitation, a public page) calls `outbound.recipients.ask` before it does**, since the lookup names only the server. Four things to keep:
+A bundled command asks the task's outbound checkpoint (sandbox.md) at each name lookup, through an audit hook `istota/skills/__init__.py` installs, so a new skill needs nothing of its own. A command that also knows the URL, the recipient or typed text goes through the seam that asks for it: `browser.admission.browser_request`, `mail.send.deliver`. The first can be answered `outbound_held` or `outbound_refused`, which the command reports as its reason. **A command that gives somebody something (a share, a post, an invitation, a public page) calls `outbound.recipients.ask` before it does**, since the lookup names only the server. Four things to keep:
 
 - After a refusal, `skills/_cli.py` puts `reason: "outbound_refused"` in every error envelope, over the command's own reason. A command that prints its own envelope has it in the message only.
 - `browse` reports the text and the links of the page it read (`done(given_text=, given_urls=)`). Without that its words come back as a Bash result and count as private.

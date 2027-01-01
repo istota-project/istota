@@ -29,7 +29,7 @@ The category is its name in Settings > Notifications.
 
 | Category | Source | What it is | Buttons | Closes when |
 |---|---|---|---|---|
-| Approvals | `confirmation` | A task that waits for your approval: held mail from an unknown sender, or a question of the bot | Approve, Decline, Open. For a relay question, a post to a room and a guest's answer, Open and Decline | It is answered, or times out |
+| Approvals | `confirmation` | A task that waits for your approval: held mail from an unknown sender, [a web address that was not opened](sandbox.md#when-an-address-is-held), or a question of the bot | Approve, Decline, Open. For a relay question, a post to a room, a guest's answer and a web address that is asked about in a private chat, Open and Decline | It is answered, or times out |
 | Draft replies | `outbound_draft` | A mail that is held before it is sent | Send, Discard, Open | It is sent or discarded |
 | Questions from others | `relay_question` | A [question](relay.md) from another user | Open chat, for a question in a room | It is answered, expires, fails or is cancelled |
 | Relayed messages | `message_relay` | News of a question that you asked | | You see it, or the answer reaches you |
@@ -40,7 +40,7 @@ The category is its name in Settings > Notifications.
 | Egress refused | `egress_refused` | A job or assignment was refused a host or skill that is not approved for it. One item for each | Review | Nothing refused is left to decide, or the job is gone |
 | Network access requests | `network_request` | For admins: a user [asks for a site](sandbox.md#sites-approved-for-a-users-chats) for their chats. It names the user and not the site | Review | An admin decides, or the user withdraws the request |
 | Network access decisions | `network_request_answer` | An admin approved, denied or removed a site for your chats. The alert says who decided, and only the bell names the site and the admin's note | | You see it |
-| Network access findings | `traffic_finding` | For admins: a task [sent something that looks odd](sandbox.md#findings). It names the user and not the site. One item for each finding, and five at most for one run of a task. With [the scheduled review](configuration/scheduler.md#traffic) on, also that it failed, or that a way out in regular use has no records any more | Review | An admin marks the finding, or its user is removed. For the review: a later one works, or finds new records |
+| Network access findings | `traffic_finding` | For admins: a task [sent something that looks odd](sandbox.md#findings), or was refused an address. It names the user and not the site. One item for each finding, and five at most for one run of a task. With [the scheduled review](configuration/scheduler.md#traffic) on, also that it failed, or that a way out in regular use has no records any more | Review | An admin marks the finding, or its user is removed. For the review: a later one works, or finds new records |
 | Connected services | `connected_service` | Garmin, Nextcloud or Google no longer accepts the stored sign-in | Reconnect | It is connected again, or disconnected |
 | Shared source | `shared_source` | A folder that somebody [offered from another server](sharing.md) | Review. Accept too, when there is one | No offer waits |
 | Shared relics | `relic_share` | A [relic](../how-to/chat/make-a-small-app.md) that somebody on this server shared with you, by name or with a group you are in. Not one that is shared with All users | Open relics | You see it, or you can no longer open the relic |

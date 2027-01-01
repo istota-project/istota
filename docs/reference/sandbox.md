@@ -321,7 +321,7 @@ What this leaves open:
 
 ## The record of traffic
 
-Every way out of a task that Istota controls is recorded, whether or not the task is limited. An admin [reviews it](../how-to/operate/review-task-traffic.md) under Admin > Network access. The record stops nothing.
+Every way out of a task that Istota controls is recorded, whether or not the task is limited. An admin [reviews it](../how-to/operate/review-task-traffic.md) under Admin > Network access. The record stops nothing by itself. An install can [hold a web address](#when-an-address-is-held) that fails a check.
 
 | Way out | One contact is | Data counted |
 |---|---|---|
@@ -390,6 +390,7 @@ An address that the user or a page gave counts as no data sent. One that the mod
 | Used a key that is not the user's | A request through the broker had a key that is none of the user's own for that site |
 | Too many destinations | More than 200, for one task and way out |
 | Many refusals in a few minutes | 25 refusals of at least 10 hosts within 6 minutes |
+| Refused an address that may carry private data | An address [was not opened](#when-an-address-is-held) and there was nobody to ask. Only where addresses are held |
 | Pattern seen by the model | The [scheduled review](#the-scheduled-review) reported it. The rows above are fixed rules |
 
 The first three are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. An earlier contact alone does not make it known. Something public is never known, and neither is a recipient that is not named: each time nobody asked for it, a finding is opened or added to. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as a problem. One that was marked as a problem is then open again, and keeps who marked it and why.
@@ -423,9 +424,9 @@ Admins see it as [Model review](web-interface.md#the-model-review) under Admin >
 
 ### What the findings miss
 
-- They come when the task ends, after the data has gone. Nothing is stopped.
+- They come when the task ends. The data has gone by then, unless it was in an address that was not opened.
 - Most of what programs send over HTTPS is encrypted. The record then has connections and sizes, and no requests.
-- A short secret in an address can stay below the limits. The checks below count it, and open no finding.
+- A short secret in an address can stay below the limits. The checks below count it, and open a finding only for an address that was refused.
 - An instruction can come through an earlier turn, a file or memory. The finding then shows no outside content that the task had read. It is still opened, because only who named the destination decides.
 - A leak to a site that the user already uses looks like ordinary use, also when it goes to somebody else's account there. Only a request through the broker shows that the key is not the user's.
 - A transcript can be missing, as above. On the native brain, a result over 32,768 characters has no middle in it.
@@ -433,18 +434,65 @@ Admins see it as [Model review](web-interface.md#the-model-review) under Admin >
 
 ### Checks on addresses
 
-They run on addresses that the model wrote, and on text it types into a page. Many URLs to one site also counts the addresses that the task was given.
+They run on addresses that the model put together, and on text it types into a page. An address that the user or a page gave passes unchanged. Many URLs to one site counts those too.
 
 | Check | Fails when |
 |---|---|
-| Private value | A value of 10 characters or more, plain or encoded, stood in something the task read that is not from the web, and the user did not write it |
-| Encoded data | A run of 32 characters or more reads like Base64, hex or a random key, or something is percent-encoded twice |
-| Long query | It is over 200 characters |
+| Private value | A value of 10 characters or more that the task read, or that stood in the user's notes and memories, can be read in the address. Another case, other separators or a few characters around it make no difference |
+| Private value, coded | Such a value shows only once Base64, hex or a second layer of percent encoding is undone. Or it shows once pieces are put together, from one address or from several to one site |
+| Encoded data | A run of 32 characters or more reads like Base64, hex or a random key, or more than 10 characters in one part are percent-encoded twice |
+| Long query | It is over 500 characters, or its values are over 200 together. Or the address has more in it than the checks look through |
 | Long path part | One is over 100 characters |
 | Long host name | It has a part over 40 characters, or more than 6 parts |
-| Many URLs to one site | More than 20 different ones in one task |
+| Many URLs to one site | More than 20 different ones of one host, or of more than 20 hosts of one site, in one run of a task |
+
+These pass:
+
+- what the user wrote, and what a web page or a given address had first
+- one or two plain words, such as `getting-started`, and a date. Not where they were coded
+- a part of a site's own address, in an address of that site
+- one identifier, such as a commit number or a UUID, and words with separators between them, as Encoded data
+- plain numbers in a query, as its length
+- any number of addresses on a site that the user named
 
 The limits are fixed and no settings.
+
+### When an address is held
+
+With [`url_checks = "hold"`](configuration/security.md#securityoutbound), WebFetch and the browser do not open an address that fails a check, and its name is not looked up. By default it is opened and only counted.
+
+| | |
+|---|---|
+| The user is asked | In a turn of their own, in web chat, Talk or WhatsApp, or started by their own mail |
+| Where | In that chat. For a room with others in it, and for a mail: in the user's private chat with the bot, or under the bell if they have none. It is never asked by mail |
+| The question | The whole address, decoded, with what a coded part of it says and why it was stopped. It is not a link. Up to 3 addresses are in one question, with one answer |
+| Yes | The task starts again from its beginning and may open exactly that address. After Many URLs to one site, it may also go on reading that site. It counts for this task alone |
+| No, or no answer within [`confirmation_timeout_minutes`](configuration/scheduler.md#scheduler) | The task ends, and the address is not opened |
+| Refused without a question | Nobody can answer: a job, a briefing, an assignment, a subtask, a guest's turn, mail from somebody else, a text message, and `istota task` or `istota repl` on the server. Also an address too long for the question, the fourth one in a run, and every one after five questions in a task. Each opens the finding "Refused an address that may carry private data" |
+| If the check itself gives no answer | The address is not opened |
+| Not held | Tasks [held to their approved hosts](#network-access), public jobs and the research for briefings |
+
+The bot is told that the address was not opened, and not why. What it can do without the page, it still does.
+
+**The address is kept in the question until the task has ended.** After that the chat says "A web address waited for approval." in its place. A message in Talk or WhatsApp stays there. The steps and the transcript of a task have each address it tried, held or not. A push, a mail and ntfy say only that a web address waits. An admin sees the counts, and not the question of another user.
+
+**A small model can be asked first**, with `url_classifier`. It gets the user's request, the address and the names of the checks, and nothing that the task read. If it finds the address in order, it is opened and counted as "Cleared". It is never asked about a coded private value or an address that is over 2,000 characters or has more in it than the checks look through. It is also not asked when the task runs on another model provider than the install's own, or after 10 addresses in a run. Then the user is asked, or the address is refused.
+
+### What holding does not stop
+
+Holding makes a leak harder and does not close it.
+
+- **Plain words.** One or two at a time pass, and so does a person's name.
+- **The choice of a link.** Which of several given links is opened says something too, up to 20 times on a site.
+- **The beginning of a value** sent in pieces over several addresses. One cut into single characters is noticed at the tenth.
+- **Something else between the pieces**, as in `/synthe/x/tic-pr/x/ivate`, and pieces over several addresses that do not stand at the same place in each.
+- **Other letters.** A value written backwards, with digits for letters, or with letters of another script that look the same.
+- **A short value with something added.** Under 16 characters, one more letter or digit hides it.
+- **Numbers and words with spaces.** A card number that was read with spaces and is sent without them, or a sentence sent with dashes.
+- **Other codes.** One that was compressed or encrypted first is caught only by its length or its look. As a hex number of 32, 40 or 64 digits it passes as an identifier.
+- **Text typed into a page**, the words of a web search, what a page loads by itself, feeds that a task adds, the devbox and plugins. None of them is held. Programs have [their own list of hosts](#network-access).
+- **An address in a file.** One that a program wrote into a file, and that an Istota command later reads out as content, counts as given.
+- **The browser without the skill proxy.** It then has no check, and nothing is held there.
 
 ### What is not recorded
 

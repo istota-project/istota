@@ -95,14 +95,14 @@ browse = 90
 
 ## `[security.outbound]`
 
-What happens to a web address that a task put together itself and that [fails a check](../sandbox.md#the-record-of-traffic). It applies to what the WebFetch tool and the browser open. A restart makes a change take effect.
+What happens to a web address that a task put together itself and that [fails a check](../sandbox.md#checks-on-addresses). It applies to what the WebFetch tool and the browser open. A restart makes a change take effect. Read [the counts of your install](../../how-to/operate/review-task-traffic.md#turn-on-holding) before you set `hold`.
 
 | Setting | Default | Description |
 |---|---|---|
-| `url_checks` | `"record"` | `record` counts the address and opens it. `hold` does not open it. A value that is neither is read as `hold`, with a warning |
-| `url_classifier` | `false` | With `hold`, let a small model clear an address. An address with a private value in coded form is never cleared |
+| `url_checks` | `"record"` | `record` counts the address and opens it. `hold` asks the user first, or [refuses it](../sandbox.md#when-an-address-is-held) when nobody can be asked. A value that is neither is read as `hold`, with a warning |
+| `url_classifier` | `false` | With `hold`, ask a small model before the user. It can clear an address, except one with a private value in coded form. What the user asked for and the address go to the model provider |
 | `url_classifier_model` | `"classifier"` | The model that is asked |
-| `url_classifier_timeout_seconds` | `15.0` | How long to wait for its answer. At least 1 |
+| `url_classifier_timeout_seconds` | `15.0` | How long to wait for its answer. At least 1. No answer clears nothing |
 
 A task held to its approved hosts, a public job and the research for a briefing are not checked this way.
 

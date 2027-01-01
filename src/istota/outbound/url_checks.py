@@ -1,7 +1,8 @@
 """The fixed checks on what a model puts into a URL, or types into a page.
 
-Pure functions, and nothing is refused: a name in `failed`'s answer is a count on the
-row. The limits are first guesses, to be set from two weeks of those counts.
+Pure functions that refuse nothing: a name in `failed`'s answer is a count on the row, and
+`url_policy.py` may hold the URL for it. The limits are first guesses, to be set from two
+weeks of those counts.
 
 What is checked is a URL the model composed. `many_requests` is the exception: it
 counts a URL it was given too, since a page can offer one link per value.

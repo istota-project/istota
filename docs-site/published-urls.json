@@ -774,7 +774,8 @@
     "what-this-does-not-protect-against",
     "read-next",
     "why-an-administrator-decides-for-your-chats",
-    "looking-afterwards"
+    "looking-afterwards",
+    "holding-an-address-before-it-is-opened"
   ],
   "/explanation/notifications/": [
     "the-list-and-the-message",
@@ -2060,7 +2061,8 @@
     "take-a-share-back",
     "try-another-limit",
     "turn-the-notifications-off",
-    "have-a-model-review-the-record"
+    "have-a-model-review-the-record",
+    "turn-on-holding"
   ],
   "/how-to/operate/review-translations/": [
     "offer-a-language",
@@ -2644,7 +2646,8 @@
     "securityskill_proxy_timeouts",
     "securitynetwork",
     "securitycredential_broker",
-    "used-by"
+    "used-by",
+    "securityoutbound"
   ],
   "/reference/connected-services/": [],
   "/reference/contacts/": [
