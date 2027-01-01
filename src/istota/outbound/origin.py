@@ -41,6 +41,7 @@ from istota.lib.text_match import says_name
 from istota.lib.untrusted import split_fences
 from istota.outbound import public_words
 from istota.outbound.recipients import PUBLIC, UNNAMED, named
+from istota.outbound.url_checks import VALUE_CHARS, Read, fold
 from istota.sandbox.net_guard import normal_host
 
 if TYPE_CHECKING:
@@ -245,7 +246,7 @@ class Origins:
         #: What the task read, as UTF-8 and the oldest first, and whether it was from the
         #: web. A page of the browser comes back as a command's result too, which alone
         #: would make every word of it private: see `first_on_page`.
-        self.texts: deque[tuple[bytes, bool]] = deque()
+        self.texts: deque[tuple[Read, bool]] = deque()
         self._kept_bytes = {True: 0, False: 0}
         self._user_names: set[str] = set()
         self._approved: frozenset[str] = frozenset()
@@ -448,7 +449,7 @@ class Origins:
         return [text for text, on_page in self.texts if not on_page]
 
     def _keep(self, text: str, *, on_page: bool = False) -> None:
-        self.texts.append((text.encode("utf-8", "surrogatepass")[-PRIVATE_BYTES:], on_page))
+        self.texts.append((Read(text.encode("utf-8", "surrogatepass")[-PRIVATE_BYTES:]), on_page))
         self._kept_bytes[on_page] += len(self.texts[-1][0])
         # Each kind drops its own oldest, or a long page would push out what is private.
         while self._kept_bytes[on_page] > PRIVATE_BYTES:
@@ -457,11 +458,15 @@ class Origins:
             del self.texts[at]
 
 
-def first_on_page(texts: Iterable[tuple[bytes, bool]], value: str) -> bool:
-    """Whether ``value`` stood on a page before a result had it. In that order, so that a
-    page repeating what was typed into it makes nothing public."""
-    wanted = value.encode("utf-8", "surrogatepass")
-    return next((on_page for text, on_page in texts if wanted in text), False)
+def first_on_page(texts: Iterable[tuple[Read, bool]], value: str) -> bool:
+    """Whether ``value`` stood on a page before a result had it, in any spelling unless it
+    is a short one. In that order, so that a page repeating what was typed into it makes
+    nothing public."""
+    wanted = fold(value)
+    if len(wanted) < VALUE_CHARS:
+        written = value.encode("utf-8", "surrogatepass")
+        return next((on_page for text, on_page in texts if written in text), False)
+    return next((on_page for text, on_page in texts if wanted in text.folded), False)
 
 
 def _host_of(url: str) -> str:

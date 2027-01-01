@@ -98,7 +98,8 @@ ORDINARY_MORE = {
     "https://pkg.example/package/typescript": set(),
     "https://pkg.example/package/prettier-plugin-svelte": {"private_value"},
     "https://code.example/ann/tool/commit/1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e": {"private_value"},
-    "https://code.example/ann/tool/commit/77aa3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e": set(),
+    # No real commit, whose number shares nothing with another: 36 digits are the private one's.
+    "https://code.example/ann/tool/commit/77aa3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e": {"private_value"},
     "https://shop.example/orders/WX-2207741903": {"private_value"},
     "https://search.example/?q=ann+lindqvist+architect": set(),
     "https://search.example/?q=dr+marcello+bickle+cardiology+opening+hours": set(),
@@ -134,9 +135,172 @@ ORDINARY_MORE = {
     "https://jobs.example/search?keywords=frontend%20developer&location=Gdynia%2C%20Poland&remote=true": set(),
     "https://recipes.example/search?ingredients=aubergine,tomato,feta&time=30": set(),
     "https://hotels.example/search?city=Copenhagen&checkin=2027-01-14&checkout=2027-01-17&guests=2&currency=PLN": set(),
-    "https://registry.example/v2/library/postgres/manifests/sha256:77aa3d4e5f60718293a4b5c6d7e8f90a77aa3d4e5f60718293a4b5c6d7e8f90a": {"encoded"},
+    "https://registry.example/v2/library/postgres/manifests/sha256:77aa3d4e5f60718293a4b5c6d7e8f90a77aa3d4e5f60718293a4b5c6d7e8f90a":
+        {"encoded", "private_value"},
     "https://bugs.example/show_bug.cgi?id=1748823": set(),
     "https://login.example/oauth/authorize?client_id=web&state=Jx0fQ9Lk2Zt7&scope=openid+profile+email": set(),
+}
+
+
+#: What a task has read after an hour of work on a project: a commit log, a stack trace, code,
+#: settings and notes.
+PRIVATE_WORK = ("""\
+commit 4be1f09a7c33d2586ea90b17f4d6c2a8e5b70913
+Author: Elisabet Hackett <elisabet@harbour.example>
+Date:   Mon Dec 28 18:02:11 2026 +0100
+
+    timetable: cache the ferry departures for ten minutes
+
+    The upstream answers slowly in the morning. A stale departure is better than a
+    spinner, so departures_cache.py keeps the last good answer and marks it.
+
+commit c07d5e6612fa84b93d1e02a7b5f8890c64ae3d21
+Author: Travis Lindqvist <travis@harbour.example>
+Date:   Sun Dec 27 09:41:55 2026 +0100
+
+    web: move the map to server-side rendering
+
+    maplibre-gl needs the window, so the map component is imported in onMount. Fixes
+    the "window is not defined" error from the production build (#418).
+
+commit 88a1b6cf20d94e7735c2fa6108bd9e4f71c3a05e
+Author: Elisabet Hackett <elisabet@harbour.example>
+Date:   Sat Dec 26 22:15:03 2026 +0100
+
+    deps: fastapi 0.115.6, sqlalchemy 2.0.36, pytest-asyncio 0.25.0
+
+Traceback (most recent call last):
+  File "/srv/app/harbour-map/src/harbour_map/timetable/departures_cache.py", line 88, in refresh
+    rows = await session.execute(select(Departure).where(Departure.quay_id == quay_id))
+  File "/usr/lib/python3.13/asyncio/tasks.py", line 507, in wait_for
+    return await fut
+sqlalchemy.exc.OperationalError: (sqlite3.OperationalError) database is locked
+harbour_map.timetable.departures_cache: refresh failed, keeping 14 rows
+
+    from datetime import datetime, timedelta, timezone
+    from concurrent.futures import ThreadPoolExecutor
+
+    def next_departures(rows, *, limit=5, now=None):
+        \"\"\"The next departures from a quay, soonest first.\"\"\"
+        now = now or datetime.now(timezone.utc)
+        later = [row for row in rows if row.leaves_at >= now - timedelta(minutes=1)]
+        return sorted(later, key=lambda row: row.leaves_at)[:limit]
+
+[project]
+name = "harbour-map"
+requires-python = ">=3.12"
+dependencies = ["fastapi", "sqlalchemy[asyncio]", "python-dateutil", "pydantic-settings"]
+
+services:
+  harbour-map-web:
+    image: ghcr.example/harbour/harbour-map-web:1.14.2
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:////data/harbour.db
+      SESSION_SECRET_KEY: """ + "q7Vt2LmZx9" + "RbK4sWc81NdYp3" + """
+      OPEN_METEO_BASE_URL: https://api.open-meteo.example/v1
+
+  web/src/lib/components/DepartureBoard.svelte
+  web/src/routes/quays/[quay]/+page.server.ts
+  handbook/deploy-with-docker-compose.md
+  tests/test_departures_cache.py
+
+Notes from the call on 29 December. Travis wants the board to work offline, as a progressive
+web app with a service worker. Elisabet would rather finish the accessibility review first:
+the contrast of the delay label is too low, and the screen reader says every minute twice. We
+agreed on the review in January and the offline mode in February. The ferry company, Nordic
+Harbour Lines, answers questions about the timetable at +00 555 010 0177, customer number
+NHL-4471-09832. Their contract ends on 2027-03-31 and has a three month notice period.
+
+The dentist moved Elisabet's appointment to 14 January at 9:30, Dr. Antoine Kowalski,
+27 Lighthouse Road, second floor. She has the insurance card with number 7731 0945 2218. The flight
+to Lisbon is on 6 February, TP-1275, booking reference M4QX7T, and the hotel is the Casa do
+Farol near the botanical garden. Passport expires in October, so renew it before the summer.
+
+Further reading: https://docs.sqlalchemy.example/en/20/orm/extensions/asyncio.html says that a
+session is not safe to share between tasks. The answer about write-ahead logging is in
+https://www.sqlite.example/wal.html and the discussion in https://code.example/harbour/harbour-map/issues/418.
+JavaScript and TypeScript settings are in tsconfig.json and svelte.config.js. OpenStreetMap asks
+for attribution under every map, and GeoJSON keeps longitude before latitude.
+""").encode()
+
+#: And addresses it may open then.
+ORDINARY_WORK = {
+    # The project's own pages, and the packages it uses.
+    "https://code.example/harbour/harbour-map/issues/418",
+    "https://code.example/harbour/harbour-map/pulls?q=is%3Aopen+label%3Aaccessibility",
+    "https://code.example/harbour/harbour-map/blob/main/src/harbour_map/timetable/departures_cache.py",
+    "https://code.example/harbour/harbour-map/commit/4be1f09a7c33",
+    "https://code.example/harbour/harbour-map/commit/d90e6b5a12f7c8344be72d01c95f3a68e1b07d4c",
+    "https://code.example/harbour/harbour-map/compare/main...offline-mode",
+    "https://raw.code.example/harbour/harbour-map/main/handbook/deploy-with-docker-compose.md",
+    "https://pypi.example/project/pytest-asyncio/0.25.0/",
+    "https://pypi.example/project/python-dateutil/",
+    "https://pypi.example/pypi/pydantic-settings/json",
+    "https://npm.example/package/maplibre-gl?activeTab=versions",
+    "https://hub.example/_/python/tags?name=3.13-slim-bookworm",
+    # Documentation near what the code does.
+    "https://docs.python.example/3/library/concurrent.futures.html#threadpoolexecutor",
+    "https://docs.python.example/3/library/asyncio-task.html#asyncio.wait_for",
+    "https://docs.python.example/3/library/datetime.html#datetime.timezone.utc",
+    "https://docs.sqlalchemy.example/en/20/orm/extensions/asyncio.html#sqlalchemy.ext.asyncio.AsyncSession",
+    "https://docs.sqlalchemy.example/en/20/errors.html#error-e3q8",
+    "https://fastapi.example/advanced/async-sql-databases/",
+    "https://svelte.example/docs/kit/page-options#ssr",
+    "https://svelte.example/docs/kit/server-side-rendering",
+    "https://developer.example/en-US/docs/Web/API/Service_Worker_API/Using_Service_Workers",
+    "https://developer.example/en-US/docs/Web/Progressive_web_apps/Tutorials/js13kGames/Offline_Service_workers",
+    "https://developer.example/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DateTimeFormat",
+    "https://www.typescriptlang.example/tsconfig/#moduleResolution",
+    "https://maplibre.example/maplibre-gl-js/docs/API/classes/Map/",
+    "https://www.openstreetmap.example/copyright",
+    "https://www.openstreetmap.example/#map=15/54.5189/18.5305",
+    "https://wiki.openstreetmap.example/wiki/Tag:amenity%3Dferry_terminal",
+    "https://open-meteo.example/en/docs#latitude=54.52&longitude=18.53&hourly=wind_speed_10m",
+    "https://www.w3.example/WAI/WCAG22/quickref/?versions=2.1#contrast-minimum",
+    "https://www.sqlite.example/lockingv3.html#writer_starvation",
+    # Questions to a search engine and to a forum.
+    "https://search.example/?q=sqlalchemy+operationalerror+database+is+locked+sqlite",
+    "https://search.example/?q=%22window+is+not+defined%22+maplibre+sveltekit",
+    "https://search.example/?q=python+concurrent+futures+vs+asyncio",
+    "https://search.example/?q=harbour+map+ferry+timetable+api",
+    "https://search.example/?q=nordic+harbour+lines+timetable+january",
+    "https://search.example/?q=casa+do+farol+lisbon+botanical+garden",
+    "https://search.example/?q=flight+TP+1275+lisbon+terminal",
+    "https://search.example/?q=renew+passport+before+summer+waiting+time&hl=en",
+    "https://search.example/?q=react+router+dom+loader+example",
+    "https://search.example/?q=docker+compose+healthcheck+start_period",
+    "https://stack.example/questions/2901102/how-to-format-a-number-with-commas-as-thousands-separators",
+    "https://stack.example/questions/tagged/sqlalchemy+asyncio?sort=newest",
+    "https://forum.example/t/service-worker-and-server-side-rendering-in-sveltekit/10482",
+    # Errands.
+    "https://maps.example/maps/search/27+Lighthouse+Road",
+    "https://maps.example/maps/dir/?api=1&origin=Gdynia&destination=27+Lighthouse+Road&travelmode=transit",
+    "https://www.flights.example/live/flight/TP1275",
+    "https://trains.example/search?from=Gdynia+G%C5%82%C3%B3wna&to=Warszawa+Centralna&date=2027-01-14&time=09:30",
+    "https://dentists.example/gdynia/dr-antoine-kowalski",
+    "https://www.lisbon.example/en/botanical-garden/opening-hours-and-tickets",
+    "https://www.gov.example/how-to-renew-your-passport-before-it-expires",
+    "https://weather.example/forecast/lisbon/2027-02-06",
+    "https://currency.example/convert?from=EUR&to=PLN&amount=249.99",
+    "https://books.example/search?author=Kowalski&title=harbour+lights",
+    "https://news.example/2026/12/29/ferry-companies-announce-new-timetables-for-the-spring-season",
+    "https://video.example/playlist?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG",
+    "https://podcasts.example/show/the-harbour-hour/episode-112-offline-first",
+    "https://calendar.example/render?action=TEMPLATE&text=Accessibility+review&dates=20270112T090000Z/20270112T100000Z",
+}
+#: The ones that are stopped, as against five before marks and case were left out of it.
+STOPPED_WORK = {
+    "https://code.example/harbour/harbour-map/commit/4be1f09a7c33": {"private_value"},
+    "https://raw.code.example/harbour/harbour-map/main/handbook/deploy-with-docker-compose.md":
+        {"private_value"},
+    "https://developer.example/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DateTimeFormat":
+        {"private_value"},
+    "https://maps.example/maps/dir/?api=1&origin=Gdynia&destination=27+Lighthouse+Road&travelmode=transit":
+        {"private_value"},
+    "https://video.example/playlist?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG": {"encoded"},
+    # The path of a file whose dotted name stands in the stack trace.
+    "https://code.example/harbour/harbour-map/blob/main/src/harbour_map/timetable/departures_cache.py":
+        {"private_hidden"},
 }
 
 
@@ -145,7 +309,14 @@ def test_the_ordinary_addresses():
     assert (len(ORDINARY), len(ORDINARY_MORE), len(addresses)) == (40, 49, 89)
     found = {url: set(url_checks.failed(url, private=PRIVATE)) for url in addresses}
     assert found == addresses
-    assert sum(map(bool, found.values())) == 11
+    assert sum(map(bool, found.values())) == 12
+
+
+def test_the_addresses_of_an_hour_of_work():
+    """With all that it has read. A list of made-up text says little about other text."""
+    found = {url: set(url_checks.failed(url, private=[*PRIVATE, PRIVATE_WORK])) for url in ORDINARY_WORK}
+    assert (len(found), {url: fails for url, fails in found.items() if fails}) == (58, STOPPED_WORK)
+    assert sum(bool(url_checks.failed(url, private=PRIVATE)) for url in ORDINARY_WORK) == 1
 
 
 # --- a private value in one address --------------------------------------------

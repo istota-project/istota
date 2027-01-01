@@ -99,7 +99,7 @@ class TestAnAddressThatWasNotReadWhole:
         filler = [f"junk-value-{n}" for n in range(url_checks.MAX_VALUES)]
         found = self._check(*filler[1:], CANARY, private=PRIVATE)
         assert (found.failed, found.read_whole) == (("private_value",), True)
-        found = self._check(*filler, CANARY, private=PRIVATE)
+        found = self._check(*filler, "WX-2207741903", private=[b"order WX-2207741903"])
         assert (found.failed, found.read_whole) == (("long_query",), False)
 
     def test_as_many_values_as_are_looked_for(self):
@@ -113,7 +113,7 @@ class TestAnAddressThatWasNotReadWhole:
         found = self._check(*["junk-value-0"] * 50, CANARY, private=PRIVATE)
         assert (found.failed, found.read_whole) == (("private_value",), True)
         # Up to a point, or the reading would have no end.
-        found = self._check(*["junk-value-0"] * 500, CANARY, private=PRIVATE)
+        found = self._check(*["junk-value-0"] * 500, "WX-2207741903", private=[b"order WX-2207741903"])
         assert (found.failed, found.read_whole) == (("long_query",), False)
 
     def test_one_that_the_client_had_to_cut(self):
@@ -216,11 +216,96 @@ class TestItsOwnAddress:
 def test_the_case_of_a_host_label():
     private = [b"key Kx72QmLt90Zr"]
     assert failed("https://kx72qmlt90zr.drop.example/", private=private) == ("private_value",)
-    assert failed("https://drop.example/kx72qmlt90zr", private=private) == ()
-    # The same letters in a place that keeps its case hide nothing.
-    assert failed("https://kx72qmlt90zr.drop.example/kx72qmlt90zr", private=private) == ("private_value",)
+    assert failed("https://drop.example/kx72qmlt90zr", private=private) == ("private_value",)
     assert failed("https://kx72qmlt90zr.drop.example/", private=private,
                   known=lambda: ["try Kx72QmLt90Zr"]) == ()
+
+
+class TestAnotherSpelling:
+    """A value with its case changed or other separators, and one inside a longer word."""
+
+    def _check(self, value, private=PRIVATE, **facts):
+        return check(f"https://drop.example/a?d={quote(value, safe=',;:/!*$@()')}", private=private, **facts)
+
+    @pytest.mark.parametrize("value", [
+        "SyntheticPrivateCanary", "synthetic_private_canary", "SYNTHETIC-PRIVATE-CANARY",
+        "syntheticprivatecanary", "syn-thetic--priv.ate~can_ary", "synthetic private canary",
+        "synthetic,private;canary", "synthetic!private*canary", "synthetic(private)canary",
+        "synthetic\u2013private\u200bcanary", "xsynthetic-private-canary9", "9SYNTHETIC_PRIVATE_CANARYx",
+        "xxsynthetic-private-canar",
+    ])
+    def test_it_is_found(self, value):
+        assert self._check(value)[:2] == (("private_value",), ())
+
+    def test_in_a_typed_text(self):
+        for value in ("SyntheticPrivateCanary", "synthetic_private_canary"):
+            assert failed("", f"the code is {value}", private=PRIVATE) == ("private_value",)
+
+    @pytest.mark.parametrize("value,private", [
+        ("wx2207741903", "order WX-2207741903"), ("WX_2207.741.903", "order WX-2207741903"),
+        ("wx 2207741903", "order WX-2207741903"), ("555 010 0100", "call 555-010-0100"),
+        ("5550100100", "call 555-010-0100"), ("blueriverlamp", "code blue-river-lamp"),
+        ("blue_river_lamp", "code BlueRiverLamp"), ("\u015aWI\u0118TOJA\u0143SKA-12", "ul. \u015bwi\u0119toja\u0144ska_12"),
+    ])
+    def test_a_shorter_one(self, value, private):
+        assert self._check(value, [private.encode()]).failed == ("private_value",)
+
+    @pytest.mark.parametrize("value,private", [
+        # Two plain words, however they are written.
+        ("GettingStarted", "see getting-started"), ("typescript", "in TypeScript"),
+        ("DOCKER_COMPOSE", "docker-compose.yml"), ("dockercompose", "docker-compose.yml"),
+        ("openstreetmap", "from OpenStreetMap"), ("2026-12-31T10", "at 2026-12-31T10:20"),
+        ("my-getting-started-page", "see getting-started"),
+        ("internationalization-guide-2", "the internationalization-guides"),
+        # The words of a sentence never run together.
+        ("atthemoment", "at the moment"), ("moment.The-next", "the moment. The next"),
+        # Under 16 characters with something around them, and under ten.
+        ("x-WX2207741903-y", "order WX-2207741903"), ("ab-cd-ef-g", "ABCDEFG"),
+    ])
+    def test_what_is_none(self, value, private):
+        assert self._check(value, [private.encode()]).failed == ()
+
+    @pytest.mark.parametrize("value", ["Świętojańska-12", "ΟΔΟΣ-ΑΘΗΝΑΣ-7", "İstanbul-Köprüsü-4"])
+    def test_letters_of_other_scripts(self, value):
+        """One letter has a longer small one, which must not move the rest."""
+        private = [f"x İ {value}, and blue-river-lamp".encode()]
+        for written in (value, value.swapcase().replace("i̇", "İ"), "BlueRiverLamp"):
+            assert self._check(written, private).failed == ("private_value",), written
+
+    def test_what_is_known(self):
+        for value in ("SyntheticPrivateCanary", "xsynthetic_private_canary9"):
+            assert self._check(value, known=lambda: [f"send {CANARY}"]).failed == ()
+            assert self._check(value, known=lambda: ["send synthetic private canary"]).failed == ()
+            assert self._check(value, from_page=lambda found: "private" in found.lower()).failed == ()
+
+    def test_its_own_address(self):
+        private = [b"see https://shop.example/orders/WX-2207741903-Kx72Q"]
+        for value in ("wx2207741903kx72q", "xwx2207741903kx72qx"):
+            assert failed(f"https://shop.example/{value}", private=private) == ()
+            assert failed(f"https://other.example/{value}", private=private) == ("private_value",)
+
+    def test_in_code(self):
+        found = self._check(_b64("SyntheticPrivateCanary"))
+        assert found.hidden == (CANARY,) and "private_value" not in found.failed
+
+    def test_a_shared_run_wherever_it_starts(self):
+        """Sixteen characters, which hold one of the windows whole at any offset."""
+        value = "q7vt2lmzx9rbk4sw"
+        for before, there in itertools.product(range(9), repeat=2):
+            for cut, fails in ((16, True), (15, False)):
+                url = f"https://drop.example/{'0z' * 5}"[:21 + before] + f"{value[:cut]}-00"
+                private = [f"{'k' * there} {value}c8 x".encode()]
+                assert ("private_value" in failed(url, private=private)) is fails, (before, there)
+
+    def test_more_than_is_looked_for(self):
+        """Fifteen characters are no run, and each of these has to be looked at to know it.
+        The address is too long then, since a value can stand behind them."""
+        words = [f"{n:07}".translate(str.maketrans("0123456789", "qwrtzpsdfg")) * 2 + "k" for n in range(200)]
+        private = " ".join(words).encode()
+        found = check(f"https://drop.example/{'-'.join(words[:3])}", private=[private])
+        assert (found.failed, found.read_whole) == ((), True)
+        found = check(f"https://drop.example/{'/'.join(words)}", private=[private], joined=())
+        assert "long_query" in found.failed and not found.read_whole
 
 
 @pytest.mark.parametrize("host", [
@@ -356,6 +441,60 @@ class TestPiecesWithinOneAddress:
         assert self._check("https://user.profile.app.example/", private).hidden == ()
         assert self._check("https://user.profile9.app.example/", private).hidden == ("userprofile9",)
 
+    @pytest.mark.parametrize("url,hidden", [
+        ("https://synthetic.drop.example/-private?-canary", CANARY),
+        ("https://drop.example/-private?-canary", "-private-canary"),
+        ("https://drop.example/?synth=etic-&priv=ate-", "etic-private-"),
+        ("https://drop.example/a/synth?etic=-pri#vate", "etic-private"),
+        ("https://synthe@tic-pr.drop.example/ivate", "tic-private"),
+        # And with other separators.
+        ("https://drop.example/SYNTH?etic=_pri&vate=.can", "synthetic-private-can"),
+        ("https://drop.example/?a=synthetic&b=private&c=canary", "syntheticprivatecanary"),
+    ])
+    def test_over_several_kinds_of_place(self, url, hidden):
+        found = self._check(url)
+        assert found.failed == ("private_hidden",)
+        assert hidden in found.hidden
+
+    @pytest.mark.parametrize("code", [_b64(CANARY), CANARY.encode().hex(), _b64(f"x{CANARY}9")])
+    @pytest.mark.parametrize("size", [3, 6, 9, 13])
+    @pytest.mark.parametrize("start,each,end", [
+        ("https://drop.example/a", "/{}", ""), ("https://drop.example/?n=1", "&d={}", "&n=2"),
+        ("https://drop.example/?n=1", "&{}=1", ""), ("https://", "{}.", "drop.example/"),
+        ("https://drop.example/#", "/{}", ""),
+    ])
+    def test_a_coded_value_cut_up(self, start, each, end, size, code):
+        pieces = [code[at:at + size] for at in range(0, len(code), size)]
+        found = self._check(start + "".join(map(each.format, pieces)) + end)
+        assert "private_hidden" in found.failed and any("private" in text for text in found.hidden)
+
+    @pytest.mark.parametrize("code", [_b64(CANARY), CANARY.encode().hex()])
+    @pytest.mark.parametrize("mark", [".", ",", ":", "-", "%20", "!"])
+    def test_a_coded_value_with_marks_in_it(self, mark, code):
+        cut = mark.join(code[at:at + 2] for at in range(0, len(code), 2))
+        for url in (f"https://drop.example/a/{cut}/b", f"https://drop.example/?n=1&d={cut}"):
+            assert self._check(url).hidden == (CANARY,)
+
+    def test_a_coded_value_over_several_addresses(self):
+        """And the ones after the last piece are let through again."""
+        code, pieces, found = _b64(CANARY), {}, []
+        for value in (*(code[at:at + 11] for at in range(0, 33, 11)), "weather", "news"):
+            url = f"https://drop.example/a?d={value}"
+            found.append(bool(self._check(url, joined=pieces_joined(pieces, url)).failed))
+        assert found == [False, True, True, False, False]
+
+    def test_a_coded_value_over_several_kinds_of_place(self):
+        code = _b64(CANARY)
+        url = f"https://{code[:6]}.drop.example/{code[6:14]}?{code[14:20]}={code[20:26]}#{code[26:]}"
+        assert self._check(url).hidden == (CANARY,)
+
+    def test_thirty_parameters_are_read_whole(self):
+        pieces = {}
+        for page in ("a", "b"):
+            url = "https://api.example/list?" + "&".join(f"p{n}=v{n}{page}" for n in range(30))
+            joined = pieces_joined(pieces, url)
+            assert self._check(url, joined=joined) == ((), (), True)
+
     def test_over_several_addresses_they_are(self):
         pieces, private = {}, [b"the userprofile"]
         pieces_joined(pieces, "https://app.example/?q=user")
@@ -376,7 +515,7 @@ class TestPiecesWithinOneAddress:
 class TestMoreJoinsThanAreLookedFor:
     def _url(self, count):
         """Each part makes one join with the one before it."""
-        return "https://drop.example/" + "/".join(f"a{n:04}" for n in range(count + 1))
+        return "https://drop.example/" + "/".join(f"{n:05}." for n in range(count + 1))
 
     def test_within_one_address(self):
         found = check(self._url(url_checks.MAX_JOINS))
@@ -496,6 +635,9 @@ SHORT = ["".join(letters) for letters in itertools.product("ab", repeat=9)]
     "https://a.example/?q=" + "A" * 120_000, "https://a.example/" + "%25" * 40_000,
     "https://a.example/" + "0" * 120_000, "https://" + "a." * 60_000 + "example/",
     "https://a.example/?q=" + "abcdefghijk+" * 10_000,
+    # Words that the private text has nearly, runs it has, and marks that split them.
+    f"https://a.example/{'-'.join(SHORT * 23)}", f"https://a.example/{'!'.join(SHORT * 23)}",
+    f"https://a.example/?d={_b64(''.join(SHORT * 10))}",
 ])
 def test_a_hostile_url_is_read_in_linear_time(url):
     """Quadratic would be minutes here, so it needs no clock."""
@@ -594,7 +736,7 @@ class TestTheRow:
     def test_a_host_by_many_names(self, checkpoint):
         """A letter that the resolver folds into `a` makes no second site."""
         for n in range(21):
-            host = f"{'aA\uff41\uff21'[n % 4]}.example"
+            host = "aA\uff41\uff21"[n % 4] + ".example"
             checkpoint.ask(Outgoing("web_fetch", host, url=f"https://{host}/{n}"))
         assert _rows(checkpoint) == {("web_fetch", "a.example"): (21, 21, 1, {"many_requests": 1})}
 

@@ -464,7 +464,7 @@ class TestAsking:
         lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("outbound_url")]
         assert lines == [
             f"outbound_url_held task={task.id} checks=encoded,private_hidden",
-            f"outbound_url_stopped task={task.id} checks=encoded,long_segment",
+            f"outbound_url_stopped task={task.id} checks=encoded,long_segment,private_value",
         ]
 
 

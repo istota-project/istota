@@ -304,6 +304,8 @@ class TestWhatWasRead:
         origins.returned(tool, "from a file and from a page")
         origins.returned("Read", "from a page")
         assert first_on_page(origins.texts, "from a page")
+        # In another spelling too, if it is long enough to be a value.
+        assert first_on_page(origins.texts, "FROM a p-age") and not first_on_page(origins.texts, "A PAGE")
         assert not first_on_page(origins.texts, "from a file")
         assert origins.private_texts == [b"from a file", b"from a page"]
         assert origins.kinds == {tool}
