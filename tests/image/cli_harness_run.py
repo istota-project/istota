@@ -17,7 +17,8 @@ Configured by environment:
 
 - `HARNESS_BUILTINS`: `WebSearch` to grant it, empty for none.
 - `HARNESS_WEB_FETCH`: `1` grants WebFetch with the policy on, so the CLI
-  spawns the second MCP server, `istota_web`.
+  spawns the relay to the second MCP server, `istota_web`, which this process
+  then runs.
 - `HARNESS_WRAP`: `bwrap` runs the tool server the way a direct caller does,
   under `build_daemon_sandbox`'s NATIVE wrap with its daemon control dir
   bound read-only (the container must carry the run contract's seccomp and

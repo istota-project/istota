@@ -1,10 +1,10 @@
 """The CLI harness's WebFetch as its own MCP server (#862, Stage 6).
 
 ``python -I -m istota.brain._web_fetch_mcp --config PATH``, run as a real
-subprocess the way the ``claude`` CLI starts it from the harness's second
-``mcpServers`` entry. It runs outside the sandbox, in the daemon's network
-namespace, as native WebFetch does, so what is held here is: the environment
-the CLI hands it is gone before anything is served, the tool list is WebFetch
+subprocess on pipes, as the harness runs it on the ``claude`` CLI's
+(``tests/test_tool_harness_direct.py``). It runs outside the sandbox, in the
+daemon's network namespace, as native WebFetch does, so what is held here is:
+an environment it is handed is gone before anything is served, the tool list is WebFetch
 alone, the policy in the config file is the one a call is judged by, a call is
 held until the harness releases calls, and a bad config starts nothing.
 
@@ -280,9 +280,9 @@ class TestTheServer:
 
 
 class TestTheEnvironment:
-    def test_the_clis_environment_is_gone_before_anything_is_served(self, tmp_path):
-        """The CLI hands its MCP servers its whole environment, credential
-        included; this records what the server held when it began serving."""
+    def test_an_environment_it_is_handed_is_gone_before_anything_is_served(self, tmp_path):
+        """The harness hands it an empty one. This records what the server held
+        when it began serving, had it been given another."""
         probe = (
             "import json, os, sys\n"
             "from istota.brain import _web_fetch_mcp as m\n"

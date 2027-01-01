@@ -5,7 +5,9 @@ acts on the machine switched off and its tools served by MCP. Since #862 the
 CLI spawns its own tool server: `python -I -m istota.sandbox.tool_launcher`
 from the harness's `mcp_config.json`, which clears the CLI's environment,
 reports its pid down a FIFO and execs the tool server with `--mcp --hello`;
-with WebFetch granted a second server, `istota_web`, runs beside it. Each case
+with WebFetch granted a second server, `istota_web`, runs beside it, as the
+driver's own child, on the stdio that `istota.sandbox.stdio_relay` hands over
+for the CLI. Each case
 here runs one real `ClaudeCodeBrain` attempt in the image
 (`cli_harness_run.py`): the real argv from `build_claude_cli_flags`, the real
 harness, launcher and servers, the pinned CLI, and a bogus credential, with no
@@ -20,7 +22,7 @@ answer), so in all but the last item no tool call runs. These are read:
   pid was reported and its reap after it;
 - under `strace`, with the cwd made a git repository, the unwrapped CLI runs
   no real `git`: every exec is the CLI, the launcher and the tool server it
-  execs, the WebFetch server or the harness's stub `git`, which must have
+  execs, the relay to the WebFetch server or the harness's stub `git`, which must have
   run; and in its cwd, which is the tool server's cwd and so the user's
   workspace, the CLI and every child but the tool server only stat, list,
   watch (inotify) and read the repository's metadata under `.git/`, with
@@ -342,11 +344,12 @@ class TestWhatTheUnwrappedCliTouches:
     # absolute path it resolved from PATH, and reads `.git/HEAD`, `config` and
     # refs itself; it lists the cwd and watches it with inotify. This case
     # holds it to that: every exec is the CLI, the launcher, the tool server it
-    # execs, the WebFetch server or the stub, and in the cwd everything but
-    # the tool server only stats, lists, watches and reads `.git/`. Those reads
-    # follow a link the model planted, so the next case holds what they find
-    # out of the request. The run grants WebFetch, so the unwrapped WebFetch
-    # server is held to the CLI's rule too.
+    # execs, the relay to the WebFetch server or the stub, and in the cwd
+    # everything but the tool server only stats, lists, watches and reads
+    # `.git/`. Those reads follow a link the model planted, so the next case
+    # holds what they find out of the request. The run grants WebFetch, so the
+    # relay is held to the CLI's rule too; the server is no child of the CLI
+    # and strace never sees it.
     def test_it_runs_no_real_git_and_only_looks_at_its_cwd(self, strace_image):
         report = _run(strace_image, ("WebSearch",), web_fetch=True, worktrees="dir")
         assert report["strace_lines"] > 0, "strace recorded nothing; the check would pass on no data"
@@ -364,7 +367,7 @@ class TestWhatTheUnwrappedCliTouches:
         assert any(path == stub for _, path, _, _ in ran), "the stub was never run:\n" + shown
         server_pids = _server_family(report)
         assert server_pids, "the tool server's exec was not seen:\n" + shown
-        for module in ("istota.sandbox.tool_launcher", "istota.brain._web_fetch_mcp"):
+        for module in ("istota.sandbox.tool_launcher", "istota.sandbox.stdio_relay"):
             assert any(path in pythons and module in line for _, path, _, line in ran), (
                 f"{module} was never run:\n" + shown
             )
@@ -376,7 +379,7 @@ class TestWhatTheUnwrappedCliTouches:
                 or (path in pythons and (
                     "istota.sandbox.tool_launcher" in line
                     or "istota.sandbox.tool_server" in line
-                    or "istota.brain._web_fetch_mcp" in line
+                    or "istota.sandbox.stdio_relay" in line
                 ))
             )
             # What the tool server itself runs is the model's Bash, in the
