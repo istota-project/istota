@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { Badge } from '@minot/ui';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
 
@@ -6,10 +7,13 @@
     userId,
     displayName,
     isAdmin = false,
+    badges,
   }: {
     userId: string;
     displayName: string;
     isAdmin?: boolean;
+    /** More badges after the admin one, a word or two each. */
+    badges?: Snippet;
   } = $props();
 </script>
 
@@ -20,6 +24,7 @@
   <span class="who">
     <span class="username">{displayName || userId}</span>
     {#if isAdmin}<Badge size="sm" class="admin-badge">admin</Badge>{/if}
+    {@render badges?.()}
   </span>
 </span>
 

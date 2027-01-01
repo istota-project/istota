@@ -266,6 +266,16 @@ A card in Network access, shown when [the scheduled review](sandbox.md#the-sched
 
 What the model wrote is not in the card. It is in the details of the finding it is about, under "Comment by the model", with the name of the model and the date. A finding has the newest comment only.
 
+## Users
+
+Admin > Users has a row for each user, with a badge beside the name where one applies. On a narrow screen the last sign-in is left out.
+
+| Badge | Meaning |
+|---|---|
+| Admin | The user is on the list of admins |
+| Delegated | Nobody signs in to read this [account](messaging/email.md#accounts-nobody-reads). Point at the badge to see who it answers to |
+| Unattended | The same, but nobody is left who could answer, such as when the group was archived. Point at the badge for the reason, and choose somebody under "Answers to" in the user's settings |
+
 ## A user's settings
 
 Admin > Users > Edit settings. [How to manage users](../how-to/operate/manage-users.md) shows its use.

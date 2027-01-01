@@ -241,6 +241,32 @@ class TestAnswersTo:
         assert response.status_code == 200
         assert _profile(configured, "bob").answers_to == ""
 
+    async def test_the_list_says_who_an_account_answers_to(self, client, configured):
+        from istota.groups import service
+
+        async def delegated():
+            users = (await client.get(URL)).json()["users"]
+            return {user["user_id"]: user["delegated"] for user in users}
+
+        assert set((await delegated()).values()) == {None}
+        await client.patch(URL + "/bob", json={"answers_to": "user:carol"})
+        assert (await delegated())["bob"] == {"label": "Carol", "problem": ""}
+        with db.get_db(configured._config.db_path) as conn:
+            service.create_group(conn, configured._config, "support", actor_id="alice", is_admin=True,
+                                 expected_revision=0, owners=["carol"], display_name="Support team")
+        await client.patch(URL + "/bob", json={"answers_to": "group:support"})
+        assert (await delegated())["bob"] == {"label": "Support team", "problem": ""}
+
+        # Nobody is left, and a value stored for an admin's account does nothing.
+        web_auth.upsert_identity(configured._config.db_path, "carol", "carol@example.com")
+        web_auth.set_disabled(configured._config.db_path, "carol", True)
+        with db.get_db(configured._config.db_path) as conn:
+            conn.execute("UPDATE user_profiles SET answers_to = 'user:carol' WHERE user_id = 'alice'")
+        shown = await delegated()
+        assert shown["bob"]["label"] == "Support team"
+        assert shown["bob"]["problem"] == "group support, which has no member left who could read them"
+        assert shown["alice"] is None
+
     @pytest.mark.parametrize(("target", "body", "field"), [
         ("bob", {"answers_to": "user:nobody"}, "answers_to"),
         ("bob", {"answers_to": "user:bob"}, "answers_to"),

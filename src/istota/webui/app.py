@@ -4497,16 +4497,24 @@ def _admin_identity_view(identity):
 
 @api_router.get("/admin/users")
 async def admin_users(_: dict = Depends(_require_admin)):
+    from istota.notifications import keepers
     from istota.user_profiles import list_profiles
     config = _config
     profiles = await asyncio.to_thread(list_profiles, config.db_path)
     identities = {i.user_id: i for i in await asyncio.to_thread(web_auth.list_identities, config.db_path)}
+
+    def read_delegations():
+        with _db.get_db(config.db_path) as conn:
+            return keepers.delegations(conn, config)
+
+    delegated = await asyncio.to_thread(read_delegations)
     users, orphans = [], []
     for user_id in sorted(profiles.keys() | identities.keys()):
         profile = profiles.get(user_id)
         identity = identities.get(user_id)
         row = {"user_id": user_id, "display_name": profile.display_name if profile else user_id,
                "identity": _admin_identity_view(identity), "is_admin": config.is_named_admin(user_id),
+               "delegated": delegated.get(user_id),
                "state": "nextcloud_only" if identity is None else "password_set" if identity.password_hash else "passwordless"}
         (users if profile else orphans).append(row)
     return {"users": users, "orphans": orphans, "email_enabled": config.web.has_method("email")}

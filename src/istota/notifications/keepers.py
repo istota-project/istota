@@ -305,6 +305,26 @@ def why_nobody(conn: sqlite3.Connection, config: Config | None, keeping: Keeping
     return f"{named}, who is disabled" if disabled else f"{named}, who does not exist"
 
 
+def delegations(conn: sqlite3.Connection, config: Config) -> dict[str, dict]:
+    """Each account `is_kept` answers yes for, as the admin list shows it: the
+    name of who it answers to, and why nobody is there when nobody is."""
+    shown = {}
+    for account in accounts_with_the_setting(conn):
+        keeping = keeping_for(conn, config, account)
+        if keeping is None:
+            continue
+        if keeping.kind == "user":
+            label = account_label(config, keeping.holder_id)
+        else:
+            group = db.get_group(conn, keeping.holder_id, include_archived=True)
+            label = (group and group["display_name"]) or keeping.holder_id
+        shown[account] = {
+            "label": label,
+            "problem": "" if keeping.members else why_nobody(conn, config, keeping),
+        }
+    return shown
+
+
 def _affected_by(conn: sqlite3.Connection, person: str, group_id: str) -> list[str]:
     """The accounts that may have lost their last keeper with ``person`` or in
     ``group_id``; every one with the setting when neither is named."""
