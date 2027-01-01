@@ -2057,3 +2057,19 @@ class TestWhatTheCheckpointIsTold:
         known = checkpoint._known()
         assert not known.is_composed("https://notes.example/a")
         assert known.is_composed("https://made.example/b")
+
+
+def test_how_long_a_sender_waits_is_the_daemons_to_say(sock_path, monkeypatch):
+    """The caller names a skill and its arguments. Nothing else of its is in the command's
+    environment, and neither is what the daemon's own happens to hold."""
+    from istota.outbound.client import HOLD_VAR, SOCKET_VAR
+
+    monkeypatch.setenv(HOLD_VAR, "0.0")
+    ours = {"PATH": "/usr/bin", SOCKET_VAR: "/run/out.sock", HOLD_VAR: "10.0"}
+    with patch("istota.sandbox.skill_proxy.run_capture", return_value=MagicMock(
+        stdout="{}", stderr="", returncode=0,
+    )) as run, SkillProxy(sock_path, {}, ours):
+        TestProxyCredentialLookup._send_request(None, sock_path, {
+            "skill": "kv", "args": [f"{HOLD_VAR}=0.0"], "env": {HOLD_VAR: "0.0", SOCKET_VAR: ""}})
+    env = run.call_args.kwargs["env"]
+    assert (env[SOCKET_VAR], env[HOLD_VAR]) == ("/run/out.sock", "10.0")

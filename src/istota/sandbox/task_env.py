@@ -50,7 +50,7 @@ from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from ..outbound import url_policy
 from ..outbound.checkpoint import Checkpoint
-from ..outbound.client import SOCKET_VAR
+from ..outbound.client import HOLD_VAR, SOCKET_VAR
 from .claude_runtime_env import without_claude_runtime_env
 from .developer_dir import DEVELOPER_DIR_NAME
 from .developer_scope import DeveloperScope, developer_scope
@@ -508,9 +508,10 @@ def build_task_runtime(
     checkpoint = None
     checkpoint_sock = Path(tempfile.gettempdir()) / f"istota-out-{os.getpid()}-{task.id}.sock"
     if record_traffic:
+        policy = url_policy.for_task(config, task, limited=egress_hosts is not None)
         checkpoint = Checkpoint(
-            config, task, socket_path=checkpoint_sock,
-            policy=url_policy.for_task(config, task, limited=egress_hosts is not None),
+            config, task, socket_path=checkpoint_sock, policy=policy,
+            hold_seconds=url_policy.hold_seconds(config, policy),
         )
 
     # Credential isolation via skill proxy: strip secrets from Claude's env
@@ -637,6 +638,7 @@ def build_task_runtime(
             proxy_base_env[EGRESS_LOG_VAR] = str(egress_log)
         if checkpoint is not None:
             proxy_base_env[SOCKET_VAR] = str(checkpoint_sock)
+            proxy_base_env[HOLD_VAR] = str(checkpoint.hold_seconds)
         if egress_hosts is not None:
             proxy_base_env[EGRESS_LIMITED_VAR] = "1"
         else:

@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 HOLD = "hold"
 #: A fetch waits for this read.
 _READ_TIMEOUT_MS = 1000
+#: For the checks and the database. A sender waits no longer, and refuses then.
+_VERDICT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,15 @@ def for_task(config: Config, task: db.Task, *, limited: bool) -> Policy:
     ):
         return allow_all
     return functools.partial(decide, TaskState(config, task))
+
+
+def hold_seconds(config: Config, policy: Policy) -> float:
+    """How long a sender waits for ``policy``, 0 where it refuses nothing."""
+    if policy is allow_all:
+        return 0.0
+    outbound = config.security.outbound
+    return _VERDICT_SECONDS + (
+        outbound.url_classifier_timeout_seconds if outbound.url_classifier else 0.0)
 
 
 def decide(state: TaskState, out: Outgoing, facts: Facts) -> Verdict:

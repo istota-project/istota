@@ -18,7 +18,9 @@ import sys
 import threading
 from typing import Any
 
-from istota.outbound.client import Client, Outgoing, OutboundRefused, Verdict, process_client
+from istota.outbound.client import (
+    Client, Outgoing, OutboundRefused, Verdict, process_client, refusal,
+)
 from istota.sandbox import net_guard
 
 _LOOKUPS = frozenset({"socket.getaddrinfo", "socket.gethostbyname"})
@@ -60,8 +62,7 @@ def _ask(client: Client, host: object, port: object = None) -> None:
             verdict = client.ask(Outgoing("skill", name, port=_number(port)))
             _verdicts[name] = verdict
     if not verdict.allowed:
-        raise OutboundRefused(
-            f"outbound_refused: {name} may not be contacted by this task. Do not retry.")
+        raise OutboundRefused(refusal(verdict, name))
 
 
 def _belongs_to_a_name(addresses: list[str]) -> None:

@@ -3182,7 +3182,7 @@ class NativeBrain:
         return web_fetch_policy_for_task(
             getattr(self._config, "web_fetch", None), req.egress_hosts,
             vpn=req.vpn, own_hosts=req.own_hosts, refusal_log=req.egress_log, subject=req.egress_subject,
-            outbound_socket=req.outbound_socket,
+            outbound_socket=req.outbound_socket, outbound_hold_seconds=req.outbound_hold_seconds,
         )
 
     def _convert_to_llm(self, messages: list[AgentMessage]) -> list[Message]:

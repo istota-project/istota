@@ -319,6 +319,8 @@ class BrainRequest:
     own_hosts: tuple[str, ...] = ()
     # The outbound checkpoint's socket, which the daemon-side WebFetch asks.
     outbound_socket: str = ""
+    # `Checkpoint.hold_seconds`, beside it.
+    outbound_hold_seconds: float = 0.0
 
     # ClaudeCodeBrain-specific: optional fallback file the model writes its
     # final result to when stream parsing fails. Other brains may ignore.

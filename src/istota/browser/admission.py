@@ -12,7 +12,7 @@ import httpx
 
 from istota.config import BROWSER_API_TOKEN_VAR
 from istota.lib.file_lock import exclusive_lock
-from istota.outbound.client import Outgoing, OutboundRefused, process_client
+from istota.outbound.client import Outgoing, OutboundRefused, process_client, refusal
 
 logger = logging.getLogger(__name__)
 
@@ -114,14 +114,17 @@ def browser_request(
     A task's request that opens a page, a ``url`` in its JSON, is asked about at the
     outbound checkpoint, and so is one that acts on a page already open: ``page_url`` is
     where that is ("" when nobody could say) and ``typed`` the text the model puts into
-    it. Raises `OutboundRefused` before anything is sent. The daemon has no checkpoint
-    client, so its own calls ask nothing.
+    it. Raises `OutboundRefused` before anything is sent. It asks before it waits for the
+    browser, which an answer that takes a model call would stop for everybody. The daemon
+    has no checkpoint client, so its own calls ask nothing.
     """
     out = _outgoing(kwargs.get("json"), page_url, typed)
     client = process_client() if out is not None else None
+    if client is not None:
+        verdict = client.ask(out)
+        if not verdict.allowed:
+            raise OutboundRefused(refusal(verdict, out.destination))
     with browser_admission(db_path=db_path, queue_timeout=queue_timeout):
-        if client is not None and not client.ask(out).allowed:
-            raise OutboundRefused(f"{out.destination} may not be contacted by this task. Do not retry.")
         response = browser_call(method, url, **kwargs)
     if client is not None:
         try:

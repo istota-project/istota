@@ -7,7 +7,7 @@ It keeps what it learns in memory and writes once, in `close`, so an `ask` never
 waits for the database. A daemon that is killed loses the rows of what was running.
 What the model called and what came back reach it as the brains' `ToolObserver`, and what
 a skill command printed from the proxy that ran it.
-Nothing here raises into a sender: a failure inside is `client.ON_FAILURE`, one
+Nothing here raises into a sender: a failure inside is `client.on_failure`, one
 WARNING per attempt that names no destination, and an `incomplete` row for the path.
 """
 
@@ -91,17 +91,21 @@ class Checkpoint:
     The caller calls `start` before the proxies, and `close` once they have stopped,
     on every way out. ``finished`` is for a send after the attempt: what its tools read
     is gone by then, so a destination nobody is known to have named stays not known.
+    ``hold_seconds`` is `url_policy.hold_seconds`, for the senders: above 0, an address
+    without a verdict is refused.
     """
 
     def __init__(
         self, config: Config, task: db.Task, *,
-        socket_path: Path | None = None, policy: Policy = allow_all, finished: bool = False,
+        socket_path: Path | None = None, policy: Policy = allow_all, hold_seconds: float = 0.0,
+        finished: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ):
         self.config = config
         self.task = task
         self.socket_path = socket_path
         self.policy = policy
+        self.hold_seconds = hold_seconds
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str, str | None], store.Row] = {}
         # A host in no result and no argument was put together by something the model ran.
@@ -169,9 +173,9 @@ class Checkpoint:
                     size = _size(out.url, out.url_length) if facts.composed else 0
                     row.bytes_sent = (row.bytes_sent or 0) + size + _size(out.text, out.text_length)
             return verdict
-        except Exception as exc:  # noqa: BLE001 - recording never decides
+        except Exception as exc:  # noqa: BLE001 - whatever it is, there is no verdict
             self._failed(out.path, exc)
-            return client.ON_FAILURE
+            return client.on_failure(out, hold=self.hold_seconds > 0)
 
     def done(
         self, path: str, destination: str, *, port: int = 443,
@@ -376,7 +380,7 @@ class Checkpoint:
 
     def _serve(self, conn: socket.socket) -> None:
         """One request, one answer. A request it cannot read gets none, which the
-        client takes as `ON_FAILURE`."""
+        client takes as `on_failure`."""
         with conn:
             try:
                 deadline = time.monotonic() + REQUEST_DEADLINE_SECONDS

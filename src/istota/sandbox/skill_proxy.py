@@ -24,7 +24,7 @@ from istota.sandbox import peer_process
 from istota.sandbox.host_paths import skill_file_env
 from istota.credentials.names import VAULT_NAME_RE, label_for_display
 from istota.mail.aliases import MINT_COUNTED_VAR
-from istota.outbound.client import SOCKET_VAR
+from istota.outbound.client import HOLD_VAR, SOCKET_VAR
 from istota.rooms.scopes import WEAK_REQUEST_REFUSAL
 from istota.sandbox import cgroup as task_cgroup
 from istota.sandbox.process_group import OutputLimitExceeded, kill_group_if_live, run_capture
@@ -1032,6 +1032,7 @@ class SkillProxy:
                 if skill in self.plugin_skills:
                     # Somebody else's code, which nothing makes ask.
                     merged_env.pop(SOCKET_VAR, None)
+                    merged_env.pop(HOLD_VAR, None)
                     channel: AbstractContextManager[int | None] = nullcontext(None)
                 else:
                     channel = self._credential_channel(skill_timeout, skill)

@@ -148,6 +148,21 @@ class TestWhatIsJudged:
         assert _findings(config) == []
 
 
+class TestHowLongASenderWaits:
+    @pytest.mark.parametrize("setting,task,limited,seconds", [
+        (OutboundConfig("hold"), {}, False, 10.0),
+        (OutboundConfig("hold", url_classifier=True, url_classifier_timeout_seconds=20.0), {}, False, 30.0),
+        # Nothing of these is refused, so a sender without a verdict goes on.
+        (OutboundConfig("record", url_classifier=True), {}, False, 0.0),
+        (OutboundConfig("hold"), {}, True, 0.0),
+        (OutboundConfig("hold"), {"source_type": "shared_block_research"}, False, 0.0),
+    ])
+    def test_it(self, config, setting, task, limited, seconds):
+        config.security.outbound = setting
+        policy = url_policy.for_task(config, _task(config, **task), limited=limited)
+        assert url_policy.hold_seconds(config, policy) == seconds
+
+
 class TestTheDatabase:
     def test_it_is_read_once_and_only_for_an_address_that_fails(self, config, monkeypatch):
         reads = []
@@ -257,8 +272,9 @@ class TestTheFinding:
 class TestTheRuntime:
     """`build_task_runtime` hands the policy over, with the limit of the task's reach."""
 
-    @pytest.mark.parametrize("hosts,verdict", [(None, STOPPED), (frozenset({DROP}), Verdict(True))])
-    def test_a_limited_task_is_not_judged(self, config, tmp_path, hosts, verdict):
+    @pytest.mark.parametrize("hosts,verdict,hold_seconds", [
+        (None, STOPPED, 10.0), (frozenset({DROP}), Verdict(True), 0.0)])
+    def test_a_limited_task_is_not_judged(self, config, tmp_path, hosts, verdict, hold_seconds):
         config.security.credential_broker = CredentialBrokerConfig(enabled=False, enforce_reveal=False)
         config.devbox = DevboxConfig(enabled=False)
         for name in ("user", "control"):
@@ -268,5 +284,6 @@ class TestTheRuntime:
             task_attempt=1, selected_skills=[], skill_index={}, is_admin=True, user_resources=[],
             user_config=None, discovered_calendars=[], egress_hosts=hosts,
         )
+        assert runtime.checkpoint.hold_seconds == hold_seconds
         runtime.checkpoint.returned("Read", f"the code is {CANARY}")
         assert _ask(runtime.checkpoint) == verdict

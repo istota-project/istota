@@ -305,6 +305,7 @@ The model cannot read these or change them. Every skill's program gets them:
 | `ISTOTA_EGRESS_LIMITED` | `1` when the task may reach approved hosts only |
 | `ISTOTA_EGRESS_LOG` | Where a program notes a request that was refused, so that the job's page can offer it for approval |
 | `ISTOTA_OUTBOUND_SOCKET` | Where a program says which host it is about to reach, so that the task's record has it. Absent for a heartbeat check |
+| `ISTOTA_OUTBOUND_HOLD_SECONDS` | How long `browse` waits to hear whether it may open an address, which it does not open without an answer. `0.0` where no address is refused, and then no answer stops nothing. Absent for a heartbeat check |
 | `ISTOTA_SEND_MAIL_POLICY` | `1` for a job limited to approved hosts whose owner approved that it sends mail |
 | `ISTOTA_MAIL_TRIGGER` | The mail that a job was started for, when its instructions come from a user and the mail from somebody else |
 | `ISTOTA_MAIL_TRIGGER_GMAIL` | `1` when that job may use Gmail |

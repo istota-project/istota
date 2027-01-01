@@ -212,7 +212,8 @@ class TestNoCredentialChannelForAPlugin:
             sock_path,
             {"PLUGIN_EXAMPLE_TOKEN": "plugin-placeholder", "KV_TOKEN": "kv-placeholder"},
             # A stray value in the base env must not reach a plugin either.
-            {"PATH": "/usr/bin", "ISTOTA_CRED_FD": "7", "ISTOTA_OUTBOUND_SOCKET": "/tmp/out.sock"},
+            {"PATH": "/usr/bin", "ISTOTA_CRED_FD": "7", "ISTOTA_OUTBOUND_SOCKET": "/tmp/out.sock",
+             "ISTOTA_OUTBOUND_HOLD_SECONDS": "10.0"},
             skill_credential_map={"example": {"PLUGIN_EXAMPLE_TOKEN"}, "kv": {"KV_TOKEN"}},
             allowed_skills=frozenset({"example", "kv"}),
             skill_modules={"example": "example_plugin", "kv": "istota.skills.kv"},
@@ -227,7 +228,9 @@ class TestNoCredentialChannelForAPlugin:
         assert plugin_call["pass_fds"] == ()
         assert "ISTOTA_CRED_FD" not in plugin_call["env"]
         assert "ISTOTA_OUTBOUND_SOCKET" not in plugin_call["env"]
+        assert "ISTOTA_OUTBOUND_HOLD_SECONDS" not in plugin_call["env"]
         assert bundled_call["env"]["ISTOTA_OUTBOUND_SOCKET"] == "/tmp/out.sock"
+        assert bundled_call["env"]["ISTOTA_OUTBOUND_HOLD_SECONDS"] == "10.0"
         assert plugin_call["env"]["PLUGIN_EXAMPLE_TOKEN"] == "plugin-placeholder"
         assert "KV_TOKEN" not in plugin_call["env"]
         assert len(bundled_call["pass_fds"]) == 1

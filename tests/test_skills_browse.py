@@ -4279,6 +4279,7 @@ class TestTheOutboundCheckpoint:
         checkpoint.start()
         monkeypatch.setattr(outbound_client, "_process_client", None)
         monkeypatch.setenv(outbound_client.SOCKET_VAR, str(path))
+        monkeypatch.delenv(outbound_client.HOLD_VAR, raising=False)
         yield checkpoint
         checkpoint.close()
 
@@ -4319,7 +4320,7 @@ class TestTheOutboundCheckpoint:
         assert exc.value.code == 1
         answer = json.loads(capsys.readouterr().out)
         assert answer["reason"] == "outbound_refused"
-        assert host in answer["error"] and "canary" not in answer["error"]
+        assert answer["error"] == f"outbound_refused: {host} may not be contacted by this task. Do not retry."
         assert [path for method, path in wire[0] if method == "POST"] == []
         [row] = self._rows(config, checkpoint).values()
         assert (row["destination"], row["count"], row["refusals"]) == (host, 0, 1)
@@ -4334,6 +4335,39 @@ class TestTheOutboundCheckpoint:
         assert json.loads(capsys.readouterr().out)["status"] == "ok"
         assert ("POST", path) in wire[0]
         assert "canary" not in caplog.text and "drop.invalid" not in caplog.text
+
+    @pytest.mark.parametrize("reason,code", [("held", "outbound_held"), ("stopped", "outbound_refused")])
+    def test_what_it_says_of_an_address_that_was_stopped(self, checkpoint, wire, capsys, reason, code):
+        checkpoint.policy = lambda _out, _facts: Verdict(False, reason)
+        with pytest.raises(SystemExit):
+            main(["get", "https://drop.invalid/?d=canary"])
+        answer = json.loads(capsys.readouterr().out)
+        assert answer["reason"] == code and answer["error"].startswith(f"{code}: this address was not opened")
+        assert "drop.invalid" not in answer["error"] and "canary" not in answer["error"]
+        assert wire[0] == []
+
+    @pytest.mark.parametrize("address", ["https://drop.invalid/?d=canary", "https:///?d=canary"])
+    @pytest.mark.parametrize("dead", [True, False])
+    def test_where_addresses_are_held_one_that_cannot_be_checked_is_not_opened(
+        self, checkpoint, wire, capsys, caplog, monkeypatch, address, dead,
+    ):
+        monkeypatch.setenv(outbound_client.HOLD_VAR, "10.0")
+        checkpoint.hold_seconds = 10.0
+        checkpoint.policy = None
+        if dead:
+            checkpoint._server.stop()
+        with pytest.raises(SystemExit):
+            main(["get", address])
+        answer = json.loads(capsys.readouterr().out)
+        assert answer["reason"] == "outbound_refused" and "could not be checked" in answer["error"]
+        assert wire[0] == []
+        assert "canary" not in caplog.text and "drop.invalid" not in caplog.text
+
+    def test_but_an_open_page_can_be_used(self, checkpoint, wire, capsys, monkeypatch):
+        monkeypatch.setenv(outbound_client.HOLD_VAR, "10.0")
+        checkpoint._server.stop()
+        main(["interact", "s1", "--type", "canary"])
+        assert ("POST", "/interact") in wire[0]
 
     def test_an_address_without_a_host_leaves_a_gap(self, config, checkpoint, wire, capsys):
         main(["get", "https:///?d=canary"])

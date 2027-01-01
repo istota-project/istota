@@ -372,6 +372,8 @@ For every reason above `http_error`, and for a 407, skip the second try under Fa
 
 **Istota's own address**: The browser does not open the web address this install is served at. The refusal is `own_address_refused`, in the same places as `private_address_refused` and just as final. A page or link there is for the user to open: give it to them, or use the skill that has the data.
 
+**Addresses that are not opened**: Some installs check whether an address could give away something you read. `reason: "outbound_held"` means that the user is being asked: finish what you can without the page. `reason: "outbound_refused"` is final. After either, do not try the address again, do not rewrite it, and do not send the same content another way.
+
 **Cookie banners**: Ignore a banner when you are only reading text: `render`, `get` and `extract` usually return the page behind it. If one blocks a screenshot or a click, press its reject or "necessary only" button once, then carry on. Never press accept, subscribe or sign in to get past a banner. If it has no free way to reject, use the page text, or tell the user what is blocked.
 
 **No debugging**: Never read the browse skill source code, inspect docker containers, curl the browser API directly, test session internals, or debug the browser infrastructure. If the CLI fails, move on.
