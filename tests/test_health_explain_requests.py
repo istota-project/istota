@@ -26,7 +26,7 @@ from istota.health.workspace import synthesize_health_context
 from istota.lib.rate_limit import SlidingWindow
 from istota.webui import daemon_requests, shutdown
 
-from .support.web_requests import answer_waiting
+from .support.web_requests import answer_at_once, answer_waiting
 
 ANSWER = {
     "summary": "A high Examplase value may have many causes.",
@@ -220,8 +220,12 @@ class TestTheWebHalf:
         def locked(*args, **kwargs):
             raise sqlite3.OperationalError("database is locked")
 
-        monkeypatch.setattr(daemon_requests, "queue", locked)
-        assert _get(ctx, config).json()["source"] == "fallback"
+        with monkeypatch.context() as patched:
+            patched.setattr(daemon_requests, "queue", locked)
+            assert _get(ctx, config).json()["source"] == "fallback"
+        monkeypatch.setattr(explainer, "_call_brain", lambda *a, **k: json.dumps(ANSWER))
+        answer_at_once(monkeypatch, explain_requests.LANE)
+        assert _get(ctx, config).json()["source"] == "generated"
 
     def test_a_look_that_fails_takes_the_request_back(self, config, monkeypatch):
         def locked(*args, **kwargs):
@@ -239,6 +243,77 @@ class TestTheWebHalf:
         assert _get(ctx, config).json()["source"] == "fallback"
         monkeypatch.setattr(explain_requests, "ask", lambda *a: pytest.fail("asked again"))
         assert _get(ctx, config).json()["source"] == "fallback"
+
+
+class TestWhenTheNextVisitMayAsk:
+    """The hour's hold (#1433) is for an answer that was no good, not for no answer."""
+
+    def _explain(self, ctx, config, name="Examplase"):
+        return explainer.get_or_generate(ctx, config=config, **{**FIELDS, "name": name})["source"]
+
+    def test_a_third_marker_at_once_is_asked_the_next_time(self, ctx, config, brain, monkeypatch):
+        sources = []
+        waiting = [
+            threading.Thread(target=lambda name=name: sources.append(self._explain(ctx, config, name)))
+            for name in ("Examplase", "Samplin")
+        ]
+        for thread in waiting:
+            thread.start()
+        deadline = monotonic() + 10
+        while len(_rows(config)) < len(waiting):
+            assert monotonic() < deadline
+
+        assert self._explain(ctx, config, "Mockerol") == "fallback"
+
+        _answer(config)
+        for thread in waiting:
+            thread.join(10)
+        assert sources == ["generated", "generated"]
+        answer_at_once(monkeypatch, explain_requests.LANE)
+        assert self._explain(ctx, config, "Mockerol") == "generated"
+
+    def test_a_daemon_restarted_while_the_model_ran(self, ctx, config, monkeypatch):
+        def restarted(*args, **kwargs):
+            daemon_requests.answer_left_over(config, explain_requests.EXPLAIN_NAMESPACE)
+            return json.dumps(ANSWER)
+
+        monkeypatch.setattr(explainer, "_call_brain", restarted)
+        answer_at_once(monkeypatch, explain_requests.LANE)
+        assert self._explain(ctx, config) == "fallback"
+        monkeypatch.setattr(explainer, "_call_brain", lambda *a, **k: json.dumps(ANSWER))
+        assert self._explain(ctx, config) == "generated"
+
+    def test_a_daemon_that_is_down_is_given_up_early(self, ctx, config, brain, monkeypatch):
+        assert explain_requests.TAKE_SECONDS <= 10
+        monkeypatch.setattr(explain_requests, "TAKE_SECONDS", 0.02)
+        assert self._explain(ctx, config) == "fallback"
+        assert _rows(config) == []
+        answer_at_once(monkeypatch, explain_requests.LANE)
+        assert self._explain(ctx, config) == "generated"
+
+    @pytest.mark.parametrize("begun, again", [(True, "fallback"), (False, "generated")])
+    def test_a_model_still_running_at_the_end_was_asked(
+        self, ctx, config, brain, monkeypatch, begun, again,
+    ):
+        """And one whose turn had not come was not."""
+        leave = daemon_requests.queue
+
+        def leave_and_take(*args, **kwargs):
+            request_id = leave(*args, **kwargs)
+            with db.get_db(config.db_path) as conn:
+                daemon_requests.take(
+                    conn, explain_requests.EXPLAIN_NAMESPACE, within=5, keep=60)
+                if begun:
+                    assert daemon_requests.begin(
+                        conn, explain_requests.EXPLAIN_NAMESPACE, request_id)
+            return request_id
+
+        with monkeypatch.context() as patched:
+            patched.setattr(daemon_requests, "queue", leave_and_take)
+            patched.setattr(explain_requests, "WAIT_SECONDS", 0)
+            assert self._explain(ctx, config) == "fallback"
+        answer_at_once(monkeypatch, explain_requests.LANE)
+        assert self._explain(ctx, config) == again
 
 
 class TestTheDaemonHalf:

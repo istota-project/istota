@@ -113,6 +113,27 @@ class TestWhatACliCanReach:
         assert reports == [] and result.stop_reason == "error"
         assert "network of its own" in result.result_text
 
+    def test_doctor_sees_the_namespace_and_sees_it_missing(self, tmp_path, monkeypatch):
+        """`security.cli_network` with its probe. The second half is the control."""
+        from istota import doctor
+        from istota.config import Config
+
+        config = Config(db_path=tmp_path / "istota.db", temp_dir=tmp_path)
+        config.security.sandbox_enabled = True
+
+        def check():
+            [result] = doctor.run_checks(config, only=("security.cli_network",))
+            return result
+
+        held = check()
+        assert held.status == doctor.OK and "not tried" not in held.detail, held
+        wrap = cli_proxy._in_namespace
+        monkeypatch.setattr(cli_proxy, "_has_own_network", lambda pid: True)
+        monkeypatch.setattr(cli_proxy, "_in_namespace", lambda *args: [
+            arg for arg in wrap(*args) if arg != "--unshare-net"])
+        open_ = check()
+        assert open_.status == doctor.FAIL and "127.0.0.1" in open_.detail, open_
+
     def test_a_bwrap_that_fails_says_why_and_nothing_runs(
             self, cli_namespace, daemon, tmp_path, streaming, monkeypatch):
         said = "bwrap: No permissions to create a new namespace"

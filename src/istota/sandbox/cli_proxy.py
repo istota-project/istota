@@ -78,6 +78,9 @@ CLI_PROXY_PORT = BRIDGE_PORT
 _HANDOVER_READ_SECONDS = 5
 #: Each spawn needs one. More are strangers, or a CLI that found the socket.
 _MAX_HANDOVER_CONNECTIONS = 8
+#: What doctor asks a run's proxy for, to see it refused. In no log line, which would read
+#: as something the CLI did.
+PROBE_TARGET = "istota-doctor.invalid:443"
 
 _logged: set[str] = set()
 
@@ -135,6 +138,27 @@ def _login(proxy: SplitResult) -> tuple[bytes, ...]:
         return ()
     login = f"{unquote(proxy.username)}:{unquote(proxy.password or '')}"
     return (b"Proxy-Authorization: Basic " + base64.b64encode(login.encode()),)
+
+
+def _operator_proxy(env: Mapping[str, str]) -> SplitResult | None:
+    """The proxy this environment names. One named without a scheme is an http one."""
+    named = _first(env, _PROXY_NAMES)
+    return urlsplit(named if "://" in named else f"http://{named}") if named else None
+
+
+def _bypass(env: Mapping[str, str]) -> dict[str, str]:
+    """The `NO_PROXY` list, as `proxy_bypass_environment` takes it."""
+    return {"no": _first(env, _NO_PROXY_NAMES)}
+
+
+def unsupported_proxy(env: Mapping[str, str]) -> str | None:
+    """The scheme of a proxy the CLI cannot use, where it stands before the endpoint."""
+    proxy = _operator_proxy(env)
+    if proxy is None or proxy.scheme in ("http", "https"):
+        return None
+    endpoint = urlsplit(env.get("ANTHROPIC_BASE_URL") or DEFAULT_ENDPOINT)
+    bypassed = proxy_bypass_environment(endpoint.hostname or "", _bypass(env))
+    return None if bypassed else proxy.scheme
 
 
 def _open_proxy(proxy: SplitResult, trust: ssl.SSLContext | None) -> socket.socket:
@@ -280,7 +304,7 @@ class HeldCli:
     namespaced: bool
 
 
-def _turned_off(block: object) -> str | None:
+def turned_off(block: object) -> str | None:
     """Why the configuration asks for no namespace, or None where it asks for one."""
     boundary = getattr(block, "boundary", None) or {}
     if not boundary.get("sandbox", True):
@@ -295,7 +319,7 @@ def namespace_missing(block: object) -> bool:
     Linux, as the web container cannot."""
     from istota.executor import _bwrap_available
 
-    return sys.platform == "linux" and _turned_off(block) is None and not _bwrap_available()
+    return sys.platform == "linux" and turned_off(block) is None and not _bwrap_available()
 
 
 def namespace_wanted(block: object) -> bool:
@@ -306,7 +330,7 @@ def namespace_wanted(block: object) -> bool:
     """
     from istota.executor import _bwrap_available
 
-    level, reason = logging.INFO, _turned_off(block)
+    level, reason = logging.INFO, turned_off(block)
     if reason is None:
         if _bwrap_available():
             return True
@@ -508,10 +532,7 @@ def held_to_endpoint(
     without one.
     """
     endpoint = urlsplit(env.get("ANTHROPIC_BASE_URL") or DEFAULT_ENDPOINT)
-    upstream = _first(env, _PROXY_NAMES)
-    bypass = {"no": _first(env, _NO_PROXY_NAMES)}
-    # A proxy named without a scheme is an http one.
-    proxy = urlsplit(upstream if "://" in upstream else f"http://{upstream}") if upstream else None
+    proxy, bypass = _operator_proxy(env), _bypass(env)
     trust = _proxy_trust(env) if proxy is not None and proxy.scheme == "https" else None
 
     def reach(host: str, port: int, *, tunnel: bool) -> HttpHop:
@@ -537,7 +558,9 @@ def held_to_endpoint(
             raise
 
     def refused(target: str) -> None:
-        _warn_once(f"The claude CLI was refused {target[:200]!r}, which is not its model endpoint")
+        if target != PROBE_TARGET:
+            _warn_once(
+                f"The claude CLI was refused {target[:200]!r}, which is not its model endpoint")
 
     hosts = allowed_hosts(env, extra_hosts)
     http_hosts = {authority(endpoint)} if endpoint.scheme == "http" else set()

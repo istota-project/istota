@@ -66,7 +66,16 @@ class TooManyRequests(Exception):
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def age(request: dict) -> float:
+    """How many seconds ago a request was left. 0 for one that does not say."""
+    try:
+        left = datetime.fromisoformat(request["at"])
+        return max(0.0, (datetime.now(timezone.utc) - left).total_seconds())
+    except (KeyError, TypeError, ValueError):
+        return 0.0
 
 
 # --- the queue --------------------------------------------------------------
@@ -108,7 +117,11 @@ def ask(
     max_pending: int, wait_seconds: float, take_seconds: float | None = None,
     busy_timeout_ms: int | None = None,
 ) -> dict | None:
-    """Leave a request, wait for the daemon's answer and return it, or None.
+    """Leave a request, wait for the daemon's answer and return it.
+
+    None where no question was answered or is still being worked on, for a full queue, a
+    daemon that is down or was restarted, or a database error, so the caller may ask again
+    at once. ``{}`` where the daemon was still at work on it as the wait ended.
 
     Blocks for up to ``wait_seconds``, so never on an event loop and never with
     a transaction open. ``take_seconds`` is how long the daemon may leave the
@@ -122,7 +135,7 @@ def ask(
         request_id = queue(config, namespace, user_id, fields, max_pending=max_pending,
                            busy_timeout_ms=busy_timeout_ms)
         with db.get_db(config.db_path, busy_timeout_ms=busy_timeout_ms) as conn:
-            result = _wait_for_answer(
+            state = _wait_for_answer(
                 conn, namespace, user_id, request_id,
                 wait_seconds=wait_seconds, take_seconds=take_seconds,
             )
@@ -135,20 +148,23 @@ def ask(
             with contextlib.suppress(sqlite3.Error):
                 withdraw(config, namespace, request_id, busy_timeout_ms=busy_timeout_ms)
         return None
+    result = state.get("result")
     if result is None:
         logger.warning("%s_unanswered user=%s", log_name, user_id)
+        return {} if state.get("begun") else None
     return result
 
 
 def _wait_for_answer(
     conn: sqlite3.Connection, namespace: str, user_id: str, request_id: str, *,
     wait_seconds: float, take_seconds: float | None,
-) -> dict | None:
+) -> dict:
+    """Where the request stands when nobody waits for it any longer."""
     started = time.monotonic()
     while not shutdown.is_shutting_down():
         state = _read_state(conn, namespace, user_id, request_id)
         if state["state"] in (ANSWERED, UNKNOWN):
-            return state.get("result")
+            return state
         waited = time.monotonic() - started
         if waited >= wait_seconds:
             break
@@ -160,7 +176,7 @@ def _wait_for_answer(
     conn.execute("BEGIN IMMEDIATE")
     state = _read_state(conn, namespace, user_id, request_id)
     _delete_request(conn, namespace, request_id)
-    return state.get("result")
+    return state
 
 
 def _delete_request(conn: sqlite3.Connection, namespace: str, request_id: str) -> bool:
@@ -187,6 +203,20 @@ def still_waiting(conn: sqlite3.Connection, namespace: str, request_id: str) -> 
         "SELECT 1 FROM shared_kv WHERE namespace = ? AND key IN (?, ?)",
         (namespace, REQUEST_PREFIX + request_id, TAKEN_PREFIX + request_id),
     ).fetchone() is not None
+
+
+def begin(conn: sqlite3.Connection, namespace: str, request_id: str) -> bool:
+    """Note on a request that was taken that its answer is being worked on.
+
+    False, and nothing to do, where it was taken back. Commits.
+    """
+    noted = conn.execute(
+        "UPDATE shared_kv SET value = json_set(value, '$.begun', json('true')) "
+        "WHERE namespace = ? AND key = ?",
+        (namespace, TAKEN_PREFIX + request_id),
+    ).rowcount > 0
+    conn.commit()
+    return noted
 
 
 def requests_pending(config: "Config", namespace: str) -> bool:
@@ -247,7 +277,7 @@ def take(conn: sqlite3.Connection, namespace: str, *, within: int, keep: int) ->
 
 
 def answer_left_over(config: "Config", namespace: str) -> None:
-    """Answer ``{}`` to what an earlier daemon took and did not finish, so that
+    """Answer None to what an earlier daemon took and did not finish, so that
     nobody waits for it. Only for a daemon that has taken nothing itself yet."""
     from istota import db
 
@@ -259,7 +289,7 @@ def answer_left_over(config: "Config", namespace: str) -> None:
     for row in rows:
         request = _as_request(row["value"])
         if request is not None:
-            record_answered(config, namespace, request, {})
+            record_answered(config, namespace, request, None)
 
 
 def _as_request(value: str) -> dict | None:
@@ -298,7 +328,9 @@ def next_request(config: "Config", namespace: str) -> dict | None:
             db.shared_kv_delete(conn, namespace, row["key"])
 
 
-def record_answered(config: "Config", namespace: str, request: dict, result: dict) -> None:
+def record_answered(
+    config: "Config", namespace: str, request: dict, result: dict | None,
+) -> None:
     """Record a request's result and remove the request, in one transaction,
     pruning answers nobody collected. A request taken back meanwhile gets none,
     since nobody would read it. Never raises."""
@@ -356,7 +388,7 @@ def _read_state(
         if state == ANSWERED:
             db.shared_kv_delete(conn, namespace, prefix + request_id)
             return {"state": ANSWERED, "result": value.get("result")}
-        return {"state": state}
+        return {"state": state, "begun": True} if value.get("begun") else {"state": state}
     return {"state": UNKNOWN}
 
 

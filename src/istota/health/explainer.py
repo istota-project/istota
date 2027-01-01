@@ -19,7 +19,8 @@ The brain output is parsed strictly: a JSON object with ``summary``
 (string), ``causes`` (list of strings), ``mitigations`` (list of strings).
 Anything else is rejected and the route returns a generic fallback so
 the UI never shows raw model output. A failure is not stored; it holds off
-the next run for that marker and direction for ``RETRY_AFTER_SECONDS``.
+the next run for that marker and direction for ``RETRY_AFTER_SECONDS``. Where
+no model was asked there is no failure, and the next visit asks.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ logger = logging.getLogger(__name__)
 
 RETRY_AFTER_SECONDS = 3600
 
-# One run per (user database, marker, direction) per window. A success is
+# One answered run per (user database, marker, direction) per window. A success is
 # cached, so only a failure ever meets the refusal. In memory: a restart
 # allows one more run.
 _runs = SlidingWindow(RETRY_AFTER_SECONDS, 1)
@@ -193,13 +194,18 @@ def get_or_generate(
         cached = _cached_payload(ctx, name, display_name, direction)
         if cached:
             return cached
-        if not _runs.admit(key, monotonic()):
+        if _runs.is_full(key, monotonic()):
             return _fallback_payload(name, display_name, direction)
-        return _generate(
-            ctx, name=name, display_name=display_name, direction=direction,
-            unit=unit, ref_low=ref_low, ref_high=ref_high, category=category,
-            config=config,
-        )
+        answer = explain_requests.ask(config, ctx.user_id, {
+            "name": name, "display_name": display_name, "direction": direction,
+            "unit": unit, "ref_low": ref_low, "ref_high": ref_high, "category": category,
+        })
+        if answer is not None:
+            _runs.admit(key, monotonic())
+        parsed = _usable_answer(answer)
+        if parsed is None:
+            return _fallback_payload(name, display_name, direction)
+        return _store(ctx, name, display_name, direction, parsed)
 
 
 def _cached_payload(
@@ -248,27 +254,10 @@ def _fallback_payload(name: str, display_name: str, direction: str) -> dict:
     }
 
 
-def _generate(
-    ctx: HealthContext,
-    *,
-    name: str,
-    display_name: str,
-    direction: str,
-    unit: str | None,
-    ref_low: float | None,
-    ref_high: float | None,
-    category: str | None,
-    config,
+def _store(
+    ctx: HealthContext, name: str, display_name: str, direction: str, parsed: dict,
 ) -> dict:
-    """One model run, in the daemon: the answer, stored, or the fallback."""
-    parsed = _usable_answer(explain_requests.ask(config, ctx.user_id, {
-        "name": name, "display_name": display_name, "direction": direction,
-        "unit": unit, "ref_low": ref_low, "ref_high": ref_high, "category": category,
-    }))
-
-    if parsed is None:
-        return _fallback_payload(name, display_name, direction)
-
+    """Cache a fresh answer, and what the route returns for it."""
     with health_db.connect(ctx.db_path) as conn:
         health_db.save_biomarker_explainer(
             conn,

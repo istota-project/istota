@@ -173,11 +173,21 @@ MAX_CLIENT_HELLO_BYTES = 65536
 _MAX_RECORD_BYTES = 16384
 
 
-# A name with no space after it and a value of one line. Anything else could be a hop
-# header to the next server and none to `_forward_http`.
-_HEADER_LINE = re.compile(rb"([^\s:]+):[^\r\n]*")
-_REQUEST_LINE = re.compile(rb"(\S+) (\S+) (HTTP/1\.[01])")
-_HOP_HEADERS = frozenset({b"connection", b"keep-alive", b"proxy-connection", b"proxy-authorization"})
+# What `_forward_http` reads one way and the next server could read another is refused.
+_TOKEN = rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+_HEADER_LINE = re.compile(rb"(" + _TOKEN + rb"):([^\x00\r\n]*)")
+# The URL is visible ASCII with no fragment and no backslash, which some parsers take for
+# the slash that ends a host.
+_REQUEST_LINE = re.compile(rb"(" + _TOKEN + rb") ([!\x22$-\[\]-~]+) (HTTP/1\.[01])")
+_CONTENT_LENGTH = re.compile(rb"[0-9]{1,18}")
+_CHUNK_LINE = re.compile(rb"([0-9A-Fa-f]{1,15})[ \t]*(?:;[^\r\n]*)?")
+_MAX_TRAILER_LINES = 100
+#: Written anew for the next hop, or for this one alone.
+_REPLACED_HEADERS = frozenset({
+    b"host", b"connection", b"keep-alive", b"proxy-connection", b"proxy-authorization",
+    # Names trailers, which `_declared_body` drops.
+    b"trailer",
+})
 
 
 @dataclass(frozen=True)
@@ -196,6 +206,93 @@ def authority(url: SplitResult) -> str:
     host = url.hostname or ""
     port = url.port or (80 if url.scheme == "http" else 443)
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def _checked_target(url: SplitResult, target: str, name: str) -> tuple[str, str]:
+    """The ``Host`` and the path to send on for a URL whose host was checked as ``name``.
+
+    ValueError unless the two together are ``target`` again, but for the case of the host.
+    """
+    host = name.removesuffix(":80")
+    path = f"{url.path}?{url.query}" if url.query else url.path
+    if (
+        url.netloc.lower() not in (name, host) or not path.startswith("/")
+        or target != f"http://{url.netloc}{path}"
+    ):
+        raise ValueError("the URL is not what was checked")
+    return host, path
+
+
+def _body_length(version: bytes, headers: list[tuple[bytes, bytes]]) -> int | None:
+    """How long the body is that a request head declares. None for a chunked one."""
+    lengths = [value.strip(b" \t") for name, value in headers if name == b"content-length"]
+    codings = [value.strip(b" \t").lower() for name, value in headers if name == b"transfer-encoding"]
+    if codings:
+        if lengths or codings != [b"chunked"] or version != b"HTTP/1.1":
+            raise ValueError("no one body length")
+        return None
+    if not lengths:
+        return 0
+    if len(lengths) > 1 or not _CONTENT_LENGTH.fullmatch(lengths[0]):
+        raise ValueError("no one body length")
+    return int(lengths[0])
+
+
+def _declared_body(client: socket.socket, start: bytes, length: int | None) -> Iterator[bytes]:
+    """The body of ``length`` bytes, or a chunked one, that begins with ``start``.
+
+    Chunks are written anew, without extensions or trailers. What the client sends after the
+    body is read and dropped, which is also how its going away is noticed. An OSError where
+    the body breaks off or breaks its own rules.
+    """
+    unread = bytearray(start)
+
+    def receive() -> None:
+        data = client.recv(65536)
+        if not data:
+            raise ConnectionError("the client left in the middle of its body")
+        unread.extend(data)
+
+    def take(size: int) -> Iterator[bytes]:
+        while size:
+            if not unread:
+                receive()
+            piece = bytes(unread[:min(size, 65536)])
+            del unread[:len(piece)]
+            size -= len(piece)
+            yield piece
+
+    def take_line() -> bytes:
+        while (end := unread.find(b"\r\n")) < 0:
+            if len(unread) > MAX_REQUEST_HEAD_BYTES:
+                raise ConnectionError("a line of a chunked body is too long")
+            receive()
+        line = bytes(unread[:end])
+        del unread[:end + 2]
+        return line
+
+    if length is not None:
+        yield from take(length)
+    else:
+        while True:
+            line = _CHUNK_LINE.fullmatch(take_line())
+            if line is None:
+                raise ConnectionError("malformed chunk")
+            size = int(line[1], 16)
+            if size == 0:
+                break
+            for piece in take(size):
+                yield b"%x\r\n%b\r\n" % (len(piece), piece)
+            if b"".join(take(2)) != b"\r\n":
+                raise ConnectionError("malformed chunk")
+        for _ in range(_MAX_TRAILER_LINES):
+            if not take_line():
+                break
+        else:
+            raise ConnectionError("too many trailers")
+        yield b"0\r\n\r\n"
+    while client.recv(65536):
+        pass
 
 
 def _unbracket(host: str) -> str:
@@ -698,7 +795,8 @@ class NetworkProxy:
     ) -> None:
         """Send one plain http request on, and its answer back as it comes.
 
-        One connection carries one request, so nothing after the head has to be read.
+        The next server is sent a URL and a body written from what was checked here, and
+        nothing else of the client's. An operator's proxy would go anywhere it was told.
         """
         whole = _read_until(client, data, b"\r\n\r\n", deadline)
         if whole is None:
@@ -708,19 +806,32 @@ class NetworkProxy:
         first, *lines = head.split(b"\r\n")
         try:
             request = _REQUEST_LINE.fullmatch(first)
-            fields = [_HEADER_LINE.fullmatch(line) for line in lines]
-            if request is None or None in fields:
-                raise ValueError("malformed request head")
-            method, target, version = request.groups()
-            url = urlsplit(target.decode("ascii"))
+            if request is None:
+                raise ValueError("malformed request line")
+            method, version = request[1], request[3]
+            kept, headers = [], []
+            for line in lines:
+                field = _HEADER_LINE.fullmatch(line)
+                if field is None:
+                    raise ValueError("malformed header")
+                headers.append((field[1].lower(), field[2]))
+                if field[1].lower() not in _REPLACED_HEADERS:
+                    kept.append(line)
+            length = _body_length(version, headers)
+            target = request[2].decode("ascii")
+            url = urlsplit(target)
             name = authority(url)
+            if "@" in url.netloc:
+                raise ValueError("a login in the URL")
+            if url.scheme != "http" or not url.hostname or name not in self.http_hosts:
+                if self._on_refused is not None:
+                    self._on_refused(name if url.hostname else "")
+                self._answer_to_the_end(client, _REFUSED_HOST)
+                return
+            # RFC 9112 3.2.2: the host in the URL stands, whatever the client's Host says.
+            host_line, path = _checked_target(url, target, name)
         except ValueError:
             self._answer_to_the_end(client, b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
-            return
-        if url.scheme != "http" or not url.hostname or name not in self.http_hosts:
-            if self._on_refused is not None:
-                self._on_refused(name if url.hostname else "")
-            self._answer_to_the_end(client, _REFUSED_HOST)
             return
         host, port = url.hostname, url.port or 80
         try:
@@ -730,21 +841,16 @@ class NetworkProxy:
             self._answer_to_the_end(client, b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
             return
 
-        if not hop.proxied:
-            target = ((url.path or "/") + (f"?{url.query}" if url.query else "")).encode()
-        # RFC 9112 3.2.2: the host in the URL stands, whatever the client's Host says.
-        host_line = b"Host: " + url.netloc.rpartition("@")[2].encode()
-        kept = [field[0] for field in fields
-                if field is not None and field[1].lower() not in _HOP_HEADERS | {b"host"}]
+        to = f"http://{host_line}{path}" if hop.proxied else path
         sent = b"\r\n".join([
-            b" ".join((method, target, version)), host_line, *kept,
+            b" ".join((method, to.encode(), version)), b"Host: " + host_line.encode(), *kept,
             b"Connection: close", *hop.headers, b"", b""])
         with hop.sock, self.carry(hop.sock, "shell", host, port) as upstream:
-            upstream.sendall(sent + body)
+            upstream.sendall(sent)
             client.settimeout(None)
             upstream.settimeout(None)
             _enable_tcp_keepalive(hop.sock)
-            self._bridge(client, upstream, name)
+            self._bridge(client, upstream, name, upload=_declared_body(client, body, length))
 
     def _handle_connect(
         self, client: socket.socket, host: str, port: int,
@@ -819,18 +925,23 @@ class NetworkProxy:
 
     @staticmethod
     def _bridge(
-        a: socket.socket, b: Upstream, target: str = "",
+        a: socket.socket, b: Upstream, target: str = "", *,
+        upload: Iterator[bytes] | None = None,
     ) -> None:
-        """Bidirectional forwarding between the client and its upstream."""
+        """Bidirectional forwarding between the client and its upstream.
+
+        With ``upload`` the upstream gets that in place of what the client sends.
+        """
+
+        def received(src: socket.socket | Upstream) -> Iterator[bytes]:
+            while data := src.recv(65536):
+                yield data
 
         def forward(
-            src: socket.socket | Upstream, dst: socket.socket | Upstream, label: str,
+            pieces: Iterator[bytes], dst: socket.socket | Upstream, label: str,
         ) -> None:
             try:
-                while True:
-                    data = src.recv(65536)
-                    if not data:
-                        break
+                for data in pieces:
                     dst.sendall(data)
             except OSError as e:
                 logger.debug("Network proxy bridge %s error: %s", label, e)
@@ -842,11 +953,11 @@ class NetworkProxy:
 
         label = f"[{target}]" if target else ""
         t = threading.Thread(
-            target=forward, args=(a, b, f"{label} client→upstream"),
+            target=forward, args=(upload or received(a), b, f"{label} client→upstream"),
             daemon=True,
         )
         t.start()
-        forward(b, a, f"{label} upstream→client")
+        forward(received(b), a, f"{label} upstream→client")
         t.join(timeout=5)
         # The handler's connection slot is what bounds this thread, so it may
         # not outlive the handler. On Linux closing a socket does not wake a

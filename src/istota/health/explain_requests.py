@@ -1,8 +1,8 @@
 """The biomarker explainer's question, handed from the web process to the daemon.
 
 On the `claude_code` brain the CLI runs in a network namespace of its own, and
-the web container can build none. So `explainer._generate` leaves its fields
-here and waits, and the daemon builds the prompt, asks the model and answers
+the web container can build none. So `explainer.get_or_generate` leaves its
+fields here and waits, and the daemon builds the prompt, asks the model and answers
 (`webui/daemon_answers.py`).
 
 A request and its answer say which marker of a user's is out of range, and the
@@ -31,12 +31,15 @@ EXPLAIN_NAMESPACE = "_health_explain"
 MAX_PENDING_PER_USER = 2
 #: How long the page waits: the model call's own limit and five seconds.
 WAIT_SECONDS = 125.0
+#: How long the daemon may leave a request lying. One that is down takes none.
+TAKE_SECONDS = 10.0
 #: Past this nobody waits for a row, whichever half wrote it.
 KEEP_SECONDS = 130
 
 
 def ask(config: "Config | None", user_id: str, fields: dict) -> dict | None:
-    """Have the daemon ask the model. Its answer, or None where there is none.
+    """Have the daemon ask the model. Its answer, ``{}`` where the model gave nothing
+    usable in time, or None where no model was asked or its daemon was stopped.
 
     `fields` are the arguments of `explainer._build_prompt`. Blocks for up to
     `WAIT_SECONDS`, so a route calls it on a thread.
@@ -46,6 +49,7 @@ def ask(config: "Config | None", user_id: str, fields: dict) -> dict | None:
     return daemon_requests.ask(
         config, EXPLAIN_NAMESPACE, user_id, fields, log_name="health_explain",
         max_pending=MAX_PENDING_PER_USER, wait_seconds=WAIT_SECONDS,
+        take_seconds=TAKE_SECONDS,
     )
 
 
@@ -85,5 +89,5 @@ def _prompt_fields(request: dict) -> dict | None:
 #: One more than a user may have waiting, so nobody's slow calls hold up the others.
 LANE = Lane(
     EXPLAIN_NAMESPACE, _run, at_once=MAX_PENDING_PER_USER + 1,
-    take_within=KEEP_SECONDS, keep=lambda config: KEEP_SECONDS,
+    take_within=int(TAKE_SECONDS) + 2, keep=lambda config: KEEP_SECONDS,
 )

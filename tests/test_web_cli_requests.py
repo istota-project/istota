@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
@@ -575,7 +576,9 @@ class TestHowLongAPromptStays:
         with db.get_db(config.db_path) as conn:
             daemon_requests.take(conn, cli_requests.NAMESPACE, within=5, keep=60)
         daemon_requests.answer_left_over(config, cli_requests.NAMESPACE)
-        assert _result(config, request_id) == {}
+        assert daemon_requests.request_state(
+            config, cli_requests.NAMESPACE, "alice", request_id,
+        ) == {"state": "answered", "result": None}
         assert cli.runs == []
 
     def test_one_taken_back_while_it_waited_its_turn_is_not_run(self, config, cli):
@@ -593,11 +596,29 @@ class TestHowLongAPromptStays:
             [request] = daemon_requests.take(conn, cli_requests.NAMESPACE, within=5, keep=60)
         daemon_answers.answer(config, cli_requests.LANE, request, monotonic() - 12)
         assert 6 <= cli.runs[0].timeout <= 8
-        late = {**request, "id": _leave(config)}
+        _leave(config)
+        with db.get_db(config.db_path) as conn:
+            [late] = daemon_requests.take(conn, cli_requests.NAMESPACE, within=5, keep=60)
         daemon_answers.answer(config, cli_requests.LANE, late, monotonic() - 19.5)
         assert len(cli.runs) == 1
         assert _result(config, late["id"]) == {}
         assert _result(config, request_id)
+
+    def test_so_is_the_time_it_lay_untaken(self, config, cli, daemon, monkeypatch):
+        config.speech_gate.timeout_seconds = 20
+        asked_at = datetime.now(timezone.utc) - timedelta(seconds=12)
+        with monkeypatch.context() as patched:
+            patched.setattr(daemon_requests, "_now", lambda: asked_at.isoformat())
+            _leave(config)
+        _until(lambda: cli.runs)
+        assert cli.runs[0].timeout <= 8
+
+    def test_a_request_says_when_it_was_left_to_better_than_a_second(self, config):
+        before = datetime.now(timezone.utc)
+        _leave(config)
+        after = datetime.now(timezone.utc)
+        at = datetime.fromisoformat(json.loads(_rows(config)[0]["value"])["at"])
+        assert before - timedelta(milliseconds=1) <= at <= after
 
     def test_no_log_line_holds_it(self, config, web_container, cli, monkeypatch, caplog):
         caplog.set_level(logging.DEBUG)

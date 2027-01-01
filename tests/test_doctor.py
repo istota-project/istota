@@ -19,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,7 +27,7 @@ import pytest
 
 from istota import doctor
 from istota.config import VpnConfig
-from istota.sandbox import vpn_exit, vpn_route
+from istota.sandbox import cli_proxy, vpn_exit, vpn_route
 from istota.sandbox.vpn_exit import Exit, Reading
 from istota.usage import subscription as subscription_usage
 from istota.credentials import store as secrets_store
@@ -4642,6 +4643,144 @@ class TestSandboxEffective:
         assert results["runtime.bwrap"].scope == IMAGE
         assert doctor.CHECK_SCOPES["runtime.bwrap"] == IMAGE
         assert results[self.NAME].status == FAIL
+
+
+class TestCliNetwork:
+    """`security.cli_network`: whether the `claude` CLI has a network namespace.
+
+    The probe runs in `tests/linux/test_cli_namespace.py` with the real bwrap. Here a
+    program stands in for what it found, and one test runs the real program without a
+    namespace, which the check has to report.
+    """
+
+    NAME = "security.cli_network"
+    PROXY = NAME + ".proxy"
+
+    @pytest.fixture(autouse=True)
+    def _a_linux_daemon(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        for name in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        _bwrap(monkeypatch, True)
+
+    def _run(self, make_config, *, kind="claude_code", sandbox=True, network=True, **kwargs):
+        config = make_config()
+        config.brain.kind = kind
+        config.security.sandbox_enabled = sandbox
+        config.security.network.enabled = network
+        config.brain.claude_code.boundary = {"sandbox": sandbox, "network": network}
+        return _by_name(run_checks(config, only=(self.NAME,), **kwargs))
+
+    @staticmethod
+    def _holds(monkeypatch, program, problem=None):
+        """Start ``program`` in place of the probe's own, and say ``problem`` of it."""
+        started = []
+
+        @contextmanager
+        def held(argv, env, *, cwd, namespace, extra_hosts=()):
+            assert namespace
+            yield cli_proxy.HeldCli(
+                [sys.executable, "-c", program], dict(env), started=started.append,
+                problem=lambda stderr="": problem, namespaced=True)
+
+        monkeypatch.setattr(cli_proxy, "held_to_endpoint", held)
+        return started
+
+    def test_it_skips_where_no_brain_runs_the_cli(self, make_config, monkeypatch):
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://proxy.example:1080")
+        results = self._run(make_config, kind="native")
+        assert [r.status for r in results.values()] == [SKIP]
+
+    @pytest.mark.parametrize("platform, off, said", [
+        ("linux", {"sandbox": False}, "sandbox_enabled"),
+        ("linux", {"network": False}, "[security.network]"),
+        ("darwin", {}, "Linux"),
+    ], ids=["no sandbox", "no network isolation", "macOS"])
+    def test_it_says_which_setup_has_none(self, make_config, monkeypatch, platform, off, said):
+        monkeypatch.setattr(sys, "platform", platform)
+        started = self._holds(monkeypatch, "")
+        r = self._run(make_config, **off)[self.NAME]
+        assert r.status == SKIP and started == []
+        assert "by its proxy settings only" in r.detail and said in r.detail
+
+    def test_a_namespace_that_cannot_be_made_warns(self, make_config, monkeypatch):
+        _bwrap(monkeypatch, False)
+        r = self._run(make_config)[self.NAME]
+        assert r.status == WARN and "by its proxy settings only" in r.detail
+        assert r.remedy == doctor._SANDBOX_EFFECTIVE_REMEDY
+
+    def test_inside_a_task_it_cannot_tell(self, make_config, monkeypatch):
+        monkeypatch.setenv("ISTOTA_SANDBOXED", "1")
+        started = self._holds(monkeypatch, "")
+        assert self._run(make_config)[self.NAME].status == SKIP and started == []
+
+    @pytest.mark.parametrize("known, status", [(True, OK), (None, SKIP)], ids=["known", "cold memo"])
+    def test_without_a_probe_it_starts_nothing(self, make_config, monkeypatch, known, status):
+        from istota import executor
+
+        monkeypatch.setattr(executor, "_bwrap_checked", known)
+        spawns = _spawn_spy(monkeypatch, "run", "Popen")
+        r = self._run(make_config, probe=False)[self.NAME]
+        assert r.status == status and spawns == []
+        assert ("not tried" if known else "not probed") in r.detail
+
+    @pytest.mark.parametrize("found, status, said", [
+        (["ConnectionRefusedError", "403"], OK, "reaches its proxy and nothing else"),
+        (["connected", "403"], FAIL, "127.0.0.1"),
+        (["ConnectionRefusedError", "200"], FAIL, "answered 200"),
+    ], ids=["held", "reached the daemon", "open proxy"])
+    def test_with_a_probe_it_says_what_was_reached(self, make_config, monkeypatch, found, status, said):
+        started = self._holds(monkeypatch, f"print({json.dumps(found)!r})")
+        r = self._run(make_config)[self.NAME]
+        assert r.status == status and said in r.detail
+        assert len(started) == 1 and started[0] > 0
+
+    @pytest.mark.parametrize("program, problem, said", [
+        ("raise SystemExit(1)", "bwrap: No permissions", "bwrap: No permissions"),
+        ("raise SystemExit('it broke')", None, "it broke"),
+    ], ids=["no namespace", "no answer"])
+    def test_a_probe_that_did_not_run_fails_with_the_reason(
+            self, make_config, monkeypatch, program, problem, said):
+        self._holds(monkeypatch, program, problem)
+        r = self._run(make_config)[self.NAME]
+        assert r.status == FAIL and said in r.detail
+
+    def test_a_probe_that_hangs_is_ended(self, make_config, monkeypatch):
+        monkeypatch.setattr(doctor, "PROBE_TIMEOUT", 0)
+        self._holds(monkeypatch, "import time; time.sleep(60)")
+        r = self._run(make_config)[self.NAME]
+        assert r.status == FAIL and "timed out" in r.detail
+
+    def test_the_real_program_without_a_namespace_fails(self, make_config, monkeypatch, caplog):
+        """And the question it asks the proxy is not logged as a refused CLI's."""
+        held = cli_proxy.held_to_endpoint
+        monkeypatch.setattr(cli_proxy, "held_to_endpoint", lambda *args, **kwargs: held(
+            *args, **{**kwargs, "namespace": False}))
+        r = self._run(make_config)[self.NAME]
+        assert r.status == FAIL
+        assert "127.0.0.1" in r.detail and "answered" not in r.detail
+        assert "was refused" not in caplog.text
+
+    @pytest.mark.parametrize("proxy, bypass, warns", [
+        ("socks5://u:secret@proxy.example:1080", "", True),
+        ("socks5://proxy.example:1080", "api.anthropic.com", False),
+        ("http://proxy.example:3128", "", False),
+        ("https://proxy.example:3128", "", False),
+    ], ids=["socks", "endpoint in NO_PROXY", "http", "https"])
+    def test_a_socks_proxy_warns_beside_it(self, make_config, monkeypatch, proxy, bypass, warns):
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        monkeypatch.setenv("NO_PROXY", bypass)
+        self._holds(monkeypatch, "print('[\"ConnectionRefusedError\", \"403\"]')")
+        results = self._run(make_config)
+        assert results[self.NAME].status == OK
+        assert (self.PROXY in results) is warns
+        if warns:
+            assert results[self.PROXY].status == WARN
+            assert "socks5" in results[self.PROXY].detail and "secret" not in results[self.PROXY].detail
+
+    def test_it_is_deployment_scoped_and_neither_deep_nor_live(self):
+        assert doctor.CHECK_SCOPES[self.NAME] == DEPLOYMENT
+        assert self.NAME not in DEEP_CHECKS | LIVE_CHECKS
 
 
 class TestForgeGating:
