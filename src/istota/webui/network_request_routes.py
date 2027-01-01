@@ -181,14 +181,6 @@ async def admin_network(request: Request, _admin: dict = Depends(require_admin))
         return user_label(config, user_id) if user_id else None
 
     def work(conn):
-        approved = [
-            {
-                "user": person(grant["user_id"]), "host": grant["host"],
-                "reason": visible_line(grant["reason"] or ""),
-                "approved_by": person(grant["decided_by"]), "approved_at": grant["decided_at"],
-            }
-            for grant in network_decisions.list_grants(conn)
-        ]
         decided = [
             {
                 **_request_view(item, person), "status": item["status"], "note": item["note"],
@@ -198,7 +190,7 @@ async def admin_network(request: Request, _admin: dict = Depends(require_admin))
         ]
         return {
             "programs_limited": _programs_limited(config),
-            "pending": _pending(conn, person), "approved": approved, "decided": decided,
+            "pending": _pending(conn, person), "decided": decided,
             "sites": _sites(conn, person),
             "users": sorted(
                 (user_label(config, user_id) for user_id in _user_ids(conn, config)),
@@ -368,15 +360,3 @@ async def admin_network_remove_site(
         return {"ok": True}
 
     return await _answer(config, work)
-
-
-@router.post("/admin/network/revoke")
-async def admin_network_revoke(
-    request: Request, admin: dict = Depends(require_admin), _csrf: None = Depends(verify_origin),
-):
-    config = request_config(request)
-    body = await read_string_body(request, {"user_id", "host"})
-    if isinstance(body, JSONResponse):
-        return body
-    return await _answer(config, lambda conn: _revoke(
-        conn, config, body["user_id"], body["host"], by=admin["username"]))

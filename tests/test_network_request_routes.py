@@ -165,9 +165,9 @@ class TestWhoMayCallWhat:
         ("GET", "", None),
         ("POST", "/requests/{id}/approve", {"note": ""}),
         ("POST", "/requests/{id}/deny", {"note": ""}),
-        ("POST", "/revoke", {"user_id": "alice", "host": OTHER}),
         ("POST", "/sites", {"host": "new.example", "rule": "allow", "user_id": "", "note": ""}),
         ("POST", "/sites/remove", {"host": SITE, "rule": "block", "user_id": ""}),
+        ("POST", "/sites/remove", {"host": OTHER, "rule": "allow", "user_id": "alice"}),
     ]
     USER_CALLS = [
         ("GET", "", None),
@@ -408,15 +408,6 @@ class TestDeciding:
         assert _row(config, request_id)["status"] == "pending"
         assert _granted(config) == frozenset()
 
-    async def test_revoke(self, carol, config):  # noqa: F811
-        _decide(config, "approve", _file(config))
-        _decide(config, "approve", _file(config, user="bob"))
-        body = {"user_id": "alice", "host": HOST}
-        assert (await _post(carol, f"{ADMIN}/revoke", body)).status_code == 200
-        assert (_granted(config), _granted(config, "bob")) == (frozenset(), {HOST})
-        assert _answers(config)[-1] == "Network access removed"
-        assert (await _post(carol, f"{ADMIN}/revoke", body)).status_code == 404
-
 
 class TestWhatTheAdminPageReads:
     def _credential(self, config, name, hosts, user="alice"):  # noqa: F811
@@ -462,29 +453,19 @@ class TestWhatTheAdminPageReads:
         # The admin learns that there is one, not what it is called.
         assert "portal" not in str(pending)
 
-    async def test_approved_sites_and_recent_decisions(self, carol, config):  # noqa: F811
+    async def test_recent_decisions(self, carol, config):  # noqa: F811
         approved, denied = _file(config), _file(config, host=OTHER, via="web")
         _decide(config, "approve", approved, by="dana")
         _decide(config, "deny", denied)
         gone = _file(config, host="gone.example.com")
         with db.get_db(config.db_path) as conn:
-            egress.approve_chat_host(conn, "bob", OTHER)
             network_requests.withdraw(conn, "alice", gone)
             conn.commit()
         del config.users["dana"]
         data = await _get(carol, ADMIN)
+        assert set(data) == {"programs_limited", "pending", "decided", "sites", "users"}
         assert data["pending"] == []
-        dana = {"user_id": "dana", "display_name": "dana"}
-        assert data["approved"] == [
-            {
-                "user": {"user_id": "alice", "display_name": "Alice"}, "host": HOST, "reason": REASON,
-                "approved_by": dana, "approved_at": _row(config, approved)["decided_at"],
-            },
-            {
-                "user": {"user_id": "bob", "display_name": "Bob"}, "host": OTHER, "reason": "",
-                "approved_by": None, "approved_at": None,
-            },
-        ]
+        assert data["decided"][1]["decided_by"] == {"user_id": "dana", "display_name": "dana"}
         assert [item["id"] for item in data["decided"]] == [denied, approved]
         assert data["decided"][0] == {
             "id": denied, "user": {"user_id": "alice", "display_name": "Alice"}, "host": OTHER,
@@ -789,7 +770,7 @@ class TestBodiesAndLogs:
             first = (await _get(alice, MINE))["pending"][0]["id"]
             await _post(carol, f"{ADMIN}/requests/{first}/approve", {"note": NOTE})
             await _get(carol, ADMIN)
-            await _post(carol, f"{ADMIN}/revoke", {"user_id": "alice", "host": HOST})
+            assert (await _remove(carol, "allow", HOST, user="alice")).status_code == 200
 
             for rule, user in (("allow", "bob"), ("allow", ""), ("block", "")):
                 assert (await _add(carol, rule, HOST, user=user, note=NOTE)).status_code == 200

@@ -176,7 +176,7 @@ def list_grants(conn: sqlite3.Connection, user_id: str | None = None) -> list[di
     can be taken off.
     """
     return [dict(row) for row in conn.execute(
-        "SELECT g.user_id, g.entry AS host, r.decided_by, r.decided_at, r.reason, r.note "
+        "SELECT g.user_id, g.entry AS host, r.decided_by, r.decided_at, r.note "
         "FROM egress_grants g LEFT JOIN network_requests r ON r.id = ("
         "  SELECT max(id) FROM network_requests WHERE user_id = g.user_id "
         "  AND host = g.entry AND status = 'approved') "

@@ -222,11 +222,9 @@ def test_the_grants_name_who_approved_them(conn, config):
     mine, bobs = network_decisions.list_grants(conn)
     assert mine.pop("decided_at").endswith("Z")
     assert mine == {
-        "user_id": USER, "host": HOST, "decided_by": "carol", "reason": "canary-reason",
-        "note": NOTE}
+        "user_id": USER, "host": HOST, "decided_by": "carol", "note": NOTE}
     assert bobs == {
-        "user_id": "bob", "host": HOST, "decided_by": None, "decided_at": None, "reason": None,
-        "note": None}
+        "user_id": "bob", "host": HOST, "decided_by": None, "decided_at": None, "note": None}
 
 
 def test_the_log_names_the_request_and_never_the_words(conn, config, caplog):
