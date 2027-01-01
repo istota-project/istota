@@ -7,6 +7,7 @@ from istota import db, user_profiles
 from istota.config import Config, UserConfig, _apply_user_profiles, refresh_user_profiles_if_changed
 from istota.groups import service
 from istota.groups.policy import GroupError, group_capabilities
+from istota.groups.system import account_ids, eligible_user_ids
 from istota.webui import auth
 
 
@@ -50,6 +51,8 @@ def test_account_lifecycle_preserves_intervals_and_disabled_gate(config):
         assert db.is_group_member(conn, gid, "carol")
     auth.set_disabled(config.db_path, "bob", True)
     with db.get_db(config.db_path) as conn:
+        assert (eligible_user_ids(conn, config), account_ids(conn, config)) == (
+            {"alice", "carol"}, {"alice", "bob", "carol"})
         assert not db.is_group_member(conn, gid, "bob")
         assert gid not in db.list_user_groups(conn, "bob")
     auth.set_disabled(config.db_path, "bob", False)

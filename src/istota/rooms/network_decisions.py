@@ -170,13 +170,14 @@ def remove_site_rule(
 
 
 def list_grants(conn: sqlite3.Connection, user_id: str | None = None) -> list[dict]:
-    """Every host approved for a user's chats, or for this one's, and who approved it.
+    """Every host approved for a user's chats, or for this one's, who approved it and
+    with what note.
 
     A grant with no request behind it lists with those fields None, so that each one
     can be taken off.
     """
     return [dict(row) for row in conn.execute(
-        "SELECT g.user_id, g.entry AS host, r.decided_by, r.decided_at, r.reason "
+        "SELECT g.user_id, g.entry AS host, r.decided_by, r.decided_at, r.reason, r.note "
         "FROM egress_grants g LEFT JOIN network_requests r ON r.id = ("
         "  SELECT max(id) FROM network_requests WHERE user_id = g.user_id "
         "  AND host = g.entry AND status = 'approved') "

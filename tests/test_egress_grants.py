@@ -310,12 +310,14 @@ class TestChatHosts:
         assert egress.approved_hosts(conn, USER, "cron:j") == {"api.example.com"}
         assert egress.list_refused(conn, USER, "chat") == []
 
-    def test_a_row_that_no_longer_parses_can_still_be_removed(self, conn):
+    @pytest.mark.parametrize("entry", ["*.example.com", "API.example.com", "api.example.com:443"])
+    def test_a_row_written_by_hand_can_still_be_removed(self, conn, entry):
         conn.execute(
             "INSERT INTO egress_grants (user_id, subject, entry, decided_via) "
-            "VALUES (?, 'chat', '*.example.com', 'admin')", (USER,),
+            "VALUES (?, 'chat', ?, 'admin')", (USER, entry),
         )
-        assert egress.remove_chat_host(conn, USER, "*.example.com") is True
+        assert egress.remove_chat_host(conn, USER, entry) is True
+        assert egress.grants_for(conn, USER, "chat") == frozenset()
 
     def test_its_label_is_words(self):
         assert egress.subject_label("chat") == "Your chats"

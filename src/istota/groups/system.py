@@ -63,6 +63,12 @@ def sync_account_membership(conn, user_id: str, *, enabled: bool = True) -> None
 
 
 def eligible_user_ids(conn, config) -> set[str]:
+    """`account_ids` without those whose sign-in is disabled."""
+    disabled = {row["user_id"] for row in conn.execute("SELECT user_id FROM web_auth_identities WHERE disabled = 1")}
+    return account_ids(conn, config) - disabled
+
+
+def account_ids(conn, config) -> set[str]:
     """The accounts on the installation: a profile row or a config.toml entry.
 
     `config.users` can hold more: a deleted profile until the next refresh, and
@@ -74,8 +80,7 @@ def eligible_user_ids(conn, config) -> set[str]:
     if config._configured_user_ids is not None:
         users &= config._configured_user_ids
     users |= {row["user_id"] for row in conn.execute("SELECT user_id FROM user_profiles")}
-    disabled = {row["user_id"] for row in conn.execute("SELECT user_id FROM web_auth_identities WHERE disabled = 1")}
-    return {user for user in users - disabled if not user.startswith("__")}
+    return {user for user in users if not user.startswith("__")}
 
 
 def _membership_changes(conn, config, group_id: str, *, registry_complete: bool) -> tuple[list[str], list[str]]:

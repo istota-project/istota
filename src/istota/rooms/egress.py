@@ -1040,15 +1040,19 @@ def remove_chat_host(conn: sqlite3.Connection, user_id: str, host: str) -> bool:
 
     Not `remove_grant`: the dismissed row that leaves stops a job's file from asking
     again, and a chat has no file."""
+    # As it stands first: a row written by hand may parse to another spelling, or not at all.
+    entries = [host]
     try:
-        entry = parse_entry(host).text
+        entries.append(parse_entry(host).text)
     except EntryRefused:
-        # A row written by hand grants nothing and can still be cleared.
-        entry = host
-    return conn.execute(
-        "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? AND entry = ?",
-        (user_id, CHAT_SUBJECT, entry),
-    ).rowcount > 0
+        pass
+    return any(
+        conn.execute(
+            "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? AND entry = ?",
+            (user_id, CHAT_SUBJECT, entry),
+        ).rowcount > 0
+        for entry in entries
+    )
 
 
 def approve_job(

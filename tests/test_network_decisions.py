@@ -212,7 +212,7 @@ class TestRevoke:
 
 
 def test_the_grants_name_who_approved_them(conn, config):
-    network_decisions.approve(conn, config, _request(conn, config), admin_id="carol")
+    network_decisions.approve(conn, config, _request(conn, config), admin_id="carol", note=NOTE)
     network_decisions.deny(conn, config, _request(conn, config, "no.example.com"), admin_id="carol")
     egress.approve_chat_host(conn, "bob", HOST)  # with no request of his
     conn.execute(
@@ -222,9 +222,11 @@ def test_the_grants_name_who_approved_them(conn, config):
     mine, bobs = network_decisions.list_grants(conn)
     assert mine.pop("decided_at").endswith("Z")
     assert mine == {
-        "user_id": USER, "host": HOST, "decided_by": "carol", "reason": "canary-reason"}
+        "user_id": USER, "host": HOST, "decided_by": "carol", "reason": "canary-reason",
+        "note": NOTE}
     assert bobs == {
-        "user_id": "bob", "host": HOST, "decided_by": None, "decided_at": None, "reason": None}
+        "user_id": "bob", "host": HOST, "decided_by": None, "decided_at": None, "reason": None,
+        "note": None}
 
 
 def test_the_log_names_the_request_and_never_the_words(conn, config, caplog):
