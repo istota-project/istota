@@ -44,19 +44,22 @@ const decision = (over: Record<string, unknown> = {}) => ({
   decided_at: '2026-10-02T09:00:00Z',
   ...over,
 });
-const grant = (over: Record<string, unknown> = {}) => ({
-  user: person('erin'),
+const site = (over: Record<string, unknown> = {}) => ({
   host: 'library.example',
-  reason: '',
-  approved_by: person('alice'),
-  approved_at: '2026-10-03T09:00:00Z',
+  rule: 'allow',
+  user: person('erin'),
+  note: '',
+  set_by: person('alice'),
+  set_at: '2026-10-03T09:00:00Z',
+  blocked_by: null,
   ...over,
 });
 const view = (over: Record<string, unknown> = {}) => ({
   programs_limited: true,
   pending: [pending()],
-  approved: [grant()],
   decided: [decision()],
+  sites: [site()],
+  users: [person('dave'), person('erin')],
   ...over,
 });
 const finding = (over: Record<string, unknown> = {}) => ({
@@ -224,7 +227,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   api.getAdminNetwork.mockResolvedValue(view());
   api.decideNetworkRequest.mockResolvedValue({ ok: true });
-  api.revokeNetworkSite.mockResolvedValue({ ok: true });
+  api.addSiteRule.mockResolvedValue({ ok: true });
+  api.removeSiteRule.mockResolvedValue({ ok: true });
   api.getAdminTraffic.mockResolvedValue(fresh());
 });
 
@@ -273,7 +277,10 @@ it('puts what the decision rests on into the dialog', async () => {
   const table = await screen.findByRole('table', { name: 'Waiting requests' });
   expect(within(table).getAllByText('Denied before')).toHaveLength(1);
   const asked = await decide('Approve', 'api.tasks.example');
-  expect(asked).toHaveTextContent("Programs in Dave's own chats can then send anything");
+  expect(asked).toHaveTextContent(
+    "Programs in Dave's own chats can send anything to this site. " +
+      'Web addresses on it are no longer checked there, except for coded private data.',
+  );
   expect(asked).toHaveTextContent('Read <b>tasks</b>');
   expect(asked).toHaveTextContent('Yes, for this site');
   expect(asked).toHaveTextContent(/Denied before.*by Alice.*Too broad/s);
@@ -332,23 +339,91 @@ it('keeps the dialog and its note when the answer could not be sent', async () =
   expect(api.getAdminNetwork).toHaveBeenCalledTimes(1);
 });
 
-it('revokes by user and host after a confirmation, also with no request behind it', async () => {
-  api.getAdminNetwork
-    .mockResolvedValueOnce(view({ approved: [grant({ approved_by: null, approved_at: null })] }))
-    .mockResolvedValue(view({ approved: [] }));
+const removal = async (host: string) => {
+  await act(new RegExp(`^Actions for ${host}`), 'Remove');
+  const dialog = await screen.findByRole('dialog', { name: 'Remove site' });
+  return { dialog, confirm: within(dialog).getByRole('button', { name: 'Remove' }) };
+};
+
+it('removes a site after a confirmation, and reads the page again', async () => {
+  api.getAdminNetwork.mockResolvedValueOnce(view()).mockResolvedValue(view({ sites: [] }));
   render(Page);
-  await fireEvent.click(
-    await screen.findByRole('button', { name: 'Actions for library.example, Erin' }),
+  const { confirm } = await removal('library.example');
+  expect(api.removeSiteRule).not.toHaveBeenCalled();
+  await fireEvent.click(confirm);
+  await waitFor(() => expect(api.removeSiteRule).toHaveBeenCalledWith(site()));
+  expect(await screen.findByText('No sites are allowed or blocked.')).toBeInTheDocument();
+  expect(notices.notifySuccess).toHaveBeenCalledWith(
+    "library.example is no longer allowed for Erin's chats.",
   );
-  await fireEvent.click(await screen.findByRole('menuitem', { name: 'Revoke' }));
-  const dialog = await screen.findByRole('dialog', { name: 'Revoke access' });
-  expect(dialog).toHaveTextContent('library.example for Erin');
-  expect(api.revokeNetworkSite).not.toHaveBeenCalled();
-  await fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }));
-  await waitFor(() =>
-    expect(api.revokeNetworkSite).toHaveBeenCalledWith('erin', 'library.example'),
+});
+
+it('reads the page again where somebody else removed the site first', async () => {
+  api.removeSiteRule.mockRejectedValue(
+    new api.GroupApiError(404, 'not_found', 'There is no such item.'),
   );
-  expect(await screen.findByText('No sites are approved.')).toBeInTheDocument();
+  api.getAdminNetwork.mockResolvedValueOnce(view()).mockResolvedValue(view({ sites: [] }));
+  render(Page);
+  await fireEvent.click((await removal('library.example')).confirm);
+  expect(await screen.findByText('No sites are allowed or blocked.')).toBeInTheDocument();
+  expect(notices.notifyError).toHaveBeenCalledWith('There is no such item.');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('says in the dialog that a site could not be removed', async () => {
+  api.removeSiteRule.mockRejectedValue(new Error('Failed to fetch'));
+  render(Page);
+  const { dialog, confirm } = await removal('library.example');
+  await fireEvent.click(confirm);
+  expect(await within(dialog).findByText('Failed to fetch')).toBeInTheDocument();
+  expect(api.getAdminNetwork).toHaveBeenCalledTimes(1);
+});
+
+it('adds a site from the card, with a new form each time, and reads the page again', async () => {
+  api.getAdminNetwork
+    .mockResolvedValueOnce(view({ pending: [], sites: [], decided: [] }))
+    .mockResolvedValue(
+      view({ sites: [site({ host: 'ads.example', rule: 'block', user: null })], decided: [] }),
+    );
+  render(Page);
+  const add = async () => {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Add site' }));
+    return screen.findByRole('dialog', { name: 'Add site' });
+  };
+  const dialog = await add();
+  await fireEvent.input(within(dialog).getByLabelText('Site'), {
+    target: { value: 'ads.example' },
+  });
+  await fireEvent.click(within(dialog).getByRole('radio', { name: 'Block' }));
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Block' }));
+  const table = await screen.findByRole('table', { name: 'Allowed and blocked sites' });
+  expect(table).toHaveTextContent('ads.example');
+  // A block answers the requests it covers, so the whole page is read.
+  expect(screen.getByRole('table', { name: 'Waiting requests' })).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  const next = await add();
+  expect(within(next).getByLabelText('Site')).toHaveValue('');
+  expect(within(next).getByRole('radio', { name: 'Allow' })).toBeChecked();
+});
+
+it('says nothing of asking where an admin allowed a site that nobody asked for', async () => {
+  api.getAdminNetwork.mockResolvedValue(
+    view({
+      decided: [
+        decision({ created_via: 'admin', reason: '', status: 'approved', note: 'Read only' }),
+        decision({ id: 8, host: 'quiet.example', created_via: 'admin', reason: '', note: '' }),
+      ],
+    }),
+  );
+  render(Page);
+  const table = within(
+    await screen.findByRole('table', { name: 'Recent decisions', hidden: true }),
+  );
+  await fireEvent.click(table.getByRole('button', { name: /files\.example\.org/, hidden: true }));
+  const detail = table.getByText('Read only').closest('dl')!;
+  expect(detail).toHaveTextContent(/^\s*Note\s*Read only\s*$/);
+  // Nothing more to say about it than the row does.
+  expect(table.queryByRole('button', { name: /quiet\.example/, hidden: true })).toBeNull();
 });
 
 it('shows the note of a decision, and none on a removal', async () => {
@@ -372,17 +447,18 @@ it('shows the note of a decision, and none on a removal', async () => {
   );
 });
 
-it('says so where programs are not limited, on the empty page too', async () => {
-  api.getAdminNetwork.mockResolvedValue({
-    programs_limited: false,
-    pending: [],
-    approved: [],
-    decided: [],
-  });
+it('can add a site on a fresh install, and says where programs are not limited', async () => {
+  api.getAdminNetwork.mockResolvedValue(
+    view({ programs_limited: false, pending: [], decided: [], sites: [] }),
+  );
   render(Page);
-  expect(await screen.findByText('No requests')).toBeInTheDocument();
-  expect(screen.getByRole('note')).toHaveTextContent('Programs are not limited on this install');
-  expect(screen.queryByText('Approved')).toBeNull();
+  expect(await screen.findByText('No requests are waiting.')).toBeInTheDocument();
+  expect(screen.getByText('No sites are allowed or blocked.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add site' })).toBeInTheDocument();
+  expect(screen.getByRole('note')).toHaveTextContent(
+    /Programs are not limited on this install.*blocked ones too\. A block still covers WebFetch/s,
+  );
+  expect(screen.queryByText('Recent decisions')).toBeNull();
 });
 
 it('offers to load again after a failed load', async () => {

@@ -11,6 +11,8 @@ import {
   putGroupMember,
   getGroupMemoryActivity,
   GroupApiError,
+  addSiteRule,
+  removeSiteRule,
   TextFileConflictError,
 } from './api';
 afterEach(() => vi.unstubAllGlobals());
@@ -124,4 +126,30 @@ it('uses admin routes for management without requesting member content', async (
     method: 'POST',
     body: JSON.stringify({ revision: 6, confirm: true }),
   });
+});
+
+it('sends a site rule by host, rule and user, and keeps the field of a refusal', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(
+    new Response(JSON.stringify({ error: 'own_host', detail: 'Needed.', field: 'host' }), {
+      status: 400,
+    }),
+  );
+  fetch.mockImplementation(async () => new Response('{"ok":true}'));
+  vi.stubGlobal('fetch', fetch);
+  await expect(
+    addSiteRule({ host: 'istota.example', rule: 'block', user_id: '', note: '' }),
+  ).rejects.toMatchObject({ status: 400, message: 'Needed.', field: 'host' });
+  const row = { note: 'x', set_by: null, set_at: null, blocked_by: null };
+  await removeSiteRule({ ...row, host: 'ads.example', rule: 'block', user: null });
+  await removeSiteRule({
+    ...row,
+    host: 'ads.example',
+    rule: 'allow',
+    user: { user_id: 'dave', display_name: 'Dave' },
+  });
+  // The server takes exactly these three.
+  expect(fetch.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body))).toEqual([
+    { host: 'ads.example', rule: 'block', user_id: '' },
+    { host: 'ads.example', rule: 'allow', user_id: 'dave' },
+  ]);
 });

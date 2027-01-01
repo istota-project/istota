@@ -15,7 +15,7 @@ vi.mock('@minot/ui/stores/notices', () => notices);
 import ChatNetworkCard from './ChatNetworkCard.svelte';
 
 const view = (over: Record<string, unknown> = {}) => ({
-  approved: [{ host: 'api.recipes.example', approved_at: '2026-10-03T09:00:00Z' }],
+  approved: [{ host: 'api.recipes.example', approved_at: '2026-10-03T09:00:00Z', blocked: false }],
   pending: [
     {
       id: 7,
@@ -72,6 +72,27 @@ it('lists each site with its state, what was said about it and what can be done'
   expect(screen.getByText(/^Reading web pages/)).toHaveTextContent(
     'Scheduled jobs and assignments are approved on their own pages.',
   );
+});
+
+it('says that an administrator blocked an approved site, which can still be removed', async () => {
+  const site = (host: string, blocked: boolean) => ({ host, approved_at: null, blocked });
+  api.getChatNetwork.mockResolvedValue(
+    view({
+      approved: [site('ads.example', true), site('fine.example', false)],
+      pending: [],
+      denied: [],
+    }),
+  );
+  render(ChatNetworkCard);
+  const blocked = await row('ads.example');
+  expect(blocked).toHaveTextContent('Blocked');
+  expect(blocked).not.toHaveTextContent('Approved');
+  expect(blocked).toHaveTextContent('An administrator blocked this site.');
+  const fine = await row('fine.example');
+  expect(fine).toHaveTextContent('Approved');
+  expect(fine).not.toHaveTextContent('locked');
+  await choose('ads.example', 'Remove');
+  expect(await screen.findByRole('dialog', { name: 'Remove site' })).toBeInTheDocument();
 });
 
 it('leaves out a denial that a later request, approval or denial has overtaken', async () => {
