@@ -63,13 +63,13 @@ it('says what each choice does and who reads the note', async () => {
   expect(dialog).toHaveTextContent('Dave sees it.');
 
   await rule(dialog, 'Block');
-  expect(dialog).toHaveTextContent("Dave's tasks cannot reach this site or its subdomains");
+  expect(dialog).toHaveTextContent("Dave's tasks are refused this site and its subdomains");
   expect(dialog).not.toHaveTextContent(checked);
   expect(dialog).toHaveTextContent('Dave sees it if this denies a request of theirs.');
 
   await pick('Everyone');
   expect(dialog).toHaveTextContent(
-    'Tasks cannot reach this site or its subdomains, by programs, WebFetch, the browser or skill commands.',
+    'Tasks are refused this site and its subdomains, in programs, WebFetch, the browser and skill commands.',
   );
   expect(dialog).toHaveTextContent('Users see it if this denies a request of theirs.');
 });

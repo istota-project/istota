@@ -29,8 +29,8 @@ export function effectOf(rule: SiteRuleKind, user: Who): string {
   const whose = user ? `${user.display_name}'s ` : '';
   // Of one length, so that the form does not move under the pointer as the rule changes.
   return rule === 'block'
-    ? `${whose ? `${whose}tasks` : 'Tasks'} cannot reach this site or its subdomains, by ` +
-        'programs, WebFetch, the browser or skill commands.'
+    ? `${whose ? `${whose}tasks` : 'Tasks'} are refused this site and its subdomains, in ` +
+        'programs, WebFetch, the browser and skill commands.'
     : `${whose ? `${whose}chats` : 'Chats and full-access jobs'} can send anything to this site. ` +
         'Addresses on it are checked only for coded private data.';
 }
@@ -161,7 +161,7 @@ export function removal(site: SiteRule, sites: SiteRule[]): string {
       ? `${user ? `${user.display_name}'s next` : 'The next'} task can reach it again, unless something ` +
         'else stops it.'
       : user
-        ? `Programs in ${user.display_name}'s chats cannot reach it from the next message on.`
-        : 'Programs in chats and full-access jobs cannot reach it from the next task on.';
+        ? `Programs in ${user.display_name}'s chats cannot reach it from the next message on, unless it is open for another reason.`
+        : 'Programs in chats and full-access jobs cannot reach it from the next task on, unless it is open for another reason.';
   return names.length ? `${then} ${stays} ${list(names)}.` : then;
 }
