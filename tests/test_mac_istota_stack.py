@@ -382,6 +382,8 @@ if verb == "shell":
             sys.exit(1)
         out(text)
         sys.exit(0)
+    if command == ["test", "-s", "/srv/app/istota/compose.devbox.yml"]:
+        sys.exit(0 if state.get("devboxes") else 1)
     if command[:1] != ["istota-stack"]:
         sys.exit(0)
     stack = command[1:]
@@ -5016,6 +5018,30 @@ class TestRestoreFromARelease:
         check = calls.index(["check-image"])
         assert calls[check + 1] == ["local-layers"]
         assert [c for c in calls[check:] if c[:1] == ["update"]] == []
+
+    @pytest.mark.parametrize("devboxes", [True, False])
+    def test_devboxes_are_built_once_the_stack_is_up(self, made, devboxes):
+        """No release carries their image, so the VM's `up` leaves them out
+        (#1645). A build that fails is the restore's warning, not its failure."""
+        made.set(devboxes=devboxes, forward_rc=1)
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        vm = made.vm_calls()
+        start = vm.index(["systemctl", "enable", "--now", "istota-stack"])
+        assert [c for c in vm[start:] if c == ["istota-stack", "local-layers"]] == (
+            [["istota-stack", "local-layers"]] if devboxes else [])
+        assert ("WARNING: the devboxes" in result.stdout) is devboxes
+        if devboxes:
+            assert result.stdout.index("open http://") < result.stdout.index("WARNING: the devboxes")
+
+    def test_create_builds_them_after_everything_it_still_had_to_do(self, made):
+        """After the key's copy and the sign-in link, which an interrupted
+        build would otherwise skip."""
+        made.set(devboxes=True)
+        result = made.run("create", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert made.vm_calls()[-1] == ["istota-stack", "local-layers"]
+        assert ["istota-stack", "exec", "cat", "/data/.secret_key"] in made.vm_calls()
 
     def test_the_restored_install_becomes_the_apps(self, made):
         """The backup is a command-line install's: its config has no login

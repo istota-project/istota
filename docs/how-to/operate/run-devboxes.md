@@ -9,7 +9,6 @@ This guide shows you how to give a user a devbox, a Linux container of their own
 ## Before you start
 
 - Turn on the developer skill, in `config.toml` or in the terminal setup (`istota-stack setup --force`). Setup also writes the directories the devboxes need, but it resets every setting it does not ask about, and it only writes files. [Go through setup again](manage-the-stack.md#go-through-setup-again) says what that resets and how to finish.
-- Do not turn devboxes on in the Mac app's VM. Nothing builds their image there until the app's next update, and the stack does not start without it. If you did and it no longer starts, set `enabled = false` again and run `istota-stack up`.
 - Decide who gets one. Each devbox may use up to 4 GB of memory, two CPUs and a quarter of the machine's disk, unless [`[devbox]`](../../reference/configuration/integrations.md#devbox) says otherwise.
 
 ## Give a user a devbox
@@ -31,9 +30,21 @@ This guide shows you how to give a user a devbox, a Linux container of their own
 
    If `ISTOTA_TAG_UNSIGNED=1`, add `--unsigned` and use the name in `ISTOTA_TAG`, such as `main-<commit>`. Do not use `latest`, which would also move you to a newer commit.
 
-   On a Mac with the command-line install, leave out `sudo` for `istota-stack`, and find the release with `istota-stack status`.
+   On a Mac with the command-line install, leave out `sudo` for `istota-stack`, and find the release with `istota-stack status`. Do not run `update` for the Mac app's VM, which gets its releases from the app.
 
-`update` is needed the first time, because nothing else builds the image. After that, a change to `users` made with `istota-stack apply` or on the Configuration page adds or removes the containers. After an edit by hand, run `update` again as above.
+A change made with `istota-stack apply` or on the Configuration page needs no `update`. It restarts the stack, builds the image if there is none, and adds or removes the containers. After an edit by hand, run `update` as above.
+
+### In the Mac app's VM
+
+The app's releases come without the devbox image. Change the settings in this guide on the Configuration page or with `istota-stack apply`.
+
+The stack restarts without the devboxes first. Then it builds the image, which needs the internet and takes a few minutes, and starts them. An update from the app does the same. If the build fails, the rest of the stack keeps running. The Configuration page does not show that, so [check that the devbox runs](#check-that-it-worked). With the stack up, try again:
+
+```bash
+istota-stack local-layers
+```
+
+The output of a failed build is in `/srv/app/istota/local-layers/devbox.log` in the VM.
 
 ## Let a build fetch private code
 

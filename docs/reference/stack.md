@@ -227,7 +227,7 @@ Setup writes `[scheduler] cron_max_staleness_minutes = 720` for `local` ingress,
 
 ## Devboxes
 
-A devbox is a persistent Linux container for one user, built from the release's `docker/devbox/Dockerfile` at uid 10001. [`istota devbox compose-file`](cli/istota.md#devboxes) renders the services from `[devbox] users` into `compose.devbox.yml`. `istota-stack` runs it on `setup`, `update` and an `apply` that changed the config, and again on every start once the file exists. Only `update` builds the devbox image.
+A devbox is a persistent Linux container for one user, built from the release's `docker/devbox/Dockerfile` at uid 10001. [`istota devbox compose-file`](cli/istota.md#devboxes) renders the services from `[devbox] users` into `compose.devbox.yml`. `istota-stack` runs it on `setup`, `update` and an `apply` that changed the config, and again on every start once the file exists. All devboxes run one image. `update` builds it, and so does a start of the stack that finds none. In the Mac app's VM a start leaves the devboxes out while there is no image. It is built with the stack running, after a config change or an update, or by [`local-layers`](cli/istota-stack.md#local-layers).
 
 What each devbox gets, and nothing else:
 

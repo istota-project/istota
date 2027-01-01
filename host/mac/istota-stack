@@ -1754,6 +1754,7 @@ cmd_create() {
     probe="$(vm sh -c "$VM_PROBE" </dev/null)" || fail 1 "could not read the VM's state."
     reconcile_port "$probe" "$port"
     enrolment "$(probe_value "$probe" admin)" "$SERVED_PORT"
+    build_devboxes_left_out
     log "done. \`istota-stack status\` shows the VM; files are in ${folder}."
 }
 
@@ -1777,6 +1778,16 @@ rebuild_if_lacking() {
     elif [ "$image_rc" -ne 0 ]; then
         fail "$image_rc" "step 'check the image' failed: \`istota-stack check-image\` (exit ${image_rc})"
     fi
+}
+
+# An appliance's stack starts without the devboxes its config has, since no
+# release carries their image (#1645), and this builds it. The last step: it
+# may take minutes, and nothing else may wait for it.
+build_devboxes_left_out() {
+    [ -n "$(state_get APPLIANCE)" ] || return 0
+    vm test -s "${VM_STACK}/compose.devbox.yml" </dev/null || return 0
+    vm_stack local-layers </dev/null \
+        || log "WARNING: the devboxes, or a local layer, did not build; \`istota-stack local-layers\` tries again."
 }
 
 # A VM made from an appliance is the Mac app's. One a restore or an import
@@ -3101,6 +3112,7 @@ cmd_restore() {
         vm systemctl enable --now istota-stack </dev/null
     log "restored from ${folder}. secrets/ is not in the backups: the stack's own credentials (the model's key, mail and Nextcloud passwords) are empty until you write them again with \`istota-stack put-files\`."
     log "open http://127.0.0.1:$(port_or_default)/istota"
+    build_devboxes_left_out
 }
 
 # What this run staged in the VM, and the VM user's directory a stage is
