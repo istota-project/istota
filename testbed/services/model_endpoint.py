@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 
@@ -610,7 +611,9 @@ def _anthropic_turn_frames(turn: dict, model: str) -> list[bytes]:
     frames = [_event("message_start", {
         "type": "message_start",
         "message": {
-            "id": "msg_scripted", "type": "message", "role": "assistant",
+            # Its own id: the CLI sends turns with the same one back as one turn, and
+            # a route's index, a count of them, then stands still.
+            "id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant",
             "model": model, "content": [], "stop_reason": None,
             "stop_sequence": None,
             "usage": {"input_tokens": 1, "output_tokens": 1},
