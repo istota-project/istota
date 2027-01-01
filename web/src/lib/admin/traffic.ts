@@ -250,14 +250,11 @@ export function evidenceOf(finding: TrafficFinding): { label: string; value: str
 }
 
 const LISTED = 10;
-/** The places behind a finding about several, in one line. */
-export function placesOf({ destinations }: Pick<TrafficFinding, 'destinations'>): string {
-  const more = destinations.length - LISTED;
-  return (
-    destinations.slice(0, LISTED).map(writtenOut).join(', ') +
-    (more > 0 ? ` and ${more.toLocaleString()} more` : '')
-  );
-}
+/** The places behind a finding about several, and how many are not listed. */
+export const placesOf = ({ destinations }: Pick<TrafficFinding, 'destinations'>) => ({
+  listed: destinations.slice(0, LISTED).map(writtenOut),
+  more: Math.max(0, destinations.length - LISTED),
+});
 
 /** The days a review covers. The ones with traffic say more than its whole period. */
 export function reviewDays({ figures, period_from, period_to }: TrafficReview): string {

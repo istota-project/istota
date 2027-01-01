@@ -287,9 +287,11 @@
       <dd><Timestamp value={finding.last_seen} format="datetime" options={WHEN} /></dd>
     </div>
     {#if finding.destinations.length}
+      {@const places = placesOf(finding)}
       <div class="wide">
         <dt>Destinations</dt>
-        <dd>{placesOf(finding)}</dd>
+        {#each places.listed as place, n (n)}<dd>{place}</dd>{/each}
+        {#if places.more}<dd class="muted">and {places.more.toLocaleString()} more</dd>{/if}
       </div>
     {/if}
     <div class="wide">

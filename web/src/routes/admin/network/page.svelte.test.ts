@@ -960,9 +960,14 @@ describe('traffic', () => {
     expect(table).toHaveTextContent(
       /Path\s*Several\s*Contacts\s*41\s*Sent\s*—\s*On\s*6 days\s*Found/,
     );
-    expect(table).toHaveTextContent(
-      /Destinations\s*User anna, h0\.example,.* h8\.example and 2 more/,
-    );
+    const places = within(table).getByText('Destinations', { selector: 'dt' }).parentElement!;
+    const lines = [...places.querySelectorAll('dd')];
+    expect(lines.map((line) => line.textContent)).toEqual([
+      'User anna',
+      ...Array.from({ length: 9 }, (_, n) => `h${n}.example`),
+      'and 2 more',
+    ]);
+    expect(lines.filter((line) => line.classList.contains('muted'))).toEqual(lines.slice(-1));
     await act(/^Actions for Pattern.*Several/, 'Mark as expected');
     expect(await screen.findByRole('dialog')).toHaveTextContent('a new finding opens');
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
