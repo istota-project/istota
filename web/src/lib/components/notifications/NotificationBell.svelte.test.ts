@@ -55,8 +55,8 @@ describe('NotificationBell', () => {
 
   it('caps the rendered number at 99+', () => {
     setCounts(1240);
-    render(NotificationBell);
-    expect(screen.getByText('99+')).toBeInTheDocument();
+    const { container } = render(NotificationBell);
+    expect(container.querySelector('.count-pill')).toHaveTextContent('99+');
   });
 
   it('carries the count in the accessible name', () => {
