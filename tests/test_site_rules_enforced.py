@@ -608,7 +608,7 @@ def browser_api(config, monkeypatch):
 class TestAJobThatRunsOneSkillCommand:
     """A task can write one into CRON.md. It has no proxy, and nothing of it is recorded."""
 
-    def _job(self, config, args, *, skill="browse", grant=None):
+    def _job(self, config, args, *, skill="browse", grant=None, queue="background"):
         with db.get_db(config.db_path) as conn:
             job_id = conn.execute(
                 "INSERT INTO scheduled_jobs (user_id, name, cron_expression, skill, skill_args) "
@@ -621,7 +621,7 @@ class TestAJobThatRunsOneSkillCommand:
                     skill_index=load_skill_index(config.skills_dir))
             return db.get_task(conn, db.create_task(
                 conn, prompt="", user_id=USER, source_type="scheduled", scheduled_job_id=job_id,
-                skill=skill, skill_args=json.dumps(args)))
+                skill=skill, skill_args=json.dumps(args), queue=queue))
 
     def _sockets(self, task):
         return list(Path(tempfile.gettempdir()).glob(f"istota-out-{os.getpid()}-{task.id}.sock"))
@@ -664,7 +664,7 @@ class TestAJobThatRunsOneSkillCommand:
         assert not ran.ok
         assert ran.output.startswith("outbound_blocked: ") and "could not be reached" in ran.output
 
-    def _env(self, config, run=None):
+    def _env(self, config, run=None, **job):
         """The environment the command had, and whether its checkpoint listened then."""
         seen = []
 
@@ -673,7 +673,7 @@ class TestAJobThatRunsOneSkillCommand:
             seen.append((kwargs["env"], path is not None and Path(path).exists()))
             return run() if run else subprocess.CompletedProcess(argv, 0, "ok", "")
 
-        task = self._job(config, ["get", f"https://{OTHER}/"], grant="open")
+        task = self._job(config, **{"args": ["get", f"https://{OTHER}/"], "grant": "open", **job})
         with patch.object(scheduler, "_run_capture", capture), \
                 patch.object(scheduler, "discover_calendars_for_task", return_value=[]):
             ran = _execute_skill_task(task, config)
@@ -684,6 +684,16 @@ class TestAJobThatRunsOneSkillCommand:
         ran, [(env, listened)], _left = self._env(config)
         assert ran.ok and not listened
         assert not {outbound.SOCKET_VAR, outbound.HOLD_VAR, outbound.STRICT_VAR} & set(env)
+
+    @pytest.mark.parametrize("queue,held", [(db.MODULE_QUEUE, False), ("background", True)])
+    def test_a_modules_own_job_is_not_held(self, config, queue, held):
+        """The feed poller is what Istota fetches by itself. The same command in a job of the
+        user's is a task's."""
+        _block(config)
+        ran, [(env, listened)], _left = self._env(
+            config, args=["run-scheduled"], skill="feeds", queue=queue)
+        assert ran.ok and listened is held
+        assert (outbound.STRICT_VAR in env) is held
 
     @pytest.mark.parametrize("ends", [
         None, subprocess.TimeoutExpired("x", 1), RuntimeError("no memory")])

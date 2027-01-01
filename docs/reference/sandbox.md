@@ -270,7 +270,7 @@ Removing an allow for everyone leaves each user's own approval of that site in f
 - a skill command in a `shell-command` health check
 - programs that a skill command starts, such as the one for Google Workspace, and a skill command that connects to a numeric address without a lookup
 - the results of a web search
-- what Istota fetches outside a task: feeds, also one that a task added, the sources of briefings, `url-health` checks and the model provider
+- what Istota fetches outside a task: feeds, also one that a task added, the other scheduled jobs of its modules, such as a Garmin sync, the sources of briefings, `url-health` checks and the model provider
 - mail to an address at the site, and shares
 - a site that is reached through another site on the same server
 - programs, where the sandbox or the network proxy is off

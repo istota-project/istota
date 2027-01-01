@@ -3387,9 +3387,10 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
     from istota.sandbox.host_paths import skill_file_env
 
     # Only for the blocks, since these jobs are not recorded (`paths.NOT_COVERED`). A
-    # plugin's code would not ask.
+    # plugin's code would not ask, and a module's own job (the feed poller) is no task's.
     checkpoint = None
-    if rules.blocked and not is_plugin(skill_index[skill_name]):
+    held = task.queue != db.MODULE_QUEUE and not is_plugin(skill_index[skill_name])
+    if rules.blocked and held:
         checkpoint = Checkpoint(
             config, task, socket_path=socket_path(task), site_rules=rules, record=False)
         env.update(checkpoint.sender_env())

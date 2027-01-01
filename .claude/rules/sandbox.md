@@ -454,7 +454,7 @@ A `group_briefing_research` task uses the reserved `__briefings__` identity and 
 - **Where there is a block, a sender without an answer refuses** (`Checkpoint.strict`): `WebFetchPolicy.outbound_strict`, `BrainRequest.outbound_strict`, `ISTOTA_OUTBOUND_STRICT`. It comes from the blocks and never from the policy, which a limited task does not have.
 - **An allow or a grant takes an address out of every check but `private_hidden`** (`Checkpoint.allowed`, the plain names of `_egress_grants_in_force`; empty for a limited task). Job and chat approvals alike. Not for another port, typed text or an address that was not read whole. In the checkpoint and not in `url_policy`, so `record` counts what `hold` would stop.
 - **An allow for everyone reaches chat turns and Full jobs with nothing withheld only** (`_open_grant_hosts(everyones=)`). `reads_grants` is true for research too, whose subject is None: that return comes first.
-- **A `skill:` job** gets a `Checkpoint(record=False)` while there is a block, a plugin's none.
+- **A `skill:` job** gets a `Checkpoint(record=False)` while there is a block. A plugin's has none, nor has a module's own job (`db.MODULE_QUEUE`), the feed poller among them.
 - **The browser image names the page of a screenshot** in `X-Browse-Page-Site` (`docker/browser/browse_api.py`). Without it some screenshots are refused while any site is blocked.
 - **Blocks do nothing after a rollback**: an older release has no `site_rules` and the schema stamp stays as it is.
 - Witnesses: `tests/test_site_rules.py`, `tests/test_site_rules_enforced.py`, `tests/smoke/test_blocked_site_in_stack.py`.
