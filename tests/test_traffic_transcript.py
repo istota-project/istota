@@ -8,6 +8,7 @@ The rooms an admin is kept out of are the task page's, so both routes take the s
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 
@@ -28,6 +29,7 @@ from istota.session.session_log import (
     SessionLogIdentity, SessionLogPolicy, SessionLogWriter, resolve_session_log_dir,
 )
 from istota.session.session_log_read import ReadStats, read_records
+from istota.session.tools import ToolEnv, build_default_tools
 from tests.test_network_request_routes import carol, people, sign_in  # noqa: F401 -- shared fixtures
 from tests.test_web_app import app, config  # noqa: F401 -- shared fixtures
 
@@ -372,6 +374,119 @@ class TestWhatAnotherReaderGets:
         seen = _viewed(run)
         assert QUESTION not in str(seen)
         assert seen[2].private and "a.txt" in seen[-1].text
+
+
+class TestTheJobsOfAPrivateCommand:
+    """A command run in the background answers through other tools, and `BashOutput` with
+    no id lists the commands themselves."""
+
+    LISTING = f"bg_1: running for 2s: {ASK}\nbg_2: exit code: 0: curl https://news.example"
+
+    def _start(self, run, command, number, **args):
+        run.call("Bash", {"command": command, "run_in_background": True, **args},
+                 f"Started background job bg_{number}. Read it with BashOutput.", ident=f"s{number}")
+
+    def _seen(self, run, asked=False):
+        """The entries past the two starts, for another admin."""
+        seen = _viewed(run, asked=asked)
+        assert QUESTION not in str(seen)
+        return [(entry.kind, entry.tool, entry.private) for entry in seen]
+
+    @pytest.mark.parametrize("asked", (False, True))
+    def test_its_listing_and_its_output(self, run, asked):
+        self._start(run, ASK, 1)
+        run.call("BashOutput", {}, self.LISTING, ident="c2")
+        run.call("BashOutput", {"job_id": "bg_1"}, f"asked: {QUESTION}", ident="c3")
+        run.call("KillShell", {"job_id": "bg_1"}, "[job bg_1: killed]", ident="c4")
+        assert self._seen(run, asked)[2:] == [
+            (kind, tool, True) for tool in ("BashOutput", "BashOutput", "KillShell")
+            for kind in ("call", "result")]
+        assert QUESTION in str(_viewed(run, owner=True))
+
+    def test_another_job_stays_readable_by_its_id(self, run):
+        self._start(run, ASK, 1)
+        self._start(run, "curl https://news.example", 2)
+        run.call("BashOutput", {"job_id": "bg_2"}, PLANT, ident="c2")
+        run.call("BashOutput", {}, self.LISTING, ident="c3")
+        seen = _viewed(run)
+        assert QUESTION not in str(seen)
+        assert [entry.private for entry in seen] == [True, True, False, False, False, False, True, True]
+        assert PLANT in seen[5].text
+
+    def test_with_no_private_job_all_of_it_is_readable(self, run):
+        run.call("Bash", {"command": ASK}, "asked", ident="c0")
+        self._start(run, "make", 1)
+        run.call("BashOutput", {}, "bg_1: running for 2s: make", ident="c2")
+        run.call("BashOutput", {"job_id": "bg_7"}, "Unknown background job: bg_7", ident="c3")
+        assert [entry.private for entry in _viewed(run)] == [True, True] + [False] * 6
+
+    @pytest.mark.parametrize("gap", ("cut", "unreadable", "broken"))
+    def test_a_start_that_a_gap_may_hide(self, run, gap):
+        self._start(run, "make", 1)
+        run.raw("{broken\n" if gap == "broken" else json.dumps(
+            {"type": evidence.MARK, "event": gap, "bytes": 9000}) + "\n")
+        run.call("BashOutput", {}, self.LISTING, ident="c2")
+        run.call("BashOutput", {"job_id": "bg_2"}, f"asked: {QUESTION}", ident="c3")
+        run.call("BashOutput", {"job_id": "bg_1"}, "made", ident="c4")
+        run.result(f"asked: {QUESTION}", "c9", name="BashOutput")
+        assert [private for _, _, private in self._seen(run)[3:]] == [True] * 4 + [False] * 2 + [True]
+
+    def test_an_id_is_taken_from_the_start_of_a_job_alone(self, run):
+        """Any other output can hold the same words."""
+        self._start(run, ASK, 1)
+        for ident, args in (("c2", {}), ("c3", {"run_in_background": "no"})):
+            run.call("Bash", {"command": "cat page", **args}, "Started background job bg_1.", ident=ident)
+        self._start(run, "make", 1)
+        run.call("BashOutput", {"job_id": "bg_1"}, f"asked: {QUESTION}", ident="c4")
+        assert [private for _, _, private in self._seen(run)[-2:]] == [True, True]
+
+    def test_a_private_start_in_the_same_turn(self, run):
+        """The calls of a turn come one after the other, and the results behind them."""
+        blocks = [("BashOutput", {}, "c1"), ("Bash", {"command": ASK, "run_in_background": True}, "c2")]
+        if run.fmt == "native":
+            run.log.message(AssistantMessage(content=[
+                ToolCallContent(id=ident, name=name, arguments=args) for name, args, ident in blocks]))
+        else:
+            run._line("assistant", [
+                {"type": "tool_use", "id": ident, "name": f"mcp__istota__{name}", "input": args}
+                for name, args, ident in blocks])
+        run.result(self.LISTING, "c1", name="BashOutput")
+        assert self._seen(run)[-1] == ("result", "BashOutput", True)
+
+    def test_the_file_its_long_output_is_in(self, run):
+        spilled = "/tmp/alice/bash_output_x1_z.txt"
+        self._start(run, ASK, 1)
+        run.call("BashOutput", {"job_id": "bg_1"}, f"[job bg_1: full output: {spilled}]", ident="c2")
+        run.call("Read", {"file_path": spilled}, QUESTION, ident="c3")
+        run.call("Grep", {"pattern": "boat", "path": "/tmp/alice"}, f"{spilled}:1:{QUESTION}", ident="c4")
+        run.call("Bash", {"command": "curl https://news.example"},
+                 f"{PLANT}\n[full output: /tmp/alice/bash_output_y2.txt]", ident="c5")
+        run.call("Read", {"file_path": "/tmp/alice/bash_output_y2.txt"}, PLANT, ident="c6")
+        run.call("Read", {"file_path": "/tmp/alice/bash_output_q3.txt"}, QUESTION, ident="c7")
+        assert [private for _, _, private in self._seen(run)[4:]] == [
+            True, True, False, True, False, False, False, False, True, True]
+
+    async def test_the_words_of_the_real_tools(self, tmp_path):
+        """What the ids and the file names above are read from."""
+        env = ToolEnv(cwd=tmp_path, deferred_dir=tmp_path, max_output_bytes=10)
+        tools = {tool.schema.name: tool for tool in build_default_tools(env)}
+        made = _Native(tmp_path / "logs")
+        made.fmt = "native"
+        for n, command in enumerate((f"echo {ASK}", "echo 0123456789abcdef"), 1):
+            for ident, name, args in (
+                (f"s{n}", "Bash", {"command": command, "run_in_background": True}),
+                (f"o{n}", "BashOutput", {"job_id": f"bg_{n}", "wait_seconds": 20}),
+            ):
+                answer = await tools[name].execute(ident, args, None, asyncio.Event())
+                made.call(name, args, answer.content[0].text, ident=ident)
+        listing = await tools["BashOutput"].execute("l", {}, None, asyncio.Event())
+        made.call("BashOutput", {}, listing.content[0].text, ident="l")
+        files = [found[0] for entry in _read(made) if (found := transcript._SPILLED.findall(entry.text))]
+        assert len(files) == 2 and all((tmp_path / name).is_file() for name in files)
+        for n, name in enumerate(files):
+            made.call("Read", {"file_path": str(tmp_path / name)}, "x", ident=f"r{n}")
+        assert [entry.private for entry in _viewed(made)] == (
+            [True] * 4 + [False] * 4 + [True] * 2 + [True] * 2 + [False] * 2)
 
 
 class TestThePage:

@@ -247,7 +247,7 @@ What one task did and read, opened from a finding in Network access. It shows th
 |---|---|
 | The prompt around the request | It holds the user's memory and earlier messages |
 | A summary the model made of a long run | It can repeat that prompt |
-| Notes the user sent while it ran, and commands that ask the user something | They are the user's |
+| Notes the user sent while it ran, and commands that ask the user something, with what came back | They are the user's |
 | All of the model's words, where the task asked its user something | The question is among them |
 | A task in a group's room | Only to admins outside the group |
 

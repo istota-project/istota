@@ -13,6 +13,7 @@ type, and nothing raises. A line of a type this does not know is counted as unre
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from itertools import groupby
@@ -28,6 +29,13 @@ MODEL, THINKING, SUMMARY = "model", "thinking", "summary"
 CALL, RESULT = "call", "result"
 NOTE, STEER = "note", "steer"
 CUT, UNREADABLE = "cut", "unreadable"
+
+#: They name a job by its id, and `BashOutput` with none lists the commands
+#: (`session.tools.bash_jobs`).
+_JOB_TOOLS = ("BashOutput", "KillShell")
+_JOB_STARTED = re.compile(r"Started background job (bg_\d+)\.")
+#: The file that holds a long output (`session.tools.bash`).
+_SPILLED = re.compile(r"\bbash_output_\w+\.txt\b")
 
 MAX_ENTRY_CHARS = 200_000
 PAGE_ENTRIES = 200
@@ -123,8 +131,13 @@ class _State:
     at: str | None = None
     #: A model turn came, so this is past the prompt.
     started: bool = False
-    #: Each call so far: its tool, and whether only the owner may read it.
-    calls: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    #: Each call so far: its tool, its arguments, and whether only the owner may read it.
+    calls: dict[str, tuple[str, dict, bool]] = field(default_factory=dict)
+    #: A private command may run in the background: one does, or something is missing.
+    private_job: bool = False
+    #: The jobs and the output files that were named, and whether they are the owner's alone.
+    jobs: dict[str, bool] = field(default_factory=dict)
+    files: dict[str, bool] = field(default_factory=dict)
     last_words: str = ""
 
     def entry(self, kind: str, text: str = "", **fields: Any) -> Entry:
@@ -143,6 +156,8 @@ def _entries(handle: IO[str], fmt: str) -> Iterator[Entry]:
         else:
             found = of_record(state, record)
         for entry in found:
+            if entry.kind in (CUT, UNREADABLE):
+                state.private_job = True
             if state.started or entry.kind in (CUT, UNREADABLE):
                 yield entry
     if stats.partial_tail or stats.unreadable:
@@ -252,10 +267,17 @@ def _turn(state: _State, message: dict, names: tuple[str, str]) -> Iterator[Entr
                 yield state.entry(THINKING, text)
         elif kind == call:
             tool = canonical_tool_name(_str(block.get("name")))
-            given = block.get(arguments)
-            private = tool == "Bash" and _may_be_private(_dict(given))
-            state.calls[_str(block.get("id"))] = tool, private
-            yield state.entry(CALL, _arguments(given), tool=tool, private=private)
+            given = _dict(block.get(arguments))
+            text = _arguments(given)
+            private = (
+                (tool == "Bash" and _may_be_private(given)) or _of_private_job(state, tool, given)
+                or any(state.files.get(name, state.private_job) for name in _SPILLED.findall(text)))
+            if tool == "Bash" and private and (
+                    given.get("run_in_background") or not isinstance(given.get("command"), str)):
+                # Arguments that were cut can have asked for the background.
+                state.private_job = True
+            state.calls[_str(block.get("id"))] = tool, given, private
+            yield state.entry(CALL, text, tool=tool, private=private)
         elif kind != "redacted_thinking":
             yield state.entry(UNREADABLE, left_out=1)
 
@@ -267,20 +289,38 @@ def _may_be_private(arguments: dict) -> bool:
     return not isinstance(command, str) or is_private_command(command)
 
 
+def _of_private_job(state: _State, tool: str, arguments: dict) -> bool:
+    """Once there may be a private job, any is one that is not known to be another."""
+    return (tool in _JOB_TOOLS and state.private_job
+            and state.jobs.get(_str(arguments.get("job_id")), True))
+
+
 def _result(state: _State, call: Any, holder: dict, *, failed: bool, tool: str = "") -> Entry:
     """A result whose call is not there can be a private command's."""
+    text = _joined(holder.get("content"))
     known = state.calls.get(_str(call))
     if known is None:
-        known = tool, tool in ("", "Bash")
-    return state.entry(
-        RESULT, _joined(holder.get("content")), tool=known[0], private=known[1], failed=failed)
+        private = tool in ("", "Bash", *_JOB_TOOLS)
+    else:
+        tool, arguments, private = known
+        # Asked again: a later call of the same turn can have started the job it lists.
+        private = private or _of_private_job(state, tool, arguments)
+        started = _JOB_STARTED.match(text)
+        # Any other command can print the same words.
+        if started and tool == "Bash" and arguments.get("run_in_background") is True:
+            state.jobs[started[1]] = state.jobs.get(started[1], False) or private
+    named = _SPILLED.findall(text)
+    private = private or any(state.files.get(name) for name in named)
+    for name in named:
+        state.files[name] = private
+    return state.entry(RESULT, text, tool=tool, private=private, failed=failed)
 
 
-def _arguments(given: Any) -> str:
+def _arguments(given: dict) -> str:
     """One argument a line, text as it is, since a script is unreadable as JSON."""
     return "\n".join(
         f"{name}: {value if isinstance(value, str) else _json(value)}"
-        for name, value in _dict(given).items())
+        for name, value in given.items())
 
 
 def _json(value: Any) -> str:

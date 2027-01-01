@@ -230,6 +230,8 @@ The checkpoint keeps everything in memory and writes once, in `close()`, after t
 
 `for_viewer` leaves out what belongs to the task's user alone when another admin reads: `!steer` notes, the text of a compaction summary, which can repeat the prompt, the arguments and result of a command that `agent.events.is_private_command` names, and all of the model's words where the task asked its user something. A transcript does not always say whether a command was private, because the session log cuts long arguments and a copy can have a gap. Such a call or result counts as private.
 
+A private command that runs in the background answers through `BashOutput`, which with no id also lists the commands of all jobs. From the first start of one, or a gap that can hide one, every `BashOutput` and `KillShell` is private. The exception is a `job_id` that an earlier start gave to a command that is not private. A file with the rest of a long output is private when a private result named it.
+
 **The review.** `review.run_due` is the body of the `traffic-review` gate, off by default (`[traffic] review`). It runs when the newest row of `traffic_reviews` is done and older than `review_every_days`, or failed and older than a day. While the primary brain is unavailable it waits. Its steps:
 
 1. **Read**, in one snapshot. The period starts where the last finished review ended, 30 days back at most. It ends `task_timeout_minutes` ago: a task's rows are written when it ends, with the times of its contacts, so the rows of a task that still runs belong to the next period.
