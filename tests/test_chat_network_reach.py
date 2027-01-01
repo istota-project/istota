@@ -1,13 +1,18 @@
-"""A host an admin approved for a user's chats reaches that user's own turns alone.
+"""A host an admin approved for a user's chats reaches that user's own turns alone, and a
+site an admin allowed for everyone those and a full-access job.
 
 The grant is a row in `egress_grants` under the subject `chat`. `reach_for_task` reads
 it for an attended turn of that user, and for nothing that runs on somebody else's
-input or on a job's or an assignment's own terms.
+input or on a job's or an assignment's own terms. An allow for everyone is a row in
+`site_rules`, which the same function adds to the grants it reads.
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import socket
+from unittest.mock import patch
 
 import pytest
 
@@ -16,6 +21,7 @@ from istota.assignments.wakes import SOURCE_TYPE as ASSIGNMENT_SOURCE_TYPE
 from istota.config import Config, NetworkConfig, NextcloudConfig, SecurityConfig
 from istota.rooms import egress
 from istota.rooms import scopes as room_scopes
+from istota.rooms import site_rules
 from istota.sandbox import task_env
 from istota.skills._types import SkillMeta
 from istota.transport.sms import sms_conversation_token
@@ -134,6 +140,31 @@ OTHER_TASKS = {
 }
 
 
+#: Of those, what runs at full reach on its owner's word, or is somebody else's own turn.
+ALSO_ALLOWED = ("a full-access job", "a subtask of a full-access job", "another user's turn")
+
+
+def _full_job_nobody_asked(conn):
+    """A full-access job aimed at a shared room that its owner is not in."""
+    token = db.create_web_chat_room(conn, "bob", "Club").token
+    db.add_room_member(conn, token, "carol")
+    job = _job(conn, reach="full", unapproved="full")
+    conn.execute("UPDATE tasks SET conversation_token = ? WHERE id = ?", (token, job.id))
+    return db.get_task(conn, job.id)
+
+
+def _full_job_that_is_gone(conn):
+    job = _job(conn, reach="full", unapproved="full")
+    conn.execute("DELETE FROM scheduled_jobs")
+    return job
+
+
+def _rule(conn, host=HOST, rule="allow", *, user=""):
+    conn.execute(
+        "INSERT INTO site_rules (host, user_id, rule, set_by, set_at) "
+        "VALUES (?, ?, ?, 'carol', '2027-01-01T00:00:00.000Z')", (host, user, rule))
+
+
 def _reach(conn, task):
     return room_scopes.reach_for_task(
         conn, task, skill_index=INDEX, own_addresses=["alice@example.com"],
@@ -182,10 +213,58 @@ class TestWhoGetsTheHost:
         assert "egress_decide_failed" in caplog.text
 
 
+class TestASiteAllowedForEveryone:
+    @pytest.mark.parametrize(
+        "make", [*OWN_TURNS.values(), *(OTHER_TASKS[name] for name in ALSO_ALLOWED)],
+        ids=[*OWN_TURNS, *ALSO_ALLOWED])
+    def test_who_gets_it(self, conn, make):
+        _rule(conn)
+        reach = _reach(conn, make(conn))
+        assert (reach.egress_hosts, reach.granted_hosts) == (None, {HOST})
+
+    @pytest.mark.parametrize(
+        "make", [
+            *(make for name, make in OTHER_TASKS.items() if name not in ALSO_ALLOWED),
+            lambda c: _task(c, "subtask", parent=OTHER_TASKS["research"](c), user="__briefings__"),
+            _full_job_that_is_gone, _full_job_nobody_asked, lambda c: _child(c, _full_job_nobody_asked(c)),
+        ],
+        ids=[
+            *(name for name in OTHER_TASKS if name not in ALSO_ALLOWED), "a subtask of research",
+            "a full-access job whose row is gone", "a full-access job in a room its owner is not in", "a subtask of that",
+        ])
+    def test_who_does_not(self, conn, make):
+        _rule(conn)
+        reach = _reach(conn, make(conn))
+        assert reach.granted_hosts == frozenset()
+        assert not reach.egress_hosts
+
+    def test_a_job_nobody_asked_keeps_what_its_owner_approved(self, conn):
+        _rule(conn, "everyone.example.com")
+        egress.add_grant(conn, USER, "cron:digest", HOST, decided_via="web")
+        assert _reach(conn, _full_job_nobody_asked(conn)).granted_hosts == {HOST}
+
+    def test_it_stands_beside_the_users_own(self, conn):
+        egress.approve_chat_host(conn, USER, HOST)
+        _rule(conn, "everyone.example.com")
+        assert _reach(conn, _web(conn)).granted_hosts == {HOST, "everyone.example.com"}
+
+    def test_a_block_is_no_allow(self, conn):
+        _rule(conn, rule="block")
+        _rule(conn, "other.example.com", "block", user=USER)
+        assert _reach(conn, _web(conn)).granted_hosts == frozenset()
+
+    def test_rules_that_cannot_be_read_allow_nothing(self, conn, caplog):
+        conn.execute("DROP TABLE site_rules")
+        with caplog.at_level(logging.WARNING, logger="istota.rooms.scopes"):
+            reach = _reach(conn, _web(conn))
+        assert (reach.egress_hosts, reach.granted_hosts) == (None, frozenset())
+        assert "egress_decide_failed" in caplog.text
+
+
 class TestTheProxysList:
     """From the row to the proxy the task runs behind."""
 
-    def _proxy(self, tmp_path, make, *approved):
+    def _proxy(self, tmp_path, make, *approved, rules=()):
         config = Config(
             db_path=tmp_path / "istota.db",
             workspace_path=tmp_path / "mount",
@@ -205,12 +284,15 @@ class TestTheProxysList:
         with db.get_db(config.db_path) as conn:
             for host in approved:
                 egress.approve_chat_host(conn, USER, host)
+            for host, rule in rules:
+                _rule(conn, host, rule)
             task = make(conn)
             reach = _reach(conn, task)
+            read = site_rules.read(conn, task.user_id)
         return task_env.build_task_runtime(
             config, task, user_temp_dir=work, control_dir=control, task_attempt=1,
             selected_skills=[], skill_index={}, is_admin=False, user_resources=[],
-            user_config=None, egress_log=control / "egress-refused.jsonl",
+            user_config=None, site_rules=read, egress_log=control / "egress-refused.jsonl",
             egress_hosts=reach.egress_hosts, granted_hosts=reach.granted_hosts,
         ).net_proxy_ctx
 
@@ -229,3 +311,48 @@ class TestTheProxysList:
         proxy = self._proxy(tmp_path, _web, HOST, OWN_HOST)
         assert f"{HOST}:443" in proxy.allowed_hosts
         assert f"{OWN_HOST}:443" not in proxy.allowed_hosts
+
+    @pytest.mark.parametrize("make,allowed", [
+        (_web, True), (OTHER_TASKS["a full-access job"], True), (_job, False),
+        (OTHER_TASKS["a public job"], False), (_guest, False), (_full_job_nobody_asked, False),
+    ])
+    def test_an_allow_for_everyone_is_the_exact_name_at_443(self, tmp_path, make, allowed):
+        """Not Istota's own name, a name below it, another port, or a private address."""
+        proxy = self._proxy(tmp_path, make, rules=[(HOST, "allow"), (OWN_HOST, "allow")])
+        listed = {entry for entry in proxy.allowed_hosts if HOST in entry or OWN_HOST in entry}
+        assert listed == ({f"{HOST}:443"} if allowed else set())
+        assert not {HOST, OWN_HOST} & set(proxy.private_hosts)
+
+    def _answers(self, proxy, *targets, resolves_to):
+        """What the proxy says to each CONNECT, where every name has that one address."""
+        found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (resolves_to, 443))]
+        answers = []
+        proxy.authorize_pid(os.getpid())
+        with patch("socket.getaddrinfo", return_value=found), patch(
+            "socket.create_connection", side_effect=OSError("no network in a test"),
+        ), proxy:
+            for target in targets:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(5)
+                    client.connect(str(proxy.socket_path))
+                    client.sendall(f"CONNECT {target} HTTP/1.1\r\n\r\n".encode())
+                    head = client.recv(4096).decode()
+                refused = [line for line in head.split("\r\n") if line.startswith("X-Istota-Refused")]
+                answers.append(refused[0].partition(": ")[2] if refused else head.split("\r\n")[0])
+        return answers
+
+    def test_what_an_allow_opens_through_the_proxy(self, tmp_path):
+        proxy = self._proxy(tmp_path, _web, rules=[(HOST, "allow")])
+        assert self._answers(
+            proxy, f"{HOST}:443", f"a.{HOST}:443", f"{HOST}:8443", f"{HOST}:80", resolves_to="10.0.0.7",
+        ) == ["address_not_public", *["host_not_allowed"] * 3]
+
+    @pytest.mark.parametrize("block", [HOST, "example.com"])
+    def test_a_block_wins_over_an_allow_and_over_the_users_own_grant(self, tmp_path, block):
+        own = "img.example.com"
+        proxy = self._proxy(
+            tmp_path, _web, own, HOST, rules=[(HOST, "allow"), (block, "block"), (own, "block")])
+        assert f"{HOST}:443" in proxy.allowed_hosts, "the block alone keeps it shut"
+        assert self._answers(
+            proxy, f"{HOST}:443", f"{own}:443", resolves_to="198.51.100.9",
+        ) == ["blocked_by_admin"] * 2

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from .brain._types import HarnessSpec
     from .credentials.forge_accounts import ForgeAccount
     from .rooms.scopes import Reach
+    from .rooms.site_rules import SiteRules
 
 from . import db
 from istota.mail import support as email_support
@@ -4488,6 +4489,7 @@ def harness_web_fetch_policy(
     subject: str | None = None,
     outbound_socket: str = "",
     outbound_hold_seconds: float = 0.0,
+    outbound_strict: bool = False,
 ):
     """`HarnessSpec.web_fetch`: the daemon-side WebFetch's policy, or None.
 
@@ -4507,6 +4509,7 @@ def harness_web_fetch_policy(
         config.brain.native.web_fetch, egress_hosts, vpn=config.vpn.route("web_fetch"),
         own_hosts=own_hosts(config), refusal_log=refusal_log, subject=subject,
         outbound_socket=outbound_socket, outbound_hold_seconds=outbound_hold_seconds,
+        outbound_strict=outbound_strict,
     )
 
 
@@ -4528,9 +4531,9 @@ def file_egress_refusals(
 ) -> None:
     """`record_egress_refusals`' second half, for a seam already in the daemon.
 
-    The install's own name is left out: an approval would not open it, so there is
-    nothing to ask the owner."""
-    from .rooms import egress as room_egress, scopes as room_scopes
+    The install's own name and a site an admin blocked are left out: an approval would
+    not open either, so there is nothing to ask the owner."""
+    from .rooms import egress as room_egress, scopes as room_scopes, site_rules
     from .sandbox.net_guard import is_own_host
     from .webui.origin import own_hosts
 
@@ -4543,6 +4546,9 @@ def file_egress_refusals(
             subject = room_scopes.egress_subject(conn, task)
             if subject is None:
                 return
+            rules = site_rules.read(conn, task.user_id)
+            pairs = [(seam, entry) for seam, entry in pairs
+                     if seam not in room_egress.HOST_CHANNELS or not rules.blocks(entry)]
             asks = room_egress.record_log(conn, task.user_id, subject, pairs)
             conn.commit()
             if asks:
@@ -9501,6 +9507,20 @@ def _task_reach(
     return reach
 
 
+def task_site_rules(
+    config: Config, conn: "db.sqlite3.Connection | None", task: db.Task,
+) -> "SiteRules":
+    """The sites an admin allowed or blocked for this task's user, read once per attempt.
+
+    Raises what the database raises, and the caller then fails the attempt: a task whose
+    blocks are not known must not run. A database that does not exist has no rules.
+    """
+    from istota.rooms import site_rules
+
+    with db.get_db_if_present(config.db_path, conn) as c:
+        return site_rules.SiteRules() if c is None else site_rules.read(c, task.user_id)
+
+
 def _task_withheld_scopes(
     config: Config,
     conn: "db.sqlite3.Connection | None",
@@ -10678,6 +10698,7 @@ def execute_task(
             is_admin=is_admin,
             user_resources=user_resources,
             user_config=user_config,
+            site_rules=task_site_rules(config, conn, task),
             discovered_calendars=discovered_calendars,
             withheld_scopes=_withheld,
             restricted=_reach.restricted,
@@ -10702,6 +10723,7 @@ def execute_task(
         _checkpoint = _runtime.checkpoint
         _outbound_socket = str((_checkpoint and _checkpoint.socket_path) or "")
         _outbound_hold_seconds = _checkpoint.hold_seconds if _checkpoint is not None else 0.0
+        _outbound_strict = _checkpoint is not None and _checkpoint.strict
         if _checkpoint is not None:
             for _memory in (
                 user_memory, group_memory, channel_memory, dated_memories, recalled_memories,
@@ -10861,6 +10883,7 @@ def execute_task(
             own_hosts=own_hosts(config),
             outbound_socket=_outbound_socket,
             outbound_hold_seconds=_outbound_hold_seconds,
+            outbound_strict=_outbound_strict,
             # Non-sandbox path (Mac/dev/Docker): the REPL points the brain's
             # working directory at the launch dir directly. No blocklist here —
             # without bwrap the process already runs with the user's own FS
@@ -11012,6 +11035,7 @@ def execute_task(
                     egress_hosts=_reach.egress_hosts, refusal_log=_egress_log,
                     subject=_reach.egress_subject, outbound_socket=_outbound_socket,
                     outbound_hold_seconds=_outbound_hold_seconds,
+                    outbound_strict=_outbound_strict,
                 ),
                 # Bound read-only by `_tool_server_wrap` above: where the
                 # harness hands the CLI-spawned tool server its hello and gate.

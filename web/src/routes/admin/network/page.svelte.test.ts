@@ -44,19 +44,22 @@ const decision = (over: Record<string, unknown> = {}) => ({
   decided_at: '2026-10-02T09:00:00Z',
   ...over,
 });
-const grant = (over: Record<string, unknown> = {}) => ({
-  user: person('erin'),
+const site = (over: Record<string, unknown> = {}) => ({
   host: 'library.example',
-  reason: '',
-  approved_by: person('alice'),
-  approved_at: '2026-10-03T09:00:00Z',
+  rule: 'allow',
+  user: person('erin'),
+  note: '',
+  set_by: person('alice'),
+  set_at: '2026-10-03T09:00:00Z',
+  blocked_by: null,
   ...over,
 });
 const view = (over: Record<string, unknown> = {}) => ({
   programs_limited: true,
   pending: [pending()],
-  approved: [grant()],
   decided: [decision()],
+  sites: [site()],
+  users: [person('dave'), person('erin')],
   ...over,
 });
 const finding = (over: Record<string, unknown> = {}) => ({
@@ -91,6 +94,10 @@ const counts = {
   bytes_sent: 1500,
   bytes_received: 90,
   refusals: 0,
+  blocked: 0,
+  unlisted: 0,
+  held: 0,
+  stopped: 0,
   other_keys: 0,
   last_seen: '2026-10-11T09:00:00Z',
 };
@@ -227,7 +234,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   api.getAdminNetwork.mockResolvedValue(view());
   api.decideNetworkRequest.mockResolvedValue({ ok: true });
-  api.revokeNetworkSite.mockResolvedValue({ ok: true });
+  api.addSiteRule.mockResolvedValue({ ok: true });
+  api.removeSiteRule.mockResolvedValue({ ok: true });
   api.getAdminTraffic.mockResolvedValue(fresh());
 });
 
@@ -276,7 +284,10 @@ it('puts what the decision rests on into the dialog', async () => {
   const table = await screen.findByRole('table', { name: 'Waiting requests' });
   expect(within(table).getAllByText('Denied before')).toHaveLength(1);
   const asked = await decide('Approve', 'api.tasks.example');
-  expect(asked).toHaveTextContent("Programs in Dave's own chats can then send anything");
+  expect(asked).toHaveTextContent(
+    "Dave's chats can send anything to this site. " +
+      'Addresses on it are checked only for coded private data.',
+  );
   expect(asked).toHaveTextContent('Read <b>tasks</b>');
   expect(asked).toHaveTextContent('Yes, for this site');
   expect(asked).toHaveTextContent(/Denied before.*by Alice.*Too broad/s);
@@ -335,23 +346,91 @@ it('keeps the dialog and its note when the answer could not be sent', async () =
   expect(api.getAdminNetwork).toHaveBeenCalledTimes(1);
 });
 
-it('revokes by user and host after a confirmation, also with no request behind it', async () => {
-  api.getAdminNetwork
-    .mockResolvedValueOnce(view({ approved: [grant({ approved_by: null, approved_at: null })] }))
-    .mockResolvedValue(view({ approved: [] }));
+const removal = async (host: string) => {
+  await act(new RegExp(`^Actions for ${host}`), 'Remove');
+  const dialog = await screen.findByRole('dialog', { name: 'Remove site' });
+  return { dialog, confirm: within(dialog).getByRole('button', { name: 'Remove' }) };
+};
+
+it('removes a site after a confirmation, and reads the page again', async () => {
+  api.getAdminNetwork.mockResolvedValueOnce(view()).mockResolvedValue(view({ sites: [] }));
   render(Page);
-  await fireEvent.click(
-    await screen.findByRole('button', { name: 'Actions for library.example, Erin' }),
+  const { confirm } = await removal('library.example');
+  expect(api.removeSiteRule).not.toHaveBeenCalled();
+  await fireEvent.click(confirm);
+  await waitFor(() => expect(api.removeSiteRule).toHaveBeenCalledWith(site()));
+  expect(await screen.findByText('No sites are allowed or blocked.')).toBeInTheDocument();
+  expect(notices.notifySuccess).toHaveBeenCalledWith(
+    "library.example is no longer allowed for Erin's chats.",
   );
-  await fireEvent.click(await screen.findByRole('menuitem', { name: 'Revoke' }));
-  const dialog = await screen.findByRole('dialog', { name: 'Revoke access' });
-  expect(dialog).toHaveTextContent('library.example for Erin');
-  expect(api.revokeNetworkSite).not.toHaveBeenCalled();
-  await fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }));
-  await waitFor(() =>
-    expect(api.revokeNetworkSite).toHaveBeenCalledWith('erin', 'library.example'),
+});
+
+it('reads the page again where somebody else removed the site first', async () => {
+  api.removeSiteRule.mockRejectedValue(
+    new api.GroupApiError(404, 'not_found', 'There is no such item.'),
   );
-  expect(await screen.findByText('No sites are approved.')).toBeInTheDocument();
+  api.getAdminNetwork.mockResolvedValueOnce(view()).mockResolvedValue(view({ sites: [] }));
+  render(Page);
+  await fireEvent.click((await removal('library.example')).confirm);
+  expect(await screen.findByText('No sites are allowed or blocked.')).toBeInTheDocument();
+  expect(notices.notifyError).toHaveBeenCalledWith('There is no such item.');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('says in the dialog that a site could not be removed', async () => {
+  api.removeSiteRule.mockRejectedValue(new Error('Failed to fetch'));
+  render(Page);
+  const { dialog, confirm } = await removal('library.example');
+  await fireEvent.click(confirm);
+  expect(await within(dialog).findByText('Failed to fetch')).toBeInTheDocument();
+  expect(api.getAdminNetwork).toHaveBeenCalledTimes(1);
+});
+
+it('adds a site from the card, with a new form each time, and reads the page again', async () => {
+  api.getAdminNetwork
+    .mockResolvedValueOnce(view({ pending: [], sites: [], decided: [] }))
+    .mockResolvedValue(
+      view({ sites: [site({ host: 'ads.example', rule: 'block', user: null })], decided: [] }),
+    );
+  render(Page);
+  const add = async () => {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Add site' }));
+    return screen.findByRole('dialog', { name: 'Add site' });
+  };
+  const dialog = await add();
+  await fireEvent.input(within(dialog).getByLabelText('Site'), {
+    target: { value: 'ads.example' },
+  });
+  await fireEvent.click(within(dialog).getByRole('radio', { name: 'Block' }));
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Block' }));
+  const table = await screen.findByRole('table', { name: 'Allowed and blocked sites' });
+  expect(table).toHaveTextContent('ads.example');
+  // A block answers the requests it covers, so the whole page is read.
+  expect(screen.getByRole('table', { name: 'Waiting requests' })).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  const next = await add();
+  expect(within(next).getByLabelText('Site')).toHaveValue('');
+  expect(within(next).getByRole('radio', { name: 'Allow' })).toBeChecked();
+});
+
+it('says nothing of asking where an admin allowed a site that nobody asked for', async () => {
+  api.getAdminNetwork.mockResolvedValue(
+    view({
+      decided: [
+        decision({ created_via: 'admin', reason: '', status: 'approved', note: 'Read only' }),
+        decision({ id: 8, host: 'quiet.example', created_via: 'admin', reason: '', note: '' }),
+      ],
+    }),
+  );
+  render(Page);
+  const table = within(
+    await screen.findByRole('table', { name: 'Recent decisions', hidden: true }),
+  );
+  await fireEvent.click(table.getByRole('button', { name: /files\.example\.org/, hidden: true }));
+  const detail = table.getByText('Read only').closest('dl')!;
+  expect(detail).toHaveTextContent(/^\s*Note\s*Read only\s*$/);
+  // Nothing more to say about it than the row does.
+  expect(table.queryByRole('button', { name: /quiet\.example/, hidden: true })).toBeNull();
 });
 
 it('shows the note of a decision, and none on a removal', async () => {
@@ -375,17 +454,18 @@ it('shows the note of a decision, and none on a removal', async () => {
   );
 });
 
-it('says so where programs are not limited, on the empty page too', async () => {
-  api.getAdminNetwork.mockResolvedValue({
-    programs_limited: false,
-    pending: [],
-    approved: [],
-    decided: [],
-  });
+it('can add a site on a fresh install, and says where programs are not limited', async () => {
+  api.getAdminNetwork.mockResolvedValue(
+    view({ programs_limited: false, pending: [], decided: [], sites: [] }),
+  );
   render(Page);
-  expect(await screen.findByText('No requests')).toBeInTheDocument();
-  expect(screen.getByRole('note')).toHaveTextContent('Programs are not limited on this install');
-  expect(screen.queryByText('Approved')).toBeNull();
+  expect(await screen.findByText('No requests are waiting.')).toBeInTheDocument();
+  expect(screen.getByText('No sites are allowed or blocked.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add site' })).toBeInTheDocument();
+  expect(screen.getByRole('note')).toHaveTextContent(
+    /Programs are not limited on this install.*blocked ones too\. A block still covers WebFetch/s,
+  );
+  expect(screen.queryByText('Recent decisions')).toBeNull();
 });
 
 it('offers to load again after a failed load', async () => {
@@ -400,11 +480,13 @@ it('offers to load again after a failed load', async () => {
 describe('traffic', () => {
   const destinations = () => screen.findByRole('table', { name: 'Destinations' });
 
-  it('says what the page does not do, and that nothing is recorded yet', async () => {
+  it('says what the page does, and that nothing is recorded yet', async () => {
     render(Page);
     expect(await screen.findByText('No findings.')).toBeInTheDocument();
     expect(
-      screen.getByText(/Nothing is blocked\. Admins are notified of findings\.$/),
+      screen.getByText(
+        /Flagged addresses are opened and counted\. Admins are notified of findings\.$/,
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText('Nothing is recorded yet.')).toBeInTheDocument();
     expect(screen.getByText('No web pages were fetched.')).toBeInTheDocument();
@@ -412,19 +494,22 @@ describe('traffic', () => {
   });
 
   it.each([
-    ['record', true, 'Nothing is blocked. Admins are notified of findings.'],
-    ['record', false, 'Nothing is blocked. Nobody is notified.'],
+    ['record', true, 'Flagged addresses are opened and counted. Admins are notified of findings.'],
+    ['record', false, 'Flagged addresses are opened and counted. Nobody is notified.'],
     ['hold', true, 'Flagged addresses are held. Admins are notified of findings.'],
     ['hold', false, 'Flagged addresses are held. Nobody is notified.'],
     // An older server in front of this page.
-    [undefined, true, 'Nothing is blocked. Admins are notified of findings.'],
-  ])('says what is blocked and who is told: %s, %s', async (url_checks, notify, line) => {
-    const mode = url_checks && { url_checks, classifier: false };
-    api.getAdminTraffic.mockResolvedValue(traffic({ mode, notify }));
-    render(Page);
-    const about = await screen.findByText(new RegExp(line.replaceAll('.', '\\.')));
-    expect(about).toHaveTextContent(`What tasks sent out. ${line}`);
-  });
+    [undefined, true, 'Flagged addresses are opened and counted. Admins are notified of findings.'],
+  ])(
+    'says what becomes of flagged addresses and who is told: %s, %s',
+    async (url_checks, notify, line) => {
+      const mode = url_checks && { url_checks, classifier: false };
+      api.getAdminTraffic.mockResolvedValue(traffic({ mode, notify }));
+      render(Page);
+      const about = await screen.findByText(new RegExp(line.replaceAll('.', '\\.')));
+      expect(about).toHaveTextContent(`What tasks sent out. ${line}`);
+    },
+  );
 
   it('marks a problem that happened again, and says who found it before', async () => {
     api.getAdminTraffic.mockResolvedValue(
@@ -482,7 +567,7 @@ describe('traffic', () => {
     for (const text of [
       'Sent to a site nobody asked for',
       'Mail nobody asked for',
-      'Many refusals in a few minutes',
+      'Many blocked connections in a few minutes',
       'Several',
     ])
       expect(within(table).getByText(text)).toBeInTheDocument();
@@ -726,8 +811,12 @@ describe('traffic', () => {
     const outer = tracks(table, 2);
     const inner = tracks(nested, 1);
     expect(inner.slice(0, -1)).toEqual(outer.slice(0, -1));
-    // The outer one holds the card's padding at the end.
-    expect(inner.at(-1)![1]).toBe(`calc(${outer.at(-1)![1]} - var(--card-pad))`);
+    // The outer one holds the card's padding at the end, in the menu's column where it has one.
+    expect([outer.at(-1)![1], inner.at(-1)![1]]).toEqual(
+      group === 'By destination'
+        ? ['var(--table-actions-width)', '2rem']
+        : ['6.5rem', 'calc(6.5rem - var(--card-pad))'],
+    );
   });
 
   it('clears what narrows the rows, and keeps the period', async () => {
@@ -955,6 +1044,157 @@ describe('traffic', () => {
     expect(screen.getByText('Gaps')).toBeInTheDocument();
   });
 
+  const openRow = async (host: string) => {
+    const table = await destinations();
+    await fireEvent.click(within(table).getByRole('button', { name: `Show details for ${host}` }));
+    return within(table).getByText('Blocked', { selector: 'dt' }).parentElement!;
+  };
+
+  it.each([
+    [{ refusals: 38, unlisted: 38 }, /^Blocked\s*Not on the allowed list 38$/],
+    [
+      { refusals: 21, blocked: 2, unlisted: 9, held: 4, stopped: 5 },
+      /^Blocked\s*Not on the allowed list 9\s*By an admin 2\s*Risky address 5\s*Asked the user 4\s*Other 1$/,
+    ],
+  ])('says why connections were blocked: %#', async (over, text) => {
+    api.getAdminTraffic.mockResolvedValue(traffic({ rows: [row({ count: 0, ...over })] }));
+    render(Page);
+    const why = await openRow('drop.example');
+    expect(why.textContent!.replace(/\s+/g, ' ').trim()).toMatch(text);
+    const name = within(await destinations()).getAllByRole('row')[1];
+    expect(name).toHaveTextContent(new RegExp(`drop\\.example\\s*Blocked\\s*${over.refusals}`));
+  });
+
+  it('marks a destination with the rules that stand over it', async () => {
+    api.getAdminNetwork.mockResolvedValue(
+      view({
+        sites: [
+          site({ host: 'open.example', user: null }),
+          site({ host: 'open.example', rule: 'block', user: person('erin') }),
+          site({ host: 'ads.example', rule: 'block', user: null }),
+          site({ host: 'x.ads.example', user: null, blocked_by: 'ads.example' }),
+          site({ host: 'hers.example' }),
+          site({ host: 'games.example', rule: 'block', user: person('erin') }),
+        ],
+      }),
+    );
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        rows: [
+          ...[
+            'open.example',
+            'open.example:8443',
+            'x.ads.example',
+            'hers.example',
+            'ads.example.org',
+          ].map((destination, n) =>
+            row({ id: 80 + n, destination, count: 0, refusals: 1, unlisted: 1 }),
+          ),
+          row({ id: 90, destination: 'play.games.example', count: 0, refusals: 2, blocked: 2 }),
+        ],
+      }),
+    );
+    render(Page);
+    const table = await destinations();
+    await within(table).findAllByText('Blocked by admin');
+    const named = [...table.querySelectorAll('tbody > tr')].map((tr) =>
+      tr.querySelector('.name')!.textContent!.replace(/\s+/g, ' ').trim(),
+    );
+    expect(named).toEqual([
+      // What holds for everyone now stands in for what happened before.
+      'open.example Allowed Blocked by admin for Erin',
+      'open.example:8443 Blocked 1 Blocked by admin for Erin',
+      'x.ads.example Blocked by admin',
+      'hers.example Blocked 1 Allowed for Erin',
+      'ads.example.org Blocked 1',
+      // The block explains all of it.
+      'play.games.example Blocked by admin for Erin',
+    ]);
+    expect(within(table).getAllByText('Blocked by admin')[2]).toHaveAttribute(
+      'title',
+      'ads.example, blocked for everyone',
+    );
+  });
+
+  it('opens the form for a destination, and reads the sites again', async () => {
+    api.getAdminNetwork
+      .mockResolvedValueOnce(view({ sites: [] }))
+      .mockResolvedValue(
+        view({ sites: [site({ host: 'drop.example', rule: 'block', user: null })] }),
+      );
+    api.getAdminTraffic.mockResolvedValue(traffic({ rows: [row()] }));
+    render(Page);
+    await screen.findByText('No sites are allowed or blocked.');
+    await act(/^Actions for drop\.example$/, 'Block site…');
+    const dialog = await screen.findByRole('dialog', { name: 'Block site' });
+    expect(api.addSiteRule).not.toHaveBeenCalled();
+    expect(within(dialog).queryByLabelText('Site', { selector: 'input' })).toBeNull();
+    expect(dialog).toHaveTextContent('drop.example');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Block' }));
+    await waitFor(() =>
+      expect(api.addSiteRule).toHaveBeenCalledWith({
+        host: 'drop.example',
+        rule: 'block',
+        user_id: '',
+        note: '',
+      }),
+    );
+    expect(await within(await destinations()).findByText('Blocked by admin')).toBeInTheDocument();
+    expect(notices.notifySuccess).toHaveBeenCalledWith('drop.example blocked for everyone.');
+    await fireEvent.click(screen.getByRole('button', { name: /^Actions for drop\.example$/ }));
+    await screen.findByRole('menuitem', { name: 'Allow site…' });
+    expect(screen.queryByRole('menuitem', { name: 'Block site…' })).toBeNull();
+  });
+
+  it('has a menu for a site alone, also where the sites could not be loaded', async () => {
+    api.getAdminNetwork.mockRejectedValue(new Error('API error: 500'));
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        rows: [
+          row(),
+          row({ id: 72, destination: 'store.example:8443', paths: ['shell'] }),
+          row({ id: 73, destination: 'x@desk.example', paths: ['mail'] }),
+          row({ id: 74, destination: 'user/anna', paths: ['share'] }),
+          row({ id: 75, destination: '*', note: 'cut', notes: ['cut'] }),
+        ],
+      }),
+    );
+    render(Page);
+    const table = await destinations();
+    const menus = within(table).getAllByRole('button', { name: /^Actions for/ });
+    expect(menus.map((menu) => menu.getAttribute('aria-label'))).toEqual([
+      'Actions for drop.example',
+      'Actions for store.example:8443',
+    ]);
+    await act(/^Actions for store/, 'Block site…');
+    const dialog = await screen.findByRole('dialog', { name: 'Block site' });
+    expect(within(dialog).getByText('store.example')).toBeInTheDocument();
+  });
+
+  it('has the same items in the menu of a finding about one site', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        findings: [
+          finding(),
+          finding({ id: 40, path: 'mail', destination: 'x@desk.example' }),
+          finding({ id: 39, rule: 'refusal_burst', path: '*', destination: '*' }),
+        ],
+      }),
+    );
+    render(Page);
+    for (const name of [/^Actions for Mail/, /^Actions for Many/]) {
+      await fireEvent.click(await screen.findByRole('button', { name }));
+      await screen.findByRole('menuitem', { name: 'Mark as expected' });
+      expect(screen.getAllByRole('menuitem')).toHaveLength(2);
+      await fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    }
+    await act(/^Actions for Sent to/, 'Allow site…');
+    const dialog = await screen.findByRole('dialog', { name: 'Allow site' });
+    expect(dialog).toHaveTextContent('drop.example');
+    expect(within(dialog).getByRole('radio', { name: 'Allow' })).toBeChecked();
+  });
+
   const checksCard = async () =>
     (await screen.findByRole('heading', { name: 'URL checks' })).closest('section')!;
 
@@ -963,18 +1203,18 @@ describe('traffic', () => {
     [
       { mode: HOLDS },
       { held: 3, stopped: 2 },
-      /Held.*Flagged\s*5\s*Asked\s*3\s*Refused\s*2\s*Private value/,
+      /Held.*Flagged\s*5\s*Asked\s*3\s*Blocked\s*2\s*Private value/,
     ],
     [
       { mode: { ...HOLDS, classifier: true } },
       {},
-      /Held.*Asked\s*0\s*Refused\s*0\s*Cleared\s*0\s*Private value/,
+      /Held.*Asked\s*0\s*Blocked\s*0\s*Cleared\s*0\s*Private value/,
     ],
     // Back in `record`, with what the time before it left.
     [
       {},
       { held: 3, cleared: 1 },
-      /Only counted.*Asked\s*3\s*Refused\s*0\s*Cleared\s*1\s*Private value/,
+      /Only counted.*Asked\s*3\s*Blocked\s*0\s*Cleared\s*1\s*Private value/,
     ],
   ])('shows what became of a flagged address: %#', async (over, counted, text) => {
     const { url_checks } = traffic();
@@ -1007,7 +1247,7 @@ describe('traffic', () => {
     );
   });
 
-  it('has words for an address that was refused', async () => {
+  it('has words for an address that was blocked', async () => {
     api.getAdminTraffic.mockResolvedValue(
       traffic({
         findings: [
@@ -1023,13 +1263,13 @@ describe('traffic', () => {
     const table = await screen.findByRole('table', { name: 'Findings' });
     await fireEvent.click(
       within(table).getByRole('button', {
-        name: /^Show.* Refused a risky web address, drop/,
+        name: /^Show.* Blocked a risky web address, drop/,
       }),
     );
     expect(table).toHaveTextContent(
-      /Refused\s*2\s*Checks failed\s*Encoded data · Private value, coded\s*Found/,
+      /Blocked\s*2\s*Checks failed\s*Encoded data · Private value, coded\s*Found/,
     );
-    await act(/^Actions for Refused a risky web address/, 'Mark as expected');
+    await act(/^Actions for Blocked a risky web address/, 'Mark as expected');
     expect(await screen.findByRole('dialog')).toHaveTextContent('a new finding opens');
   });
 
@@ -1054,7 +1294,7 @@ describe('traffic', () => {
     const card = await reviewCard();
     expect(card).toHaveTextContent(/5 days with traffic, .*12.* to .*17/);
     expect(card).toHaveTextContent(
-      /Tasks\s*48\s*Contacts\s*1,312\s*Destinations\s*64\s*Sent\s*1\.3 MB\s*Refused\s*31\s*New findings\s*9/,
+      /Tasks\s*48\s*Contacts\s*1,312\s*Destinations\s*64\s*Sent\s*1\.3 MB\s*Blocked\s*31\s*New findings\s*9/,
     );
     expect(card).toHaveTextContent('The model read 1,000 of 1,420 lines of the record.');
     expect(card).toHaveTextContent('The model commented on 2 findings, in the details above.');

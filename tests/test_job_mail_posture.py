@@ -21,6 +21,7 @@ from istota.config import Config, UserConfig
 from istota.mail import job_posture
 from istota.rooms import egress
 from istota.rooms import scopes as room_scopes
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox.user_scope import ROOM_NOTES_WITHHELD
 from istota.skills._loader import load_skill_index
 
@@ -337,7 +338,7 @@ class TestTheOtherSeams:
             return task_env.build_task_runtime(
                 config, task, user_temp_dir=temp, control_dir=control_dir, task_attempt=1,
                 selected_skills=["email"], skill_index=index, is_admin=False, user_resources=[],
-                user_config=config.users.get(USER), discovered_calendars=[],
+                user_config=config.users.get(USER), site_rules=SiteRules(), discovered_calendars=[],
                 withheld_scopes=reach.withheld, restricted=reach.restricted,
                 turn_author=reach.author, isolated_browser=reach.isolated_browser,
                 egress_hosts=reach.egress_hosts, egress_withheld=reach.egress_withheld,
@@ -1127,7 +1128,10 @@ class TestTheGmailGrantSignal:
 
     def test_an_open_job_answering_a_stranger_gets_no_host_grants(self, conn, index):
         """#1335 widened a Full job's CONNECT list with its grants. A stranger's mail
-        drives this one with open WebFetch, so an endpoint grant would hand it the LAN."""
+        drives this one with open WebFetch, so an endpoint grant would hand it the LAN. A
+        site an admin allowed for everyone is none of its either."""
+        conn.execute("INSERT INTO site_rules (host, rule, set_by, set_at) "
+                     "VALUES ('img.example.com', 'allow', 'carol', 'x')")
         job_id = _job(conn)
         row = egress.job_row_by_subject(conn, USER, "cron:enquiries")
         egress.add_grant(conn, USER, "cron:enquiries", "news.example.com",

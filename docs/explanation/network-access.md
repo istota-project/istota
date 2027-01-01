@@ -30,7 +30,7 @@ The briefings are a case of their own. Istota fetches the sources itself, and th
 
 Bytes leave a task in three ways, and each has its own guard.
 
-**Programs in the sandbox** have no network. Everything they send goes through a proxy with a list of hosts. In a chat the list has the usual registries, the services that your skills use, and the sites that an administrator approved for your chats. In a limited task it has the operator's services and what you approved. This list applies even when you ask in a chat, so `curl` to a strange site fails where the bot's page reader succeeds.
+**Programs in the sandbox** have no network. Everything they send goes through a proxy with a list of hosts. In a chat the list has the usual registries, the services that your skills use, and the sites that an administrator approved for your chats or allowed for everyone. In a limited task it has the operator's services and what you approved. This list applies even when you ask in a chat, so `curl` to a strange site fails where the bot's page reader succeeds.
 
 **The page reader** fetches for the bot from outside the sandbox, without your cookies or passwords. In a limited task it takes only approved hosts, on every redirect too. It never opens an address in your own network, or Istota's own web address.
 
@@ -52,7 +52,17 @@ You approve a host for a job of your own by yourself, since that covers one job.
 
 A refused connection asks nobody by itself. A page can make a program try any name, and a request for each would let the page write to the administrators. What makes a request is that a person said yes to that exact name, in a chat or in Settings. The notification that the administrators get names you and not the host, and has no Approve button, for the reasons above.
 
-The approval is as narrow as it can be while it is still of use. It is for one exact host on port 443, since a subdomain is a way to carry something out by itself. It counts only in your own turns, and not when a guest or the writer of a mail is asking. It is not for text messages, whose sender can be faked. Jobs and assignments keep approvals of their own. If a host is missing for everyone, the operator can add it to the configuration instead, for every task.
+The approval is as narrow as it can be while it is still of use. It is for one exact host on port 443, since a subdomain is a way to carry something out by itself. It counts only in your own turns, and not when a guest or the writer of a mail is asking. It is not for text messages, whose sender can be faked. Jobs and assignments keep approvals of their own. If a host is missing for everyone, an administrator can allow it for all chats and for jobs with full access. The operator can also add it to the configuration, for every task.
+
+An approval also takes the host out of [the checks on web addresses](../reference/sandbox.md#checks-on-addresses), except the one for private data in coded form. Programs may send that host anything, so stopping an address of it would protect little. Coding is the exception because nobody codes your notes by accident, and a large site also has the accounts of strangers.
+
+## Sites that are closed to everyone
+
+An administrator can also block a site. An allow is for one exact name, and a block is for the name and everything below it. Both are chosen to be on the careful side. A made-up subdomain can carry data out, so an allow does not open it, and a block that left it open would be easy to get around.
+
+A block wins over every permission, yours and the operator's. It deletes none of them, so that the site works as before when the block goes. You cannot lift it, and the bot does not ask you to: if a person could be talked into that, it would be no block.
+
+**It closes the doors that Istota holds, and not every way to the site.** A page in the browser loads pictures and frames from where it likes. The devbox has its own connection, and feeds are fetched later by Istota itself. Two sites can share one server, and the name of the blocked one then does not show. [The reference](../reference/sandbox.md#what-a-block-does-not-cover) has the list. So a block says that tasks are refused a site, and not that nothing can reach it.
 
 ## What the proxy sees
 
@@ -66,7 +76,7 @@ The rules above decide where a task may send. Where one may send anywhere, nobod
 
 An operator can also have a model look at the record every few days, for a pattern over several tasks. It can add a finding and comment on one. It cannot close any, because what it reads was partly written by others: a host can be named like an instruction to ignore it. So a hostile name can at most keep the model from saying something, and never take away what a rule found.
 
-**This finds things afterwards.** The notification comes when the task ends. The data has gone by then, unless it was in an address that Istota did not open. The record also sees less than it may seem to:
+**This finds things afterwards.** An administrator who sees a strange site there can block it, which helps with the next task and not with this one. The notification comes when the task ends. The data has gone by then, unless it was in an address that Istota did not open. The record also sees less than it may seem to:
 
 - What programs send is encrypted. The record has the host and the amount, and no single requests. Many small connections to a host also hide a large one, because each is allowed some overhead.
 - A leak to a site that you named looks like ordinary use, and so does one to a stranger's account on a site that you use. The exception is a request that carries somebody else's key through the credential broker.
@@ -96,7 +106,7 @@ A web address is the easiest thing to put data into, because opening it sends it
 
 **A yes is narrow.** It is for exactly that address and this one task. An answer that covered the site would also cover the next address on it, with something else inside.
 
-**With nobody there, the answer is no.** A job with full access then misses that page, and the administrators get a finding. Tasks that are held to approved hosts are left alone: you allowed each host, knowing that the task can send it anything.
+**With nobody there, the answer is no.** A job with full access then misses that page, and the administrators get a finding. Tasks that are held to approved hosts are left alone: you allowed each host, knowing that the task can send it anything. A site that was allowed for your chats, or that you approved for a job with full access, is checked only for data in coded form, for the same reason.
 
 This makes a leak harder and does not close it. Data can go in plain words, one or two at a time, or in the choice between links. It can be written backwards, or sent through a form on a page. [The reference](../reference/sandbox.md#what-holding-does-not-stop) has the list. The checks are for the plain attempt, which is the usual one.
 

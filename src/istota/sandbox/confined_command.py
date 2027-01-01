@@ -91,6 +91,7 @@ def run_confined_command(
         record_egress_posture,
         ensure_task_temp_dir,
         record_egress_refusals,
+        task_site_rules,
     )
     from istota.lib.egress_log import REFUSED_LOG_NAME
     from istota.sandbox import cgroup as task_cgroup
@@ -113,6 +114,7 @@ def run_confined_command(
     refusal = record_egress_posture(config, None, task, reach)
     if refusal is not None:
         raise RuntimeError(refusal)
+    rules = task_site_rules(config, None, task)
     from_reach = egress_hosts is FROM_TASK_REACH
     limit = reach.egress_hosts if isinstance(egress_hosts, _FromTaskReach) else egress_hosts
     egress_log = control_dir / REFUSED_LOG_NAME if from_reach else None
@@ -140,6 +142,7 @@ def run_confined_command(
             is_admin=config.is_admin(task.user_id),
             user_resources=user_resources,
             user_config=config.get_user(task.user_id),
+            site_rules=rules,
             discovered_calendars=discovered_calendars,
             withheld_scopes=withheld,
             restricted=reach.restricted,

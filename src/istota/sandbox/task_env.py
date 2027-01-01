@@ -49,8 +49,8 @@ from ..credentials.forge_accounts import (
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
 from ..outbound import url_policy
-from ..outbound.checkpoint import Checkpoint
-from ..outbound.client import HOLD_VAR, SOCKET_VAR
+from ..outbound.checkpoint import Checkpoint, socket_path
+from ..rooms.site_rules import SiteRules
 from .claude_runtime_env import without_claude_runtime_env
 from .developer_dir import DEVELOPER_DIR_NAME
 from .developer_scope import DeveloperScope, developer_scope
@@ -244,6 +244,7 @@ def build_task_runtime(
     is_admin: bool,
     user_resources: list,
     user_config: object | None,
+    site_rules: SiteRules,
     discovered_calendars: list | None = None,
     withheld_scopes: frozenset[str] = frozenset(),
     restricted: bool | None = None,
@@ -297,8 +298,8 @@ def build_task_runtime(
 
     ``granted_hosts`` is ``Reach.granted_hosts``: with ``egress_hosts`` None, an open
     job's own grants or the hosts approved for the user's chats, added to the default
-    CONNECT list under the same operator check a limited task's get. Ignored on a
-    limited task, whose grants are the limit.
+    CONNECT list under the same operator check a limited task's get. The checkpoint gets
+    the plain names among those. Ignored on a limited task, whose grants are the limit.
 
     ``mail_trigger`` is ``Reach.mail_trigger``: on a job's correspondent posture the
     message it is bound to, handed to the proxy's skill CLIs as JSON in
@@ -309,6 +310,10 @@ def build_task_runtime(
     ``group_ids`` is the task's resolved group set
     (``room_scopes.task_group_ids``), handed to the proxy's skill CLIs as
     ``ISTOTA_TASK_GROUPS`` for the ``kv --group`` gate (multiplayer D21).
+
+    ``site_rules`` are the sites an admin allowed or blocked for this user
+    (``executor.task_site_rules``). Required, so that a caller cannot leave the blocks out.
+    The network proxy and the checkpoint each hold them.
 
     ``record_traffic`` false makes no outbound checkpoint: a heartbeat check has no
     task row, so there is nothing a record could hang on.
@@ -504,14 +509,23 @@ def build_task_runtime(
     # are the first line; this is the guarantee.
     env = strip_model_credentials(env)
 
+    # Of a limited task its limit, otherwise what opens beside the default list.
+    limited = egress_hosts is not None
+    in_force, private_grants = _egress_grants_in_force(
+        config, task.user_id, egress_hosts if limited else granted_hosts or None, conn,
+    )
+
     # Before the proxies, which ask it. Its socket is bound into no sandbox.
     checkpoint = None
-    checkpoint_sock = Path(tempfile.gettempdir()) / f"istota-out-{os.getpid()}-{task.id}.sock"
     if record_traffic:
-        policy = url_policy.for_task(config, task, limited=egress_hosts is not None)
+        policy = url_policy.for_task(config, task, limited=limited)
         checkpoint = Checkpoint(
-            config, task, socket_path=checkpoint_sock, policy=policy,
+            config, task, socket_path=socket_path(task), policy=policy,
             hold_seconds=url_policy.hold_seconds(config, policy),
+            # Never its allows, which count only as grants in force.
+            site_rules=SiteRules(blocked=site_rules.blocked),
+            allowed=frozenset() if limited else frozenset(
+                host for host in in_force or () if ":" not in host),
         )
 
     # Credential isolation via skill proxy: strip secrets from Claude's env
@@ -637,8 +651,7 @@ def build_task_runtime(
         if egress_log is not None:
             proxy_base_env[EGRESS_LOG_VAR] = str(egress_log)
         if checkpoint is not None:
-            proxy_base_env[SOCKET_VAR] = str(checkpoint_sock)
-            proxy_base_env[HOLD_VAR] = str(checkpoint.hold_seconds)
+            proxy_base_env.update(checkpoint.sender_env())
         if egress_hosts is not None:
             proxy_base_env[EGRESS_LIMITED_VAR] = "1"
         else:
@@ -910,22 +923,13 @@ def build_task_runtime(
     if config.security.network.enabled and config.security.sandbox_enabled:
         from .network_proxy import NetworkProxy, write_bridge_script
 
-        if egress_hosts is not None:
-            grants_in_force, private_grants = _egress_grants_in_force(
-                config, task.user_id, egress_hosts, conn,
-            )
+        if limited:
             allowed_hosts = _build_network_allowlist(
-                config, authorized_skills, egress_hosts=grants_in_force,
+                config, authorized_skills, egress_hosts=in_force,
             )
         else:
-            open_grants: frozenset[str] | None = None
-            private_grants = frozenset()
-            if granted_hosts:
-                open_grants, private_grants = _egress_grants_in_force(
-                    config, task.user_id, granted_hosts, conn,
-                )
             allowed_hosts = _build_network_allowlist(
-                config, authorized_skills, granted_hosts=open_grants or frozenset(),
+                config, authorized_skills, granted_hosts=in_force or frozenset(),
             )
 
         # Write bridge script to .developer/ (RO inside sandbox). Beside the
@@ -944,6 +948,7 @@ def build_task_runtime(
             max_connections=config.security.network_proxy_max_connections,
             refusal_log=egress_log if egress_hosts is not None else None,
             checkpoint=checkpoint,
+            blocked=site_rules.blocks,
         )
 
     # Collect extra paths to RO bind-mount into the sandbox.

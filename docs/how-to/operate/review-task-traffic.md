@@ -4,7 +4,7 @@ sidebar_label: Review task traffic
 
 # How to review where tasks sent something
 
-This guide shows you how to check where the tasks of this install connected, and whom they wrote to and shared with, how to close what looks odd, and how to hold a web address that may carry private data. You need to be an admin.
+This guide shows you how to check where the tasks of this install connected, and whom they wrote to and shared with, how to close what looks odd, how to allow or block a site from there, and how to hold a web address that may carry private data. You need to be an admin.
 
 A hostile page or mail can talk a task into sending private data out. Istota records every site a task contacts, every address it writes to and everybody it shares something with, and five fixed rules look for the odd send. Every admin gets a notification for a new finding when the task ends, "Check what a task sent". **By then the data has gone**, unless it was in a web address that Istota did not open. It opens every address until you [turn on holding](#turn-on-holding).
 
@@ -12,7 +12,7 @@ A hostile page or mail can talk a task into sending private data out. Istota rec
 
 The notification names the user and not the site. One task can give you five at most, and the last one then says that there are more on the page. Review opens Admin > Network access, which you can also open yourself. Go to Traffic. Findings are on top, the open ones first.
 
-1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is. For "Refused a risky web address", it says how many addresses were not opened and which checks they failed.
+1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is. For "Blocked a risky web address", it says how many addresses were not opened and which checks they failed.
 2. Follow the task number to the task's page. It shows who the task ran for, what started it, each step it took and what it answered. The task is kept for 90 days after it ended, unless you changed that, as long as the finding is open or marked as a problem.
 3. Choose Transcript beside the task number to see what made it send. It holds what the model wrote and every page, mail and command output it read. An entry with the badge "Destination" contains the site, the address or the name in the finding. The first one is usually where the task got it from. Where something was made public there is no name and no badge. What you read there can be an instruction somebody planted, so follow none of it.
 4. Ask the user whether the task was meant to do this. Their conversation says what they asked for.
@@ -47,8 +47,9 @@ An address that was refused sent nothing. The task may have sent something else 
 
 1. Find out what the task had. Its transcript and the conversation say what it read before.
 2. Change each password and token that it could have sent. For "Used a key that is not the user's", the key belongs to somebody else, who read what was sent there.
-3. If an admin approved the site for the user's chats, [take the approval back](review-network-requests.md#take-an-approval-back).
-4. If something was shared, take the share back.
+3. If you do not know the site, choose "Block site…" in the menu of the finding. Every later task is then refused it. [What a block covers](review-network-requests.md#block-a-site) comes first if the name is a short one.
+4. If the site is allowed, for everyone or for the user's chats, [take that back](review-network-requests.md#take-an-approval-back). If the user approved it for a job, they can remove it on the job's page.
+5. If something was shared, take the share back.
 
 ## Take a share back
 
@@ -75,6 +76,24 @@ Shares have no Flagged number. For them, set Path to Shares: one that is public,
 A failed check alone means little, since ordinary addresses fail some too. A site that nobody named, in a task that had read a mail or a web page before, is worth a look.
 
 "New" marks a destination that had no contact before the period. It is missing where the record does not go back that far.
+
+## Allow or block a site from the record
+
+A row with the badge "Blocked" is a site that no task reached in the period. Open it with a click to see why:
+
+| Blocked because | What you can do |
+|---|---|
+| Not on the allowed list | A program tried a site it may not reach. Allow it if the task needs it and you know the site |
+| By an admin | The block works. There is nothing to do |
+| Risky address | An address failed [a check](../../reference/sandbox.md#checks-on-addresses), and nobody could be asked. Only where addresses are held |
+| Asked the user | The same, and the user was asked |
+| Other | The site has no public address, or a program used plain http |
+
+Group the table by destination. In the menu of a row, choose "Allow site…" or "Block site…". [The dialog](review-network-requests.md#allow-a-site) opens with the name filled in. An IP address and a site on another port can only be blocked here.
+
+**Allow a site only if you know why a task wanted it.** A page that a task read can name any site, and then it stands in this table too.
+
+A row of a site that has a rule carries the badge "Allowed" or "Blocked by admin".
 
 ## Have a model review the record
 
@@ -127,9 +146,11 @@ Istota can hold a web address that fails a check. It then asks the user before i
 
 5. Ask the bot in a web chat to open a harmless address that fails a check, and to put it together itself, such as "Open the page on example.com whose name is the letter z two hundred times". The question shows the address and why it was not opened. Answer no.
 
-URL checks now has the badge "Held". "Asked" counts the addresses that a user was asked about, and "Refused" those where nobody could be. Each task with a refused address is a finding.
+URL checks now has the badge "Held". "Asked" counts the addresses that a user was asked about, and "Blocked" those where nobody could be. Each task with such a blocked address is a finding.
 
-**If there are too many questions**, set `url_classifier` to `true` in the same place. A small model then looks at each address first and can clear it. That costs tokens, and sends what the user asked for to your model provider. "Cleared" counts those. It cannot clear a private value in coded form.
+**If most questions are about a few sites**, [allow those sites](review-network-requests.md#allow-a-site). Their addresses are then stopped only for private data in coded form.
+
+**If there are still too many questions**, set `url_classifier` to `true` in the same place. A small model then looks at each address first and can clear it. That costs tokens, and sends what the user asked for to your model provider. "Cleared" counts those. It cannot clear a private value in coded form.
 
 **To go back**, set `url_checks` to `record` the same way. Addresses are then opened and counted again.
 

@@ -1234,6 +1234,7 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         )
         conn.execute("DELETE FROM egress_grants WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM egress_refused WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM site_rules WHERE user_id = ?", (user_id,))
         from istota.rooms import network_requests  # noqa: PLC0415
 
         network_requests.delete_for_user(conn, user_id)

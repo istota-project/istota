@@ -74,6 +74,7 @@ Defaults live in `[brain.claude_code]` and `[brain.native]` `model` / `effort`. 
 | `tool_observer` | A `ToolObserver` (`called`, `returned`): the task's outbound checkpoint (sandbox.md). Native reports from the assistant message and each `ToolResultMessage`, the CLI from its raw stream lines ahead of `parse_stream_line`, so that the calls of a step come before their results. It survives the failover's `dataclasses.replace`, and what it raises is caught. |
 | `outbound_socket` | That checkpoint's socket, for native's WebFetch; the CLI's is in the harness's policy file. |
 | `outbound_hold_seconds` | How long that WebFetch waits for a verdict, and above 0 that no verdict refuses. Beside the socket in both places, the harness's policy file included, which is where `istota_web` reads it. |
+| `outbound_strict` | True where a site is blocked for the task: that WebFetch makes no hop without a verdict. By the same two routes. |
 
 Also `cwd`, `timeout_seconds`, `streaming`, `result_file`.
 

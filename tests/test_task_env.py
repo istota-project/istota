@@ -16,6 +16,7 @@ from istota.sandbox import network_proxy
 from istota.sandbox import skill_proxy
 from istota.sandbox import task_env
 from istota.config import Config, CredentialBrokerConfig, DevboxConfig, NetworkConfig, SecurityConfig
+from istota.rooms.site_rules import SiteRules
 from istota.skills._types import EnvSpec, SkillMeta
 from tests.support.developer import dev_bin
 
@@ -37,6 +38,7 @@ def runtime_inputs(tmp_path, make_task):
         "is_admin": True,
         "user_resources": [],
         "user_config": None,
+        "site_rules": SiteRules(),
         "discovered_calendars": [],
     }
 
@@ -1546,7 +1548,7 @@ class TestAUsersOwnGitAccount:
             self.config, self.make_task(id=task_id, user_id=user, conversation_token="room-a"),
             user_temp_dir=temp, control_dir=control, task_attempt=1, selected_skills=["developer"],
             skill_index=self.index, is_admin=self.config.is_admin(user), user_resources=[],
-            user_config=None, withheld_scopes=withheld, **kwargs)
+            user_config=None, site_rules=SiteRules(), withheld_scopes=withheld, **kwargs)
 
     def _held(self, runtime):
         """Everything a task or its brokers were given, as text: both environments,

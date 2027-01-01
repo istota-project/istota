@@ -1,12 +1,18 @@
-"""Sites a user's own chats may reach: what the user asks for, and what an admin decides.
+"""Sites a user's own chats may reach, and the sites an admin allowed or blocked.
 
-A user files, withdraws and removes for themselves, taken from the session. Approving,
-denying and revoking for somebody else sit behind `require_admin`, which is the only
-check on who decides: `rooms.network_decisions` makes none.
+A user files, withdraws and removes for themselves, taken from the session. Everything
+that decides for somebody else sits behind `require_admin`, which is the only check on
+who decides: `rooms.network_decisions` makes none.
+
+`sites` is one list of two stores, one user's allow being a chat approval and the rest
+rows of `site_rules`. `/admin/network/sites/remove` takes what a row says and picks the
+store, so that the page need not know there are two. A user's own card says that a block
+covers their site, and never whose block it is, what it names or its note.
 
 Bodies are read bounded and parsed by hand, since a framework validation error echoes
-its input. No log line and no refusal names a site, a reason or a note: a chat request's
-are a model's words. The admin page shows its reason with undrawn characters spelled out.
+its input. No log line names a site, a reason or a note: a chat request's are a model's
+words. No refusal does either, but that an admin is told which block is in the way. The
+admin page shows a request's reason with undrawn characters spelled out.
 """
 
 from __future__ import annotations
@@ -21,8 +27,9 @@ from fastapi.responses import JSONResponse
 
 from istota import db, doctor
 from istota.groups.policy import user_label
+from istota.groups.system import account_ids
 from istota.lib.visible_text import visible_line
-from istota.rooms import egress, network_decisions, network_requests
+from istota.rooms import egress, network_decisions, network_requests, site_rules
 from istota.webui.router_stubs import require_auth, verify_origin
 from istota.webui.settings_http import (
     NO_STORE, not_found, parse_id, read_string_body, refusal, request_config,
@@ -82,11 +89,15 @@ async def settings_chat_network(request: Request, user: dict = Depends(require_a
     user_id = user["username"]
 
     def work(conn):
+        blocked = site_rules.read(conn, user_id).blocked
         requests = network_requests.list_for_user(conn, user_id)
         since = db.iso_utc_days_ago(DENIED_SHOWN_DAYS)
         return {
             "approved": [
-                {"host": grant["host"], "approved_at": grant["decided_at"]}
+                {
+                    "host": grant["host"], "approved_at": grant["decided_at"],
+                    "blocked": site_rules.blocking(blocked, grant["host"]) is not None,
+                }
                 for grant in network_decisions.list_grants(conn, user_id)
             ],
             "pending": [
@@ -170,14 +181,6 @@ async def admin_network(request: Request, _admin: dict = Depends(require_admin))
         return user_label(config, user_id) if user_id else None
 
     def work(conn):
-        approved = [
-            {
-                "user": person(grant["user_id"]), "host": grant["host"],
-                "reason": visible_line(grant["reason"] or ""),
-                "approved_by": person(grant["decided_by"]), "approved_at": grant["decided_at"],
-            }
-            for grant in network_decisions.list_grants(conn)
-        ]
         decided = [
             {
                 **_request_view(item, person), "status": item["status"], "note": item["note"],
@@ -187,7 +190,12 @@ async def admin_network(request: Request, _admin: dict = Depends(require_admin))
         ]
         return {
             "programs_limited": _programs_limited(config),
-            "pending": _pending(conn, person), "approved": approved, "decided": decided,
+            "pending": _pending(conn, person), "decided": decided,
+            "sites": _sites(conn, person),
+            "users": sorted(
+                (user_label(config, user_id) for user_id in _user_ids(conn, config)),
+                key=lambda user: (user["display_name"].casefold(), user["user_id"]),
+            ),
         }
 
     return await _answer(config, work)
@@ -225,6 +233,40 @@ def _pending(conn, person) -> list[dict]:
         }
         for item in waiting
     ]
+
+
+def _sites(conn, person) -> list[dict]:
+    """Every allow and block, the newest first. An allow says which block is over it: for
+    everyone only one that is for everyone, since past another it still holds for the rest."""
+    rules = site_rules.list_rules(conn)
+    blocks: dict[str, set[str]] = {"": set()}
+    for rule in rules:
+        if rule["rule"] == "block":
+            blocks.setdefault(rule["user_id"], set()).add(rule["host"])
+    grants = [
+        {
+            "host": grant["host"], "user_id": grant["user_id"], "rule": "allow",
+            "note": grant["note"] or "", "set_by": grant["decided_by"], "set_at": grant["decided_at"],
+        }
+        for grant in network_decisions.list_grants(conn)
+    ]
+    return [
+        {
+            "host": item["host"], "rule": item["rule"], "user": person(item["user_id"]),
+            "note": item["note"], "set_by": person(item["set_by"]), "set_at": item["set_at"],
+            "blocked_by": site_rules.blocking(
+                blocks[""] | blocks.get(item["user_id"], set()), item["host"],
+            ) if item["rule"] == "allow" else None,
+        }
+        for item in sorted([*rules, *grants], key=lambda item: item["set_at"] or "", reverse=True)
+    ]
+
+
+def _user_ids(conn, config) -> set[str]:
+    """Whom a rule can be for. Somebody whose sign-in is disabled too, since their jobs go
+    on, and the one local user, who may have no account."""
+    local = {config.local_user_id} if config.web.has_method("none") else set()
+    return account_ids(conn, config) | local
 
 
 def _programs_limited(config) -> bool:
@@ -268,13 +310,53 @@ async def admin_network_deny(
     return await _decide(request, request_id, admin, network_decisions.deny)
 
 
-@router.post("/admin/network/revoke")
-async def admin_network_revoke(
+async def _site_body(request: Request, *more: str) -> dict | JSONResponse:
+    """`host`, `rule`, `user_id` (empty for everyone) and ``more``, or a refusal."""
+    body = await read_string_body(request, {"host", "rule", "user_id", *more})
+    if isinstance(body, dict) and body["rule"] not in ("allow", "block"):
+        return refusal(400, "invalid_rule", "There is no such rule.", "rule")
+    return body
+
+
+@router.post("/admin/network/sites")
+async def admin_network_add_site(
     request: Request, admin: dict = Depends(require_admin), _csrf: None = Depends(verify_origin),
 ):
-    config = request_config(request)
-    body = await read_string_body(request, {"user_id", "host"})
+    config, body = request_config(request), await _site_body(request, "note")
     if isinstance(body, JSONResponse):
         return body
-    return await _answer(config, lambda conn: _revoke(
-        conn, config, body["user_id"], body["host"], by=admin["username"]))
+
+    def work(conn):
+        # Under the lock: a rule for an account that goes now would wait for the next
+        # person to get its id.
+        network_requests.begin(conn)
+        if body["user_id"] and body["user_id"] not in _user_ids(conn, config):
+            raise LookupError
+        write = network_decisions.allow_site if body["rule"] == "allow" else network_decisions.block_site
+        write(
+            conn, config, body["host"], admin_id=admin["username"], user_id=body["user_id"],
+            note=body["note"])
+        return {"ok": True}
+
+    return await _answer(config, work)
+
+
+@router.post("/admin/network/sites/remove")
+async def admin_network_remove_site(
+    request: Request, admin: dict = Depends(require_admin), _csrf: None = Depends(verify_origin),
+):
+    """Take one row of `sites` off, by what the row says. A user that is gone is no
+    reason to refuse, or what they left could not be removed."""
+    config, body = request_config(request), await _site_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    host, rule, user_id, by = body["host"], body["rule"], body["user_id"], admin["username"]
+
+    def work(conn):
+        if rule == "allow" and user_id:
+            return _revoke(conn, config, user_id, host, by=by)
+        if not network_decisions.remove_site_rule(conn, host, rule, user_id=user_id, by=by):
+            raise LookupError
+        return {"ok": True}
+
+    return await _answer(config, work)

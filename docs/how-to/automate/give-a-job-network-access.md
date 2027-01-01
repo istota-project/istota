@@ -32,6 +32,8 @@ Then:
 
 To add one yourself, open the job, go to Network access and use "Add a host" or "Add a skill". Write the bare name, such as `news.example.com`. `www.news.example.com` is another host and needs a line of its own.
 
+**A site that an administrator blocked stays closed**, also when you approved it for the job. A blocked site is not listed as waiting for you.
+
 **Some skills can send to any host.** The page warns about them. With such a skill, a limited job is not limited in what it can send.
 
 Until you decide, a job that repeats runs with what it has. A job that runs once waits for you.
@@ -61,7 +63,7 @@ The job now reads any public site and has none of your files, memory, credential
 3. The dialog shows the text again. If it warns about hidden characters, do not approve before you know where they come from.
 4. Choose Approve, or Change access if your operator allows it without approval.
 
-The job then has your data and every skill, your browser profile, and any public site. Its mail to other people no longer always waits: it goes by [your setting for outgoing mail](../chat/approve-or-discard-held-mail.md#have-less-mail-held). A page that it reads can make it send what it has.
+The job then has your data and every skill, your browser profile, and any public site. Its mail to other people no longer always waits: it goes by [your setting for outgoing mail](../chat/approve-or-discard-held-mail.md#have-less-mail-held). A page that it reads can make it send what it has. Web addresses of the sites that you approved for it are then stopped only for private data in coded form, where your install [checks them](../../reference/sandbox.md#checks-on-addresses).
 
 ## Let it send mail
 

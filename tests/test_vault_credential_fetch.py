@@ -40,6 +40,7 @@ from istota.credentials import names as secrets_vault
 from istota.sandbox import credential_shim
 from istota.sandbox import task_env
 from istota.config import Config, DevboxConfig, SecurityConfig
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox.skill_proxy import SkillProxy
 from tests.support.broker import broker_off
 from tests.support.developer import dev_bin, scope_for
@@ -866,6 +867,7 @@ def runtime_inputs(tmp_path, make_task):
         "is_admin": True,
         "user_resources": [],
         "user_config": None,
+        "site_rules": SiteRules(),
         "discovered_calendars": [],
     }
 

@@ -25,8 +25,9 @@ import pytest
 from istota import db
 from istota.outbound import lookups
 from istota.outbound.checkpoint import Checkpoint
-from istota.outbound.client import SOCKET_VAR, Verdict
+from istota.outbound.client import BLOCKED, SOCKET_VAR, STRICT_VAR, Verdict
 from istota.outbound.paths import NOT_COVERED, PATHS
+from istota.rooms.site_rules import SiteRules
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "istota"
 
@@ -654,6 +655,16 @@ class TestSkillCommands:
             config, checkpoint, "count", "bytes_sent", "bytes_received", "refusals", "named_by")
         assert rows == {f"keep.example:{port}": (1, None, None, 0, None)}
 
+    def test_a_blocked_site_is_refused_to_a_command(self, config, checkpoint, site):
+        port, paths = site
+        checkpoint.site_rules = SiteRules(blocked=frozenset({"keep.example"}))
+        ran = self._bookmarks(port, checkpoint=checkpoint)
+        envelope = json.loads(ran.stdout)
+        assert (ran.returncode, envelope["status"], envelope["reason"]) == (1, "error", "outbound_blocked")
+        assert paths == []
+        rows = self._rows(config, checkpoint, "count", "refusals", "blocked")
+        assert rows == {f"keep.example:{port}": (0, 1, 1)}
+
     def test_a_refusal_comes_before_the_lookup(self, config, checkpoint, site):
         port, paths = site
         checkpoint.policy = lambda _out, _facts: Verdict(False, "not_today")
@@ -686,6 +697,17 @@ class TestSkillCommands:
         assert json.loads(ran.stdout)["status"] == "ok" and paths
         assert ran.stderr.count("outbound_checkpoint_unavailable") == 1
         assert "keep.example" not in ran.stderr
+
+    @pytest.mark.parametrize("has_socket", [True, False])
+    def test_but_where_a_site_is_blocked_it_stops_every_one(self, checkpoint, site, has_socket):
+        """Without a socket in the environment too, or nobody would be asked at all."""
+        port, paths = site
+        checkpoint._server.stop()
+        ran = self._bookmarks(
+            port, checkpoint=checkpoint if has_socket else None, **{STRICT_VAR: "1"})
+        envelope = json.loads(ran.stdout)
+        assert (ran.returncode, envelope["reason"]) == (1, "outbound_refused"), ran.stderr
+        assert paths == [] and "keep.example" not in ran.stderr
 
     def test_what_is_asked_about_and_how_often(self, config, checkpoint):
         """Threads after one host at once ask once, and this machine, the stack's
@@ -746,5 +768,8 @@ class TestSkillCommands:
         assert envelope() == "unreachable"
         monkeypatch.setitem(lookups._verdicts, "b.example", Verdict(False))
         assert envelope() == "outbound_refused"
+        # A block is the more useful one of the two: no other try helps.
+        monkeypatch.setitem(lookups._verdicts, "c.example", Verdict(False, BLOCKED))
+        assert envelope() == "outbound_blocked"
         emit({"status": "ok"})
         assert json.loads(capsys.readouterr().out) == {"status": "ok"}

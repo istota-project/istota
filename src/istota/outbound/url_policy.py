@@ -37,8 +37,6 @@ HOLD = "hold"
 _READ_TIMEOUT_MS = 1000
 #: And for the question to be stored.
 _WRITE_TIMEOUT_MS = 3000
-#: For the checks and the database. A sender waits no longer, and refuses then.
-_VERDICT_SECONDS = 10.0
 
 #: Of one attempt. An address after them is not cleared.
 MAX_CLASSIFIER_CALLS = 10
@@ -104,7 +102,7 @@ def hold_seconds(config: Config, policy: Policy) -> float:
     if policy is allow_all:
         return 0.0
     outbound = config.security.outbound
-    return _VERDICT_SECONDS + (
+    return client.VERDICT_SECONDS + (
         outbound.url_classifier_timeout_seconds if outbound.url_classifier else 0.0)
 
 

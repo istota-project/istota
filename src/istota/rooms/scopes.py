@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Literal
 
 from istota import db
 from istota.browser.owner import BRIEFINGS_IDENTITY
-from istota.rooms import egress
+from istota.rooms import egress, site_rules
 from istota.sandbox.user_scope import ROOM_NOTES_WITHHELD
 
 if TYPE_CHECKING:
@@ -139,10 +139,12 @@ class Reach:
     #: Hosts added to the shell's default list while `egress_hosts` is None, which
     #: widens WebFetch and leaves the CONNECT list alone: a Full job's own host and
     #: endpoint grants (#1335), and on a user's own chat turn the hosts an admin
-    #: approved for their chats (`egress.CHAT_SUBJECT`). Empty on a limited task, whose
-    #: grants are the limit, on a chat turn with anything withheld, and on a public job
-    #: or a job's correspondent posture: those run on input strangers wrote with open
-    #: WebFetch, and an endpoint grant would hand them the LAN.
+    #: approved for their chats (`egress.CHAT_SUBJECT`). On both also the sites an admin
+    #: allowed for everyone (`site_rules`), where nothing is withheld. The checkpoint
+    #: drops most of its address checks for a plain name in here. Empty on a limited
+    #: task, whose grants are the limit, on a chat turn with anything withheld, and on a
+    #: public job or a job's correspondent posture: those run on input strangers wrote
+    #: with open WebFetch, and an endpoint grant would hand them the LAN.
     granted_hosts: frozenset[str] = frozenset()
     #: An approved public job, or a subtask or `!retry` copy of one: the research
     #: posture on the job's own identity and room. It holds nothing private, which
@@ -444,7 +446,8 @@ def reach_for_task(
     first, so an owner who has approved both `public` and `open` gets the narrower.
 
     An own task that descends from an attended turn has open egress, and with nothing
-    withheld the hosts an admin approved for the user's chats (`Reach.granted_hosts`).
+    withheld the hosts an admin approved for the user's chats, and the sites allowed for
+    everyone (`Reach.granted_hosts`).
 
     ``conn`` is ``None`` for a database that does not exist, which holds no
     room. ``own_addresses`` is `turn_author`'s, and the default can only misread
@@ -521,7 +524,8 @@ def reach_for_task(
         return Reach(
             withheld, "own", isolated_browser=bool(withheld),
             granted_hosts=(
-                _open_grant_hosts(conn, task.user_id, subject) if reads_grants else frozenset()
+                _open_grant_hosts(conn, task.user_id, subject, everyones=not withheld)
+                if reads_grants else frozenset()
             ),
         )
     egress_withheld = _external_skills(skill_index) - granted_skills - withheld
@@ -743,13 +747,19 @@ def _egress_for(
         return frozenset(), frozenset(), None
 
 
-def _open_grant_hosts(conn: sqlite3.Connection | None, user_id: str, subject: str | None) -> frozenset[str]:
+def _open_grant_hosts(
+    conn: sqlite3.Connection | None, user_id: str, subject: str | None, *, everyones: bool,
+) -> frozenset[str]:
     """The host and endpoint grants of a subject with open egress: an open job, or a
-    user's own chats. A read failure keeps none: the task still has the default list."""
+    user's own chats. ``everyones`` adds the sites an admin allowed for everyone, which a
+    full-access job that nobody asked in its room does not get: its owner approved the
+    others for it. Research, and a job whose row is gone, have no subject and get neither.
+    A read failure keeps none: the task still has the default list."""
     if conn is None or subject is None:
         return frozenset()
     try:
-        return egress.approved_hosts(conn, user_id, subject)
+        hosts = egress.approved_hosts(conn, user_id, subject)
+        return hosts | site_rules.read(conn, user_id).allowed if everyones else hosts
     except Exception as exc:  # noqa: BLE001 — a read failure narrows
         logger.warning("egress_decide_failed subject_read: %s", type(exc).__name__)
         return frozenset()

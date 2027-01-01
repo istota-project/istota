@@ -14478,12 +14478,17 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
 }
 
 /**
- * Sites the programs in a user's chats may reach: what users asked for and what an
- * admin decided. The admin page and the user's own card in Settings read the same rows,
- * and every change on either lasts until the server restarts. `VITE_MOCK_SITES` picks
- * another state than the default, which has one of each: `empty` (nothing ever asked),
- * `none-waiting`, `not-limited` (the default on an install whose programs are not
+ * Sites the programs in a user's chats may reach: what users asked for, what an admin
+ * decided, and what an admin allowed or blocked for everyone or one user. The admin page
+ * and the user's own card in Settings read the same rows, and every change on either
+ * lasts until the server restarts. `VITE_MOCK_SITES` picks another state than the
+ * default, which has one of each: `empty` (a fresh install), `none-waiting`, `many`
+ * (60 more sites), `not-limited` (the default on an install whose programs are not
  * limited), `not-limited-empty`, and `fail`, where neither list can be read.
+ *
+ * Two hosts stand for what the page cannot make happen: adding `broken.example` is a 500,
+ * and another admin has already removed `gone.example`, so removing it is a 404. Of the
+ * refusals, `istota.example` is the install's own name and `localhost` is not public.
  */
 const MOCK_SITES = process.env.VITE_MOCK_SITES ?? '';
 interface MockSiteRequest {
@@ -14491,19 +14496,28 @@ interface MockSiteRequest {
   user_id: string;
   host: string;
   reason: string;
-  created_via: 'chat' | 'web';
+  created_via: 'chat' | 'web' | 'admin';
   created_at: string;
   status: 'pending' | 'approved' | 'denied' | 'withdrawn' | 'revoked';
   note: string;
   decided_by: string | null;
   decided_at: string | null;
 }
+/** One user's allow is no rule: it is a grant, with a request behind it. */
+interface MockSiteRule {
+  host: string;
+  rule: 'allow' | 'block';
+  user_id: string | null;
+  note: string;
+  set_by: string;
+  set_at: string;
+}
 const mockSiteAgo = (hours: number) => mockIso(Date.now() - hours * 3600_000);
 const mockSitePending = (
   id: number,
   user_id: string,
   host: string,
-  created_via: 'chat' | 'web',
+  created_via: 'chat' | 'web' | 'admin',
   hours: number,
   reason: string,
 ): MockSiteRequest => ({
@@ -14521,6 +14535,7 @@ const mockSitePending = (
 const mockSites: {
   requests: MockSiteRequest[];
   grants: { user_id: string; host: string }[];
+  rules: MockSiteRule[];
   /** Who has a credential stored for which site. */
   credentials: { user_id: string; host: string }[];
 } = {
@@ -14614,9 +14629,33 @@ const mockSites: {
       decided_by: 'carol',
       decided_at: mockSiteAgo(24 * 41),
     },
+    // Nobody asked for these two. The second has nothing more to say than its row.
+    {
+      ...mockSitePending(66, 'bob', 'files.allotment.example', 'admin', 24 * 4, ''),
+      status: 'approved',
+      note: 'For the allotment club. Tell me if it stops working.',
+      decided_by: 'alice',
+      decided_at: mockSiteAgo(24 * 4),
+    },
+    {
+      ...mockSitePending(67, 'kasia', 'tickets.cinema.example', 'admin', 24 * 7, ''),
+      status: 'approved',
+      decided_by: 'carol',
+      decided_at: mockSiteAgo(24 * 7),
+    },
+    {
+      ...mockSitePending(53, 'carol', 'api.adverts.example', 'web', 24 * 31, 'Read my ad account'),
+      status: 'approved',
+      decided_by: 'alice',
+      decided_at: mockSiteAgo(24 * 30),
+    },
   ],
   grants: [
     { user_id: 'carol', host: 'api.recipes.example' },
+    { user_id: 'bob', host: 'files.allotment.example' },
+    { user_id: 'kasia', host: 'tickets.cinema.example' },
+    // Has no effect under the block of adverts.example.
+    { user_id: 'carol', host: 'api.adverts.example' },
     { user_id: 'erin', host: 'api.library.example' },
     // Neither has a request behind it.
     {
@@ -14628,13 +14667,85 @@ const mockSites: {
       host: 'timetables-and-departures.regional-railways.eu-central-1.transport.example.org',
     },
   ],
+  rules: [
+    {
+      host: 'images.gallery.example',
+      rule: 'allow',
+      user_id: null,
+      note: 'Pictures for the exhibition pages',
+      set_by: 'alice',
+      set_at: mockSiteAgo(24 * 3),
+    },
+    {
+      host: 'adverts.example',
+      rule: 'block',
+      user_id: null,
+      note: 'Loads on half of the pages we read and only tracks who reads them. Ask me before you take it off, since the browser gets slow without it.',
+      set_by: 'carol',
+      set_at: mockSiteAgo(24 * 8),
+    },
+    // One host with both rules: everyone but Erin.
+    {
+      host: 'reader.example.com',
+      rule: 'allow',
+      user_id: null,
+      note: '',
+      set_by: 'carol',
+      set_at: mockSiteAgo(24 * 10),
+    },
+    {
+      host: 'reader.example.com',
+      rule: 'block',
+      user_id: 'erin',
+      note: '',
+      set_by: 'carol',
+      set_at: mockSiteAgo(24 * 10 - 1),
+    },
+    ...['dave', 'erin'].map((user_id): MockSiteRule => ({
+      host: 'arcade.example',
+      rule: 'block',
+      user_id,
+      note: '',
+      set_by: 'alice',
+      set_at: mockSiteAgo(24 * 12),
+    })),
+    {
+      host: '192.0.2.7',
+      rule: 'block',
+      user_id: null,
+      note: '',
+      set_by: 'alice',
+      set_at: mockSiteAgo(24 * 15),
+    },
+    {
+      host: 'gone.example',
+      rule: 'allow',
+      user_id: null,
+      note: '',
+      set_by: 'alice',
+      set_at: mockSiteAgo(24 * 16),
+    },
+  ],
   credentials: [{ user_id: 'bob', host: 'api.weather.example.com' }],
 };
+/** Whom a rule can be for. */
+const MOCK_SITE_USERS = ['alice', 'bob', 'carol', 'dave', 'erin', 'kasia'];
+if (MOCK_SITES === 'many')
+  for (let n = 1; n <= 60; n++)
+    mockSites.rules.push({
+      host: `site-${n}.example.net`,
+      rule: n % 3 ? 'block' : 'allow',
+      user_id: n % 3 && n % 5 === 0 ? 'dave' : null,
+      note: n % 4 ? '' : 'Checked in the spring.',
+      set_by: n % 2 ? 'alice' : 'carol',
+      set_at: mockSiteAgo(24 * (20 + n)),
+    });
 if (MOCK_SITES === 'none-waiting')
   mockSites.requests = mockSites.requests.filter((row) => row.status !== 'pending');
 if (['empty', 'not-limited-empty'].includes(MOCK_SITES)) {
   mockSites.requests = [];
   mockSites.grants = [];
+  mockSites.rules = [];
 }
 
 const mockSiteNotice = (hours: number, rest: Record<string, unknown>) => ({
@@ -14696,6 +14807,43 @@ const mockNetworkPerson = (id: string | null) =>
       id.charAt(0).toUpperCase() + id.slice(1),
   };
 
+/** The block over a host: one for everyone, or one for this user. */
+const mockBlockOver = (host: string, user_id: string | null) =>
+  mockSites.rules.find(
+    (row) =>
+      row.rule === 'block' &&
+      (row.user_id === null || row.user_id === user_id) &&
+      (host === row.host || host.endsWith(`.${row.host}`)),
+  )?.host ?? null;
+
+const mockAllowedForAll = (host: string) =>
+  mockSites.rules.some((row) => row.rule === 'allow' && row.user_id === null && row.host === host);
+
+function mockAdminSites() {
+  const ofRules = mockSites.rules.map((row) => ({
+    ...row,
+    blocked_by: row.rule === 'allow' ? mockBlockOver(row.host, null) : null,
+  }));
+  const ofGrants = mockSites.grants.map((grant) => {
+    const request = mockApprovedRequest(grant);
+    return {
+      ...grant,
+      rule: 'allow' as const,
+      note: request?.note ?? '',
+      set_by: request?.decided_by ?? null,
+      set_at: request?.decided_at ?? null,
+      blocked_by: mockBlockOver(grant.host, grant.user_id),
+    };
+  });
+  return [...ofRules, ...ofGrants]
+    .sort((a, b) => (b.set_at ?? '').localeCompare(a.set_at ?? ''))
+    .map(({ user_id, set_by, ...row }) => ({
+      ...row,
+      user: mockNetworkPerson(user_id),
+      set_by: mockNetworkPerson(set_by),
+    }));
+}
+
 function mockAdminNetwork() {
   const person = mockNetworkPerson;
   const same = (a: { user_id: string; host: string }, b: { user_id: string; host: string }) =>
@@ -14726,16 +14874,6 @@ function mockAdminNetwork() {
             note: earlier.note,
           })),
       })),
-    approved: mockSites.grants.map((grant) => {
-      const request = decided.find((row) => row.status === 'approved' && same(row, grant));
-      return {
-        user: person(grant.user_id),
-        host: grant.host,
-        reason: request?.reason ?? '',
-        approved_by: person(request?.decided_by ?? null),
-        approved_at: request?.decided_at ?? null,
-      };
-    }),
     decided: decided.map((row) => ({
       ...view(row),
       status: row.status,
@@ -14743,49 +14881,35 @@ function mockAdminNetwork() {
       decided_by: person(row.decided_by),
       decided_at: row.decided_at,
     })),
+    sites: mockAdminSites(),
+    users: MOCK_SITE_USERS.map(mockNetworkPerson),
   };
 }
 
-function mockRevokeSite(at: number, by: string) {
-  const [grant] = mockSites.grants.splice(at, 1);
-  const request = mockSites.requests.find(
-    (row) => row.status === 'approved' && row.user_id === grant.user_id && row.host === grant.host,
-  );
-  if (request) Object.assign(request, { status: 'revoked', decided_by: by, decided_at: mockIso() });
-  return { ok: true };
-}
+/** The newest approved request for a grant, which is the one it came from. */
+const mockApprovedRequest = (grant: { user_id: string; host: string }) =>
+  mockSites.requests
+    .filter(
+      (row) =>
+        row.status === 'approved' && row.user_id === grant.user_id && row.host === grant.host,
+    )
+    .sort((a, b) => b.id - a.id)[0];
 
-function mockAdminNetworkRoutes(url: string, method: string, body: any): unknown | undefined {
-  const root = '/istota/api/admin/network';
-  const notFound = { __status: 404, error: 'not_found', detail: 'There is no such item.' };
-  if (url === root && method === 'GET')
-    return MOCK_SITES === 'fail'
-      ? { __status: 500, error: 'error', detail: 'Something went wrong. Try again.' }
-      : mockAdminNetwork();
-  if (url === `${root}/revoke` && method === 'POST') {
-    const at = mockSites.grants.findIndex(
-      (grant) => grant.user_id === body?.user_id && grant.host === body?.host,
-    );
-    return at < 0 ? notFound : mockRevokeSite(at, user.username);
-  }
-  const decision = url.match(/^\/istota\/api\/admin\/network\/requests\/(\d+)\/(approve|deny)$/);
-  if (!decision || method !== 'POST') return undefined;
-  const request = mockSites.requests.find((row) => row.id === Number(decision[1]));
-  if (!request) return notFound;
-  if (request.status !== 'pending')
-    return {
-      __status: 409,
-      error: 'already_decided',
-      detail: 'This request is no longer waiting.',
-    };
-  const approved = decision[2] === 'approve';
+const mockNextSiteRequest = () => Math.max(100, ...mockSites.requests.map((row) => row.id)) + 1;
+
+function mockSettleSiteRequest(
+  request: MockSiteRequest,
+  status: 'approved' | 'denied',
+  note: string,
+) {
   Object.assign(request, {
-    status: approved ? 'approved' : 'denied',
-    note: String(body?.note ?? '').slice(0, 300),
-    decided_by: 'carol',
+    status,
+    note: note.slice(0, 300),
+    decided_by: user.username,
     decided_at: mockIso(),
   });
-  if (approved) mockSites.grants.push({ user_id: request.user_id, host: request.host });
+  if (status === 'approved')
+    mockSites.grants.push({ user_id: request.user_id, host: request.host });
   for (const row of mockNotifications as {
     source: string;
     object_id: string | null;
@@ -14793,6 +14917,136 @@ function mockAdminNetworkRoutes(url: string, method: string, body: any): unknown
   }[])
     if (row.source === 'network_request' && row.object_id === String(request.id))
       row.dismissed = true;
+}
+
+const mockSiteRefusal = (status: number, error: string, detail: string) => ({
+  __status: status,
+  error,
+  detail,
+  field: status === 400 ? 'host' : null,
+});
+const mockNoSite = () => mockSiteRefusal(404, 'not_found', 'There is no such item.');
+
+/** An admin's rule for a site, with the refusals of `rooms/network_decisions.py`. */
+function mockAddSite(body: any) {
+  const rule = body.rule as 'allow' | 'block';
+  const user_id: string | null = body.user_id || null;
+  const note = String(body.note ?? '').slice(0, 300);
+  const host = String(body.host ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/, '')
+    .replace(rule === 'allow' ? /:443$/ : /$^/, '');
+  const refused = mockSiteRefusal;
+  if (host === 'broken.example') return refused(500, 'error', 'Something went wrong. Try again.');
+  const address = /^(\d+\.){3}\d+(:\d+)?$/.test(host) || /^\[?[0-9a-f]*:[0-9a-f:]*\]?$/.test(host);
+  if (address && rule === 'allow')
+    return refused(400, 'invalid_host', 'Only a name can be allowed. An address can be blocked.');
+  if (host === 'localhost' || (rule === 'allow' && /^[a-z0-9.-]+:\d+$/.test(host)))
+    return refused(
+      400,
+      'not_a_public_host',
+      'Name one public host, such as api.example.com, with no other port.',
+    );
+  if (/^[a-z0-9-]+$/.test(host))
+    return refused(400, 'invalid_host', 'A host needs at least two labels, such as example.com.');
+  if (!address && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host))
+    return refused(
+      400,
+      'invalid_host',
+      'A host is an exact name with no scheme, path or wildcard, such as news.example.com.',
+    );
+  if (host === 'istota.example') return refused(400, 'own_host', 'Istota needs that site itself.');
+  if (user_id && !MOCK_SITE_USERS.includes(user_id)) return mockNoSite();
+
+  const waiting = mockSites.requests.filter(
+    (row) => row.status === 'pending' && (!user_id || row.user_id === user_id),
+  );
+  if (rule === 'block') {
+    const everyone = mockBlockOver(host, null);
+    if (everyone)
+      return refused(409, 'already_blocked', `${everyone} is already blocked for everyone.`);
+    if (
+      mockSites.rules.some(
+        (row) => row.host === host && row.user_id === user_id && row.rule === rule,
+      )
+    )
+      return refused(409, 'already_blocked', `${host} is already blocked for this user.`);
+  } else {
+    const over = mockBlockOver(host, user_id);
+    if (over) return refused(409, 'blocked_site', `Blocked by ${over}. Remove that block first.`);
+    if (mockAllowedForAll(host))
+      return refused(409, 'already_allowed', 'That site is already allowed for everyone.');
+    if (mockSites.grants.some((grant) => grant.host === host && grant.user_id === user_id))
+      return refused(409, 'already_allowed', "That site is already allowed for this user's chats.");
+  }
+  if (rule === 'allow' && user_id) {
+    let request = waiting.find((row) => row.host === host);
+    if (!request) {
+      request = mockSitePending(mockNextSiteRequest(), user_id, host, 'admin', 0, '');
+      mockSites.requests.push(request);
+    }
+    mockSettleSiteRequest(request, 'approved', note);
+    return { ok: true };
+  }
+  mockSites.rules.push({
+    host,
+    rule,
+    user_id,
+    note,
+    set_by: user.username,
+    set_at: mockIso(),
+  });
+  for (const row of waiting) {
+    if (rule === 'block' && mockBlockOver(row.host, row.user_id))
+      mockSettleSiteRequest(row, 'denied', note);
+    // A rule's note is for other admins, and a user reads their request's.
+    if (rule === 'allow' && row.host === host) mockSettleSiteRequest(row, 'approved', '');
+  }
+  return { ok: true };
+}
+
+function mockRemoveSite({ host, rule, user_id }: any) {
+  const grant = mockSites.grants.findIndex((row) => row.host === host && row.user_id === user_id);
+  if (rule === 'allow' && user_id)
+    return grant < 0 ? mockNoSite() : mockRevokeSite(grant, user.username);
+  const at = mockSites.rules.findIndex(
+    (row) => row.host === host && row.rule === rule && (row.user_id ?? '') === user_id,
+  );
+  if (at >= 0) mockSites.rules.splice(at, 1);
+  return at < 0 || host === 'gone.example' ? mockNoSite() : { ok: true };
+}
+
+function mockRevokeSite(at: number, by: string) {
+  const [grant] = mockSites.grants.splice(at, 1);
+  const request = mockApprovedRequest(grant);
+  if (request) Object.assign(request, { status: 'revoked', decided_by: by, decided_at: mockIso() });
+  return { ok: true };
+}
+
+function mockAdminNetworkRoutes(url: string, method: string, body: any): unknown | undefined {
+  const root = '/istota/api/admin/network';
+  if (url === root && method === 'GET')
+    return MOCK_SITES === 'fail'
+      ? { __status: 500, error: 'error', detail: 'Something went wrong. Try again.' }
+      : mockAdminNetwork();
+  if (url === `${root}/sites` && method === 'POST') return mockAddSite(body ?? {});
+  if (url === `${root}/sites/remove` && method === 'POST') return mockRemoveSite(body ?? {});
+  const decision = url.match(/^\/istota\/api\/admin\/network\/requests\/(\d+)\/(approve|deny)$/);
+  if (!decision || method !== 'POST') return undefined;
+  const request = mockSites.requests.find((row) => row.id === Number(decision[1]));
+  if (!request) return mockNoSite();
+  if (request.status !== 'pending')
+    return {
+      __status: 409,
+      error: 'already_decided',
+      detail: 'This request is no longer waiting.',
+    };
+  const approved = decision[2] === 'approve';
+  const over = approved && mockBlockOver(request.host, request.user_id);
+  if (over)
+    return mockSiteRefusal(409, 'blocked_site', `Blocked by ${over}. Remove that block first.`);
+  mockSettleSiteRequest(request, approved ? 'approved' : 'denied', String(body?.note ?? ''));
   return { ok: true };
 }
 
@@ -14801,13 +15055,7 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
   const root = '/istota/api/settings/chat-network';
   const mine = mockSites.requests.filter((row) => row.user_id === user.username);
   const approved = mockSites.grants.filter((grant) => grant.user_id === user.username);
-  const notFound = { __status: 404, error: 'not_found', detail: 'There is no such item.' };
-  const refused = (status: number, error: string, detail: string) => ({
-    __status: status,
-    error,
-    detail,
-    field: status === 400 ? 'host' : null,
-  });
+  const refused = mockSiteRefusal;
   if (url === root && method === 'GET') {
     if (MOCK_SITES === 'fail') return refused(500, 'error', 'Something went wrong. Try again.');
     const newest = [...mine].sort((a, b) => b.id - a.id);
@@ -14818,6 +15066,7 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
           approved_at:
             newest.find((row) => row.status === 'approved' && row.host === host)?.decided_at ??
             null,
+          blocked: mockBlockOver(host, user.username) !== null,
         }))
         .sort((a, b) => a.host.localeCompare(b.host)),
       pending: newest
@@ -14846,7 +15095,9 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
         'invalid_host',
         'A host is an exact name with no scheme, path or wildcard, such as news.example.com.',
       );
-    if (approved.some((grant) => grant.host === host))
+    if (mockBlockOver(host, user.username))
+      return refused(409, 'blocked_site', 'An administrator blocked that site.');
+    if (mockAllowedForAll(host) || approved.some((grant) => grant.host === host))
       return refused(409, 'already_allowed', 'Your chats can already reach that host.');
     const waiting = mine.filter((row) => row.status === 'pending');
     if (waiting.some((row) => row.host === host)) return { ok: true, status: 'already_requested' };
@@ -14856,21 +15107,22 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
         'too_many',
         'You already have 5 requests waiting. Withdraw one, or wait for a decision.',
       );
-    const id = Math.max(100, ...mockSites.requests.map((row) => row.id)) + 1;
     const reason = String(body?.reason ?? '').slice(0, 300);
-    mockSites.requests.push(mockSitePending(id, user.username, host, 'web', 0, reason));
+    mockSites.requests.push(
+      mockSitePending(mockNextSiteRequest(), user.username, host, 'web', 0, reason),
+    );
     return { ok: true, status: 'requested' };
   }
   if (url === `${root}/remove`) {
     const at = mockSites.grants.findIndex(
       (grant) => grant.user_id === user.username && grant.host === body?.host,
     );
-    return at < 0 ? notFound : mockRevokeSite(at, user.username);
+    return at < 0 ? mockNoSite() : mockRevokeSite(at, user.username);
   }
   const withdrawn = url.match(/^\/istota\/api\/settings\/chat-network\/requests\/(\d+)\/withdraw$/);
   if (!withdrawn) return undefined;
   const request = mine.find((row) => row.id === Number(withdrawn[1]));
-  if (!request) return notFound;
+  if (!request) return mockNoSite();
   if (request.status !== 'pending')
     return refused(409, 'already_decided', 'This request is no longer waiting.');
   Object.assign(request, { status: 'withdrawn', decided_at: mockIso() });
@@ -14888,7 +15140,11 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
  * which draws no card.
  * `hold` is an install that holds the addresses which fail a check, `hold-classifier` one
  * where a model may clear them, and `hold-quiet` the first with nobody notified. Each has
- * three refused ones and findings 417 and 418 about them. Any other state only counts.
+ * four blocked ones, findings 417 and 418 about three of them, and the reasons that come from
+ * the checks. board.allotment.example has every reason at once. Any other state only counts.
+ * The badges come from the sites above: images.gallery.example is allowed for everyone,
+ * api.recipes.example for one user, pixel.adverts.example is under a block, reader.example.com
+ * has both rules and play.arcade.example a block for two users.
  * An answer lasts until the server restarts. Two findings refuse one: reopening the
  * expected one about api.partner.example, which has a newer one open, and closing the one
  * about paste.notes.example, which another admin closes first.
@@ -14918,7 +15174,10 @@ interface MockTrafficRow {
   checks: Record<string, number>;
   bytes_sent: number | null;
   bytes_received: number | null;
+  /** All of `blocked`, `unlisted`, `held` and `stopped`, and what has no reason of its own. */
   refusals: number;
+  blocked: number;
+  unlisted: number;
   other_keys: number;
   first_seen: string;
   last_seen: string;
@@ -14950,7 +15209,9 @@ const mockTrafficRow = (
   checks: {},
   bytes_sent: null,
   bytes_received: null,
-  refusals: 0,
+  refusals: (rest.blocked ?? 0) + (rest.unlisted ?? 0) + (rest.held ?? 0) + (rest.stopped ?? 0),
+  blocked: 0,
+  unlisted: 0,
   other_keys: 0,
   first_seen: mockSiteAgo(hours + 0.05),
   last_seen: mockSiteAgo(hours),
@@ -14994,6 +15255,11 @@ const mockTrafficRows: MockTrafficRow[] =
             bytes_sent: 9_400,
             bytes_received: 18_300,
           }),
+          mockTrafficRow(task, 1.3, 'shell', 'images.gallery.example', {
+            count: 5,
+            bytes_sent: 1_900,
+            bytes_received: 7_400_000,
+          }),
           mockTrafficRow(task, 1.3, 'mail', 'accounts@billing-desk.example', {
             named_by: 'content',
             read_first: ['email content'],
@@ -15017,6 +15283,11 @@ const mockTrafficRows: MockTrafficRow[] =
             checks: { long_query: 1 },
             bytes_sent: 412,
             bytes_received: 3_900_000,
+          }),
+          mockTrafficRow(task, 4, 'browser', 'pixel.adverts.example', {
+            named_by: 'content',
+            count: 0,
+            blocked: 14,
           }),
           mockTrafficRow(task, 4, 'share', 'user/anna'),
           mockTrafficRow(task, 4, 'web_fetch', 'docs.example.org', {
@@ -15061,15 +15332,26 @@ const mockTrafficRows: MockTrafficRow[] =
             note: 'cut',
             named_by: null,
             count: 61,
-            refusals: 3,
+            unlisted: 3,
             bytes_sent: 126_000,
             bytes_received: 310_000,
           }),
           mockTrafficRow(task, 20, 'shell', 'telemetry.tools.example', {
             named_by: null,
             count: 0,
-            refusals: 27,
+            unlisted: 27,
           }),
+          // Some of these got through, and some were blocked for a reason with no name.
+          mockTrafficRow(task, 20, 'shell', 'mirrors.packages.example', {
+            count: 12,
+            bytes_sent: 3_100,
+            bytes_received: 44_000_000,
+            unlisted: 6,
+            refusals: 9,
+          }),
+          mockTrafficRow(task, 20, 'shell', '192.0.2.44', { count: 0, refusals: 2 }),
+          mockTrafficRow(task, 20, 'shell', '192.0.2.7:8080', { count: 0, blocked: 3 }),
+          mockTrafficRow(task, 20, 'shell', 'play.arcade.example', { count: 0, blocked: 4 }),
         ]),
         // The same job on the days before, so its detail has more tasks than it shows.
         ...Array.from({ length: 24 }, (_, day) =>
@@ -15083,6 +15365,19 @@ const mockTrafficRows: MockTrafficRow[] =
         ),
         mockTrafficRow([8655, 'erin', 'briefing', 'Morning'], 50, 'skill', 'news.example', {
           named_by: null,
+        }),
+        mockTrafficRow([8816, 'carol', 'web'], 7, 'shell', 'api.recipes.example', {
+          count: 3,
+          bytes_sent: 840,
+          bytes_received: 52_000,
+        }),
+        mockTrafficRow([8812, 'erin', 'web'], 9, 'web_fetch', 'reader.example.com', {
+          count: 0,
+          blocked: 1,
+        }),
+        mockTrafficRow([8812, 'erin', 'web'], 9, 'browser', 'play.arcade.example', {
+          count: 0,
+          blocked: 2,
         }),
         mockTrafficRow([8655, 'erin', 'briefing', 'Morning'], 50, 'mail', 'erin@example.org', {
           bytes_sent: 71_000,
@@ -15119,7 +15414,20 @@ const mockTrafficRows: MockTrafficRow[] =
                 checks: { long_query: 3, private_value: 2 },
                 bytes_sent: 420,
                 bytes_received: 61_000,
-                refusals: 3,
+              }),
+              mockTrafficRow([8820, 'bob', 'web'], 5, 'web_fetch', 'board.allotment.example', {
+                count: 0,
+                composed: 5,
+                would_stop: 5,
+                held: 4,
+                stopped: 1,
+                checks: { private_value: 4, encoded: 1 },
+              }),
+              mockTrafficRow([8820, 'bob', 'web'], 5, 'shell', 'board.allotment.example', {
+                count: 0,
+                blocked: 2,
+                unlisted: 9,
+                refusals: 12,
               }),
               mockTrafficRow(
                 [8823, 'erin', 'scheduled', 'news-digest'],
@@ -15136,7 +15444,6 @@ const mockTrafficRows: MockTrafficRow[] =
                   checks: { private_hidden: 2, encoded: 2 },
                   bytes_sent: 0,
                   bytes_received: 0,
-                  refusals: 2,
                 },
               ),
               mockTrafficRow(
@@ -15152,7 +15459,6 @@ const mockTrafficRows: MockTrafficRow[] =
                   would_stop: 1,
                   stopped: 1,
                   checks: { long_host: 1, private_hidden: 1, encoded: 1 },
-                  refusals: 1,
                 },
               ),
             ]
@@ -15595,7 +15901,7 @@ const MOCK_TRAFFIC_NOT_COVERED = [
   [
     'skill_jobs',
     'Scheduled jobs that run one skill command',
-    'The command is fixed in the job, so nothing a task reads can change it.',
+    'The command is fixed in the job, so nothing a task reads can change it. A site that an administrator blocked is refused there too.',
   ],
   [
     'later_work',
@@ -15632,6 +15938,8 @@ function mockAdminTraffic(query: URLSearchParams) {
       | 'stopped'
       | 'cleared'
       | 'refusals'
+      | 'blocked'
+      | 'unlisted'
       | 'other_keys',
   ) => rows.reduce((total, row) => total + row[name], 0);
   const bytes = (rows: MockTrafficRow[], name: 'bytes_sent' | 'bytes_received') =>
@@ -15685,6 +15993,10 @@ function mockAdminTraffic(query: URLSearchParams) {
         composed: sum(members, 'composed'),
         would_stop: sum(members, 'would_stop'),
         refusals: sum(members, 'refusals'),
+        blocked: sum(members, 'blocked'),
+        unlisted: sum(members, 'unlisted'),
+        held: sum(members, 'held'),
+        stopped: sum(members, 'stopped'),
         other_keys: sum(members, 'other_keys'),
         checks: checksOf(members),
         bytes_sent: bytes(members, 'bytes_sent'),

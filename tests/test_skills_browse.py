@@ -14,6 +14,7 @@ from istota import db
 from istota.outbound import client as outbound_client
 from istota.outbound.checkpoint import Checkpoint
 from istota.outbound.client import Outgoing, Verdict
+from istota.rooms.site_rules import SiteRules
 from istota.skills.browse import (
     ACTION_EMITTERS,
     ACTION_ORDER_DEST,
@@ -4280,6 +4281,7 @@ class TestTheOutboundCheckpoint:
         monkeypatch.setattr(outbound_client, "_process_client", None)
         monkeypatch.setenv(outbound_client.SOCKET_VAR, str(path))
         monkeypatch.delenv(outbound_client.HOLD_VAR, raising=False)
+        monkeypatch.delenv(outbound_client.STRICT_VAR, raising=False)
         yield checkpoint
         checkpoint.close()
 
@@ -4504,6 +4506,138 @@ class TestTheOutboundCheckpoint:
         assert [("private_value" in checks) for checks in failed.values()] == [False, True, True]
         assert not checkpoint._known().is_composed("https://other.example/next")
         assert self._rows(config, checkpoint)["find.example"]["read_first"] == '["web content"]'
+
+    @pytest.fixture
+    def blocked(self, checkpoint, monkeypatch):
+        """The same task, where an admin blocked `tracker.example`."""
+        checkpoint.site_rules = SiteRules(blocked=frozenset({"tracker.example"}))
+        monkeypatch.setenv(outbound_client.STRICT_VAR, "1")
+
+    WORDS = "words of the page"
+    PAGE = {"status": "ok", "title": WORDS, "text": WORDS, "markdown": WORDS, "session_id": "s1",
+            "links": [{"text": WORDS, "href": "https://other.example/next"}],
+            "elements": [{"text": WORDS, "href": "https://other.example/next"}]}
+    READS = [
+        (["get", "https://shop.example/start"], "/browse"), (["get", "--session", "s1"], "/browse"),
+        (["render", "https://shop.example/start"], "/render"), (["render", "--session", "s1"], "/render"),
+        (["extract", "https://shop.example/start", "-s", "a"], "/extract"),
+        (["extract", "--session", "s1", "-s", "a"], "/extract"),
+        (["links", "https://shop.example/start"], "/browse"), (["links", "--session", "s1"], "/browse"),
+        (["links", "--session", "s1", "-s", "a"], "/extract"),
+        (["interact", "s1", "--click", "#next"], "/interact"),
+    ]
+
+    def _refused(self, argv, capsys):
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        printed = capsys.readouterr()
+        assert exc.value.code == 1 and self.WORDS not in printed.out + printed.err
+        return json.loads(printed.out)
+
+    @pytest.mark.usefixtures("blocked")
+    @pytest.mark.parametrize("argv,path", READS)
+    def test_nothing_comes_back_from_a_blocked_page(self, config, checkpoint, wire, capsys, argv, path):
+        """Where the browser ended, by a redirect, by a click, or by itself in an open session."""
+        wire[1][path] = {**self.PAGE, "url": "https://a.tracker.example/x"}
+        answer = self._refused(argv, capsys)
+        assert answer["reason"] == "outbound_blocked" and "tracker.example" not in answer["error"]
+        assert [sent for method, sent in wire[0] if method == "POST"] == [path]
+        assert checkpoint._known().is_composed("https://other.example/next"), "no source of addresses"
+        row = self._rows(config, checkpoint)["a.tracker.example"]
+        assert (row["count"], row["refusals"], row["blocked"]) == (0, 1, 1)
+
+    @pytest.mark.usefixtures("blocked")
+    @pytest.mark.parametrize("argv,path", READS)
+    def test_another_page_is_read_as_before(self, checkpoint, wire, capsys, argv, path):
+        wire[1][path] = {**self.PAGE, "url": "https://shop.example/landed"}
+        main(argv)
+        assert self.WORDS in capsys.readouterr().out
+
+    @pytest.mark.usefixtures("blocked")
+    @pytest.mark.parametrize("argv,path", READS)
+    def test_with_blocks_a_page_without_an_address_is_not_read(self, checkpoint, wire, capsys, argv, path):
+        wire[1][path] = {**self.PAGE, "url": "chrome-error://chromewebdata/"}
+        answer = self._refused(argv, capsys)
+        assert answer["reason"] == "outbound_refused" and "could not be checked" in answer["error"]
+
+    @pytest.mark.usefixtures("blocked")
+    def test_with_blocks_nor_one_that_nobody_could_be_asked_about(self, checkpoint, wire, capsys):
+        landed = {**self.PAGE, "url": "https://landing.example/"}
+        wire[1]["/browse"] = landed
+
+        class Dies(dict):
+            def get(self, path, default=None):
+                if path == "/browse":
+                    checkpoint._server.stop()
+                return super().get(path, default)
+
+        answers = Dies(wire[1])
+        client = httpx.Client(transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json=answers.get(request.url.path))))
+        with patch.object(httpx, "post", client.post):
+            answer = self._refused(["get", "https://shop.example/start"], capsys)
+        assert answer["reason"] == "outbound_refused"
+
+    @pytest.mark.usefixtures("blocked")
+    def test_with_blocks_an_answer_with_no_page_in_it_comes_back(self, checkpoint, wire, capsys):
+        wire[1]["/browse"] = {"status": "captcha", "session_id": "s1", "message": "Solve it"}
+        main(["get", "https://shop.example/start"])
+        assert json.loads(capsys.readouterr().out)["status"] == "captcha"
+        wire[1]["/interact"] = {"status": "error", "error": "no such element", "actions": []}
+        with pytest.raises(SystemExit):
+            main(["interact", "s1", "--click", "#gone"])
+        assert "no such element" in capsys.readouterr().out
+
+    @pytest.mark.usefixtures("blocked")
+    @pytest.mark.parametrize("read", [
+        {"recovery": ["1111-aaaa"]},
+        {"actions": [{"action": "find_secrets", "ok": True, "candidates": [{"selector": "#key"}]}]},
+    ])
+    @pytest.mark.parametrize("where,reason", [
+        ({"url": "https://tracker.example/"}, "outbound_blocked"), ({}, "outbound_refused")])
+    def test_with_blocks_what_was_read_before_an_error_is_of_the_page(
+        self, checkpoint, wire, capsys, read, where, reason,
+    ):
+        wire[1]["/interact"] = {"status": "error", "error": "no such element", "actions": [], **read, **where}
+        answer = self._refused(["interact", "s1", "--click", "#gone"], capsys)
+        assert answer["reason"] == reason and "1111" not in json.dumps(answer)
+
+    @pytest.mark.usefixtures("blocked")
+    @pytest.mark.parametrize("headers,reason", [
+        ({"X-Browse-Capture": json.dumps({"image": [1, 1], "page": {"url": "https://tracker.example/"}})},
+         "outbound_blocked"),
+        ({"X-Browse-Page-Site": '"https://tracker.example"'}, "outbound_blocked"),
+        ({"X-Browse-Capture-Error": "not_on_an_exit"}, "outbound_refused"),
+        ({"X-Browse-Page-Site": '"https://shop.example"'}, None),
+    ])
+    def test_a_picture_of_a_page_is_held_to_the_same(
+        self, checkpoint, wire, deferred_dir, capsys, headers, reason,
+    ):
+        wire[1]["/screenshot"] = httpx.Response(
+            200, content=PNG_BYTES, headers={"content-type": "image/png", **headers})
+        argv = ["screenshot", "--session", "s1"]
+        if reason is None:
+            main(argv)
+            assert json.loads(capsys.readouterr().out)["status"] == "ok"
+        else:
+            assert self._refused(argv, capsys)["reason"] == reason
+            assert not list(Path(deferred_dir).rglob("*.png"))
+
+    def test_without_blocks_an_open_session_is_read_and_not_recorded(self, config, checkpoint, wire, capsys):
+        """And a page whose address nobody could read comes back."""
+        wire[1]["/render"] = {**self.PAGE, "url": ""}
+        for argv in (["render", "--session", "s1"], ["render", "https://shop.example/start"]):
+            main(argv)
+            assert self.WORDS in capsys.readouterr().out
+        assert set(self._rows(config, checkpoint)) == {"shop.example"}
+
+    @pytest.mark.usefixtures("blocked")
+    def test_with_blocks_a_dead_socket_stops_every_page(self, checkpoint, wire, capsys):
+        checkpoint._server.stop()
+        for argv in (["get", "https://drop.invalid/"], ["interact", "s1", "--type", "canary"]):
+            answer = self._refused(argv, capsys)
+            assert answer["reason"] == "outbound_refused" and "could not be checked" in answer["error"]
+        assert [path for method, path in wire[0] if method == "POST"] == []
 
     def test_without_a_checkpoint_nothing_more_is_asked_of_the_browser(self, config, wire, monkeypatch, capsys):
         monkeypatch.setattr(outbound_client, "_process_client", None)

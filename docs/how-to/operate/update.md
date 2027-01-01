@@ -58,6 +58,8 @@ In the Mac app, choose Roll Back to … in Settings.
 
 On a Mac from the command line, `rollback` changes the release in the VM and not the `istota-stack` command itself. If the page that `istota-stack open` shows does not let you sign in after it, open `http://localhost:<port>/istota` instead.
 
+An older release may not know [blocked sites](../../reference/sandbox.md#what-a-block-does-not-cover), and then reaches them.
+
 It goes back one release, and refuses when the older release cannot read the database the newer one has changed. Then the way back is to restore a backup made before the update onto the old release. Everything the databases recorded since that backup is lost.
 
 - **On a Mac from the command line**, name both the day and the release. Without them, the restore uses the newest backup and the release you are trying to leave. Read [how to restore a Mac install](back-up-and-restore-a-mac-install.md#restore) first, since this deletes the VM:

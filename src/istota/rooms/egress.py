@@ -150,7 +150,7 @@ MAX_RUNTIME_CREDENTIALS = 8
 #: cap, a declared row and a `public` row would evict each other on every sync.
 MAX_DECLARED = MAX_REFUSED_PER_SUBJECT - len(JOB_REQUESTS)
 #: `egress-refused.jsonl` channels whose entry is a name somebody else can choose.
-_HOST_CHANNELS = frozenset({"web_fetch", "connect"})
+HOST_CHANNELS = frozenset({"web_fetch", "connect"})
 _MAX_HOST_CHARS = 253
 #: A job's text is model-writable and the page compares it on every read.
 _MAX_COMPARED_CHARS = 100_000
@@ -245,6 +245,11 @@ def _is_address(text: str) -> bool:
     return True
 
 
+def names_address(text: str) -> bool:
+    """Whether a host as somebody typed it is an address, with or without a port."""
+    return _is_address(text) or _is_address(text.rpartition(":")[0])
+
+
 def _normal_address(host: str) -> str | None:
     """An endpoint's IP literal in one spelling, bracketed for IPv6, or None for a name.
 
@@ -270,7 +275,7 @@ def _normal_address(host: str) -> str | None:
     return f"[{address}]" if bracketed else str(address)
 
 
-def _normal_host(text: str) -> str:
+def _normal_host(text: str, *, label: re.Pattern[str] = _LABEL_RE) -> str:
     host = text
     if len(host) > _MAX_HOST_CHARS:
         raise EntryRefused("That host name is too long.")
@@ -279,7 +284,7 @@ def _normal_host(text: str) -> str:
     labels = host.split(".")
     if len(labels) < 2:
         raise EntryRefused("A host needs at least two labels, such as example.com.")
-    if not all(_LABEL_RE.fullmatch(label) for label in labels):
+    if not all(label.fullmatch(part) for part in labels):
         raise EntryRefused(
             "A host is an exact name with no scheme, path or wildcard, such as "
             "news.example.com."
@@ -1040,15 +1045,19 @@ def remove_chat_host(conn: sqlite3.Connection, user_id: str, host: str) -> bool:
 
     Not `remove_grant`: the dismissed row that leaves stops a job's file from asking
     again, and a chat has no file."""
+    # As it stands first: a row written by hand may parse to another spelling, or not at all.
+    entries = [host]
     try:
-        entry = parse_entry(host).text
+        entries.append(parse_entry(host).text)
     except EntryRefused:
-        # A row written by hand grants nothing and can still be cleared.
-        entry = host
-    return conn.execute(
-        "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? AND entry = ?",
-        (user_id, CHAT_SUBJECT, entry),
-    ).rowcount > 0
+        pass
+    return any(
+        conn.execute(
+            "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? AND entry = ?",
+            (user_id, CHAT_SUBJECT, entry),
+        ).rowcount > 0
+        for entry in entries
+    )
 
 
 def approve_job(
@@ -1454,7 +1463,7 @@ def entries_from_log(pairs: "Iterable[tuple[str, str]]") -> set[str]:
     """
     entries = set()
     for channel, text in pairs:
-        if channel in _HOST_CHANNELS:
+        if channel in HOST_CHANNELS:
             try:
                 parsed = parse_entry(text)
             except EntryRefused:

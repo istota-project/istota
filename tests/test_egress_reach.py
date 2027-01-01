@@ -14,6 +14,7 @@ from istota.config import Config, UserConfig
 from istota.lib.egress_log import refusal_advice
 from istota.rooms import egress
 from istota.rooms import scopes as room_scopes
+from istota.rooms.site_rules import SiteRules
 from istota.skills._loader import load_skill_index
 from istota.skills._types import SkillMeta
 
@@ -1164,7 +1165,7 @@ class TestTheSeamsReadingTheSet:
         inputs = dict(
             user_temp_dir=tmp_path, control_dir=tmp_path, task_attempt=1,
             selected_skills=[], skill_index=INDEX, is_admin=False, user_resources=[],
-            user_config=None, withheld_scopes=frozenset({"browse"}),
+            user_config=None, site_rules=SiteRules(), withheld_scopes=frozenset({"browse"}),
         )
         with patch("istota.sandbox.task_env._vault_credentials", lambda *a: {"bank": "x"}):
             limited = task_env.build_task_runtime(config, task, restricted=False, **inputs)

@@ -15,6 +15,7 @@ from istota import db, user_profiles
 from istota.config import RelicsConfig, SiteConfig, UserConfig, WebConfig
 from istota.relics import check, document, store
 from istota.rooms import scopes as room_scopes
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox import task_env
 from istota.skills import relics as skill
 from istota.skills._loader import effective_disabled_skills, load_skill_index
@@ -507,7 +508,7 @@ def _as_a_task_runs_it(cfg, monkeypatch):
     runtime = task_env.build_task_runtime(
         cfg, task, user_temp_dir=temp, control_dir=control, task_attempt=1, selected_skills=[],
         skill_index=load_skill_index(Path("/nonexistent-operator-skills")), is_admin=False,
-        user_resources=[], user_config=None,
+        user_resources=[], user_config=None, site_rules=SiteRules(),
     )
     proxy = runtime.proxy_ctx
     given = dict(proxy.base_env)

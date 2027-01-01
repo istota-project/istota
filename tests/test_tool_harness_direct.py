@@ -386,10 +386,11 @@ def _gate_has_reader(path: str) -> bool:
     return True
 
 
-def test_the_web_server_has_how_long_it_waits_for_a_verdict(tmp_path, rec, clis):
-    """Where addresses are held, no answer is a refusal, in this process as in native's."""
-    policy = WebFetchPolicy(
-        outbound_socket=str(tmp_path / "gone.sock"), outbound_hold_seconds=10.0)
+@pytest.mark.parametrize("says", [{"outbound_hold_seconds": 10.0}, {"outbound_strict": True}])
+def test_the_web_server_knows_what_no_verdict_means(tmp_path, rec, clis, says):
+    """Where addresses are held or a site is blocked, no answer is a refusal, in this process
+    as in native's."""
+    policy = WebFetchPolicy(outbound_socket=str(tmp_path / "gone.sock"), **says)
     req = _req(tmp_path, tools=["Read", "WebFetch"], web_fetch=policy)
     with _harness(req, rec) as handle:
         cli = _start_cli(handle, clis, WEB_FETCH_MCP_SERVER, [HARNESS_MCP_SERVER])

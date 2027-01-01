@@ -5,20 +5,20 @@
     GroupApiError,
     decideNetworkRequest,
     getAdminNetwork,
-    revokeNetworkSite,
+    removeSiteRule,
     type AdminNetwork,
     type AdminNetworkDecision,
-    type AdminNetworkGrant,
     type AdminNetworkPending,
     type AdminNetworkRequest,
     type NetworkPerson,
+    type SiteRule,
   } from '$lib/api';
+  import { effectOf, removed, type SiteRuleDraft } from '$lib/admin/sites';
   import { getCurrentUser } from '$lib/userContext';
   import {
     Alert,
     Badge,
     Card,
-    ConfirmDialog,
     DataTable,
     Disclosure,
     EmptyState,
@@ -32,10 +32,11 @@
     type DataTableColumn,
   } from '@minot/ui';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
-  import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { failureMessage } from '@minot/ui/ui/failure';
   import { latest } from '@minot/ui/ui/latest';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
+  import SiteRuleForm from './SiteRuleForm.svelte';
+  import Sites from './Sites.svelte';
   import Traffic from './Traffic.svelte';
 
   type Verdict = 'approve' | 'deny';
@@ -57,11 +58,8 @@
   let deciding = $state<{ request: AdminNetworkPending; verdict: Verdict } | null>(null);
   let decidingOpen = $state(false);
   let note = $state('');
-  const revoking = createConfirm<AdminNetworkGrant>();
-
-  const nothing = $derived(
-    !!view && !view.pending.length && !view.approved.length && !view.decided.length,
-  );
+  let adding = $state.raw<SiteRuleDraft | null>(null);
+  let addingOpen = $state(false);
 
   const loads = latest();
 
@@ -125,11 +123,19 @@
     }
   }
 
-  async function revoke(grant: AdminNetworkGrant) {
+  function startAdding(draft: SiteRuleDraft) {
+    adding = draft;
+    addingOpen = true;
+  }
+
+  /** As `decide`. The whole page is read again, since a rule also answers requests. */
+  async function remove(site: SiteRule) {
     try {
-      await revokeNetworkSite(grant.user.user_id, grant.host);
+      await removeSiteRule(site);
+      notifySuccess(removed(site));
       await load();
     } catch (e) {
+      if (!isSettled(e) && !(e instanceof AuthError)) throw e;
       await failed(e);
     }
   }
@@ -174,32 +180,6 @@
     },
   ];
 
-  const grantColumns: DataTableColumn<AdminNetworkGrant>[] = [
-    { key: 'site', label: 'Site', value: (g) => g.host, grow: true, primary: true },
-    {
-      key: 'user',
-      label: 'User',
-      value: (g) => g.user.display_name,
-      width: '9rem',
-      cardHidden: true,
-    },
-    {
-      key: 'by',
-      label: 'Approved by',
-      value: (g) => nameOf(g.approved_by),
-      width: '9rem',
-      cardHidden: true,
-    },
-    { key: 'at', label: 'Date', value: (g) => g.approved_at, width: '8rem', cardHidden: true },
-    {
-      key: 'actions',
-      label: '',
-      value: () => null,
-      width: 'var(--table-actions-width)',
-      class: 'col-actions',
-    },
-  ];
-
   const decisionColumns: DataTableColumn<AdminNetworkDecision>[] = [
     { key: 'site', label: 'Site', value: (d) => d.host, grow: true, primary: true },
     {
@@ -226,25 +206,6 @@
     { key: 'at', label: 'Date', value: (d) => d.decided_at, width: '8rem', cardHidden: true },
   ];
 </script>
-
-{#snippet grantCell(grant: AdminNetworkGrant, col: DataTableColumn<AdminNetworkGrant>)}
-  {#if col.key === 'site'}
-    <span class="title-card">{grant.host}</span>
-    <p class="caption card-only">
-      {grant.user.display_name}{#if grant.approved_by}, approved by {grant.approved_by.display_name}
-        on <Timestamp value={grant.approved_at} />{/if}
-    </p>
-  {:else if col.key === 'at'}
-    <Timestamp value={grant.approved_at} empty="—" />
-  {:else if col.key === 'actions'}
-    <KebabMenu
-      items={[{ label: 'Revoke', danger: true, onSelect: () => revoking.ask(grant) }]}
-      ariaLabel="Actions for {grant.host}, {grant.user.display_name}"
-    />
-  {:else}
-    {col.value(grant) ?? '—'}
-  {/if}
-{/snippet}
 
 {#snippet statusBadge(decision: AdminNetworkDecision)}
   <Badge size="sm" variant={STATUS[decision.status].variant}>{STATUS[decision.status].label}</Badge>
@@ -284,8 +245,10 @@
 
 {#snippet decisionDetail(decision: AdminNetworkDecision)}
   <dl class="kv-stacked">
-    <div class="wide">{@render asked(decision)}</div>
-    <div class="wide">{@render reason(decision)}</div>
+    {#if decision.created_via !== 'admin'}
+      <div class="wide">{@render asked(decision)}</div>
+      <div class="wide">{@render reason(decision)}</div>
+    {/if}
     {#if noteOf(decision)}
       <div class="wide">
         <dt>Note</dt>
@@ -359,25 +322,17 @@
       {loading}
       error={loadError}
       hasData={!!view}
-      empty={nothing}
       loadingLabel="Loading network access…"
       onRetry={load}
     >
       {#snippet header()}
         {#if view && !view.programs_limited}
           <Alert title="Programs are not limited on this install">
-            The sandbox or its network proxy is not in use. A decision here changes nothing, and
-            what programs and skill commands send is not recorded.
+            The sandbox or its network proxy is not in use, so programs reach every site, blocked
+            ones too. A block still covers WebFetch, the browser and skill commands.
           </Alert>
         {/if}
       {/snippet}
-      {#snippet emptyState()}
-        <EmptyState title="No requests">
-          When a user asks for a site that programs in their chats cannot reach, the request waits
-          here.
-        </EmptyState>
-      {/snippet}
-
       {#if view}
         <Card title="Waiting">
           {#snippet status()}
@@ -402,24 +357,11 @@
           {/if}
         </Card>
 
-        <Card title="Approved">
-          {#snippet status()}
-            {#if view?.approved.length}<span class="caption num">{view.approved.length}</span>{/if}
-          {/snippet}
-          {#if view.approved.length}
-            <DataTable
-              columns={grantColumns}
-              rows={view.approved}
-              cell={grantCell}
-              rowKey={(g) => `${g.user.user_id} ${g.host}`}
-              label="Approved sites"
-              bleed
-              cards
-            />
-          {:else}
-            <EmptyState size="sm">No sites are approved.</EmptyState>
-          {/if}
-        </Card>
+        <Sites
+          sites={view.sites}
+          onadd={() => startAdding({ host: '', rule: 'allow', user_id: '' })}
+          onremove={remove}
+        />
 
         {#if view.decided.length}
           <Disclosure variant="card" summary="Recent decisions">
@@ -428,6 +370,7 @@
               rows={view.decided}
               cell={decisionCell}
               detail={decisionDetail}
+              expandable={(d) => d.created_via !== 'admin' || !!noteOf(d)}
               rowKey={(d) => d.id}
               rowLabel={(d) => `${d.host}, ${d.user.display_name}`}
               label="Recent decisions"
@@ -442,7 +385,7 @@
     </LoadState>
   </div>
 
-  <Traffic />
+  <Traffic sites={view?.sites ?? []} onrule={startAdding} />
 </div>
 
 {#if deciding}
@@ -452,7 +395,7 @@
     bind:open={decidingOpen}
     title={verdict === 'approve' ? 'Approve access' : 'Deny access'}
     description={verdict === 'approve'
-      ? `Programs in ${name}'s own chats can then send anything to this site, from the next message.`
+      ? effectOf('allow', request.user)
       : `Programs in ${name}'s chats still cannot reach this site.`}
     submitLabel={verdict === 'approve' ? 'Approve' : 'Deny'}
     busyLabel={verdict === 'approve' ? 'Approving…' : 'Denying…'}
@@ -474,17 +417,17 @@
   </FormModal>
 {/if}
 
-<ConfirmDialog
-  bind:open={revoking.open}
-  title="Revoke access"
-  message={revoking.target
-    ? `Are you sure you want to revoke ${revoking.target.host} for ${revoking.target.user.display_name}? ` +
-      'Programs in their chats cannot reach it from the next message on.'
-    : ''}
-  confirmLabel="Revoke"
-  busyLabel="Revoking…"
-  onConfirm={() => revoking.target && revoke(revoking.target)}
-/>
+{#if adding}
+  {#key adding}
+    <SiteRuleForm
+      bind:open={addingOpen}
+      draft={adding}
+      users={view?.users ?? []}
+      onchanged={() => void load()}
+      oncancel={() => (adding = null)}
+    />
+  {/key}
+{/if}
 
 <style>
   /* Apart from the traffic below, so that a failed load of either leaves the other. */
@@ -509,6 +452,8 @@
     margin: 0;
   }
   .subject {
+    display: grid;
+    gap: var(--space-2);
     margin-bottom: var(--space-3);
   }
   .facts {

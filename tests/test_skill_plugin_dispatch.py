@@ -213,7 +213,7 @@ class TestNoCredentialChannelForAPlugin:
             {"PLUGIN_EXAMPLE_TOKEN": "plugin-placeholder", "KV_TOKEN": "kv-placeholder"},
             # A stray value in the base env must not reach a plugin either.
             {"PATH": "/usr/bin", "ISTOTA_CRED_FD": "7", "ISTOTA_OUTBOUND_SOCKET": "/tmp/out.sock",
-             "ISTOTA_OUTBOUND_HOLD_SECONDS": "10.0"},
+             "ISTOTA_OUTBOUND_HOLD_SECONDS": "10.0", "ISTOTA_OUTBOUND_STRICT": "1"},
             skill_credential_map={"example": {"PLUGIN_EXAMPLE_TOKEN"}, "kv": {"KV_TOKEN"}},
             allowed_skills=frozenset({"example", "kv"}),
             skill_modules={"example": "example_plugin", "kv": "istota.skills.kv"},
@@ -229,6 +229,7 @@ class TestNoCredentialChannelForAPlugin:
         assert "ISTOTA_CRED_FD" not in plugin_call["env"]
         assert "ISTOTA_OUTBOUND_SOCKET" not in plugin_call["env"]
         assert "ISTOTA_OUTBOUND_HOLD_SECONDS" not in plugin_call["env"]
+        assert "ISTOTA_OUTBOUND_STRICT" not in plugin_call["env"]
         assert bundled_call["env"]["ISTOTA_OUTBOUND_SOCKET"] == "/tmp/out.sock"
         assert bundled_call["env"]["ISTOTA_OUTBOUND_HOLD_SECONDS"] == "10.0"
         assert plugin_call["env"]["PLUGIN_EXAMPLE_TOKEN"] == "plugin-placeholder"
@@ -307,7 +308,9 @@ class TestTheSkillTask:
             users={"alice": UserConfig()},
         )
 
-    def test_a_plugin_skill_task_runs_its_package(self, plugin_builder, db_path, tmp_path):
+    @pytest.mark.parametrize("blocks", [False, True])
+    def test_a_plugin_skill_task_runs_its_package(self, plugin_builder, db_path, tmp_path, blocks):
+        """Nothing makes its code ask, so a block gives it nothing to ask with either."""
         from istota.scheduler import _execute_skill_task
 
         plugin = plugin_builder.installed()
@@ -316,10 +319,15 @@ class TestTheSkillTask:
             id=1, status="running", source_type="talk", user_id="alice", prompt="",
             skill=plugin.skill, skill_args='["ping"]',
         )
+        if blocks:
+            with db.get_db(db_path) as conn:
+                conn.execute("INSERT INTO site_rules (host, rule, set_by, set_at) "
+                             "VALUES ('tracker.example', 'block', 'carol', 'x')")
         captured = {}
 
         def fake_run(cmd, **kwargs):
             captured["cmd"] = cmd
+            assert not [name for name in kwargs["env"] if name.startswith("ISTOTA_OUTBOUND")]
             return MagicMock(returncode=0, stdout='{"status": "ok"}', stderr="")
 
         with patch("istota.scheduler._run_capture", side_effect=fake_run), \

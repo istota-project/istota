@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import socket
 import sqlite3
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -30,6 +32,7 @@ from istota import db
 from istota.outbound import client, evidence, origin, recipients, rules, store, url_checks
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox.net_guard import is_own_host, resolved_name
 from istota.sandbox.unix_server import UnixSocketServer
 from istota.webui.origin import own_hosts
@@ -92,13 +95,18 @@ class Checkpoint:
     on every way out. ``finished`` is for a send after the attempt: what its tools read
     is gone by then, so a destination nobody is known to have named stays not known.
     ``hold_seconds`` is `url_policy.hold_seconds`, for the senders: above 0, an address
-    without a verdict is refused.
+    without a verdict is refused. ``site_rules`` are the sites an admin blocked for this
+    task, which are refused whatever becomes of the record. ``record`` false answers from
+    them alone: it reads nothing of the task's, asks no policy and leaves no row.
+    ``allowed`` are the plain names of the grants in force for an unlimited task. An address
+    of one is checked for a coded private value alone, and sending there is no finding.
     """
 
     def __init__(
         self, config: Config, task: db.Task, *,
         socket_path: Path | None = None, policy: Policy = allow_all, hold_seconds: float = 0.0,
-        finished: bool = False,
+        finished: bool = False, site_rules: SiteRules = SiteRules(), record: bool = True,
+        allowed: frozenset[str] = frozenset(),
         clock: Callable[[], float] = time.monotonic,
     ):
         self.config = config
@@ -106,6 +114,9 @@ class Checkpoint:
         self.socket_path = socket_path
         self.policy = policy
         self.hold_seconds = hold_seconds
+        self.site_rules = site_rules
+        self.record = record
+        self.allowed = allowed
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str, str | None], store.Row] = {}
         # Whose transcripts a hit keeps. None is the newest attempt that left any.
@@ -131,10 +142,24 @@ class Checkpoint:
             socket_mode=SOCKET_MODE, logger=logger, max_connections=MAX_CONNECTIONS,
         )
 
+    @property
+    def strict(self) -> bool:
+        """Whether a sender that gets no answer may contact no site. From the blocks, and
+        never from the policy, which a limited task does not have."""
+        return bool(self.site_rules.blocked)
+
+    def sender_env(self) -> dict[str, str]:
+        """What a skill command has to be given to ask this checkpoint. Never the model."""
+        env = {client.SOCKET_VAR: str(self.socket_path or ""), client.HOLD_VAR: str(self.hold_seconds)}
+        if self.strict:
+            env[client.STRICT_VAR] = "1"
+        return env
+
     def start(self) -> None:
         """Read the user's words and serve the socket. Without either the task runs all
-        the same."""
-        self._known()
+        the same, but where there are blocks it then reaches no site."""
+        if self.record:
+            self._known()
         if self._server is None:
             return
         try:
@@ -143,6 +168,12 @@ class Checkpoint:
             self._warn("socket", exc)
 
     def ask(self, out: Outgoing) -> Verdict:
+        # Not under the `try` below: there a failure is a yes.
+        if self._is_blocked(out):
+            self._count_blocked(out)
+            return Verdict(False, client.BLOCKED)
+        if not self.record:
+            return Verdict(True)
         try:
             _listed(out.path)
             if out.path == "skill" and is_own_host(out.destination, own_hosts(self.config)):
@@ -181,12 +212,41 @@ class Checkpoint:
             self._failed(out.path, exc)
             return client.on_failure(out, hold=self.hold_seconds > 0)
 
+    def _is_blocked(self, out: Outgoing) -> bool:
+        """Whether an admin blocked the site, or there are blocks and nobody can say."""
+        if not self.site_rules.blocked or out.path not in client.BLOCKABLE_PATHS:
+            return False
+        try:
+            if out.path == "skill" and is_own_host(out.destination, own_hosts(self.config)):
+                return False
+            # A sender cuts a longer one off, and its end is what a block is compared with.
+            return (len(out.destination) >= client.MAX_DESTINATION_CHARS
+                    or self.site_rules.blocks(out.destination))
+        except Exception as exc:  # noqa: BLE001 - what was not compared is not opened
+            self._warn(out.path, exc)
+            return True
+
+    def _count_blocked(self, out: Outgoing) -> None:
+        try:
+            with self._lock:
+                row = self._row(out.path, _written(out.path, out.destination, out.port))
+                row.refusals += 1
+                row.blocked += 1
+                self._refusals.add(_host(out.path, out.destination), self._clock())
+        except Exception as exc:  # noqa: BLE001 - it is blocked all the same
+            self._failed(out.path, exc)
+
     def done(
         self, path: str, destination: str, *, port: int = 443,
         bytes_sent: int | None = None, bytes_received: int | None = None,
         refused: bool = False, other_key: bool = False,
         given_urls: Iterable[str] = (), given_text: str = "",
+        blocked: bool = False, unlisted: bool = False,
     ) -> None:
+        """``blocked`` and ``unlisted`` say why the proxy ``refused``: an admin's block, or
+        its own list."""
+        if not self.record:
+            return
         try:
             _listed(path)
             with self._lock:
@@ -197,6 +257,8 @@ class Checkpoint:
                     row.bytes_received = (row.bytes_received or 0) + bytes_received
                 if refused:
                     row.refusals += 1
+                    row.blocked += blocked
+                    row.unlisted += unlisted
                     self._refusals.add(_host(path, destination), self._clock())
                 row.other_keys += other_key
             if given_urls or given_text:
@@ -259,7 +321,7 @@ class Checkpoint:
                 rows, self._rows = list(self._rows.values()), {}
                 self._origins = origin.Origins()
                 refusals = self._refusals.peak
-            if not rows:
+            if not rows or not self.record:
                 return
             if not db.database_present(self.config.db_path):
                 raise FileNotFoundError("no database")
@@ -282,7 +344,9 @@ class Checkpoint:
             sends = {hit.destination for hit in rules.unasked_sends(changes)}
             # Or one public link that was wanted would clear every later one.
             known = store.known(conn, user, self.task.id, sends - recipients.NO_ONE)
-            hits = rules.evaluate(changes, known, refusals)
+            # An allow says nothing of a finding closed as expected, so `still_expected`
+            # below has `known` alone.
+            hits = rules.evaluate(changes, known | self.allowed, refusals)
             raised = [store.add_hit(conn, user, self.task.id, hit, now) for hit in hits]
             store.still_expected(conn, user, known, now)
             self._tell(conn, [found.finding_id for found in raised if found is not None])
@@ -343,9 +407,20 @@ class Checkpoint:
         # bare name is not looked for in what the model read and wrote.
         unseen = None if out.path in ("skill", "share") else self._unseen
         return Facts(
-            named_by=named or unseen, composed=composed, checks=checked.failed,
+            named_by=named or unseen, composed=composed, checks=self._checks_that_count(out, checked),
             read_whole=checked.read_whole, hidden=checked.hidden, request=request,
         )
+
+    def _checks_that_count(self, out: Outgoing, checked: url_checks.Checked) -> tuple[str, ...]:
+        """The checks that ``out`` fails, fewer for an address of an allowed site. Here and
+        not in the policy, so that `record` counts what `hold` would stop. Typed text and an
+        address that was not read whole keep them all: nobody can say what is in those."""
+        if (
+            not out.url or out.text or not checked.read_whole
+            or out.port != 443 or resolved_name(out.destination) not in self.allowed
+        ):
+            return checked.failed
+        return tuple(name for name in checked.failed if name == "private_hidden")
 
     def _count_url(self, out: Outgoing) -> tuple[int, int]:
         """How many different URLs went to this host, and how many hosts of its site were
@@ -438,6 +513,11 @@ class Checkpoint:
             if isinstance(path, str):
                 self._failed(path, exc)
             raise
+
+
+def socket_path(task: db.Task) -> Path:
+    """Where the checkpoint of ``task`` listens, which runs once at a time."""
+    return Path(tempfile.gettempdir()) / f"istota-out-{os.getpid()}-{task.id}.sock"
 
 
 def _listed(path: str) -> None:

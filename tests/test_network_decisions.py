@@ -134,6 +134,22 @@ class TestDecide:
         assert _admins_asked(conn) == ["carol", "root"]
         assert _notices(conn, "network_request_answer") == []
 
+    def test_a_site_an_admin_blocked_has_to_be_unblocked_first(self, conn, config):
+        """A block settles what waits, so this is one that came in beside it."""
+        request_id = _request(conn, config)
+        conn.execute(
+            "INSERT INTO site_rules (host, user_id, rule, set_by, set_at) "
+            "VALUES ('example.com', ?, 'block', 'root', '2027-01-01T00:00:00Z')", (USER,))
+        conn.commit()
+        with pytest.raises(network_requests.RequestRefused) as refused:
+            network_decisions.approve(conn, config, request_id, admin_id="carol")
+        assert refused.value.reason == "blocked_site"
+        assert str(refused.value) == "Blocked by example.com. Remove that block first."
+        conn.commit()
+        assert network_requests.get(conn, request_id)["status"] == "pending"
+        assert _granted(conn) == frozenset()
+        network_decisions.deny(conn, config, request_id, admin_id="carol")
+
     def test_a_long_note_is_cut(self, conn, config):
         row = network_decisions.deny(
             conn, config, _request(conn, config), admin_id="carol", note="n" * 5000)
@@ -196,7 +212,7 @@ class TestRevoke:
 
 
 def test_the_grants_name_who_approved_them(conn, config):
-    network_decisions.approve(conn, config, _request(conn, config), admin_id="carol")
+    network_decisions.approve(conn, config, _request(conn, config), admin_id="carol", note=NOTE)
     network_decisions.deny(conn, config, _request(conn, config, "no.example.com"), admin_id="carol")
     egress.approve_chat_host(conn, "bob", HOST)  # with no request of his
     conn.execute(
@@ -206,9 +222,9 @@ def test_the_grants_name_who_approved_them(conn, config):
     mine, bobs = network_decisions.list_grants(conn)
     assert mine.pop("decided_at").endswith("Z")
     assert mine == {
-        "user_id": USER, "host": HOST, "decided_by": "carol", "reason": "canary-reason"}
+        "user_id": USER, "host": HOST, "decided_by": "carol", "note": NOTE}
     assert bobs == {
-        "user_id": "bob", "host": HOST, "decided_by": None, "decided_at": None, "reason": None}
+        "user_id": "bob", "host": HOST, "decided_by": None, "decided_at": None, "note": None}
 
 
 def test_the_log_names_the_request_and_never_the_words(conn, config, caplog):

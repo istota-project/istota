@@ -136,21 +136,32 @@ class TestTheRows:
     async def test_by_destination(self, carol, record):  # noqa: F811
         record(1, "web_fetch", DROP, days=0.2, named_by="content", count=3, composed=2, would_stop=1,
                checks={"encoded": 1}, bytes_sent=40, bytes_received=900, read_first=["WebFetch"])
-        record(2, "shell", DROP, days=0.1, user="bob", named_by="model", refusals=1, other_keys=1,
-               source_type="scheduled", job_name="nightly")
+        record(2, "shell", DROP, days=0.1, user="bob", named_by="model", refusals=6, other_keys=1,
+               blocked=1, unlisted=3, held=0, stopped=1, source_type="scheduled", job_name="nightly")
         [row] = (await _read(carol))["rows"]
         newest, older = row.pop("entries")
         assert row == {
             "id": 1, "destination": DROP, "note": None, "notes": [], "new": False, "tasks": 2,
             "destinations": 1, "users": [ALICE, BOB], "paths": ["shell", "web_fetch"],
             "named_by": ["content", "model"], "count": 4, "composed": 2, "would_stop": 1,
-            "checks": {"encoded": 1}, "bytes_sent": 40, "bytes_received": 900, "refusals": 1,
-            "other_keys": 1, "entries_total": 2, "first_seen": older["last_seen"],
+            "checks": {"encoded": 1}, "bytes_sent": 40, "bytes_received": 900, "refusals": 6,
+            "blocked": 1, "unlisted": 3, "held": 0, "stopped": 1, "other_keys": 1, "entries_total": 2, "first_seen": older["last_seen"],
             "last_seen": newest["last_seen"],
         }
         assert (newest["task_id"], newest["user"], newest["job_name"], newest["path"]) == (
             2, BOB, "nightly", "shell")
         assert (older["read_first"], older["named_by"]) == (["WebFetch"], "content")
+        assert [[entry[name] for name in ("refusals", "blocked", "unlisted", "held", "stopped")]
+                for entry in (newest, older)] == [[6, 1, 3, 0, 1], [0, 0, 0, 0, 0]]
+
+    @pytest.mark.parametrize("group", ["destination", "task"])
+    async def test_the_reasons_for_a_refusal_are_added_up(self, carol, record, group):  # noqa: F811
+        """Different numbers each, so that one cannot be read for another."""
+        record(1, "shell", DROP, refusals=9, blocked=1, unlisted=2)
+        record(1, "web_fetch", DROP, refusals=30, blocked=4, held=3, stopped=8)
+        [row] = (await _read(carol, group=group))["rows"]
+        assert {name: row[name] for name in ("refusals", "blocked", "unlisted", "held", "stopped")} == {
+            "refusals": 39, "blocked": 5, "unlisted": 2, "held": 3, "stopped": 8}
 
     async def test_it_says_whether_admins_are_notified(self, carol, config):  # noqa: F811
         assert (await _read(carol))["notify"] is True

@@ -122,6 +122,7 @@ The dataclass the executor populates per task. The brain treats it as immutable 
 | `tool_observer` | A `ToolObserver` told of every tool call and result, the calls of one step before their results. The task's outbound checkpoint, which works out from it who named a destination. What it raises is caught |
 | `outbound_socket` | The checkpoint's socket for WebFetch on the native brain. On the CLI it is `WebFetchPolicy.outbound_socket` in the policy file |
 | `outbound_hold_seconds` | How long WebFetch waits there for a verdict on an address, and that no answer refuses it. 0 where addresses are only counted. In the policy file on the CLI, as the socket is |
+| `outbound_strict` | That an admin blocked some site for this task, so WebFetch makes no hop it got no answer about. By the same two routes |
 | `images` | Prepared image attachments, in sender order. NativeBrain sends them as image content blocks; the CLI brain names the paths in a `Read` directive. No image bytes ride on the request |
 
 ## BrainResult

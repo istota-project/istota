@@ -27,6 +27,7 @@ from istota import db
 from istota.outbound import client as outbound_client
 from istota.outbound.checkpoint import Checkpoint
 from istota.outbound.client import Outgoing, Verdict
+from istota.rooms.site_rules import SiteRules
 from istota.session.tools import (
     ToolEnv,
     WebFetchPolicy,
@@ -1233,6 +1234,18 @@ class TestTheCheckpoint:
                     for row in conn.execute("SELECT * FROM task_traffic")}
 
     @pytest.mark.parametrize("brain", BRAINS)
+    def test_a_redirect_to_a_blocked_site_is_not_followed(
+        self, config, checkpoint, wire, tmp_path, brain,
+    ):
+        checkpoint.site_rules = SiteRules(blocked=frozenset({"b.example"}))
+        is_error, text = self._fetch(
+            brain, "https://a.example/?to=https://b.example/x", checkpoint, tmp_path)
+        assert is_error and text.startswith("outbound_blocked: ")
+        assert wire == [("lookup", "a.example"), ("request", "a.example")]
+        assert self._rows(config, checkpoint, "count", "refusals", "blocked") == {
+            "a.example": (1, 0, 0), "b.example": (0, 1, 1)}
+
+    @pytest.mark.parametrize("brain", BRAINS)
     def test_a_refusal_leaves_nothing(self, config, checkpoint, wire, tmp_path, brain):
         checkpoint.policy = lambda _out, _facts: Verdict(False, "not_today")
         is_error, text = self._fetch(brain, "https://a.example/?d=canary", checkpoint, tmp_path)
@@ -1278,6 +1291,26 @@ class TestTheCheckpoint:
         assert wire == [], "not even looked up"
         assert "a.example" not in caplog.text
 
+    @pytest.mark.parametrize("brain", BRAINS)
+    def test_with_blocks_a_dead_socket_stops_every_hop(
+        self, config, checkpoint, wire, tmp_path, brain,
+    ):
+        ask, asked = outbound_client.Client._exchange, []
+
+        def exchange(client, message, seconds):
+            asked.append(message["op"])
+            if asked.count("ask") > 1:
+                checkpoint._server.stop()
+            return ask(client, message, seconds)
+
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(outbound_client.Client, "_exchange", exchange)
+            is_error, text = self._fetch(
+                brain, "https://a.example/?to=https://b.example/x", checkpoint, tmp_path,
+                outbound_strict=True)
+        assert is_error and text.startswith("outbound_refused: this address could not be checked")
+        assert wire == [("lookup", "a.example"), ("request", "a.example")]
+
     def test_and_no_hop_after_it(self, checkpoint, wire, tmp_path):
         """A redirect sends on what the first address said, which was checked."""
         def policy(out, _facts):
@@ -1291,9 +1324,9 @@ class TestTheCheckpoint:
             outbound_hold_seconds=10.0)
         assert not is_error and ("request", "b.example") in wire
 
-    def test_without_a_socket(self, wire, tmp_path):
-        tool = make_web_fetch_tool(ToolEnv(
-            cwd=tmp_path, web_fetch=WebFetchPolicy(outbound_hold_seconds=10.0)))
+    @pytest.mark.parametrize("says", [{"outbound_hold_seconds": 10.0}, {"outbound_strict": True}])
+    def test_without_a_socket(self, wire, tmp_path, says):
+        tool = make_web_fetch_tool(ToolEnv(cwd=tmp_path, web_fetch=WebFetchPolicy(**says)))
         result = asyncio.run(tool.execute("c1", {"url": "https://a.example/"}, None, None))
         assert result.is_error and result.content[0].text.startswith("outbound_refused: ")
         assert wire == []

@@ -388,6 +388,26 @@ class TestTheRead:
         assert response.headers["X-Browse-Capture-Error"] == "not_on_an_exit"
         assert "X-Browse-Capture" not in response.headers
 
+    @pytest.mark.parametrize("asked", [{"exit": "warsaw"}, {"measure": False}])
+    def test_a_screenshot_says_which_site_it_is_of(self, exits, monkeypatch, asked):
+        """Where no capture record does, or a caller that may not read some sites would have
+        to refuse every one."""
+        landing = "https://landing.example/x?" + "y" * 200_000
+
+        def lands(page, url):
+            page.respond(page.request(landing, redirected_from=page.request(url)))
+            page.commit(landing)
+
+        page = Page(loads)
+        lands(page, URL)
+        exits.goes = lands
+        monkeypatch.setattr(exits.module, "_create_session", lambda owner=None: ("s", page))
+        monkeypatch.setattr(exits.module, "_navigate_and_wait", lambda *a, **k: None)
+        monkeypatch.setattr(exits.module.browsing, "simulate_human_behavior", lambda *a, **k: None)
+        response = post(exits.module, "/screenshot", url=URL, **asked)
+        assert response.data == b"image-bytes"
+        assert json.loads(response.headers["X-Browse-Page-Site"]) == "https://landing.example"
+
 
 class TestAPdf:
     @pytest.fixture

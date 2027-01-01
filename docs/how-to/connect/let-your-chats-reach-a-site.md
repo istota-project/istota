@@ -8,7 +8,7 @@ This guide shows you how to ask an administrator to let programs in your chats r
 
 You need this only when a command that the bot runs cannot reach the site. Reading web pages and using the browser need no approval.
 
-**Once a site is approved, programs in your chats can send anything to it**, your files and mail included. Ask only for a site that you trust, and that you need yourself. Say no when the bot wants to ask because of something that a web page or a mail said.
+**Once a site is approved, programs in your chats can send anything to it**, your files and mail included. Web addresses of it are then also stopped only for private data in coded form, where your install [checks them](../../reference/sandbox.md#checks-on-addresses). Ask only for a site that you trust, and that you need yourself. Say no when the bot wants to ask because of something that a web page or a mail said.
 
 ## Ask in a chat
 
@@ -39,6 +39,12 @@ If the service wants a token as well, [store it as a credential](add-a-credentia
 
 If it was denied, you can ask again.
 
+An administrator can also allow a site for your chats that you did not ask for. You are told, and it is on the card like the others. A site that is allowed for everyone is not on the card, and asking for it says that your chats already reach it.
+
+### If the card says "Blocked"
+
+An administrator blocked the site, or a name above it. Your approval has no effect while the block stands, and works again when it is removed. A site that is blocked cannot be asked for. Ask an administrator why it was blocked.
+
 ## What it covers
 
 An approval is for your own messages, on the web, in Talk, by WhatsApp and by mail, also in a shared room. It does not cover:
@@ -56,7 +62,7 @@ An administrator can also take it away, and you get a notification.
 
 ## Check that it works
 
-Ask the bot for the same thing again. If it still cannot reach the site, look at the name on the card: it has to be the name that the bot says it was refused, in every part.
+Ask the bot for the same thing again. If it still cannot reach the site, look at the card. It must not say Blocked, and look at the name: it has to be the name that the bot says it was refused, in every part.
 
 ## Related
 

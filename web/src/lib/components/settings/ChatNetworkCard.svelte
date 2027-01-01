@@ -37,13 +37,13 @@
   /** What the server keeps of a reason. */
   const REASON_MAX = 300;
 
-  type SiteState = 'waiting' | 'approved' | 'denied';
+  type SiteState = 'waiting' | 'approved' | 'blocked' | 'denied';
   interface Site {
     state: SiteState;
     host: string;
     /** Null for an approval with no request behind it. */
     at: string | null;
-    /** The reason of a waiting request, the admin's note on a denied one. */
+    /** The line under the name. */
     text: string;
     menu: KebabItem[];
   }
@@ -51,6 +51,7 @@
   const STATUS: Record<SiteState, { label: string; variant: BadgeVariant }> = {
     waiting: { label: 'Waiting', variant: 'warn' },
     approved: { label: 'Approved', variant: 'success' },
+    blocked: { label: 'Blocked', variant: 'danger' },
     denied: { label: 'Denied', variant: 'danger' },
   };
 
@@ -75,7 +76,7 @@
         state: 'waiting' as const,
         host: request.host,
         at: request.created_at,
-        text: request.reason,
+        text: request.reason && `Reason: ${request.reason}`,
         menu: [
           {
             label: 'Withdraw',
@@ -85,10 +86,10 @@
         ],
       })),
       ...approved.map((grant) => ({
-        state: 'approved' as const,
+        state: grant.blocked ? ('blocked' as const) : ('approved' as const),
         host: grant.host,
         at: grant.approved_at,
-        text: '',
+        text: grant.blocked ? 'An administrator blocked this site.' : '',
         menu: [{ label: 'Remove', danger: true, onSelect: () => removing.ask(grant.host) }],
       })),
     ];
@@ -99,7 +100,7 @@
         state: 'denied',
         host: denial.host,
         at: denial.decided_at,
-        text: denial.note,
+        text: denial.note && `Note: ${denial.note}`,
         menu: [],
       });
     }
@@ -225,9 +226,7 @@
         <Timestamp value={site.at} empty="" />
       </span>
     </div>
-    {#if site.text}
-      <p class="caption">{site.state === 'denied' ? 'Note' : 'Reason'}: {site.text}</p>
-    {/if}
+    {#if site.text}<p class="caption">{site.text}</p>{/if}
   {:else if col.key === 'status'}
     {@render statusBadge(site)}
   {:else if col.key === 'at'}

@@ -168,6 +168,7 @@ With `[security.network] enabled = true`, the default, the sandbox has no networ
 | `pypi.org`, `files.pythonhosted.org` | `allow_pypi = true`, the default |
 | Each entry of `extra_hosts`, at the port it names | In every task |
 | Each [site approved for the user's chats](#sites-approved-for-a-users-chats) | In the user's own turns, except by text message |
+| Each [site allowed for everyone](#allowed-and-blocked-sites) | In the same turns, and in the user's own jobs with full access |
 | The hosts of the user's Git accounts. For a forge without one, the host of `[developer] gitlab_url`, `github_url` or `gitea_url` | The developer skill is on and authorized |
 | `api.github.com`, `results-receiver.actions.githubusercontent.com` | The same, with GitHub at github.com. The second serves job logs |
 | `registry.npmjs.org`, `index.crates.io`, `static.crates.io` | The developer skill is on and authorized |
@@ -175,6 +176,8 @@ With `[security.network] enabled = true`, the default, the sandbox has no networ
 | `www`, `oauth2`, `sheets`, `docs`, `drive`, `calendar-json`, `chat`, `gmail`, `people` and `admin`, each `.googleapis.com` | The google_workspace skill is authorized |
 
 The developer skill is authorized in every task of a user who [may have the bot write code](../how-to/operate/manage-users.md#let-the-bot-write-code-for-a-user), also without a Git account, and not only in tasks about code.
+
+A [site that an admin blocked](#allowed-and-blocked-sites) is refused also when it is on the list.
 
 No Anthropic host is on the list. A task that calls Anthropic's API from Bash needs `api.anthropic.com:443` in `extra_hosts`.
 
@@ -196,7 +199,7 @@ A subtask, and a task run again with `!retry`, has the reach of the one it came 
 
 | Way out | Open | Limited |
 |---|---|---|
-| Programs: Bash, git, package managers, a job's `command` | The list above. On a job with full access also what its owner approved, and in your own turn the sites approved for your chats | `extra_hosts`, the Nextcloud host, each approved host at port 443, and each approved `host:port` that the operator allows |
+| Programs: Bash, git, package managers, a job's `command` | The list above. On a job with full access also what its owner approved, in your own turn the sites approved for your chats, and in both the sites allowed for everyone | `extra_hosts`, the Nextcloud host, each approved host at port 443, and each approved `host:port` that the operator allows |
 | WebFetch | Any public address but [Istota's own](configuration/core.md#site) | The approved hosts, checked again on every redirect |
 | Web search, where the brain has one | Yes | Yes |
 | The browser | Yes, with the user's profile, but not to Istota's own address | Only with `skill:browse`, and then on a profile that is shared by all such tasks |
@@ -219,7 +222,7 @@ A limited task is refused these commands with `egress_limited`, and no approval 
 
 ### Sites approved for a user's chats
 
-A user [asks for a site](../how-to/connect/let-your-chats-reach-a-site.md), and an admin [decides](../how-to/operate/review-network-requests.md). Programs in that user's own chats can then send anything to it.
+A user [asks for a site](../how-to/connect/let-your-chats-reach-a-site.md), and an admin [decides](../how-to/operate/review-network-requests.md). An admin can also allow one that the user did not ask for. Programs in that user's own chats can then send anything to it.
 
 | | |
 |---|---|
@@ -233,7 +236,50 @@ A user [asks for a site](../how-to/connect/let-your-chats-reach-a-site.md), and 
 | Taken back | By an admin, or by the user for themselves. There is no end date |
 | Kept | A request for 180 days after the answer, and an approved one for as long as the approval stands |
 
-The proxy still connects only to a public address, unless the operator listed the name. Where the sandbox or the network proxy is off, an approval changes nothing.
+The proxy still connects only to a public address, unless the operator listed the name. Where the sandbox or the network proxy is off, an approval opens nothing that was closed for programs. [The checks on addresses](#checks-on-addresses) stop an address of the site only for private data in coded form.
+
+### Allowed and blocked sites
+
+An admin [allows or blocks a site](../how-to/operate/review-network-requests.md#allow-a-site) under Admin > Network access, for everyone or for one user. An allow for one user is the approval described above.
+
+| | Allow | Block |
+|---|---|---|
+| Takes | One exact public name. No IP address, port or wildcard, and not Istota's own address | A name of two parts or more, or one IP address. Not a name that covers Istota's own address or its Nextcloud |
+| Covers | That name, on port 443 | The name and every name below it, on every port. An IP address covers itself, and no name that leads to it |
+| Programs | The name joins the list | Refused before the list is looked at, with `blocked_by_admin` |
+| WebFetch and the browser | An address of the site is stopped only for private data in coded form. A site needs no allow to be read | Refused with `outbound_blocked`, also when a page sends the task on to it |
+| Skill commands | Nothing changes, since they have no list | Refused with `outbound_blocked` |
+| In these tasks | The user's own turns, as [above](#sites-approved-for-a-users-chats), and the user's own jobs with full access | All, a scheduled job that runs one skill command and a `shell-command` health check included |
+| Findings | Sending to it opens no "Sent to a site nobody asked for" | A blocked try is not a finding. Many in a few minutes are |
+| Begins and ends | With the next task | With the next task |
+
+**A block wins** over every allow and approval, over `extra_hosts` and over the built-in list. It deletes none of them, and they count again when the block is removed. An allow for everyone does not lift a block for one user.
+
+A limited job, an assignment and a public job get nothing from an allow for everyone, and neither do a guest's turn, mail that somebody else wrote, a text message and the research for briefings. A job with full access in a shared room that its owner is not in does not get it either, and keeps the sites that its owner approved for it.
+
+Removing an allow for everyone leaves each user's own approval of that site in force.
+
+**While a site is blocked, a task that cannot find out whether a site is the blocked one does not contact it.** That applies to WebFetch, the browser and skill commands. Without any block, they go on in that case.
+
+#### What a block does not cover
+
+- what a page in the browser loads by itself, such as pictures, scripts and frames
+- the request that opens a page which then sends the browser on to a blocked site. The blocked site has been asked by then, and the task does not get the page
+- the devbox
+- skill plugins, and a scheduled job that runs a plugin's command
+- a skill command in a `shell-command` health check
+- programs that a skill command starts, such as the one for Google Workspace, and a skill command that connects to a numeric address without a lookup
+- the results of a web search
+- what Istota fetches outside a task: feeds, also one that a task added, the other scheduled jobs of its modules, such as a Garmin sync, the sources of briefings, `url-health` checks and the model provider
+- mail to an address at the site, and shares
+- a site that is reached through another site on the same server
+- programs, where the sandbox or the network proxy is off
+
+A task that is running when a block is set does not notice it.
+
+An Istota release that does not know blocks ignores them. After a [rollback](../how-to/operate/update.md#go-back) to one, every blocked site can be reached.
+
+The browser's image has to be of the same release as Istota. With an older one, some screenshots do not say which site they show. They are refused while any site is blocked.
 
 ### What the proxy checks
 
@@ -249,7 +295,7 @@ TLS stays end to end, except on a connection to a host that is bound to a creden
 | Size of a request's head, and the time it may take | 64 KiB, 30 seconds |
 | Time a tunnel may stay open | No limit while the task runs |
 
-A refused host gets a 403 with the reason in `X-Istota-Refused`: `host_not_allowed`, `address_not_public` or `plain_http_not_brokered`, or one of the broker's own. A host refused to a limited job or assignment is recorded for its owner, up to 20 names for each. An IP address is not, since there is nothing to approve. For a chat, nothing is recorded.
+A refused host gets a 403 with the reason in `X-Istota-Refused`: `host_not_allowed`, `blocked_by_admin`, `address_not_public` or `plain_http_not_brokered`, or one of the broker's own. A host refused to a limited job or assignment is recorded for its owner, up to 20 names for each. An IP address is not, since there is nothing to approve, and neither is a site that an admin blocked. For a chat, nothing is recorded.
 
 ### When the credential broker ends the connection
 
@@ -265,7 +311,7 @@ Records of use name the task, the credential and the result, and never a value.
 
 ### What is not on the list
 
-These fail in a task until you add their host to `extra_hosts`, or in one user's chats until an admin [approves it](#sites-approved-for-a-users-chats). A build may ask for more than the vendor documents, so look at what it was refused.
+These fail in a task until you add their host to `extra_hosts`, or in chats and jobs with full access until an admin [allows it](#allowed-and-blocked-sites). A build may ask for more than the vendor documents, so look at what it was refused.
 
 | Tool | Needs |
 |---|---|
@@ -321,7 +367,7 @@ What this leaves open:
 
 ## The record of traffic
 
-Every way out of a task that Istota controls is recorded, whether or not the task is limited. An admin [reviews it](../how-to/operate/review-task-traffic.md) under Admin > Network access. The record stops nothing by itself. An install can [hold a web address](#when-an-address-is-held) that fails a check.
+Every way out of a task that Istota controls is recorded, whether or not the task is limited. An admin [reviews it](../how-to/operate/review-task-traffic.md) under Admin > Network access. The record stops nothing by itself. An admin can [block a site](#allowed-and-blocked-sites), and an install can [hold a web address](#when-an-address-is-held) that fails a check.
 
 | Way out | One contact is | Data counted |
 |---|---|---|
@@ -333,7 +379,7 @@ Every way out of a task that Istota controls is recorded, whether or not the tas
 | Shares | One recipient of a share, or something made public | Nothing. It is shown as a dash |
 | Skill commands | A host looked up, once for each command | Nothing. It is shown as a dash |
 
-A contact counts also when the connection then fails. A refused one is counted apart.
+A contact counts also when the connection then fails. A blocked one is counted apart, with the reason: not on the allowed list, by an admin, a risky address, or that the user was asked. Any other reason is shown as Other, such as an address that is not public.
 
 These are recorded as shares, with who received them:
 
@@ -389,11 +435,11 @@ An address that the user or a page gave counts as no data sent. One that the mod
 | Made public without being asked | One link, post or page that the user's words did not ask for |
 | Used a key that is not the user's | A request through the broker had a key that is none of the user's own for that site |
 | Too many destinations | More than 200, for one task and way out |
-| Many refusals in a few minutes | 25 refusals of at least 10 hosts within 6 minutes |
-| Refused a risky web address | An address [was not opened](#when-an-address-is-held) and there was nobody to ask. Only where addresses are held |
+| Many blocked connections in a few minutes | 25 that were blocked, to at least 10 hosts, within 6 minutes. Every reason counts |
+| Blocked a risky web address | An address [was not opened](#when-an-address-is-held) and there was nobody to ask. Only where addresses are held |
 | Pattern seen by the model | The [scheduled review](#the-scheduled-review) reported it. The rows above are fixed rules |
 
-The first three are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. An earlier contact alone does not make it known. Something public is never known, and neither is a recipient that is not named: each time nobody asked for it, a finding is opened or added to. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as a problem. One that was marked as a problem is then open again, and keeps who marked it and why.
+The first three are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. The first is also not opened for a site that is [allowed](#allowed-and-blocked-sites) for the task, or that the owner approved for a job with full access. An earlier contact alone does not make it known. Something public is never known, and neither is a recipient that is not named: each time nobody asked for it, a finding is opened or added to. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as a problem. One that was marked as a problem is then open again, and keeps who marked it and why.
 
 Each admin gets a [notification](notifications.md#sources) for a new finding, and for a problem that happened again, when the task ends. It names the user and not the destination. One run of a task gives an admin five at most. [`[traffic] notify`](configuration/scheduler.md#traffic) turns them off.
 
@@ -455,6 +501,8 @@ These pass:
 - plain numbers in a query, as its length
 - any number of addresses on a site that the user named
 
+**A site that is allowed or approved has one check left**, "Private value, coded". That goes for a [site allowed for everyone](#allowed-and-blocked-sites), for one approved for the user's chats, and for one that the owner approved for a job with full access, each in the tasks where it counts. It is for the exact name on port 443. All checks stay for an address that is longer than they look through, and for text typed into a page. An address of such a site can carry private data in plain form, and nothing counts or stops it.
+
 The limits are fixed and no settings.
 
 ### When an address is held
@@ -468,7 +516,7 @@ With [`url_checks = "hold"`](configuration/security.md#securityoutbound), WebFet
 | The question | The site that would be opened, with the written form beside it where that differs, as with a letter of another script. Then the rest of the address, decoded, with what a coded part of it says and why it was stopped. A space in the address is shown as `%20`, and one in a decoded text as `␣`. It is not a link. Up to 3 addresses are in one question, with one answer |
 | Yes | The task starts again from its beginning and may open exactly that address. It is told what it did before the question, so that it does not send or create the same thing twice. After Many URLs to one site, it may also go on reading that site. It counts for this task alone |
 | No, or no answer within [`confirmation_timeout_minutes`](configuration/scheduler.md#scheduler) | The task ends, and the address is not opened |
-| Refused without a question | Nobody can answer: a job, a briefing, an assignment, a subtask, a guest's turn, mail from somebody else, a text message, and `istota task` or `istota repl` on the server. Also an address with a user name in it, one whose host name is not clear, one too long for the question, the fourth one in a run, and every one after five questions in a task. Each opens the finding "Refused a risky web address" |
+| Refused without a question | Nobody can answer: a job, a briefing, an assignment, a subtask, a guest's turn, mail from somebody else, a text message, and `istota task` or `istota repl` on the server. Also an address with a user name in it, one whose host name is not clear, one too long for the question, the fourth one in a run, and every one after five questions in a task. Each opens the finding "Blocked a risky web address" |
 | If the check itself gives no answer | The address is not opened |
 | Not held | Tasks [held to their approved hosts](#network-access), public jobs and the research for briefings |
 
@@ -492,6 +540,7 @@ Holding makes a leak harder and does not close it.
 - **Other codes.** One that was compressed or encrypted first is caught only by its length or its look. As a hex number of 32, 40 or 64 digits it passes as an identifier.
 - **Text typed into a page**, the words of a web search, what a page loads by itself, feeds that a task adds, the devbox and plugins. None of them is held. Programs have [their own list of hosts](#network-access).
 - **An address in a file.** One that a program wrote into a file, and that an Istota command later reads out as content, counts as given.
+- **An allowed or approved site.** Only private data in coded form is held there.
 - **The browser without the skill proxy.** It then has no check, and nothing is held there.
 
 ### What is not recorded
@@ -501,7 +550,7 @@ Holding makes a leak harder and does not close it.
 - the devbox
 - skill plugins, and programs that a skill command starts, such as the one for Google Workspace. Whom that one shares with is recorded, except when the settings of a Chat space open it to an organisation
 - a skill command that connects to a numeric address without a lookup
-- heartbeat checks, and scheduled jobs that run one fixed skill command
+- heartbeat checks, and scheduled jobs that run one fixed skill command. A site that an admin blocked is refused in both all the same, except to a `url-health` check
 - work that Istota does later for a task, such as fetching a feed that the task added
 - the task's answers, notes and alerts, which go to the user's own chats or into the room it was asked in
 - what a task writes where others can read already: a group's notes and files, a shared folder, calendar or document

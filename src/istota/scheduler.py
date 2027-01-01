@@ -3086,7 +3086,11 @@ def _skill_error_envelope(stdout: str | None) -> str | None:
         return None
     if not isinstance(parsed, dict) or parsed.get("status") != "error":
         return None
-    return str(parsed.get("error") or "skill reported status=error")
+    error = str(parsed.get("error") or "skill reported status=error")
+    # A command sees a refused lookup as a failed connection and says so.
+    if parsed.get("reason") == "outbound_blocked" and not error.startswith("outbound_blocked"):
+        return f"outbound_blocked: an administrator blocked a site this command uses. {error}"
+    return error
 
 
 def _feeds_gmail_env(
@@ -3169,6 +3173,7 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
         public_posture_refusal,
         record_egress_posture,
         skill_model_credentials,
+        task_site_rules,
     )
     from .llm.providers import (
         model_caller_env,
@@ -3180,7 +3185,9 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
         EnvContext, build_skill_env, dispatch_setup_env_hooks, needs_discovered_calendars,
     )
     from .skills._loader import load_skill_index, resolve_skill_module
+    from .skills._types import is_plugin
     from .lib.skill_module import skill_argv
+    from .outbound.checkpoint import Checkpoint, socket_path
 
     skill_name = task.skill or ""
     try:
@@ -3204,6 +3211,11 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
 
     with db.get_db(config.db_path) as conn:
         reach = reach_for_task(conn, task, skill_index=skill_index)
+        try:
+            rules = task_site_rules(config, conn, task)
+        except Exception as e:  # noqa: BLE001 - whatever it is, no site could be held to it
+            logger.warning("site_rules_unreadable task=%s: %s", task.id, type(e).__name__)
+            return SkillRun(False, "The blocked sites could not be read, so the command did not run.")
     if reach.public:
         if skill_name in reach.withheld:
             return SkillRun(False, (
@@ -3353,6 +3365,9 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
     from .browser.owner import BROWSER_PROFILE_VAR, ISOLATED_PROFILE
 
     env[BROWSER_PROFILE_VAR] = ISOLATED_PROFILE if reach.isolated_browser else task.user_id
+    if config.browser.enabled:
+        env["BROWSER_API_URL"] = config.browser.api_url
+        env["BROWSER_VNC_URL"] = config.browser.vnc_url
     if reach.public:
         from .sandbox.host_paths import WITHHELD_SCOPES_VAR
 
@@ -3371,6 +3386,15 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
     cmd = skill_argv(resolve_skill_module(skill_name, skill_index), skill_args)
     from istota.sandbox.host_paths import skill_file_env
 
+    # Only for the blocks, since these jobs are not recorded (`paths.NOT_COVERED`). A
+    # plugin's code would not ask, and a module's own job (the feed poller) is no task's.
+    checkpoint = None
+    held = task.queue != db.MODULE_QUEUE and not is_plugin(skill_index[skill_name])
+    if rules.blocked and held:
+        checkpoint = Checkpoint(
+            config, task, socket_path=socket_path(task), site_rules=rules, record=False)
+        env.update(checkpoint.sender_env())
+        checkpoint.start()
     try:
         with skill_file_env(env) as env:
             proc = _run_capture(
@@ -3388,6 +3412,9 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
         )
     except Exception as e:
         return SkillRun(False, f"Skill execution error: {e}")
+    finally:
+        if checkpoint is not None:
+            checkpoint.close()
 
     stdout = proc.stdout or ""
     err_msg = _skill_error_envelope(proc.stdout)

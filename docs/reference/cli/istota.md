@@ -134,7 +134,7 @@ istota egress revoke USER SUBJECT ENTRY               # take an approval away
 
 This is the one place where another user's approvals can be changed. A user has the same for their own work under Settings.
 
-`SUBJECT` is `cron:<job>` or `assignment:<id>`, as `list` prints it. `list` also prints each job's text with a digest, and spells out as `\u{…}` any character that a terminal would not show. A `chat` line names the sites an admin approved for the user's own chats, which `grant` and `revoke` do not change.
+`SUBJECT` is `cron:<job>` or `assignment:<id>`, as `list` prints it. `list` also prints each job's text with a digest, and spells out as `\u{…}` any character that a terminal would not show. A `chat` line names the sites an admin approved for the user's own chats. A `site` line names one [allowed or blocked site](../sandbox.md#allowed-and-blocked-sites) that applies to the user, such as `site tracker.example blocked for everyone`. With `--json` these are under `chat_hosts` and `sites`. `grant` and `revoke` do not change them.
 
 | Entry | Approves | Refused |
 |---|---|---|

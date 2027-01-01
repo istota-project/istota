@@ -30,6 +30,7 @@ from istota.browser.owner import (
 from istota.config import Config, SecurityConfig, UserConfig
 from istota.lib.egress_log import EGRESS_LOG_VAR
 from istota.rooms import scopes as room_scopes
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox import task_env
 from istota.sandbox.skill_proxy import SkillProxy
 from istota.skills import browse as browse_skill
@@ -183,7 +184,7 @@ class TestTheProxySetsIt:
         return task_env.build_task_runtime(
             config, task, user_temp_dir=temp, control_dir=control, task_attempt=1,
             selected_skills=[], skill_index={}, is_admin=False, user_resources=[],
-            user_config=None, discovered_calendars=[], **kwargs,
+            user_config=None, site_rules=SiteRules(), discovered_calendars=[], **kwargs,
         )
 
     def _header_from(self, runtime, monkeypatch):

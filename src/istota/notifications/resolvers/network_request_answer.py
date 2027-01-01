@@ -1,4 +1,5 @@
-"""What an admin decided about a site the user asked for, or took off again.
+"""What an admin decided about a site the user asked for, allowed them without being asked,
+or took off again.
 
 Written by `rooms.network_decisions` in the web process, on the decision's
 transaction, with the push handed to the daemon.
@@ -49,11 +50,21 @@ def dedup_key(status: str, request_id: int | None) -> str:
     return f"request:{int(request_id)}:{status}"
 
 
-def body_for(config: "Config", status: str, decided_by: str, host: str | None = None) -> str:
+def was_asked(request: dict) -> bool:
+    """Whether the user asked, and not an admin who allowed them a site by themselves."""
+    return request["created_via"] != "admin"
+
+
+def body_for(
+    config: "Config", status: str, decided_by: str, host: str | None = None, *, asked: bool = True,
+) -> str:
     """One sentence or two in markdown. Without `host` it is what may be stored and pushed."""
     from istota.notifications.keepers import account_label
 
     who = account_label(config, decided_by)
+    if status == "approved" and not asked:
+        site = f"`{host}`" if host else "a site"
+        return f"{who} allowed {site} for your chats."
     if status == "approved":
         site = f"`{host}`" if host else "a site you asked for"
         return f"{who} approved {site}. Programs in your chats can reach it from your next message."
@@ -66,7 +77,7 @@ def body_for(config: "Config", status: str, decided_by: str, host: str | None = 
 
 def write(
     conn: "sqlite3.Connection", config: "Config", user_id: str, *,
-    status: str, decided_by: str, request_id: int | None,
+    status: str, decided_by: str, request_id: int | None, asked: bool = True,
 ) -> None:
     """Tell the user, on the caller's transaction, and leave the push to the daemon."""
     from istota.notifications.store import hand_to_daemon, write_notification
@@ -76,7 +87,7 @@ def write(
     hand_to_daemon(conn, [write_notification(
         conn, user_id, **row_kwargs(
             source=SOURCE, dedup_key=dedup_key(status, request_id), title=TITLES[status],
-            body=body_for(config, status, decided_by), severity=_SEVERITIES[status],
+            body=body_for(config, status, decided_by, asked=asked), severity=_SEVERITIES[status],
             object_type=OBJECT_TYPE,
             object_id=str(request_id) if request_id is not None else None,
             params={"status": status},
@@ -108,7 +119,8 @@ class NetworkRequestAnswerResolver:
             status = request["status"]
             if status != row.params.get("status"):
                 return None
-            body = body_for(config, status, request["decided_by"] or "", request["host"])
+            body = body_for(
+                config, status, request["decided_by"] or "", request["host"], asked=was_asked(request))
             # A removal leaves the note of the approval on the request.
             if request["note"] and status != "revoked":
                 body += "\n\n" + md_quote(md_literal(request["note"]))

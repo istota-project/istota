@@ -9371,6 +9371,8 @@ export class GroupApiError extends Error {
     message: string,
     readonly reason?: string,
     readonly disclosure?: GroupDisclosure,
+    /** The field of the form that a refusal is about. */
+    readonly field?: string | null,
   ) {
     super(message);
     this.name = 'GroupApiError';
@@ -9404,6 +9406,7 @@ async function groupRequest<T>(path: string, method = 'GET', payload?: unknown):
     typeof body.message === 'string' ? body.message : await errorMessage(response, body),
     body.reason,
     body.disclosure,
+    body.field,
   );
 }
 function groupPath(id: string): string {
@@ -9610,21 +9613,27 @@ export interface AdminNetworkRequest {
   host: string;
   /** The model's words for a request from a chat. Drawn as text, never as markup. */
   reason: string;
-  created_via: 'chat' | 'web';
+  /** `admin`: nobody asked, and there is no reason. Only on a decision. */
+  created_via: 'chat' | 'web' | 'admin';
   created_at: string;
 }
 export interface AdminNetworkPending extends AdminNetworkRequest {
   has_credential: boolean;
   earlier_denials: { decided_by: NetworkPerson | null; decided_at: string; note: string }[];
 }
-/** Has no id: the user and the host name it. Both `approved_` fields are null for one
- *  with no request behind it. */
-export interface AdminNetworkGrant {
-  user: NetworkPerson;
+export type SiteRuleKind = 'allow' | 'block';
+/** Has no id: the host, the rule and the user name it, and one host can have both rules. */
+export interface SiteRule {
   host: string;
-  reason: string;
-  approved_by: NetworkPerson | null;
-  approved_at: string | null;
+  rule: SiteRuleKind;
+  /** Null for everyone. */
+  user: NetworkPerson | null;
+  note: string;
+  /** Both `set_` fields are null for a chat approval with no request behind it. */
+  set_by: NetworkPerson | null;
+  set_at: string | null;
+  /** The block that an allow has no effect under. */
+  blocked_by: string | null;
 }
 export interface AdminNetworkDecision extends AdminNetworkRequest {
   status: 'approved' | 'denied' | 'revoked';
@@ -9638,8 +9647,11 @@ export interface AdminNetwork {
   /** False where a decision changes nothing, since programs reach any site. */
   programs_limited: boolean;
   pending: AdminNetworkPending[];
-  approved: AdminNetworkGrant[];
   decided: AdminNetworkDecision[];
+  /** The newest first. */
+  sites: SiteRule[];
+  /** Whom a rule can be for. */
+  users: NetworkPerson[];
 }
 export function getAdminNetwork(): Promise<AdminNetwork> {
   return groupRequest('/admin/network');
@@ -9652,9 +9664,24 @@ export function decideNetworkRequest(
 ): Promise<{ ok: true }> {
   return groupRequest(`/admin/network/requests/${id}/${verdict}`, 'POST', { note });
 }
-export function revokeNetworkSite(user_id: string, host: string): Promise<{ ok: true }> {
-  return groupRequest('/admin/network/revoke', 'POST', { user_id, host });
+/** `user_id` is empty for everyone. A refused host carries `field: 'host'`. */
+export function addSiteRule(site: {
+  host: string;
+  rule: SiteRuleKind;
+  user_id: string;
+  note: string;
+}): Promise<{ ok: true }> {
+  return groupRequest('/admin/network/sites', 'POST', site);
 }
+/** Takes the host as the row has it. */
+export function removeSiteRule({ host, rule, user }: SiteRule): Promise<{ ok: true }> {
+  return groupRequest('/admin/network/sites/remove', 'POST', {
+    host,
+    rule,
+    user_id: user?.user_id ?? '',
+  });
+}
+
 // ---- Where tasks sent something ----
 
 export type TrafficGroup = 'destination' | 'task';
@@ -9745,7 +9772,16 @@ interface TrafficCounts {
   /** Null where the path cannot count, never 0. */
   bytes_sent: number | null;
   bytes_received: number | null;
+  /** What was blocked in all. The four below are parts of it, and not always the whole. */
   refusals: number;
+  /** By an administrator. */
+  blocked: number;
+  /** Not on the allowed list. */
+  unlisted: number;
+  /** Put to the user as a question. */
+  held: number;
+  /** A risky web address. */
+  stopped: number;
   other_keys: number;
   last_seen: string;
 }
@@ -9972,7 +10008,7 @@ export async function setTrafficFinding(
  *  `denied` is the last 30 days, so a host may repeat there or be in another list too. */
 export interface ChatNetwork {
   /** `approved_at` is null for one with no request behind it. */
-  approved: { host: string; approved_at: string | null }[];
+  approved: { host: string; approved_at: string | null; blocked: boolean }[];
   pending: { id: number; host: string; reason: string; created_at: string }[];
   denied: { id: number; host: string; note: string; decided_at: string }[];
 }

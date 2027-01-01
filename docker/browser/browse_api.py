@@ -2105,6 +2105,17 @@ def _screenshot_size_refusal(img_bytes):
     }), 413
 
 
+#: Read by `istota.browser.admission`, which refuses a picture of a site an admin blocked.
+#: The capture record names the page too, and is not always there.
+PAGE_SITE_HEADER = "X-Browse-Page-Site"
+
+
+def _page_site(page):
+    """The scheme and host of the page, as JSON. The rest could be too long for a header."""
+    parts = urlsplit(page.url)
+    return json.dumps(f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}")
+
+
 @app.route("/screenshot", methods=["POST"])
 def screenshot():
     """Take a screenshot of the current page.
@@ -2121,7 +2132,8 @@ def screenshot():
         def read(page, exit_name):
             img_bytes = page.screenshot(full_page=data.get("full_page", False))
             return _screenshot_size_refusal(img_bytes) or Response(
-                img_bytes, mimetype="image/png", headers={"X-Browse-Capture-Error": "not_on_an_exit"})
+                img_bytes, mimetype="image/png",
+                headers={"X-Browse-Capture-Error": "not_on_an_exit", PAGE_SITE_HEADER: _page_site(page)})
         return _read_through_exit(data, read)
     _cleanup_expired(allow_pressure_eviction=bool(data.get("session_id")))
     url = data.get("url")
@@ -2203,7 +2215,7 @@ def screenshot():
                 _close_session(session_id)
             return refusal
 
-        headers = {}
+        headers = {PAGE_SITE_HEADER: _page_site(page)}
         record, why = visual.build_capture(
             img_bytes, page=page, full_page=full_page,
             # `measure` runs one CDP evaluate for the page's own url, scroll
@@ -4149,7 +4161,7 @@ def interact():
                 results.append(read)
                 if read.get("ok") is False:
                     result = _scrub_extracted({
-                        "status": "error", "actions": results,
+                        "status": "error", "actions": results, "url": page.url,
                         "error": read.get("error", "recovery_read_failed"),
                         "actions_not_run": len(actions) - len(results),
                     }, _credential_values, mask_secrets=data.get("mask_secrets", False))
@@ -4164,7 +4176,7 @@ def interact():
                 stop_on_refusal = action.get("card_field") or (action.get("credential") and "expires_at" in action)
                 if stop_on_refusal and results[-1].get("ok") is False:
                     result = _scrub_extracted({
-                        "status": "error", "actions": results,
+                        "status": "error", "actions": results, "url": page.url,
                         "error": results[-1].get("error", "credential_fill_failed"),
                         "actions_not_run": len(actions) - len(results),
                     }, _credential_values, mask_secrets=data.get("mask_secrets", False))
@@ -4200,16 +4212,18 @@ def interact():
 
         solved = None
         if browsing.detect_captcha(page):
+            at = _scrub_extracted({"url": page.url}, _credential_values,
+                                  mask_secrets=data.get("mask_secrets", False))
             # Not when this list already pressed something (the checkbox, or a
             # point on it): a second press starts the challenge over. A refused
             # action pressed nothing and does not count.
             if any(r.get("action") in ("click_challenge", "click_at") and r.get("ok")
                    for r in results):
-                return _captcha_response(session_id, actions=results, recovery=recovered)
+                return _captcha_response(session_id, actions=results, recovery=recovered, **at)
             solved = _solve_challenge(session_id, page)
             if solved != CHALLENGE_CLEARED:
                 return _captcha_response(session_id, actions=results, challenge_press=solved,
-                                         recovery=recovered)
+                                         recovery=recovered, **at)
 
         content = browsing.extract_page_content(
             page, scrub=lambda value: _scrub_extracted(value, _credential_values, mask_secrets=data.get("mask_secrets", False)),
@@ -4240,7 +4254,7 @@ def interact():
             log.warning("Interact failed after %d action(s): %s",
                         len(results), e, exc_info=True)
         result = _scrub_extracted({
-            "status": "error", "actions": results, "error": str(e),
+            "status": "error", "actions": results, "error": str(e), "url": page.url,
         }, _credential_values, mask_secrets=data.get("mask_secrets", False))
         result["session_id"] = session_id
         result["recovery"] = recovered

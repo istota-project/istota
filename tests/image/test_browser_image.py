@@ -583,6 +583,8 @@ def test_a_page_asked_for_through_an_exit_is_read_by_its_relay(native_browser_im
         headers, png = ask("screenshot", page, exit="warsaw")
         assert png.startswith(b"\x89PNG"), png[:500]
         assert json.loads(headers["X-Browse-Exit"]) == warsaw
+        # Without the site, `browser.admission` refuses a picture while any site is blocked.
+        assert json.loads(headers["X-Browse-Page-Site"]) == "https://plain.example"
         _, pdf = ask("browse", "http://plain.example/a.pdf", exit="warsaw")
         assert "plain.example read by the relay" in pdf.get("text", ""), pdf
         assert pdf["exit"] == warsaw

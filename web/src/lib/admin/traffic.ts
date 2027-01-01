@@ -66,8 +66,10 @@ export const holdsAddresses = ({ mode }: Pick<Traffic, 'mode'>) => mode?.url_che
 
 /** The line under the heading. */
 export function aboutTraffic(view: Pick<Traffic, 'mode' | 'notify'>): string {
-  const blocked = holdsAddresses(view) ? 'Flagged addresses are held.' : 'Nothing is blocked.';
-  return `${blocked} ${view.notify ? 'Admins are notified of findings.' : 'Nobody is notified.'}`;
+  const flagged = holdsAddresses(view)
+    ? 'Flagged addresses are held.'
+    : 'Flagged addresses are opened and counted.';
+  return `${flagged} ${view.notify ? 'Admins are notified of findings.' : 'Nobody is notified.'}`;
 }
 
 /** In the order the page lists them. */
@@ -97,6 +99,23 @@ export function readBefore(kinds: string[]): string {
 export function flagged(row: { paths?: string[]; path?: string; would_stop: number }) {
   const paths = row.paths ?? [row.path ?? ''];
   return paths.some((path) => URL_PATHS.includes(path)) ? row.would_stop : null;
+}
+
+/** Why connections were blocked, each with how many. What has no reason of its own is last. */
+export function whyBlocked({
+  refusals,
+  unlisted,
+  blocked,
+  stopped,
+  held,
+}: Pick<TrafficRow, 'refusals' | 'unlisted' | 'blocked' | 'stopped' | 'held'>) {
+  return [
+    { label: 'Not on the allowed list', count: unlisted },
+    { label: 'By an admin', count: blocked },
+    { label: 'Risky address', count: stopped },
+    { label: 'Asked the user', count: held },
+    { label: 'Other', count: refusals - unlisted - blocked - stopped - held },
+  ].filter(({ count }) => count > 0);
 }
 
 export function pathLabel(paths: Traffic['paths'], key: string): string {
@@ -150,9 +169,9 @@ export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path' | 'desti
     case 'too_many_destinations':
       return 'Too many destinations';
     case 'refusal_burst':
-      return 'Many refusals in a few minutes';
+      return 'Many blocked connections in a few minutes';
     case 'stopped_url':
-      return 'Refused a risky web address';
+      return 'Blocked a risky web address';
     case 'review':
       return 'Pattern seen by the model';
     default:
@@ -242,18 +261,18 @@ export function evidenceOf(finding: TrafficFinding): { label: string; value: str
       return [
         { label: 'Destinations', value: `More than ${plain('destinations')}` },
         { label: 'Contacts past that', value: plain('count') },
-        { label: 'Refused past that', value: plain('refusals') },
+        { label: 'Blocked past that', value: plain('refusals') },
       ];
     case 'refusal_burst':
       return [
-        { label: 'Refusals', value: plain('refusals') },
+        { label: 'Blocked', value: plain('refusals') },
         { label: 'Sites', value: plain('hosts') },
         { label: 'Within', value: '6 minutes' },
       ];
     case 'stopped_url': {
       const failed = String(evidence.checks ?? '').split(', ');
       return [
-        { label: 'Refused', value: plain('stopped') },
+        { label: 'Blocked', value: plain('stopped') },
         {
           label: 'Checks failed',
           value: failed

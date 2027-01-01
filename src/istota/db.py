@@ -732,7 +732,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     })
 
     _add_columns(conn, "task_traffic", {
-        name: "INTEGER NOT NULL DEFAULT 0" for name in ("held", "stopped", "cleared")
+        name: "INTEGER NOT NULL DEFAULT 0"
+        for name in ("held", "stopped", "cleared", "blocked", "unlisted")
     })
 
     # What an edit's dropped approval had approved, so the re-ask can show it (#925).
@@ -1690,6 +1691,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _rebuild_skill_request_kinds(conn, "assignment_activation")
     _rebuild_skill_request_kinds(conn, "secret_link")
     _rebuild_skill_request_kinds(conn, "outbound_url")
+    _migrate_network_requests_admin(conn)
     _migrate_secret_links_checks(conn)
     # Reads the `scheduled_jobs` columns added above. Its own transaction.
     _migrate_egress_seed_open(conn)
@@ -10138,6 +10140,73 @@ def _rebuild_skill_request_kinds(conn: sqlite3.Connection, kind: str) -> None:
             conn.execute(f"PRAGMA foreign_keys={'ON' if foreign_keys else 'OFF'}")
     except sqlite3.Error as e:
         logger.warning("whatsapp_skill_requests rebuild failed, will retry: %s", e)
+
+
+# The rebuilt `network_requests`. A copy of schema.sql's, because this runs before
+# schema.sql; `tests/test_network_requests.py` holds an upgraded table to a fresh one.
+_NETWORK_REQUESTS_DDL = """CREATE TABLE network_requests_rebuild (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    host TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_via TEXT NOT NULL CHECK (created_via IN ('chat', 'web', 'admin')),
+    task_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'denied', 'withdrawn', 'revoked')),
+    note TEXT NOT NULL DEFAULT '',
+    decided_by TEXT,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+)"""
+
+
+def _migrate_network_requests_admin(conn: sqlite3.Connection) -> None:
+    """Admit `created_via = 'admin'`: a site an admin allowed a user who had not asked.
+
+    By the procedure of `_migrate_secret_links_checks`, and like that table nothing
+    references this one. The id counter is carried over too, since a notification names a
+    request by its id and the newest row may have been deleted.
+    """
+    def current() -> bool:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='network_requests'"
+        ).fetchone()
+        return row is None or "'admin'" in (row[0] or "")
+
+    try:
+        if current():
+            return
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if current():
+                conn.rollback()
+                return
+            cols = ",".join(r[1] for r in conn.execute("PRAGMA table_info(network_requests)"))
+            indexes = [r[0] for r in conn.execute(
+                "SELECT sql FROM sqlite_master WHERE tbl_name='network_requests' "
+                "AND type='index' AND sql IS NOT NULL"
+            )]
+            conn.execute("DROP TABLE IF EXISTS network_requests_rebuild")
+            conn.execute(_NETWORK_REQUESTS_DDL)
+            conn.execute(
+                f"INSERT INTO network_requests_rebuild ({cols}) SELECT {cols} FROM network_requests"
+            )
+            conn.execute("DELETE FROM sqlite_sequence WHERE name = 'network_requests_rebuild'")
+            conn.execute(
+                "INSERT INTO sqlite_sequence (name, seq) SELECT 'network_requests_rebuild', seq "
+                "FROM sqlite_sequence WHERE name = 'network_requests'"
+            )
+            conn.execute("DROP TABLE network_requests")
+            conn.execute("ALTER TABLE network_requests_rebuild RENAME TO network_requests")
+            for statement in indexes:
+                conn.execute(statement)
+        except BaseException:
+            conn.rollback()
+            raise
+        conn.commit()
+    except sqlite3.Error as e:
+        logger.warning("network_requests rebuild failed, will retry: %s", e)
 
 
 # The rebuilt `secret_links`. A copy of schema.sql's, because this runs before

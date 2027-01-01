@@ -310,12 +310,14 @@ class TestChatHosts:
         assert egress.approved_hosts(conn, USER, "cron:j") == {"api.example.com"}
         assert egress.list_refused(conn, USER, "chat") == []
 
-    def test_a_row_that_no_longer_parses_can_still_be_removed(self, conn):
+    @pytest.mark.parametrize("entry", ["*.example.com", "API.example.com", "api.example.com:443"])
+    def test_a_row_written_by_hand_can_still_be_removed(self, conn, entry):
         conn.execute(
             "INSERT INTO egress_grants (user_id, subject, entry, decided_via) "
-            "VALUES (?, 'chat', '*.example.com', 'admin')", (USER,),
+            "VALUES (?, 'chat', ?, 'admin')", (USER, entry),
         )
-        assert egress.remove_chat_host(conn, USER, "*.example.com") is True
+        assert egress.remove_chat_host(conn, USER, entry) is True
+        assert egress.grants_for(conn, USER, "chat") == frozenset()
 
     def test_its_label_is_words(self):
         assert egress.subject_label("chat") == "Your chats"
@@ -361,6 +363,23 @@ class TestTheWriterHasOneSetOfCallers:
         assert found <= self.CHAT_ALLOWED, f"unexpected: {found - self.CHAT_ALLOWED}"
         assert "rooms/egress.py" in found
 
+    def test_only_the_admin_routes_allow_or_block_a_site(self):
+        """An allow opens a site for everybody and a removal lifts a block, so no task
+        and no user's own page may name these."""
+        found = {
+            str(path.relative_to(SRC))
+            for path in SRC.rglob("*.py")
+            if re.search(r"\ballow_site\b|\bblock_site\b|\bremove_site_rule\b", path.read_text())
+        }
+        assert found - {"webui/network_request_routes.py"} == {"rooms/network_decisions.py"}
+
+    def test_only_an_admins_decision_and_a_removed_account_write_a_site_rule(self):
+        writes = re.compile(r"\b(INSERT|REPLACE|UPDATE|DELETE)\b[^\"']*\bsite_rules\b", re.DOTALL)
+        found = {
+            str(path.relative_to(SRC)) for path in SRC.rglob("*.py") if writes.search(path.read_text())
+        }
+        assert found == {"rooms/network_decisions.py", "user_profiles.py"}
+
     def test_no_skill_and_no_deferred_handler_imports_a_writer(self):
         imports = re.compile(
             r"rooms\.(egress|network_decisions)\b"
@@ -372,8 +391,10 @@ class TestTheWriterHasOneSetOfCallers:
             if imports.search(path.read_text())
         ]
         assert offenders == []
-        # The network_access skill files through this one, which may only read.
-        assert "network_decisions" not in (SRC / "rooms" / "network_requests.py").read_text()
+        # A skill may import these two, so neither may name the module that writes. The
+        # network_access skill files through the first.
+        for module in ("network_requests.py", "site_rules.py"):
+            assert "network_decisions" not in (SRC / "rooms" / module).read_text()
 
 
 class TestRefusals:

@@ -4,6 +4,7 @@
     AuthError,
     getAdminTraffic,
     getAdminTrafficRows,
+    type SiteRule,
     type Traffic,
     type TrafficFilters,
     type TrafficFinding,
@@ -18,6 +19,7 @@
     startedBy,
     taskPage,
   } from '$lib/admin/traffic';
+  import type { SiteRuleDraft } from '$lib/admin/sites';
   import { getCurrentUser } from '$lib/userContext';
   import {
     Alert,
@@ -39,6 +41,14 @@
   import TrafficFindings from './TrafficFindings.svelte';
   import TrafficReview from './TrafficReview.svelte';
   import TrafficRows from './TrafficRows.svelte';
+
+  interface Props {
+    /** What is allowed and blocked now. Empty while it is not known. */
+    sites: SiteRule[];
+    /** Opens the form for a rule. */
+    onrule: (draft: SiteRuleDraft) => void;
+  }
+  let { sites, onrule }: Props = $props();
 
   const identity = getCurrentUser();
   const PAGE = 50;
@@ -296,6 +306,8 @@
       <TrafficFindings
         findings={view.findings}
         paths={view.paths}
+        {sites}
+        {onrule}
         onchanged={changed}
         onstale={load}
       />
@@ -366,6 +378,8 @@
             total={view.total}
             group={shown.filters.group}
             paths={view.paths}
+            {sites}
+            {onrule}
             fresh={!view.users.length}
             hasMore={view.next !== null}
             loadingMore={loadingMore || loading}
@@ -381,7 +395,7 @@
               <Badge
                 size="sm"
                 variant="info"
-                title="A flagged address waits for the user, or is refused when nobody is there"
+                title="A flagged address waits for the user, or is blocked when nobody is there"
                 >Held</Badge
               >
             {:else}
@@ -399,7 +413,7 @@
               <StatTile label="Flagged" value={would_stop.toLocaleString()} />
               {#if holdsAddresses(view) || held || stopped}
                 <StatTile label="Asked" value={(held ?? 0).toLocaleString()} />
-                <StatTile label="Refused" value={(stopped ?? 0).toLocaleString()} />
+                <StatTile label="Blocked" value={(stopped ?? 0).toLocaleString()} />
               {/if}
               {#if (holdsAddresses(view) && view.mode?.classifier) || cleared}
                 <StatTile label="Cleared" value={(cleared ?? 0).toLocaleString()} />

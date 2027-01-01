@@ -113,7 +113,8 @@ NOT_COVERED: dict[str, NotCovered] = {
     ),
     "skill_jobs": NotCovered(
         "Scheduled jobs that run one skill command",
-        "The command is fixed in the job, so nothing a task reads can change it.",
+        "The command is fixed in the job, so nothing a task reads can change it. A site that "
+        "an administrator blocked is refused there too.",
     ),
     "later_work": NotCovered(
         "Work done after the task has ended",

@@ -427,7 +427,8 @@
     "verify-a-change",
     "stored-credentials",
     "a-users-own-chats",
-    "the-record-of-traffic"
+    "the-record-of-traffic",
+    "allowed-and-blocked-sites"
   ],
   "/development/internals/email/": [
     "the-poll",
@@ -775,7 +776,8 @@
     "read-next",
     "why-an-administrator-decides-for-your-chats",
     "looking-afterwards",
-    "holding-an-address-before-it-is-opened"
+    "holding-an-address-before-it-is-opened",
+    "sites-that-are-closed-to-everyone"
   ],
   "/explanation/notifications/": [
     "the-list-and-the-message",
@@ -2049,7 +2051,9 @@
     "take-an-approval-back",
     "if-the-page-says-that-programs-are-not-limited",
     "check-that-it-worked",
-    "related"
+    "related",
+    "allow-a-site",
+    "block-a-site"
   ],
   "/how-to/operate/review-task-traffic/": [
     "work-through-the-findings",
@@ -2062,7 +2066,8 @@
     "try-another-limit",
     "turn-the-notifications-off",
     "have-a-model-review-the-record",
-    "turn-on-holding"
+    "turn-on-holding",
+    "allow-or-block-a-site-from-the-record"
   ],
   "/how-to/operate/review-translations/": [
     "offer-a-language",

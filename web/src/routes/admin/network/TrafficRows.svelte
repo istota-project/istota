@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Traffic, TrafficEntry, TrafficGroup, TrafficRow } from '$lib/api';
+  import type { SiteRule, Traffic, TrafficEntry, TrafficGroup, TrafficRow } from '$lib/api';
   import {
     NAMED_BY,
     NOTES,
@@ -12,12 +12,23 @@
     size,
     startedBy,
     taskPage,
+    whyBlocked,
   } from '$lib/admin/traffic';
+  import {
+    RULE,
+    list,
+    ruleItems,
+    rulesOn,
+    siteOf,
+    type SiteRuleDraft,
+    type Standing,
+  } from '$lib/admin/sites';
   import {
     Badge,
     Card,
     DataTable,
     EmptyState,
+    KebabMenu,
     LoadMore,
     Timestamp,
     type DataTableColumn,
@@ -29,6 +40,8 @@
     total: number;
     group: TrafficGroup;
     paths: Traffic['paths'];
+    sites: SiteRule[];
+    onrule: (draft: SiteRuleDraft) => void;
     /** Nothing was ever recorded, whatever the filters say. */
     fresh: boolean;
     hasMore: boolean;
@@ -36,8 +49,19 @@
     moreError: string;
     onmore: () => void;
   }
-  let { rows, total, group, paths, fresh, hasMore, loadingMore, moreError, onmore }: Props =
-    $props();
+  let {
+    rows,
+    total,
+    group,
+    paths,
+    sites,
+    onrule,
+    fresh,
+    hasMore,
+    loadingMore,
+    moreError,
+    onmore,
+  }: Props = $props();
 
   const names = (row: TrafficRow) => row.users.map((user) => user.display_name).join(', ');
   const pathNames = (row: TrafficRow) => row.paths.map((path) => pathLabel(paths, path)).join(', ');
@@ -46,10 +70,16 @@
     group === 'task' ? `Task ${row.task_id}` : destinationOf(row);
   /** The kinds of outside content read before, in the rows shown. */
   const kindsOf = (row: TrafficRow) => readBefore(row.entries.flatMap((entry) => entry.read_first));
+  /** The one site a row is about, if it is about one. */
+  const siteIn = (row: TrafficRow) => (row.note ? null : siteOf(row.destination, row.paths));
   const failedChecks = (row: TrafficRow) => URL_CHECKS.filter((check) => row.checks[check.key]);
   /** Whether the detail has anything to say that no column does. */
   const hasFacts = (row: TrafficRow) =>
     !!(row.refusals || row.other_keys || kindsOf(row) || failedChecks(row).length);
+
+  /** Whether a rule's own badge says enough of a row where nothing got through. */
+  const explains = ({ rule, users }: Standing, row: TrafficRow) =>
+    !users.length || (rule === 'block' && row.blocked === row.refusals);
 
   const FLAGGED = 'Web addresses that failed at least one URL check';
 
@@ -102,6 +132,17 @@
       value: ROW_VALUES[key],
       cardHidden: true,
     })),
+    ...(group === 'destination'
+      ? [
+          {
+            key: 'actions',
+            label: '',
+            value: () => null,
+            width: 'var(--table-actions-width)',
+            class: 'col-actions',
+          },
+        ]
+      : []),
   ]);
   const entryColumns = $derived<DataTableColumn<TrafficEntry>[]>([
     {
@@ -114,11 +155,16 @@
     ...KEYS.map((key) => ({
       ...COLUMNS[key],
       // The outer table's last cell holds the card's padding, and the detail holds it here.
-      ...(key === 'last' && { width: `calc(${COLUMNS.last.width} - var(--card-pad))` }),
+      ...(key === 'last' &&
+        group === 'task' && { width: `calc(${COLUMNS.last.width} - var(--card-pad))` }),
       key,
       value: ENTRY_VALUES[key],
       cardHidden: true,
     })),
+    // Under the menus, which are 2rem wide without that padding.
+    ...(group === 'destination'
+      ? [{ key: 'actions', label: '', value: () => null, width: '2rem', cardHidden: true }]
+      : []),
   ]);
 </script>
 
@@ -126,7 +172,7 @@
   {[
     row.count || !row.refusals
       ? counted(row.count, 'contact')
-      : `${row.refusals.toLocaleString()} refused`,
+      : `${row.refusals.toLocaleString()} blocked`,
     row.bytes_sent !== null && size(row.bytes_sent),
     row.would_stop && `${row.would_stop.toLocaleString()} flagged`,
   ]
@@ -143,7 +189,23 @@
   {#if row.other_keys}<Badge size="sm" variant="danger" title="Used a key that is not the user's"
       >Other key</Badge
     >{/if}
-  {#if !row.count && row.refusals}<Badge size="sm" variant="neutral">Refused</Badge>{/if}
+  {@const rules = rulesOn(siteIn(row), sites)}
+  {#if !row.count && row.refusals && !rules.some((standing) => explains(standing, row))}
+    <span class="mark">
+      <Badge size="sm" variant="neutral">Blocked</Badge>
+      <span class="caption num blocked">{row.refusals.toLocaleString()}</span>
+    </span>
+  {/if}
+  {#each rules as { rule, users, title } (rule)}
+    <span class="mark">
+      <Badge size="sm" variant={RULE[rule].variant} {title}
+        >{rule === 'block' ? 'Blocked by admin' : RULE[rule].done}</Badge
+      >
+      {#if users.length}
+        <span class="caption">for {list(users.map((user) => user.display_name))}</span>
+      {/if}
+    </span>
+  {/each}
 {/snippet}
 
 <!-- A figure or a word of either table. Nothing counted, and nothing known, step back. -->
@@ -177,6 +239,9 @@
       {@render badges(row)}
     </span>
     <div class="caption card-only">{names(row)} · {@render summary(row)}</div>
+  {:else if col.key === 'actions'}
+    {@const items = ruleItems(siteIn(row), sites, onrule)}
+    {#if items.length}<KebabMenu {items} ariaLabel="Actions for {nameOf(row)}" />{/if}
   {:else if (col.key === 'paths' && row.paths.length > 1) || (col.key === 'named' && row.named_by.length > 1)}
     <!-- Each has a row of its own in the detail. -->
     <span class="muted" title={String(col.value(row))}>Several</span>
@@ -200,8 +265,8 @@
     {/if}
     <span class="muted no-wide">· {pathLabel(paths, entry.path)}</span>
     <div class="caption card-only">{@render summary(entry)}</div>
-  {:else if col.key === 'users' && group === 'task'}
-    <!-- The task's own, in the row above. -->
+  {:else if col.key === 'actions' || (col.key === 'users' && group === 'task')}
+    <!-- The menu and the task's user are in the row above. -->
   {:else}
     {@render plain(col.key, col.value(entry))}
   {/if}
@@ -211,6 +276,17 @@
   <div class={className}>
     <dt>{label}</dt>
     <dd>{value}</dd>
+  </div>
+{/snippet}
+
+{#snippet counts(label: string, parts: { label: string; count: number }[])}
+  <div>
+    <dt>{label}</dt>
+    <dd class="counts">
+      {#each parts as part (part.label)}
+        <span>{part.label} <span class="num muted">{part.count.toLocaleString()}</span></span>
+      {/each}
+    </dd>
   </div>
 {/snippet}
 
@@ -237,21 +313,17 @@
       {/if}
     </div>
     <dl class="kv-stacked facts" class:no-received={!hasFacts(row)}>
+      {#if row.refusals}{@render counts('Blocked', whyBlocked(row))}{/if}
       {#if failedChecks(row).length}
-        <div>
-          <dt>Checks failed</dt>
-          <dd class="checks">
-            {#each failedChecks(row) as check (check.key)}
-              <span>{check.label} <span class="num muted">{row.checks[check.key]}</span></span>
-            {/each}
-          </dd>
-        </div>
+        {@render counts(
+          'Checks failed',
+          failedChecks(row).map(({ key, label }) => ({ label, count: row.checks[key] })),
+        )}
       {/if}
       {#if kindsOf(row)}{@render pair('Had read', kindsOf(row))}{/if}
       {#if row.other_keys}
         {@render pair('With another key', row.other_keys.toLocaleString())}
       {/if}
-      {#if row.refusals}{@render pair('Refused', row.refusals.toLocaleString())}{/if}
       {#if namedBy(row)}{@render pair('Named by', namedBy(row)!, 'no-named')}{/if}
       {@render pair('Received', size(row.bytes_received), 'no-received')}
     </dl>
@@ -316,6 +388,18 @@
   .name > .title-card {
     min-width: 0;
   }
+  /* A badge and what stands beside it wrap as one. */
+  .mark {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  /* The line under the name has it there. */
+  @container (max-width: 40rem) {
+    .blocked {
+      display: none;
+    }
+  }
   .flagged {
     color: var(--status-warn-fg);
     font-weight: var(--weight-medium);
@@ -339,7 +423,7 @@
     flex-wrap: wrap;
     gap: var(--space-2) var(--space-8);
   }
-  .checks {
+  .counts {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-1) var(--space-4);

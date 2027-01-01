@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from istota import confirmations
 from istota import config as istota_config
-from istota.rooms import egress
+from istota.rooms import egress, site_rules
 from istota.sandbox.net_guard import is_own_host
 
 if TYPE_CHECKING:
@@ -43,13 +43,16 @@ _MESSAGES = {
     "not_a_public_host": "Name one public host, such as api.example.com, with no other port.",
     "own_host": "That is Istota's own address.",
     "already_allowed": "Your chats can already reach that host.",
+    "blocked_site": "An administrator blocked that site.",
+    "already_blocked": "That site is already blocked.",
     "no_admin": "Istota has no administrator who could decide this.",
     "too_many": (
         f"You already have {MAX_PENDING_PER_USER} requests waiting. "
         "Withdraw one, or wait for a decision."
     ),
 }
-#: Every `RequestRefused.reason`. An `invalid_host` carries the parser's own text.
+#: Every `RequestRefused.reason`, those of an admin's decision included. An `invalid_host`
+#: carries the parser's own text.
 REASONS = frozenset({"invalid_host", *_MESSAGES})
 
 #: What may stand around a host in a sentence: quotes, brackets and punctuation.
@@ -140,6 +143,11 @@ def create(
     if is_own_host(wanted, own_hosts(config)):
         raise RequestRefused("own_host")
     begin(conn)
+    rules = site_rules.read(conn, user_id)
+    if rules.blocks(wanted):
+        raise RequestRefused("blocked_site")
+    if wanted in rules.allowed:
+        raise RequestRefused("already_allowed")
     # Without the connection this is `extra_hosts` alone, as `host:port`.
     if f"{wanted}:443" in egress.operator_endpoints(None, config, user_id).endpoints:
         raise RequestRefused("already_allowed")

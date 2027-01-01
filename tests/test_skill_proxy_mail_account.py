@@ -20,6 +20,7 @@ import pytest
 from istota import db, executor
 from istota.config import Config, CredentialBrokerConfig, DevboxConfig, MailAccountsConfig, SecurityConfig, UserConfig
 from istota.mail import accounts
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox import credential_shim, skill_proxy as skill_proxy_module, task_env
 from istota.sandbox.skill_proxy import SkillProxy
 
@@ -443,7 +444,7 @@ class TestNoEnvironmentPath:
             config, task=make_task(id=task_id, user_id="testuser", source_type="talk"),
             user_temp_dir=user_temp_dir, control_dir=control_dir, task_attempt=1,
             selected_skills=["email"], skill_index=index, is_admin=True,
-            user_resources=[], user_config=None, discovered_calendars=[],
+            user_resources=[], user_config=None, site_rules=SiteRules(), discovered_calendars=[],
         )
         proxy = runtime.proxy_ctx
         assert proxy is not None

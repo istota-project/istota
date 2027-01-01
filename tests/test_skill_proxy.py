@@ -34,6 +34,7 @@ from istota.executor import (
     derive_authorized_skills,
     derive_credential_set,
 )
+from istota.rooms.site_rules import SiteRules
 from istota.skills._env import EnvContext
 from istota.skills._types import EnvSpec, SkillMeta
 
@@ -1660,7 +1661,7 @@ class TestEgressLimitedFlag:
         return task_env.build_task_runtime(
             config, task, user_temp_dir=temp, control_dir=control, task_attempt=1,
             selected_skills=[], skill_index={}, is_admin=False, user_resources=[],
-            user_config=None, discovered_calendars=[], **kwargs,
+            user_config=None, site_rules=SiteRules(), discovered_calendars=[], **kwargs,
         )
 
     def test_a_limited_task_gets_it_in_the_proxy_and_not_the_model(self, tmp_path, make_task):
@@ -2085,17 +2086,19 @@ class TestWhatTheCheckpointIsTold:
         assert known.is_composed("https://made.example/b")
 
 
-def test_how_long_a_sender_waits_is_the_daemons_to_say(sock_path, monkeypatch):
+def test_what_a_sender_does_without_an_answer_is_the_daemons_to_say(sock_path, monkeypatch):
     """The caller names a skill and its arguments. Nothing else of its is in the command's
     environment, and neither is what the daemon's own happens to hold."""
-    from istota.outbound.client import HOLD_VAR, SOCKET_VAR
+    from istota.outbound.client import HOLD_VAR, SOCKET_VAR, STRICT_VAR
 
     monkeypatch.setenv(HOLD_VAR, "0.0")
-    ours = {"PATH": "/usr/bin", SOCKET_VAR: "/run/out.sock", HOLD_VAR: "10.0"}
+    monkeypatch.setenv(STRICT_VAR, "")
+    ours = {"PATH": "/usr/bin", SOCKET_VAR: "/run/out.sock", HOLD_VAR: "10.0", STRICT_VAR: "1"}
     with patch("istota.sandbox.skill_proxy.run_capture", return_value=MagicMock(
         stdout="{}", stderr="", returncode=0,
     )) as run, SkillProxy(sock_path, {}, ours):
         TestProxyCredentialLookup._send_request(None, sock_path, {
-            "skill": "kv", "args": [f"{HOLD_VAR}=0.0"], "env": {HOLD_VAR: "0.0", SOCKET_VAR: ""}})
+            "skill": "kv", "args": [f"{STRICT_VAR}="],
+            "env": {HOLD_VAR: "0.0", SOCKET_VAR: "", STRICT_VAR: ""}})
     env = run.call_args.kwargs["env"]
-    assert (env[SOCKET_VAR], env[HOLD_VAR]) == ("/run/out.sock", "10.0")
+    assert (env[SOCKET_VAR], env[HOLD_VAR], env[STRICT_VAR]) == ("/run/out.sock", "10.0", "1")

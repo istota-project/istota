@@ -137,7 +137,9 @@ MAIL_CONFIG: dict = {
     "users": {"testuser": {"email_addresses": ["testuser@ext.test"]}},
 }
 
-BASE = Profile("base")
+#: With the night's memory pass on, a user of one test takes turns of a later test's
+#: script: it runs a minute after a boot past 02:00.
+BASE = Profile("base", config={"sleep_cycle": {"enabled": False}})
 GROUP_MEMORY = Profile("group-memory", web=True)
 #: These two run with the network sandbox off, and only they do. That turns the
 #: credential broker off too, which is the other way a token travels: the skill
