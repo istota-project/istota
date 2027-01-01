@@ -16,6 +16,7 @@
     pathLabel,
     ruleLabel,
     taskPage,
+    transcriptPage,
   } from '$lib/admin/traffic';
   import { getCurrentUser } from '$lib/userContext';
   import {
@@ -290,9 +291,19 @@
       <dt>{finding.task_ids.length === 1 ? 'Task' : 'Tasks, the newest first'}</dt>
       <dd class="tasks">
         {#each finding.task_ids as id (id)}
-          <a class="num" href={taskPage(id, 'network')} aria-label="Task {id}">#{id}</a>
+          <span class="task">
+            <a class="num" href={taskPage(id, 'network')} aria-label="Task {id}">#{id}</a>
+            {#if finding.transcripts.includes(id)}
+              <a href={transcriptPage(finding.id, id)} aria-label="Transcript of task {id}"
+                >Transcript</a
+              >
+            {/if}
+          </span>
         {/each}
       </dd>
+      {#if !finding.transcripts.length}
+        <dd class="muted">No transcript was kept.</dd>
+      {/if}
     </div>
     {#if finding.closed_at}
       <div class="wide">
@@ -422,7 +433,11 @@
   .tasks {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-1) var(--space-3);
+    gap: var(--space-1) var(--space-4);
+  }
+  .task {
+    display: inline-flex;
+    gap: var(--space-2);
   }
   .subject {
     margin-bottom: var(--space-3);

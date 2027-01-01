@@ -118,6 +118,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/admin/browsers` | Browsers | Admins |
 | `/admin/logs` | Logs | Admins |
 | `/admin/tasks` | [One task](#one-task), opened from Logs or Network access | Admins |
+| `/admin/transcript` | [A transcript](#a-transcript), opened from a finding in Network access | Admins |
 | `/login` | Sign-in | Signed out |
 | `/auth/sign-in-code` | Enter an emailed code | Signed out |
 | `/auth/reset` | Ask for a password link | Signed out |
@@ -237,6 +238,20 @@ The page of one task shows the user it ran for, what started it, its times and i
 | The steps and output of a job that runs a command | No steps are recorded, and the output is the user's |
 | A task in a group's room | Only to admins outside the group |
 | A task that ended more than `[scheduler] task_retention_days` ago | It is deleted, unless [a finding keeps it](sandbox.md#findings) |
+
+### A transcript
+
+What one task did and read, opened from a finding in Network access. It shows the finding, what the task was asked, and each thing the model wrote, each tool it used and what came back. Text over 20 lines is folded. Everything is plain text, and no address in it can be clicked. Where a task left several copies, as after a retry, the newest opens first.
+
+| Not shown | Why |
+|---|---|
+| The prompt around the request | It holds the user's memory and earlier messages |
+| A summary the model made of a long run | It can repeat that prompt |
+| Notes the user sent while it ran, and commands that ask the user something | They are the user's |
+| All of the model's words, where the task asked its user something | The question is among them |
+| A task in a group's room | Only to admins outside the group |
+
+An admin sees all but the first of these for a task of their own.
 
 ## A user's settings
 

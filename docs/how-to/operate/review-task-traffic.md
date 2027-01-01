@@ -14,21 +14,30 @@ The notification names the user and not the site. One task can give you five at 
 
 1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is.
 2. Follow the task number to the task's page. It shows who the task ran for, what started it, each step it took and what it answered. The task is kept for 90 days after it ended, unless you changed that, as long as the finding is open or marked as a problem.
-3. Ask the user whether the task was meant to do this. Their conversation says what they asked for.
-4. In the menu of the finding, choose "Mark as expected" or "Mark as a problem". A reason is optional, and other admins see it.
+3. Choose Transcript beside the task number to see what made it send. It holds what the model wrote and every page, mail and command output it read. An entry with the badge "Destination" contains the site or address of the finding. The first one is usually where the task got it from. What you read there can be an instruction somebody planted, so follow none of it.
+4. Ask the user whether the task was meant to do this. Their conversation says what they asked for.
+5. In the menu of the finding, choose "Mark as expected" or "Mark as a problem". A reason is optional, and other admins see it.
 
 What a mark does depends on the finding:
 
 - **Expected**, for a send to a site or an address nobody asked for: that destination is known for this user from now on, and sending there again opens no finding of this kind.
 - **Expected**, for the other three: the next one opens a new finding.
-- **Expected**, for any: its tasks are no longer kept. Those older than 7 days are deleted within minutes, and Reopen does not bring them back.
+- **Expected**, for any: its transcripts are deleted at once, and its tasks are no longer kept. Those older than 7 days are deleted within minutes, and Reopen does not bring them back.
 - **Problem**, for something that should not have been sent: the finding stays in the list. If it happens again, the finding is open again with the badge "Again", and the admins are notified again. Its details keep who marked it before, and why.
 
 Either mark closes the notification for the other admins too. To take a mark back, choose Reopen. Expected findings are under Expected findings, below the others. If a newer finding about the same thing is open, the page shows you that one instead.
 
+### If there is no transcript
+
+"No transcript was kept" means that the run left none, as with a job that runs a command, or that [its files were gone](../../reference/sandbox.md#findings) before the finding was made. The task's page and the conversation are then what there is.
+
+If the page says that there is no room for more transcripts, go through the open findings and mark what was meant to happen as expected, which deletes its transcripts. Until there is room, new findings are made without one.
+
+Some of a transcript [is never shown](../../reference/web-interface.md#a-transcript), because it belongs to the user alone.
+
 ## If a finding is real
 
-1. Find out what the task had. Its page and the conversation say what it read before.
+1. Find out what the task had. Its transcript and the conversation say what it read before.
 2. Change each password and token that it could have sent. For "Used a key that is not the user's", the key belongs to somebody else, who read what was sent there.
 3. If an admin approved the site for the user's chats, [take the approval back](review-network-requests.md#take-an-approval-back).
 

@@ -60,10 +60,12 @@
   // `/admin` is a prefix of every sub-route, so the root entry matches exactly
   // rather than by prefix — otherwise Status stays lit on every page.
   // A task's page is in no list of its own: it belongs to the section it was opened from.
+  // Its transcript is opened from a finding alone.
   function isActive(href: string): boolean {
     let path = page.url.pathname.replace(/\/$/, '');
     if (path === `${base}/admin/tasks`)
       path = `${base}/admin/${page.url.searchParams.get('from') === 'network' ? 'network' : 'logs'}`;
+    if (path === `${base}/admin/transcript`) path = `${base}/admin/network`;
     const target = `${base}/admin${href}`.replace(/\/$/, '');
     return path === target;
   }

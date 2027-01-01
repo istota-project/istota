@@ -31,6 +31,10 @@ export const taskLog = (id: number) => `${base}/admin/logs/?source=tasks&task=${
 export const taskPage = (id: number, from: 'logs' | 'network') =>
   `${base}/admin/tasks/?task=${id}${from === 'network' ? '&from=network' : ''}`;
 
+/** What one task did, for the finding that kept it. */
+export const transcriptPage = (finding: number, task: number) =>
+  `${base}/admin/transcript/?finding=${finding}&task=${task}`;
+
 export const NAMED_BY: Record<TrafficNamedBy, string> = {
   user: 'User',
   content: 'What it read',
@@ -113,6 +117,12 @@ export const happenedAgain = (finding: TrafficFinding) =>
 /** The destination of a finding, which two of the rules do not have. */
 export const findingDestination = (finding: TrafficFinding) =>
   finding.destination === '*' ? 'Several' : finding.destination;
+
+/** Whether a text names where the finding says something went, with a port or without. */
+export function namesDestination(text: string, { destination }: TrafficFinding): boolean {
+  const host = destination.includes('@') ? destination : destination.replace(/:\d+$/, '');
+  return host !== '*' && text.toLowerCase().includes(host.toLowerCase());
+}
 
 /** The numbers its rule looked at, in the page's words. */
 export function evidenceOf(finding: TrafficFinding): { label: string; value: string }[] {

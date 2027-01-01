@@ -344,7 +344,7 @@ Each admin gets a [notification](notifications.md#sources) for a new finding, an
 
 **The tasks that a finding lists are kept for its review**, the newest 20, whole and with their steps. A finished task is otherwise deleted after `task_retention_days`. One that is listed by a finding that is open or marked as a problem stays until `traffic_retention_days` after it ended, 90 by default. Once no such finding lists it, because the last one was marked as expected, it goes at the next clean-up. Deleting the chat deletes its tasks as always. A task that is kept longer than usual is not read back into later conversations.
 
-**The transcript of the run is kept with the task**, since it holds the page or mail that caused the send. It is copied when the run ends, into the directory of the database, where no task can read it. It goes when the task is given up: at once when the last finding is marked as expected, when an incognito room is deleted or when the user is removed, and otherwise at the next clean-up. Opening a finding again does not bring it back.
+**The transcript of the run is kept with the task**, since it holds the page or mail that caused the send. It is copied when the run ends, into the directory of the database, where no task can read it. It goes when the task is given up: at once when the last finding is marked as expected, when an incognito room is deleted or when the user is removed, and otherwise at the next clean-up. Opening a finding again does not bring it back. Admins read it from the finding, [without what is the user's alone](web-interface.md#a-transcript).
 
 | | |
 |---|---|

@@ -65,6 +65,7 @@ const finding = (over: Record<string, unknown> = {}) => ({
   path: 'shell',
   destination: 'drop.example',
   task_ids: [812, 790],
+  transcripts: [],
   hits: 2,
   evidence: {
     named_by: 'content',
@@ -125,6 +126,7 @@ const row = (over: Record<string, unknown> = {}) => ({
 });
 const traffic = (over: Record<string, unknown> = {}) => ({
   notify: true,
+  evidence_full: false,
   findings: [],
   users: [person('dave'), person('erin')],
   rows: [row()],
@@ -441,6 +443,35 @@ describe('traffic', () => {
       expect.stringContaining('/admin/tasks/?task=790&from=network'),
     );
   });
+
+  it('leads to the transcript of each task that has one, or says that none was kept', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        findings: [finding({ transcripts: [790] }), finding({ id: 40, destination: 'b.example' })],
+      }),
+    );
+    render(Page);
+    const table = await screen.findByRole('table', { name: 'Findings' });
+    await fireEvent.click(within(table).getByRole('button', { name: /drop\.example, Dave/ }));
+    expect(within(table).getByRole('link', { name: 'Transcript of task 790' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/admin/transcript/?finding=41&task=790'),
+    );
+    expect(within(table).queryByRole('link', { name: 'Transcript of task 812' })).toBeNull();
+    expect(within(table).queryByText('No transcript was kept.')).toBeNull();
+    await fireEvent.click(within(table).getByRole('button', { name: /b\.example, Dave/ }));
+    expect(within(table).getByText('No transcript was kept.')).toBeInTheDocument();
+  });
+
+  it.each([true, false])(
+    'says when there is no room for transcripts: %s',
+    async (evidence_full) => {
+      api.getAdminTraffic.mockResolvedValue(traffic({ evidence_full }));
+      render(Page);
+      await destinations();
+      expect(!!screen.queryByText(/^There is no room for more transcripts\./)).toBe(evidence_full);
+    },
+  );
 
   it('closes a finding with a reason, and keeps the expected ones apart', async () => {
     const closed = finding({

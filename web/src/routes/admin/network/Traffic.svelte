@@ -17,6 +17,7 @@
   } from '$lib/admin/traffic';
   import { getCurrentUser } from '$lib/userContext';
   import {
+    Alert,
     Badge,
     Button,
     Card,
@@ -239,6 +240,11 @@
   >
     {#if shown}
       {@const view = shown.view}
+      {#if view.evidence_full}
+        <Alert appearance="inline">
+          There is no room for more transcripts. Close findings to make room.
+        </Alert>
+      {/if}
       <TrafficFindings
         findings={view.findings}
         paths={view.paths}

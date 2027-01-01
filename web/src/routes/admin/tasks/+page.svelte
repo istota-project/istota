@@ -138,9 +138,9 @@
     <Card>
       {#if gone}
         <EmptyState title="This task is not here">
-          A finished task is deleted after a while, 7 days unless the install says otherwise. What
-          it sent stays under Network access. The task of a group's room is shown to the group's
-          members only.
+          A finished task is deleted after a while: after 7 days, or 90 while a finding keeps it,
+          unless the install says otherwise. What it sent stays under Network access. The task of a
+          group's room is shown to the group's members only.
         </EmptyState>
       {:else}
         <EmptyState title="No task chosen">

@@ -9680,6 +9680,8 @@ export interface TrafficFinding {
   destination: string;
   /** The newest first, at most 20. */
   task_ids: number[];
+  /** Those of `task_ids` that have a transcript. */
+  transcripts: number[];
   hits: number;
   /** The numbers the rule looked at, which differ by rule. */
   evidence: Record<string, number | string | null>;
@@ -9744,6 +9746,8 @@ export interface TrafficRow extends TrafficCounts {
 export interface Traffic {
   /** Whether admins are told of a finding. */
   notify: boolean;
+  /** No room for another transcript. */
+  evidence_full: boolean;
   /** Not filtered: open, then real, then expected. */
   findings: TrafficFinding[];
   users: NetworkPerson[];
@@ -9785,6 +9789,64 @@ export function getAdminTraffic(filters: TrafficFilters): Promise<Traffic> {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries(filters)) if (value) query.set(name, value);
   return apiFetch(`/admin/traffic?${query}`, undefined, LOAD_TIMEOUT_MS);
+}
+export type TranscriptKind =
+  'model' | 'thinking' | 'call' | 'result' | 'summary' | 'note' | 'steer' | 'cut' | 'unreadable';
+export interface TranscriptEntry {
+  line: number;
+  at: string | null;
+  kind: TranscriptKind;
+  /** Of a call and a result. */
+  tool: string;
+  /** What a page, a mail or a model wrote. Drawn as text, never as markup or a link. */
+  text: string;
+  failed: boolean;
+  /** Characters that were cut. In a `cut` bytes, and in an `unreadable` lines. */
+  left_out: number;
+  /** With an empty `text`: only the task's user may read it. */
+  private: boolean;
+}
+export interface TrafficTranscript {
+  finding: TrafficFinding;
+  task: {
+    id: number;
+    user: NetworkPerson;
+    source_type: string;
+    created_at: string | null;
+    completed_at: string | null;
+  };
+  asked: string;
+  /** The task's copies, the oldest first. */
+  files: {
+    id: number;
+    attempt: number;
+    format: 'native' | 'claude_code';
+    /** Bytes that the copy does not have. */
+    left_out: number;
+  }[];
+  /** The one that `entries` is from. */
+  file: number;
+  entries: TranscriptEntry[];
+  /** The `after` of the next page, null at the end. */
+  next: number | null;
+  /** The task asked its user something, and the question is among the model's words. */
+  model_text_hidden: boolean;
+}
+/** A page of a transcript, of the newest copy unless `file` names one. A 404 is one that is
+ *  gone, or a group's the admin is not in. */
+export function getTrafficTranscript(
+  finding: number,
+  task: number,
+  { file = null, after = null }: { file?: number | null; after?: number | null } = {},
+): Promise<TrafficTranscript> {
+  const query = new URLSearchParams({ task: String(task) });
+  if (file !== null) query.set('file', String(file));
+  if (after !== null) query.set('after', String(after));
+  return apiFetch(
+    `/admin/traffic/findings/${finding}/transcript?${query}`,
+    undefined,
+    LOAD_TIMEOUT_MS,
+  );
 }
 export interface AdminTask {
   id: number;
