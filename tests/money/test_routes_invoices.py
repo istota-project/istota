@@ -1427,6 +1427,26 @@ class TestRevenueRegisterRoute:
         assert lines[0].startswith("Lp,data wpisu,data uzyskania przychodu,nr dowodu")
         assert lines[1].endswith(",1000.00,")
 
+    def test_no_year_is_every_year_with_this_years_limit(self, make_client, tmp_path, fake_pdf):
+        from istota.money.work import ensure_store
+        from tests.money.test_revenue_register import _invoice, _snapshot
+
+        client = self._client(make_client, tmp_path)
+        with money_db.get_db(ensure_store(tmp_path)) as conn:
+            _invoice(conn, "FV/7/2020", _snapshot(sale_date="2020-03-03", issue="2020-03-03"),
+                     client="krak")
+        assert self._issue(client, 1000).status_code == 200
+        year = date.today().year
+
+        body = client.get("/api/money/revenue-register?entity=jdg").json()
+        csv_resp = client.get("/api/money/revenue-register?entity=jdg&format=csv")
+
+        assert [row["document"] for row in body["rows"]] == ["FV/7/2020", f"FV/1/{year}"]
+        assert body["year"] is None
+        assert body["exempt_limit"]["year"] == year
+        assert "revenue-register-jdg-all.csv" in csv_resp.headers["content-disposition"]
+        assert len(csv_resp.text.splitlines()) == 3
+
     def test_a_read_fetches_no_rate(self, make_client, tmp_path, monkeypatch):
         """A GET reads the store: a row with no stored rate says so, nothing is fetched."""
         from istota.money.core import fx

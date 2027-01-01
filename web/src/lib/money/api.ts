@@ -808,7 +808,8 @@ export interface RevenueRegisterResponse {
   status: string;
   entity: string;
   entity_name: string;
-  year: number;
+  /** null for every year; `exempt_limit` is then the current year's. */
+  year: number | null;
   rates: string[];
   rows: RevenueRegisterRow[];
   totals: { by_rate: Record<string, string>; total: string; unconverted: number };
@@ -817,14 +818,17 @@ export interface RevenueRegisterResponse {
 
 export async function getRevenueRegister(
   entity: string,
-  year: number,
+  year?: number,
 ): Promise<RevenueRegisterResponse> {
-  const params = new URLSearchParams({ entity, year: String(year) });
+  const params = new URLSearchParams({ entity });
+  if (year) params.set('year', String(year));
   return apiFetch<RevenueRegisterResponse>(`/revenue-register?${params.toString()}`);
 }
 
-export function revenueRegisterCsvUrl(entity: string, year: number): string {
-  const params = new URLSearchParams({ entity, year: String(year), format: 'csv' });
+export function revenueRegisterCsvUrl(entity: string, year?: number): string {
+  const params = new URLSearchParams({ entity });
+  if (year) params.set('year', String(year));
+  params.set('format', 'csv');
   return `${base}/api/money/revenue-register?${params.toString()}`;
 }
 

@@ -60,12 +60,7 @@ import {
   type PortfolioSummary,
 } from '$lib/money/api';
 import { selectedLedger } from '$lib/money/stores/ledger';
-import {
-  filterText,
-  selectedAccount,
-  selectedReportYear,
-  selectedYear,
-} from '$lib/money/stores/transactions';
+import { filterText, selectedAccount, selectedYear } from '$lib/money/stores/transactions';
 import {
   portfolioGroup,
   portfolioGroupBy,
@@ -130,7 +125,6 @@ beforeEach(() => {
   __history.reset('/istota/money/transactions/');
   selectedLedger.set('');
   selectedYear.set(0);
-  selectedReportYear.set(2026);
   selectedAccount.set('');
   filterText.set('');
   portfolioGroup.set('');
@@ -234,11 +228,12 @@ describe('ledger pages that reload on the year', () => {
       opts?.year === undefined
         ? allYears.promise
         : Promise.resolve(accounts(`Income:Year${opts.year}`))) as never);
+    selectedYear.set(2026);
     render(IncomeStatementPage);
     await screen.findByText('Year2026');
-    selectedReportYear.set(0);
+    selectedYear.set(0);
     await tick();
-    selectedReportYear.set(2025);
+    selectedYear.set(2025);
     await screen.findByText('Year2025');
 
     allYears.release(accounts('Income:FromAllYears'));
@@ -260,11 +255,12 @@ describe('ledger pages that reload on the year', () => {
     });
     vi.mocked(getCashFlow).mockImplementation(((opts?: { year?: number }) =>
       opts?.year === undefined ? allYears.promise : Promise.resolve(flow(opts.year))) as never);
+    selectedYear.set(2026);
     render(CashFlowPage);
     await screen.findByText('Mar 2026');
-    selectedReportYear.set(0);
+    selectedYear.set(0);
     await tick();
-    selectedReportYear.set(2025);
+    selectedYear.set(2025);
     await screen.findByText('Mar 2025');
 
     allYears.release(flow(2019));

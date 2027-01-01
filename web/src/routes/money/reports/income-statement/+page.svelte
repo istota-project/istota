@@ -9,12 +9,12 @@
   import StatementFootnote from '$lib/components/money/StatementFootnote.svelte';
   import { getAccounts, type AccountRow } from '$lib/money/api';
   import { selectedLedger } from '$lib/money/stores/ledger';
-  import { selectedReportYear, transactionsUrl } from '$lib/money/stores/transactions';
+  import { selectedYear, transactionsUrl } from '$lib/money/stores/transactions';
   import { accountFilter, showEmptyAccounts } from '$lib/money/stores/accounts';
   import { sumConverted, unconvertedLines, withFigures } from '$lib/money/utils/accounts';
 
   function navigateToAccount(fullName: string) {
-    goto(transactionsUrl(fullName, $selectedReportYear));
+    goto(transactionsUrl(fullName, $selectedYear));
   }
 
   let loading = $state(true);
@@ -46,7 +46,7 @@
       // account is listed, so the empty ones can be shown.
       const resp = await getAccounts({
         ledger: $selectedLedger || undefined,
-        year: $selectedReportYear || undefined,
+        year: $selectedYear || undefined,
       });
       if (!current()) return;
       const figures = withFigures(
@@ -68,7 +68,7 @@
 
   $effect(() => {
     $selectedLedger;
-    $selectedReportYear;
+    $selectedYear;
     loadReport();
   });
 </script>

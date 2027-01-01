@@ -111,7 +111,7 @@ describe('the revenue register page', () => {
     const { container } = render(Page);
 
     await waitFor(() => expect(screen.getByText(`FV/2/${year}`)).toBeInTheDocument());
-    expect(getRevenueRegister).toHaveBeenCalledWith('jdg', year);
+    expect(getRevenueRegister).toHaveBeenCalledWith('jdg', undefined);
     const documents = [...container.querySelectorAll('.record-row .reg-document')].map(
       (el) => el.textContent,
     );
@@ -120,7 +120,7 @@ describe('the revenue register page', () => {
     expect(screen.getByText('2 entries (1 to check)')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /CSV/ })).toHaveAttribute(
       'href',
-      `/istota/api/money/revenue-register?entity=jdg&year=${year}&format=csv`,
+      '/istota/api/money/revenue-register?entity=jdg&format=csv',
     );
     expect(screen.getByText(/Exempt sales in/)).toBeInTheDocument();
   });
@@ -154,7 +154,7 @@ describe('the revenue register page', () => {
     },
   );
 
-  it('reloads for another year', async () => {
+  it('reloads for one year and links its CSV', async () => {
     vi.mocked(getBusinessSettings).mockResolvedValue(entities());
     vi.mocked(getRevenueRegister).mockResolvedValue(answer());
     render(Page);
@@ -167,6 +167,10 @@ describe('the revenue register page', () => {
     await fireEvent.pointerUp(option, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(option);
     await waitFor(() => expect(getRevenueRegister).toHaveBeenLastCalledWith('jdg', year - 1));
+    expect(await screen.findByRole('link', { name: /CSV/ })).toHaveAttribute(
+      'href',
+      `/istota/api/money/revenue-register?entity=jdg&year=${year - 1}&format=csv`,
+    );
   });
 
   it('says so when no entity is Polish', async () => {

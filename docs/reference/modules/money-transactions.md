@@ -206,7 +206,7 @@ An `open` line that the import wrote goes with it once nothing uses the account.
 
 ## The Transactions page
 
-The page opens on all years, newest first. Select a year to see only that one. The year on the Reports pages is separate and starts at the current year.
+The page opens on all years, newest first. Select a year to see only that one.
 
 Without an account selected, the page lists income and expenses. An entry that only moves money between your own accounts is hidden until "Show transfers in Transactions" is on, for each ledger. With it on, such an entry is one row. Reports and the tax estimate do not use this setting.
 

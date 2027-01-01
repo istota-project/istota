@@ -8,23 +8,31 @@ vi.mock('$lib/money/api', async (original) => ({
   getReport: vi.fn(),
 }));
 
+import { get } from 'svelte/store';
 import { getAccounts, getReport, type AccountRow } from '$lib/money/api';
 import { selectedLedger } from '$lib/money/stores/ledger';
-import { selectedReportYear } from '$lib/money/stores/transactions';
+import { selectedYear } from '$lib/money/stores/transactions';
 import { accountFilter, showEmptyAccounts } from '$lib/money/stores/accounts';
 import BalanceSheetPage from './balance-sheet/+page.svelte';
 import IncomeStatementPage from './income-statement/+page.svelte';
+
+// Read before any test sets it: the store is the reports' only default.
+const initialYear = get(selectedYear);
 
 const row = (account: string, sum = '1.00 USD'): AccountRow => ({ account, 'sum(position)': sum });
 
 beforeEach(() => {
   vi.clearAllMocks();
   selectedLedger.set('');
-  selectedReportYear.set(2026);
+  selectedYear.set(2026);
   accountFilter.set('');
   showEmptyAccounts.set(false);
 });
 afterEach(cleanup);
+
+it('opens the reports on all years', () => {
+  expect(initialYear).toBe(0);
+});
 
 describe('balance sheet', () => {
   it('shows the balances at the end of the selected year', async () => {
@@ -40,7 +48,7 @@ describe('balance sheet', () => {
       row_count: 1,
       results: rows(opts?.year),
     })) as never);
-    selectedReportYear.set(2025);
+    selectedYear.set(2025);
     render(BalanceSheetPage);
     expect(await screen.findByText('Year2025')).toBeTruthy();
     expect(screen.queryByText('YearAll')).toBeNull();

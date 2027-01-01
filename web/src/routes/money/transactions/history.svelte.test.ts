@@ -25,12 +25,7 @@ vi.mock('$lib/money/api', async (original) => ({
 }));
 
 import { getAccounts, getTransactions, getPostings } from '$lib/money/api';
-import {
-  selectedAccount,
-  selectedReportYear,
-  selectedYear,
-  filterText,
-} from '$lib/money/stores/transactions';
+import { selectedAccount, selectedYear, filterText } from '$lib/money/stores/transactions';
 import { selectedLedger } from '$lib/money/stores/ledger';
 import type { User } from '$lib/api';
 import Harness from '$lib/currentUserHarness.test.svelte';
@@ -111,7 +106,7 @@ describe('transaction selection history', () => {
     'carries the chosen account and year %s from a statement into the reader',
     async (year) => {
       __history.reset('/istota/money/reports/balance-sheet/');
-      selectedReportYear.set(year);
+      selectedYear.set(year);
       render(BalanceSheetPage);
       await fireEvent.click(await screen.findByRole('button', { name: 'Checking' }));
       const target = vi.mocked(goto).mock.calls.at(-1)?.[0];
@@ -131,13 +126,11 @@ describe('transaction selection history', () => {
     },
   );
 
-  it('opens a bare URL on all years and leaves the reports on theirs', async () => {
-    selectedReportYear.set(2026);
+  it('opens a bare URL on all years', async () => {
     mount();
     await waitFor(() => expect(currentUrl()).toBe('/istota/money/transactions/?year=all'));
     expect(get(selectedYear)).toBe(0);
     expect(getTransactions).toHaveBeenLastCalledWith(expect.objectContaining({ year: undefined }));
-    expect(get(selectedReportYear)).toBe(2026);
     expect(__history.entries).toHaveLength(1);
   });
 
