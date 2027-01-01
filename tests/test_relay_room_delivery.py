@@ -10,6 +10,7 @@ from istota.relay import relays
 from istota.relay import requests
 from istota.notifications.resolvers import relay_question
 from . import test_relay_questions
+from .support.share_attempt import refuse_released, released
 from .support.talk_double import FakeTalkClient, talk_bot_client
 from .test_relay_questions import hold, park, approve
 
@@ -152,12 +153,25 @@ class TestTheTalkPost:
             conn.execute("UPDATE whatsapp_skill_requests SET updated_at=datetime('now','-5 minutes')")
         asyncio.run(requests.drain_requests(config))
         assert not [c for c in talk.calls if c.method == 'send_message']
+        assert released(config) == [(setup[1], 'user/bob', 1, 0, 'user')]
         assert request(config, relay_id)['state'] == 'sent'
         assert relay(config, relay_id)['question_talk_id'] == (4242 if landed else None)
         assert len(question_rows(config, relay_id)) == 1
 
 
 class TestRefusalsAtDelivery:
+    def test_the_outbound_checkpoint_says_no(self, setup, room, monkeypatch):
+        config = room['config']
+        bind_talk(room)
+        refuse_released(monkeypatch)
+        held = release(setup)
+        assert relay(config, held['relay_id'])['state'] == 'failed'
+        assert request(config, held['relay_id'])['error_code'] == 'outbound_refused'
+        assert not question_rows(config, held['relay_id'])
+        assert not [c for c in room['talk'].calls if c.method == 'send_message']
+        assert not rows(config, "SELECT 1 FROM notifications WHERE source='relay_question'")
+        assert released(config) == [(setup[1], 'user/bob', 0, 1, None)]
+
     def test_a_shared_talk_room_closes_the_relay_as_not_private(self, setup, room):
         config = room['config']
         bind_talk(room)
@@ -182,8 +196,10 @@ class TestRefusalsAtDelivery:
         assert relay(config, held['relay_id'])['state'] == 'queued'
         assert not question_rows(config, held['relay_id'])
         assert not rows(config, "SELECT 1 FROM notifications WHERE source='message_relay'")
+        assert released(config) == []
         room['participants'].side_effect = None
         asyncio.run(requests.drain_requests(config))
+        assert released(config) == [(setup[1], 'user/bob', 1, 0, 'user')]
         assert relay(config, held['relay_id'])['state'] == 'waiting'
         assert len(question_rows(config, held['relay_id'])) == 1
 

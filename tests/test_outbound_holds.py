@@ -566,6 +566,20 @@ class TestThePark:
         # A check of another kind is asked about on that site too.
         assert verdicts == [OPENED] * 24 + [HELD, OPENED]
 
+    def test_it_shares_nothing(self, config, room):
+        """The model chose the words of the address, so a yes to it asks for no share."""
+        url = f"https://{DROP}/publish/blog?to=eve@{DROP}&d={CODED}"
+        task = _task(config, room=room, status="pending")
+        _run(config, url)
+        _approve(config, task.id)
+        checkpoint = _checkpoint(config, _get(config, task.id))
+        assert _ask(checkpoint, url) == OPENED
+        for recipient, names in (("public", (DROP,)), (f"eve@{DROP}", ())):
+            checkpoint.ask(Outgoing("share", recipient, names=names))
+        checkpoint.close()
+        rows = _rows(config, "SELECT destination, named_by FROM task_traffic WHERE path = 'share'")
+        assert rows == [{"destination": name, "named_by": None} for name in ("public", f"eve@{DROP}")]
+
     def test_it_is_for_this_task_alone(self, config, room):
         task = _task(config, room=room, status="pending")
         _run(config, URL)

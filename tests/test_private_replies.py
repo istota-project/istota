@@ -29,6 +29,7 @@ from istota.transport.whatsapp.providers._types import (
 )
 
 from .support.rooms import plain_talk_room
+from .support.share_attempt import refuse_released, released
 from .support.talk_double import FakeTalkClient, talk_bot_client
 from .support.whatsapp_config import build_whatsapp_config
 
@@ -1650,6 +1651,42 @@ class TestRoomPost:
         (row,) = _rows(config, "SELECT * FROM messages WHERE room_token=?", (parent,))
         assert row["body"] == "Alice can do Thursday after 7"
         assert _rows(config, "SELECT state FROM whatsapp_skill_requests")[0]["state"] == "sent"
+
+    def test_the_room_is_recorded_once_when_the_post_is_released(self, config, monkeypatch):
+        parent, _web, ident = self._linked(config)
+        _hold_post(config, ident)
+        _drain(config)
+        assert released(config) == []
+        _approve(config, ident)
+        settle = private_replies._settle
+
+        def crash(*_args):
+            raise RuntimeError("the daemon died after the claim")
+        monkeypatch.setattr(private_replies, "_settle", crash)
+        with pytest.raises(RuntimeError):
+            _drain(config)
+        monkeypatch.setattr(private_replies, "_settle", settle)
+        posted = [(ident, f"room/{parent.lower()}", 1, 0, "user")]
+        assert released(config) == posted
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE whatsapp_skill_requests SET updated_at=datetime('now','-1 hour')")
+        _drain(config)
+        assert _rows(config, "SELECT state FROM whatsapp_skill_requests")[0]["state"] == "sent"
+        assert released(config) == posted
+
+    def test_a_refused_room_gets_no_post(self, config, monkeypatch, caplog):
+        refuse_released(monkeypatch)
+        parent, _web, ident = self._linked(config)
+        _hold_post(config, ident)
+        _approve(config, ident)
+        _drain(config)
+        _drain(config)
+        assert _rows(config, "SELECT * FROM messages WHERE room_token=?", (parent,)) == []
+        (request,) = _rows(config, "SELECT state, error_code FROM whatsapp_skill_requests")
+        assert tuple(request.values()) == ("failed", "outbound_refused")
+        (alert,) = _rows(config, "SELECT body FROM notifications WHERE dedup_key LIKE 'private-reply-request:%'")
+        assert "(outbound_refused)" in alert["body"] and parent not in alert["body"] + caplog.text
+        assert released(config) == [(ident, f"room/{parent.lower()}", 0, 1, None)]
 
     def test_room_names_the_target_by_token_or_by_name(self, config):
         with db.get_db(config.db_path) as conn:

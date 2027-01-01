@@ -1,7 +1,10 @@
 """Tests for Google Workspace skill — config, DB tokens, skill selection, setup_env, network."""
 
+import itertools
 import json
 import os
+import re
+import shlex
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
@@ -12,6 +15,10 @@ import pytest
 
 from istota import config, db
 from istota.skills._loader import eligible_skill_names, load_skill_index, select_skills
+from istota.skills.google_workspace import main
+from istota.skills.google_workspace.recipients import of_command
+from tests.support.share_attempt import share_attempt
+from tests.support.skill_cli import run_skill_main
 
 
 @pytest.fixture
@@ -887,3 +894,206 @@ class TestConnectLink:
                 / "google_workspace" / "skill.md").read_text()
         assert "istota-skill google_workspace connect-link" in body
         assert "no_scopes" in body
+
+
+# ============================================================================
+# Who a command gives something to, asked before gws replaces the process
+# ============================================================================
+
+ANNA = "anna@example.org"
+
+
+def _json(**fields) -> list[str]:
+    return ["--json", json.dumps(fields)]
+
+
+class TestTheExamplesInTheSkill:
+    """Every gws command in `skill.md`, held to the flags gws 0.22.5 was seen to take."""
+
+    BODY = (Path(__file__).parent.parent / "src/istota/skills/google_workspace/skill.md").read_text()
+    EXAMPLES = re.findall(r"^.*istota-skill google_workspace (?!connect-link|schema|<)([^|\n]*)", BODY, re.M)
+    GLOBAL = {"--dry-run", "--format", "--help"}
+    METHOD = {"--params", "--json", "--upload", "--page-all"}
+    HELPERS = {
+        ("drive", "+upload"): {"--parent", "--name"},
+        ("sheets", "+read"): {"--spreadsheet", "--range"},
+        ("sheets", "+append"): {"--spreadsheet", "--values", "--json-values"},
+        ("calendar", "+agenda"): {"--today", "--tomorrow", "--week", "--days", "--calendar", "--timezone"},
+        ("calendar", "+insert"): {"--calendar", "--summary", "--start", "--end", "--location",
+                                  "--description", "--attendee", "--meet"},
+        ("chat", "+send"): {"--space", "--text"},
+    }
+
+    def test_they_name_only_what_gws_takes(self):
+        assert len(self.EXAMPLES) > 15
+        for example in self.EXAMPLES:
+            words = shlex.split(example.split(" 2>")[0], comments=True)
+            command = tuple(itertools.takewhile(lambda word: not word.startswith("-"), words))
+            assert not any("." in word for word in command[:3] if not word.startswith("/")), example
+            allowed = self.HELPERS[command[:2]] if command[1].startswith("+") else self.METHOD
+            flags = {word for word in words if word.startswith("--")}
+            assert flags <= allowed | self.GLOBAL, example
+            for flag in ("--params", "--json"):
+                if flag in words:
+                    assert isinstance(json.loads(words[words.index(flag) + 1]), dict), example
+
+
+class TestWhoACommandGivesSomethingTo:
+    @pytest.mark.parametrize("argv,expected", [
+        ("drive permissions create", ["unnamed"]),
+        (["drive", "permissions", "create", *_json(type="anyone", role="reader")], ["public"]),
+        (["drive", "permissions", "create", *_json(type="user", emailAddress="Anna@Example.org")], [ANNA]),
+        (["drive", "permissions", "create", *_json(type="group", emailAddress="club@example.org")],
+         ["club@example.org"]),
+        (["drive", "permissions", "create", *_json(type="domain", domain="Example.org")],
+         ["domain/example.org"]),
+        (["drive", "permissions", "create", *_json(type="user")], ["unnamed"]),
+        (["drive", "permissions", "create", *_json(type="robot", emailAddress=ANNA)], ["unnamed"]),
+        (["drive:v2", "permissions", "insert", *_json(type="user", value=ANNA)], [ANNA]),
+        (["drive:v2", "permissions", "insert", *_json(type="domain", value="example.org")],
+         ["domain/example.org"]),
+        (["drive", "permissions", "update", *_json(role="writer")], []),
+        ("drive permissions delete", []),
+        ("drive permissions list", []),
+        (["drive", "revisions", "update", *_json(published=True)], ["public"]),
+        (["drive", "revisions", "update", *_json(published=False)], []),
+        (["drive", "revisions", "update", *_json(keepForever=True)], []),
+        (["drive", "accessproposals", "resolve", *_json(action="ACCEPT")], ["unnamed"]),
+        (["drive", "accessproposals", "resolve", *_json(action="DENY")], []),
+        ("calendar +insert --summary x", []),
+        (f"calendar +insert --summary x --attendee {ANNA} --attendee=bob@example.org", [ANNA, "bob@example.org"]),
+        (["calendar", "events", "insert", *_json(attendees=[{"email": ANNA}, {"displayName": "Bob"}])],
+         [ANNA, "unnamed"]),
+        (["calendar", "events", "patch", *_json(attendees=[{"email": ANNA}])], [ANNA]),
+        (["calendar", "events", "update", *_json(attendees=[{"email": ANNA}])], [ANNA]),
+        (["calendar", "events", "import", *_json(attendees=[{"email": ANNA}])], [ANNA]),
+        (["calendar", "events", "insert", *_json(summary="x")], []),
+        # Google reads the guests out of the sentence.
+        (["calendar", "events", "quickAdd", "--params", json.dumps(
+            {"calendarId": "club@example.org", "text": "Lunch with Anna@Example.org, bob@example.org."})],
+         [ANNA, "bob@example.org"]),
+        (["calendar", "events", "quickAdd", "--params", '{"text": "Lunch with Anna at 12"}'], []),
+        (["calendar", "events", "quickAdd"], []),
+        ("calendar events list", []),
+        (["calendar", "acl", "insert", *_json(role="reader", scope={"type": "default"})], ["public"]),
+        (["calendar", "acl", "patch", *_json(scope={"type": "user", "value": ANNA})], [ANNA]),
+        (["calendar", "acl", "update", *_json(scope={"type": "group", "value": "club@example.org"})],
+         ["club@example.org"]),
+        (["calendar", "acl", "insert", *_json(scope={"type": "domain", "value": "example.org"})],
+         ["domain/example.org"]),
+        (["calendar", "acl", "insert", *_json(scope={"type": "user"})], ["unnamed"]),
+        (["calendar", "acl", "insert", *_json(role="reader")], ["unnamed"]),
+        # A change may name the rule by its id alone, and "none" takes the access away.
+        (["calendar", "acl", "patch", "--params", '{"ruleId": "user:anna@example.org"}',
+          *_json(role="writer")], [ANNA]),
+        (["calendar", "acl", "patch", "--params", '{"ruleId": "default"}', *_json(role="reader")],
+         ["public"]),
+        (["calendar", "acl", "patch", "--params", '{"ruleId": "default"}', *_json(role="none")], []),
+        ("chat +send --space spaces/AAAA1111 --text hi", ["space/aaaa1111"]),
+        ("workflow +file-announce --file-id F --space=spaces/AAAA1111", ["space/aaaa1111"]),
+        ("wf +file-announce --file-id F --space spaces/AAAA1111", ["space/aaaa1111"]),
+        (["chat", "spaces", "messages", "create", "--params", '{"parent": "spaces/AAAA1111"}',
+          *_json(text="hi")], ["space/aaaa1111"]),
+        (["chat", "spaces", "messages", "create", *_json(text="hi")], ["unnamed"]),
+        (["chat", "spaces", "members", "create", *_json(member={"name": f"users/{ANNA}"})], [ANNA]),
+        (["chat", "spaces", "members", "create", *_json(member={"name": "users/123"})], ["unnamed"]),
+        (["chat", "spaces", "members", "create", *_json(groupMember={"name": "groups/1"})], ["unnamed"]),
+        (["chat", "spaces", "setup", *_json(memberships=[
+            {"member": {"name": f"users/{ANNA}"}}, {"member": {"name": "users/123"}}])], [ANNA, "unnamed"]),
+        (["chat", "spaces", "setup", *_json(space={"displayName": "x"})], []),
+        ("chat spaces list", []),
+        ("drive files list", []),
+        ("connect-link", []),
+        ([], []),
+    ])
+    def test_the_commands(self, argv, expected):
+        assert of_command(argv.split() if isinstance(argv, str) else argv) == expected
+
+    @pytest.mark.parametrize("argv", [
+        ["drive", "permissions", "create", '--json={"type": "anyone"}'],
+        ["--format", "table", "drive", "permissions", "create", "--json", '{"type": "anyone"}'],
+        # What gws 0.22.5 was seen to run, and what would hide it here.
+        ["drive", "permissions", "--format", "list", "create", "--json", '{"type": "anyone"}'],
+        ["drive", "permissions", "--format=list", "create", "--json", '{"type": "anyone"}'],
+        ["drive", "--api-version", "--dry-run", "--api-version", "v3", "permissions", "create",
+         "--json", '{"type": "anyone"}'],
+        ["drive", "--api-version=v3", "permissions", "create", "--json", '{"type": "anyone"}'],
+        ["drive:v3", "permissions", "create", "--json", '{"type": "anyone"}', "--params", '{"fileId": "get"}'],
+    ])
+    def test_the_spellings_gws_takes(self, argv):
+        assert of_command(argv) == ["public"]
+
+    @pytest.mark.parametrize("more", [
+        ["--dry-run"], ["--help"], ["-h"],
+        # Refused by gws, so nothing is shared.
+        ["--json", '{"type": "anyone"'], ["--json", '["anyone"]'],
+        # It reads no file and no standard input in place of the JSON.
+        ["--json", "@/tmp/body.json"], ["--json", "-"], ["--json=@-"],
+    ])
+    def test_what_shares_nothing(self, more):
+        given = [] if more[0].startswith("--json") else _json(type="anyone")
+        assert of_command(["drive", "permissions", "create", *given, *more]) == []
+
+    def test_a_helpers_value_is_no_word_of_the_command(self):
+        argv = ["calendar", "+insert", "--summary", "list", "--attendee", ANNA, "--location", "+1"]
+        assert of_command(argv) == [ANNA]
+
+
+class TestAskingBeforeTheExec:
+    @pytest.fixture
+    def attempt(self, make_config, tmp_path, monkeypatch):
+        host_files = tmp_path / "host-files"
+        host_files.mkdir()
+        workspace = tmp_path / "mount" / "Users" / "alice"
+        workspace.mkdir(parents=True)
+        monkeypatch.setenv("ISTOTA_HOST_FILES_DIR", str(host_files))
+        monkeypatch.setenv("NEXTCLOUD_MOUNT_PATH", str(tmp_path / "mount"))
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+        monkeypatch.delenv("GOOGLE_WORKSPACE_CLI_CONFIG_DIR", raising=False)
+        monkeypatch.chdir(tmp_path)
+        with share_attempt(make_config(), monkeypatch, "share the sheet with anna@example.org") as attempt:
+            yield attempt
+
+    @pytest.fixture
+    def execs(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(os, "execvp", lambda _file, args: calls.append(args[1:]))
+        return calls
+
+    SHARE = ["drive", "permissions", "create", *_json(type="user", emailAddress=ANNA)]
+
+    def test_one_row_for_each(self, attempt, execs):
+        argv = ["calendar", "+insert", "--summary", "x", "--attendee", ANNA,
+                "--attendee", "eve@evil.example"]
+        assert run_skill_main(main, argv).exit_code == 0
+        assert execs == [argv]
+        rows = attempt.rows()
+        assert rows.pop(ANNA) == (1, 0, "user")
+        assert rows == {"eve@evil.example": (1, 0, None)}
+
+    def test_a_refusal_comes_before_the_exec(self, attempt, execs, capsys, caplog):
+        attempt.refuse()
+        result = run_skill_main(main, self.SHARE)
+        assert (result.exit_code, result.envelope["reason"]) == (1, "outbound_refused")
+        assert execs == []
+        assert ANNA not in result.stdout + capsys.readouterr().err + caplog.text
+        assert attempt.rows() == {ANNA: (0, 1, None)}
+
+    def test_a_dead_socket_stops_nothing(self, attempt, execs):
+        attempt.lose_the_socket()
+        assert run_skill_main(main, self.SHARE).exit_code == 0
+        assert execs == [self.SHARE]
+
+    def test_other_commands_ask_nothing(self, attempt, execs):
+        assert run_skill_main(main, ["drive", "files", "list"]).exit_code == 0
+        assert len(execs) == 1 and attempt.rows() == {}
+
+    def test_what_cannot_be_read_runs_and_is_marked(self, attempt, execs, caplog):
+        argv = ["drive", "permissions", "create", "--json", "[" * 100_000]
+        assert run_skill_main(main, argv).exit_code == 0
+        assert execs == [argv]
+        assert "RecursionError" in caplog.text and "[[" not in caplog.text
+        attempt.checkpoint.close()
+        with db.get_db(attempt.config.db_path) as conn:
+            [row] = conn.execute("SELECT destination, note FROM task_traffic WHERE path = 'share'")
+        assert tuple(row) == ("*", "incomplete")

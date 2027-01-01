@@ -224,6 +224,27 @@ def gates_of(execution_trace: str | None) -> list[dict]:
             if isinstance(e, dict) and e.get("type") == GATE_TRACE_TYPE]
 
 
+def approved_action(task: db.Task) -> str | None:
+    """The action a person said yes to in this task, as far as they can have read it, or
+    None.
+
+    The daemon keeps it on the task's last gate entry, where the sandbox cannot write it.
+    It is what a phone prompt shows, without the word that the cut went through: a name
+    past the cut, or the first half of one, is not what that person agreed to.
+    """
+    if not task.confirmed_at:
+        return None
+    # An earlier question's yes leaves `confirmed_at` set while a later one is open.
+    asked = gates_of(task.execution_trace)
+    if not asked or asked[-1].get("outcome") != "approved":
+        return None
+    action = declared_action(task)
+    if action is None:
+        return None
+    shown = phone_action(action)
+    return shown if shown == action else shown.rpartition(" ")[0] or None
+
+
 def card_parts(text: str, *, action: str | None, preview: bool) -> dict[str, str]:
     """What of ``text`` belongs in the approval card, or ``{}`` for all of it.
     A park stores the whole answer, and only its request is a question.

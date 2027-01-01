@@ -105,6 +105,8 @@ A device is a row of `relic_devices`: a browser let in by a `relic_device` link 
 
 **`sharing.make` is the one way to share, and `sharing.take_out` the way to take somebody out from chat.** `make` is `store.share` with a bell row for each person it newly opens for (`audience.newly_reached`). It reads the share as committed, so change nothing about it earlier in the same transaction. `take_out` needs no approval, also from a scheduled job, and closes the rows of those it no longer opens for, which `store.remove_readers` alone does not. Whom the owner may name is asked inside the share's transaction (`audience.options`), and an entry that is already in the share may stay.
 
+**A share from a chat's link is recorded at the outbound checkpoint** (`webui.app._may_share_relic`, sandbox.md), before the write transaction and only when the press will share something. One made in Files is not, since no task prepared it.
+
 **What a link from chat proposes** is `sharing.proposed`, asked by the page and again by the press. The link's `readers` are `[kind, name]` pairs, and without the field it proposes the public link. They are added to the audience there is at the press. Those who can no longer be given access are left out. With none left the answer is `nobody`, which keeps the link and never falls back to the public one. **The page opens without signing in**, so it has no picker, and names only those the link names and those who have access now. Whoever holds the link reads these names.
 
 - **A frozen share is listed, searched and announced by its own title** (`Share.title`, `routes.listed_share`), and dated in search by when it was first shared. The live title or date would tell its readers of a version they were not given.

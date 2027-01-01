@@ -52,6 +52,7 @@ from .common import (  # noqa: F401 (MAX_LIMIT, limit_arg, total_header re-expor
     live_clause,
     lookup,
     lookup_hint,
+    reaches_readers,
     read_text_file,
     total_header,
 )
@@ -735,8 +736,9 @@ def cmd_create(args) -> dict:
         hint = lookup(ctx, "list", "--type", args.type, "--search", args.title,
                       "--status", "any")
     try:
-        item, _ = ctx.client.request("POST", route, json=payload, base=ctx.base,
-                                     idempotent=False)
+        item, _ = ctx.client.request(
+            "POST", route, json=payload, base=ctx.base, idempotent=False,
+            public=reaches_readers(payload.get("status", "draft")))
         post_id = _post_id(item, "create")
     except WordPressError as exc:
         lookup_hint(exc, hint)
@@ -776,8 +778,9 @@ def cmd_update(args) -> dict:
     gate(args, ctx, actions)
     report, created_terms = _prepare_write(ctx, args, payload, ids, missing)
     try:
-        item, _ = ctx.client.request("POST", f"{route}/{args.id}", json=payload,
-                                     base=ctx.base, idempotent=True)
+        item, _ = ctx.client.request(
+            "POST", f"{route}/{args.id}", json=payload, base=ctx.base, idempotent=True,
+            public=reaches_readers(status_new or status_now))
     except WordPressError as exc:
         _write_failed(exc, report, created_terms)
         raise

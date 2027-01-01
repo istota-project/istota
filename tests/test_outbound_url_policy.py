@@ -87,6 +87,7 @@ class TestWhatIsJudged:
         (Outgoing("browser", DROP, text="typed"), False),
         (Outgoing("browser", DROP, url="https://drop.example/", redirect=True), False),
         (Outgoing("shell", DROP), False), (Outgoing("mail", "ann@drop.example"), False),
+        (Outgoing("share", "ann@drop.example", names=(CANARY,)), False),
     ])
     def test_which_sends_have_an_address(self, out, judged):
         assert is_judged(out) is judged
@@ -105,6 +106,7 @@ class TestWhatIsJudged:
             Outgoing("web_fetch", DROP, url=given),
             Outgoing("web_fetch", DROP, url=f"{given}&n=1", redirect=True),
             Outgoing("browser", DROP, text=CANARY), Outgoing("shell", DROP),
+            Outgoing("share", f"{CODED}@{DROP}", names=(CANARY,)),
         ):
             assert checkpoint.ask(out) == Verdict(True), out
 

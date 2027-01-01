@@ -77,16 +77,18 @@ def is_error(payload: Any) -> bool:
 
 
 def _with_refusal(payload: Any) -> Any:
-    """An error envelope that names the outbound checkpoint's refusal, if there was one.
+    """An error envelope that names the outbound checkpoint's refusal, if there was one,
+    of a host or of somebody to share with.
 
     A refused lookup reaches the command as a failed connection, and a command words
     that in its own way: "could not be reached" would have the model try again.
     """
     if not is_error(payload):
         return payload
-    from istota.outbound import lookups
+    from istota.outbound import lookups, recipients
 
-    return {**payload, "reason": "outbound_refused"} if lookups.refused() else payload
+    refused = lookups.refused() or recipients.was_refused()
+    return {**payload, "reason": "outbound_refused"} if refused else payload
 
 
 def status_exit_code(payload: Any) -> int:

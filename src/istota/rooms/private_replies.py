@@ -2431,11 +2431,24 @@ def _withdrawn(config, request_id: str) -> bool:
     return row is not None and row["error_code"] == "owner_stop"
 
 
+def _may_post(config, row) -> bool:
+    from istota.outbound import recipients
+    from istota.outbound.checkpoint import may_share
+
+    room_token = json.loads(row["destination"] or "{}").get("room_token") or ""
+    return may_share(
+        config, [recipients.named("room", room_token)],
+        task_id=row["origin_task_id"], user_id=row["requester_user_id"])
+
+
 async def deliver_request(config, row) -> None:
     """Deliver one queued whisper or `room_post`, or recover a stale claim."""
 
     fresh = row["state"] == "queued"
     try:
+        # Before the claim, which writes the message into the room.
+        if fresh and row["kind"] == "room_post" and not await asyncio.to_thread(_may_post, config, row):
+            raise RequestError("outbound_refused")
         claim = await asyncio.to_thread(_claim, config, row["id"], fresh)
     except RequestError as exc:
         await asyncio.to_thread(_finish, config, row["id"], str(exc))

@@ -109,6 +109,7 @@ FAILURES_IN_HOLD = [
     (Outgoing("browser", SITE, text="typed"), Verdict(True)),
     (Outgoing("shell", SITE), Verdict(True)), (Outgoing("skill", SITE), Verdict(True)),
     (Outgoing("mail", "evelyn@news.example"), Verdict(True)),
+    (Outgoing("share", "user/evelyn", names=("Evelyn",)), Verdict(True)),
 ]
 
 
@@ -143,6 +144,7 @@ class TestAskAndDone:
         ("shell", "2001:db8::1", 8443, "[2001:db8::1]:8443"),
         ("mail", "Evelyn@News.Example", 443, "evelyn@news.example"),
         ("mail", "evelyn@news.example", 587, "evelyn@news.example"),
+        ("share", "User/Evelyn", 8443, "user/evelyn"),
     ])
     def test_how_a_destination_is_written(self, config, task, path, destination, port, stored):
         checkpoint = Checkpoint(config, task)
@@ -444,6 +446,7 @@ class TestTheSocket:
         (b'{"op": "ask", "path": "shell", "destination": 5}\n', ["shell"]),
         (b'{"op": "ask", "path": "shell", "destination": "news.example", "port": true}\n', ["shell"]),
         (b'{"op": "ask", "path": "shell", "destination": "news.example", "extra": 1}\n', ["shell"]),
+        (b'{"op": "ask", "path": "share", "destination": "public", "names": [5]}\n', ["share"]),
         (b'{"op": "done", "path": "shell", "destination": "news.example", "bytes_sent": -1}\n', ["shell"]),
         (b'{"op": "done", "path": "shell", "destination": "news.example", "bytes_sent": 1e400}\n', ["shell"]),
         pytest.param(b"x" * (outbound.MAX_LINE_BYTES + 1), [], id="too-long"),
@@ -481,7 +484,7 @@ class TestAClientWithoutAnAnswer:
 
     @pytest.mark.parametrize("hold_seconds,out,wait", [
         (25.0, Outgoing("web_fetch", SITE, url=ADDRESS), 25), (25.0, Outgoing("browser", SITE, text="x"), 2),
-        (25.0, Outgoing("skill", SITE), 2), (0.0, Outgoing("web_fetch", SITE, url=ADDRESS), 2),
+        (25.0, Outgoing("skill", SITE), 2), (25.0, Outgoing("share", "public"), 2), (0.0, Outgoing("web_fetch", SITE, url=ADDRESS), 2),
     ])
     def test_how_long_it_waits(self, monkeypatch, hold_seconds, out, wait):
         waits = []
