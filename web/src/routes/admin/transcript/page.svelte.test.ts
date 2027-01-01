@@ -76,6 +76,11 @@ describe('what it shows', () => {
     ]);
     render(Page);
     expect(await screen.findByText('Sent to a site nobody asked for')).toBeInTheDocument();
+    // To the minute in the details, to the second beside an entry.
+    expect(screen.getByText('Finished').nextElementSibling).toHaveTextContent(
+      /^Oct 10, 2026, \d{1,2}:\d{2}\s[AP]M$/,
+    );
+    expect(await under('Model')).toHaveTextContent(/:\d{2}:05/);
     expect(screen.getByText('drop.example:8443')).toBeInTheDocument();
     expect(screen.getByText('Dave')).toBeInTheDocument();
     expect(screen.getByText('Sum up the page.')).toBeInTheDocument();
@@ -162,6 +167,7 @@ describe('what it shows', () => {
   it('says what stands in the place of a text', async () => {
     answers([
       entry({ kind: 'call', tool: 'Bash', text: '', private: true }),
+      entry({ kind: 'result', tool: 'Bash', text: '', private: true }),
       entry({ kind: 'summary', text: '', private: true }),
       entry({ kind: 'result', tool: 'Read', text: '' }),
       entry({ kind: 'cut', text: '', left_out: 2048 }),
@@ -172,7 +178,10 @@ describe('what it shows', () => {
     expect(await under('Summary')).toHaveTextContent(
       'Not shown. It can repeat what only Dave may read.',
     );
+    expect(await under('Result: Bash')).toHaveTextContent('Only Dave may read this.');
+    // Said of the one that is, and of no text that is kept back.
     expect(await under('Result: Read')).toHaveTextContent('Empty');
+    expect(screen.getAllByText('Empty')).toHaveLength(1);
     expect(await under('Left out')).toHaveTextContent('2 KB are not in this transcript.');
     expect(await under('Unreadable')).toHaveTextContent('1 line could not be read.');
   });
@@ -267,6 +276,9 @@ describe('with nothing to show', () => {
     api.getTrafficTranscript.mockRejectedValue(refused(404));
     render(Page);
     expect(await screen.findByText('This transcript is not here')).toBeInTheDocument();
+    expect(
+      screen.getByText('It may have been deleted, or it belongs to a group you are not in.'),
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.getByRole('link', { name: /Network access/ })).toBeInTheDocument();
   });

@@ -10,6 +10,7 @@
     type TranscriptKind,
   } from '$lib/api';
   import {
+    WHEN,
     counted,
     findingDestination,
     nameInText,
@@ -184,8 +185,7 @@
     <Card>
       {#if gone}
         <EmptyState title="This transcript is not here">
-          It is deleted when its finding is marked as expected, and otherwise after 90 days unless
-          the install says otherwise. That of a group's room is shown to the group's members only.
+          It may have been deleted, or it belongs to a group you are not in.
         </EmptyState>
       {:else}
         <EmptyState title="No transcript chosen">
@@ -228,7 +228,9 @@
               {#if view.task.completed_at}
                 <div>
                   <dt>Finished</dt>
-                  <dd><Timestamp value={view.task.completed_at} format="datetime" /></dd>
+                  <dd>
+                    <Timestamp value={view.task.completed_at} format="datetime" options={WHEN} />
+                  </dd>
                 </div>
               {/if}
             </dl>

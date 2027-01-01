@@ -4,7 +4,7 @@
   import { untrack } from 'svelte';
   import { AuthError, getAdminTask, type AdminTask } from '$lib/api';
   import { readRun, type TaskRun, type TaskStep } from '$lib/admin/taskSteps';
-  import { taskLog } from '$lib/admin/traffic';
+  import { WHEN, taskLog } from '$lib/admin/traffic';
   import { renderUntrustedMarkdown } from '$lib/markdown';
   import { getCurrentUser } from '$lib/userContext';
   import {
@@ -138,9 +138,8 @@
     <Card>
       {#if gone}
         <EmptyState title="This task is not here">
-          A finished task is deleted after a while: after 7 days, or 90 while a finding keeps it,
-          unless the install says otherwise. What it sent stays under Network access. The task of a
-          group's room is shown to the group's members only.
+          It may have been deleted, or it belongs to a group you are not in. What it sent stays
+          under Network access.
         </EmptyState>
       {:else}
         <EmptyState title="No task chosen">
@@ -174,12 +173,14 @@
               </div>
               <div>
                 <dt>Created</dt>
-                <dd><Timestamp value={task.created_at} format="datetime" empty="—" /></dd>
+                <dd>
+                  <Timestamp value={task.created_at} format="datetime" options={WHEN} empty="—" />
+                </dd>
               </div>
               {#if task.completed_at}
                 <div>
                   <dt>Finished</dt>
-                  <dd><Timestamp value={task.completed_at} format="datetime" /></dd>
+                  <dd><Timestamp value={task.completed_at} format="datetime" options={WHEN} /></dd>
                 </div>
               {/if}
               {#if run.seconds}

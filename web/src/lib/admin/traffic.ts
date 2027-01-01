@@ -10,6 +10,7 @@ import type {
   TrafficRow,
 } from '$lib/api';
 import { formatBytes } from '$lib/format';
+import type { DateFormatOptions } from '@minot/ui/dateFormat';
 
 export const DEFAULT_FILTERS: TrafficFilters = {
   days: '7',
@@ -18,6 +19,9 @@ export const DEFAULT_FILTERS: TrafficFilters = {
   named_by: '',
   group: 'destination',
 };
+
+/** To the minute: the seconds of a finding or a task say nothing, and made the line wrap. */
+export const WHEN: DateFormatOptions = { dateStyle: 'medium', timeStyle: 'short' };
 
 /** A size nobody could count is a dash. */
 export const size = (bytes: number | null) => (bytes === null ? '—' : formatBytes(bytes));

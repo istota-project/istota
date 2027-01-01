@@ -10,6 +10,7 @@
     type TrafficState,
   } from '$lib/api';
   import {
+    WHEN,
     evidenceOf,
     findingDestination,
     happenedAgain,
@@ -37,7 +38,6 @@
     type KebabItem,
   } from '@minot/ui';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
-  import type { DateFormatOptions } from '@minot/ui/dateFormat';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
 
   interface Props {
@@ -83,9 +83,6 @@
       closed: 'Marked as expected',
     },
   };
-
-  /** To the minute: the seconds of a finding say nothing, and made the line wrap. */
-  const WHEN: DateFormatOptions = { dateStyle: 'medium', timeStyle: 'short' };
 
   const identity = getCurrentUser();
 
