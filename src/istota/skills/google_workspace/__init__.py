@@ -123,7 +123,9 @@ def _attached_values(token: str) -> list[tuple[str, str, str]]:
       argparse, Click, pflag and cobra all accept. Whether gws does is
       unverified — it is not in this tree — which is the reason to scan it
       rather than the reason not to.
-    - `@/abs/path`, the response-file convention. Also unverified for gws, and
+    - `@/abs/path`, the response-file convention. gws 0.22.5 was seen to refuse
+      `@file` and `-` as `--json` and `--params`: it parses the value itself as
+      JSON and reads no file and no stdin. Its other flags are unverified, and
       this codebase has its own precedent in the `--paste @PATH` form ISSUE-447
       removed from `health`.
 

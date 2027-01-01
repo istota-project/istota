@@ -12,6 +12,7 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+from istota.lib.addresses import addresses_in_text
 from istota.outbound.recipients import PUBLIC, UNNAMED, address, named
 
 from . import _HELP, _gws_words
@@ -21,7 +22,8 @@ CHECKED_WITH = "0.22.5"
 
 
 class _Unreadable(ValueError):
-    """A JSON argument that gws refuses too, so nothing is shared."""
+    """A JSON argument that gws refuses too, so nothing is shared. That holds for
+    ``@file`` and ``-`` as well, which it was seen to parse as JSON."""
 
 
 def of_command(argv: list[str]) -> list[str]:
@@ -144,6 +146,11 @@ def _calendar_event(argv: list[str]) -> list[str]:
     return [_address(guest.get("email")) for guest in guests]
 
 
+def _calendar_sentence(argv: list[str]) -> list[str]:
+    """`quickAdd` takes an event in a sentence, and Google reads the guests out of it."""
+    return [address(guest) for guest in addresses_in_text(_text(_object(argv, "--params").get("text")))]
+
+
 def _calendar_rule(argv: list[str]) -> list[str]:
     body = _object(argv, "--json")
     if body.get("role") == "none":
@@ -189,6 +196,7 @@ _SHARES: dict[tuple[str, ...], Callable[[list[str]], list[str]]] = {
     ("calendar", "events", "patch"): _calendar_event,
     ("calendar", "events", "update"): _calendar_event,
     ("calendar", "events", "import"): _calendar_event,
+    ("calendar", "events", "quickAdd"): _calendar_sentence,
     ("calendar", "acl", "insert"): _calendar_rule,
     ("calendar", "acl", "patch"): _calendar_rule,
     ("calendar", "acl", "update"): _calendar_rule,

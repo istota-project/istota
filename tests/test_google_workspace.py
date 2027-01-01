@@ -968,6 +968,12 @@ class TestWhoACommandGivesSomethingTo:
         (["calendar", "events", "update", *_json(attendees=[{"email": ANNA}])], [ANNA]),
         (["calendar", "events", "import", *_json(attendees=[{"email": ANNA}])], [ANNA]),
         (["calendar", "events", "insert", *_json(summary="x")], []),
+        # Google reads the guests out of the sentence.
+        (["calendar", "events", "quickAdd", "--params", json.dumps(
+            {"calendarId": "club@example.org", "text": "Lunch with Anna@Example.org, bob@example.org."})],
+         [ANNA, "bob@example.org"]),
+        (["calendar", "events", "quickAdd", "--params", '{"text": "Lunch with Anna at 12"}'], []),
+        (["calendar", "events", "quickAdd"], []),
         ("calendar events list", []),
         (["calendar", "acl", "insert", *_json(role="reader", scope={"type": "default"})], ["public"]),
         (["calendar", "acl", "patch", *_json(scope={"type": "user", "value": ANNA})], [ANNA]),
@@ -1021,9 +1027,11 @@ class TestWhoACommandGivesSomethingTo:
         ["--dry-run"], ["--help"], ["-h"],
         # Refused by gws, so nothing is shared.
         ["--json", '{"type": "anyone"'], ["--json", '["anyone"]'],
+        # It reads no file and no standard input in place of the JSON.
+        ["--json", "@/tmp/body.json"], ["--json", "-"], ["--json=@-"],
     ])
     def test_what_shares_nothing(self, more):
-        given = [] if "--json" in more else _json(type="anyone")
+        given = [] if more[0].startswith("--json") else _json(type="anyone")
         assert of_command(["drive", "permissions", "create", *given, *more]) == []
 
     def test_a_helpers_value_is_no_word_of_the_command(self):
