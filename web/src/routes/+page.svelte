@@ -294,6 +294,7 @@
   .feature-count {
     display: flex;
     flex: none;
+    margin-left: auto;
   }
   /* Smaller on a phone, where the longest title and `99+` share half the row. */
   @media (max-width: 640px) {
