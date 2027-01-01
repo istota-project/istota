@@ -4,7 +4,7 @@ sidebar_label: Upgrade from an old release
 
 # How to upgrade from an old release
 
-This guide shows you how to finish an update that an ordinary `istota-stack update` cannot finish on its own. Each section says how to tell whether it applies. Most installs need none of them.
+This guide shows you how to finish an update that an ordinary `istota-stack update` cannot finish on its own. Each section says how to tell whether it applies. Most installs need only a few of them.
 
 Update first, as in [how to update Istota](update.md). From a release older than 0.55.0 an ordinary update is refused, because the release key has changed since. [Go through 0.55.0](verify-and-rotate-the-release-key.md#follow-the-projects-rotation) then. `config.toml` is yours, and no release rewrites it, so a renamed setting stays under its old name until you change it.
 
@@ -110,6 +110,66 @@ Older releases transcribed recordings with Whisper. Istota now uses [another mod
 3. Take `WHISPER_MAX_MODEL` out of your environment, if you set it. It does nothing any more, and `[transcription] model` is the setting that chooses the model.
 4. Wait for the download after the first start, 1.4 GB for the default model. Recordings are not transcribed until it is there.
 5. Delete the old Whisper files: `sudo istota local-models prune` lists them, and `--yes` deletes them.
+
+## If `[developer]` has Git tokens
+
+Applies if `config.toml` or a credential file holds the GitLab or GitHub token that the bot used for everyone. Each user has [Git accounts of their own](../connect/connect-a-git-account.md) under Settings > Connections. The first start with such a token copies it, with the user name, default owner and reviewer beside it, to every admin and every user in `[devbox] forge_users` who has no account for that forge.
+
+1. If `gitlab_url` or `github_url` is an `http://` address, give the server https and set the new address before you update. A token for plain http is not copied, and no task can use it.
+2. After the update, check what was copied:
+
+   ```bash
+   sudo istota doctor --only developer.forge_accounts
+   ```
+
+3. When it says that a token was copied, remove it and the [settings beside it](../../reference/configuration/integrations.md#retired-account-settings). `gitlab_reviewer_id` can go in any case, since nothing reads it.
+
+Users who are not admins need [the permission `develop`](manage-users.md#let-the-bot-write-code-for-a-user) before the bot writes code for them.
+
+## If the bot mails other people
+
+Answers to mail that the bot sends to somebody else go to an address made from the bot's, such as `istota+alice@example.com`, unless the bot has a domain of its own. Write to such an address from outside. If the mail bounces, turn on plus addresses at [the mail server](../connect/set-up-the-bot-mailbox.md#before-you-start), or the answers bounce too.
+
+If an account [answers people it does not know](../chat/let-istota-answer-people-you-dont-know.md), set [`authserv_id`](../connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours) under `[email]`. Without it no stranger gets an answer, and their mail is passed on to the user.
+
+## If newsletters come to the bot's address
+
+Applies to an install with several users. Only admins can read mail to the bot's address that belongs to nobody, so such a newsletter is missing from shared blocks, group briefings and the briefings of other users. [Set an address for newsletters](../connect/set-up-the-bot-mailbox.md#set-an-address-for-newsletters) and subscribe with that one. In a job that runs the `email` skill, `--scope shared` reads the new address. The bot's own address is `--scope bot`, for admins only.
+
+## If ntfy or Karakeep is on a private address
+
+Nothing is sent to such a server until you allow it. This prints the line to add under `[private_hosts]` in `config.toml`:
+
+```bash
+sudo istota doctor --only services.user_addresses
+```
+
+## If a proxy of your own is in front
+
+- If it sets `Content-Security-Policy` or `Referrer-Policy`, take that out.
+- Keep `/r/` and `/istota/relics/` out of its access log. Those addresses open [relics](../chat/make-a-small-app.md).
+
+[How to set up ingress and TLS](set-up-ingress-and-tls.md#behind-a-reverse-proxy) has the whole list.
+
+Without a proxy too: if you raised `max_upload_mb` or `max_attachment_mb` above 100, raise [nginx's limit and the memory of the web container](../../reference/stack.md#connection-limits) with it. A folder named `r` in `SITE_DIR` cannot be reached, so rename it.
+
+## If your own scripts or jobs call Istota
+
+- `istota task` needs `-u USER`, with a user that exists.
+- What `browse`, `feeds` and `bookmarks` print of a page, a post or a bookmark stands between two lines that mark it as written by somebody else. A script that reads such a field has to drop its first and last line.
+- A `HEARTBEAT.md` check and a task from `TASKS.md` get [no stored credential](../../reference/credentials.md#access). Use a scheduled job for work that needs one.
+- A task that takes more than 2.5 GB of memory is killed, and its `/tmp` holds 512 MB. [`task_memory_max_mb`, `task_swap_max_mb` and `task_tmp_max_mb`](../../reference/configuration/scheduler.md#per-task-cgroups) change that.
+- If tasks build JavaScript projects outside a devbox, [check that the image has Node.js](run-devboxes.md#build-javascript-projects-without-a-devbox).
+
+## If you removed users before
+
+Applies if you want to give a removed user's ID to somebody else. Older releases left some data under it. Run `sudo istota user remove --name USER` once more first. It archives what it finds. When nothing was left, it says so and exits 1.
+
+## If you installed on a Mac from the command line
+
+Lima has to be 2.3 or later. Run `brew upgrade lima` before the update, and `istota-stack stop` and then `istota-stack start` once after it. The Mac app brings its own.
+
+Istota opens at `http://127.0.0.1:<port>/`. If it connects Google accounts, add `http://127.0.0.1:<port>/istota/google/callback` to the OAuth client at Google. The Mac app needs this too.
 
 ## If the database should give back its space
 

@@ -44,7 +44,7 @@ A `.toml` file with a real credential in it is refused. Use the `.kdbx`, or type
 
 ## If the file does not open
 
-- **"Another backup is being opened; try again shortly"**: one file is opened at a time in the whole install.
+- **"Another file is being opened; try again shortly"**: one file is opened at a time in the whole install.
 - **"Opening the backup took too long"**: opening is limited to 30 seconds.
 - **The format version "is not one this version of Istota can restore"**: restore on the release that made the backup, or a later one.
 - **No more tries**: an admin has ten restore previews and submissions in ten minutes, wrong passwords included. Wait, and try again.

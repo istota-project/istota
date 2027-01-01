@@ -26,7 +26,7 @@ An update keeps the config, the credentials, the databases and everyone's files.
 
 If the update stops during the build, the running stack stays as it was. If the message says a tag's signature does not match, do not work around it with `--unsigned`: the release is not signed by the key this machine trusts. See [how to verify and rotate the release key](verify-and-rotate-the-release-key.md).
 
-If you come from an old release, read [how to upgrade from an old release](upgrade-from-an-old-release.md) first for the changes that need a step of yours.
+Some releases need a step of yours. Before you update, look through the headings of [how to upgrade from an old release](upgrade-from-an-old-release.md), which covers the newest releases too.
 
 ## On a Mac from the command line
 

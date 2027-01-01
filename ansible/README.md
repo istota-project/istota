@@ -28,7 +28,7 @@ The VM must already be bootstrapped from a verified release: `host/cloud-init.ya
 A minimal `host_vars` file for a proxied VM:
 
 ```yaml
-istota_release: v0.45.0
+istota_release: v0.60.0
 istota_ingress: proxied
 istota_domain: istota.example.com
 istota_upstream_proxy: 192.0.2.10

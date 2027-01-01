@@ -118,10 +118,10 @@ The bot can work on Git repositories for an admin, and for each user you give th
 From the machine:
 
 ```bash
-istota user ensure --name bob --grant develop
+sudo istota user ensure --name bob --grant develop
 ```
 
-The user's tasks then get a folder of repositories on the server's disk, the package registries for npm and Rust, and the `developer` and `code_review` skills. They get nothing else that an admin has.
+The user's tasks then get a folder of repositories on the server's disk, the package registries for npm and Rust, and the `developer`, `gitea` and `code_review` skills. They get nothing else that an admin has.
 
 Tell the user to [connect a Git account](../connect/connect-a-git-account.md). Until then the bot reads only public repositories for them, and pushes nothing.
 
