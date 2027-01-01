@@ -71,6 +71,10 @@ If the choice is locked with "An admin account always answers for itself", [take
 
 If nothing arrives, look at how the mail is addressed: its To or Cc has to name the account's address at Istota, unless the bot has a domain of its own.
 
+## Use one account for several public addresses
+
+Several addresses, such as one for each product, can forward to the same account. A forward normally keeps the public address in To or Cc, where the bot sees it. Say in the account's `USER.md` what each address is for. A mail that had the address only in Bcc does not show it.
+
 ## Tell the people what they can do
 
 - They answer the sender through the bot: "tell them Friday is fine", written in the chat that has the note. The bot writes the mail and sends it at once, and the sent text appears in the chat. If it is not clear which mail they mean, the bot asks.

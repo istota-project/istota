@@ -306,6 +306,17 @@ class TestTheEmailRoomCard:
                        ALICE):
             assert absent not in card
 
+    def test_a_mail_to_the_hosts_address_at_the_bot_does_not_contradict_its_to_line(
+        self, config, db_path,
+    ):
+        """Its To names the host, so the card speaks of their own mailbox."""
+        (task_id,) = _poll(config, sender=ALICE, to=("bot+carol@test.com",),
+                           message_id="<s1@ext.example>", body="Are you open on Friday?")
+        assert _task(db_path, task_id).host_absent
+        card = self._card(config, db_path, task_id)
+        assert "'carol' is not on this message with an address of their own mailbox." in card
+        assert "was not on this message" not in card
+
     def test_the_hosts_own_turn_is_theirs_and_has_no_pass_on(self, config, db_path):
         _start_thread(config)
         (task_id,) = _poll(config, sender=HOST_ADDR, to=(BOT,), cc=(ALICE, BOB),

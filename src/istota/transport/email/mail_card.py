@@ -6,6 +6,8 @@
 every cap and shape the build writes, since the column is JSON nothing else
 validates, and it lives here so a field added or a cap changed on one side
 cannot be silently dropped or re-cut on the other (ISSUE-642).
+`prompt_recipient_lines` names the same people, under the same caps, in the
+prompt of the task that answers the mail.
 
 A leaf apart from `inbound`, because `threads` reads the column and `inbound`
 imports `threads`.
@@ -14,7 +16,10 @@ imports `threads`.
 from __future__ import annotations
 
 import json
+import re
 from email.utils import parseaddr
+
+from istota.mail.support import flatten_prompt_header
 
 #: Addresses kept per list, and attachments per mail.
 MAIL_META_LIST_CAP = 50
@@ -48,6 +53,51 @@ def _meta_people(entries: object, names: dict) -> list[dict]:
         if len(people) == MAIL_META_LIST_CAP:
             break
     return people
+
+
+#: Characters of one prompt line: the caps above alone allow more than a whole body.
+PROMPT_LINE_CAP = 8000
+#: What an unquoted display name may not hold (RFC 5322 specials, less the dot).
+_NAME_SPECIALS = re.compile(r'[()<>\[\]:;@\\,"]')
+
+
+def _prompt_person(person: dict) -> str:
+    name = flatten_prompt_header(person["name"])
+    address = flatten_prompt_header(person["address"])
+    if not name:
+        return address
+    if _NAME_SPECIALS.search(name):
+        # Quoted, or a name with a comma and an address in it reads as one more person.
+        name = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return f"{name} <{address}>"
+
+
+def prompt_recipient_lines(email) -> str:
+    """The `To:` and `Cc:` lines of a mail's `<email_metadata>`, each ending in a
+    line break, and none for a header that names nobody.
+
+    For the model to read only: routing, trust and the reply's recipients are
+    decided from the parsed mail.
+    """
+    names = getattr(email, "display_names", None) or {}
+    lines = ""
+    for header, entries in (("To", email.to), ("Cc", email.cc)):
+        shown: list[str] = []
+        room = PROMPT_LINE_CAP
+        for person in _meta_people(entries, names):
+            text = _prompt_person(person)
+            room -= len(text) + 2
+            if room < 0:
+                break
+            shown.append(text)
+        if not shown:
+            continue
+        line = f"{header}: " + ", ".join(shown)
+        left_out = sum(1 for e in entries if _meta_person(e, names)) - len(shown)
+        if left_out:
+            line += f" (and {left_out} more, not shown)"
+        lines += line + "\n"
+    return lines
 
 
 def _attachment(item: object, path: object) -> dict | None:

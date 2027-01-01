@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The bot sees whom a mail was sent to.** When it answers a mail, it now knows the addresses in To and Cc. It can tell which public address a mail was for when several forward to one account, and it knows who else gets its reply. See docs/how-to/operate/run-a-mailbox-nobody-reads.md.
 - **Money transactions open on all years.** The page used to open on the current year, so in a new year it was empty until something was booked. You can still select one year. Reports open on the current year as before, and the year you select there or under Transactions no longer changes the other.
 - **Unread counts on the dashboard.** The Chat, Briefings and Feeds cards show how many items are unread, if "Show unread counts in navigation" is on under Settings > Preferences.
 - **Notifications are easier to read.** The text of every notification under the bell now has its paragraphs, lists, quotes and other formatting. Before, many of them were one block of plain text. Long notes and answers are kept whole, and a text that is cut ends with "…".
