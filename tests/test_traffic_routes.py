@@ -14,6 +14,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from istota import db
+from istota.config import OutboundConfig
 from istota.outbound import evidence, report, store
 from istota.outbound.paths import NOT_COVERED, PATHS
 from istota.outbound.rules import Hit
@@ -119,7 +120,8 @@ class TestTheRows:
     async def test_a_fresh_install(self, carol):  # noqa: F811
         view = await _read(carol)
         assert (view["findings"], view["rows"], view["truncated"], view["users"]) == ([], [], False, [])
-        assert view["url_checks"] == {"count": 0, "composed": 0, "would_stop": 0, "checks": {}}
+        assert view["url_checks"] == {
+            "count": 0, "composed": 0, "would_stop": 0, "held": 0, "stopped": 0, "cleared": 0, "checks": {}}
         paths = view["paths"]
         assert [path["key"] for path in paths["covered"]] == list(PATHS)
         assert {path["last_seen"] for path in paths["covered"]} == {None}
@@ -150,6 +152,11 @@ class TestTheRows:
         assert (await _read(carol))["notify"] is True
         config.traffic.notify = False
         assert (await _read(carol))["notify"] is False
+
+    async def test_it_says_what_becomes_of_an_address_that_fails_a_check(self, carol, config):  # noqa: F811
+        assert (await _read(carol))["mode"] == {"url_checks": "record", "classifier": False}
+        config.security.outbound = OutboundConfig(url_checks="hold", url_classifier=True)
+        assert (await _read(carol))["mode"] == {"url_checks": "hold", "classifier": True}
 
     async def test_a_size_nobody_counted_is_null(self, carol, record):  # noqa: F811
         record(1, "skill", "calendar.example")
@@ -241,13 +248,15 @@ class TestTheRows:
         assert [entry["task_id"] for entry in row["entries"]] == list(range(12, 2, -1))
 
     async def test_the_url_checks_add_up_the_two_paths_that_have_urls(self, carol, record):  # noqa: F811
-        record(1, "web_fetch", "a.example", count=5, composed=2, would_stop=1,
+        record(1, "web_fetch", "a.example", count=5, composed=2, would_stop=1, cleared=1,
                checks={"encoded": 1, "long_query": 1})
-        record(2, "browser", "a.example", count=2, would_stop=2, checks={"encoded": 2})
+        record(2, "browser", "a.example", count=2, would_stop=2, held=1, stopped=1, refusals=2,
+               checks={"encoded": 2})
         record(3, "shell", "a.example", count=9)
         view = await _read(carol)
         assert view["url_checks"] == {
-            "count": 7, "composed": 2, "would_stop": 3, "checks": {"encoded": 3, "long_query": 1}}
+            "count": 7, "composed": 2, "would_stop": 3, "held": 1, "stopped": 1, "cleared": 1,
+            "checks": {"encoded": 3, "long_query": 1}}
         assert view["rows"][0]["checks"] == {"encoded": 3, "long_query": 1}
         assert (await _read(carol, path="shell"))["url_checks"]["count"] == 0
 

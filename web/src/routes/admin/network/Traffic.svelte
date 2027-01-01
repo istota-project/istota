@@ -11,6 +11,8 @@
     DEFAULT_FILTERS,
     NAMED_BY,
     URL_CHECKS,
+    aboutTraffic,
+    holdsAddresses,
     pathLabel,
     startedBy,
     taskPage,
@@ -136,6 +138,10 @@
     ...(shown?.view.paths.covered ?? []).map((path) => ({ value: path.key, label: path.label })),
   ]);
 
+  /** Every address that was checked, opened or not. */
+  const checkedIn = ({ count, held, stopped }: Traffic['url_checks']) =>
+    count + (held ?? 0) + (stopped ?? 0);
+
   type Covered = Traffic['paths']['covered'][number];
   type NotCovered = Traffic['paths']['not_covered'][number];
   type Gap = Traffic['paths']['incomplete'][number];
@@ -223,10 +229,8 @@
   <header>
     <h2 class="title-page" id="traffic-title">Traffic</h2>
     <p class="description">
-      What tasks sent out. Nothing is blocked.
-      {#if shown}{shown.view.notify
-          ? 'Admins are notified of findings.'
-          : 'Nobody is notified.'}{/if}
+      What tasks sent out.
+      {#if shown}{aboutTraffic(shown.view)}{/if}
     </p>
   </header>
 
@@ -313,13 +317,36 @@
           fresh={!view.users.length}
         />
 
+        {@const checked = checkedIn(view.url_checks)}
         <Card title="URL checks">
-          {#if view.url_checks.count}
-            {@const { count, composed, would_stop, checks } = view.url_checks}
+          {#snippet status()}
+            {#if holdsAddresses(view)}
+              <Badge
+                size="sm"
+                variant="info"
+                title="A flagged address waits for the user, or is refused when nobody is there"
+                >Held</Badge
+              >
+            {:else}
+              <Badge size="sm" variant="neutral" title="A flagged address is opened all the same"
+                >Only counted</Badge
+              >
+            {/if}
+          {/snippet}
+          {#if checked}
+            {@const { count, composed, would_stop, held, stopped, cleared, checks } =
+              view.url_checks}
             <div class="card-grid tiles">
               <StatTile label="Fetches" value={count.toLocaleString()} />
               <StatTile label="By the model" value={composed.toLocaleString()} />
               <StatTile label="Flagged" value={would_stop.toLocaleString()} />
+              {#if holdsAddresses(view) || held || stopped}
+                <StatTile label="Asked" value={(held ?? 0).toLocaleString()} />
+                <StatTile label="Refused" value={(stopped ?? 0).toLocaleString()} />
+              {/if}
+              {#if (holdsAddresses(view) && view.mode?.classifier) || cleared}
+                <StatTile label="Cleared" value={(cleared ?? 0).toLocaleString()} />
+              {/if}
             </div>
             <ul class="divided-list">
               {#each URL_CHECKS as check (check.key)}
@@ -329,12 +356,12 @@
                   <Meter
                     class="share"
                     value={failed}
-                    max={count}
-                    label="{check.label}, share of all fetches"
+                    max={checked}
+                    label="{check.label}, share of all addresses"
                   />
                   <span class="num"
                     >{failed.toLocaleString()}
-                    <span class="muted">of {count.toLocaleString()}</span></span
+                    <span class="muted">of {checked.toLocaleString()}</span></span
                   >
                 </li>
               {/each}

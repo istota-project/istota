@@ -37,7 +37,7 @@
   const hasFacts = (row: TrafficRow) =>
     !!(row.refusals || row.other_keys || kindsOf(row) || failedChecks(row).length);
 
-  const FLAGGED = 'Contacts that failed at least one URL check';
+  const FLAGGED = 'Web addresses that failed at least one URL check';
 
   /** The columns of both tables, so that a row in a detail stands under the one it belongs to. */
   const COLUMNS = {
