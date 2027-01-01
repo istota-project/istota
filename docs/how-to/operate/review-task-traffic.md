@@ -59,6 +59,18 @@ Coverage, at the end of the page, lists what is recorded, when that last happene
 
 If a line under Recorded says "None yet" though tasks have used it, look for `outbound_checkpoint_unavailable` in Admin > Logs.
 
+## Try another limit
+
+If most findings turn out to be expected, a limit may be too low. Before you propose another one, see what it would have found here. You need some weeks of findings that admins have marked, since those are what the result is compared with. On the server:
+
+```bash
+sudo istota traffic try-limits --limit web_fetch=512
+```
+
+Read "Problems it would miss" first. A limit that misses a real one is too high, however many expected ones it drops. "New ones it would raise" is the price of a lower limit.
+
+The command changes nothing. The limits are part of the release, and no setting changes them. [Its reference](../../reference/cli/istota.md#the-record-of-traffic) has the other values to try, and what the record cannot answer.
+
 ## Turn the notifications off
 
 Set `notify` to `false` under [`[traffic]`](../../reference/configuration/scheduler.md#traffic). The findings are still listed, and the page then says "Nobody is notified." To keep the line under the bell and leave out only your own push to the iPhone app, turn off "Network access findings" in Settings > Notifications.

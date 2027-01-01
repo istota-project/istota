@@ -183,6 +183,7 @@ The senders keep their own transport, since a proxy for all of it would see a ho
 | `store.py` | The two tables: write, close, open a problem again, prune |
 | `evidence.py` | The transcripts that findings keep: copy, size limits, delete |
 | `transcript.py` | Reading one of them, in both formats, and what another admin may see of it |
+| `trial.py` | Other limits for the rules, run over the stored rows and compared with the findings. `istota traffic try-limits` prints it |
 | `report.py` | What the admin page reads, grouped in SQL |
 | `paths.py` | The paths, what each can count, and what is not covered. The page is drawn from it |
 | `lookups.py` | The audit hook that asks for skill commands |
@@ -205,6 +206,8 @@ Where each path asks:
 The checkpoint keeps everything in memory and writes once, in `close()`, after the proxies have stopped. A daemon that is killed loses the rows of the attempts that were running. **No log line names a destination**, because a host name can carry data by itself.
 
 **Telling the admins.** `store.add_hit` returns what it raised: a new finding, or one closed as real that it opened again. `Checkpoint._find` hands those to `notifications/resolvers/traffic_finding.tell` in the same transaction, which writes the rows and leaves the pushes to the daemon, since `for_finished_task` also runs in the web process. An open finding with a `closed_at` is a problem that happened again; a manual reopen clears the field. Whatever closes or deletes a finding has to call `traffic_finding.close`, because the badge counts rows without asking a resolver. A notification that fails costs the notification alone.
+
+**Trying a limit.** The rules take their limits as a parameter, `rules.LIMITS` by default, so `trial.py` runs the real ones. It tries the rules in `TRIED_RULES` and names every other one in `rules.RULES` or in a stored finding. A new rule goes into `RULES`, and a new path needs nothing but its entry in `UNASKED_LIMITS`.
 
 **Keeping the transcript.** When a rule hit, `Checkpoint.close` calls `evidence.keep` after the transaction. By then the brain has returned, so its files are complete:
 

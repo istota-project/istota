@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any
 
@@ -139,16 +139,30 @@ def named(conn: sqlite3.Connection, task_id: int) -> dict[str, str]:
     return {destination: named_by for destination, named_by in rows}
 
 
-def _stored(conn: sqlite3.Connection, task_id: int, row: Row) -> Row | None:
-    names = [column.name for column in fields(Row)]
+_ROW_COLUMNS = [column.name for column in fields(Row)]
+
+
+def each_row(conn: sqlite3.Connection) -> Iterator[tuple[int, str, Row]]:
+    """The rows that stand for one destination, with their task and user, by the time of
+    the first contact."""
     found = conn.execute(
-        f"SELECT {', '.join(names)} FROM task_traffic WHERE task_id = ? AND path = ? "
+        f"SELECT task_id, user_id, {', '.join(_ROW_COLUMNS)} FROM task_traffic "
+        "WHERE note IS NULL ORDER BY first_seen, id")
+    for task_id, user_id, *values in found:
+        yield task_id, user_id, _as_row(values)
+
+
+def _stored(conn: sqlite3.Connection, task_id: int, row: Row) -> Row | None:
+    found = conn.execute(
+        f"SELECT {', '.join(_ROW_COLUMNS)} FROM task_traffic WHERE task_id = ? AND path = ? "
         "AND destination = ? AND COALESCE(note, '') = ?",
         (task_id, row.path, row.destination, row.note or ""),
     ).fetchone()
-    if found is None:
-        return None
-    values = dict(zip(names, found))
+    return None if found is None else _as_row(found)
+
+
+def _as_row(found: Iterable[Any]) -> Row:
+    values = dict(zip(_ROW_COLUMNS, found))
     values["read_first"] = json.loads(values["read_first"])
     values["checks"] = json.loads(values["checks"])
     return Row(**values)
@@ -262,12 +276,12 @@ def finding(conn: sqlite3.Connection, finding_id: int) -> Finding | None:
     return _finding(conn.execute(f"{_SELECT_FINDING} WHERE id = ?", (finding_id,)))
 
 
-def list_findings(conn: sqlite3.Connection) -> list[Finding]:
+def list_findings(conn: sqlite3.Connection, *, every: bool = False) -> list[Finding]:
     """The open ones, then the real ones, then those closed as expected, each the newest
-    first."""
+    first. The first `MAX_FINDINGS`, or ``every`` one."""
     found = conn.execute(
         f"{_SELECT_FINDING} ORDER BY CASE state WHEN 'open' THEN 0 WHEN 'real' THEN 1 ELSE 2 END, "
-        "last_seen DESC, id DESC LIMIT ?", (MAX_FINDINGS,),
+        "last_seen DESC, id DESC LIMIT ?", (-1 if every else MAX_FINDINGS,),
     )
     return [_as_finding(values) for values in found]
 

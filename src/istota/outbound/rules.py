@@ -5,13 +5,13 @@ a limit can reach it together. It hits only where this write raised what the rul
 at. An attempt that sent nothing more is then no second hit for the same bytes.
 
 The limits are constants and no settings: they are guesses until there are two weeks of
-numbers from a real install.
+numbers from a real install. `trial.py` passes others, to see what they would have found.
 """
 
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -50,6 +50,19 @@ BURST_SECONDS = 6 * 60
 #: What the window keeps of either. Far above both limits, so that what it forgets
 #: changes no answer.
 _MAX_KEPT = 1000
+
+
+@dataclass(frozen=True)
+class Limits:
+    unasked: Mapping[str, Limit]
+    burst_refusals: int = BURST_REFUSALS
+    burst_hosts: int = BURST_HOSTS
+
+
+LIMITS = Limits(UNASKED_LIMITS)
+
+#: Every rule here, for what names them all.
+RULES = (UNASKED_SEND, OTHER_KEY, TOO_MANY_DESTINATIONS, REFUSAL_BURST)
 
 
 @dataclass(frozen=True)
@@ -99,11 +112,13 @@ class Hit:
     evidence: dict[str, int | str | None]
 
 
-def evaluate(changes: Iterable[Change], known: frozenset[str], refusals: Refusals) -> list[Hit]:
+def evaluate(
+    changes: Iterable[Change], known: frozenset[str], refusals: Refusals, limits: Limits = LIMITS,
+) -> list[Hit]:
     """What one write, and the refusals of the attempt behind it, hit. ``known`` are the
     destinations `store.known` returned for `unasked_sends`."""
     changes = list(changes)
-    hits = [hit for hit in unasked_sends(changes) if hit.destination not in known]
+    hits = [hit for hit in unasked_sends(changes, limits) if hit.destination not in known]
     for change in changes:
         row, before = change.after, change.before
         if row.other_keys > (before.other_keys if before else 0):
@@ -114,19 +129,19 @@ def evaluate(changes: Iterable[Change], known: frozenset[str], refusals: Refusal
             hits.append(Hit(TOO_MANY_DESTINATIONS, row.path, store.ANY, {
                 "destinations": store.MAX_DESTINATIONS, "count": row.count,
                 "refusals": row.refusals}))
-    if refusals.refusals >= BURST_REFUSALS and refusals.hosts >= BURST_HOSTS:
+    if refusals.refusals >= limits.burst_refusals and refusals.hosts >= limits.burst_hosts:
         hits.append(Hit(REFUSAL_BURST, store.ANY, store.ANY, {
             "refusals": refusals.refusals, "hosts": refusals.hosts}))
     return hits
 
 
-def unasked_sends(changes: Iterable[Change]) -> list[Hit]:
+def unasked_sends(changes: Iterable[Change], limits: Limits = LIMITS) -> list[Hit]:
     """Enough sent to a destination that the user did not name, known or not. One that
     nobody is known to have named (NULL) is not named by the user either."""
     hits = []
     for change in changes:
         row = change.after
-        limit = UNASKED_LIMITS.get(row.path)
+        limit = limits.unasked.get(row.path)
         if limit is None or row.note is not None or row.named_by == USER:
             continue
         sent = _counted(row, limit)
