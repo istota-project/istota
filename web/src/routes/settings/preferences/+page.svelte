@@ -176,7 +176,7 @@
         label="Show unread counts in navigation"
         checkbox
         badge={managedBadge(profile, 'show_nav_unread_badges')}
-        hint="Show unread counts beside Chat, Briefings and Feeds."
+        hint="Show unread counts beside Chat, Briefings and Feeds, on the dashboard too."
       >
         <Checkbox
           bind:checked={profile.show_nav_unread_badges}

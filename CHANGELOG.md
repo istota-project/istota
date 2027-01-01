@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Unread counts on the dashboard.** The Chat, Briefings and Feeds cards show how many items are unread, if "Show unread counts in navigation" is on under Settings > Preferences.
 - **Notifications are easier to read.** The text of every notification under the bell now has its paragraphs, lists, quotes and other formatting. Before, many of them were one block of plain text. Long notes and answers are kept whole, and a text that is cut ends with "…".
 - **Quiet jobs post where you told them to.** A scheduled job that stays quiet unless there is something to act on now sends its answer to every place its `target` names: web chat, email, ntfy, SMS and WhatsApp as well as Talk. Until now it posted in Talk or nowhere, so a job that names another place stops posting in Talk. One with no `target` still posts in its room's Talk, where a question it ends on now waits for your answer, and `target = "none"` now means nowhere.
 - **Clearer choices for outgoing mail.** The setting under Settings > Email now says when Istota asks you: "Approve all outgoing mail", the strictest one, is "Ask me before every mail", and "Don't approve outgoing mail" is "Never ask me". What you chose stays as it was.

@@ -30,7 +30,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 
 | Address | Page | For |
 |---|---|---|
-| `/` | Dashboard, with a card for each area you can use | Everyone |
+| `/` | Dashboard, with a card for each area you can use, and unread counts if you turn them on in Preferences | Everyone |
 | `/chat` | [Web chat](web-chat.md) | Everyone |
 | `/files` | [Files](files/workspace.md#the-files-page) | Everyone with files |
 | `/notes/new` | [New note](files/workspace.md#quick-notes) | Everyone |
