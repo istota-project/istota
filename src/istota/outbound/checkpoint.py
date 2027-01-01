@@ -30,6 +30,7 @@ from istota import db
 from istota.outbound import client, evidence, origin, recipients, rules, store, url_checks
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox.net_guard import is_own_host, resolved_name
 from istota.sandbox.unix_server import UnixSocketServer
 from istota.webui.origin import own_hosts
@@ -92,13 +93,14 @@ class Checkpoint:
     on every way out. ``finished`` is for a send after the attempt: what its tools read
     is gone by then, so a destination nobody is known to have named stays not known.
     ``hold_seconds`` is `url_policy.hold_seconds`, for the senders: above 0, an address
-    without a verdict is refused.
+    without a verdict is refused. ``site_rules`` are the sites an admin blocked for this
+    task, which are refused whatever becomes of the record.
     """
 
     def __init__(
         self, config: Config, task: db.Task, *,
         socket_path: Path | None = None, policy: Policy = allow_all, hold_seconds: float = 0.0,
-        finished: bool = False,
+        finished: bool = False, site_rules: SiteRules = SiteRules(),
         clock: Callable[[], float] = time.monotonic,
     ):
         self.config = config
@@ -106,6 +108,7 @@ class Checkpoint:
         self.socket_path = socket_path
         self.policy = policy
         self.hold_seconds = hold_seconds
+        self.site_rules = site_rules
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str, str | None], store.Row] = {}
         # Whose transcripts a hit keeps. None is the newest attempt that left any.
@@ -143,6 +146,10 @@ class Checkpoint:
             self._warn("socket", exc)
 
     def ask(self, out: Outgoing) -> Verdict:
+        # Not under the `try` below: there a failure is a yes.
+        if self._is_blocked(out):
+            self._count_blocked(out)
+            return Verdict(False, client.BLOCKED)
         try:
             _listed(out.path)
             if out.path == "skill" and is_own_host(out.destination, own_hosts(self.config)):
@@ -181,12 +188,39 @@ class Checkpoint:
             self._failed(out.path, exc)
             return client.on_failure(out, hold=self.hold_seconds > 0)
 
+    def _is_blocked(self, out: Outgoing) -> bool:
+        """Whether an admin blocked the site, or there are blocks and nobody can say."""
+        if not self.site_rules.blocked or out.path not in client.BLOCKABLE_PATHS:
+            return False
+        try:
+            if out.path == "skill" and is_own_host(out.destination, own_hosts(self.config)):
+                return False
+            # A sender cuts a longer one off, and its end is what a block is compared with.
+            return (len(out.destination) >= client.MAX_DESTINATION_CHARS
+                    or self.site_rules.blocks(out.destination))
+        except Exception as exc:  # noqa: BLE001 - what was not compared is not opened
+            self._warn(out.path, exc)
+            return True
+
+    def _count_blocked(self, out: Outgoing) -> None:
+        try:
+            with self._lock:
+                row = self._row(out.path, _written(out.path, out.destination, out.port))
+                row.refusals += 1
+                row.blocked += 1
+                self._refusals.add(_host(out.path, out.destination), self._clock())
+        except Exception as exc:  # noqa: BLE001 - it is blocked all the same
+            self._failed(out.path, exc)
+
     def done(
         self, path: str, destination: str, *, port: int = 443,
         bytes_sent: int | None = None, bytes_received: int | None = None,
         refused: bool = False, other_key: bool = False,
         given_urls: Iterable[str] = (), given_text: str = "",
+        blocked: bool = False, unlisted: bool = False,
     ) -> None:
+        """``blocked`` and ``unlisted`` say why the proxy ``refused``: an admin's block, or
+        its own list."""
         try:
             _listed(path)
             with self._lock:
@@ -197,6 +231,8 @@ class Checkpoint:
                     row.bytes_received = (row.bytes_received or 0) + bytes_received
                 if refused:
                     row.refusals += 1
+                    row.blocked += blocked
+                    row.unlisted += unlisted
                     self._refusals.add(_host(path, destination), self._clock())
                 row.other_keys += other_key
             if given_urls or given_text:

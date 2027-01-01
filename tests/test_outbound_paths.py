@@ -27,6 +27,7 @@ from istota.outbound import lookups
 from istota.outbound.checkpoint import Checkpoint
 from istota.outbound.client import SOCKET_VAR, Verdict
 from istota.outbound.paths import NOT_COVERED, PATHS
+from istota.rooms.site_rules import SiteRules
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "istota"
 
@@ -653,6 +654,15 @@ class TestSkillCommands:
         rows = self._rows(
             config, checkpoint, "count", "bytes_sent", "bytes_received", "refusals", "named_by")
         assert rows == {f"keep.example:{port}": (1, None, None, 0, None)}
+
+    def test_a_blocked_site_is_refused_to_a_command(self, config, checkpoint, site):
+        port, paths = site
+        checkpoint.site_rules = SiteRules(blocked=frozenset({"keep.example"}))
+        ran = self._bookmarks(port, checkpoint=checkpoint)
+        assert (ran.returncode, json.loads(ran.stdout)["status"]) == (1, "error")
+        assert paths == []
+        rows = self._rows(config, checkpoint, "count", "refusals", "blocked")
+        assert rows == {f"keep.example:{port}": (0, 1, 1)}
 
     def test_a_refusal_comes_before_the_lookup(self, config, checkpoint, site):
         port, paths = site

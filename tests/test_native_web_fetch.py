@@ -27,6 +27,7 @@ from istota import db
 from istota.outbound import client as outbound_client
 from istota.outbound.checkpoint import Checkpoint
 from istota.outbound.client import Outgoing, Verdict
+from istota.rooms.site_rules import SiteRules
 from istota.session.tools import (
     ToolEnv,
     WebFetchPolicy,
@@ -1231,6 +1232,18 @@ class TestTheCheckpoint:
         with db.get_db(config.db_path) as conn:
             return {row["destination"]: tuple(row[column] for column in columns)
                     for row in conn.execute("SELECT * FROM task_traffic")}
+
+    @pytest.mark.parametrize("brain", BRAINS)
+    def test_a_redirect_to_a_blocked_site_is_not_followed(
+        self, config, checkpoint, wire, tmp_path, brain,
+    ):
+        checkpoint.site_rules = SiteRules(blocked=frozenset({"b.example"}))
+        is_error, text = self._fetch(
+            brain, "https://a.example/?to=https://b.example/x", checkpoint, tmp_path)
+        assert is_error and text.startswith("outbound_blocked: ")
+        assert wire == [("lookup", "a.example"), ("request", "a.example")]
+        assert self._rows(config, checkpoint, "count", "refusals", "blocked") == {
+            "a.example": (1, 0, 0), "b.example": (0, 1, 1)}
 
     @pytest.mark.parametrize("brain", BRAINS)
     def test_a_refusal_leaves_nothing(self, config, checkpoint, wire, tmp_path, brain):

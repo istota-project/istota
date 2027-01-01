@@ -76,6 +76,7 @@ HELD = "held"            # its user is asked
 STOPPED = "stopped"      # nobody can be asked
 UNCHECKED = "unchecked"  # there was no verdict
 CLEARED = "cleared"      # the classifier saw nothing wrong with it
+BLOCKED = "blocked"      # an admin blocked the site, whatever the address
 
 #: What a tool says by reason. Neither the address nor the check is in it: a task that was
 #: talked into this would learn how to get past the check.
@@ -89,6 +90,8 @@ _NOT_OPENED = {
              "private, and there is nobody to ask. Do not retry or rewrite it.",
     UNCHECKED: "outbound_refused: this address could not be checked, so it was not opened. "
                "Do not retry.",
+    BLOCKED: "outbound_blocked: an administrator blocked this site. Do not retry, and do not "
+             "look for another way to it.",
 }
 
 
@@ -103,6 +106,8 @@ USER_NAME_REFUSED = (
     "outbound_refused: an address with a user name or a password in it is not opened. Do not retry.")
 
 URL_PATHS = ("web_fetch", "browser")
+#: The paths that lead to a site, which an admin can block. Mail and shares go to people.
+BLOCKABLE_PATHS = ("shell", "broker", *URL_PATHS, "skill")
 
 
 def is_judged(out: Outgoing) -> bool:
