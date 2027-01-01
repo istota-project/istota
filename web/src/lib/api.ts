@@ -9696,6 +9696,8 @@ export type TrafficRule =
   | 'refusal_burst'
   | 'stopped_url'
   | 'review';
+/** The largest first. The server sorts, since a page has only some of the rows. */
+export type TrafficSort = 'last' | 'flagged' | 'count' | 'sent' | 'received';
 /** An empty filter filters nothing. */
 export interface TrafficFilters {
   days: '1' | '7' | '30' | '90';
@@ -9703,6 +9705,7 @@ export interface TrafficFilters {
   path: string;
   named_by: '' | TrafficNamedBy;
   group: TrafficGroup;
+  sort: TrafficSort;
 }
 export interface TrafficFinding {
   id: number;
@@ -9820,7 +9823,17 @@ export interface TrafficRow extends TrafficCounts {
   entries: TrafficEntry[];
   entries_total: number;
 }
-export interface Traffic {
+/** Some of the rows, and where the others are. */
+export interface TrafficPage {
+  rows: TrafficRow[];
+  /** All of them, on every page. */
+  total: number;
+  /** The `offset` of the page after this one, null at the end. */
+  next: number | null;
+  /** Given back for the next page, so that what is sent meanwhile does not move the rows. */
+  upto: number;
+}
+export interface Traffic extends TrafficPage {
   /** What becomes of a web address that fails a check. An older server does not say, and
    *  only counts. */
   mode?: { url_checks: 'record' | 'hold'; classifier: boolean };
@@ -9835,8 +9848,6 @@ export interface Traffic {
   /** The newest first, at most 12, and there can be some with `review` off. */
   reviews: TrafficReview[];
   users: NetworkPerson[];
-  rows: TrafficRow[];
-  truncated: boolean;
   url_checks: {
     /** Addresses that were opened. */
     count: number;
@@ -9876,10 +9887,21 @@ export class TrafficConflictError extends Error {
     this.name = 'TrafficConflictError';
   }
 }
-export function getAdminTraffic(filters: TrafficFilters): Promise<Traffic> {
+function trafficQuery(filters: TrafficFilters, page: Record<string, number>): URLSearchParams {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries(filters)) if (value) query.set(name, value);
-  return apiFetch(`/admin/traffic?${query}`, undefined, LOAD_TIMEOUT_MS);
+  for (const [name, value] of Object.entries(page)) query.set(name, String(value));
+  return query;
+}
+/** Everything in the section, with the first `limit` rows. */
+export function getAdminTraffic(filters: TrafficFilters, limit: number): Promise<Traffic> {
+  return apiFetch(`/admin/traffic?${trafficQuery(filters, { limit })}`, undefined, LOAD_TIMEOUT_MS);
+}
+export function getAdminTrafficRows(
+  filters: TrafficFilters,
+  page: { offset: number; limit: number; upto: number },
+): Promise<TrafficPage> {
+  return apiFetch(`/admin/traffic/rows?${trafficQuery(filters, page)}`, undefined, LOAD_TIMEOUT_MS);
 }
 export type TranscriptKind =
   'model' | 'thinking' | 'call' | 'result' | 'summary' | 'note' | 'steer' | 'cut' | 'unreadable';

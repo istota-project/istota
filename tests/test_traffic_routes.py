@@ -87,7 +87,7 @@ def _destinations(view):
 class TestWhoMayCallWhat:
     def test_these_are_all_the_routes(self):
         assert {(method, route.path) for route in traffic_routes.router.routes for method in route.methods} == {
-            ("GET", "/admin/traffic"), ("POST", "/admin/traffic/findings/{finding_id}"),
+            ("GET", "/admin/traffic"), ("GET", "/admin/traffic/rows"), ("POST", "/admin/traffic/findings/{finding_id}"),
             ("GET", "/admin/traffic/findings/{finding_id}/transcript")}
 
     @pytest.mark.parametrize("who,status", [("alice", 403), (None, 401)])
@@ -96,7 +96,10 @@ class TestWhoMayCallWhat:
         finding_id = find()
         http = await sign_in(who) if who else AsyncClient(
             transport=ASGITransport(app=app), base_url="https://example.com")
-        for response in (await http.get(TRAFFIC), await _set(http, finding_id, "expected")):
+        for response in (
+            await http.get(TRAFFIC), await http.get(f"{TRAFFIC}/rows"),
+            await _set(http, finding_id, "expected"),
+        ):
             assert response.status_code == status
             assert DROP not in response.text
         assert _stored(config, finding_id).state == "open"
@@ -119,7 +122,8 @@ class TestWhoMayCallWhat:
 class TestTheRows:
     async def test_a_fresh_install(self, carol):  # noqa: F811
         view = await _read(carol)
-        assert (view["findings"], view["rows"], view["truncated"], view["users"]) == ([], [], False, [])
+        assert (view["findings"], view["rows"], view["users"]) == ([], [], [])
+        assert (view["total"], view["next"], view["upto"]) == (0, None, 0)
         assert view["url_checks"] == {
             "count": 0, "composed": 0, "would_stop": 0, "held": 0, "stopped": 0, "cleared": 0, "checks": {}}
         paths = view["paths"]
@@ -219,12 +223,14 @@ class TestTheRows:
 
     @pytest.mark.parametrize("name,value", [
         ("days", "2"), ("days", "canary"), ("days", "-1"), ("path", "canary"), ("named_by", "canary"),
-        ("group", "canary"), ("group", ""),
+        ("group", "canary"), ("group", ""), ("sort", "canary"), ("sort", ""),
+        ("limit", "0"), ("limit", "501"), ("limit", "canary"), ("offset", "-1"), ("upto", "canary"),
     ])
     async def test_a_filter_there_is_not(self, carol, name, value):  # noqa: F811
-        response = await carol.get(TRAFFIC, params={name: value})
-        assert (response.status_code, response.json()["field"]) == (400, name)
-        assert "canary" not in response.text
+        for url in (TRAFFIC, f"{TRAFFIC}/rows"):
+            response = await carol.get(url, params={name: value})
+            assert (response.status_code, response.json()["field"]) == (400, name)
+            assert "canary" not in response.text
 
     async def test_a_destination_with_no_row_before_the_period_is_new(self, carol, record):  # noqa: F811
         record(1, "shell", "old.example", days=3)
@@ -242,14 +248,41 @@ class TestTheRows:
         record(6, "shell", "old.example", user="bob", days=0.1)
         assert await new(days="1", user="bob") == {"old.example"}
 
-    async def test_what_is_cut_leaves_the_failed_checks(self, carol, record, monkeypatch):  # noqa: F811
-        monkeypatch.setattr(report, "MAX_ROWS", 2)
-        record(1, "web_fetch", DROP, days=5, would_stop=1)
-        for n in range(3):
+    async def test_the_pages_hold_every_row_once(self, carol, record):  # noqa: F811
+        """Also where a task sends to an old and to a new place between two of them."""
+        for n in range(5):
             record(10 + n, "shell", f"h{n}.example", days=0.5 - n / 10)
-        view = await _read(carol)
-        assert view["truncated"] is True
-        assert _destinations(view) == ["h2.example", DROP]
+        query = {"limit": 2, "user": "alice"}
+        view = await _read(carol, **query)
+        assert (_destinations(view), view["total"]) == (["h4.example", "h3.example"], 5)
+        record(20, "shell", "h0.example", days=0)
+        record(20, "shell", "late.example", days=0)
+        seen = _destinations(view)
+        while view["next"] is not None:
+            response = await carol.get(f"{TRAFFIC}/rows", params={
+                **query, "offset": view["next"], "upto": view["upto"]})
+            assert response.headers["cache-control"] == "no-store"
+            view = response.json()
+            assert set(view) == {"rows", "total", "next", "upto"}
+            seen += _destinations(view)
+        assert seen == [f"h{n}.example" for n in (4, 3, 2, 1, 0)]
+        assert (view["rows"][0]["users"], view["rows"][0]["entries"][0]["user"]) == ([ALICE], ALICE)
+        assert _destinations(await _read(carol, **query)) == ["late.example", "h0.example"]
+
+    @pytest.mark.parametrize("sort,expected", [
+        ("last", ["plain.example", "mail.example", DROP]),
+        ("flagged", [DROP, "plain.example", "mail.example"]),
+        ("count", ["mail.example", "plain.example", DROP]),
+        # Nobody counted what went to the last one.
+        ("sent", ["plain.example", DROP, "mail.example"]),
+        ("received", [DROP, "plain.example", "mail.example"]),
+    ])
+    async def test_it_sorts_all_of_them_and_not_one_page(self, carol, record, sort, expected):  # noqa: F811
+        record(1, "web_fetch", DROP, days=3, would_stop=2, bytes_sent=5, bytes_received=90)
+        record(2, "mail", "mail.example", days=2, count=9)
+        record(3, "shell", "plain.example", days=1, count=3, bytes_sent=70, bytes_received=10)
+        assert _destinations(await _read(carol, sort=sort)) == expected
+        assert _destinations(await _read(carol, sort=sort, limit=1)) == expected[:1]
 
     async def test_a_group_shows_its_newest_rows_and_says_how_many_there_are(self, carol, record):  # noqa: F811
         for n in range(12):

@@ -65,21 +65,20 @@ async def _in_db(config, work):
 @router.get("/admin/traffic")
 async def admin_traffic(request: Request, _admin: dict = Depends(require_admin)):
     config = request_config(request)
-    filters = _filters(request)
-    if isinstance(filters, JSONResponse):
-        return filters
+    filters, page = _filters(request), _page(request)
+    for refused in (filters, page):
+        if isinstance(refused, JSONResponse):
+            return refused
 
     def work(conn):
         view = report.read(
-            conn, filters, retention_days=config.scheduler.traffic_retention_days)
+            conn, filters, retention_days=config.scheduler.traffic_retention_days,
+            limit=page.limit)
         users = sorted(
             (user_label(config, user_id) for user_id in view.pop("users")),
             key=lambda user: user["display_name"].casefold(),
         )
-        for row in view["rows"]:
-            row["users"] = [user_label(config, user_id) for user_id in row["users"]]
-            for item in (row, *row["entries"]):
-                _name(config, item)
+        _name_rows(config, view["rows"])
         for item in view["paths"]["incomplete"]:
             _name(config, item)
         view_of = _finding_views(conn, config)
@@ -98,22 +97,66 @@ async def admin_traffic(request: Request, _admin: dict = Depends(require_admin))
     return result if isinstance(result, JSONResponse) else JSONResponse(result, headers=NO_STORE)
 
 
+@router.get("/admin/traffic/rows")
+async def admin_traffic_rows(request: Request, _admin: dict = Depends(require_admin)):
+    """The next page of the rows: `offset` is the `next` of the one before, and `upto` its own."""
+    config = request_config(request)
+    filters, page = _filters(request), _page(request)
+    for refused in (filters, page):
+        if isinstance(refused, JSONResponse):
+            return refused
+
+    def work(conn):
+        found = report.read_rows(
+            conn, filters, page, retention_days=config.scheduler.traffic_retention_days)
+        _name_rows(config, found["rows"])
+        return found
+
+    result = await _in_db(config, work)
+    return result if isinstance(result, JSONResponse) else JSONResponse(result, headers=NO_STORE)
+
+
+def _page(request: Request) -> report.Page | JSONResponse:
+    """Where in the rows, or a refusal. `offset` and `upto` mean nothing to the first page."""
+    query = request.query_params
+    offset, limit = parse_id(query.get("offset", "0")), parse_id(query.get("limit", str(report.PAGE_ROWS)))
+    upto = parse_id(query["upto"]) if "upto" in query else None
+    for name, valid in (
+        ("offset", offset is not None),
+        ("limit", limit is not None and 1 <= limit <= report.MAX_ROWS),
+        ("upto", upto is not None or "upto" not in query),
+    ):
+        if not valid:
+            return refusal(400, "invalid_page", "There is no such page.", name)
+    return report.Page(offset=offset or 0, limit=limit or report.PAGE_ROWS, upto=upto)
+
+
 def _filters(request: Request) -> report.Filters | JSONResponse:
     """The filters of the query, or a refusal. Read by hand, since a framework validation
     error echoes its input."""
     query = request.query_params
     days, group = query.get("days", DEFAULT_DAYS), query.get("group", report.DESTINATION)
     path, named_by = query.get("path", ""), query.get("named_by", "")
+    sort = query.get("sort", report.NEWEST)
     for name, value, allowed in (
         ("days", days, {str(period) for period in report.PERIODS}),
         ("group", group, set(report.GROUPS)),
         ("path", path, {"", *PATHS}),
         ("named_by", named_by, {"", *report.NAMED_BY}),
+        ("sort", sort, set(report.SORTS)),
     ):
         if value not in allowed:
             return refusal(400, "invalid_filter", "There is no such filter.", name)
     return report.Filters(
-        days=int(days), user=query.get("user", ""), path=path, named_by=named_by, group=group)
+        days=int(days), user=query.get("user", ""), path=path, named_by=named_by, group=group,
+        sort=sort)
+
+
+def _name_rows(config, rows: list[dict]) -> None:
+    for row in rows:
+        row["users"] = [user_label(config, user_id) for user_id in row["users"]]
+        for item in (row, *row["entries"]):
+            _name(config, item)
 
 
 def _name(config, item: dict) -> None:

@@ -29,21 +29,39 @@
     DataTable,
     EmptyState,
     KebabMenu,
+    LoadMore,
     Timestamp,
     type DataTableColumn,
   } from '@minot/ui';
 
   interface Props {
+    /** The pages read so far, of `total` rows. */
     rows: TrafficRow[];
+    total: number;
     group: TrafficGroup;
-    truncated: boolean;
     paths: Traffic['paths'];
     sites: SiteRule[];
     onrule: (draft: SiteRuleDraft) => void;
     /** Nothing was ever recorded, whatever the filters say. */
     fresh: boolean;
+    hasMore: boolean;
+    loadingMore: boolean;
+    moreError: string;
+    onmore: () => void;
   }
-  let { rows, group, truncated, paths, sites, onrule, fresh }: Props = $props();
+  let {
+    rows,
+    total,
+    group,
+    paths,
+    sites,
+    onrule,
+    fresh,
+    hasMore,
+    loadingMore,
+    moreError,
+    onmore,
+  }: Props = $props();
 
   const names = (row: TrafficRow) => row.users.map((user) => user.display_name).join(', ');
   const pathNames = (row: TrafficRow) => row.paths.map((path) => pathLabel(paths, path)).join(', ');
@@ -78,7 +96,6 @@
   };
   type Key = keyof typeof COLUMNS;
   const KEYS = Object.keys(COLUMNS) as Key[];
-  const SORTABLE: Key[] = ['count', 'flagged', 'sent', 'received', 'last'];
 
   const ROW_VALUES: Record<Key, (row: TrafficRow) => string | number | null> = {
     users: names,
@@ -113,7 +130,6 @@
       ...COLUMNS[key],
       key,
       value: ROW_VALUES[key],
-      sortable: SORTABLE.includes(key),
       cardHidden: true,
     })),
     ...(group === 'destination'
@@ -317,28 +333,32 @@
 <div class="rows">
   <Card title={group === 'task' ? 'Tasks' : 'Destinations'}>
     {#snippet status()}
-      {#if rows.length}<span class="caption num">{rows.length.toLocaleString()}</span>{/if}
+      {#if hasMore}
+        <span class="caption num">{rows.length.toLocaleString()} of {total.toLocaleString()}</span>
+      {:else if rows.length}
+        <span class="caption num">{rows.length.toLocaleString()}</span>
+      {/if}
     {/snippet}
-    {#if truncated}
-      <p class="caption">There are more than these. Narrow the filters to see the others.</p>
-    {/if}
     {#if rows.length}
-      <!-- The columns, and which of them can sort, are read once. -->
-      {#key group}
-        <DataTable
-          {columns}
-          {rows}
-          {cell}
-          {detail}
-          rowKey={(row) => row.id}
-          rowLabel={nameOf}
-          label={group === 'task' ? 'Tasks that sent something' : 'Destinations'}
-          toggleOnRow
-          bleed
-          cards
-          onCard
-        />
-      {/key}
+      <DataTable
+        {columns}
+        {rows}
+        {cell}
+        {detail}
+        rowKey={(row) => row.id}
+        rowLabel={nameOf}
+        label={group === 'task' ? 'Tasks that sent something' : 'Destinations'}
+        maxHeight="min(40rem, 70dvh)"
+        toggleOnRow
+        bleed
+        cards
+        onCard
+      />
+      {#if hasMore}
+        <div class="next">
+          <LoadMore onload={onmore} {hasMore} loading={loadingMore} error={moreError || null} />
+        </div>
+      {/if}
     {:else if fresh}
       <EmptyState size="sm">Nothing is recorded yet.</EmptyState>
     {:else}
@@ -351,6 +371,11 @@
   /* Both tables drop a column by the width of this box. */
   .rows {
     container: traffic / inline-size;
+  }
+  /* The pane cuts a row anywhere, so a rule on its edge says where it ends. */
+  .next {
+    margin: calc(-1 * var(--space-3)) calc(-1 * var(--card-pad)) calc(-1 * var(--card-pad));
+    border-top: 1px solid var(--border-subtle);
   }
   .name {
     display: flex;
