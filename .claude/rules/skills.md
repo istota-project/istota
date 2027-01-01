@@ -261,10 +261,11 @@ Feeds and money facades emit `{"status":"error","error":"…"}` via `_output()` 
 
 ## Outbound lookups
 
-A bundled command asks the task's outbound checkpoint (sandbox.md) at each name lookup, through an audit hook `istota/skills/__init__.py` installs, so a new skill needs nothing of its own. A command that also knows the URL, the recipient or typed text goes through the seam that asks for it: `browser.admission.browser_request`, `mail.send.deliver`. Three things to keep:
+A bundled command asks the task's outbound checkpoint (sandbox.md) at each name lookup, through an audit hook `istota/skills/__init__.py` installs, so a new skill needs nothing of its own. A command that also knows the URL, the recipient or typed text goes through the seam that asks for it: `browser.admission.browser_request`, `mail.send.deliver`. **A command that gives somebody something (a share, a post, an invitation, a public page) calls `outbound.recipients.ask` before it does**, since the lookup names only the server. Four things to keep:
 
 - After a refusal, `skills/_cli.py` puts `reason: "outbound_refused"` in every error envelope, over the command's own reason. A command that prints its own envelope has it in the message only.
 - `browse` reports the text and the links of the page it read (`done(given_text=, given_urls=)`). Without that its words come back as a Bash result and count as private.
+- `recipients.ask` raises `OutboundRefused`, whose text names nobody. Let it reach the envelope, where `_cli` adds the reason, and put no recipient in an error or a log line. Where the command's own check refuses the recipient, call `recipients.refused`.
 - A command that connects to an address it resolved itself does it through `net_guard.resolve_host`, whose audit event keeps the address from being a second contact.
 
 A plugin gets no socket (`SkillProxy.plugin_skills`) and is listed as not covered.
@@ -272,7 +273,7 @@ A plugin gets no socket (`SkillProxy.plugin_skills`) and is listed as not covere
 ## How to add a new skill
 
 1. `src/istota/skills/<name>/skill.md`: frontmatter plus body.
-2. Optional CLI: `__init__.py` (`build_parser`, `main` printing JSON) and `__main__.py`, dispatched through `run_skill_cli`.
+2. Optional CLI: `__init__.py` (`build_parser`, `main` printing JSON) and `__main__.py`, dispatched through `run_skill_cli`. Place it in `SKILLS` in `tests/test_outbound_paths.py`. If a command gives something to others, it calls `outbound.recipients.ask` first ("Outbound lookups").
 3. **Env vars only in the manifest** `env:` block; `build_skill_env()` resolves each `EnvSpec`.
 
 e.g. `{"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key","sensitive":true}`.

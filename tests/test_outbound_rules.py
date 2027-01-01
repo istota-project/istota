@@ -45,6 +45,8 @@ class TestAnUnaskedSend:
         ("mail", 1, 1, True), ("mail", 3, None, False),
         ("shell", 1, None, False), ("web_fetch", 1, None, False),
         ("skill", 1, 10**9, False), ("skill", 1, None, False),
+        # Counted in shares: no byte of one is known.
+        ("share", 0, None, False), ("share", 1, None, True),
     ])
     def test_both_sides_of_each_limit(self, path, count, sent, hit):
         found = _evaluate(Change(None, _row(path, count=count, bytes_sent=sent)))

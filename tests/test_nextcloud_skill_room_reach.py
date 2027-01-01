@@ -17,6 +17,8 @@ import pytest
 
 from istota import db
 from istota.skills.nextcloud import main
+from tests.support.share_attempt import share_attempt
+from tests.support.skill_cli import run_skill_main
 
 BOT = "istota"
 
@@ -70,6 +72,17 @@ class FakeTalk:
 
     async def rename_conversation(self, token, name):
         self.writes.append(("rename", token))
+
+    async def share_file(self, token, path):
+        self.writes.append(("share", token))
+        return {"id": 6}
+
+    async def create_conversation(self, name, room_type):
+        self.writes.append(("create", room_type))
+        return {"token": "new1"}
+
+    async def add_participant(self, token, uid, source="users"):
+        self.writes.append(("invite", token))
 
 
 def _run(capsys, argv, talk=None):
@@ -182,6 +195,75 @@ class TestATalkShare:
         out, made = self._share(
             capsys, "--type", "user", "--with", "bob", talk=FakeTalk(fail=True))
         assert out["id"] == 42 and made == [(0, "bob", self.FILE)]
+
+
+class TestWhoReceivesIt:
+    """What is asked at the outbound checkpoint, and what a refusal here tells it."""
+
+    @pytest.fixture
+    def attempt(self, make_config, db_path, monkeypatch):
+        with share_attempt(make_config(db_path=db_path), monkeypatch, "make a group chat") as attempt:
+            yield attempt
+
+    FILE = ["--path", "/Users/alice/a.txt"]
+
+    @pytest.mark.parametrize("argv,rows", [
+        # Who reads it was checked, so a post is always cleared.
+        (["talk", "send", "dm-alice", "hi"], {"room/dm-alice": (1, 0, "user")}),
+        (["talk", "share-file", "dm-alice", *FILE], {"room/dm-alice": (1, 0, "user")}),
+        (["talk", "create", "--name", "x", "--type", "public"], {"public": (1, 0, None)}),
+        (["talk", "create", "--name", "x", "--invite", "alice"], {}),
+        (["talk", "invite", "dm-alice", "alice"], {}),
+        (["talk", "rename", "dm-alice", "--name", "x"], {}),
+    ])
+    def test_what_is_given(self, capsys, attempt, argv, rows):
+        out, code, talk = _run(capsys, argv)
+        assert code == 0, out
+        assert talk.writes
+        assert attempt.rows() == rows
+
+    @pytest.mark.parametrize("argv,rows", [
+        (["talk", "send", "grp", "hi"], {"room/grp": (0, 1, None)}),
+        (["talk", "share-file", "dm-bob", *FILE], {"room/dm-bob": (0, 1, None)}),
+        (["talk", "invite", "dm-alice", "bob"], {"user/bob": (0, 1, None)}),
+        (["talk", "invite", "dm-alice", "family", "--source", "groups"], {"group/family": (0, 1, None)}),
+        (["talk", "invite", "dm-alice", "Eve@evil.example", "--source", "emails"],
+         {"eve@evil.example": (0, 1, None)}),
+        # A group or a mail user may have the caller's own name.
+        (["talk", "invite", "dm-alice", "alice", "--source", "groups"], {"group/alice": (0, 1, None)}),
+        (["talk", "invite", "dm-alice", "alice", "--source", "emails"], {"alice": (0, 1, None)}),
+        (["talk", "create", "--name", "x", "--type", "public", "--invite", "alice", "--invite", "bob"],
+         {"user/bob": (0, 1, None)}),
+    ])
+    def test_who_the_command_itself_refuses(self, capsys, attempt, argv, rows):
+        out, _code, talk = _run(capsys, argv)
+        assert out["reason"] == "shared_room" and talk.writes == []
+        assert attempt.rows() == rows
+
+    def test_a_roster_nobody_could_read_says_nothing_about_who(self, capsys, attempt):
+        out, _code, _talk = _run(capsys, ["talk", "send", "grp", "hi"], talk=FakeTalk(fail=True))
+        assert out["reason"] == "audience_unavailable"
+        assert attempt.rows() == {}
+
+    @pytest.mark.parametrize("argv,hidden", [
+        (["talk", "send", "dm-alice", "hi"], "dm-alice"),
+        (["talk", "share-file", "dm-alice", *FILE], "dm-alice"),
+        (["talk", "create", "--name", "x", "--type", "public"], None),
+    ])
+    def test_a_refusal_writes_nothing(self, capsys, caplog, attempt, argv, hidden):
+        attempt.refuse()
+        talk = FakeTalk()
+        with patch("istota.skills.nextcloud._talk_run",
+                   side_effect=lambda factory: asyncio.run(factory(talk))):
+            result = run_skill_main(main, argv)
+        assert (result.exit_code, result.envelope["reason"]) == (1, "outbound_refused")
+        assert talk.writes == []
+        assert hidden is None or hidden not in result.stdout + capsys.readouterr().err + caplog.text
+
+    def test_a_dead_socket_stops_nothing(self, capsys, attempt):
+        attempt.lose_the_socket()
+        _out, code, talk = _run(capsys, ["talk", "send", "dm-alice", "hi"])
+        assert code == 0 and talk.writes == [("send", "dm-alice")]
 
 
 class TestTheWebdavVerbs:

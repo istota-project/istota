@@ -11,9 +11,10 @@ from istota.relay import requests
 from istota.executor import build_prompt
 from istota.sandbox.skill_proxy import SkillProxy
 from . import test_relay_questions
-from .test_relay_questions import park, approve
+from .test_relay_questions import approve, hold, park
 from .test_relay_answers import event, receive
 from .test_whatsapp_skill import call
+from .support.share_attempt import refuse_released, released
 
 setup = test_relay_questions.setup
 
@@ -59,8 +60,10 @@ def test_skill_approval_question_reply_return_keeps_each_users_context(setup, tm
         body = conn.execute('SELECT service_body FROM whatsapp_skill_requests WHERE id=?',
                             (held['request_id'],)).fetchone()[0]
     approve(setup)
+    assert released(config) == []
     asyncio.run(requests.drain_requests(config))
     asyncio.run(requests.drain_requests(config))
+    assert released(config) == [(ident, 'user/bob', 1, 0, 'user')]
     assert len(sent) == 1 and sent[0].text == body
     assert question in body and 'Alice Example (alice)' in body
     assert f'!relay reply {held["relay_id"]}' in body
@@ -94,3 +97,21 @@ def test_skill_approval_question_reply_return_keeps_each_users_context(setup, tm
         assert question not in composed.system and answer not in composed.system
         own_prompt = build_prompt(db.get_task(conn, ident), [], config, conn=conn)
         assert private_recipient not in own_prompt.user + own_prompt.system
+
+
+def test_a_refused_recipient_is_sent_nothing(setup, monkeypatch, caplog):
+    config, ident, _token, sent = setup
+    refuse_released(monkeypatch)
+    hold(setup)
+    park(setup)
+    approve(setup)
+    asyncio.run(requests.drain_requests(config))
+    asyncio.run(requests.drain_requests(config))
+    assert sent == [] and 'bob' not in caplog.text
+    with db.get_db(config.db_path) as conn:
+        request = conn.execute('SELECT state, error_code FROM whatsapp_skill_requests').fetchone()
+        assert tuple(request) == ('failed', 'outbound_refused')
+        assert conn.execute('SELECT state FROM message_relays').fetchone()[0] == 'failed'
+        assert conn.execute('SELECT count(*) FROM sent_whatsapp').fetchone()[0] == 0
+        assert conn.execute("SELECT 1 FROM notifications WHERE source='message_relay' AND user_id='alice'").fetchone()
+    assert released(config) == [(ident, 'user/bob', 0, 1, None)]

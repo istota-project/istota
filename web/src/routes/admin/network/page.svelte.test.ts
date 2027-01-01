@@ -409,6 +409,52 @@ describe('traffic', () => {
     );
   });
 
+  it('says who received a share, in place of a size', async () => {
+    const share = (id: number, destination: string) =>
+      finding({
+        id,
+        path: 'share',
+        destination,
+        evidence: { named_by: null, count: 2, bytes_sent: null, allowance: 0, limit: 1 },
+      });
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        findings: [share(41, 'public'), share(40, 'eve@desk.example')],
+        rows: [
+          'user/anna',
+          'cloud/bob@cloud.example.net',
+          'topic/garden',
+          'unnamed',
+          'odd/name',
+        ].map((destination, n) => row({ id: 80 + n, paths: ['share'], destination })),
+      }),
+    );
+    render(Page);
+    const table = await destinations();
+    for (const name of [
+      'User anna',
+      'Cloud account bob@cloud.example.net',
+      'ntfy topic garden',
+      'Not named',
+      'odd/name',
+    ])
+      expect(within(table).getByText(name)).toBeInTheDocument();
+    const findings = screen.getByRole('table', { name: 'Findings' });
+    await fireEvent.click(
+      within(findings).getByRole('button', { name: /^Show.* Made public without.*, Public, Dave/ }),
+    );
+    expect(findings).toHaveTextContent(
+      /Named by\s*Not known\s*Times\s*2\s*Limit\s*One share\s*Found/,
+    );
+    await act(/^Actions for Shared without being asked, eve@/, 'Mark as expected');
+    expect(await screen.findByRole('dialog')).toHaveTextContent('does not open a finding');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await act(/^Actions for Made public/, 'Mark as expected');
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      /happens again, a new finding opens\..*Public/,
+    );
+  });
+
   it('closes a finding with a reason, and keeps the expected ones apart', async () => {
     const closed = finding({
       state: 'expected',

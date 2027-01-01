@@ -19,7 +19,7 @@ Two different failures look alike, and telling them apart is the difference betw
 - **No token at all**: the user has never connected their Google account, or disconnected it. Send them a connect link (below) rather than naming a settings page.
 - **Insufficient scope**: they are connected, but did not grant this service, or granted it read-only and the command writes. Google says so explicitly: `insufficientPermissions`, `ACCESS_TOKEN_SCOPE_INSUFFICIENT`, or a 403 mentioning scope. Tell them which service and level the command needs, and that Settings → Google Workspace shows what they granted and lets them change it. A change requires reconnecting: Google has to ask them again.
 
-Read-only is the conservative default on most instances, so **assume nothing about write access**. The write verbs below (`sheets +append`, `drive +upload`, `calendar +insert`, `docs documents create`, `chat spaces.messages create`) all need the read-and-write level for their service. An instance can also decline to offer a service at all, in which case no amount of reconnecting will help and the operator has to enable the API.
+Read-only is the conservative default on most instances, so **assume nothing about write access**. The write verbs below (`sheets +append`, `drive +upload`, `calendar +insert`, `docs documents create`, `chat +send`) all need the read-and-write level for their service. An instance can also decline to offer a service at all, in which case no amount of reconnecting will help and the operator has to enable the API.
 
 ### Connecting from chat
 
@@ -41,26 +41,27 @@ Refusals come back as `{"status": "error", "reason": ...}`:
 
 ## Commands
 
-All commands go through the skill wrapper:
+All commands go through the skill wrapper. A command names a service, a resource and a method as separate words. Ids, filters and every other parameter of a method go into `--params` as one JSON object, and the request body goes into `--json`. There is no flag for a single parameter, so `--fileId`, `--query` and the like are refused. Only the helpers, whose names begin with `+`, have flags of their own.
 
 ```bash
-istota-skill google_workspace drive files list --query "name contains 'report'"
-istota-skill google_workspace drive files get --fileId FILE_ID
-istota-skill google_workspace drive +upload /path/to/file.pdf --parents FOLDER_ID
+istota-skill google_workspace drive files list --params '{"q": "name contains '\''report'\''"}'
+istota-skill google_workspace drive files get --params '{"fileId": "FILE_ID"}'
+istota-skill google_workspace drive +upload /path/to/file.pdf --parent FOLDER_ID
 
 # Sheets
-istota-skill google_workspace sheets spreadsheets create --properties '{"title": "Budget"}'
-istota-skill google_workspace sheets +read --spreadsheetId SHEET_ID --range "Sheet1!A1:D10"
-istota-skill google_workspace sheets +append --spreadsheetId SHEET_ID --range "Sheet1" --values '[["a","b","c"]]'
+istota-skill google_workspace sheets spreadsheets create --json '{"properties": {"title": "Budget"}}'
+istota-skill google_workspace sheets +read --spreadsheet SHEET_ID --range "Sheet1!A1:D10"
+istota-skill google_workspace sheets +append --spreadsheet SHEET_ID --json-values '[["a","b","c"]]'  # the first sheet
+istota-skill google_workspace sheets spreadsheets values append --params '{"spreadsheetId": "SHEET_ID", "range": "Sheet2", "valueInputOption": "USER_ENTERED"}' --json '{"values": [["a","b","c"]]}'
 
 # Docs
-istota-skill google_workspace docs documents get --documentId DOC_ID
-istota-skill google_workspace docs documents create --body '{"title": "Notes"}'
+istota-skill google_workspace docs documents get --params '{"documentId": "DOC_ID"}'
+istota-skill google_workspace docs documents create --json '{"title": "Notes"}'
 
 # Calendar
 istota-skill google_workspace calendar +agenda
-istota-skill google_workspace calendar +insert --calendarId primary --summary "Meeting" --start "2025-01-15T10:00:00" --end "2025-01-15T11:00:00"
-istota-skill google_workspace calendar events list --calendarId primary --timeMin "2025-01-15T00:00:00Z" --timeMax "2025-01-16T00:00:00Z"
+istota-skill google_workspace calendar +insert --calendar primary --summary "Meeting" --start "2025-01-15T10:00:00+01:00" --end "2025-01-15T11:00:00+01:00"
+istota-skill google_workspace calendar events list --params '{"calendarId": "primary", "timeMin": "2025-01-15T00:00:00Z", "timeMax": "2025-01-16T00:00:00Z"}'
 
 # Gmail (labels and drafts; reading and sending are the email skill's, below)
 istota-skill google_workspace gmail users labels list --params '{"userId": "me"}'
@@ -68,7 +69,8 @@ istota-skill google_workspace gmail users messages modify --params '{"userId": "
 
 # Chat
 istota-skill google_workspace chat spaces list
-istota-skill google_workspace chat spaces.messages create --parent "spaces/SPACE_ID" --body '{"text": "Hello"}'
+istota-skill google_workspace chat +send --space spaces/SPACE_ID --text "Hello"
+istota-skill google_workspace chat spaces messages create --params '{"parent": "spaces/SPACE_ID"}' --json '{"text": "Hello"}'
 ```
 
 ### Host paths
@@ -104,7 +106,7 @@ Labels, `messages modify`, moving to the trash and drafts (`create`, `update`, `
 
 Gmail push notifications are not available either: `gmail users watch` and `users stop` are refused with the same reason. List what changed with `gmail users history list` instead.
 
-Google's own identifiers are untouched: `--fileId`, `--parents FOLDER_ID`, spreadsheet ids and a `--query` containing a slash are not host paths and are passed through as written.
+Google's own identifiers are untouched: file, folder and spreadsheet ids and a filter in `--params` that contains a slash are not host paths and are passed through as written.
 
 Relative input paths resolve against the user's workspace, so `+upload notes.pdf` means the file of that name in it. Files are copied into private read-only storage before `gws` opens them. Directory arguments and local output files are unsupported; use stdout for output. Run through `istota-skill`, which cleans up the copies after the command ends.
 
@@ -119,15 +121,16 @@ Relative input paths resolve against the user's workspace, so `+upload notes.pdf
 | Calendar | `+agenda` | Show upcoming events |
 | Calendar | `+insert` | Create an event |
 | Drive | `+upload` | Upload a file |
+| Chat | `+send` | Send a text message to a space |
 
-Use `istota-skill google_workspace <service> --help` for full parameter details.
+`istota-skill google_workspace <service> <command> --help` lists the flags of a helper. The parameters of a method are in its schema, below.
 
 ## Working with output
 
 All commands return JSON. Parse with Python:
 
 ```bash
-istota-skill google_workspace drive files list --query "name contains 'budget'" | python3 -c "
+istota-skill google_workspace drive files list --params '{"q": "name contains '\''budget'\''"}' | python3 -c "
 import sys, json
 data = json.load(sys.stdin)
 for f in data.get('files', []):
@@ -140,7 +143,7 @@ for f in data.get('files', []):
 For large result sets, use `--page-all` to auto-paginate (streams NDJSON):
 
 ```bash
-istota-skill google_workspace drive files list --page-all --query "mimeType='application/pdf'" | head -100
+istota-skill google_workspace drive files list --page-all --params '{"q": "mimeType='\''application/pdf'\''"}' | head -100
 ```
 
 Limit output to avoid overwhelming context. Use `| head -c 50000` as a safety measure for unbounded queries.
@@ -150,7 +153,7 @@ Limit output to avoid overwhelming context. Use `| head -c 50000` as a safety me
 Preview the API request without executing:
 
 ```bash
-istota-skill google_workspace drive files list --query "test" --dry-run
+istota-skill google_workspace drive files list --params '{"pageSize": 10}' --dry-run
 ```
 
 ## Error handling
@@ -158,14 +161,14 @@ istota-skill google_workspace drive files list --query "test" --dry-run
 Check exit code. On failure, stderr contains error details:
 
 ```bash
-if ! result=$(istota-skill google_workspace drive files list --query "test" 2>/tmp/gws_err); then
+if ! result=$(istota-skill google_workspace drive files list --params '{"pageSize": 10}' 2>/tmp/gws_err); then
     cat /tmp/gws_err
 fi
 ```
 
 ## Schema introspection
 
-Discover available parameters for any API method:
+The parameters and the body of any API method, for `--params` and `--json`:
 
 ```bash
 istota-skill google_workspace schema drive.files.list

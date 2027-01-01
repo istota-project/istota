@@ -2979,6 +2979,7 @@ def _relic_share_lookup(token: object) -> dict | None:
     key = secret_links.preview_key(link, token)
     return {
         "link": link, "page": page, "caution": caution, "nobody": proposal is None,
+        "readers": () if proposal is None else proposal.readers,
         "changed": store.document_digest(_config.db_path, relic.id) != link.params["digest"],
         "relic": {
             "title": relic.title, "preview": share_routes.preview_address(key),
@@ -3020,6 +3021,20 @@ async def relic_share_view(request: Request):
         return await _public_view_answer(request, "nobody", **page)
     return await _public_view_answer(
         request, "pending", relic=view["relic"], expires=view["expires"], caution=view["caution"], **page)
+
+
+def _may_share_relic(view: dict) -> bool:
+    """Ask the outbound checkpoint of the task that asked for the link. True where the
+    answer will be that nothing was shared, and for a link its owner made."""
+    from istota.outbound import recipients
+    from istota.outbound.checkpoint import may_share
+
+    if view["changed"] or view["nobody"]:
+        return True
+    link = view["link"]
+    shared_with = [recipients.named(reader.kind, reader.name) for reader in view["readers"]]
+    return may_share(
+        _config, shared_with or [recipients.PUBLIC], task_id=link.task_id or None, user_id=link.user_id)
 
 
 def _answer_relic_share(token: object, action: str, follows: bool, days: int | None) -> dict:
@@ -3110,6 +3125,10 @@ async def relic_share_answer(request: Request):
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
         return _public_answer("other_account", 403, **page)
     try:
+        # Outside the write transaction of `_answer_relic_share`.
+        if action == "share" and not await asyncio.to_thread(_may_share_relic, view):
+            logger.info("secret_link id=%s relic_share: outbound_refused", link.id)
+            return _public_answer("error", 500, **page)
         outcome = await asyncio.to_thread(
             _answer_relic_share, token, action, version == "later", _RELIC_SHARE_DAYS[days])
     except Exception as exc:
