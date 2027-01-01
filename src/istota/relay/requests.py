@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import unicodedata
@@ -13,6 +14,8 @@ import uuid
 
 from istota import db
 from istota.lib.attachment_names import cut_attachment_names
+
+logger = logging.getLogger(__name__)
 
 MAX_CONTENT_CHARS = 2000
 QUEUE_DEADLINE_SECONDS = 600
@@ -28,13 +31,14 @@ REQUEST_KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 #: a shared room, held for the member's approval. `secret_link` is the host's
 #: own message carrying a secret-entry link to the user's private room; the
 #: model never sees its text (`rooms.private_replies.enqueue_secret_link`).
+#: `outbound_url` asks about a web address a task was not let open (`outbound.holds`).
 KINDS = ("self_send", "relay_question", "side_whisper", "room_post", "purchase", "recovery_fill",
-         "location_share", "assignment_activation", "secret_link")
+         "location_share", "assignment_activation", "secret_link", "outbound_url")
 ROOM_KINDS = ("side_whisper", "room_post", "secret_link")
 _SELF_KINDS = ("self_send", "side_whisper", "room_post", "purchase", "recovery_fill", "location_share",
-               "assignment_activation", "secret_link")
+               "assignment_activation", "secret_link", "outbound_url")
 _HELD_KINDS = ("relay_question", "room_post", "purchase", "recovery_fill", "location_share",
-               "assignment_activation")
+               "assignment_activation", "outbound_url")
 
 
 class RequestError(ValueError):
@@ -68,6 +72,10 @@ def write_transaction(conn: sqlite3.Connection):
 
 def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def content_hash(kind: str, recipient_user_id: str, text: str) -> str:
+    return text_hash(json.dumps([kind, recipient_user_id, text], ensure_ascii=True))
 
 
 def binding_fingerprint(provider: str, binding: db.WhatsAppBinding) -> str:
@@ -120,7 +128,7 @@ def _store_request(
         raise RequestError("use_send")
     if not service_body:
         raise RequestError("invalid_text")
-    payload_hash = text_hash(json.dumps([kind, recipient_user_id, text], ensure_ascii=True))
+    payload_hash = content_hash(kind, recipient_user_id, text)
     with write_transaction(conn):
         task = conn.execute("SELECT * FROM tasks WHERE id=? AND user_id=?",
                             (task_id, actor_user_id)).fetchone()
@@ -174,6 +182,31 @@ def _store_request(
         return dict(conn.execute("SELECT * FROM whatsapp_skill_requests WHERE id=?", (request_id,)).fetchone())
 
 
+def _replace_held(
+    conn: sqlite3.Connection, *, request_id: str, task_id: int, kind: str, text: str,
+    preview: str, destination: dict,
+) -> None:
+    """What a held request asks, written over while its task still runs. Nobody has seen
+    it then: the task is parked, and the question put, once the attempt has ended."""
+    with write_transaction(conn):
+        row = conn.execute(
+            "SELECT r.request_key, r.recipient_user_id FROM whatsapp_skill_requests r "
+            "JOIN tasks t ON t.id = r.origin_task_id WHERE r.id = ? AND r.origin_task_id = ? "
+            "AND r.kind = ? AND r.state = 'held' AND t.status = 'running'",
+            (request_id, task_id, kind),
+        ).fetchone()
+        if row is None:
+            raise RequestError("request_unavailable")
+        _validate_input(row["request_key"], text)
+        digest = text_hash(preview)
+        conn.execute(
+            "UPDATE whatsapp_skill_requests SET text=?, content_hash=?, service_body=?, service_hash=?, "
+            "preview=?, preview_digest=?, destination=?, updated_at=datetime('now') WHERE id=?",
+            (text, content_hash(kind, row["recipient_user_id"], text), preview, digest,
+             preview, digest, json.dumps(destination), request_id),
+        )
+
+
 def get_request(conn: sqlite3.Connection, *, actor_user_id: str, request_id: str) -> dict | None:
     """A request for the `relay` and `whatsapp` status verbs. A `secret_link`
     is never one: its text is a live link the model must not read."""
@@ -213,10 +246,18 @@ def cleanup_content(conn: sqlite3.Connection, *, limit: int = 100) -> int:
     """Clear bounded content batches; identity/hashes continue to prevent replay.
 
     Undelivered answers have the same retention deadline as delivered answers.
-    Their expiration closes the return outbox before erasing its payload.
+    Their expiration closes the return outbox before erasing its payload. The address
+    of a web page a task was held on goes with its task, without waiting for that.
     """
+    from istota.outbound import holds
+
     if limit <= 0:
         return 0
+    forgotten = 0
+    try:
+        forgotten = holds.forget(conn, limit=limit)
+    except Exception as exc:  # noqa: BLE001 - the next pass tries again
+        logger.warning("outbound_url_forget_failed: %s", type(exc).__name__)
     with write_transaction(conn):
         relays = conn.execute(
             """SELECT id,request_id FROM message_relays WHERE content_cleared_at IS NULL
@@ -244,7 +285,7 @@ def cleanup_content(conn: sqlite3.Connection, *, limit: int = 100) -> int:
         ).fetchall()
         for row in requests:
             _clear_request_content(conn, row["id"])
-        return len(relays) + len(requests)
+        return forgotten + len(relays) + len(requests)
 
 
 def _clear_request_content(conn: sqlite3.Connection, request_id: str) -> None:
@@ -281,7 +322,7 @@ def enqueue_self_send(conn, config, *, actor_user_id: str, task_id: int,
             "AND origin_task_id=? AND request_key=?", (actor_user_id, task_id, request_key),
         ).fetchone()
         if existing:
-            digest = text_hash(json.dumps(["self_send", actor_user_id, text], ensure_ascii=True))
+            digest = content_hash("self_send", actor_user_id, text)
             if digest != existing["content_hash"]:
                 raise RequestError("request_conflict")
             return _request_response(existing)
@@ -700,7 +741,7 @@ def hold_question(conn, config, *, actor_user_id: str, task_id: int,
         (actor_user_id, task_id, request_key),
     ).fetchone()
     if existing:
-        if existing["content_hash"] != text_hash(json.dumps(["relay_question", recipient_user_id, text], ensure_ascii=True)):
+        if existing["content_hash"] != content_hash("relay_question", recipient_user_id, text):
             raise RequestError("request_conflict")
         return _question_response(conn, existing)
     # Asking is open by default within the installation (ISSUE-566). A block is
@@ -858,6 +899,13 @@ def approve_request(conn, *, task, request_id: str, preview_digest: str, config=
                 )
             except purchases.WalletRefusal:
                 raise RequestError("confirmation_unavailable") from None
+            conn.execute(
+                "UPDATE whatsapp_skill_requests SET state='approved', approved_digest=?, "
+                "approved_at=datetime('now'), closed_at=datetime('now'), updated_at=datetime('now') WHERE id=?",
+                (preview_digest, request_id),
+            )
+        elif row["kind"] == "outbound_url":
+            # The approval is this row: the next attempt's checkpoint reads it.
             conn.execute(
                 "UPDATE whatsapp_skill_requests SET state='approved', approved_digest=?, "
                 "approved_at=datetime('now'), closed_at=datetime('now'), updated_at=datetime('now') WHERE id=?",

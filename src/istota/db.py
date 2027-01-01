@@ -1689,6 +1689,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _rebuild_skill_request_kinds(conn, "location_share")
     _rebuild_skill_request_kinds(conn, "assignment_activation")
     _rebuild_skill_request_kinds(conn, "secret_link")
+    _rebuild_skill_request_kinds(conn, "outbound_url")
     _migrate_secret_links_checks(conn)
     # Reads the `scheduled_jobs` columns added above. Its own transaction.
     _migrate_egress_seed_open(conn)
@@ -3709,7 +3710,9 @@ def _unapproved_sql(conn: sqlite3.Connection, room_token: str, alias: str) -> st
     """
     if _asks_in_private(conn, room_token):
         return "0"
-    from .confirmations import GATE_TRACE_TYPE, LOCATION_GATE_TEXT, PRIVATE_GATE_TEXT
+    from .confirmations import (
+        GATE_TRACE_TYPE, LOCATION_GATE_TEXT, OUTBOUND_GATE_TEXT, PRIVATE_GATE_TEXT,
+    )
 
     # Mail in no room can be a correspondent's, who was never shown the question.
     roomless = "" if get_room(conn, room_token) else f"AND {alias}.source_type != 'email'"
@@ -3727,7 +3730,7 @@ def _unapproved_sql(conn: sqlite3.Connection, room_token: str, alias: str) -> st
                 json_extract(gate.value, '$.type') = '{GATE_TRACE_TYPE}'
                 AND json_extract(gate.value, '$.preview') IS NULL
                 AND json_extract(gate.value, '$.text') NOT IN (
-                    '{PRIVATE_GATE_TEXT}', '{LOCATION_GATE_TEXT}')
+                    '{PRIVATE_GATE_TEXT}', '{LOCATION_GATE_TEXT}', '{OUTBOUND_GATE_TEXT}')
                 AND NOT EXISTS (SELECT 1 FROM whatsapp_skill_requests held
                     WHERE held.origin_task_id = {alias}.id
                     AND held.preview = json_extract(gate.value, '$.text'))
@@ -3747,7 +3750,9 @@ def parked_answers(
     shown, nor for a hold's preview, which is a message to somebody else and
     not an answer.
     """
-    from .confirmations import LOCATION_GATE_TEXT, PRIVATE_GATE_TEXT, settled_gates
+    from .confirmations import (
+        LOCATION_GATE_TEXT, OUTBOUND_GATE_TEXT, PRIVATE_GATE_TEXT, settled_gates,
+    )
     from .relay.requests import text_hash
 
     ids = sorted({ident for ident in task_ids if ident})
@@ -3771,7 +3776,7 @@ def parked_answers(
     ).fetchall():
         gates = [gate for gate in settled_gates(row["execution_trace"], row["status"])
                  if isinstance(gate.get("text"), str) and gate["text"].strip()
-                 and gate["text"] not in (PRIVATE_GATE_TEXT, LOCATION_GATE_TEXT)
+                 and gate["text"] not in (PRIVATE_GATE_TEXT, LOCATION_GATE_TEXT, OUTBOUND_GATE_TEXT)
                  and not gate.get("preview")
                  and (row["id"], text_hash(gate["text"])) not in previews]
         if not gates:
@@ -9996,7 +10001,7 @@ _SKILL_REQUESTS_DDL = """CREATE TABLE whatsapp_skill_requests_rebuild (
     requester_user_id TEXT NOT NULL,
     origin_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
     request_key TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('self_send', 'relay_question', 'side_whisper', 'room_post', 'purchase', 'recovery_fill', 'location_share', 'assignment_activation', 'secret_link')),
+    kind TEXT NOT NULL CHECK (kind IN ('self_send', 'relay_question', 'side_whisper', 'room_post', 'purchase', 'recovery_fill', 'location_share', 'assignment_activation', 'secret_link', 'outbound_url')),
     recipient_user_id TEXT NOT NULL,
     relay_id TEXT UNIQUE,
     text TEXT,

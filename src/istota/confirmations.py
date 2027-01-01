@@ -49,6 +49,9 @@ GATE_TRACE_TYPE = "gate"
 PRIVATE_GATE_TEXT = "Approval asked for in private."
 #: What a location share's entry says in place of its preview.
 LOCATION_GATE_TEXT = "Location sharing awaiting private approval."
+#: What the entry of a question about a web address says. The entry outlives the task, and
+#: the address must not (`outbound.holds`).
+OUTBOUND_GATE_TEXT = "A web address waited for approval."
 
 # How a question closed, on its gate entry and on the wire. Only the first two
 # are somebody's decision. ``superseded`` is a newer message in the room;
@@ -119,7 +122,7 @@ def trace_for_others(raw: str | None) -> str | None:
 def trace_with_gate(
     prior_trace: str | None, trace: str | None, *, prompt: str | None = None,
     action: str | None = None, private: bool = False, asked: str | None = None,
-    preview: bool = False,
+    preview: bool = False, keep_answer: bool = False,
 ) -> str | None:
     """An attempt's trace with the work of the parks before it kept in front.
 
@@ -147,7 +150,8 @@ def trace_with_gate(
     key of that row (`private_replies.question_key`), which pairs the two.
 
     ``preview`` marks a prompt that is a hold's preview and not the model's
-    answer, for :func:`card_parts`.
+    answer, for :func:`card_parts`. ``keep_answer`` is for one that asks beside the
+    answer, whose text then stays in front of the entry.
     """
     prior = _trace_entries(prior_trace) or []
     cut = 0
@@ -168,7 +172,8 @@ def trace_with_gate(
         return trace
     body = list(body)
     if prompt is not None:
-        if body and isinstance(body[-1], dict) and body[-1].get("type") == "text":
+        if (not keep_answer and body and isinstance(body[-1], dict)
+                and body[-1].get("type") == "text"):
             body.pop()
         if private:
             body = _without_text(body)
@@ -508,6 +513,8 @@ def describe(conn, task: db.Task) -> str:
             return "an assignment awaiting approval"
         if row is not None and row["kind"] == "purchase":
             return "a purchase awaiting approval"
+        if row is not None and row["kind"] == "outbound_url":
+            return "a web address awaiting approval"
         if row is not None and row["kind"] == "room_post":
             return "a room post awaiting approval"
         return "a private relay question"
@@ -649,6 +656,9 @@ def describe_title(conn, task: db.Task) -> str:
     if row["kind"] == "purchase":
         from istota.notifications.resolvers.confirmation import PURCHASE_TITLE
         return PURCHASE_TITLE
+    if row["kind"] == "outbound_url":
+        from istota.notifications.resolvers.confirmation import OUTBOUND_URL_TITLE
+        return OUTBOUND_URL_TITLE
     if row["kind"] != "room_post":
         return "Relay question waiting for approval"
     destination = held_destination(row)

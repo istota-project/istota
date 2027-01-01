@@ -1,8 +1,8 @@
 """The mode `[security.outbound] url_checks = "hold"`: which address is refused, what the
 row counts of it, and the finding that opens.
 
-Real checkpoints and a real database. A person is not asked yet, so what would be held is
-refused.
+Real checkpoints and a real database. No task here is running, so there is no question and
+every stop is a refusal. `test_outbound_holds.py` has the question.
 """
 
 from __future__ import annotations

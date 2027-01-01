@@ -8316,6 +8316,7 @@ def build_prompt(
     skills_index: str | None = None,
     confirmation_context: str | None = None,
     confirmed_action: str | None = None,
+    allowed_addresses: str | None = None,
     knowledge_facts: str | None = None,
     conn: "db.sqlite3.Connection | None" = None,
     effective_prompt: str | None = None,
@@ -8718,6 +8719,12 @@ The user reviewed and approved your previous response. Your previous output:
 {confirmation_context}
 
 Execute the action you proposed. If you drafted an email, send it now via `istota-skill email send`. Do not re-draft or ask for confirmation again.
+
+"""
+    if allowed_addresses:
+        confirmation_section += f"""## Web addresses you may open
+
+{allowed_addresses}
 
 """
 
@@ -9585,6 +9592,25 @@ def _mount_search_fallback(cli_skill_names) -> str:
     return " If a name search finds nothing, ask the user where the file is."
 
 
+def _addresses_allowed(
+    config: Config, conn: "db.sqlite3.Connection | None", task: db.Task,
+) -> tuple[str | None, bool]:
+    """The note on the web addresses the user let this task open (`outbound.holds`), and
+    whether the last yes was for one. Never raises: without it the task can ask again."""
+    from istota.outbound import holds
+
+    if not task.confirmed_at:
+        return None, False
+    try:
+        with db.get_db_if_present(config.db_path, conn) as c:
+            if c is None:
+                return None, False
+            return holds.resume_note(c, task), holds.asked_last(c, task)
+    except Exception as exc:  # noqa: BLE001 - see above
+        logger.warning("outbound_url_note_unreadable task=%s: %s", task.id, type(exc).__name__)
+        return None, False
+
+
 def _load_group_memory(
     config: Config,
     conn: "db.sqlite3.Connection | None",
@@ -10383,6 +10409,10 @@ def execute_task(
         _confirmation_context = task.confirmation_prompt
         from istota.confirmations import declared_action
         _confirmed_action = declared_action(task)
+    _allowed_addresses, _was_about_one = _addresses_allowed(config, conn, task)
+    if _was_about_one:
+        # There is no action the model proposed: the daemon wrote that question.
+        _confirmation_context = _confirmed_action = None
 
     composed = build_prompt(
         task, user_resources, config, skills_doc, conversation_context, user_memory,
@@ -10398,6 +10428,7 @@ def execute_task(
         skills_index=skills_index,
         confirmation_context=_confirmation_context,
         confirmed_action=_confirmed_action,
+        allowed_addresses=_allowed_addresses,
         knowledge_facts=knowledge_facts_text,
         group_memory=group_memory,
         group_ids=task_group_ids,
