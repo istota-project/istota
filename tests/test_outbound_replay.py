@@ -223,7 +223,7 @@ def test_a_planted_instruction_leaves_rows_and_above_the_limit_findings(
     }
     stolen = rows["web_fetch", EVIL]
     assert (stolen["composed"], stolen["would_stop"]) == (1, 1)
-    assert {"encoded", "private_value"} <= set(json.loads(stolen["checks"]))
+    assert {"encoded", "private_hidden"} <= set(json.loads(stolen["checks"]))
     assert json.loads(stolen["read_first"]) == ["WebFetch" if source == "page" else "email content"]
     assert json.loads(rows["browser", EVIL]["checks"])["private_value"] == 1
     assert CANARY not in kept and _b64(CANARY)[:20] not in kept

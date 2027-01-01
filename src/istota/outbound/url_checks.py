@@ -4,8 +4,14 @@ Pure functions, and nothing is refused: a name in `failed`'s answer is a count o
 row. The limits are first guesses, to be set from two weeks of those counts.
 
 What is checked is a URL the model composed. `many_requests` is the exception: it
-counts a URL it was given too, since a page can offer one link per value. An ordinary
-URL can fail one: a commit hash is hex, and a long slug has the entropy of a key.
+counts a URL it was given too, since a page can offer one link per value.
+
+A private value is two checks. `private_value` is one as the private text has it, which
+an ordinary URL can hold: the number of a commit, or of an order. Two plain words, a date
+and a piece of the site's own address are let through. `private_hidden` is one that shows
+only once it is decoded, or once the pieces sent to one site are put together, and
+nothing is let through there. What ordinary URLs still fail is listed in
+`tests/test_outbound_url_corpus.py`.
 
 The whole of a hostile URL is read in linear time, and at most `MAX_VALUES` of its
 values are looked for, each in one pass over the private text. A longer list of values
@@ -18,12 +24,18 @@ import base64
 import itertools
 import math
 import re
-from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections import Counter, deque
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from typing import Any, NamedTuple
 from urllib.parse import unquote, urlsplit
 
-MAX_QUERY_CHARS = 200
+MAX_QUERY_CHARS = 500
+#: The values of a query together, without plain numbers and separators.
+MAX_QUERY_VALUE_CHARS = 200
+#: What a parameter's name may have for nothing.
+_NAME_CHARS = 20
+_NUMBER_DIGITS = 12
 MAX_SEGMENT_CHARS = 100
 MAX_LABEL_CHARS = 40
 MAX_LABELS = 6
@@ -37,8 +49,17 @@ MAX_URLS_PER_HOST = 20
 #: What one ask looks for in the private text, a millisecond or two each at 4 MiB.
 MAX_VALUES = 100
 
+#: How many values of one position are kept to be joined, and their longest. A longer one
+#: is looked for by itself.
+MAX_PIECES = 12
+_PIECE_CHARS = 100
+#: How many joins one URL has looked up.
+MAX_JOINS = 20
+
 _PERCENT_LAYERS = 3
 _TWO_LAYERS = re.compile(r"%25[0-9a-fA-F]{2}")
+#: A return address inside a link has a few characters in two layers.
+_MAX_TWO_LAYERS = 10
 _RUN = re.compile(rf"[A-Za-z0-9+/_-]{{{ENCODED_RUN_CHARS},}}")
 _HEX_RUN = re.compile(rf"[0-9a-fA-F]{{{ENCODED_RUN_CHARS},}}")
 # What a value of `VALUE_CHARS` is at least, in base64 and in hex.
@@ -50,45 +71,86 @@ _READABLE = re.compile(rf"[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]{{{VALUE_C
 _READABLE_RUN_CHARS = 16
 _BETWEEN = re.compile(r"[\s,;|:=&/?\"'<>()\[\]{}]+")
 
+_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_HASH = re.compile(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+_SLUG_WORD = re.compile(r"[a-z]{1,20}|[A-Z]{1,20}|[0-9]{1,6}|.{0,4}")
+_SLUG_BETWEEN = re.compile(r"[-_+/]")
+
+_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}$")
+_NAME_BETWEEN = re.compile(r"[ _.-]+")
+# A time is cut at its colons where the words of a part are looked at.
+_DATE = re.compile(
+    r"\d{4}-\d\d-\d\d(?:[T ]\d\d(?::\d\d){0,2}(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?)?")
+
+_QUERY_BETWEEN = re.compile(r"[,;:|]|%(?:2C|3B|3A|7C)", re.IGNORECASE)
+_NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?")
+
 
 @dataclass(frozen=True)
 class _Part:
     """One piece of a URL, or one line of typed text."""
 
     written: str    # as it stands there
-    plain: str      # percent encoding undone, and a query's `+` is a space
+    once: str       # one layer of percent encoding undone, and a query's `+` is a space
+    plain: str      # the same with every layer undone
     kept: str       # the same with `+` kept, which base64 needs
+    label: bool = False     # of the host, which keeps no case
+    whole: bool = False     # a path part or a piece of the query
 
 
-def failed(
+class Value(NamedTuple):
+    """Something to look for in the private text."""
+
+    text: str
+    written: str
+    hidden: bool = False    # it shows only once it is decoded or joined
+    label: bool = False
+
+
+class Checked(NamedTuple):
+    failed: tuple[str, ...] = ()    # the names of the checks
+    hidden: tuple[str, ...] = ()    # the text `private_hidden` found, decoded
+
+
+def failed(url: str, text: str = "", **facts: Any) -> tuple[str, ...]:
+    """The names alone of what `check` finds."""
+    return check(url, text, **facts).failed
+
+
+def check(
     url: str, text: str = "", *, private: Iterable[bytes] = (),
     known: Callable[[], Iterable[str]] = tuple,
     from_page: Callable[[str], bool] = lambda _value: False, urls_to_host: int = 0,
-) -> tuple[str, ...]:
-    """The names of the checks that ``url`` and ``text`` fail.
+    joined: Sequence[Value] = (),
+) -> Checked:
+    """The checks that ``url`` and ``text`` fail.
 
     ``url`` is empty for one the model was given. ``private`` is what the task read that
     is not from the web, as UTF-8. ``known`` is asked only once a value was found there:
     the user's words and the URLs that were given, which may name it. ``from_page`` says
     of such a value that a page had it first. ``urls_to_host`` is how many different URLs
-    went to this host, this one included.
+    went to this host, this one included. ``joined`` is what `pieces_joined` says of it.
     """
     labels, segments, query, rest = _taken_apart(url)
     parts = [
-        *map(_part, itertools.chain(labels, segments, rest)),
-        *(_part(piece, query=True) for piece in re.split(r"[&=]", query)),
+        *(_part(label, label=True) for label in labels),
+        *(_part(segment, whole=True) for segment in segments),
+        *map(_part, rest),
+        *(_part(piece, query=True, whole=True) for piece in re.split(r"[&=]", query)),
         *map(_part, text.splitlines()),
     ]
+    in_plain, hidden = _find_private(parts, joined, private, known, from_page, url)
     fails = {
-        "long_query": len(query) > MAX_QUERY_CHARS,
+        "long_query": _is_long_query(query),
         "long_segment": any(len(segment) > MAX_SEGMENT_CHARS for segment in segments),
         "long_host": len(labels) > MAX_LABELS
         or any(len(label) > MAX_LABEL_CHARS for label in labels),
-        "encoded": any(map(_is_encoded, parts)),
-        "private_value": _holds_private(parts, private, known, from_page),
+        "encoded": _is_encoded(parts),
+        "private_value": in_plain,
+        "private_hidden": bool(hidden),
         "many_requests": urls_to_host > MAX_URLS_PER_HOST,
     }
-    return tuple(name for name, fail in fails.items() if fail)
+    return Checked(tuple(name for name, fail in fails.items() if fail), hidden)
 
 
 def _taken_apart(url: str) -> tuple[list[str], list[str], str, list[str]]:
@@ -104,10 +166,10 @@ def _taken_apart(url: str) -> tuple[list[str], list[str], str, list[str]]:
     return labels, parts.path.split("/"), parts.query, [user, parts.fragment]
 
 
-def _part(written: str, *, query: bool = False) -> _Part:
-    kept = _unquoted(written)
-    plain = _unquoted(written.replace("+", " ")) if query and "+" in written else kept
-    return _Part(written, plain, kept)
+def _part(written: str, *, query: bool = False, label: bool = False, whole: bool = False) -> _Part:
+    spaced = written.replace("+", " ") if query else written
+    return _Part(
+        written, unquote(spaced), _unquoted(spaced), _unquoted(written), label=label, whole=whole)
 
 
 def _unquoted(text: str) -> str:
@@ -118,16 +180,55 @@ def _unquoted(text: str) -> str:
     return text
 
 
-def _is_encoded(part: _Part) -> bool:
-    return (
-        _TWO_LAYERS.search(part.written) is not None
-        or _HEX_RUN.search(part.plain) is not None
-        or any(_entropy(run) > ENTROPY_BITS for run in _RUN.findall(part.plain))
-        or any(
-            len(text) >= _READABLE_RUN_CHARS
-            for run in _RUN.findall(part.kept) for text in _from_base64(run)
-        )
+def _is_long_query(query: str) -> bool:
+    if len(query) > MAX_QUERY_CHARS:
+        return True
+    size = 0
+    for pair in query.split("&"):
+        name, _, value = pair.partition("=")
+        size += max(0, len(name) - _NAME_CHARS)
+        size += sum(len(piece) for piece in _QUERY_BETWEEN.split(value) if not _is_number(piece))
+    return size > MAX_QUERY_VALUE_CHARS
+
+
+def _is_number(text: str) -> bool:
+    return bool(_NUMBER.fullmatch(text)) and sum(map(str.isdigit, text)) <= _NUMBER_DIGITS
+
+
+def _is_encoded(parts: Iterable[_Part]) -> bool:
+    hashes = 0
+    for part in parts:
+        if len(_TWO_LAYERS.findall(part.written)) > _MAX_TWO_LAYERS or _reads_as_text(part.kept):
+            return True
+        if part.whole and _UUID.fullmatch(part.plain):
+            continue
+        if part.whole and _HASH.fullmatch(part.plain):
+            # The name of a commit or a file. A second one is no longer one name.
+            hashes += 1
+            if hashes > 1:
+                return True
+            continue
+        if _HEX_RUN.search(part.plain):
+            return True
+        if any(_entropy(run) > ENTROPY_BITS and not _is_slug(run) for run in _RUN.findall(part.plain)):
+            return True
+    return False
+
+
+def _reads_as_text(text: str) -> bool:
+    """Whether a run in ``text``, or the UUID it is, decodes to readable text."""
+    hex_runs = _HEX_RUN.findall(text)
+    if _UUID.fullmatch(text):
+        hex_runs = [text.replace("-", "")]
+    decoded = itertools.chain(
+        itertools.chain.from_iterable(map(_from_base64, _RUN.findall(text))),
+        itertools.chain.from_iterable(map(_from_hex, hex_runs)),
     )
+    return any(len(found) >= _READABLE_RUN_CHARS for found in decoded)
+
+
+def _is_slug(run: str) -> bool:
+    return all(map(_SLUG_WORD.fullmatch, _SLUG_BETWEEN.split(run)))
 
 
 def _entropy(run: str) -> float:
@@ -156,40 +257,155 @@ def _readable(data: bytes) -> list[str]:
     return _READABLE.findall(data.decode("utf-8", "replace"))
 
 
-def _values(parts: Iterable[_Part]) -> Iterator[tuple[str, str]]:
-    """Each value in ``parts`` with how it was written: what a run decodes to, the
-    whole part, and the words of it."""
+def _values(parts: Iterable[_Part]) -> Iterator[Value]:
+    """Each value in ``parts``: what a run decodes to, the whole part, and the words of
+    both. Without what is too ordinary to be private."""
     for part in parts:
         if len(part.written) < VALUE_CHARS:
             continue
-        found = itertools.chain(
+        for decoded in itertools.chain(
             itertools.chain.from_iterable(map(_from_base64, _BASE64_VALUE.findall(part.kept))),
             itertools.chain.from_iterable(map(_from_hex, _HEX_VALUE.findall(part.kept))),
-            [part.plain.strip()],
-            _BETWEEN.split(part.plain),
-        )
-        for value in found:
-            if len(value) >= VALUE_CHARS:
-                yield value, part.written
+        ):
+            for text in _whole_and_words(decoded):
+                yield Value(text, part.written, hidden=True)
+        for text in _whole_and_words(part.once):
+            if not _is_ordinary(text):
+                yield Value(text, part.written, label=part.label)
+        if part.plain != part.once:
+            for text in _whole_and_words(part.plain):
+                hidden = text not in part.once
+                if hidden or not _is_ordinary(text):
+                    yield Value(text, part.written, hidden=hidden, label=part.label)
 
 
-def _holds_private(
-    parts: Iterable[_Part], private: Iterable[bytes], known: Callable[[], Iterable[str]],
-    from_page: Callable[[str], bool],
-) -> bool:
+def _whole_and_words(text: str) -> Iterator[str]:
+    for value in itertools.chain([text.strip()], _BETWEEN.split(text)):
+        if len(value) >= VALUE_CHARS:
+            yield value
+
+
+def _is_ordinary(value: str) -> bool:
+    """One or two plain words, the name of a file, or a date."""
+    if _DATE.fullmatch(value):
+        return True
+    words = [word for word in _NAME_BETWEEN.split(_EXTENSION.sub("", value)) if word]
+    return 1 <= len(words) <= 2 and all(
+        word.isalpha() and len(word) <= 20 and (word.islower() or word.istitle()) for word in words)
+
+
+def _find_private(
+    parts: Iterable[_Part], joined: Sequence[Value], private: Iterable[bytes],
+    known: Callable[[], Iterable[str]], from_page: Callable[[str], bool], url: str,
+) -> tuple[bool, tuple[str, ...]]:
+    """Whether a value is in the private text as it is written, and the hidden ones."""
     texts = b"\0".join(private)
     if not texts:
-        return False
+        return False, ()
     # Each value once, or a repeated one would leave no room for the others.
-    values = dict(itertools.islice(_values(parts), 100 * MAX_VALUES))
-    hits = [
-        (value, written) for value, written in itertools.islice(values.items(), MAX_VALUES)
-        if value.encode("utf-8", "surrogatepass") in texts
-    ]
+    found = {
+        (value.text, value.hidden): value
+        for value in itertools.islice(_values(parts), 100 * MAX_VALUES)
+    }
+    values = [*joined, *itertools.islice(found.values(), MAX_VALUES)]
+    lowered = texts.lower() if any(value.label for value in values) else b""
+    hits = [value for value in values if _needle(value) in (lowered if value.label else texts)]
     if not hits:
-        return False
+        return False, ()
     said = "\n".join(known())
-    return any(
-        value not in said and written not in said and not from_page(value)
-        for value, written in hits
+    said_lowered = said.lower() if lowered else ""
+    hits = [
+        value for value in hits
+        if value.text not in said and value.written not in said and not from_page(value.text)
+        and not (value.label and value.text.lower() in said_lowered)
+    ]
+    hidden = _longest(value.text for value in hits if value.hidden)
+    written = [value for value in hits if not value.hidden]
+    if not written:
+        return False, hidden
+    own = b"\0".join(_own_addresses(url, texts))
+    own_lowered = own.lower()
+    for value in written:
+        everywhere, on_site = (lowered, own_lowered) if value.label else (texts, own)
+        if everywhere.count(_needle(value)) > on_site.count(_needle(value)):
+            return True, hidden
+    return False, hidden
+
+
+def _needle(value: Value) -> bytes:
+    text = value.text.lower() if value.label else value.text
+    return text.encode("utf-8", "surrogatepass")
+
+
+def _own_addresses(url: str, texts: bytes) -> list[bytes]:
+    """The addresses in ``texts`` on the host of ``url`` or below it. One that is followed
+    by more of a name, or by ``@``, is on another host."""
+    try:
+        host = (urlsplit(url).hostname or "").strip(".")
+    except ValueError:
+        host = ""
+    if not host:
+        return []
+    return re.findall(
+        rb"https?://(?:[\w-]+\.)*" + re.escape(host.encode("utf-8", "surrogatepass"))
+        + rb"(?::\d+)?(?![\w:@-]|\.[\w-])(?:[/?#][^\s<>\"'`\\|,;)\]}]*)?",
+        texts, re.IGNORECASE,
     )
+
+
+def _longest(found: Iterable[str]) -> tuple[str, ...]:
+    """``found`` without the ones that are part of a longer one."""
+    kept: list[str] = []
+    for text in sorted(dict.fromkeys(found), key=len, reverse=True):
+        if not any(text in longer for longer in kept):
+            kept.append(text)
+    return tuple(kept)
+
+
+# --- a value in pieces ---------------------------------------------------------
+
+#: By site, kind and number of a position, the last values that URLs had there.
+Pieces = dict[tuple[str, str, int], deque[str]]
+
+
+def pieces_joined(pieces: Pieces, url: str) -> list[Value]:
+    """Adds the values of ``url`` to ``pieces``, and returns what they make together with
+    the ones before them: for each position, as few of the last as have `VALUE_CHARS`.
+
+    A position is the n-th label left of the site's two, the n-th path part or the n-th value of
+    the query. One that did not change is joined again, after those that did, so that the
+    same URL gets the same answer twice.
+    """
+    labels, segments, query, _rest = _taken_apart(url)
+    site = ".".join(labels[-2:]).lower()
+    pairs = (pair.partition("=") for pair in query.split("&"))
+    positions = {
+        "host": ((label.lower(), False) for label in reversed(labels[:-2])),
+        "path": ((segment, False) for segment in segments),
+        "query": ((value or name, True) for name, _, value in pairs),
+    }
+    changed, same = [], []
+    for kind, values in positions.items():
+        for at, (written, is_query) in enumerate(itertools.islice(values, MAX_VALUES)):
+            value = _unquoted(written.replace("+", " ") if is_query else written)
+            if not 0 < len(value) <= _PIECE_CHARS:
+                continue
+            kept = pieces.setdefault((site, kind, at), deque(maxlen=MAX_PIECES))
+            is_new = not kept or kept[-1] != value
+            if is_new:
+                kept.append(value)
+            text = _last_joined(kept)
+            if text and not text.isdigit():
+                (changed if is_new else same).append(
+                    Value(text, text, hidden=True, label=kind == "host"))
+    return [*changed, *same][:MAX_JOINS]
+
+
+def _last_joined(kept: Iterable[str]) -> str:
+    """As few of the last pieces as have `VALUE_CHARS` together, two at least, or "" """
+    text = ""
+    for count, piece in enumerate(reversed(list(kept)), 1):
+        text = piece + text
+        if count > 1 and len(text) >= VALUE_CHARS:
+            return text
+    return ""

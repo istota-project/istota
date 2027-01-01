@@ -110,6 +110,7 @@ class Checkpoint:
         # The hosts WebFetch asked about, and what each host was asked for with a URL.
         self._fetched: set[str] = set()
         self._urls: dict[str, set[int]] = {}
+        self._pieces: url_checks.Pieces = {}
         self._clock = clock
         self._refusals = rules.RefusalWindow()
         self._closed = False
@@ -271,6 +272,8 @@ class Checkpoint:
             # A redirect can carry on only what the first request sent.
             composed = bool(out.url) and not out.redirect and origins.is_composed(out.url)
             urls_to_host = self._count_url(out)
+            # Before the verdict, so that a refused URL stays one of the pieces.
+            joined = url_checks.pieces_joined(self._pieces, out.url) if composed else ()
             texts = tuple(origins.texts) if composed or out.text else ()
 
         def known() -> list[str]:
@@ -278,11 +281,12 @@ class Checkpoint:
                 return [*origins.user_texts, *origins.given_urls()]
 
         # Without the lock: a search of all the private text holds up no other sender.
-        checks = url_checks.failed(
+        checks = url_checks.check(
             out.url if composed else "", out.text,
             private=[text for text, on_page in texts if not on_page], known=known,
             from_page=lambda value: origin.first_on_page(texts, value), urls_to_host=urls_to_host,
-        )
+            joined=joined,
+        ).failed
         # A skill command takes most of its hosts from settings, not from the model.
         unseen = None if out.path == "skill" else self._unseen
         return Facts(named_by=named or unseen, composed=composed, checks=checks)

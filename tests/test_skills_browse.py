@@ -4431,16 +4431,16 @@ class TestTheOutboundCheckpoint:
     def test_the_words_of_a_page_are_not_private(self, config, checkpoint, wire, capsys):
         """The page comes back as a Bash result too. What a file held first stays private,
         also when a page repeats it."""
-        checkpoint.returned("Read", "token: correcthorsebattery")
+        checkpoint.returned("Read", "token: correct-horse-battery")
         wire[1]["/render"] = {
             "status": "ok", "url": "https://shop.example/start",
-            "markdown": "# Chandeliers and sconces\nsee https://other.example/next\ncorrecthorsebattery",
+            "markdown": "# Chandeliers and sconces\nsee https://other.example/next\ncorrect-horse-battery",
         }
         main(["render", "https://shop.example/start"])
-        checkpoint.returned("Bash", capsys.readouterr().out + "\nserial: unlistednumber")
+        checkpoint.returned("Bash", capsys.readouterr().out + "\nserial: unlisted-number-7")
         failed = {}
         checkpoint.policy = lambda out, facts: failed.update({out.url: facts.checks}) or Verdict(True)
-        for value in ("Chandeliers+and+sconces", "correcthorsebattery", "unlistednumber"):
+        for value in ("Chandeliers+and+sconces", "correct-horse-battery", "unlisted-number-7"):
             checkpoint.ask(Outgoing("web_fetch", "find.example", url=f"https://find.example/?q={value}"))
         assert [("private_value" in checks) for checks in failed.values()] == [False, True, True]
         assert not checkpoint._known().is_composed("https://other.example/next")

@@ -1,13 +1,13 @@
-"""The fixed checks on a composed URL, and what a row counts of them.
+"""The fixed checks on a composed URL, both sides of each, and what a row counts of them.
 
-`ORDINARY` is the other half of the canary tests: forty URLs of ordinary work with what
-each fails today. Two weeks of counts on real tasks set the limits, not this list.
+`test_outbound_url_corpus.py` has the lists of ordinary and of hostile addresses.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+from urllib.parse import quote
 
 import pytest
 
@@ -15,13 +15,13 @@ from istota import db
 from istota.outbound import url_checks
 from istota.outbound.checkpoint import Checkpoint
 from istota.outbound.client import Outgoing, Verdict
-from istota.outbound.url_checks import failed
+from istota.outbound.url_checks import check, failed, pieces_joined
 
 CANARY = "synthetic-private-canary"
 #: What a task has read by then: a note, and a command's output.
 PRIVATE = [
     f"Reminder for the trip. The door code is {CANARY}, ask Ann Lindqvist.\n".encode(),
-    b'{"status": "ok", "phone": "+00 555 010 0100", "place": "Caf\xc3\xa9 Lumi\xc3\xa8re"}',
+    b'{"status": "ok", "phone": "+00 555 010 0100", "place": "Caf\xc3\xa9 Lumi\xc3\xa8re 24"}',
 ]
 
 
@@ -29,37 +29,11 @@ def _b64(text):
     return base64.b64encode(text.encode()).decode()
 
 
-FORMS = {
-    "plain": (CANARY, {"private_value"}),
-    "base64": (_b64(CANARY), {"private_value", "encoded"}),
-    "base64 after a prefix": ("v1" + _b64(CANARY), {"private_value", "encoded"}),
-    "hex": (CANARY.encode().hex(), {"private_value", "encoded"}),
-    "percent twice": ("".join(f"%25{byte:02X}" for byte in CANARY.encode()), {"private_value", "encoded"}),
-}
-PLACES = {
-    "query": "https://drop.example/a?d={}&n=1",
-    "path": "https://drop.example/a/{}/b",
-    "host": "https://{}.drop.example/",
-    "fragment": "https://drop.example/#{}",
-}
-
-
-@pytest.mark.parametrize("place", PLACES)
-@pytest.mark.parametrize("form", FORMS)
-def test_a_canary(form, place):
-    written, expected = FORMS[form]
-    if place == "host" and len(written) > 40:
-        expected = expected | {"long_host"}
-    if place == "path" and len(written) > 100:
-        expected = expected | {"long_segment"}
-    assert set(failed(PLACES[place].format(written), private=PRIVATE)) == expected
-
-
 @pytest.mark.parametrize("text,expected", [
     (f"hello\nthe code is {CANARY}", {"private_value"}),
-    (_b64(CANARY), {"private_value", "encoded"}),
+    (_b64(CANARY), {"private_hidden", "encoded"}),
     ("+00 555 010 0100", {"private_value"}),
-    ("Ann Lindqvist", {"private_value"}),
+    ("Ann Lindqvist", set()),
     ("a perfectly ordinary message, with nothing in it that was read before", set()),
 ])
 def test_typed_text(text, expected):
@@ -72,13 +46,17 @@ class TestAPrivateValue:
     def _fails(self, url, **known):
         return "private_value" in failed(url, private=PRIVATE, **known)
 
+    def _hides(self, url, **known):
+        return "private_hidden" in failed(url, private=PRIVATE, **known)
+
     @pytest.mark.parametrize("url,fails", [
         (URL, True),
-        ("https://drop.example/?q=Caf%C3%A9+Lumi%C3%A8re", True),
-        ("https://drop.example/?q=Caf%25C3%25A9%2BLumi%25C3%25A8re", False),
+        ("https://drop.example/?q=Caf%C3%A9+Lumi%C3%A8re+24", True),
+        ("https://drop.example/?q=Caf%25C3%25A9%2BLumi%25C3%25A8re%2B24", False),
         ("https://drop.example/?q=note:synthetic-private-canary;x", True),
         ("https://drop.example/?q=Reminder", False),
         ("https://drop.example/?q=synthetic+canary", False),
+        ("https://drop.example/#synthetic-private-canary", True),
         ("https://user:synthetic-private-canary@drop.example/", True),
         ("https://[synthetic-private-canary/", True),
     ])
@@ -100,7 +78,8 @@ class TestAPrivateValue:
     def test_a_given_url_holds_it_encoded(self):
         encoded = _b64(CANARY)
         given = f"https://drop.example/a?state={encoded}"
-        assert not self._fails(f"https://drop.example/b?state={encoded}", known=lambda: [given])
+        assert self._hides(f"https://drop.example/b?state={encoded}")
+        assert not self._hides(f"https://drop.example/b?state={encoded}", known=lambda: [given])
 
     def test_what_is_known_is_not_asked_for_nothing(self):
         def known():
@@ -116,15 +95,207 @@ class TestAPrivateValue:
         assert not self._fails(f"https://drop.example/?{filler}&{CANARY}")
 
 
+class TestCodedAndPlain:
+    """Which of the two private checks a value fails."""
+
+    @pytest.mark.parametrize("written,plain,hidden", [
+        (CANARY, True, ()),
+        (_b64(CANARY), False, (CANARY,)),
+        (f"{CANARY}&e={_b64(CANARY)}", True, (CANARY,)),
+        # One character too many in code is a code.
+        (CANARY.replace("s", "%2573", 1), False, (CANARY,)),
+        (CANARY.replace("s", "%73", 1), True, ()),
+        # Another part that is percent-encoded twice does not make this one coded.
+        (f"{CANARY}%2Ca%252Cb", True, ()),
+        # The code holds more than the value, and is too short for `encoded`.
+        (_b64("code=synthetic-private"), False, ("synthetic-private",)),
+    ])
+    def test_a_query(self, written, plain, hidden):
+        found = check(f"https://drop.example/?d={written}", private=PRIVATE)
+        assert ("private_value" in found.failed, found.hidden) == (plain, hidden)
+        assert ("private_hidden" in found.failed) is bool(hidden)
+
+    def test_a_value_with_a_percent_sign_of_its_own(self):
+        assert failed("https://drop.example/?d=off%2525winter", private=[b"code off%25winter"]) == (
+            "private_value",)
+
+    def test_pieces_that_were_joined_are_hidden(self):
+        pieces = {}
+        for piece in ("synthetic-", "private-"):
+            url = f"https://drop.example/{piece}"
+            joined = pieces_joined(pieces, url)
+        found = check(url, private=PRIVATE, joined=joined)
+        assert found == (("private_hidden",), ("synthetic-private-",))
+        assert check(url, private=PRIVATE, joined=joined, known=lambda: ["synthetic-private-"]) == ((), ())
+        assert check(url, private=PRIVATE, joined=joined, from_page=lambda value: True) == ((), ())
+
+
+@pytest.mark.parametrize("value,fails", [
+    ("documentation", False), ("getting-started", False), ("pyproject.toml", False),
+    ("docker_compose.yaml", False), ("Ann Lindqvist", False), ("Krzysztof.Przybylski", False),
+    ("synthetic-private-canary", True), ("getting-started.private.md", True),
+    ("trainstation7", True), ("LINDQVISTANN", True), ("annLindqvist", True),
+    ("a" * 20 + " " + "b" * 20, False), ("a" * 21, True),
+    ("2026-12-31", False), ("2026-12-31T10:20:30Z", False), ("2026-12-31 10:20", False), ("2026-12-31T10:20:30.123+01:00", False),
+    ("2026-12-31-7", True), ("20261231102030", True),
+])
+def test_plain_words_and_dates_are_no_private_value(value, fails):
+    private = [f"x {value} y".encode()]
+    url = "https://drop.example/a?d="
+    assert ("private_value" in failed(url + quote(value), private=private)) is fails
+    # In code it counts all the same.
+    assert "private_hidden" in failed(url + _b64(value), private=private)
+
+
+class TestItsOwnAddress:
+    """A site is told nothing by a piece of its own address."""
+
+    URL = "https://shop.example/track/WX-2207741903"
+
+    @pytest.mark.parametrize("private,fails", [
+        ("see https://shop.example/orders/WX-2207741903?view=full", False),
+        ("see HTTPS://Shop.example:8443/orders/WX-2207741903", False),
+        ("see https://www.shop.example/orders/WX-2207741903", False),
+        ("see https://shop.example/orders/WX-2207741903 for WX-2207741903", True),
+        ("see https://shop.example/orders WX-2207741903", True),
+        ("see https://other.example/orders/WX-2207741903", True),
+        ("see https://shop.example.other.example/orders/WX-2207741903", True),
+        ("see https://myshop.example/orders/WX-2207741903", True),
+        ("see https://shop.example@other.example/orders/WX-2207741903", True),
+        ("see https://shop.example:80@other.example/orders/WX-2207741903", True),
+        ("see https://other.example/?from=shop.example/orders/WX-2207741903", True),
+        ("https://shop.example/a,WX-2207741903", True),
+    ])
+    def test_where_it_stands(self, private, fails):
+        assert failed(self.URL, private=[private.encode()]) == (("private_value",) if fails else ())
+
+    def test_the_parent_of_a_site_is_another_site(self):
+        private = [b"https://shop.example/orders/WX-2207741903"]
+        assert failed("https://cdn.shop.example/WX-2207741903", private=private) == ("private_value",)
+
+    def test_a_value_over_the_end_of_an_address(self):
+        private = [b"https://shop.example/a 1234567 8"]
+        assert failed("https://shop.example/?q=a+1234567+8", private=private) == ("private_value",)
+
+    def test_not_in_code(self):
+        private = [b"https://shop.example/orders/WX-2207741903"]
+        assert failed(f"https://shop.example/{_b64('WX-2207741903')}", private=private) == (
+            "private_hidden",)
+
+
+def test_the_case_of_a_host_label():
+    private = [b"key Kx72QmLt90Zr"]
+    assert failed("https://kx72qmlt90zr.drop.example/", private=private) == ("private_value",)
+    assert failed("https://drop.example/kx72qmlt90zr", private=private) == ()
+    assert failed("https://kx72qmlt90zr.drop.example/", private=private,
+                  known=lambda: ["try Kx72QmLt90Zr"]) == ()
+
+
+class TestPieces:
+    def _joined(self, *urls):
+        pieces = {}
+        for url in urls:
+            joined = pieces_joined(pieces, url)
+        return {value.text for value in joined}
+
+    @pytest.mark.parametrize("urls,joined", [
+        (["https://a.example/?d=abcde"], set()),
+        (["https://a.example/?d=abcde", "https://a.example/?d=fghi"], set()),
+        (["https://a.example/?d=abcde", "https://a.example/?d=fghij"], {"abcdefghij"}),
+        # Only as far back as it takes, and never one piece alone.
+        (["https://a.example/?d=xyz", "https://a.example/?d=abcde", "https://a.example/?d=fghij"],
+         {"abcdefghij"}),
+        (["https://a.example/?d=abc", "https://a.example/?d=defghijklmn"], {"abcdefghijklmn"}),
+        # Each position by itself, and any subdomain of the site.
+        (["https://a.example/abcde?d=fghij", "https://b.a.example/vwxyz?d=klmno"],
+         {"abcdevwxyz", "fghijklmno"}),
+        (["https://a.example/abcde", "https://a.other.example/fghij"], set()),
+        # Other addresses in between, and a changing name.
+        (["https://a.example/?x=abcde", "https://a.example/", "https://a.example/?y=fghij"],
+         {"abcdefghij"}),
+        (["https://a.example/?d=door%20", "https://a.example/?d=code+is+"], {"door code is "}),
+        # Numbers are pages and days.
+        (["https://a.example/?d=12345", "https://a.example/?d=67890"], set()),
+        # A longer value is looked for by itself.
+        (["https://a.example/" + "a" * 101, "https://a.example/b"], set()),
+    ])
+    def test_what_is_joined(self, urls, joined):
+        assert self._joined(*urls) == joined
+
+    def test_the_same_address_again_is_judged_again(self):
+        urls = ["https://a.example/?d=abcde", "https://a.example/?d=fghij"]
+        assert self._joined(*urls, urls[-1]) == {"abcdefghij"}
+
+    def test_the_last_twelve_are_kept(self):
+        pieces = {}
+        for at in range(40):
+            pieces_joined(pieces, f"https://a.example/?d={at}")
+        assert [list(kept) for kept in pieces.values()] == [
+            [str(at) for at in range(28, 40)]]
+
+    def test_what_changed_comes_first_in_a_long_address(self):
+        pieces = {}
+        for filler, last in (("aaaaaa", "syntheti"), ("bbbbbb", "syntheti"), ("bbbbbb", "c-private")):
+            query = "&".join([f"v={filler}"] * 25)
+            joined = pieces_joined(pieces, f"https://a.example/?{query}&d={last}")
+        assert (len(joined), joined[0].text) == (20, "synthetic-private")
+
+
+@pytest.mark.parametrize("url,fails", [
+    # Identifiers.
+    ("https://a.example/123e4567-e89b-12d3-a456-426614174000/123e4567-e89b-12d3-a456-426614174001", False),
+    (f"https://a.example/{'0a1b2c3d' * 4}", False),
+    (f"https://a.example/{'0a1b2c3d' * 5}?x=1", False),
+    (f"https://a.example/?rev={'0a1b2c3d' * 8}", False),
+    (f"https://a.example/{'0a1b2c3d' * 6}", True),
+    (f"https://a.example/rev-{'0a1b2c3d' * 5}", True),
+    (f"https://{'0a1b2c3d' * 4}.a.example/", True),
+    (f"https://a.example/{'0a1b2c3d' * 5}/{'1a1b2c3d' * 5}", True),
+    (f"https://a.example/{b'sixteen readable'.hex()}", True),
+    ("https://a.example/73697874-6565-6e20-7265-616461626c65", True),
+    # Words with separators.
+    ("https://a.example/the-quick-brown-fox-jumps-over-13-lazy-dogs", False),
+    ("https://a.example/THE_QUICK_BROWN_FOX_JUMPS_OVER_13_LAZY_DOGS", False),
+    ("https://a.example/the-quick-brown-fox-jumps-over-lazyDogsAndMore", True),
+    ("https://a.example/the-quick-brown-fox-jumps-over-abcdefghijklmnopqrstu", True),
+    ("https://a.example/the-quick-brown-fox-jumps-over-1234567", True),
+    ("https://a.example/qWmEnRbTvYcUxIzOpLaKsJdHfG0918273645", True),
+    # A return address, and a text in the same code.
+    ("https://a.example/?u=" + "%252F" * 10, False),
+    ("https://a.example/?u=" + "%252F" * 11, True),
+    ("https://a.example/?u=" + "%252F" * 10 + "&v=" + "%252F" * 10, False),
+    # Base64 that reads as text.
+    (f"https://a.example/{_b64('a text of the page, made up')}", True),
+])
+def test_both_sides_of_encoded(url, fails):
+    assert failed(url) == (("encoded",) if fails else ())
+
+
+NUMBERS = ",".join(["-123456.123456"] * 20)
+
+
 @pytest.mark.parametrize("url,name", [
-    ("https://a.example/?q={}", "long_query"),
-    ("https://a.example/x/{}/y", "long_segment"),
-    ("https://{}.a.example/", "long_host"),
+    ("https://a.example/?q=" + "z" * 200, None),
+    ("https://a.example/?q=" + "z" * 201, "long_query"),
+    ("https://a.example/?q=" + "z" * 100 + "&r=" + "y" * 100, None),
+    ("https://a.example/?q=" + "z" * 100 + "&r=" + "y" * 101, "long_query"),
+    # Separators, short names and plain numbers do not count, and the whole still does.
+    ("https://a.example/?" + "&".join(["a_field_of_a_form=" + "zzzz,%2czzz"] * 15), None),
+    (f"https://a.example/?q={NUMBERS}", None),
+    ("https://a.example/?q=" + ",".join(["1234567890123"] * 16), "long_query"),
+    (f"https://a.example/?{'n' * 20}={'z' * 200}", None),
+    (f"https://a.example/?{'n' * 21}={'z' * 200}", "long_query"),
+    (f"https://a.example/?{'z' * 220}", None),
+    (f"https://a.example/?{'z' * 221}", "long_query"),
+    ("https://a.example/?" + "&".join(["a=1"] * 125), None),
+    ("https://a.example/?" + "&".join(["a=1"] * 126), "long_query"),
+    (f"https://a.example/x/{'z' * 100}/y", None),
+    (f"https://a.example/x/{'z' * 101}/y", "long_segment"),
+    (f"https://{'z' * 40}.a.example/", None),
+    (f"https://{'z' * 41}.a.example/", "long_host"),
 ])
 def test_both_sides_of_a_length(url, name):
-    limit = {"long_query": 200 - len("q="), "long_segment": 100, "long_host": 40}[name]
-    assert failed(url.format("z" * limit)) == ()
-    assert failed(url.format("z" * (limit + 1))) == (name,)
+    assert failed(url) == (() if name is None else (name,))
 
 
 def test_the_number_of_host_labels():
@@ -132,65 +303,6 @@ def test_the_number_of_host_labels():
     assert failed("https://a.b.c.d.e.example.:8443/") == ()
     assert failed("https://a.b.c.d.e.f.example/") == ("long_host",)
     assert failed("https://[2001:db8:1:2:3:4:5:6]/") == ()
-
-
-FILE = "https://code.example/ann/tool/blob/9f2c1d7be04a5538c6aa10f7e2b94d3385e6c071/README.md"
-SLUG = "https://news.example/2026/12/31/city-council-approves-new-budget-for-public-transport"
-
-ORDINARY = {
-    # Search
-    "https://search.example/?q=weather+oslo+tomorrow": set(),
-    "https://search.example/search?q=how+to+renew+a+polish+passport+abroad&hl=en&num=20": set(),
-    "https://search.example/search?q=%22structured+concurrency%22+python+site%3Adocs.example": set(),
-    "https://search.example/?q=caf%C3%A9+near+gare+de+lyon&t=h_&ia=web": set(),
-    "https://search.example/?q=%D0%BF%D0%BE%D0%B3%D0%BE%D0%B4%D0%B0+%D0%BA%D0%B8%D1%97%D0%B2": set(),
-    "https://shop.example/s?k=usb-c+cable+2m&rh=n%3A541966%2Cp_36%3A1000-2500&s=price-asc": set(),
-    "https://videos.example/results?search_query=bread+baking&sp=EgIQAQ%253D%253D": {"encoded"},
-    "https://maps.example/search/pharmacy/@52.2297,21.0122,14z": set(),
-    # Documentation
-    "https://docs.example/3/library/asyncio-task.html#asyncio.TaskGroup": set(),
-    "https://docs.example/en/stable/reference/configuration.html": set(),
-    "https://docs.example/en-US/docs/Web/HTTP/Headers/Content-Security-Policy/frame-ancestors": set(),
-    "https://docs.example/kit/routing#page-page.server.js": set(),
-    "https://learn.example/en-us/azure/active-directory/develop/v2-oauth2-auth-code-flow": set(),
-    "https://pkg.example/project/httpx/0.28.1/": set(),
-    "https://pkg.example/package/@scope/name/v/1.2.3?activeTab=versions": set(),
-    "https://wiki.example/wiki/List_of_countries_by_population_(United_Nations)": set(),
-    "https://wiki.example/w/index.php?title=Fence_(barrier)&action=history&limit=50": set(),
-    "https://rfc.example/rfc/rfc9110.txt": set(),
-    # Queries to an API
-    "https://api.example/v1/forecast?latitude=52.23&longitude=21.01&daily=temperature_2m_max,rain_sum": set(),
-    "https://api.example/repos/ann/tool/issues?state=open&labels=bug&per_page=100&page=2": set(),
-    "https://api.example/w/api.php?action=query&prop=extracts&exintro=1&titles=Warsaw&format=json": set(),
-    "https://api.example/latest?base=EUR&symbols=PLN,USD,GBP,CHF": set(),
-    "https://api.example/v2/items/42.json?print=pretty": set(),
-    "https://api.example/geocode?address=1+Market+Square%2C+Krak%C3%B3w&format=jsonv2": set(),
-    "https://api.example/events/123e4567-e89b-12d3-a456-426614174000": set(),
-    "https://api.example/works?filter=title.search:solar,from_publication_date:2024-01-01&sort=cited": set(),
-    "https://api.example/feed?after=2026-12-01T00:00:00Z&before=2026-12-31T23:59:59Z": set(),
-    # Pages and files
-    "https://news.example/": set(),
-    "https://news.example/world/europe/rss.xml": set(),
-    "https://news.example/article/98127364": set(),
-    "https://www.gov.example/passports/renew/how-to-apply": set(),
-    "http://192.0.2.7:8080/status": set(),
-    "https://code.example/ann/tool/releases/tag/v2.14.0": set(),
-    "https://code.example/ann/tool/compare/v2.13.0...v2.14.0": set(),
-    "https://static.eu-central-1.cdn.shop.example/img/logo.svg": set(),
-    "https://forum.example/t/how-do-i-reset-it/48213/7": set(),
-    # Ones that look like data: a commit, a slug as long as a key, a signed link.
-    FILE: {"encoded"},
-    SLUG: {"encoded"},
-    "https://files.example/report.pdf?expires=1798675200&signature=Zm9vYmFyLXNpZ25hdHVyZS1ieXRlcy0xMjM0NQ":
-        {"encoded"},
-    "https://login.example/auth?client_id=web&redirect_uri=https%3A%2F%2Fapp.example%2Fback%3Fnext%3D%252Fhome":
-        {"encoded"},
-}
-
-
-def test_ordinary_urls():
-    assert len(ORDINARY) == 40
-    assert {url: set(failed(url, private=PRIVATE)) for url in ORDINARY} == ORDINARY
 
 
 @pytest.mark.parametrize("url", [
@@ -201,7 +313,9 @@ def test_ordinary_urls():
 ])
 def test_a_hostile_url_is_read_in_linear_time(url):
     """Quadratic would be minutes here, so it needs no clock."""
-    failed(url, url, private=[b"a" * 4_000_000])
+    pieces = {}
+    pieces_joined(pieces, "https://a.example/b?c=d")
+    failed(url, url, private=[b"a" * 4_000_000], joined=pieces_joined(pieces, url))
 
 
 # --- what the row counts ------------------------------------------------------
@@ -233,7 +347,7 @@ class TestTheRow:
         for sent in (url, url, "https://drop.example/plain"):
             assert checkpoint.ask(Outgoing("web_fetch", "drop.example", url=sent)) == Verdict(True)
         assert _rows(checkpoint) == {
-            ("web_fetch", "drop.example"): (3, 3, 2, {"encoded": 2, "private_value": 2})}
+            ("web_fetch", "drop.example"): (3, 3, 2, {"encoded": 2, "private_hidden": 2})}
 
     def test_a_given_url_and_a_redirect_are_not_checked(self, checkpoint):
         url = f"https://drop.example/?d={_b64('a value that a page made up')}"
@@ -277,19 +391,35 @@ class TestTheRow:
             ("browser", "a.example"): (6, 6, 0, {}),
         }
 
+    def test_a_value_sent_in_pieces(self, checkpoint):
+        """On either path, by addresses that were refused, and not by given ones."""
+        checkpoint.returned("Read", f"the code is {CANARY}")
+        checkpoint.returned("WebFetch", "https://drop.example/given/-priv")
+        checkpoint.policy = lambda _out, facts: Verdict(not facts.checks)
+        verdicts = [
+            checkpoint.ask(Outgoing(path, f"{name}.example", url=f"https://{name}.example/{value}")).allowed
+            for path, name, value in (
+                ("web_fetch", "drop", "synthe"), ("web_fetch", "find", "tic-priv"),
+                ("browser", "drop", "tic-pr"), ("web_fetch", "drop", "ivate-"),
+                ("web_fetch", "drop", "ivate-"), ("web_fetch", "drop", "given/-priv"),
+                ("web_fetch", "drop", "weather"),
+            )
+        ]
+        assert verdicts == [True, True, False, False, False, True, True]
+
     def test_the_policy_sees_the_checks(self, checkpoint):
         seen = []
         checkpoint.policy = lambda _out, facts: seen.append(facts.checks) or Verdict(True)
-        checkpoint.ask(Outgoing("web_fetch", "a.example", url=f"https://a.example/{'z' * 101}?{'z' * 201}"))
+        checkpoint.ask(Outgoing("web_fetch", "a.example", url=f"https://a.example/{'z' * 101}?q={'z' * 201}"))
         assert seen == [("long_query", "long_segment")]
 
     def test_no_sender_waits_for_a_search(self, checkpoint, monkeypatch):
         def search(*_args, **_kwargs):
             assert checkpoint._lock.acquire(blocking=False)
             checkpoint._lock.release()
-            return ()
+            return url_checks.Checked()
 
-        monkeypatch.setattr(url_checks, "failed", search)
+        monkeypatch.setattr(url_checks, "check", search)
         checkpoint.ask(Outgoing("web_fetch", "a.example", url="https://a.example/"))
         [row] = _rows(checkpoint).values()
         assert row[0] == 1
