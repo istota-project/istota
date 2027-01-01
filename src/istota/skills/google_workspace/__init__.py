@@ -163,9 +163,9 @@ def scan_argv(argv: list[str], *, stage=None) -> tuple[list[str], str | None]:
 
     Each token is passed through untouched or replaced by its resolution.
     Untouched is the common case and has to be: Google Workspace addresses
-    its own objects by opaque id — `--fileId`, `--parents FOLDER_ID`,
+    its own objects by opaque id — a file id, `--parent FOLDER_ID`,
     spreadsheet ids — and a query may legitimately contain a slash
-    (`--query "name contains 'a/b'"`), none of which is path-shaped.
+    (`--params '{"q": "name contains a/b"}'`), none of which is path-shaped.
 
     **There is no `--` arm, and its absence is the rule rather than an
     omission.** Everything after a separator is scanned exactly as everything

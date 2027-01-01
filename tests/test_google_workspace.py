@@ -1,7 +1,10 @@
 """Tests for Google Workspace skill — config, DB tokens, skill selection, setup_env, network."""
 
+import itertools
 import json
 import os
+import re
+import shlex
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
@@ -902,6 +905,37 @@ ANNA = "anna@example.org"
 
 def _json(**fields) -> list[str]:
     return ["--json", json.dumps(fields)]
+
+
+class TestTheExamplesInTheSkill:
+    """Every gws command in `skill.md`, held to the flags gws 0.22.5 was seen to take."""
+
+    BODY = (Path(__file__).parent.parent / "src/istota/skills/google_workspace/skill.md").read_text()
+    EXAMPLES = re.findall(r"^.*istota-skill google_workspace (?!connect-link|schema|<)([^|\n]*)", BODY, re.M)
+    GLOBAL = {"--dry-run", "--format", "--help"}
+    METHOD = {"--params", "--json", "--upload", "--page-all"}
+    HELPERS = {
+        ("drive", "+upload"): {"--parent", "--name"},
+        ("sheets", "+read"): {"--spreadsheet", "--range"},
+        ("sheets", "+append"): {"--spreadsheet", "--values", "--json-values"},
+        ("calendar", "+agenda"): {"--today", "--tomorrow", "--week", "--days", "--calendar", "--timezone"},
+        ("calendar", "+insert"): {"--calendar", "--summary", "--start", "--end", "--location",
+                                  "--description", "--attendee", "--meet"},
+        ("chat", "+send"): {"--space", "--text"},
+    }
+
+    def test_they_name_only_what_gws_takes(self):
+        assert len(self.EXAMPLES) > 15
+        for example in self.EXAMPLES:
+            words = shlex.split(example.split(" 2>")[0], comments=True)
+            command = tuple(itertools.takewhile(lambda word: not word.startswith("-"), words))
+            assert not any("." in word for word in command[:3] if not word.startswith("/")), example
+            allowed = self.HELPERS[command[:2]] if command[1].startswith("+") else self.METHOD
+            flags = {word for word in words if word.startswith("--")}
+            assert flags <= allowed | self.GLOBAL, example
+            for flag in ("--params", "--json"):
+                if flag in words:
+                    assert isinstance(json.loads(words[words.index(flag) + 1]), dict), example
 
 
 class TestWhoACommandGivesSomethingTo:
