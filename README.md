@@ -12,11 +12,24 @@
   <a href="https://istota.cynium.com/docs"><img src="https://img.shields.io/badge/docs-istota.cynium.com-blue" alt="Documentation"></a>
 </p>
 
+<h3 align="center"><a href="https://demo.istota.cynium.com/">Try the live demo</a></h3>
+
+<p align="center">The real web app, filled with the life of a made-up user. No account needed.</p>
+
+<p align="center">
+  <a href="https://demo.istota.cynium.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/images/demo-chat-dark.webp">
+      <img src=".github/images/demo-chat-light.webp" alt="Web chat in the demo: Istota lists the day's appointments, an unpaid invoice and a suspicious mail, and asks for approval to delete that mail" width="900">
+    </picture>
+  </a>
+</p>
+
 Istota runs on your own server or in a VM on your Mac. It combines chat, persistent memory, background jobs, and web applications for feeds, briefings, health, location, and money. The agent works across these through a maintained set of tools, with filesystem isolation, network restrictions, and credential handling enforced by the runtime. You choose the model and the services it can access.
 
-Istota has been in active development since February 2026. The application, task history, and personal records live on infrastructure you control, and the installer brings up a working system.
+Istota has been in active development since January 2026. The application, task history, and personal records live on infrastructure you control, and the installer brings up a working system.
 
-[Documentation](https://istota.cynium.com/docs/) · [First steps](docs/tutorials/first-conversation.md) · [Security model](docs/explanation/security.md) · [Changelog](CHANGELOG.md) · [EUPL-1.2](LICENSE)
+[Demo](https://demo.istota.cynium.com/) · [Documentation](https://istota.cynium.com/docs/) · [First steps](docs/tutorials/first-conversation.md) · [Security model](docs/explanation/security.md) · [Changelog](CHANGELOG.md) · [EUPL-1.2](LICENSE)
 
 ## Install
 
@@ -53,13 +66,15 @@ bash install.sh --local
 
 Run this as your normal user. It creates a dedicated Debian VM and opens setup in your browser (`--terminal-setup` runs it in the terminal). The web app is available at `http://127.0.0.1:8080/istota/`. Your workspace is `~/Istota`, accessible from Finder; databases stay inside the VM, with snapshots written to the workspace. A copy of the credential master key is stored in your login Keychain.
 
+Either way, Istota answers only on the Mac itself. To open it from a phone or another computer, [give it a public address](docs/how-to/operate/reach-a-local-install-from-outside.md) through a Cloudflare tunnel or one of your own.
+
 [Install from the command line](docs/how-to/install/install-on-a-mac-from-the-command-line.md)
 
 The older standalone single-user install was removed. The Mac app offers to import one at first run, and `istota-stack import-standalone` moves an existing one into the local VM; see [how to move from the standalone install](docs/how-to/install/move-from-the-standalone-install.md).
 
 ### After setup
 
-Start in web chat; [Your first conversation with Istota](docs/tutorials/first-conversation.md) leads you through it. Chat, memory, task execution, and scheduling are included. Modules are on by default; turn off any you don't use, and connect accounts for email, calendars, or other external services. Their integrations ship with Istota; you still supply the accounts and credentials.
+Start in web chat; [Your first conversation with Istota](docs/tutorials/first-conversation.md) leads you through it. Chat, memory, task execution, and scheduling are included. Modules are on by default; turn off any you don't use, and connect accounts for email, calendars, Git servers, or other external services. Their integrations ship with Istota; you still supply the accounts and credentials.
 
 Use `sudo istota-stack update` on the server or `istota-stack update` on the Mac to install the newest signed release. Updates build on your machine and preserve configuration and data. `istota-stack rollback` (with `sudo` on the server) returns to the previous release when its image can read the current database.
 
@@ -71,37 +86,40 @@ The applications hold your records, the scheduler runs background work, and the 
 
 - **A maintained toolset.** Calendar, email, files, browsing, memory, scheduling, and the native modules ship with documented commands. You do not need to assemble a plugin collection to get the basic system working. Executable skills share the `istota-skill <skill> <command>` interface, with user scoping and credential access enforced behind it.
 - **Durable tasks.** Requests enter a SQLite queue before execution. Task status, retries, confirmations, cancellation, streamed events, and usage records follow the request. Separate foreground and background workers keep scheduled work from occupying every conversational worker.
-- **Work between conversations.** Reminders, recurring prompts, briefings, and heartbeat checks run through the scheduler. Repeatable operations can run as scheduled commands without calling a model.
-- **Memory you can inspect.** Markdown memory, conversation search, a temporal knowledge graph, and reusable playbooks carry context between tasks. Memory is scoped to users, rooms, and groups.
+- **Work between conversations.** Reminders, recurring prompts, briefings, and heartbeat checks run through the scheduler. Repeatable operations can run as scheduled commands without calling a model. An admin can also hand the agent an [assignment](docs/how-to/automate/give-istota-an-assignment.md): a goal it works on over days, within a budget and an agreed charter.
+- **Memory you can inspect.** Markdown memory, conversation search, a temporal knowledge graph, and reusable playbooks carry context between tasks. Facts have dates, and a corrected one is kept as history. Memory is scoped to users, rooms, and groups.
+- **Code under your own account.** Connect GitLab, GitHub, Gitea, or Forgejo, and the agent can clone, push, open merge or pull requests, and work with issues and CI there. Admins have this permission and can give it to other users. See [how to connect a Git account](docs/how-to/connect/connect-a-git-account.md).
 
 The toolset is extensible. Users can add their own instructions to a skill, and operators can replace a skill's instructions or add a custom skill as a plugin, with or without a program. See [which way fits what you want](docs/how-to/extend/index.md), the [list of skills](docs/reference/skills.md), [per-skill overlays](docs/how-to/extend/adjust-a-skill.md) and [skill plugins](docs/explanation/plugins.md).
 
 ## A web UI for the work and its records
 
-The responsive SvelteKit web app is a primary interface. Use chat to delegate work, then use the module pages to inspect and edit the underlying records.
+The responsive SvelteKit web app is a primary interface. Use chat to delegate work, then use the module pages to inspect and edit the underlying records. The [demo](https://demo.istota.cynium.com/) has all of these areas except administration; it has no model behind it and saves nothing.
 
 | Area | What is included |
 | --- | --- |
-| Chat | Rooms, streamed replies, attachments, voice notes, message replies, and task progress. |
+| Chat | Rooms, streamed replies, attachments, message replies, task progress, approval requests, and voice notes, which are transcribed on your own machine. |
 | Feeds | One reader for RSS and Atom feeds, Tumblr blogs, Are.na channels, and the mail under a Gmail label, such as newsletters. All posts are in one list by date, with shared categories, stars, and search, and OPML import and export. |
 | Briefings | Saved briefings assembled from sources such as feeds, newsletters, calendars, and the web. |
-| Health | Measurements, bloodwork, biomarker trends, encounters, immunizations, source documents, and Garmin data. |
+| Health | Measurements, lab reports, biomarker trends, medications, conditions, visits, immunizations, source documents, and Garmin data. |
 | Location | Maps, GPS history, detected visits, and saved places. |
-| Money | A Beancount ledger with transaction and account views, financial reports, portfolio history, invoices, and work records. |
+| Money | Beancount ledgers with statement import, categories and rules, financial reports, portfolio history, invoices, work records, and quarterly tax estimates for the self-employed in the United States. |
+| Groups | A notebook, files, rooms, and briefings that a set of users shares. |
 | Files and relics | A file browser with previews and editing, and relics: pages, dashboards, and small apps the agent makes for you, which you can open on a phone and share with other users, with groups or by link. |
 | Search and notifications | Search across configured sources and an inbox for failures, pending work, and other items that need attention. |
-| Settings and administration | Preferences, delivery, connections, credentials, and wallet; for admins, service health, usage, logs, and configuration editing. |
+| Settings and administration | Preferences, connections, credentials, email, scheduled jobs, assignments, and wallet; for admins, service health, usage, logs, network access, and configuration editing. |
 
 The record views and ordinary module operations work without a model call. The agent can query several modules in one task: prepare a meeting brief from calendar events and correspondence, compare a trip's visits with its expenses, or turn unread feeds into a morning briefing. See the [web interface](docs/reference/web-interface.md) documentation.
 
-You can also reach the agent through [email](docs/reference/messaging/email.md), [WhatsApp](docs/reference/messaging/whatsapp.md), [SMS](docs/reference/messaging/sms.md), [Nextcloud Talk](docs/reference/messaging/talk.md), or the [CLI](docs/reference/cli/istota.md). These use the same task system; each external service needs its own connection setup.
+You can also reach the agent through [email](docs/reference/messaging/email.md), [WhatsApp](docs/reference/messaging/whatsapp.md), [SMS](docs/reference/messaging/sms.md), [Nextcloud Talk](docs/reference/messaging/talk.md), or the [CLI](docs/reference/cli/istota.md). These use the same task system; each external service needs its own connection setup. The agent answers in the language you write in; the web app is in English.
 
 ## Isolation and credential handling
 
 The supported deployment runs on a dedicated Linux machine or VM. Inside it, the task sandbox limits what model-driven tools can reach.
 
 - **Filesystem isolation.** Bubblewrap exposes the task's allowed workspace and resources. Framework and module databases are hidden from sandboxed processes; access goes through user-scoped operations outside the sandbox. A Linux deployment refuses to start if it cannot build the sandbox.
-- **Network isolation.** Sandboxed processes have no direct network access. Outbound connections pass through a proxy with an allowed destination list. Host-side skills, web fetching, and browser services have separate access policies, described in the security documentation.
+- **Network isolation.** Sandboxed processes have no direct network access. Outbound connections pass through a proxy with an allowed destination list. A scheduled job starts with either your data or the open web, and gets both only if you or the operator allow it. A user can ask an admin for a site their chats cannot reach. Host-side skills, web fetching, and browser services have separate access policies, described in [network access](docs/explanation/network-access.md).
+- **A record of what leaves.** Admins can see which sites tasks contacted, whom they wrote to, and whom they shared something with. The contents are not recorded. Admins are notified when something looks odd. An operator can also have Istota ask before it opens a web address that may carry something private.
 - **Credential separation.** Skill credentials are injected into host-side operations. The credential broker lets sandboxed tools use placeholders that are replaced with secrets only for authorized destinations. Broker and reveal enforcement are on by default; explicitly readable entries are an exception.
 - **Resource containment.** Task cgroups bound memory, CPU, and process use. With the optional devbox enabled, development builds run in a separate per-user container. Tasks receive no Docker socket.
 
@@ -128,9 +146,9 @@ Istota requires no Istota cloud account or hosted control plane. Records live in
 Two main model paths are supported:
 
 - **Claude Code:** the Claude Code CLI runs the agent loop.
-- **Native brain:** Istota runs the loop against an OpenAI-compatible Chat Completions endpoint: Anthropic's API, OpenRouter, or a local model server. A local server is configured after setup. The model and endpoint need compatible tool calling; model quality and supported modalities affect which tasks work well.
+- **Native brain:** Istota runs the loop against Anthropic's API, OpenRouter, or any OpenAI-compatible Chat Completions endpoint, such as a local model server. A local server is configured after setup. The model and endpoint need compatible tool calling; model quality and supported modalities affect which tasks work well.
 
-Changing the backend leaves your application data and task system in place. A hosted provider receives the prompts and tool results sent to it. A local model keeps those inference requests local; connected services still receive the traffic needed to use them.
+Changing the backend leaves your application data and task system in place. On the native brain, an admin can also move a single room or job to another provider that the operator has listed. A hosted provider receives the prompts and tool results sent to it. A local model keeps those inference requests local; connected services still receive the traffic needed to use them.
 
 See [choosing a model provider](docs/how-to/connect/choose-a-model-provider.md) and the [`[brain]` reference](docs/reference/configuration/models-and-brain.md#brain). A model server on the Mac itself also needs the local VM's explicit [host-port allowance](docs/how-to/operate/manage-the-mac-vm.md#reach-a-service-on-the-mac).
 
