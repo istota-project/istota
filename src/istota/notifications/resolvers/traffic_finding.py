@@ -123,10 +123,15 @@ def close_review(conn: "sqlite3.Connection", kind: ReviewKind, *, by: str) -> No
     resolve_for_everyone(conn, SOURCE, REVIEW_TYPE, kind, by=by)
 
 
-def _review_text(conn: "sqlite3.Connection", kind: str | None) -> tuple[str, str] | None:
-    """Its title and body while the newest review still says so."""
+def _review_text(
+    conn: "sqlite3.Connection", config: "Config", kind: str | None,
+) -> tuple[str, str] | None:
+    """Its title and body while the newest review still says so. With the review off none
+    comes that could say otherwise."""
     from istota.outbound import store
 
+    if not config.traffic.review:
+        return None
     last = store.last_review(conn)
     if last is None:
         return None
@@ -145,7 +150,7 @@ class TrafficFindingResolver:
         from istota.rooms.network_requests import admin_ids
 
         if row.object_type == REVIEW_TYPE:
-            text = _review_text(conn, row.object_id)
+            text = _review_text(conn, config, row.object_id)
         else:
             text = self._finding_text(config, conn, row)
         if text is None or row.user_id not in admin_ids(conn, config):

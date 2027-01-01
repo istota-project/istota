@@ -870,6 +870,15 @@ class TestItsNotifications:
         self._stored(config, state="done")
         assert self._shown(config) == ([], 0)
 
+    @pytest.mark.parametrize("kind", ["failed", "stopped"])
+    def test_none_while_the_review_is_off(self, config, kind):
+        """The next review would have closed it, and none comes."""
+        self._stored(config, stopped=["browser"])
+        with db.get_db(config.db_path) as conn:
+            traffic_finding.tell_review(conn, config, kind)
+        config.traffic.review = False
+        assert self._shown(config) == ([], 0)
+
     def test_notify_off(self, config):
         config.traffic.notify = False
         with db.get_db(config.db_path) as conn:
