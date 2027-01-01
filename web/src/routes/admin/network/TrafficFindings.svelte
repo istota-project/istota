@@ -34,6 +34,7 @@
     type KebabItem,
   } from '@minot/ui';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
+  import type { DateFormatOptions } from '@minot/ui/dateFormat';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
 
   interface Props {
@@ -57,6 +58,9 @@
     real: { label: 'Real', variant: 'danger' },
     expected: { label: 'Expected', variant: 'neutral' },
   };
+
+  /** To the minute: the seconds of a finding say nothing, and made the line wrap. */
+  const WHEN: DateFormatOptions = { dateStyle: 'medium', timeStyle: 'short' };
 
   const identity = getCurrentUser();
 
@@ -145,6 +149,13 @@
       cardHidden: true,
     },
     {
+      key: 'state',
+      label: 'State',
+      value: (f) => STATE[f.state].label,
+      width: '6.5rem',
+      cardHidden: true,
+    },
+    {
       key: 'tasks',
       label: 'Tasks',
       value: (f) => (f.task_ids.length < TASKS_MAX ? f.task_ids.length : `${TASKS_MAX}+`),
@@ -153,12 +164,12 @@
       class: 'traffic-wide',
       cardHidden: true,
     },
-    { key: 'seen', label: 'Last', value: (f) => f.last_seen, width: '6.5rem', cardHidden: true },
     {
-      key: 'state',
-      label: 'State',
-      value: (f) => STATE[f.state].label,
+      key: 'seen',
+      label: 'Last',
+      value: (f) => f.last_seen,
       width: '6.5rem',
+      align: 'end',
       cardHidden: true,
     },
     {
@@ -206,7 +217,7 @@
 
 {#snippet detail(finding: TrafficFinding)}
   <dl class="kv-stacked facts">
-    <div>
+    <div class="no-wide">
       <dt>User</dt>
       <dd>{finding.user.display_name}</dd>
     </div>
@@ -229,12 +240,12 @@
     {#if finding.first_seen !== finding.last_seen}
       <div>
         <dt>First</dt>
-        <dd><Timestamp value={finding.first_seen} format="datetime" /></dd>
+        <dd><Timestamp value={finding.first_seen} format="datetime" options={WHEN} /></dd>
       </div>
     {/if}
     <div>
       <dt>Last</dt>
-      <dd><Timestamp value={finding.last_seen} format="datetime" /></dd>
+      <dd><Timestamp value={finding.last_seen} format="datetime" options={WHEN} /></dd>
     </div>
     <div class="wide">
       <dt>{finding.task_ids.length === 1 ? 'Task' : 'Tasks, the newest first'}</dt>
@@ -249,7 +260,7 @@
         <dt>{STATE[finding.state].label}</dt>
         <dd>
           {#if finding.closed_by}{finding.closed_by.display_name},{/if}
-          <Timestamp value={finding.closed_at} format="datetime" />
+          <Timestamp value={finding.closed_at} format="datetime" options={WHEN} />
           {#if finding.reason}<p class="muted">{finding.reason}</p>{/if}
         </dd>
       </div>
@@ -268,6 +279,7 @@
     rowLabel={(f) => `${ruleLabel(f)}, ${findingDestination(f)}, ${f.user.display_name}`}
     selected={(f) => f.id === pointedAt}
     {label}
+    toggleOnRow
     bleed
     cards
     onCard
@@ -276,6 +288,9 @@
 
 <div class="findings" bind:this={section}>
   <Card title="Findings">
+    {#snippet status()}
+      {#if live.length}<span class="caption num">{live.length}</span>{/if}
+    {/snippet}
     {#if live.length}
       {@render table(live, 'Findings', openLive)}
     {:else}
@@ -349,10 +364,16 @@
     overflow-wrap: anywhere;
   }
   .facts {
-    padding-top: var(--space-2);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-8);
+    padding-bottom: var(--space-1);
   }
   .wide {
-    grid-column: 1 / -1;
+    flex-basis: 100%;
+  }
+  .no-wide {
+    display: none;
   }
   .tasks {
     display: flex;
@@ -365,6 +386,15 @@
   /* The detail has both, and the destination needs the room. */
   @container (max-width: 56rem) {
     .findings :global(.traffic-wide) {
+      display: none;
+    }
+    .no-wide {
+      display: revert;
+    }
+  }
+  /* As a card, the row says whose it is. */
+  @container (max-width: 40rem) {
+    .no-wide {
       display: none;
     }
   }

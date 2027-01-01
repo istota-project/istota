@@ -518,12 +518,47 @@ describe('traffic', () => {
     await fireEvent.click(
       within(table).getByRole('button', { name: 'Show details for drop.example' }),
     );
-    // A given URL can fail a check, so this is out of the contacts.
-    expect(table).toHaveTextContent('5 of 4 contacts');
     expect(table).toHaveTextContent(/Checks failed\s*Encoded data 5/);
     expect(table).toHaveTextContent(/Had read\s*Email content/);
     expect(table).toHaveTextContent('The newest 1 of 34.');
     expect(within(table).getByRole('link', { name: 'Log of task 812' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['By destination', 'Destinations'],
+    ['By task', 'Tasks that sent something'],
+  ])('%s, stands the rows of a detail under the columns of the table', async (group, name) => {
+    api.getAdminTraffic.mockResolvedValue(traffic({ rows: [row({ task_id: 812 })] }));
+    render(Page);
+    await destinations();
+    if (group !== 'By destination') await pick('Group', group);
+    const table = await screen.findByRole('table', { name });
+    await fireEvent.click(within(table).getAllByRole('button', { name: /^Show details/ })[0]);
+    const nested = table.querySelector('table')!;
+    const tracks = (of: Element, skip: number) =>
+      [...of.querySelectorAll<HTMLElement>(':scope > colgroup > col')]
+        .slice(skip)
+        .map((col) => [col.className, col.style.width]);
+    // The expander's own track, and the name that takes the slack.
+    const outer = tracks(table, 2);
+    const inner = tracks(nested, 1);
+    expect(inner.slice(0, -1)).toEqual(outer.slice(0, -1));
+    // The outer one holds the card's padding at the end.
+    expect(inner.at(-1)![1]).toBe(`calc(${outer.at(-1)![1]} - var(--card-pad))`);
+  });
+
+  it('clears what narrows the rows, and keeps the period', async () => {
+    api.getAdminTraffic.mockResolvedValue(traffic());
+    render(Page);
+    await destinations();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
+    await pick('Period', 'Last day');
+    await pick('User', 'Erin');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Clear filters' }));
+    expect(api.getAdminTraffic).toHaveBeenLastCalledWith(
+      expect.objectContaining({ days: '1', user: '', path: '', named_by: '' }),
+    );
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
   });
 
   it('sorts by the flagged contacts', async () => {

@@ -12,7 +12,7 @@ A hostile page or mail can talk a task into sending private data out. Istota rec
 
 Open Admin > Network access and go to Traffic. Findings are on top, the open ones first.
 
-1. Open a finding with the arrow in front of it. It says who named the destination, how much was sent, and over what limit that is.
+1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is.
 2. Follow the task number to the task's log. The log is deleted with the task, after 7 days unless you changed that, and the finding stays.
 3. Ask the user whether the task was meant to do this. Their conversation says what they asked for.
 4. In the menu of the finding, choose "Mark as expected" or "Mark as real". A reason is optional, and other admins see it.
@@ -37,7 +37,7 @@ A password or a token is small, and stays below the limits of the rules. Look fo
 
 1. Set the period, and choose "Named by what it read" or "Named by the model".
 2. Sort by Flagged. The number is how many contacts failed a check on their address.
-3. Open a row. It names the checks that failed, the tasks, and what kind of outside content each had read before.
+3. Click a row to open it. It lists the tasks, and names the checks that failed and what kind of outside content each had read before.
 
 A failed check alone means little, since ordinary addresses fail some too. A site that nobody named, in a task that had read a mail or a web page before, is worth a look.
 
