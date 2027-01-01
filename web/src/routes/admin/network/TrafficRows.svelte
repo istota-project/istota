@@ -14,7 +14,15 @@
     taskPage,
     whyBlocked,
   } from '$lib/admin/traffic';
-  import { RULE, list, ruleItems, rulesOn, siteOf, type SiteRuleDraft } from '$lib/admin/sites';
+  import {
+    RULE,
+    list,
+    ruleItems,
+    rulesOn,
+    siteOf,
+    type SiteRuleDraft,
+    type Standing,
+  } from '$lib/admin/sites';
   import {
     Badge,
     Card,
@@ -50,6 +58,10 @@
   /** Whether the detail has anything to say that no column does. */
   const hasFacts = (row: TrafficRow) =>
     !!(row.refusals || row.other_keys || kindsOf(row) || failedChecks(row).length);
+
+  /** Whether a rule's own badge says enough of a row where nothing got through. */
+  const explains = ({ rule, users }: Standing, row: TrafficRow) =>
+    !users.length || (rule === 'block' && row.blocked === row.refusals);
 
   const FLAGGED = 'Web addresses that failed at least one URL check';
 
@@ -162,8 +174,7 @@
       >Other key</Badge
     >{/if}
   {@const rules = rulesOn(siteIn(row), sites)}
-  <!-- What holds for everyone now says more than what happened before. -->
-  {#if !row.count && row.refusals && rules.every(({ users }) => users.length)}
+  {#if !row.count && row.refusals && !rules.some((standing) => explains(standing, row))}
     <span class="mark">
       <Badge size="sm" variant="neutral">Blocked</Badge>
       <span class="caption num blocked">{row.refusals.toLocaleString()}</span>

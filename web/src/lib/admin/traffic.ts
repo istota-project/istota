@@ -110,7 +110,7 @@ export function whyBlocked({
 }: Pick<TrafficRow, 'refusals' | 'unlisted' | 'blocked' | 'stopped' | 'held'>) {
   return [
     { label: 'Not on the allowed list', count: unlisted },
-    { label: 'By an administrator', count: blocked },
+    { label: 'By an admin', count: blocked },
     { label: 'Risky address', count: stopped },
     { label: 'Asked the user', count: held },
     { label: 'Other', count: refusals - unlisted - blocked - stopped - held },

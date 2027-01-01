@@ -452,6 +452,8 @@
     margin: 0;
   }
   .subject {
+    display: grid;
+    gap: var(--space-2);
     margin-bottom: var(--space-3);
   }
   .facts {

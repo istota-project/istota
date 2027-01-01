@@ -80,7 +80,7 @@
 
 <FormModal
   bind:open
-  title="Add site"
+  title={start.host ? `${RULE[rule].label} site` : 'Add site'}
   description={effectOf(rule, user)}
   submitLabel={RULE[rule].label}
   busyLabel={rule === 'allow' ? 'Allowing…' : 'Blocking…'}

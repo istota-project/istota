@@ -26,17 +26,13 @@ const scope = (rule: SiteRuleKind, user: Who) => {
 
 /** What the rule does, for the dialog that sets it. */
 export function effectOf(rule: SiteRuleKind, user: Who): string {
-  const name = user?.display_name;
-  if (rule === 'block')
-    return (
-      `${name ? `${name}'s tasks` : 'Tasks'} are refused this site and its subdomains, in ` +
-      'programs, WebFetch, the browser and skill commands.'
-    );
-  return name
-    ? `Programs in ${name}'s own chats can send anything to this site. Web addresses on it are ` +
-        'no longer checked there, except for coded private data.'
-    : "Programs in everyone's chats and full-access jobs can send anything to this site. Web " +
-        'addresses on it are no longer checked, except for coded private data.';
+  const whose = user ? `${user.display_name}'s ` : '';
+  // Of one length, so that the form does not move under the pointer as the rule changes.
+  return rule === 'block'
+    ? `${whose ? `${whose}tasks` : 'Tasks'} cannot reach this site or its subdomains, by ` +
+        'programs, WebFetch, the browser or skill commands.'
+    : `${whose ? `${whose}chats` : 'Chats and full-access jobs'} can send anything to this site. ` +
+        'Addresses on it are checked only for coded private data.';
 }
 
 /** Who reads the note beside the admins. */
@@ -162,8 +158,8 @@ export function removal(site: SiteRule, sites: SiteRule[]): string {
   if (user && names.length) return `${stays} ${user.display_name}.`;
   const then =
     rule === 'block'
-      ? `${user ? `${user.display_name}'s tasks` : 'Tasks'} can reach it again from the next ` +
-        'one on, where they are allowed to.'
+      ? `${user ? `${user.display_name}'s next` : 'The next'} task can reach it again, unless something ` +
+        'else stops it.'
       : user
         ? `Programs in ${user.display_name}'s chats cannot reach it from the next message on.`
         : 'Programs in chats and full-access jobs cannot reach it from the next task on.';

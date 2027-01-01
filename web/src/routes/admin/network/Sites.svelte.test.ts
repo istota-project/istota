@@ -120,13 +120,13 @@ describe('what a removal does', () => {
       'a block for everyone',
       block(),
       [site()],
-      'Tasks can reach it again from the next one on, where they are allowed to.',
+      'The next task can reach it again, unless something else stops it.',
     ],
     [
       "one user's block",
       block({ user: dave }),
       [block({ user: erin })],
-      "Dave's tasks can reach it again from the next one on, where they are allowed to.",
+      "Dave's next task can reach it again, unless something else stops it.",
     ],
     [
       'a block inside a wider one',
@@ -138,7 +138,7 @@ describe('what a removal does', () => {
       'a block beside a name that only looks alike',
       block({ host: 'notads.example' }),
       [block({ host: 'ads.example' })],
-      'Tasks can reach it again from the next one on, where they are allowed to.',
+      'The next task can reach it again, unless something else stops it.',
     ],
   ])('%s', (_, target, others, says) => {
     expect(removal(target, [target, ...others])).toBe(says);

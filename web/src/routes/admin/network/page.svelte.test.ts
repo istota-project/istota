@@ -282,8 +282,8 @@ it('puts what the decision rests on into the dialog', async () => {
   expect(within(table).getAllByText('Denied before')).toHaveLength(1);
   const asked = await decide('Approve', 'api.tasks.example');
   expect(asked).toHaveTextContent(
-    "Programs in Dave's own chats can send anything to this site. " +
-      'Web addresses on it are no longer checked there, except for coded private data.',
+    "Dave's chats can send anything to this site. " +
+      'Addresses on it are checked only for coded private data.',
   );
   expect(asked).toHaveTextContent('Read <b>tasks</b>');
   expect(asked).toHaveTextContent('Yes, for this site');
@@ -956,7 +956,7 @@ describe('traffic', () => {
     [{ refusals: 38, unlisted: 38 }, /^Blocked\s*Not on the allowed list 38$/],
     [
       { refusals: 21, blocked: 2, unlisted: 9, held: 4, stopped: 5 },
-      /^Blocked\s*Not on the allowed list 9\s*By an administrator 2\s*Risky address 5\s*Asked the user 4\s*Other 1$/,
+      /^Blocked\s*Not on the allowed list 9\s*By an admin 2\s*Risky address 5\s*Asked the user 4\s*Other 1$/,
     ],
   ])('says why connections were blocked: %#', async (over, text) => {
     api.getAdminTraffic.mockResolvedValue(traffic({ rows: [row({ count: 0, ...over })] }));
@@ -976,20 +976,24 @@ describe('traffic', () => {
           site({ host: 'ads.example', rule: 'block', user: null }),
           site({ host: 'x.ads.example', user: null, blocked_by: 'ads.example' }),
           site({ host: 'hers.example' }),
+          site({ host: 'games.example', rule: 'block', user: person('erin') }),
         ],
       }),
     );
     api.getAdminTraffic.mockResolvedValue(
       traffic({
         rows: [
-          'open.example',
-          'open.example:8443',
-          'x.ads.example',
-          'hers.example',
-          'ads.example.org',
-        ].map((destination, n) =>
-          row({ id: 80 + n, destination, count: 0, refusals: 1, unlisted: 1 }),
-        ),
+          ...[
+            'open.example',
+            'open.example:8443',
+            'x.ads.example',
+            'hers.example',
+            'ads.example.org',
+          ].map((destination, n) =>
+            row({ id: 80 + n, destination, count: 0, refusals: 1, unlisted: 1 }),
+          ),
+          row({ id: 90, destination: 'play.games.example', count: 0, refusals: 2, blocked: 2 }),
+        ],
       }),
     );
     render(Page);
@@ -1005,6 +1009,8 @@ describe('traffic', () => {
       'x.ads.example Blocked by admin',
       'hers.example Blocked 1 Allowed for Erin',
       'ads.example.org Blocked 1',
+      // The block explains all of it.
+      'play.games.example Blocked by admin for Erin',
     ]);
     expect(within(table).getAllByText('Blocked by admin')[2]).toHaveAttribute(
       'title',
@@ -1022,7 +1028,7 @@ describe('traffic', () => {
     render(Page);
     await screen.findByText('No sites are allowed or blocked.');
     await act(/^Actions for drop\.example$/, 'Block site…');
-    const dialog = await screen.findByRole('dialog', { name: 'Add site' });
+    const dialog = await screen.findByRole('dialog', { name: 'Block site' });
     expect(api.addSiteRule).not.toHaveBeenCalled();
     expect(within(dialog).queryByLabelText('Site', { selector: 'input' })).toBeNull();
     expect(dialog).toHaveTextContent('drop.example');
@@ -1063,7 +1069,7 @@ describe('traffic', () => {
       'Actions for store.example:8443',
     ]);
     await act(/^Actions for store/, 'Block site…');
-    const dialog = await screen.findByRole('dialog', { name: 'Add site' });
+    const dialog = await screen.findByRole('dialog', { name: 'Block site' });
     expect(within(dialog).getByText('store.example')).toBeInTheDocument();
   });
 
@@ -1086,7 +1092,7 @@ describe('traffic', () => {
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     }
     await act(/^Actions for Sent to/, 'Allow site…');
-    const dialog = await screen.findByRole('dialog', { name: 'Add site' });
+    const dialog = await screen.findByRole('dialog', { name: 'Allow site' });
     expect(dialog).toHaveTextContent('drop.example');
     expect(within(dialog).getByRole('radio', { name: 'Allow' })).toBeChecked();
   });

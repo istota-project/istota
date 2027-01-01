@@ -138,5 +138,5 @@ it('has traffic for each badge of a site, with the reasons adding up', async () 
     why.forEach(({ label }) => reasons.add(label));
     expect(why.reduce((total, { count }) => total + count, 0)).toBe(row.refusals);
   }
-  expect([...reasons].sort()).toEqual(['By an administrator', 'Not on the allowed list', 'Other']);
+  expect([...reasons].sort()).toEqual(['By an admin', 'Not on the allowed list', 'Other']);
 });
