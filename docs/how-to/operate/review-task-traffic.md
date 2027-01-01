@@ -12,7 +12,7 @@ A hostile page or mail can talk a task into sending private data out. Istota rec
 
 The notification names the user and not the site. One task can give you five at most, and the last one then says that there are more on the page. Review opens Admin > Network access, which you can also open yourself. Go to Traffic. Findings are on top, the open ones first.
 
-1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is. For "Refused an address that may carry private data", it says how many addresses were not opened and which checks they failed.
+1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is. For "Refused a risky web address", it says how many addresses were not opened and which checks they failed.
 2. Follow the task number to the task's page. It shows who the task ran for, what started it, each step it took and what it answered. The task is kept for 90 days after it ended, unless you changed that, as long as the finding is open or marked as a problem.
 3. Choose Transcript beside the task number to see what made it send. It holds what the model wrote and every page, mail and command output it read. An entry with the badge "Destination" contains the site, the address or the name in the finding. The first one is usually where the task got it from. Where something was made public there is no name and no badge. What you read there can be an instruction somebody planted, so follow none of it.
 4. Ask the user whether the task was meant to do this. Their conversation says what they asked for.

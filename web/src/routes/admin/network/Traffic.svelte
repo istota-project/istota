@@ -419,6 +419,10 @@
     gap: var(--space-4);
     margin-top: var(--space-4);
   }
+  /* One line, as wide as the cards below it. */
+  header > .description {
+    max-width: none;
+  }
   /* A floored label is centred in its floor, which looks like an indent. */
   .filters :global(.ui-select-label) {
     text-align: start;

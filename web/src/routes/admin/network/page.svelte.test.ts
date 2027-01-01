@@ -401,7 +401,7 @@ describe('traffic', () => {
     render(Page);
     expect(await screen.findByText('No findings.')).toBeInTheDocument();
     expect(
-      screen.getByText(/Nothing is blocked, and admins are notified of findings\.$/),
+      screen.getByText(/Nothing is blocked\. Admins are notified of findings\.$/),
     ).toBeInTheDocument();
     expect(screen.getByText('Nothing is recorded yet.')).toBeInTheDocument();
     expect(screen.getByText('No web pages were fetched.')).toBeInTheDocument();
@@ -409,12 +409,12 @@ describe('traffic', () => {
   });
 
   it.each([
-    ['record', true, 'Nothing is blocked, and admins are notified of findings.'],
-    ['record', false, 'Nothing is blocked, and nobody is notified.'],
-    ['hold', true, 'Flagged web addresses are held, and admins are notified of findings.'],
-    ['hold', false, 'Flagged web addresses are held, and nobody is notified.'],
+    ['record', true, 'Nothing is blocked. Admins are notified of findings.'],
+    ['record', false, 'Nothing is blocked. Nobody is notified.'],
+    ['hold', true, 'Flagged addresses are held. Admins are notified of findings.'],
+    ['hold', false, 'Flagged addresses are held. Nobody is notified.'],
     // An older server in front of this page.
-    [undefined, true, 'Nothing is blocked, and admins are notified of findings.'],
+    [undefined, true, 'Nothing is blocked. Admins are notified of findings.'],
   ])('says what is blocked and who is told: %s, %s', async (url_checks, notify, line) => {
     const mode = url_checks && { url_checks, classifier: false };
     api.getAdminTraffic.mockResolvedValue(traffic({ mode, notify }));
@@ -925,13 +925,13 @@ describe('traffic', () => {
     const table = await screen.findByRole('table', { name: 'Findings' });
     await fireEvent.click(
       within(table).getByRole('button', {
-        name: /^Show.* Refused an address that may carry private data, drop/,
+        name: /^Show.* Refused a risky web address, drop/,
       }),
     );
     expect(table).toHaveTextContent(
       /Refused\s*2\s*Checks failed\s*Encoded data · Private value, coded\s*Found/,
     );
-    await act(/^Actions for Refused an address/, 'Mark as expected');
+    await act(/^Actions for Refused a risky web address/, 'Mark as expected');
     expect(await screen.findByRole('dialog')).toHaveTextContent('a new finding opens');
   });
 

@@ -65,8 +65,8 @@ export const holdsAddresses = ({ mode }: Pick<Traffic, 'mode'>) => mode?.url_che
 
 /** The line under the heading. */
 export function aboutTraffic(view: Pick<Traffic, 'mode' | 'notify'>): string {
-  const blocked = holdsAddresses(view) ? 'Flagged web addresses are held' : 'Nothing is blocked';
-  return `${blocked}, and ${view.notify ? 'admins are notified of findings' : 'nobody is notified'}.`;
+  const blocked = holdsAddresses(view) ? 'Flagged addresses are held.' : 'Nothing is blocked.';
+  return `${blocked} ${view.notify ? 'Admins are notified of findings.' : 'Nobody is notified.'}`;
 }
 
 /** In the order the page lists them. */
@@ -151,7 +151,7 @@ export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path' | 'desti
     case 'refusal_burst':
       return 'Many refusals in a few minutes';
     case 'stopped_url':
-      return 'Refused an address that may carry private data';
+      return 'Refused a risky web address';
     case 'review':
       return 'Pattern seen by the model';
     default:
