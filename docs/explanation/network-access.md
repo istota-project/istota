@@ -64,6 +64,8 @@ The exception is a site for which you stored a credential and gave the task acce
 
 The rules above decide where a task may send. Where one may send anywhere, nobody would notice a leak. So Istota writes down which hosts a task contacted, and whom it wrote to and shared with, who named each of them, and how much went. Four fixed rules look for the odd send, and the administrators are notified and [read the result](../how-to/operate/review-task-traffic.md). Paths, queries and contents are not written down, since the record would then be a second copy of what it is there to protect.
 
+An operator can also have a model look at the record every few days, for a pattern over several tasks. It can add a finding and comment on one. It cannot close any, because what it reads was partly written by others: a host can be named like an instruction to ignore it. So a hostile name can at most keep the model from saying something, and never take away what a rule found.
+
 **This finds things afterwards and stops nothing.** The notification comes when the task ends, after the data has gone. The record also sees less than it may seem to:
 
 - What programs send is encrypted. The record has the host and the amount, and no single requests. Many small connections to a host also hide a large one, because each is allowed some overhead.

@@ -194,7 +194,7 @@ Findings about [where tasks sent something](../sandbox.md#the-record-of-traffic)
 | Setting | Default | Description |
 |---|---|---|
 | `notify` | `true` | Notify the admins of a new finding, and of a problem that happened again. With `false` the findings are only on the page |
-| `review` | `false` | Every few days, one model call looks at the record for patterns the fixed rules miss. It can comment on findings and add new ones, and cannot close or change one. It costs tokens, and it sends sites, mail addresses and what users asked for to the model |
+| `review` | `false` | Every few days, one model call [reviews the record](../sandbox.md#the-scheduled-review) for patterns the fixed rules miss. It can comment on findings and add new ones, and cannot close or change one. It costs tokens, and it sends sites, mail addresses and what users asked for to the model |
 | `review_every_days` | `7` | Days between two reviews, `1` at least. One looks back 30 days at most. A failed one is tried again after a day |
 | `review_model` | `"general"` | Model or alias for it, on the configured brain |
 

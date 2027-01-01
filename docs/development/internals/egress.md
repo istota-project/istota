@@ -182,10 +182,11 @@ The senders keep their own transport, since a proxy for all of it would see a ho
 | `public_words.py` | Whether a text asks for something public, by the beginnings of words in the languages of `[i18n] languages` |
 | `url_checks.py` | The checks on URLs and typed text. They only count |
 | `rules.py` | The rules that turn rows into findings |
-| `store.py` | The two tables: write, close, open a problem again, prune |
+| `store.py` | Three tables, for rows, findings and reviews: write, close, open a problem again, prune |
 | `evidence.py` | The transcripts that findings keep: copy, size limits, delete |
 | `transcript.py` | Reading one of them, in both formats, and what another admin may see of it |
 | `trial.py` | Other limits for the rules, run over the stored rows and compared with the findings. `istota traffic try-limits` prints it |
+| `review.py` | The scheduled review by a model: what it reads, its figures, and what counts of its answer |
 | `report.py` | What the admin page reads, grouped in SQL |
 | `paths.py` | The paths, what each can count, and what is not covered. The page is drawn from it |
 | `lookups.py` | The audit hook that asks for skill commands |
@@ -240,6 +241,8 @@ The checkpoint keeps everything in memory and writes once, in `close()`, after t
 A new finding goes through `store.add_hit` with the rule `review`, one for each user, with numbers summed in SQL. The text goes into the review's comments. Lines that all have a live finding of a rule get a comment there and open nothing, and so nothing in an answer changes a finding of another rule. A destination that an admin marked as expected is not raised again, except `public` and `unnamed`.
 
 **A path that has stopped** is found by code, also when the call fails: rows on 5 of the 14 days before the period, none in it, and at least half as many tasks as in the time before. It stays in `figures.stopped` until the path records again, and an `incomplete` mark is no record. `traffic_finding.tell_review` and `close_review` handle its notification, and the one for a failed review.
+
+**On the page**, the figures and the model's words stand apart. `GET /admin/traffic` gives `reviews` with the figures and only the number of comments, and each finding its newest comment, which the page labels as the model's.
 
 `tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. `TestTheSharingGuard` there does the same for shares: every use of a function that gives something to others, every module that holds a share or Talk address, every verb of the `nextcloud` and `shares` skills, every skill with commands, every WordPress verb that passes `public=`, and the pinned version of `gws`. When `GWS_VERSION` moves, read the new version's commands again before you move `CHECKED_WITH`. The guard does not see a new verb in any other skill, a skill plugin, or what the model does with `curl`. A policy that refuses is tested on every path, though nothing refuses yet.
 

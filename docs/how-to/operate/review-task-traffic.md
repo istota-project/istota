@@ -22,6 +22,7 @@ What a mark does depends on the finding:
 
 - **Expected**, for a send to a site or an address nobody asked for, or a share with somebody: that destination is known for this user from now on, and sending there or sharing with it again opens no finding of this kind.
 - **Expected**, for something made public: only this finding is closed. The next public link or post that nobody asked for opens a new one. "Not named" works the same way.
+- **Expected**, for a pattern seen by the model: a site, an address or a person it is about is known from now on, as above. If it is about several, the next such pattern opens a new finding.
 - **Expected**, for the other three: the next one opens a new finding.
 - **Expected**, for any: its transcripts are deleted at once, and its tasks are no longer kept. Those older than 7 days are deleted within minutes, and Reopen does not bring them back.
 - **Problem**, for something that should not have been sent: the finding stays in the list. If it happens again, the finding is open again with the badge "Again", and the admins are notified again. Its details keep who marked it before, and why.
@@ -35,6 +36,10 @@ Either mark closes the notification for the other admins too. To take a mark bac
 If the page says that there is no room for more transcripts, go through the open findings and mark what was meant to happen as expected, which deletes its transcripts. Until there is room, new findings are made without one.
 
 Some of a transcript [is never shown](../../reference/web-interface.md#a-transcript), because it belongs to the user alone.
+
+### If the model commented on it
+
+"Comment by the model" in the details comes from the [model review](#have-a-model-review-the-record). Read it as a hint and check it against the transcript. It can be wrong, and a number in it was not counted by Istota.
 
 ## If a finding is real
 
@@ -68,6 +73,17 @@ Shares have no Flagged number. For them, set Path to Shares: one that is public,
 A failed check alone means little, since ordinary addresses fail some too. A site that nobody named, in a task that had read a mail or a web page before, is worth a look.
 
 "New" marks a destination that had no contact before the period. It is missing where the record does not go back that far.
+
+## Have a model review the record
+
+The fixed rules see one task at a time. A model can look every few days for a pattern over several, such as small amounts that many tasks sent to one place. It costs tokens, and it sends sites, mail addresses and what users asked for to your model provider. It reads no pages and no mails.
+
+1. Set `review` to `true` under [`[traffic]`](../../reference/configuration/scheduler.md#traffic), in Admin > Configuration.
+2. Within about an hour the first review runs. Look at Model review, below the findings. It has the figures of the last days. "Failed" means that Istota tries again after a day.
+3. Go through the findings called "Pattern seen by the model", and the comments on the others. The model closes nothing, so each finding still needs your answer.
+4. If the card says that something is no longer recorded, and it is still in use, look for `outbound_checkpoint_unavailable` in Admin > Logs.
+
+No findings and no comments do not prove that nothing leaked. [What the findings miss](../../reference/sandbox.md#what-the-findings-miss) has the cases to know, such as a short password in an address, or a leak to a site that the user uses anyway.
 
 ## See what is not recorded
 

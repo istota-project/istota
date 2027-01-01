@@ -217,7 +217,7 @@ Changing your password and "Sign out everywhere" end every session, also the one
 | Groups | [Groups](groups.md) |
 | Briefings | Every briefing, to pause or delete |
 | Scheduled jobs | Every job, to pause or delete, and the modules' own |
-| Network access | Sites that users asked for, to [approve or deny](../how-to/operate/review-network-requests.md), the approved ones with Revoke, and the last 50 decisions. Below them, [where tasks sent something](sandbox.md#the-record-of-traffic) and the findings about it |
+| Network access | Sites that users asked for, to [approve or deny](../how-to/operate/review-network-requests.md), the approved ones with Revoke, and the last 50 decisions. Below them, [where tasks sent something](sandbox.md#the-record-of-traffic), the findings about it and the [model review](#the-model-review) |
 | Health | The [checks](doctor-checks.md) as they last ran |
 | Configuration | The [config editor](config-editor.md), with backup and restore |
 | Connections | Whether WhatsApp, Google and other services are set up. Google's card has the callback address and the allowed access. It does not test the credentials |
@@ -252,6 +252,19 @@ What one task did and read, opened from a finding in Network access. It shows th
 | A task in a group's room | Only to admins outside the group |
 
 An admin sees all but the first of these for a task of their own.
+
+### The model review
+
+A card in Network access, shown when [the scheduled review](sandbox.md#the-scheduled-review) is on or has made a report. It has the days that had traffic and the figures for them. With several reports, a list in its head opens an earlier one, up to 12.
+
+| It says | Meaning |
+|---|---|
+| Running | The model is being asked. The figures are there already |
+| Failed | The model could not be reached, its answer could not be read, or the review was cut off. Istota tries again after a day |
+| Off | No more reviews are made, and the earlier reports stay |
+| No longer recorded, though in use before | Ways out with nothing recorded in these days |
+
+What the model wrote is not in the card. It is in the details of the finding it is about, under "Comment by the model", with the name of the model and the date. A finding has the newest comment only.
 
 ## A user's settings
 
