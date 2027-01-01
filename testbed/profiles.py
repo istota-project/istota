@@ -112,8 +112,8 @@ class Profile:
     web: bool = False
     """Whether a lean stack starts the shipped `web` and `nginx` services.
 
-    Off by default: only `browser` needs it (its own row 17, and the health
-    extraction hand-off, which runs code in the web container), and two more containers
+    Off by default: few need it (`browser` for its own row 17 and the health
+    extraction hand-off, `claude-code` for the web process's model calls), and two more containers
     per session-scoped stack cost boot time and memory across nine stacks. The
     file booted is the shipped one either way; the full shape always starts
     both, since its scenarios sign in through them.
@@ -227,6 +227,19 @@ BROWSER = Profile(
 #: A public job refuses to run with no browser configured, and what it holds is
 #: the question here rather than what it browses, so no container is started.
 PUBLIC_JOB = Profile("public-job", config={"browser": {"enabled": True}})
+
+#: The `claude_code` brain on the daemon itself: the image's own `claude`, which
+#: speaks to the scripted endpoint's Anthropic half in plain http
+#: (`stack.lean_config` writes its address). The network sandbox is on, so the
+#: CLI gets a network namespace. With `web`, whose container can make none and
+#: asks the daemon for its model calls.
+CLAUDE_CODE = Profile(
+    "claude-code", web=True,
+    config={
+        "brain": {"kind": "claude_code", "claude_code": {"auth": "api_key"}},
+        "providers": {"anthropic": {"api_key": "unused-by-the-scripted-endpoint"}},
+    },
+)
 
 #: A skill plugin installed beside the image, as `istota-stack plugins sync`
 #: leaves one. Its own profile because the bind is a compose-level property and
@@ -381,6 +394,7 @@ ALL: tuple[Profile, ...] = (
     SIGNALING,
     BROWSER,
     PUBLIC_JOB,
+    CLAUDE_CODE,
     PLUGINS,
     FULL,
 )
