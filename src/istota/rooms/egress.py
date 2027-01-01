@@ -245,6 +245,11 @@ def _is_address(text: str) -> bool:
     return True
 
 
+def names_address(text: str) -> bool:
+    """Whether a host as somebody typed it is an address, with or without a port."""
+    return _is_address(text) or _is_address(text.rpartition(":")[0])
+
+
 def _normal_address(host: str) -> str | None:
     """An endpoint's IP literal in one spelling, bracketed for IPv6, or None for a name.
 

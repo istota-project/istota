@@ -102,8 +102,7 @@ def allow_site(
     """
     from istota.webui.origin import own_hosts
 
-    wanted = network_requests.public_host(
-        resolved_name(host.strip()) if isinstance(host, str) else host)
+    wanted = _allowable_host(host)
     if is_own_host(wanted, own_hosts(config)):
         raise RequestRefused("own_host", _NEEDED)
     network_requests.begin(conn)
@@ -201,6 +200,16 @@ def _refuse_blocked(conn: sqlite3.Connection, host: str, user_id: str) -> None:
     entry = site_rules.blocking(site_rules.read(conn, user_id).blocked, host)
     if entry is not None:
         raise RequestRefused("blocked_site", f"Blocked by {entry}. Remove that block first.")
+
+
+def _allowable_host(host: object) -> str:
+    """The one public name ``host`` is. An address has a refusal of its own, since the
+    parser's asks for a port, which an allow does not take either."""
+    if isinstance(host, str):
+        host = resolved_name(host.strip())
+        if egress.names_address(host):
+            raise RequestRefused("invalid_host", "Only a name can be allowed. An address can be blocked.")
+    return network_requests.public_host(host)
 
 
 def _log_rule(rule: str, user_id: str, admin_id: str) -> None:

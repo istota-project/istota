@@ -635,6 +635,22 @@ class TestAddingASite:
         assert "canary" not in response.text
         assert _state(config) == [[], [], []]
 
+    @pytest.mark.parametrize("host", [
+        "192.0.2.7", " 192.0.2.7 ", "192.0.2.7:443", "192.0.2.7:8080", "2001:db8::1", "[2001:db8::1]",
+        "[2001:db8::1]:443",
+    ])
+    async def test_an_address_can_only_be_blocked(self, sign_in, carol, config, host):  # noqa: F811
+        """A user who asks for one still hears of the port that a grant of one needs."""
+        for user in ("", "bob"):
+            response = await _add(carol, "allow", host, user=user)
+            assert (response.status_code, response.json()) == (400, {
+                "error": "invalid_host", "field": "host",
+                "detail": "Only a name can be allowed. An address can be blocked."})
+        asked = await _post(await sign_in("alice"), f"{MINE}/requests", {"host": host, "reason": ""})
+        assert asked.status_code == 400
+        assert "blocked" not in asked.text
+        assert _state(config) == [[], [], []]
+
     async def test_the_refusals_that_are_a_state_are_409(self, carol, config):  # noqa: F811
         _rule(config, "block")
         _rule(config, "allow", "open.example")
