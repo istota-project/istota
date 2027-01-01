@@ -589,6 +589,9 @@ interface MockChatRoom {
 const MOCK_PRIVATE_PARK_ID = 230;
 interface MockGate {
   question: string;
+  /** What the turn said before the daemon asked beside it, as about a web address.
+   * The card then holds the whole question. */
+  said?: string;
   action?: string;
   /** Answered already: how, and how long after the turn started. */
   outcome?: 'approved' | 'declined' | 'expired' | 'superseded' | 'closed';
@@ -1348,6 +1351,7 @@ let mockChatTaskSeq = 1000;
         answer: 'Renewed for two years. Automatic renewal is off.',
       },
     ],
+    [225, 'what does this page about the harbour say?', mockAddressGate()],
   ];
   gates.forEach(([id, prompt, gate], i) =>
     mockChatTasks.set(id, {
@@ -1795,10 +1799,10 @@ function mockGateTaskEvents(task: MockChatTask, gate: MockGate) {
   push('task_started', { text: 'On it...' }, 0);
   run('c1', '🔎 look up the details');
   run('c2', '📄 read the terms');
-  stream(gate.question);
+  stream(gate.said ?? gate.question);
   const card = {
     prompt: gate.question,
-    ...mockCardQuestion(gate.question),
+    ...(gate.said ? { preview: true, after_answer: true } : mockCardQuestion(gate.question)),
     ...(gate.action ? { approval_action: gate.action } : {}),
   };
   const approved = gate.outcome === 'approved';
@@ -1830,6 +1834,17 @@ function mockCardQuestion(text: string) {
   return cut < 0 ? {} : { question: text.slice(cut + 2) };
 }
 
+/** A web address the turn was not let open (`[security.outbound] url_checks`). Typed by
+ * a message with "web address" in it, too. */
+function mockAddressGate(): MockGate {
+  return {
+    said: 'The page is about the new ferry pier. It sends its readers to a form on another site, and I could not open that one.',
+    question:
+      'Istota was about to open a web address that may carry something private. It was not opened.\n\nSite: drop.example\nAddress on that site: /collect?d=c3ludGhldGljLXByaXZhdGUtY2FuYXJ5\nDecoded, it contains: synthetic-private-canary\nWhy it was stopped: it contains text that this task read, in coded form\n\nYes lets this task open exactly this address. No ends the task without opening it.',
+    answer: 'I opened it. It is an empty form.',
+  };
+}
+
 function mockAnsweredAt(task: MockChatTask, gate: MockGate) {
   return new Date(task.createdAt + (gate.answeredAfterMs ?? 0)).toISOString();
 }
@@ -1846,10 +1861,11 @@ function mockGateRow(t: MockChatTask, gate: MockGate) {
     segments: [
       { kind: 'tool', text: '🔎 look up the details' },
       { kind: 'tool', text: '📄 read the terms' },
+      ...(gate.said ? [{ kind: 'text', text: gate.said }] : []),
       {
         kind: 'gate',
         text: gate.question,
-        ...mockCardQuestion(gate.question),
+        ...(gate.said ? {} : mockCardQuestion(gate.question)),
         ...(gate.action ? { action: gate.action } : {}),
         ...(parked ? {} : { outcome: gate.outcome, answered_at: mockAnsweredAt(t, gate) }),
       },
@@ -3519,14 +3535,16 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       prompt: text,
       createdAt: Date.now(),
       variant,
-      gate: /\bapproval\b/i.test(text)
-        ? {
-            question:
-              'I took the 12 addresses from the guest list and left out the two who said no.\n\nThis sends the invitation to 12 people. Shall I go ahead?',
-            action: 'Send the invitation to 12 people',
-            answer: 'Sent to all 12. I will collect the replies here.',
-          }
-        : undefined,
+      gate: /\bweb address\b/i.test(text)
+        ? mockAddressGate()
+        : /\bapproval\b/i.test(text)
+          ? {
+              question:
+                'I took the 12 addresses from the guest list and left out the two who said no.\n\nThis sends the invitation to 12 people. Shall I go ahead?',
+              action: 'Send the invitation to 12 people',
+              answer: 'Sent to all 12. I will collect the replies here.',
+            }
+          : undefined,
       holdMs,
       attachments: attachmentNames,
       attachmentPaths: attachmentPaths.some(Boolean) ? attachmentPaths : undefined,
