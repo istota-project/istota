@@ -12,6 +12,7 @@
   import {
     evidenceOf,
     findingDestination,
+    happenedAgain,
     pathLabel,
     ruleLabel,
     taskPage,
@@ -53,22 +54,31 @@
   const REASON_MAX = 300;
   const TASKS_MAX = 20;
 
+  /** `closed` is how the details head who closed it and when. */
   const STATE: Record<
     TrafficState,
-    { label: string; variant: BadgeVariant; mark: string; meaning: string }
+    { label: string; variant: BadgeVariant; mark: string; meaning: string; closed: string }
   > = {
-    open: { label: 'Open', variant: 'warn', mark: '', meaning: 'No admin has judged it yet' },
+    open: {
+      label: 'Open',
+      variant: 'warn',
+      mark: '',
+      meaning: 'It waits for an admin',
+      closed: 'Marked as a problem before',
+    },
     real: {
       label: 'Problem',
       variant: 'danger',
       mark: 'Mark as a problem',
       meaning: 'An admin found that this should not have been sent',
+      closed: 'Marked as a problem',
     },
     expected: {
       label: 'Expected',
       variant: 'neutral',
       mark: 'Mark as expected',
       meaning: 'An admin found that this was meant to happen',
+      closed: 'Marked as expected',
     },
   };
 
@@ -111,7 +121,7 @@
   /** What a mark does to the next hit, which differs by rule. */
   function consequence({ finding, state }: { finding: TrafficFinding; state: Closing }): string {
     if (state === 'real')
-      return 'For something that should not have been sent. The finding stays in the list, and if it happens again, it is added to this one.';
+      return 'For something that should not have been sent. The finding stays in the list, and opens again if it happens again.';
     if (finding.rule === 'unasked_send')
       return 'For something the task was meant to do. Sending there again does not open a finding for this user.';
     return 'For something the task was meant to do. If it happens again, a new finding opens.';
@@ -170,7 +180,7 @@
       key: 'state',
       label: 'State',
       value: (f) => STATE[f.state].label,
-      width: '6.5rem',
+      width: '8rem',
       cardHidden: true,
     },
     {
@@ -201,9 +211,18 @@
 </script>
 
 {#snippet stateBadge(finding: TrafficFinding)}
-  <Badge size="sm" variant={STATE[finding.state].variant} title={STATE[finding.state].meaning}
-    >{STATE[finding.state].label}</Badge
-  >
+  <span class="badges">
+    <Badge size="sm" variant={STATE[finding.state].variant} title={STATE[finding.state].meaning}
+      >{STATE[finding.state].label}</Badge
+    >
+    {#if happenedAgain(finding)}
+      <Badge
+        size="sm"
+        variant="danger"
+        title="An admin marked it as a problem, and it happened again">Again</Badge
+      >
+    {/if}
+  </span>
 {/snippet}
 
 {#snippet cell(finding: TrafficFinding, col: DataTableColumn<TrafficFinding>)}
@@ -277,7 +296,7 @@
     </div>
     {#if finding.closed_at}
       <div class="wide">
-        <dt>{finding.state === 'real' ? 'Marked as a problem' : 'Marked as expected'}</dt>
+        <dt>{STATE[finding.state].closed}</dt>
         <dd>
           {#if finding.closed_by}{finding.closed_by.display_name},{/if}
           <Timestamp value={finding.closed_at} format="datetime" options={WHEN} />
@@ -379,6 +398,11 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1) var(--space-2);
+  }
+  .badges {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
   }
   .destination {
     overflow-wrap: anywhere;

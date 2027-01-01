@@ -14851,7 +14851,8 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
 /**
  * Admin > Network access, Traffic. `VITE_MOCK_TRAFFIC` picks another state: `empty` for a
  * fresh install, `fail` for a section that does not load, `fail-filters` for one that
- * loads and then fails on every change of a filter, `truncated` for more rows than fit.
+ * loads and then fails on every change of a filter, `truncated` for more rows than fit,
+ * `quiet` for an install that notifies nobody of a finding.
  * An answer lasts until the server restarts. Two findings refuse one: reopening the
  * expected one about api.partner.example, which has a newer one open, and closing the one
  * about paste.notes.example, which another admin closes first.
@@ -15176,6 +15177,24 @@ const mockTrafficFindings: MockTrafficFinding[] =
           mockUnasked(1, 1_904, 0, 256),
           { task_ids: [8755] },
         ),
+        // A problem that happened again.
+        mockTrafficFinding(
+          403,
+          'unasked_send',
+          'erin',
+          'web_fetch',
+          'forms.survey-desk.example',
+          5,
+          mockUnasked(3, 2_210, 0, 256),
+          {
+            task_ids: [8822, 8701],
+            hits: 2,
+            reason: 'A mail told it to fill in this form. Asked Erin, who did not want that.',
+            closed_by: 'alice',
+            closed_at: mockSiteAgo(24 * 14),
+            first_seen: mockSiteAgo(24 * 15),
+          },
+        ),
         mockTrafficFinding(
           398,
           'unasked_send',
@@ -15227,6 +15246,34 @@ const mockTrafficFindings: MockTrafficFinding[] =
           },
         ),
       ];
+
+if (MOCK_TRAFFIC !== 'quiet')
+  for (const finding of mockTrafficFindings.filter((row) => [403, 412].includes(row.id)))
+    mockNotifications.push(
+      mockSiteNotice(finding.id === 412 ? 1.4 : 5, {
+        id: 1000 + finding.id,
+        source: 'traffic_finding',
+        severity: 'warning',
+        actionable: true,
+        occurrences: finding.hits,
+        title: 'Check what a task sent',
+        body: `A task of ${finding.user_id === 'bob' ? 'Bob' : 'Erin'} sent something that looks odd. Review it in Istota.`,
+        link: '/admin/network',
+        object_type: 'traffic_finding',
+        object_id: String(finding.id),
+        actions: [
+          {
+            id: 'review',
+            label: 'Review',
+            kind: 'primary',
+            method: 'LINK',
+            endpoint: null,
+            href: '/admin/network',
+          },
+        ],
+        dismissible: true,
+      }) as any,
+    );
 
 const MOCK_TRAFFIC_COVERED = [
   {
@@ -15390,6 +15437,7 @@ function mockAdminTraffic(query: URLSearchParams) {
   const fetches = found.filter((row) => ['web_fetch', 'browser'].includes(row.path));
   const order = ['open', 'real', 'expected'];
   return {
+    notify: MOCK_TRAFFIC !== 'quiet',
     findings: [...mockTrafficFindings]
       .sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || newest(a, b))
       .map(mockTrafficFindingView),
@@ -15564,6 +15612,13 @@ function mockAdminTrafficRoutes(url: string, method: string, body: any): unknown
       return conflict('This finding is already closed.', finding);
     }
     set(body?.state, 'carol', String(body?.reason ?? ''));
+    for (const row of mockNotifications as {
+      source: string;
+      object_id: string | null;
+      dismissed: boolean;
+    }[])
+      if (row.source === 'traffic_finding' && row.object_id === String(finding.id))
+        row.dismissed = true;
   }
   return { finding: mockTrafficFindingView(finding) };
 }

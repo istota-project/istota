@@ -124,6 +124,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const traffic = (over: Record<string, unknown> = {}) => ({
+  notify: true,
   findings: [],
   users: [person('dave'), person('erin')],
   rows: [row()],
@@ -356,10 +357,42 @@ describe('traffic', () => {
   it('says what the page does not do, and that nothing is recorded yet', async () => {
     render(Page);
     expect(await screen.findByText('No findings.')).toBeInTheDocument();
-    expect(screen.getByText(/Nothing is blocked, and nobody is notified/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Nothing is blocked\.\s+Admins are notified of findings\.$/),
+    ).toBeInTheDocument();
     expect(screen.getByText('Nothing is recorded yet.')).toBeInTheDocument();
     expect(screen.getByText('No web pages were fetched.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Period/ })).toBeInTheDocument();
+  });
+
+  it('says when nobody is notified', async () => {
+    api.getAdminTraffic.mockResolvedValue(traffic({ notify: false }));
+    render(Page);
+    expect(await screen.findByText(/Nobody is notified\.$/)).toBeInTheDocument();
+    expect(screen.queryByText(/Admins are notified/)).toBeNull();
+  });
+
+  it('marks a problem that happened again, and says who found it before', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        findings: [
+          finding({
+            closed_by: person('alice'),
+            closed_at: '2026-10-11T09:00:00Z',
+            reason: 'It sent the notes',
+          }),
+          finding({ id: 40, destination: 'first.example' }),
+        ],
+      }),
+    );
+    render(Page);
+    const table = await screen.findByRole('table', { name: 'Findings' });
+    const state = (name: RegExp) =>
+      within(within(table).getByRole('row', { name })).getAllByRole('cell')[4];
+    expect(state(/drop\.example/)).toHaveTextContent(/^\s*Open\s*Again\s*$/);
+    expect(state(/first\.example/)).toHaveTextContent(/^\s*Open\s*$/);
+    await fireEvent.click(within(table).getByRole('button', { name: /drop\.example, Dave/ }));
+    expect(table).toHaveTextContent(/Marked as a problem before\s*Alice,.*It sent the notes/);
   });
 
   it('fails apart from the requests, and loads again', async () => {

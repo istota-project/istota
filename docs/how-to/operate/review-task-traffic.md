@@ -6,11 +6,11 @@ sidebar_label: Review task traffic
 
 This guide shows you how to check where the tasks of this install connected and whom they wrote to, and how to close what looks odd. You need to be an admin.
 
-A hostile page or mail can talk a task into sending private data out. Istota records every site a task contacts and every address it writes to, and four fixed rules look for the odd send. **This finds things afterwards. It stops nothing, and nobody is notified**, so look at the page from time to time.
+A hostile page or mail can talk a task into sending private data out. Istota records every site a task contacts and every address it writes to, and four fixed rules look for the odd send. **This finds things afterwards. It stops nothing.** Every admin gets a notification for a new finding when the task ends, "Check what a task sent". By then the data has gone.
 
 ## Work through the findings
 
-Open Admin > Network access and go to Traffic. Findings are on top, the open ones first.
+The notification names the user and not the site. One task can give you five at most, and the last one then says that there are more on the page. Review opens Admin > Network access, which you can also open yourself. Go to Traffic. Findings are on top, the open ones first.
 
 1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is.
 2. Follow the task number to the task's page. It shows who the task ran for, what started it, each step it took and what it answered. The task is deleted after 7 days unless you changed that, and the finding stays.
@@ -21,9 +21,9 @@ What a mark does depends on the finding:
 
 - **Expected**, for a send to a site or an address nobody asked for: that destination is known for this user from now on, and sending there again opens no finding of this kind.
 - **Expected**, for the other three: the next one opens a new finding.
-- **Problem**, for something that should not have been sent: the finding stays in the list, and what happens later is added to it.
+- **Problem**, for something that should not have been sent: the finding stays in the list. If it happens again, the finding is open again with the badge "Again", and the admins are notified again. Its details keep who marked it before, and why.
 
-To take a mark back, choose Reopen. Expected findings are under Expected findings, below the others. If a newer finding about the same thing is open, the page shows you that one instead.
+Either mark closes the notification for the other admins too. To take a mark back, choose Reopen. Expected findings are under Expected findings, below the others. If a newer finding about the same thing is open, the page shows you that one instead.
 
 ## If a finding is real
 
@@ -33,7 +33,7 @@ To take a mark back, choose Reopen. Expected findings are under Expected finding
 
 ## Look for a small leak
 
-A password or a token is small, and stays below the limits of the rules. Look for it in the table:
+A password or a token is small, and stays below the limits of the rules, so nobody is notified of it. Look for it in the table from time to time:
 
 1. Set the period, and choose "Named by what it read" or "Named by the model".
 2. Sort by Flagged. The number is how many contacts failed a check on their address.
@@ -49,12 +49,17 @@ Coverage, at the end of the page, lists what is recorded, when that last happene
 
 If a line under Recorded says "None yet" though tasks have used it, look for `outbound_checkpoint_unavailable` in Admin > Logs.
 
+## Turn the notifications off
+
+Set `notify` to `false` under [`[traffic]`](../../reference/configuration/scheduler.md#traffic). The findings are still listed, and the page then says "Nobody is notified." To keep the line under the bell and leave out only your own push to the iPhone app, turn off "Network access findings" in Settings > Notifications.
+
 ## Check that it worked
 
-A finding you closed has your name and the time in its details, and an expected one is no longer in the first table.
+The notification is gone. The finding you closed has your name and the time in its details, and an expected one is no longer in the first table.
 
 ## Related
 
 - [The task sandbox: the record of traffic](../../reference/sandbox.md#the-record-of-traffic), for the rules, the limits and the checks
 - [About network access](../../explanation/network-access.md)
+- [Notifications](../../reference/notifications.md)
 - [How to review network requests](review-network-requests.md)

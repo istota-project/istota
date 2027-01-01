@@ -106,6 +106,10 @@ export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path'>): strin
   }
 }
 
+/** A problem that happened again: open, and it was closed before. */
+export const happenedAgain = (finding: TrafficFinding) =>
+  finding.state === 'open' && !!finding.closed_at;
+
 /** The destination of a finding, which two of the rules do not have. */
 export const findingDestination = (finding: TrafficFinding) =>
   finding.destination === '*' ? 'Several' : finding.destination;

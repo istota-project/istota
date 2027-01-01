@@ -9684,6 +9684,8 @@ export interface TrafficFinding {
   /** The numbers the rule looked at, which differ by rule. */
   evidence: Record<string, number | string | null>;
   state: TrafficState;
+  /** With `closed_by` and `closed_at`: how it was closed. An open one that has them was closed
+   *  as a problem, which happened again. */
   reason: string | null;
   closed_by: NetworkPerson | null;
   closed_at: string | null;
@@ -9740,6 +9742,8 @@ export interface TrafficRow extends TrafficCounts {
   entries_total: number;
 }
 export interface Traffic {
+  /** Whether admins are told of a finding. */
+  notify: boolean;
   /** Not filtered: open, then real, then expected. */
   findings: TrafficFinding[];
   users: NetworkPerson[];

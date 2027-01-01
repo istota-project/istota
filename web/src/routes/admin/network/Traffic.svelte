@@ -220,7 +220,12 @@
 <section class="traffic" aria-labelledby="traffic-title">
   <header>
     <h2 class="title-page" id="traffic-title">Traffic</h2>
-    <p class="description">What tasks sent out. Nothing is blocked, and nobody is notified.</p>
+    <p class="description">
+      What tasks sent out. Nothing is blocked.
+      {#if shown}{shown.view.notify
+          ? 'Admins are notified of findings.'
+          : 'Nobody is notified.'}{/if}
+    </p>
   </header>
 
   <LoadState
