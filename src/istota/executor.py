@@ -6790,6 +6790,7 @@ def _build_db_context(
                 limit=config.conversation.lookback_count,
                 exclude_source_types=_exclude_types,
                 user_email_addresses=own_email_addresses,
+                retention_days=config.scheduler.task_retention_days,
             )
 
     # Inject recent scheduled/briefing tasks in the same channel — these are
@@ -6808,6 +6809,7 @@ def _build_db_context(
                 limit=config.conversation.previous_tasks_count,
                 exclude_source_types=_prev_exclude,
                 user_email_addresses=own_email_addresses,
+                retention_days=config.scheduler.task_retention_days,
             )
 
     if prev_tasks:

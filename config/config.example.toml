@@ -927,13 +927,15 @@ worker_heartbeat_seconds = 60
 # Reclaim a worker's task after this many minutes of heartbeat silence
 # (default: 10). Independent of task_timeout_minutes.
 worker_stuck_minutes = 10
-# Delete completed/failed/cancelled tasks older than N days (default: 7)
+# Delete completed/failed/cancelled tasks older than N days (default: 7).
+# Tasks behind an open or real traffic finding stay for traffic_retention_days.
 task_retention_days = 7
 # Prune token/cost rows after N days (default: 180, 0 to disable). They
 # outlive the tasks they came from.
 usage_retention_days = 180
 # Prune the record of where tasks send after N days (default: 90, 0 to
-# disable). A finding nobody has closed stays.
+# disable), and the tasks kept for its findings. A finding nobody has closed
+# stays.
 traffic_retention_days = 90
 # Delete emails older than N days from IMAP inbox (default: 7, 0 to disable).
 email_retention_days = 7

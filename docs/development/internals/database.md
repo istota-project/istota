@@ -262,7 +262,7 @@ The `task_usage_models` foreign key is there for the reader only. Istota never s
 | `task_traffic` | Where a task sent something: one row per task, path and destination, with counts and byte totals that every attempt adds to. The byte columns are NULL where the path cannot count, never 0. A destination of `*` stands for more than one, and `note` says why: `cut` past 200 destinations, `incomplete` when the record has gaps |
 | `traffic_findings` | What a fixed rule found in those rows, with the numbers it looked at, and whether an admin closed it as expected or real. An open one with a `closed_at` was closed as real and happened again |
 
-`outbound/store.py` owns both. Like `task_usage` they have no foreign key to `tasks`, name their user themselves and store ISO-Z times. They are pruned at `traffic_retention_days` (90), except findings that are still open. A row holds no path, query, subject or body. What writes and reads them: [Network access](egress.md#the-record-of-traffic).
+`outbound/store.py` owns both. Like `task_usage` they have no foreign key to `tasks`, name their user themselves and store ISO-Z times. They are pruned at `traffic_retention_days` (90), except findings that are still open. `kept_tasks` works out from `task_ids` which tasks `cleanup_old_tasks` leaves: those of an open or real finding, until that many days after they ended. So a `tasks` row can be older than `task_retention_days`, and a reader that takes a row's presence for its age adds `db.within_retention_sql`. A row holds no path, query, subject or body. What writes and reads them: [Network access](egress.md#the-record-of-traffic).
 
 See [token usage and cost](../../reference/usage.md) for what is recorded and how it is read back.
 
@@ -383,7 +383,7 @@ is_task_cancelled(conn, task_id)                              # reads cancel_req
 ### Conversation history
 
 ```python
-get_conversation_history(conn, token, exclude_task_id=None, limit=10)
+get_conversation_history(conn, token, exclude_task_id=None, limit=10, retention_days=None)
 # Returns: list[ConversationMessage(id, prompt, result, created_at, actions_taken, source_type, user_id, ...)]
 ```
 
@@ -394,7 +394,7 @@ A running task is stopped by setting `tasks.cancel_requested = 1` (`!stop`, the 
 ```python
 expire_stale_confirmations(conn, timeout_minutes)  # -> list of expired tasks
 fail_ancient_pending_tasks(conn, fail_hours)        # -> list of failed tasks
-cleanup_old_tasks(conn, retention_days)             # -> count deleted
+cleanup_old_tasks(conn, retention_days, *, traffic_retention_days=90)  # -> count deleted
 prune_old_usage(conn, retention_days)               # -> count deleted (children first)
 ```
 

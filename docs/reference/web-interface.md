@@ -236,7 +236,7 @@ The page of one task shows the user it ran for, what started it, its times and i
 | Notes the user sent while it ran | They are the user's |
 | The steps and output of a job that runs a command | No steps are recorded, and the output is the user's |
 | A task in a group's room | Only to admins outside the group |
-| A task that ended more than `[scheduler] task_retention_days` ago | It is deleted |
+| A task that ended more than `[scheduler] task_retention_days` ago | It is deleted, unless [a finding keeps it](sandbox.md#findings) |
 
 ## A user's settings
 

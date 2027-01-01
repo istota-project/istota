@@ -1,9 +1,9 @@
 """The two tables of the outbound record: `task_traffic` and `traffic_findings`.
 
 A row holds a destination and counts, never a path, a query, a subject or a body.
-Whose task it was is copied in, because tasks are deleted after a week. Times are
-ISO-Z, as `db.iso_utc_now` writes them. Nothing here commits, and nothing logs a
-destination: a host name can carry data by itself.
+Whose task it was is copied in, because tasks are deleted after a week, except those
+`kept_tasks` names. Times are ISO-Z, as `db.iso_utc_now` writes them. Nothing here
+commits, and nothing logs a destination: a host name can carry data by itself.
 """
 
 from __future__ import annotations
@@ -329,6 +329,22 @@ def _as_finding(found: Iterable[Any]) -> Finding:
     values["task_ids"] = json.loads(values["task_ids"])
     values["evidence"] = json.loads(values["evidence"])
     return Finding(**values)
+
+
+def kept_tasks(conn: sqlite3.Connection, retention_days: int) -> set[int]:
+    """The tasks that stay past their own retention, as evidence: those that a finding not
+    closed as expected lists, until ``retention_days`` after they ended (``0`` is no limit).
+
+    Worked out on every call, so nothing that closes, reopens or deletes a finding has to
+    say so. One that has not ended counts. Raises when a list cannot be read, and the
+    caller then deletes nothing.
+    """
+    limit = f"-{retention_days} days" if retention_days > 0 else None
+    return {row[0] for row in conn.execute(
+        "SELECT id FROM tasks WHERE id IN (SELECT listed.value FROM traffic_findings, "
+        "json_each(traffic_findings.task_ids) listed WHERE state != 'expected') "
+        "AND COALESCE(completed_at < datetime('now', ?), 0) = 0", (limit,),
+    )}
 
 
 # --- both tables ----------------------------------------------------------------

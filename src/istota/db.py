@@ -3588,6 +3588,16 @@ def author_for_email_task(
 TURN_KEPT_SQL = "tasks.question_deleted = 0 AND tasks.answer_deleted = 0"
 
 
+def within_retention_sql(table: str = "tasks") -> str:
+    """A task within its retention. Takes one parameter, `task_retention_days`, or None
+    for any age.
+
+    For a reader that takes a row's presence for its age: `cleanup_old_tasks` leaves
+    an older one that a traffic finding lists.
+    """
+    return f"COALESCE({table}.completed_at < datetime('now', '-' || ? || ' days'), 0) = 0"
+
+
 def get_conversation_history(
     conn: sqlite3.Connection,
     conversation_token: str,
@@ -3595,6 +3605,7 @@ def get_conversation_history(
     limit: int = 10,
     exclude_source_types: list[str] | None = None,
     user_email_addresses: Mapping[str, Sequence[str]] | None = None,
+    retention_days: int | None = None,
 ) -> list[ConversationMessage]:
     """
     Get completed conversation history for a conversation token.
@@ -3619,16 +3630,20 @@ def get_conversation_history(
             than taking one list, because a shared room's turns are not all the
             requesting user's. Omitting it fails safe — every email turn is then
             attributed to its envelope sender.
+        retention_days: `task_retention_days`, past which a task counts as gone
+            (`within_retention_sql`).
     """
     conversation_token = _canonical_room_token(conn, conversation_token, cross_surface=False)
-    if _messages_caught_up(conn, conversation_token, exclude_source_types):
+    if _messages_caught_up(
+        conn, conversation_token, exclude_source_types, retention_days=retention_days,
+    ):
         return _conversation_history_from_messages(
             conn, conversation_token, exclude_task_id, limit, exclude_source_types,
-            user_email_addresses,
+            user_email_addresses, retention_days,
         )
     return _conversation_history_from_tasks(
         conn, conversation_token, exclude_task_id, limit, exclude_source_types,
-        user_email_addresses,
+        user_email_addresses, retention_days,
     )
 
 
@@ -3804,6 +3819,7 @@ def _conversation_history_from_tasks(
     limit: int,
     exclude_source_types: list[str] | None,
     user_email_addresses: Mapping[str, Sequence[str]] | None = None,
+    retention_days: int | None = None,
 ) -> list[ConversationMessage]:
     """Legacy path: reconstruct history from finished `tasks` rows."""
     # `withheld_from_room` excludes an exchange that keeps this token for context
@@ -3828,8 +3844,9 @@ def _conversation_history_from_tasks(
              OR {_unapproved_sql(conn, conversation_token, "tasks")})
         AND COALESCE(withheld_from_room, 0) = 0
         AND {TURN_KEPT_SQL}
+        AND {within_retention_sql()}
     """
-    params: list = list(refs)
+    params: list = [*refs, retention_days]
 
     if exclude_task_id is not None:
         query += " AND id != ?"
@@ -3871,6 +3888,7 @@ def _conversation_history_from_messages(
     limit: int,
     exclude_source_types: list[str] | None,
     user_email_addresses: Mapping[str, Sequence[str]] | None = None,
+    retention_days: int | None = None,
 ) -> list[ConversationMessage]:
     """Unified path: re-pair `messages` user/assistant rows (keyed on task_id)
     back into the (prompt, result) ConversationMessage shape callers expect.
@@ -3911,6 +3929,7 @@ def _conversation_history_from_messages(
         LEFT JOIN tasks t
           ON t.id = mu.task_id AND (t.status = 'completed'
              OR {_unapproved_sql(conn, conversation_token, "t")})
+             AND {within_retention_sql("t")}
         LEFT JOIN messages ma
           ON ma.room_token = mu.room_token AND ma.task_id = mu.task_id
              AND ma.role = 'assistant'
@@ -3920,7 +3939,7 @@ def _conversation_history_from_messages(
           AND (mu.task_id IS NOT NULL OR substr(mu.body, 1, 1) != '!')
           AND mu.steered_task_id IS NULL
     """
-    params: list = [conversation_token]
+    params: list = [retention_days, conversation_token]
 
     if exclude_task_id is not None:
         query += " AND (mu.task_id IS NULL OR mu.task_id != ?)"
@@ -3972,6 +3991,7 @@ def _third_party_label(row) -> str | None:
 def _messages_caught_up(
     conn: sqlite3.Connection, conversation_token: str,
     exclude_source_types: list[str] | None = None,
+    *, retention_days: int | None = None,
 ) -> bool:
     """True when the canonical `messages` store can authoritatively serve a
     token's history: *every* completed conversational task (with a result) for
@@ -4009,8 +4029,9 @@ def _messages_caught_up(
     row = conn.execute(
         f"SELECT MAX(id) AS mx FROM tasks "
         f"WHERE conversation_token IN ({ref_marks}) AND status = 'completed' "
-        f"AND result IS NOT NULL AND source_type IN ({placeholders})",
-        (*refs, *types),
+        f"AND result IS NOT NULL AND source_type IN ({placeholders}) "
+        f"AND {within_retention_sql()}",
+        (*refs, *types, retention_days),
     ).fetchone()
     latest = row["mx"] if row else None
     if latest is None:
@@ -4024,11 +4045,12 @@ def _messages_caught_up(
         other_query = (
             f"SELECT 1 FROM tasks WHERE conversation_token IN ({ref_marks}) "
             f"AND status = 'completed' AND result IS NOT NULL "
-            f"AND COALESCE(withheld_from_room, 0) = 0 AND {TURN_KEPT_SQL}"
+            f"AND COALESCE(withheld_from_room, 0) = 0 AND {TURN_KEPT_SQL} "
+            f"AND {within_retention_sql()}"
         )
         if excluded:
             other_query += f" AND source_type NOT IN ({', '.join('?' for _ in excluded)})"
-        other = conn.execute(other_query + " LIMIT 1", (*refs, *excluded)).fetchone()
+        other = conn.execute(other_query + " LIMIT 1", (*refs, retention_days, *excluded)).fetchone()
         return other is None
     # Any completed conversational turn missing its assistant row -> not caught
     # up -> fall back. A withheld turn is never written to the store and both
@@ -4040,6 +4062,7 @@ def _messages_caught_up(
         f"SELECT 1 FROM tasks t "
         f"WHERE t.conversation_token IN ({ref_marks}) AND t.status = 'completed' "
         f"  AND t.result IS NOT NULL AND t.source_type IN ({placeholders}) "
+        f"  AND {within_retention_sql('t')} "
         f"  AND COALESCE(t.withheld_from_room, 0) = 0 "
         f"  AND t.answer_deleted = 0 "
         f"  AND NOT EXISTS ("
@@ -4051,7 +4074,7 @@ def _messages_caught_up(
         f"    WHERE m.room_token = ? "
         f"      AND m.task_id = t.id AND m.role = 'assistant'"
         f"  ) LIMIT 1",
-        (*refs, *types, conversation_token),
+        (*refs, *types, retention_days, conversation_token),
     ).fetchone()
     return gap is None
 
@@ -4291,6 +4314,7 @@ def get_previous_tasks(
     limit: int = 3,
     exclude_source_types: list[str] | None = None,
     user_email_addresses: Mapping[str, Sequence[str]] | None = None,
+    retention_days: int | None = None,
 ) -> list[ConversationMessage]:
     """
     Get the most recent completed tasks in a conversation.
@@ -4306,7 +4330,8 @@ def get_previous_tasks(
     half of the LLM-context isolation invariant, complementing
     ``get_conversation_history``'s ``exclude_source_types``). Returns up to
     ``limit`` tasks in oldest-first order. ``user_email_addresses`` drives the
-    email-sender attribution described on ``get_conversation_history``.
+    email-sender attribution described on ``get_conversation_history``, and
+    ``retention_days`` is what it is there.
 
     Excludes ``withheld_from_room`` for the same reason the history reader does
     (ISSUE-255) — and it matters more here, not less. This re-surfacing path runs
@@ -4324,8 +4349,9 @@ def get_previous_tasks(
              OR {_unapproved_sql(conn, conversation_token, "tasks")})
         AND COALESCE(withheld_from_room, 0) = 0
         AND {TURN_KEPT_SQL}
+        AND {within_retention_sql()}
     """
-    params: list = [conversation_token]
+    params: list = [conversation_token, retention_days]
 
     if exclude_source_types:
         placeholders = ", ".join("?" for _ in exclude_source_types)
@@ -14254,66 +14280,52 @@ def cleanup_old_processed_emails(
     return cursor.rowcount
 
 
-def cleanup_old_tasks(conn: sqlite3.Connection, retention_days: int) -> int:
+def cleanup_old_tasks(
+    conn: sqlite3.Connection, retention_days: int, *, traffic_retention_days: int = 90,
+) -> int:
     """
     Delete old completed/failed/cancelled tasks and their logs.
     Returns number of tasks deleted.
 
     What one asked its user to approve, and the answer, moves to the transcript
     first (`rooms.approval_records`).
+
+    A task that a traffic finding lists stays whole, for ``traffic_retention_days``
+    (`outbound.store.kept_tasks`). When those cannot be read, nothing is deleted.
     """
+    from istota.outbound import store as outbound_store
     from istota.rooms import approval_records
 
-    approval_records.keep(conn, [row[0] for row in conn.execute(
-        "SELECT id FROM tasks WHERE confirmation_prompt IS NOT NULL "
-        "AND status IN ('completed', 'failed', 'cancelled') "
+    # The ids are read once, so nobody may change a task or a finding in between.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        kept = outbound_store.kept_tasks(conn, traffic_retention_days)
+    except sqlite3.Error as e:
+        logger.warning("task_cleanup_skipped kept_tasks_unreadable error=%s", type(e).__name__)
+        return 0
+    expired, asked = [], []
+    for task_id, has_question in conn.execute(
+        "SELECT id, confirmation_prompt IS NOT NULL FROM tasks "
+        "WHERE status IN ('completed', 'failed', 'cancelled') "
         "AND completed_at < datetime('now', '-' || ? || ' days')", (retention_days,),
-    ).fetchall()])
+    ):
+        if task_id not in kept:
+            expired.append(task_id)
+            if has_question:
+                asked.append(task_id)
+    if not expired:
+        return 0
 
-    # First, delete logs for tasks that will be deleted
-    conn.execute(
-        """
-        DELETE FROM task_logs
-        WHERE task_id IN (
-            SELECT id FROM tasks
-            WHERE status IN ('completed', 'failed', 'cancelled')
-            AND completed_at < datetime('now', '-' || ? || ' days')
-        )
-        """,
-        (retention_days,),
-    )
-
-    # ON DELETE CASCADE is a no-op without PRAGMA foreign_keys, so hand-delete
-    # the event stream alongside the logs (same retention window).
-    conn.execute(
-        """
-        DELETE FROM task_events
-        WHERE task_id IN (
-            SELECT id FROM tasks
-            WHERE status IN ('completed', 'failed', 'cancelled')
-            AND completed_at < datetime('now', '-' || ? || ' days')
-        )
-        """,
-        (retention_days,),
-    )
-
-    conn.execute(
-        "DELETE FROM credential_task_grants WHERE task_id IN "
-        "(SELECT id FROM tasks WHERE status IN ('completed', 'failed', 'cancelled') "
-        "AND completed_at < datetime('now', '-' || ? || ' days'))",
-        (retention_days,),
-    )
-
-    # Delete the tasks themselves
-    cursor = conn.execute(
-        """
-        DELETE FROM tasks
-        WHERE status IN ('completed', 'failed', 'cancelled')
-        AND completed_at < datetime('now', '-' || ? || ' days')
-        """,
-        (retention_days,),
-    )
-    return cursor.rowcount
+    approval_records.keep(conn, asked)
+    # One JSON parameter, since there can be more ids than SQLite takes variables.
+    ids = (json.dumps(expired),)
+    # ON DELETE CASCADE is a no-op without PRAGMA foreign_keys, hence each by hand.
+    for table in ("task_logs", "task_events", "credential_task_grants"):
+        conn.execute(
+            f"DELETE FROM {table} WHERE task_id IN (SELECT value FROM json_each(?))", ids)
+    return conn.execute(
+        "DELETE FROM tasks WHERE id IN (SELECT value FROM json_each(?))", ids).rowcount
 
 
 # ============================================================================

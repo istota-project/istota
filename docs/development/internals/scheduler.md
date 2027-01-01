@@ -254,7 +254,7 @@ Runs every `briefing_check_interval`:
 - [Recover tasks whose worker died](tasks.md#recovering-tasks-whose-worker-died)
 - Log a warning for tasks pending longer than `stale_pending_warn_minutes` (30). This and the next step count from when the task could last run, [not from its creation](tasks.md#recovering-tasks-whose-worker-died)
 - Fail tasks pending longer than `stale_pending_fail_hours` (2), except those scheduled for later, and tell the user unless the task was automated
-- Delete completed tasks older than `task_retention_days` (7), after copying what each asked its user to approve to `messages.approval`; location map cards no answer carries, and group briefing runs past `[briefings] archive_retention_days`
+- Delete completed tasks older than `task_retention_days` (7), after copying what each asked its user to approve to `messages.approval`; location map cards no answer carries, and group briefing runs past `[briefings] archive_retention_days`. A task that a [traffic finding](egress.md#the-record-of-traffic) keeps stays, and when those cannot be read no task is deleted in that pass
 - Prune `task_usage` / `task_usage_models` rows older than `usage_retention_days` (180). This is longer than for tasks, so that the spending history outlives them
 - Prune the [record of traffic](egress.md#the-record-of-traffic) older than `traffic_retention_days` (90), by when a row was last added to. Findings that are still open stay
 - Prune `processed_emails` rows older than `processed_email_retention_days` (90, floored at `email_retention_days + 1`), except those the stored transcript still refers to. A row on an email thread the bot is switched off in is stripped to its Message-ID instead

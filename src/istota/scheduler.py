@@ -10642,7 +10642,10 @@ def run_cleanup_checks(config: Config) -> None:
                 ))
 
         # 4. Clean up old completed tasks
-        deleted_count = db.cleanup_old_tasks(conn, sched.task_retention_days)
+        deleted_count = db.cleanup_old_tasks(
+            conn, sched.task_retention_days,
+            traffic_retention_days=sched.traffic_retention_days,
+        )
         if deleted_count > 0:
             logger.info(f"Cleaned up {deleted_count} old task(s)")
         from istota.location.sharing import prune_unattached_cards

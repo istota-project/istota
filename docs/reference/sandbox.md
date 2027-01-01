@@ -342,6 +342,8 @@ The first two are not opened for a destination that the user named in an earlier
 
 Each admin gets a [notification](notifications.md#sources) for a new finding, and for a problem that happened again, when the task ends. It names the user and not the destination. One run of a task gives an admin five at most. [`[traffic] notify`](configuration/scheduler.md#traffic) turns them off.
 
+**The tasks that a finding lists are kept for its review**, the newest 20, whole and with their steps. A finished task is otherwise deleted after `task_retention_days`. One that is listed by a finding that is open or marked as a problem stays until `traffic_retention_days` after it ended, 90 by default. Once no such finding lists it, because the last one was marked as expected, it goes at the next clean-up. Deleting the chat deletes its tasks as always. A task that is kept longer than usual is not read back into later conversations.
+
 ### Checks on addresses
 
 They run on addresses that the model wrote, and on text it types into a page. Many URLs to one site also counts the addresses that the task was given.

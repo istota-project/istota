@@ -13,7 +13,7 @@ A hostile page or mail can talk a task into sending private data out. Istota rec
 The notification names the user and not the site. One task can give you five at most, and the last one then says that there are more on the page. Review opens Admin > Network access, which you can also open yourself. Go to Traffic. Findings are on top, the open ones first.
 
 1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is.
-2. Follow the task number to the task's page. It shows who the task ran for, what started it, each step it took and what it answered. The task is deleted after 7 days unless you changed that, and the finding stays.
+2. Follow the task number to the task's page. It shows who the task ran for, what started it, each step it took and what it answered. The task is kept for 90 days after it ended, unless you changed that, as long as the finding is open or marked as a problem.
 3. Ask the user whether the task was meant to do this. Their conversation says what they asked for.
 4. In the menu of the finding, choose "Mark as expected" or "Mark as a problem". A reason is optional, and other admins see it.
 
@@ -21,6 +21,7 @@ What a mark does depends on the finding:
 
 - **Expected**, for a send to a site or an address nobody asked for: that destination is known for this user from now on, and sending there again opens no finding of this kind.
 - **Expected**, for the other three: the next one opens a new finding.
+- **Expected**, for any: its tasks are no longer kept. Those older than 7 days are deleted within minutes, and Reopen does not bring them back.
 - **Problem**, for something that should not have been sent: the finding stays in the list. If it happens again, the finding is open again with the badge "Again", and the admins are notified again. Its details keep who marked it before, and why.
 
 Either mark closes the notification for the other admins too. To take a mark back, choose Reopen. Expected findings are under Expected findings, below the others. If a newer finding about the same thing is open, the page shows you that one instead.
