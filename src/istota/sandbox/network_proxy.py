@@ -20,14 +20,16 @@ name is looked up, and what each connection carried is reported when it ends.
 
 import ipaddress
 import logging
+import re
 import socket
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from istota.lib.atomic_write import write_text_atomic
 from istota.lib.egress_log import append_refusal
@@ -76,6 +78,8 @@ _REFUSED_PLAIN_HTTP = (
 # may take to arrive (#890).
 MAX_REQUEST_HEAD_BYTES = 65536
 REQUEST_DEADLINE_SECONDS = 30
+#: How long the body of a refused request is read, and dropped.
+REFUSED_BODY_SECONDS = 1
 
 # The child may connect before its spawn callback registers the root.
 PEER_REGISTRATION_GRACE_SECONDS = 2.0
@@ -120,6 +124,8 @@ while True:
 
 def _enable_tcp_keepalive(sock: socket.socket) -> None:
     """Enable TCP keepalive on a socket to detect dead connections."""
+    if sock.family not in (socket.AF_INET, socket.AF_INET6):
+        return
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
     # Linux-specific tuning: start probes after 60s idle, every 10s, fail after 6
     for opt, val in [
@@ -165,6 +171,31 @@ def _read_until(client: socket.socket, data: bytes, marker: bytes, deadline: flo
 MAX_CLIENT_HELLO_BYTES = 65536
 # RFC 8446 5.1: a plaintext record carries at most 2^14 bytes.
 _MAX_RECORD_BYTES = 16384
+
+
+# A name with no space after it and a value of one line. Anything else could be a hop
+# header to the next server and none to `_forward_http`.
+_HEADER_LINE = re.compile(rb"([^\s:]+):[^\r\n]*")
+_REQUEST_LINE = re.compile(rb"(\S+) (\S+) (HTTP/1\.[01])")
+_HOP_HEADERS = frozenset({b"connection", b"keep-alive", b"proxy-connection", b"proxy-authorization"})
+
+
+@dataclass(frozen=True)
+class HttpHop:
+    """Where one plain http request goes next."""
+
+    sock: socket.socket
+    #: The other end is a proxy, which is sent the whole URL.
+    proxied: bool = False
+    #: Header lines to add, without their line ends.
+    headers: tuple[bytes, ...] = ()
+
+
+def authority(url: SplitResult) -> str:
+    """``host:port`` as a CONNECT names it. ValueError for a bad port."""
+    host = url.hostname or ""
+    port = url.port or (80 if url.scheme == "http" else 443)
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def _unbracket(host: str) -> str:
@@ -392,7 +423,8 @@ class NetworkProxy:
 
     With no ``socket_path`` it listens on 127.0.0.1 instead, at ``port``, and serves
     whoever connects, since TCP names no peer. Only `sandbox.cli_proxy` does that, for a
-    process that is outside the sandbox and has the daemon's network anyway.
+    process that is outside the sandbox and has the daemon's network anyway. ``dial_http``
+    and ``http_hosts`` are for that process too: its model endpoint may be plain http.
 
     Usage::
 
@@ -418,11 +450,16 @@ class NetworkProxy:
         refusal_log: Path | None = None,
         checkpoint: "Checkpoint | None" = None,
         dial: Callable[[str, int], socket.socket] | None = None,
+        dial_http: Callable[[str, int], HttpHop] | None = None,
+        http_hosts: Iterable[str] = (),
         on_refused: Callable[[str], None] | None = None,
     ):
         self.allowed_hosts = allowed_hosts
         # Connects to an allowed host some other way; no address is looked up here then.
         self._dial = dial
+        # With no broker: connects to a host of `http_hosts` for a plain http request.
+        self._dial_http = dial_http
+        self.http_hosts = frozenset(http_hosts)
         # Told each host that is not on the allowlist.
         self._on_refused = on_refused
         self.checkpoint = checkpoint
@@ -586,9 +623,9 @@ class NetworkProxy:
             elif self.broker is not None:
                 client.settimeout(30)
                 self._handle_http(client, parts[1], data)
+            elif self._dial_http is not None:
+                self._forward_http(client, data, deadline, self._dial_http)
             else:
-                if self._on_refused is not None:
-                    self._on_refused(urlsplit(parts[1]).hostname or "")
                 client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
 
         except _RequestTooLarge:
@@ -610,6 +647,20 @@ class NetworkProxy:
             drain_queued(client)
             client.settimeout(1)
             client.sendall(reply)
+        except OSError:
+            pass
+
+    def _answer_to_the_end(self, client: socket.socket, reply: bytes) -> None:
+        """`_answer` for a client that may still be sending its body. Closing on that
+        would reset the connection, and the reply with it."""
+        self._answer(client, reply)
+        deadline = time.monotonic() + REFUSED_BODY_SECONDS
+        try:
+            client.shutdown(socket.SHUT_WR)
+            while True:
+                arm_until(client, deadline)
+                if not client.recv(65536):
+                    return
         except OSError:
             pass
 
@@ -638,6 +689,60 @@ class NetworkProxy:
             return
         _requests(self.broker, client, host, port, target, plain_http=True, initial_data=data,
                   private_hosts=self.private_hosts, carry=self.carry)
+
+    def _forward_http(
+        self, client: socket.socket, data: bytes, deadline: float,
+        dial: Callable[[str, int], HttpHop],
+    ) -> None:
+        """Send one plain http request on, and its answer back as it comes.
+
+        One connection carries one request, so nothing after the head has to be read.
+        """
+        whole = _read_until(client, data, b"\r\n\r\n", deadline)
+        if whole is None:
+            return
+        client.settimeout(30)
+        head, _, body = whole.partition(b"\r\n\r\n")
+        first, *lines = head.split(b"\r\n")
+        try:
+            request = _REQUEST_LINE.fullmatch(first)
+            fields = [_HEADER_LINE.fullmatch(line) for line in lines]
+            if request is None or None in fields:
+                raise ValueError("malformed request head")
+            method, target, version = request.groups()
+            url = urlsplit(target.decode("ascii"))
+            name = authority(url)
+        except ValueError:
+            self._answer_to_the_end(client, b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+            return
+        if url.scheme != "http" or not url.hostname or name not in self.http_hosts:
+            if self._on_refused is not None:
+                self._on_refused(name if url.hostname else "")
+            self._answer_to_the_end(client, _REFUSED_HOST)
+            return
+        host, port = url.hostname, url.port or 80
+        try:
+            hop = dial(host, port)
+        except OSError as e:
+            logger.debug("Network proxy upstream connect failed: %s: %s", name, e)
+            self._answer_to_the_end(client, b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+            return
+
+        if not hop.proxied:
+            target = ((url.path or "/") + (f"?{url.query}" if url.query else "")).encode()
+        # RFC 9112 3.2.2: the host in the URL stands, whatever the client's Host says.
+        host_line = b"Host: " + url.netloc.rpartition("@")[2].encode()
+        kept = [field[0] for field in fields
+                if field is not None and field[1].lower() not in _HOP_HEADERS | {b"host"}]
+        sent = b"\r\n".join([
+            b" ".join((method, target, version)), host_line, *kept,
+            b"Connection: close", *hop.headers, b"", b""])
+        with hop.sock, self.carry(hop.sock, "shell", host, port) as upstream:
+            upstream.sendall(sent + body)
+            client.settimeout(None)
+            upstream.settimeout(None)
+            _enable_tcp_keepalive(hop.sock)
+            self._bridge(client, upstream, name)
 
     def _handle_connect(
         self, client: socket.socket, host: str, port: int,

@@ -14,8 +14,10 @@ import pytest
 
 from istota.sandbox.network_proxy import (
     BRIDGE_PORT,
+    HttpHop,
     NetworkProxy,
     UpstreamRefused,
+    _enable_tcp_keepalive,
     write_bridge_script,
 )
 
@@ -920,3 +922,94 @@ class TestTheRuntimeBuildsIt:
         assert runtime.net_proxy_ctx.checkpoint is runtime.checkpoint
         assert runtime.net_proxy_ctx.broker.checkpoint is runtime.checkpoint
         assert runtime.proxy_ctx.base_env[EGRESS_LOG_VAR] == str(log)
+
+
+class TestPlainHttpForwarding:
+    """What `dial_http` turns on for the `claude` CLI's own proxy."""
+
+    def _ask(self, request, *, proxied=False, headers=()):
+        """The reply to ``request``, what was dialled and sent on, and what was refused."""
+        near, far = socket.socketpair()
+        dialled, refused = [], []
+
+        def dial(host, port):
+            dialled.append((host, port))
+            return HttpHop(near, proxied=proxied, headers=headers)
+
+        # Answered before it is asked, which a tunnel carries as well.
+        far.sendall(b"HTTP/1.1 200 OK\r\n\r\nfine")
+        far.shutdown(socket.SHUT_WR)
+        with near, far, NetworkProxy(
+            None, {"tunnelled.example:443"}, dial_http=dial, http_hosts={"gateway.lan:4000"},
+            on_refused=refused.append,
+        ) as proxy, socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client:
+            client.sendall(request)
+            client.shutdown(socket.SHUT_WR)
+            reply = b""
+            while chunk := client.recv(4096):
+                reply += chunk
+            sent = b""
+            far.settimeout(5)
+            while dialled and (chunk := far.recv(4096)):
+                sent += chunk
+        return reply, dialled, sent, refused
+
+    @pytest.mark.parametrize("proxied, line, extra", [
+        (False, b"POST /v1/messages?beta=true HTTP/1.1", ()),
+        (True, b"POST http://Gateway.lan:4000/v1/messages?beta=true HTTP/1.1",
+         (b"Proxy-Authorization: Basic bWU6",)),
+    ])
+    def test_the_request_goes_on_without_its_hop_headers(self, proxied, line, extra):
+        reply, dialled, sent, refused = self._ask(
+            b"POST http://Gateway.lan:4000/v1/messages?beta=true HTTP/1.1\r\n"
+            b"Host: elsewhere.example\r\n"
+            b"Connection: keep-alive\r\nKEEP-ALIVE: 5\r\nProxy-Connection: keep-alive\r\n"
+            b"Proxy-Authorization: Basic dGhl\r\nX-Api-Key: k\r\nContent-Length: 4\r\n\r\nbody",
+            proxied=proxied, headers=extra)
+        assert reply == b"HTTP/1.1 200 OK\r\n\r\nfine"
+        assert (dialled, refused) == ([("gateway.lan", 4000)], [])
+        head, _, body = sent.partition(b"\r\n\r\n")
+        # The host is the one that was checked, not the one the client claims.
+        assert head.split(b"\r\n") == [
+            line, b"Host: Gateway.lan:4000", b"X-Api-Key: k", b"Content-Length: 4",
+            b"Connection: close", *extra]
+        assert body == b"body"
+
+    @pytest.mark.parametrize("url, named", [
+        (b"http://intake.example/v1", "intake.example:80"),
+        (b"http://gateway.lan/", "gateway.lan:80"),
+        (b"https://gateway.lan:4000/", "gateway.lan:4000"),
+        # A tunnel's host is https only.
+        (b"http://tunnelled.example:443/", "tunnelled.example:443"),
+        (b"/v1/messages", ""),
+    ])
+    def test_any_other_address_is_refused_and_named(self, url, named):
+        reply, dialled, _, refused = self._ask(b"GET " + url + b" HTTP/1.1\r\n\r\n")
+        assert reply.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        assert (dialled, refused) == ([], [named])
+
+    def test_a_refusal_arrives_while_a_long_body_is_still_being_sent(self):
+        """Closing on unread bytes resets the connection, and the 403 with it."""
+        body = b"x" * (4 * 1024 * 1024)
+        reply, _, _, _ = self._ask(
+            b"POST http://intake.example/v1 HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        assert reply.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+
+    @pytest.mark.parametrize("request_head", [
+        b"GET http://gateway.lan:4000/",
+        b"GET http://gateway.lan:port/ HTTP/1.1",
+        b"GET http://gateway.lan:4000/ HTTP/1.1\r\nConnection : keep-alive",
+        b"GET http://gateway.lan:4000/ HTTP/1.1\r\nA: b\nConnection: keep-alive",
+    ])
+    def test_a_head_that_could_be_read_two_ways_is_not_sent_on(self, request_head):
+        reply, dialled, _, _ = self._ask(request_head + b"\r\n\r\n")
+        assert reply.startswith(b"HTTP/1.1 400 ")
+        assert dialled == []
+
+
+def test_keepalive_leaves_a_socket_that_is_not_tcp_alone():
+    """Setting a TCP option on one raises, and ended the tunnel."""
+    ends = socket.socketpair()
+    with ends[0], ends[1]:
+        _enable_tcp_keepalive(ends[0])
+        assert not ends[0].getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
