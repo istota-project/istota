@@ -9,6 +9,7 @@ from istota.config import Config, NextcloudConfig
 from istota.nextcloud import OcsError
 from istota.skills.nextcloud import build_parser, main
 from istota.nextcloud.talk import TalkResponseError
+from tests.support.share_attempt import share_attempt
 
 CAPS_WITH_TALK = {"capabilities": {"spreed": {"features": ["chat-v2"]}}}
 CAPS_WITHOUT_TALK = {"capabilities": {"files_sharing": {}}}
@@ -555,6 +556,20 @@ class TestShareFileOnALocalWorkspace:
 
         assert code == 1
         assert out["reason"] == "host_path_refused"
+        assert dav.calls == []
+        talk_client.share_file.assert_not_called()
+
+    def test_a_conversation_the_checkpoint_refuses_gets_no_copy(
+            self, talk_client, capsys, make_config, monkeypatch):
+        (self.home / "chart.png").write_bytes(b"png")
+        dav = _DavRecorder()
+        with share_attempt(make_config(), monkeypatch) as attempt, \
+                patch("istota.nextcloud._http.httpx.request", dav):
+            attempt.refuse()
+            out, code = _run(
+                capsys, ["talk", "share-file", "abc123", "--path", "/Users/alice/chart.png"],
+            )
+        assert (code, out["reason"]) == (1, "outbound_refused")
         assert dav.calls == []
         talk_client.share_file.assert_not_called()
 

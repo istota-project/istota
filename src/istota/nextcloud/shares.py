@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 from ..config import Config
+from ..outbound import recipients
 from ..rooms.conversations import PostableConversation, postable_token
 from ._http import (
     DEFAULT_TIMEOUT,
@@ -41,12 +42,39 @@ SHARE_TYPES: dict[str, int] = {
 LINK_SHARE_TYPE = 3
 TALK_SHARE_TYPE = SHARE_TYPES["talk"]
 
+#: The share types whose `shareWith` is a name, and what `outbound.recipients` calls each.
+_RECIPIENT_KINDS = {
+    SHARE_TYPES["user"]: "user",
+    SHARE_TYPES["group"]: "group",
+    SHARE_TYPES["federated"]: "cloud",
+    TALK_SHARE_TYPE: "room",
+}
+
 
 def refuse_talk_type(share_type: int) -> None:
     """A Talk share posts the file into a conversation, so it goes through
     `create_talk_share`, which takes one whose readers were checked."""
     if share_type == TALK_SHARE_TYPE:
         raise ValueError("a share with a conversation goes through create_talk_share")
+
+
+def ask_recipient(share_type: int, share_with: str | None) -> None:
+    """Ask at the outbound checkpoint about who a share is for, before it is made.
+
+    Raises `OutboundRefused`. A conversation is cleared: a share with one takes a
+    `PostableConversation`, so its readers were checked.
+    """
+    who = share_with or ""
+    if share_type == LINK_SHARE_TYPE:
+        recipient = recipients.PUBLIC
+    elif who and share_type == SHARE_TYPES["email"]:
+        recipient = recipients.address(who)
+    elif who and share_type in _RECIPIENT_KINDS:
+        recipient = recipients.named(_RECIPIENT_KINDS[share_type], who)
+    else:
+        recipient = recipients.UNNAMED
+    recipients.ask(recipient, cleared=share_type == TALK_SHARE_TYPE)
+
 
 _PASSWORD_ALPHABET = string.ascii_letters + string.digits
 
@@ -196,6 +224,7 @@ def _create(
         data["sendMail"] = "true" if send_mail else "false"
     if attributes is not None:
         data["attributes"] = attributes
+    ask_recipient(share_type, share_with)
     result = ocs_post(config, SHARES_PATH, data=data, timeout=timeout)
     return relabel(config, result) if isinstance(result, dict) else {}
 

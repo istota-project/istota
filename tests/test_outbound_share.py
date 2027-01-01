@@ -101,6 +101,8 @@ def served(config, process):
     (address(" Anna@Example.ORG "), "anna@example.org"),
     (named("user", "Anna"), "user/anna"),
     (named("cloud", "Bob@cloud.example.net"), "cloud/bob@cloud.example.net"),
+    # The same account as its own server may write it.
+    (named("cloud", "bob@https://Cloud.example.net/"), "cloud/bob@cloud.example.net"),
     (named("group", "The\n  Family\x00\u202e!"), "group/the family !"),
     (named("topic", "x" * 500), "topic/" + "x" * 120),
     (address("x" * 500), "x" * 120),

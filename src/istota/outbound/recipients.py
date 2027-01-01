@@ -12,6 +12,7 @@ Standard library and `outbound.client` only, because skill commands import it.
 
 from __future__ import annotations
 
+import re
 import time
 import unicodedata
 from collections.abc import Iterable
@@ -43,6 +44,9 @@ _REFUSED = (
     "outbound_refused: this task may not share with that recipient, so nothing was shared. "
     "Do not retry.")
 
+# A cloud server may write its accounts with a scheme: bob@https://cloud.example.net/
+_SCHEME = re.compile(r"@https?://")
+
 _clock = time.monotonic
 _was_refused = False
 
@@ -56,7 +60,10 @@ def named(kind: str, name: str) -> str:
     """A recipient of one of `KINDS`."""
     if kind not in KINDS:
         raise ValueError("no such kind of recipient")
-    return f"{kind}/{_cleaned(name)}"
+    name = _cleaned(name)
+    if kind == "cloud":
+        name = _SCHEME.sub("@", name).rstrip("/")
+    return f"{kind}/{name}"
 
 
 def _cleaned(value: str) -> str:

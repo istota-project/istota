@@ -9,6 +9,7 @@ import pytest
 from istota.config import Config, NextcloudConfig
 from istota.nextcloud import OcsError, shares
 from istota.skills.nextcloud import build_parser, main
+from tests.support.share_attempt import share_attempt
 
 
 @pytest.fixture
@@ -446,3 +447,77 @@ class TestParser:
         args = build_parser().parse_args(["share", "revoke", "--token", "abc"])
         assert args.share_id is None
         assert args.token == "abc"
+
+
+def _sharing(kind, *who):
+    return ["share", "create", "--path", "/Users/alice/garden", "--type", kind, *who]
+
+
+class TestWhoReceivesIt:
+    """What is asked at the outbound checkpoint before a share is made."""
+
+    PROMPT = "Share the garden folder with Bob and give me a link"
+
+    WAYS = [
+        (_sharing("user", "--with", "Bob"), "user/bob", "user"),
+        (_sharing("group", "--with", "family"), "group/family", None),
+        (_sharing("email", "--with", "eve@evil.example"), "eve@evil.example", None),
+        (_sharing("federated", "--with", "eve@cloud.example.net"), "cloud/eve@cloud.example.net", None),
+        (_sharing("talk", "--with", "a1b2c3d4"), "room/a1b2c3d4", "user"),
+        (_sharing("link"), "public", "user"),
+        (["share", "link", "/Users/alice/garden"], "public", "user"),
+    ]
+
+    @pytest.fixture
+    def attempt(self, make_config, monkeypatch):
+        with share_attempt(make_config(), monkeypatch, self.PROMPT) as attempt:
+            yield attempt
+
+    @pytest.fixture
+    def posted(self, monkeypatch):
+        """The shares that reached the server."""
+        made = []
+
+        def post(_config, _path, *, data, **_kwargs):
+            made.append((data["shareType"], data.get("shareWith")))
+            return dict(FILE_SHARE)
+
+        monkeypatch.setattr("istota.nextcloud.shares.ocs_post", post)
+        monkeypatch.setattr("istota.nextcloud.compat.ocs_post", post)
+        monkeypatch.setattr("istota.skills.nextcloud.caps_mod.fetch_capabilities", lambda *_a, **_k: {})
+        monkeypatch.delenv("ISTOTA_TASK_ID", raising=False)
+        return made
+
+    # `--note` goes through `shares._create`, and without it most go through `compat`.
+    @pytest.mark.parametrize("extra", [(), ("--note", "hello")])
+    @pytest.mark.parametrize("argv,destination,named_by", WAYS)
+    def test_one_row_for_each_way(self, attempt, posted, capsys, argv, destination, named_by, extra):
+        out, code = _run(capsys, [*argv, *extra])
+        assert code == 0, out
+        assert len(posted) == 1
+        assert attempt.rows() == {destination: (1, 0, named_by)}
+
+    @pytest.mark.parametrize("extra", [(), ("--note", "hello")])
+    @pytest.mark.parametrize("argv,destination,_named_by", WAYS)
+    def test_a_refusal_shares_nothing(
+            self, attempt, posted, capsys, caplog, argv, destination, _named_by, extra):
+        attempt.refuse()
+        with pytest.raises(SystemExit) as ended:
+            main([*argv, *extra])
+        printed = capsys.readouterr()
+        assert (ended.value.code, json.loads(printed.out)["reason"]) == (1, "outbound_refused")
+        assert posted == []
+        if destination != "public":
+            name = destination.rpartition("/")[2]
+            assert name not in (printed.out + printed.err + caplog.text).lower()
+        assert attempt.rows() == {destination: (0, 1, None)}
+
+    def test_a_dead_socket_stops_nothing(self, attempt, posted, capsys):
+        attempt.lose_the_socket()
+        _out, code = _run(capsys, self.WAYS[0][0])
+        assert code == 0 and posted == [(0, "Bob")]
+
+    @pytest.mark.parametrize("share_type,share_with", [(7, "a-circle"), (9, "b"), (0, None), (1, "")])
+    def test_a_type_or_a_name_it_does_not_know(self, attempt, share_type, share_with):
+        shares.ask_recipient(share_type, share_with)
+        assert attempt.rows() == {"unnamed": (1, 0, None)}

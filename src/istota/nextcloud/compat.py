@@ -43,6 +43,7 @@ from istota.nextcloud._http import (
     to_remote_path as _to_remote_path,
 )
 from istota.nextcloud.shares import (
+    ask_recipient,
     create_share as _create_share,
     refuse_talk_type,
     relabel as _relabel_share,
@@ -207,6 +208,7 @@ def ocs_create_share(
         data["expireDate"] = expire_date
     if label is not None:
         data["label"] = label
+    ask_recipient(share_type, share_with)
     result = ocs_post(config, _SHARES_PATH, data=data, timeout=timeout)
     return _relabel_share(config, result) if isinstance(result, dict) else result
 
