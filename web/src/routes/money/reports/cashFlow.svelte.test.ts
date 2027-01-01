@@ -32,7 +32,7 @@ vi.mock('$lib/money/api', async (original) => ({
 
 import { getCashFlow, type CashFlowRow } from '$lib/money/api';
 import { selectedLedger } from '$lib/money/stores/ledger';
-import { selectedYear } from '$lib/money/stores/transactions';
+import { selectedReportYear } from '$lib/money/stores/transactions';
 import CashFlowPage from './cash-flow/+page.svelte';
 
 function answer(rows: CashFlowRow[], operating_currency?: string) {
@@ -66,7 +66,7 @@ const converted = (value: string | null, unconverted: string[] = []) => ({
 beforeEach(() => {
   charts.length = 0;
   selectedLedger.set('');
-  selectedYear.set(2026);
+  selectedReportYear.set(2026);
 });
 afterEach(cleanup);
 

@@ -60,7 +60,12 @@ import {
   type PortfolioSummary,
 } from '$lib/money/api';
 import { selectedLedger } from '$lib/money/stores/ledger';
-import { filterText, selectedAccount, selectedYear } from '$lib/money/stores/transactions';
+import {
+  filterText,
+  selectedAccount,
+  selectedReportYear,
+  selectedYear,
+} from '$lib/money/stores/transactions';
 import {
   portfolioGroup,
   portfolioGroupBy,
@@ -124,7 +129,8 @@ beforeEach(() => {
   charts.length = 0;
   __history.reset('/istota/money/transactions/');
   selectedLedger.set('');
-  selectedYear.set(2026);
+  selectedYear.set(0);
+  selectedReportYear.set(2026);
   selectedAccount.set('');
   filterText.set('');
   portfolioGroup.set('');
@@ -147,17 +153,17 @@ describe('transactions', () => {
     mount();
     await waitFor(() => expect(document.body.textContent).toContain('Initial'));
 
-    const allYears = held<unknown>();
-    vi.mocked(getTransactions).mockImplementationOnce(() => allYears.promise as never);
-    selectedYear.set(0);
+    const slowYear = held<unknown>();
+    vi.mocked(getTransactions).mockImplementationOnce(() => slowYear.promise as never);
+    selectedYear.set(2019);
     await tick();
     vi.mocked(getTransactions).mockResolvedValueOnce(txns('Only2025', '2025-03-01') as never);
     selectedYear.set(2025);
     await waitFor(() => expect(document.body.textContent).toContain('Only2025'));
 
-    allYears.release(txns('FromAllYears', '2019-05-05'));
+    slowYear.release(txns('From2019', '2019-05-05'));
     await settle();
-    expect(document.body.textContent).not.toContain('FromAllYears');
+    expect(document.body.textContent).not.toContain('From2019');
     expect(document.body.textContent).toContain('Only2025');
   });
 
@@ -230,9 +236,9 @@ describe('ledger pages that reload on the year', () => {
         : Promise.resolve(accounts(`Income:Year${opts.year}`))) as never);
     render(IncomeStatementPage);
     await screen.findByText('Year2026');
-    selectedYear.set(0);
+    selectedReportYear.set(0);
     await tick();
-    selectedYear.set(2025);
+    selectedReportYear.set(2025);
     await screen.findByText('Year2025');
 
     allYears.release(accounts('Income:FromAllYears'));
@@ -256,9 +262,9 @@ describe('ledger pages that reload on the year', () => {
       opts?.year === undefined ? allYears.promise : Promise.resolve(flow(opts.year))) as never);
     render(CashFlowPage);
     await screen.findByText('Mar 2026');
-    selectedYear.set(0);
+    selectedReportYear.set(0);
     await tick();
-    selectedYear.set(2025);
+    selectedReportYear.set(2025);
     await screen.findByText('Mar 2025');
 
     allYears.release(flow(2019));

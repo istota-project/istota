@@ -5,8 +5,12 @@ import { base } from '$app/paths';
 /** Full account name selected in the sidebar, or empty string for all. */
 export const selectedAccount = writable('');
 
-/** Year filter, or 0 for all years. */
-export const selectedYear = writable(new Date().getFullYear());
+/** The transactions list's year, or 0 for all years. */
+export const selectedYear = writable(0);
+
+/** The reports' year, or 0 for all years. Its own store: the list opens on all
+ *  years, and a statement opens on the current one. */
+export const selectedReportYear = writable(new Date().getFullYear());
 
 /** Free-text filter for payee/narration, or #tag for tag filter. */
 export const filterText = writable('');

@@ -20374,6 +20374,8 @@ const handlers: MockHandler[] = [
         if (exact) {
           rows = rows.filter((t) => t.account === exact || t.account.startsWith(`${exact}:`));
         }
+        const year = q.get('year');
+        if (year) rows = rows.filter((t) => t.date.startsWith(`${year}-`));
         const filter = q.get('filter');
         if (filter?.startsWith('#')) {
           rows = rows.filter((t) => t.tags.includes(filter.slice(1)));

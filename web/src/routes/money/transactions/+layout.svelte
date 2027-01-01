@@ -100,7 +100,7 @@
       const validYear = /^\d{4}$/.test(params.year ?? '') && year >= 1900 && year <= 2100;
       return {
         account: params.account ?? '',
-        year: params.year === 'all' ? 0 : validYear ? year : currentYear,
+        year: validYear ? year : 0,
         ledger: params.ledger ?? '',
       };
     },

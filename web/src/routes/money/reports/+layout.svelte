@@ -1,7 +1,7 @@
 <script lang="ts">
   import { base } from '$app/paths';
   import { page } from '$app/state';
-  import { selectedYear } from '$lib/money/stores/transactions';
+  import { selectedReportYear } from '$lib/money/stores/transactions';
   import { HeaderNav, Select } from '@minot/ui';
 
   let { children } = $props();
@@ -17,7 +17,7 @@
     { value: '', label: 'All' },
     ...years.map((y) => ({ value: String(y), label: String(y) })),
   ]);
-  const selectedYearValue = $derived($selectedYear ? String($selectedYear) : '');
+  const selectedYearValue = $derived($selectedReportYear ? String($selectedReportYear) : '');
 
   const navItems = $derived([
     {
@@ -52,7 +52,7 @@
     <Select
       value={selectedYearValue}
       options={yearOptions}
-      onValueChange={(v) => selectedYear.set(v === '' ? 0 : Number(v))}
+      onValueChange={(v) => selectedReportYear.set(v === '' ? 0 : Number(v))}
       ariaLabel="Year"
       minChars={4}
     />
