@@ -76,6 +76,19 @@ def is_error(payload: Any) -> bool:
     return isinstance(payload, dict) and payload.get("status") == "error"
 
 
+def _with_refusal(payload: Any) -> Any:
+    """An error envelope that names the outbound checkpoint's refusal, if there was one.
+
+    A refused lookup reaches the command as a failed connection, and a command words
+    that in its own way: "could not be reached" would have the model try again.
+    """
+    if not is_error(payload):
+        return payload
+    from istota.outbound import lookups
+
+    return {**payload, "reason": "outbound_refused"} if lookups.refused() else payload
+
+
 def status_exit_code(payload: Any) -> int:
     """0 when the envelope reports success, 1 otherwise.
 
@@ -104,7 +117,8 @@ def emit(
     re-serializing nine skills' output under a refactor is a user-visible
     change nobody asked for.
     """
-    print(json.dumps(payload, indent=indent, ensure_ascii=ensure_ascii, default=default))
+    print(json.dumps(
+        _with_refusal(payload), indent=indent, ensure_ascii=ensure_ascii, default=default))
     if exit_on_error and is_error(payload):
         sys.exit(1)
 
@@ -115,7 +129,7 @@ def fail(message: str, **extra: Any) -> NoReturn:
     Compact and ASCII-escaped, which is what every ``_fail`` variant and every
     ``except`` branch this replaced already emitted.
     """
-    print(json.dumps(error_envelope(message, **extra)))
+    print(json.dumps(_with_refusal(error_envelope(message, **extra))))
     sys.exit(1)
 
 
@@ -285,7 +299,7 @@ def run_skill_cli(
         envelope = (
             error_envelope(str(exc)) if on_exception is None else on_exception(exc)
         )
-        print(json.dumps(envelope, indent=error_indent,
+        print(json.dumps(_with_refusal(envelope), indent=error_indent,
                          ensure_ascii=error_ensure_ascii, default=default))
         sys.exit(1)
 

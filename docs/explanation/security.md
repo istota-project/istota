@@ -71,6 +71,8 @@ Programs in the sandbox can reach only a short list of hosts, such as the packag
 
 Some scheduled checks can run a shell or fetch from the daemon's own network. Only admins may set them up, because anyone who can edit that file, the bot included, would otherwise have that reach.
 
+**Admins can see where tasks connect and whom they write to**, for every user, incognito rooms included. Istota [records](../reference/sandbox.md#the-record-of-traffic) the host or the mail address, the amount and the task, and no contents. It keeps them for 90 days unless you change that. It is there to find a leak afterwards, and it stops none.
+
 ### The daemon and the web service
 
 The limits above are on tasks. Except for the browser and the VPN, Istota's own services are not held to a list, because they have to reach whatever you connect, and that is often a Nextcloud or a model server in your own network. So code running in one of them, a skill plugin for example, can open a connection to any machine in the server's local network.

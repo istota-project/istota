@@ -79,6 +79,35 @@ describe('log source history', () => {
     expect(__history.entries).toHaveLength(1);
   });
 
+  it('opens on the task a link names, and drops it from the URL with the filter', async () => {
+    __history.reset('/istota/admin/logs/?source=tasks&task=812');
+    render(Page);
+    await waitFor(() =>
+      expect(getAdminLogPage).toHaveBeenCalledWith(
+        'tasks',
+        expect.objectContaining({ task_id: 812 }),
+      ),
+    );
+    expect(getAdminLogPage).toHaveBeenCalledTimes(1);
+    vi.mocked(getAdminLogPage).mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: /task 812/ }));
+    await waitFor(() =>
+      expect(getAdminLogPage).toHaveBeenCalledWith(
+        'tasks',
+        expect.not.objectContaining({ task_id: 812 }),
+      ),
+    );
+    expect(currentUrl()).toBe('/istota/admin/logs/?source=tasks');
+  });
+
+  it('takes no task for the application log', async () => {
+    __history.reset('/istota/admin/logs/?source=app&task=812');
+    render(Page);
+    await waitFor(() => expect(getAdminLogPage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(getAdminLogPage).mock.calls[0][1]).not.toHaveProperty('task_id');
+    expect(currentUrl()).toBe('/istota/admin/logs/?source=app');
+  });
+
   it('replaces an unknown source with the app default', async () => {
     __history.reset('/istota/admin/logs/?source=missing');
     render(Page);

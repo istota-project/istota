@@ -443,13 +443,13 @@ def _message(config, event: events.IstotaEvent, method: str) -> tuple[str, str]:
 
 
 def send_invitation(config, conn: sqlite3.Connection, user_id: str,
-                    event: events.IstotaEvent, method: str, *, limits) -> str:
+                    event: events.IstotaEvent, method: str, *, limits, task_id: int | None = None) -> str:
     """Mail one invitation to the user; the ``invite_status`` to record.
 
     ``conn`` is for the outbound policy's read, which needs the runtime trust
     table; the caller holds no write transaction on it, since this sends.
     ``limits`` is the applying task's `mail.send.MailLimits`
-    (`mail.send.task_mail_limits`).
+    (`mail.send.task_mail_limits`), ``task_id`` that task, for its outbound record.
     """
     user = config.users.get(user_id)
     addresses = [a.strip() for a in (getattr(user, "email_addresses", None) or []) if a and a.strip()]
@@ -474,7 +474,7 @@ def send_invitation(config, conn: sqlite3.Connection, user_id: str,
             config, user_id=user_id,
             sender=mail_send.bot_sender(get_email_config(config)),
             mail=mail, origin="user", limited=limits.limited, forced_all=limits.forced_all,
-            on_hold="refuse", conn=conn,
+            on_hold="refuse", conn=conn, task_id=task_id,
         )
     except Exception as exc:  # noqa: BLE001 - recorded on the event; no retry
         logger.warning(
@@ -515,12 +515,14 @@ def _alert(conn, user_id: str, kind: str):
     )
 
 
-def deliver_invitations(config, user_id: str, uids: list[str], *, limits) -> None:
+def deliver_invitations(
+    config, user_id: str, uids: list[str], *, limits, task_id: int | None = None,
+) -> None:
     """Send the invitations an apply left owed, after its transaction committed.
 
     One send per UID, with the event as it now stands: ``CANCEL`` when it is
     cancelled, else ``REQUEST``. Records ``invite_status`` and raises the
-    alerts. Never raises. ``limits`` is `send_invitation`'s.
+    alerts. Never raises. ``limits`` and ``task_id`` are `send_invitation`'s.
     """
     from istota import db
     from istota.notifications.store import deliver_pending
@@ -533,7 +535,8 @@ def deliver_invitations(config, user_id: str, uids: list[str], *, limits) -> Non
                 if event is None:
                     continue
                 method = "CANCEL" if event.status == "cancelled" else "REQUEST"
-                status = send_invitation(config, conn, user_id, event, method, limits=limits)
+                status = send_invitation(
+                    config, conn, user_id, event, method, limits=limits, task_id=task_id)
             with db.get_db(config.db_path) as conn:
                 first_without_address = status == "no_address" and conn.execute(
                     "SELECT 1 FROM istota_events WHERE user_id = ? AND invite_status = 'no_address'",

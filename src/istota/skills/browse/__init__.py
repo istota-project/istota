@@ -37,6 +37,7 @@ from istota.browser.owner import (
     with_browser_owner,
 )
 from istota.browser.admission import BrowserQueueTimeout, browser_request
+from istota.outbound.client import OutboundRefused, process_client
 
 import httpx
 
@@ -1486,6 +1487,40 @@ def _session_capture(url, session_id):
     return record, None
 
 
+#: Only the record needs the answer, so a busy browser may not hold up the action for it.
+_PAGE_URL_SECONDS = 5
+
+
+def _page_url(url, session_id):
+    """Where the session's page is, for the outbound checkpoint: "" when that cannot be
+    read, and None with no checkpoint to tell or no such session."""
+    if process_client() is None:
+        return None
+    try:
+        response = browser_request(
+            "get", f"{url}/sessions/{session_id}", timeout=_PAGE_URL_SECONDS,
+            queue_timeout=_PAGE_URL_SECONDS, headers=browser_headers())
+        session = response.json()
+    except (httpx.HTTPError, BrowserQueueTimeout, ValueError):
+        return ""
+    if response.status_code == 404:
+        return None
+    page = session.get("url") if isinstance(session, dict) else None
+    return page if isinstance(page, str) else ""
+
+
+def _typed_text(actions):
+    """The text the model puts into the page, a line for each action. A filled
+    credential, one-time code, recovery code or card field carries ``credential``: the
+    daemon chose that value, and it is no text of the model's to look at."""
+    texts = [
+        action["value"] if action["type"] == "fill" else action["text"]
+        for action in actions
+        if action["type"] == "type" or (action["type"] == "fill" and not action.get("credential"))
+    ]
+    return "\n".join(texts)
+
+
 def _note_stale_container(data):
     """Name the container as too old where it refused an action it never had.
 
@@ -1739,12 +1774,16 @@ def cmd_interact(args):
     if isinstance(purchase, CardSecret):
         secrets.extend(_card_secrets(purchase))
 
+    page_url = _page_url(url, args.session_id)
     # Only the POST is wrapped. `_session_capture`'s GET above runs before any
     # action is sent, so a failure there is provably pre-send and must keep
     # propagating — cautioning about it would claim actions may have run
     # against a call that had not been made.
     try:
-        resp = browser_request("post", f"{url}/interact", json=with_browser_owner(payload), timeout=REQUEST_TIMEOUT, headers=browser_headers())
+        resp = browser_request(
+            "post", f"{url}/interact", json=with_browser_owner(payload), timeout=REQUEST_TIMEOUT,
+            headers=browser_headers(), page_url=page_url, typed=_typed_text(actions),
+        )
     except PRE_SEND_TRANSPORT_ERRORS:
         raise
     except httpx.TransportError as exc:
@@ -2306,6 +2345,8 @@ def main(argv=None):
                 f"Cannot connect to browser API at {get_api_url()}. "
                 "Is the container running?"
             )
+        if isinstance(exc, OutboundRefused):
+            return error_envelope(f"outbound_refused: {exc}", reason="outbound_refused")
         # `str(exc)` alone is the same defect ISSUE-383 fixed one layer down:
         # httpx's ReadTimeout stringifies to "timed out" and several of its
         # siblings to the empty string, naming no verb, no URL and no class.

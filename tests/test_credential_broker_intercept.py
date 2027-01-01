@@ -20,6 +20,8 @@ from istota.credentials import store as secrets_store
 from istota.config import Config
 from istota.credentials.broker import ca, grants, intercept
 from istota.credentials.broker.bindings import parse_binding
+from istota.outbound.checkpoint import Checkpoint, allow_all
+from istota.outbound.client import Verdict
 from istota.sandbox.developer_scope import Owner
 from istota.sandbox.network_proxy import NetworkProxy
 
@@ -169,6 +171,30 @@ def broker_log(caplog, monkeypatch):
         return [record.getMessage() for record in handler.buffer]
     yield lines
     intercept.logger.removeHandler(handler)
+
+
+@pytest.fixture
+def traffic(broker):
+    """The attempt's checkpoint on the running proxy; `rows` ends the attempt."""
+    config, _, _, _, proxy, _, _ = broker
+
+    class Traffic:
+        def start(self, policy=allow_all):
+            with db.get_db(config.db_path) as conn:
+                task = db.get_task(conn, proxy.broker.task_id)
+            self.checkpoint = proxy.checkpoint = proxy.broker.checkpoint = Checkpoint(
+                config, task, policy=policy)
+            self.checkpoint.start()
+
+        def rows(self):
+            proxy.stop()
+            self.checkpoint.close()
+            with db.get_db(config.db_path) as conn:
+                return [dict(row) for row in conn.execute("SELECT * FROM task_traffic")]
+
+    made = Traffic()
+    made.start()
+    return made
 
 
 @contextmanager
@@ -644,6 +670,193 @@ def test_curl_http_through_bridge_and_native_environment(broker, tmp_path):
         process.wait(timeout=3)
 
 
+class TestTheOutboundCheckpoint:
+    def test_each_request_is_one_contact_with_its_own_bytes(self, broker, traffic):
+        with connect(broker) as tls:
+            for _ in range(2):
+                assert exchange(tls, broker[5], body=b"x" * 5000)[0].status_code == 200
+        [row] = traffic.rows()
+        assert (row["path"], row["destination"], row["count"], row["refusals"]) == (
+            "broker", broker[5], 2, 0)
+        assert 10_000 < row["bytes_sent"] < 11_000, "the headers are in it, the TLS is not"
+        assert 0 < row["bytes_received"] < 1000
+        assert row["other_keys"] == 0
+
+    @pytest.mark.parametrize("broker_scheme", ["http"], indirect=True)
+    def test_plain_http_is_asked_about_too(self, broker, traffic):
+        config, _, _, _, proxy, host, received = broker
+        with db.get_db(config.db_path) as conn:
+            grants.put_grant(conn, "alice", "portal", allow_http=True)
+            proxy.broker.task_id = db.create_task(
+                conn, user_id="alice", prompt="test", source_type="talk", conversation_token="room-a")
+            grants.ensure_credential_grants(conn, proxy.broker.task_id, "alice")
+
+        def ask():
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(3)
+                client.connect(str(proxy.socket_path))
+                client.sendall(f"GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\n".encode()
+                               + b"Authorization: " + PLACEHOLDER + b"\r\nConnection: close\r\n\r\n")
+                response = b""
+                while chunk := client.recv(65536):
+                    response += chunk
+                return response
+
+        assert ask().startswith(b"HTTP/1.1 200")
+        traffic.checkpoint.policy = lambda out, facts: Verdict(False)
+        assert b"outbound_refused" in ask()
+        assert len(received) == 1
+        [row] = traffic.rows()
+        assert (row["path"], row["destination"], row["count"], row["refusals"]) == ("broker", host, 1, 1)
+
+    def test_a_request_the_broker_refuses_is_a_refusal(self, broker, traffic):
+        with connect(broker) as tls:
+            exchange(tls, broker[5])
+            exchange(tls, broker[5], target=b"/?token={{cred:portal}}")
+        [row] = traffic.rows()
+        assert (row["count"], row["refusals"]) == (1, 1)
+
+    @pytest.mark.parametrize("asked", ["connection", "request"])
+    def test_a_refusing_policy_lets_nothing_through(self, broker, traffic, monkeypatch, asked):
+        def refuse():
+            traffic.checkpoint.policy = lambda out, facts: Verdict(False, "not_today")
+            def resolve(*args, **kwargs):
+                raise AssertionError("looked up")
+            monkeypatch.setattr(socket, "getaddrinfo", resolve)
+
+        if asked == "connection":
+            refuse()
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.settimeout(3)
+                conn.connect(str(broker[4].socket_path))
+                conn.sendall(f"CONNECT {broker[5]} HTTP/1.1\r\n\r\n".encode())
+                reply = conn.recv(4096)
+            assert reply.startswith(b"HTTP/1.1 403") and b"outbound_refused" in reply
+            sent = 0
+        else:
+            with connect(broker) as tls:
+                exchange(tls, broker[5])
+                refuse()
+                response, _ = exchange(tls, broker[5])
+            assert response.status_code == 403
+            assert dict(response.headers)[b"x-istota-refused"] == b"outbound_refused"
+            sent = 1
+        assert len(broker[6]) == sent
+        [row] = traffic.rows()
+        assert (row["count"], row["refusals"]) == (sent, 1)
+
+    def test_a_broken_checkpoint_stops_nothing(self, broker, traffic, monkeypatch):
+        monkeypatch.setattr(traffic.checkpoint, "_facts", lambda out: 1 / 0)
+        monkeypatch.setattr(intercept, "_typed_key", lambda header, value: 1 / 0)
+        with connect(broker) as tls:
+            for _ in range(2):
+                assert exchange(tls, broker[5])[0].status_code == 200
+
+    @pytest.mark.parametrize("broker_responder", [lambda request, body: _held(request)])
+    def test_a_request_still_open_at_the_end_is_counted(self, broker, traffic):
+        _HELD.clear()
+        try:
+            with connect(broker) as tls:
+                tls.sendall(f"POST / HTTP/1.1\r\nHost: {broker[5]}\r\nX-Api-Key: ".encode()
+                            + OTHER_KEY + b"\r\nContent-Length: 5000\r\n\r\n" + b"x" * 5000)
+                assert _ARRIVED.wait(5)
+                [row] = traffic.rows()
+        finally:
+            _HELD.set()
+        assert (row["count"], row["other_keys"], row["bytes_received"]) == (1, 1, 0)
+        assert row["bytes_sent"] > 5000
+
+    def test_a_request_that_connects_as_the_proxy_stops_sends_nothing(
+        self, broker, traffic, broker_log, monkeypatch,
+    ):
+        """Its bytes would miss the record, which is closed by then."""
+        connecting, stopped = threading.Event(), threading.Event()
+        connect_upstream = intercept.checked_connection
+
+        def slow(*args, **kwargs):
+            connecting.set()
+            stopped.wait(5)
+            return connect_upstream(*args, **kwargs)
+
+        monkeypatch.setattr(intercept, "checked_connection", slow)
+        with connect(broker) as tls:
+            tls.sendall(f"GET / HTTP/1.1\r\nHost: {broker[5]}\r\n\r\n".encode())
+            assert connecting.wait(5)
+            [row] = traffic.rows()
+            stopped.set()
+            broker_log()
+        assert (row["count"], row["bytes_sent"]) == (1, None)
+        assert broker[6] == []
+
+
+OTHER_KEY = b"somebody-elses-fixture-key"
+_HELD, _ARRIVED = threading.Event(), threading.Event()
+
+
+def _held(request):
+    _ARRIVED.set()
+    _HELD.wait(5)
+    return 200, [], b""
+
+
+def _basic(name, password):
+    return b"Basic " + base64.b64encode(name + b":" + password)
+
+
+class TestSomebodyElsesKey:
+    @pytest.mark.parametrize("header,value,other", [
+        (b"authorization", b"Bearer " + PLACEHOLDER, False),
+        (b"authorization", _basic(b"alice", PLACEHOLDER), False),
+        (b"authorization", _basic(PLACEHOLDER, b""), False),
+        (b"authorization", _basic(PLACEHOLDER, PLACEHOLDER), False),
+        (b"authorization", b"Bearer " + VALUE, False),
+        (b"authorization", b"Token " + VALUE, False),
+        (b"x-api-key", VALUE, False),
+        (b"authorization", _basic(b"whoever", VALUE), False),
+        (b"authorization", b"Bearer", False),
+        (b"authorization", _basic(b"", b""), False),
+        (b"x-request-id", OTHER_KEY, False),
+        (b"authorization", b"Bearer " + OTHER_KEY, True),
+        (b"authorization", b"Bearer " + VALUE + b"x", True),
+        (b"private-token", OTHER_KEY, True),
+        (b"x-api-key", OTHER_KEY, True),
+        (b"x-auth-token", OTHER_KEY, True),
+        (b"authorization", _basic(b"alice", OTHER_KEY), True),
+        (b"authorization", _basic(PLACEHOLDER, OTHER_KEY), True),
+        (b"authorization", _basic(OTHER_KEY, b""), True),
+    ])
+    def test_which_key_is_the_users_own(self, broker, traffic, broker_log, caplog, header, value, other):
+        with connect(broker) as tls:
+            assert exchange(tls, broker[5], header=header, value=value)[0].status_code == 200
+        assert len(broker[6]) == 1, "it is sent either way"
+        lines = broker_log()
+        [row] = traffic.rows()
+        assert row["other_keys"] == other
+        said = "\n".join([*lines, caplog.text, repr(row)])
+        for key in (OTHER_KEY, base64.b64encode(b"alice:" + OTHER_KEY), VALUE):
+            assert key.decode() not in said
+
+    def test_the_sites_own_header_is_looked_at(self, broker, traffic):
+        secrets_store.upsert_secret(
+            broker[0].db_path, "alice", "vault_entries", "second", "fixture-second-value",
+            binding=parse_binding("https://" + broker[5], {"istota_headers": "x-shop-key"}, []))
+        with connect(broker) as tls:
+            exchange(tls, broker[5], header=b"x-shop-key", value=b"fixture-second-value")
+            exchange(tls, broker[5], header=b"x-shop-key", value=OTHER_KEY)
+        [row] = traffic.rows()
+        assert (row["count"], row["other_keys"]) == (2, 1)
+
+    @pytest.mark.parametrize("user,site", [("alice", "other.example"), ("bob", None)])
+    def test_a_value_of_another_site_or_user_is_not_the_users_own_here(self, broker, traffic, user, site):
+        secrets_store.upsert_secret(
+            broker[0].db_path, user, "vault_entries", "elsewhere", "fixture-elsewhere-value",
+            binding=parse_binding("https://" + (site or broker[5]), {}, []))
+        with connect(broker) as tls:
+            exchange(tls, broker[5], value=b"Bearer fixture-elsewhere-value")
+        [row] = traffic.rows()
+        assert row["other_keys"] == 1
+
+
 FORGE_HOST = "forge.example.test"
 FORGE_PLACEHOLDER = b"Bearer {{cred:forge.gitlab}}"
 OPERATOR_TOKEN = "operator-forge-token"
@@ -716,6 +929,17 @@ class TestAUsersOwnForge:
         lines = broker_log()
         assert any("name=forge.gitlab" in line for line in lines)
         assert not any(VALUE.decode() in line or OPERATOR_TOKEN in line for line in lines)
+
+    def test_the_live_token_typed_out_is_the_users_own(self, broker, forge, traffic):
+        forge.start()
+        traffic.start()
+        forge.save(token="replacement-token")
+        with connect(broker, sni=FORGE_HOST) as tls:
+            assert forge.ask(tls) == "Bearer replacement-token"
+            exchange(tls, broker[5], header=b"private-token", value=b"replacement-token")
+            exchange(tls, broker[5], header=b"private-token", value=OPERATOR_TOKEN.encode())
+        [row] = traffic.rows()
+        assert (row["count"], row["other_keys"]) == (3, 1)
 
     def test_a_gitea_account_is_sent_for_its_own_name_alone(self, broker, forge):
         """`tea` sends its token under a scheme of its own, git sends Basic."""

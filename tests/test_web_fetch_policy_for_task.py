@@ -249,6 +249,14 @@ class TestBothBrains:
         config.vpn.enabled = False
         assert harness_web_fetch_policy(config, ["WebFetch"]).vpn == VpnRoute()
 
+    @pytest.mark.parametrize("egress_hosts", [None, frozenset({HOST})])
+    def test_both_policies_carry_the_checkpoints_socket(self, config, tmp_path, egress_hosts):
+        """An open task's too, which has no refusal log."""
+        carried = {"egress_hosts": egress_hosts, "outbound_socket": "/run/out.sock"}
+        harness = harness_web_fetch_policy(config, ["WebFetch"], **carried)
+        native = self._native_policy(self._request(tmp_path, **carried))
+        assert harness.outbound_socket == native.outbound_socket == "/run/out.sock"
+
     def _request(self, tmp_path, **kwargs):
         return BrainRequest(
             prompt="p", allowed_tools=["WebFetch"], cwd=tmp_path, env={},

@@ -135,6 +135,8 @@ HOST_KINDS = ("host", "endpoint")
 UNBOUNDED_SKILLS = ("browse", "devbox")
 #: `credential_bindings.source` values a person writes. A task's `new` is `generated`.
 _PERSON_WRITTEN_SOURCES = frozenset({"vault", "local"})
+#: A binding `forge_accounts` keeps for a Git account the user connected.
+_GIT_ACCOUNT_SOURCE = "config"
 #: `local.create`'s `system_prefix`: a `local` row whose URL came from a share's sender.
 _SENDER_WRITTEN_PREFIX = "ocm_share_"
 _HTTPS_PORT = 443
@@ -554,6 +556,30 @@ def _bound_endpoint(bound: str) -> str:
     return authority
 
 
+def _bound_endpoints(
+    conn: sqlite3.Connection, user_id: str, sources: frozenset[str],
+) -> set[str]:
+    """Where the user's stored credentials go, for bindings with one of ``sources``."""
+    bound: set[str] = set()
+    for name, hosts, source in conn.execute(
+        "SELECT name, hosts, source FROM credential_bindings WHERE user_id = ?", (user_id,),
+    ):
+        if source in sources and not name.startswith(_SENDER_WRITTEN_PREFIX):
+            bound.update(_bound_endpoint(host) for host in json.loads(hosts))
+    return bound
+
+
+def user_named_endpoints(conn: sqlite3.Connection, user_id: str) -> frozenset[str]:
+    """Every ``host:port`` the user has decided about: approved for any of their
+    subjects, or bound to a credential they stored, their Git accounts included."""
+    subjects = conn.execute(
+        "SELECT DISTINCT subject FROM egress_grants WHERE user_id = ?", (user_id,)).fetchall()
+    approved = {host for [subject] in subjects for host in approved_hosts(conn, user_id, subject)}
+    return frozenset(
+        {host if ":" in host else f"{host}:{_HTTPS_PORT}" for host in approved}
+        | _bound_endpoints(conn, user_id, _PERSON_WRITTEN_SOURCES | {_GIT_ACCOUNT_SOURCE}))
+
+
 def operator_endpoints(
     conn: sqlite3.Connection | None, config, user_id: str,
 ) -> OperatorEndpoints:
@@ -568,11 +594,7 @@ def operator_endpoints(
     """
     bound: set[str] = set()
     if conn is not None and config.is_admin(user_id):
-        for row in conn.execute(
-            "SELECT name, hosts, source FROM credential_bindings WHERE user_id = ?", (user_id,),
-        ):
-            if row[2] in _PERSON_WRITTEN_SOURCES and not row[0].startswith(_SENDER_WRITTEN_PREFIX):
-                bound.update(_bound_endpoint(host) for host in json.loads(row[1]))
+        bound = _bound_endpoints(conn, user_id, _PERSON_WRITTEN_SOURCES)
     return OperatorEndpoints(
         frozenset(str(entry).strip().lower() for entry in config.security.network.extra_hosts),
         frozenset(_table_host(host) for host in config.egress.private_hosts),

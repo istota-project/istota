@@ -1,0 +1,217 @@
+"""What Admin > Network access shows of the record, for one set of filters.
+
+Rows are put together in SQL, by destination or by task, and at most `MAX_ROWS` groups
+come back. Where that cuts something, groups with a failed check or somebody else's key
+stay, since they are what the page is read for. The coverage ignores the filters: it
+says what is recorded at all.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from istota import db
+from istota.outbound import store
+from istota.outbound.origin import CONTENT, MODEL, USER
+from istota.outbound.paths import NOT_COVERED, PATHS
+
+PERIODS = (1, 7, 30, 90)
+DESTINATION = "destination"
+TASK = "task"
+GROUPS = (DESTINATION, TASK)
+#: How a filter asks for the rows whose `named_by` is NULL.
+UNKNOWN = "unknown"
+NAMED_BY = (USER, CONTENT, MODEL, UNKNOWN)
+
+MAX_ROWS = 500
+#: The newest rows behind a group.
+MAX_ENTRIES = 10
+MAX_INCOMPLETE = 50
+
+#: The paths with URLs to check.
+_URL_PATHS = ("web_fetch", "browser")
+
+_WHERE = """
+    last_seen >= :since AND (:user = '' OR user_id = :user) AND (:path = '' OR path = :path)
+    AND (:named_by = '' OR COALESCE(named_by, 'unknown') = :named_by)
+"""
+_KEYS = {DESTINATION: "json_array(destination, note)", TASK: "json_array(task_id)"}
+#: What names a group. A task's rows share its source and job, but for mail that left once
+#: the task was deleted, which has `draft` and no job.
+_NAMES = {
+    DESTINATION: "destination, note",
+    TASK: "task_id, MAX(job_name) AS job_name, "
+    "COALESCE(MAX(NULLIF(source_type, 'draft')), 'draft') AS source_type",
+}
+
+
+@dataclass(frozen=True)
+class Filters:
+    """An empty one filters nothing."""
+
+    days: int
+    user: str = ""
+    path: str = ""
+    named_by: str = ""
+    group: str = DESTINATION
+
+
+def read(conn: sqlite3.Connection, filters: Filters, *, retention_days: int) -> dict[str, Any]:
+    """The page's rows, counts and coverage. Users are ids, for the caller to name."""
+    values = {**asdict(filters), "since": db.iso_utc_days_ago(filters.days)}
+    rows, truncated = _rows(conn, filters, values, retention_days)
+    return {
+        "rows": rows, "truncated": truncated, "url_checks": _url_checks(conn, values),
+        "paths": _coverage(conn), "users": _users(conn),
+    }
+
+
+def _rows(
+    conn: sqlite3.Connection, filters: Filters, values: dict[str, Any], retention_days: int,
+) -> tuple[list[dict[str, Any]], bool]:
+    key, names = _KEYS[filters.group], _NAMES[filters.group]
+    found = _dicts(conn.execute(
+        f"""
+        SELECT {key} AS key, MIN(id) AS id, {names},
+            COUNT(DISTINCT task_id) AS tasks,
+            COUNT(DISTINCT CASE WHEN note IS NULL THEN destination END) AS destinations,
+            json_group_array(DISTINCT user_id) AS users,
+            json_group_array(DISTINCT path) AS paths,
+            json_group_array(DISTINCT CASE WHEN note IS NULL
+                THEN COALESCE(named_by, 'unknown') END) AS named_by,
+            json_group_array(DISTINCT note) AS notes,
+            SUM(count) AS count, SUM(composed) AS composed, SUM(would_stop) AS would_stop,
+            SUM(bytes_sent) AS bytes_sent, SUM(bytes_received) AS bytes_received,
+            SUM(refusals) AS refusals, SUM(other_keys) AS other_keys,
+            COUNT(*) AS entries_total,
+            MIN(first_seen) AS first_seen, MAX(last_seen) AS last_seen
+        FROM task_traffic WHERE {_WHERE} GROUP BY key
+        ORDER BY SUM(would_stop) + SUM(other_keys) > 0 DESC, MAX(last_seen) DESC, MIN(id) DESC
+        LIMIT {MAX_ROWS + 1}
+        """, values,
+    ))
+    truncated = len(found) > MAX_ROWS
+    rows = sorted(found[:MAX_ROWS], key=lambda row: (row["last_seen"], row["id"]), reverse=True)
+    values = {**values, "keys": json.dumps([row["key"] for row in rows])}
+    entries = _entries(conn, key, values)
+    checks = _checks_of(conn, key, values)
+    new = _new(conn, rows, values, retention_days) if filters.group == DESTINATION else set()
+    for row in rows:
+        group = row.pop("key")
+        for name in ("users", "paths", "named_by", "notes"):
+            row[name] = sorted(value for value in json.loads(row[name]) if value is not None)
+        row["entries"] = entries.get(group, [])
+        row["checks"] = checks.get(group, {})
+        if filters.group == DESTINATION:
+            row["new"] = row["note"] is None and row["destination"] in new
+    return rows, truncated
+
+
+def _entries(
+    conn: sqlite3.Connection, key: str, values: dict[str, Any],
+) -> dict[str, list[dict[str, Any]]]:
+    """The newest rows of each group in ``keys``, as they are stored."""
+    found = _dicts(conn.execute(
+        f"""
+        SELECT * FROM (
+            SELECT {key} AS key, id, task_id, user_id, source_type, job_name, path, destination,
+                note, named_by, read_first, count, would_stop, bytes_sent, bytes_received,
+                refusals, other_keys, last_seen,
+                ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY last_seen DESC, id DESC) AS place
+            FROM task_traffic
+            WHERE {_WHERE} AND {key} IN (SELECT value FROM json_each(:keys))
+        ) WHERE place <= {MAX_ENTRIES} ORDER BY place
+        """, values,
+    ))
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for entry in found:
+        del entry["place"]
+        entry["read_first"] = json.loads(entry["read_first"])
+        groups.setdefault(entry.pop("key"), []).append(entry)
+    return groups
+
+
+def _checks_of(
+    conn: sqlite3.Connection, key: str, values: dict[str, Any],
+) -> dict[str, dict[str, int]]:
+    groups: dict[str, dict[str, int]] = {}
+    for group, check, failed in conn.execute(
+        f"""
+        SELECT found.name, failed.key, SUM(failed.value)
+        FROM (
+            SELECT {key} AS name, checks FROM task_traffic
+            WHERE {_WHERE} AND {key} IN (SELECT value FROM json_each(:keys))
+        ) AS found, json_each(found.checks) AS failed GROUP BY 1, 2
+        """, values,
+    ):
+        groups.setdefault(group, {})[check] = failed
+    return groups
+
+
+def _new(
+    conn: sqlite3.Connection, rows: list[dict[str, Any]], values: dict[str, Any],
+    retention_days: int,
+) -> set[str]:
+    """The destinations with no row before the period. None where the record does not go
+    back further than the period, or all of a young record would be marked."""
+    if 0 < retention_days <= values["days"]:
+        return set()
+    earlier = "first_seen < :since AND (:user = '' OR user_id = :user)"
+    if conn.execute(f"SELECT 1 FROM task_traffic WHERE {earlier} LIMIT 1", values).fetchone() is None:
+        return set()
+    names = {row["destination"] for row in rows}
+    known = conn.execute(
+        f"SELECT DISTINCT destination FROM task_traffic WHERE {earlier} "
+        "AND destination IN (SELECT value FROM json_each(:names))",
+        {**values, "names": json.dumps(sorted(names))},
+    )
+    return names - {name for [name] in known}
+
+
+def _url_checks(conn: sqlite3.Connection, values: dict[str, Any]) -> dict[str, Any]:
+    where = f"{_WHERE} AND path IN {_URL_PATHS}"
+    [count, composed, would_stop] = conn.execute(
+        "SELECT COALESCE(SUM(count), 0), COALESCE(SUM(composed), 0), COALESCE(SUM(would_stop), 0) "
+        f"FROM task_traffic WHERE {where}", values,
+    ).fetchone()
+    checks = conn.execute(
+        f"SELECT failed.key, SUM(failed.value) FROM (SELECT checks FROM task_traffic WHERE {where}) "
+        "AS found, json_each(found.checks) AS failed GROUP BY 1", values,
+    )
+    return {
+        "count": count, "composed": composed, "would_stop": would_stop,
+        "checks": dict(checks.fetchall()),
+    }
+
+
+def _coverage(conn: sqlite3.Connection) -> dict[str, Any]:
+    last = dict(conn.execute(
+        "SELECT path, MAX(last_seen) FROM task_traffic GROUP BY path").fetchall())
+    return {
+        "covered": [
+            {"key": key, "label": path.label, "sentence": path.sentence, "last_seen": last.get(key)}
+            for key, path in PATHS.items()
+        ],
+        "not_covered": [
+            {"key": key, "label": path.label, "reason": path.reason}
+            for key, path in NOT_COVERED.items()
+        ],
+        "incomplete": _dicts(conn.execute(
+            "SELECT id, task_id, user_id, source_type, job_name, path, last_seen FROM task_traffic "
+            f"WHERE note = ? ORDER BY last_seen DESC, id DESC LIMIT {MAX_INCOMPLETE}",
+            (store.NOTE_INCOMPLETE,),
+        )),
+    }
+
+
+def _users(conn: sqlite3.Connection) -> list[str]:
+    return [user for [user] in conn.execute(
+        "SELECT user_id FROM task_traffic UNION SELECT user_id FROM traffic_findings")]
+
+
+def _dicts(cursor: sqlite3.Cursor) -> list[dict[str, Any]]:
+    names = [column[0] for column in cursor.description]
+    return [dict(zip(names, found)) for found in cursor]

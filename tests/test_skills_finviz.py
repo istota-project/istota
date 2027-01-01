@@ -651,3 +651,22 @@ def test_finviz_closes_each_retained_challenge_tab(monkeypatch):
         ("POST", "/browse"), ("DELETE", "/sessions/s1"), ("POST", "/browse"),
     ]
     assert requests[1].headers["X-Istota-User"] == "alice"
+
+
+def test_finviz_is_asked_about_and_a_refusal_is_not_retried(monkeypatch, caplog):
+    """The one other caller that opens a page through `browser_request`."""
+    from istota.outbound import client as outbound
+
+    asked = []
+
+    def refuse(_self, out):
+        asked.append(out)
+        return outbound.Verdict(False)
+
+    monkeypatch.setattr(outbound, "_process_client", outbound.Client("/nowhere.sock"))
+    monkeypatch.setattr(outbound.Client, "ask", refuse)
+    with patch("httpx.post") as post:
+        assert fetch_finviz_data() is None
+    post.assert_not_called()
+    assert asked == [outbound.Outgoing("browser", "finviz.com", url="https://finviz.com")]
+    assert "outbound_refused" in caplog.text and "finviz.com" not in caplog.text

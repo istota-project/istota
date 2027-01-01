@@ -119,6 +119,8 @@ The dataclass the executor populates per task. The brain treats it as immutable 
 | `is_fallback` | True on the fallback run of a rerouted attempt, set only by `executor._run_fallback`. The request-side twin of `task_usage.is_fallback` |
 | `max_turns` | A per-request turn cap below the brain's own (an assignment wake's `per_wake_turns`). NativeBrain runs the lower of the two; the CLI brain ignores it |
 | `egress_hosts` / `egress_log` / `egress_subject` | The task's reach for the daemon-side WebFetch: the hosts it may fetch (`None` = any public host), the `egress-refused.jsonl` path in the control directory, and the subject named in a refusal |
+| `tool_observer` | A `ToolObserver` told of every tool call and result, the calls of one step before their results. The task's outbound checkpoint, which works out from it who named a destination. What it raises is caught |
+| `outbound_socket` | The checkpoint's socket for WebFetch on the native brain. On the CLI it is `WebFetchPolicy.outbound_socket` in the policy file |
 | `images` | Prepared image attachments, in sender order. NativeBrain sends them as image content blocks; the CLI brain names the paths in a `Read` directive. No image bytes ride on the request |
 
 ## BrainResult

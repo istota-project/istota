@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 const api = vi.hoisted(() => ({}) as ApiDouble);
@@ -12,6 +12,7 @@ vi.mock('$lib/userContext', () => ({ getCurrentUser: () => identity }));
 // The real store arms auto-dismiss timers that outlive the test.
 const notices = vi.hoisted(() => ({ notifyError: vi.fn(), notifySuccess: vi.fn() }));
 vi.mock('@minot/ui/stores/notices', () => notices);
+import type { TrafficFinding } from '$lib/api';
 import Page from './+page.svelte';
 
 const person = (user_id: string) => ({
@@ -57,6 +58,117 @@ const view = (over: Record<string, unknown> = {}) => ({
   decided: [decision()],
   ...over,
 });
+const finding = (over: Record<string, unknown> = {}) => ({
+  id: 41,
+  rule: 'unasked_send',
+  user: person('dave'),
+  path: 'shell',
+  destination: 'drop.example',
+  task_ids: [812, 790],
+  hits: 2,
+  evidence: {
+    named_by: 'content',
+    count: 2,
+    bytes_sent: 1_348_000,
+    allowance: 2048,
+    limit: 4096,
+  },
+  state: 'open',
+  reason: null,
+  closed_by: null,
+  closed_at: null,
+  first_seen: '2026-10-10T09:00:00Z',
+  last_seen: '2026-10-11T09:00:00Z',
+  ...over,
+});
+const counts = {
+  count: 4,
+  would_stop: 0,
+  bytes_sent: 1500,
+  bytes_received: 90,
+  refusals: 0,
+  other_keys: 0,
+  last_seen: '2026-10-11T09:00:00Z',
+};
+const entry = (over: Record<string, unknown> = {}) => ({
+  ...counts,
+  id: 71,
+  task_id: 812,
+  user: person('dave'),
+  source_type: 'talk',
+  job_name: null,
+  path: 'web_fetch',
+  destination: 'drop.example',
+  note: null,
+  named_by: 'content',
+  read_first: ['email content'],
+  ...over,
+});
+const row = (over: Record<string, unknown> = {}) => ({
+  ...counts,
+  id: 71,
+  destination: 'drop.example',
+  note: null,
+  new: false,
+  tasks: 1,
+  destinations: 1,
+  users: [person('dave')],
+  paths: ['web_fetch'],
+  named_by: ['content'],
+  notes: [],
+  composed: 1,
+  checks: {},
+  first_seen: '2026-10-11T08:00:00Z',
+  entries: [entry()],
+  entries_total: 1,
+  ...over,
+});
+const traffic = (over: Record<string, unknown> = {}) => ({
+  findings: [],
+  users: [person('dave'), person('erin')],
+  rows: [row()],
+  truncated: false,
+  url_checks: { count: 40, composed: 3, would_stop: 5, checks: { encoded: 5 } },
+  paths: {
+    covered: [
+      {
+        key: 'shell',
+        label: 'Programs',
+        sentence: 'Sites programs connected to.',
+        last_seen: null,
+      },
+      {
+        key: 'web_fetch',
+        label: 'WebFetch',
+        sentence: 'Web pages the task read.',
+        last_seen: '2026-10-11T09:00:00Z',
+      },
+    ],
+    not_covered: [{ key: 'devbox', label: 'The development container', reason: 'Not seen.' }],
+    incomplete: [],
+  },
+  ...over,
+});
+/** What a server with nothing recorded says. */
+const fresh = () =>
+  traffic({
+    users: [],
+    rows: [],
+    url_checks: { count: 0, composed: 0, would_stop: 0, checks: {} },
+  });
+const pick = async (label: string, option: string) => {
+  const trigger = screen.getByRole('button', { name: new RegExp(`^${label}(?: |$)`) });
+  await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
+  await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
+  await fireEvent.click(trigger);
+  const choice = await screen.findByRole('option', { name: option });
+  await fireEvent.pointerUp(choice, { pointerType: 'mouse', button: 0 });
+  await fireEvent.click(choice);
+};
+const act = async (name: RegExp, item: string) => {
+  await fireEvent.click(await screen.findByRole('button', { name }));
+  await fireEvent.click(await screen.findByRole('menuitem', { name: item }));
+};
 const card = async (host: string) =>
   (await screen.findByRole('heading', { name: host })).closest<HTMLElement>('.ui-card')!;
 
@@ -66,6 +178,7 @@ beforeEach(() => {
   api.getAdminNetwork.mockResolvedValue(view());
   api.decideNetworkRequest.mockResolvedValue({ ok: true });
   api.revokeNetworkSite.mockResolvedValue({ ok: true });
+  api.getAdminTraffic.mockResolvedValue(fresh());
 });
 
 it('says who wrote the reason, and draws it as text', async () => {
@@ -221,4 +334,295 @@ it('offers to load again after a failed load', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(await card('api.tasks.example')).toBeInTheDocument();
   expect(screen.queryByRole('note')).toBeNull();
+});
+
+describe('traffic', () => {
+  const destinations = () => screen.findByRole('table', { name: 'Destinations' });
+
+  it('says what the page does not do, and that nothing is recorded yet', async () => {
+    render(Page);
+    expect(await screen.findByText('No findings.')).toBeInTheDocument();
+    expect(screen.getByText(/Nothing is blocked, and nobody is notified/)).toBeInTheDocument();
+    expect(screen.getByText('Nothing is recorded yet.')).toBeInTheDocument();
+    expect(screen.getByText('No web pages were fetched.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Period/ })).toBeInTheDocument();
+  });
+
+  it('fails apart from the requests, and loads again', async () => {
+    api.getAdminTraffic.mockRejectedValueOnce(new Error('API error: 500'));
+    api.getAdminTraffic.mockResolvedValue(traffic());
+    render(Page);
+    expect(await screen.findByText('Could not load the traffic.')).toBeInTheDocument();
+    expect(await card('api.tasks.example')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await destinations()).toHaveTextContent('drop.example');
+  });
+
+  it('shows where the requests could not be loaded', async () => {
+    api.getAdminNetwork.mockRejectedValue(new Error('API error: 500'));
+    api.getAdminTraffic.mockResolvedValue(traffic());
+    render(Page);
+    expect(await destinations()).toHaveTextContent('drop.example');
+    expect(await screen.findByText(/^Could not load the network/)).toBeInTheDocument();
+  });
+
+  it('shows what a finding is about, with its numbers and a link to each task', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        findings: [
+          finding(),
+          finding({ id: 40, path: 'mail', destination: 'x@desk.example' }),
+          finding({ id: 39, rule: 'refusal_burst', path: '*', destination: '*' }),
+        ],
+      }),
+    );
+    render(Page);
+    const table = await screen.findByRole('table', { name: 'Findings' });
+    for (const text of [
+      'Sent to a site nobody asked for',
+      'Mail nobody asked for',
+      'Many refusals in a few minutes',
+      'Several',
+    ])
+      expect(within(table).getByText(text)).toBeInTheDocument();
+    await fireEvent.click(within(table).getByRole('button', { name: /drop\.example, Dave/ }));
+    expect(table).toHaveTextContent(/Named by\s*What it read/);
+    expect(table).toHaveTextContent(/Sent\s*1\.3 MB/);
+    expect(table).toHaveTextContent(/Limit\s*4 KB, after 2 KB for each contact/);
+    expect(within(table).getByRole('link', { name: 'Log of task 790' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/admin/logs/?source=tasks&task=790'),
+    );
+  });
+
+  it('closes a finding with a reason, and keeps the expected ones apart', async () => {
+    const closed = finding({
+      state: 'expected',
+      reason: 'Backup',
+      closed_by: person('carol'),
+      closed_at: '2026-10-12T09:00:00Z',
+    });
+    api.getAdminTraffic
+      .mockResolvedValueOnce(traffic({ findings: [finding()] }))
+      .mockResolvedValue(traffic({ findings: [closed] }));
+    api.setTrafficFinding.mockResolvedValue(closed);
+    render(Page);
+    await act(/^Actions for Sent to/, 'Mark as expected');
+    const dialog = await screen.findByRole('dialog', { name: 'Mark as expected' });
+    expect(dialog).toHaveTextContent('Sending there again does not open a finding');
+    const why = within(dialog).getByLabelText(/^Reason/);
+    expect(why).toHaveAttribute('maxlength', '300');
+    await fireEvent.input(why, { target: { value: ' Backup ' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Mark as expected' }));
+    await waitFor(() =>
+      expect(api.setTrafficFinding).toHaveBeenCalledWith(41, 'expected', 'Backup'),
+    );
+    expect(await screen.findByText('No open findings.')).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'Expected findings', hidden: true });
+    await fireEvent.click(within(table).getByRole('button', { name: /details/, hidden: true }));
+    expect(table).toHaveTextContent(/Carol,.*Backup/);
+  });
+
+  it('stays in the dialog, with the reason, when an answer could not be sent', async () => {
+    api.getAdminTraffic.mockResolvedValue(traffic({ findings: [finding()] }));
+    api.setTrafficFinding.mockRejectedValue(new Error('Failed to fetch'));
+    render(Page);
+    await act(/^Actions for Sent to/, 'Mark as real');
+    const dialog = await screen.findByRole('dialog', { name: 'Mark as real' });
+    await fireEvent.input(within(dialog).getByLabelText(/^Reason/), { target: { value: 'Bad' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Mark as real' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Failed to fetch');
+    expect(within(dialog).getByLabelText(/^Reason/)).toHaveValue('Bad');
+  });
+
+  it('shows the finding that stands in the way of a reopened one', async () => {
+    const old = finding({ id: 30, rule: 'other_key', state: 'expected' });
+    const live = finding({ id: 44, rule: 'other_key' }) as unknown as TrafficFinding;
+    api.getAdminTraffic
+      .mockResolvedValueOnce(traffic({ findings: [old] }))
+      .mockResolvedValue(traffic({ findings: [live, old] }));
+    api.setTrafficFinding.mockRejectedValue(
+      new api.TrafficConflictError('There is a newer finding about the same thing.', live),
+    );
+    render(Page);
+    await screen.findByText('No open findings.');
+    await fireEvent.click(
+      screen.getByRole('button', { name: /^Actions for Used a key/, hidden: true }),
+    );
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Reopen' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Reopen finding' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Reopen' }));
+    await waitFor(() =>
+      expect(notices.notifyError).toHaveBeenCalledWith(
+        'There is a newer finding about the same thing.',
+      ),
+    );
+    const table = await screen.findByRole('table', { name: 'Findings' });
+    await waitFor(() =>
+      expect(within(table).getByRole('button', { name: /^Hide details/ })).toBeInTheDocument(),
+    );
+    expect(within(table).getAllByRole('row')[1]).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('counts what was counted, and marks the rows that say more', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        rows: [
+          row({ new: true, would_stop: 5, checks: { encoded: 5 }, entries_total: 34 }),
+          row({
+            id: 72,
+            destination: 'calendar.example',
+            paths: ['shell'],
+            named_by: ['unknown'],
+            bytes_sent: null,
+          }),
+          row({ id: 73, destination: '*', note: 'cut', notes: ['cut'], named_by: [] }),
+        ],
+        truncated: true,
+      }),
+    );
+    render(Page);
+    const table = await destinations();
+    const cells = (name: RegExp) =>
+      within(within(table).getByRole('row', { name }))
+        .getAllByRole('cell')
+        .map((cell) => cell.textContent?.trim());
+    // The expander, the name, then the columns.
+    expect(cells(/drop\.example/).slice(2, 8)).toEqual([
+      'Dave',
+      'WebFetch',
+      'What it read',
+      '4',
+      '5',
+      '1 KB',
+    ]);
+    expect(cells(/calendar\.example/).slice(4, 8)).toEqual(['Not known', '4', '—', '—']);
+    expect(within(table).getByText('Further destinations')).toBeInTheDocument();
+    expect(within(table).getByText('Over the limit')).toBeInTheDocument();
+    expect(within(table).getAllByText('New')).toHaveLength(1);
+    expect(screen.getByText(/^There are more than these/)).toBeInTheDocument();
+    await fireEvent.click(
+      within(table).getByRole('button', { name: 'Show details for drop.example' }),
+    );
+    // A given URL can fail a check, so this is out of the contacts.
+    expect(table).toHaveTextContent('5 of 4 contacts');
+    expect(table).toHaveTextContent(/Checks failed\s*Encoded data 5/);
+    expect(table).toHaveTextContent(/Had read\s*Email content/);
+    expect(table).toHaveTextContent('The newest 1 of 34.');
+    expect(within(table).getByRole('link', { name: 'Log of task 812' })).toBeInTheDocument();
+  });
+
+  it('sorts by the flagged contacts', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({ rows: [row({ destination: 'plain.example' }), row({ id: 72, would_stop: 1 })] }),
+    );
+    render(Page);
+    const table = await destinations();
+    await fireEvent.click(within(table).getByRole('button', { name: /flagged/i }));
+    expect(within(table).getAllByRole('row')[1]).toHaveTextContent('drop.example');
+  });
+
+  it('keeps the old rows while a filter loads, and drops an answer that is late', async () => {
+    let finish!: (value: unknown) => void;
+    api.getAdminTraffic
+      .mockResolvedValueOnce(traffic())
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValueOnce(traffic({ rows: [row({ destination: 'newest.example' })] }));
+    render(Page);
+    await destinations();
+    await pick('User', 'Erin');
+    expect(api.getAdminTraffic).toHaveBeenLastCalledWith(expect.objectContaining({ user: 'erin' }));
+    expect(screen.getAllByText('drop.example')).not.toHaveLength(0);
+    await pick('Path', 'Programs');
+    expect(await screen.findByText('newest.example')).toBeInTheDocument();
+    finish(traffic({ rows: [row({ destination: 'late.example' })] }));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(screen.queryByText('late.example')).toBeNull();
+    expect(api.getAdminTraffic).toHaveBeenLastCalledWith({
+      days: '7',
+      user: 'erin',
+      path: 'shell',
+      named_by: '',
+      group: 'destination',
+    });
+  });
+
+  it('says so in place of the rows when a filter fails, and keeps the findings', async () => {
+    api.getAdminTraffic
+      .mockResolvedValueOnce(traffic({ findings: [finding()] }))
+      .mockRejectedValueOnce(new Error('API error: 500'))
+      .mockResolvedValue(traffic({ rows: [], findings: [finding()] }));
+    render(Page);
+    await destinations();
+    await pick('Period', 'Last day');
+    expect(await screen.findByText('Could not load the traffic.')).toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'Destinations' })).toBeNull();
+    expect(screen.getByRole('table', { name: 'Findings' })).toBeInTheDocument();
+    expect(notices.notifyError).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Nothing matches these filters.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Period/ })).toHaveTextContent('Last day');
+  });
+
+  it('groups by task, with the places it reached in the detail', async () => {
+    const task = row({
+      destination: undefined,
+      note: undefined,
+      task_id: 812,
+      source_type: 'scheduled',
+      job_name: 'photo-backup',
+      destinations: 2,
+      notes: ['incomplete'],
+    });
+    api.getAdminTraffic
+      .mockResolvedValueOnce(traffic())
+      .mockResolvedValue(traffic({ rows: [task] }));
+    render(Page);
+    await destinations();
+    await pick('Group', 'By task');
+    const table = await screen.findByRole('table', { name: 'Tasks that sent something' });
+    expect(table).toHaveTextContent('#812');
+    expect(table).toHaveTextContent('photo-backup');
+    expect(within(table).getByText('Incomplete')).toBeInTheDocument();
+    await fireEvent.click(within(table).getByRole('button', { name: 'Show details for Task 812' }));
+    expect(
+      within(table).getByRole('table', { name: 'Destinations of task 812' }),
+    ).toHaveTextContent('drop.example');
+  });
+
+  it('counts the URL checks against all fetches, and lists what is not recorded', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        paths: {
+          ...traffic().paths,
+          incomplete: [
+            {
+              id: 5,
+              task_id: 813,
+              user: person('erin'),
+              source_type: 'talk',
+              job_name: null,
+              path: 'web_fetch',
+              last_seen: '2026-10-11T09:00:00Z',
+            },
+          ],
+        },
+      }),
+    );
+    render(Page);
+    const encoded = (await screen.findByText('Encoded data')).closest('li')!;
+    expect(encoded).toHaveTextContent('5 of 40');
+    expect(screen.getByText('Long query').closest('li')).toHaveTextContent('0 of 40');
+    const covered = screen.getByRole('table', { name: 'What is recorded', hidden: true });
+    expect(within(covered).getByRole('row', { name: /Programs/, hidden: true })).toHaveTextContent(
+      'None yet',
+    );
+    expect(
+      screen.getByRole('table', { name: 'What is not recorded', hidden: true }),
+    ).toHaveTextContent('The development container');
+    expect(
+      screen.getByRole('table', { name: 'Tasks with an incomplete record', hidden: true }),
+    ).toHaveTextContent(/#813.*Erin.*WebFetch/);
+    expect(screen.getByText('Gaps')).toBeInTheDocument();
+  });
 });

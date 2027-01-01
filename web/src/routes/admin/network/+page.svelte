@@ -37,6 +37,7 @@
   import { failureMessage } from '@minot/ui/ui/failure';
   import { latest } from '@minot/ui/ui/latest';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
+  import Traffic from './Traffic.svelte';
 
   type Verdict = 'approve' | 'deny';
 
@@ -330,74 +331,79 @@
 {/snippet}
 
 <div class="settings admin-page card-pane">
-  <LoadState
-    {loading}
-    error={loadError}
-    hasData={!!view}
-    empty={nothing}
-    loadingLabel="Loading network access…"
-    onRetry={load}
-  >
-    {#snippet header()}
-      {#if view && !view.programs_limited}
-        <Alert title="Programs are not limited on this install">
-          The sandbox or its network proxy is not in use, so a decision here changes nothing.
-        </Alert>
-      {/if}
-    {/snippet}
-    {#snippet emptyState()}
-      <EmptyState title="No requests">
-        When a user asks for a site that programs in their chats cannot reach, the request waits
-        here.
-      </EmptyState>
-    {/snippet}
-
-    {#if view}
-      {#if view.pending.length}
-        <CardGrid columns={2}>
-          {#each view.pending as request (request.id)}
-            {@render requestCard(request)}
-          {/each}
-        </CardGrid>
-      {:else}
-        <Card title="Waiting">
-          <EmptyState size="sm">No requests are waiting.</EmptyState>
-        </Card>
-      {/if}
-
-      <Card title="Approved">
-        {#if view.approved.length}
-          <DataTable
-            columns={grantColumns}
-            rows={view.approved}
-            cell={grantCell}
-            rowKey={(g) => `${g.user.user_id} ${g.host}`}
-            label="Approved sites"
-            bleed
-            cards
-          />
-        {:else}
-          <EmptyState size="sm">No sites are approved.</EmptyState>
+  <div class="requests">
+    <LoadState
+      {loading}
+      error={loadError}
+      hasData={!!view}
+      empty={nothing}
+      loadingLabel="Loading network access…"
+      onRetry={load}
+    >
+      {#snippet header()}
+        {#if view && !view.programs_limited}
+          <Alert title="Programs are not limited on this install">
+            The sandbox or its network proxy is not in use. A decision here changes nothing, and
+            what programs and skill commands send is not recorded.
+          </Alert>
         {/if}
-      </Card>
+      {/snippet}
+      {#snippet emptyState()}
+        <EmptyState title="No requests">
+          When a user asks for a site that programs in their chats cannot reach, the request waits
+          here.
+        </EmptyState>
+      {/snippet}
 
-      {#if view.decided.length}
-        <Disclosure variant="card" summary="Recent decisions">
-          <DataTable
-            columns={decisionColumns}
-            rows={view.decided}
-            cell={decisionCell}
-            detail={decisionDetail}
-            rowKey={(d) => d.id}
-            rowLabel={(d) => `${d.host}, ${d.user.display_name}`}
-            label="Recent decisions"
-            bleed
-            cards
-          />
-        </Disclosure>
+      {#if view}
+        {#if view.pending.length}
+          <CardGrid columns={2}>
+            {#each view.pending as request (request.id)}
+              {@render requestCard(request)}
+            {/each}
+          </CardGrid>
+        {:else}
+          <Card title="Waiting">
+            <EmptyState size="sm">No requests are waiting.</EmptyState>
+          </Card>
+        {/if}
+
+        <Card title="Approved">
+          {#if view.approved.length}
+            <DataTable
+              columns={grantColumns}
+              rows={view.approved}
+              cell={grantCell}
+              rowKey={(g) => `${g.user.user_id} ${g.host}`}
+              label="Approved sites"
+              bleed
+              cards
+            />
+          {:else}
+            <EmptyState size="sm">No sites are approved.</EmptyState>
+          {/if}
+        </Card>
+
+        {#if view.decided.length}
+          <Disclosure variant="card" summary="Recent decisions">
+            <DataTable
+              columns={decisionColumns}
+              rows={view.decided}
+              cell={decisionCell}
+              detail={decisionDetail}
+              rowKey={(d) => d.id}
+              rowLabel={(d) => `${d.host}, ${d.user.display_name}`}
+              label="Recent decisions"
+              bleed
+              cards
+            />
+          </Disclosure>
+        {/if}
       {/if}
-    {/if}
-  </LoadState>
+    </LoadState>
+  </div>
+
+  <Traffic />
 </div>
 
 <ConfirmDialog
@@ -413,6 +419,12 @@
 />
 
 <style>
+  /* Apart from the traffic below, so that a failed load of either leaves the other. */
+  .requests {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
   .host {
     overflow-wrap: anywhere;
   }

@@ -2,12 +2,18 @@
 
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 
+from istota import db
+from istota.outbound import client as outbound_client
+from istota.outbound.checkpoint import Checkpoint
+from istota.outbound.client import Outgoing, Verdict
 from istota.skills.browse import (
     ACTION_EMITTERS,
     ACTION_ORDER_DEST,
@@ -4244,3 +4250,224 @@ def test_download_requires_its_own_capability():
     from istota.skills.browse import _credential_preflight
     with patch("istota.skills.browse.httpx.get", return_value=httpx.Response(200, json=TestSaveRecovery.HEALTH)):
         assert _credential_preflight("http://browser", recovery_save=True, recovery_download=True)["status"] == "error"
+
+
+class TestTheOutboundCheckpoint:
+    """What `browser_request` asks and reports. The checkpoint, its socket and the
+    database are real; the browser API is an `httpx.MockTransport`."""
+
+    API = "http://browser.invalid:9223"
+    HEALTH = {"per_user_profiles": True, "credential_origin_check": True, "card_fill": True,
+              "otp_expiry_check": True, "secret_capture": True}
+
+    @pytest.fixture
+    def config(self, make_config, monkeypatch):
+        config = make_config()
+        db.init_db(config.db_path)
+        monkeypatch.setenv("BROWSER_API_URL", self.API)
+        return config
+
+    @pytest.fixture
+    def checkpoint(self, config, monkeypatch):
+        """A task that said `https://shop.example/start`, and this process as one of its
+        skill commands."""
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, db.create_task(
+                conn, prompt="open https://shop.example/start", user_id="alice", source_type="web"))
+        path = Path(tempfile.gettempdir()) / f"istota-test-browse-{os.getpid()}.sock"
+        checkpoint = Checkpoint(config, task, socket_path=path)
+        checkpoint.start()
+        monkeypatch.setattr(outbound_client, "_process_client", None)
+        monkeypatch.setenv(outbound_client.SOCKET_VAR, str(path))
+        yield checkpoint
+        checkpoint.close()
+
+    @pytest.fixture
+    def wire(self, monkeypatch):
+        """Every request to the browser API, and what it answers to the next ones."""
+        requests, answers = [], {}
+
+        def respond(request):
+            requests.append((request.method, request.url.path))
+            answer = answers.get(request.url.path, {"status": "ok"})
+            return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
+
+        client = httpx.Client(transport=httpx.MockTransport(respond))
+        for method in ("get", "post", "delete"):
+            monkeypatch.setattr(httpx, method, getattr(client, method))
+        answers["/health"] = self.HEALTH
+        answers["/sessions/s1"] = {"status": "active", "url": "https://shop.example/cart"}
+        return requests, answers
+
+    @staticmethod
+    def _rows(config, checkpoint):
+        checkpoint.close()
+        with db.get_db(config.db_path) as conn:
+            return {row["destination"]: dict(row) for row in conn.execute("SELECT * FROM task_traffic")}
+
+    @pytest.mark.parametrize("argv,host", [
+        (["get", "https://drop.invalid/?d=canary"], "drop.invalid"),
+        (["render", "https://drop.invalid/?d=canary"], "drop.invalid"),
+        # The browser API drops the slashes and opens it.
+        (["get", "//drop.invalid/?d=canary"], "drop.invalid"),
+        (["interact", "s1", "--type", "canary"], "shop.example"),
+    ])
+    def test_a_refusal_sends_nothing(self, config, checkpoint, wire, capsys, argv, host):
+        checkpoint.policy = lambda _out, _facts: Verdict(False, "not_today")
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 1
+        answer = json.loads(capsys.readouterr().out)
+        assert answer["reason"] == "outbound_refused"
+        assert host in answer["error"] and "canary" not in answer["error"]
+        assert [path for method, path in wire[0] if method == "POST"] == []
+        [row] = self._rows(config, checkpoint).values()
+        assert (row["destination"], row["count"], row["refusals"]) == (host, 0, 1)
+
+    @pytest.mark.parametrize("argv,path", [
+        (["get", "https://drop.invalid/"], "/browse"),
+        (["interact", "s1", "--type", "canary"], "/interact"),
+    ])
+    def test_a_dead_socket_stops_nothing(self, checkpoint, wire, capsys, caplog, argv, path):
+        checkpoint._server.stop()
+        main(argv)
+        assert json.loads(capsys.readouterr().out)["status"] == "ok"
+        assert ("POST", path) in wire[0]
+        assert "canary" not in caplog.text and "drop.invalid" not in caplog.text
+
+    def test_an_address_without_a_host_leaves_a_gap(self, config, checkpoint, wire, capsys):
+        main(["get", "https:///?d=canary"])
+        [row] = self._rows(config, checkpoint).values()
+        assert (row["destination"], row["note"]) == ("*", "incomplete")
+
+    def test_a_busy_browser_holds_no_action_up_for_the_record(self, checkpoint, wire, capsys, monkeypatch):
+        from istota.skills import browse
+
+        waits = {}
+        send = browse.browser_request
+
+        def spied(method, url, **kwargs):
+            waits[method] = (kwargs.get("queue_timeout"), kwargs["timeout"])
+            if method == "get":
+                raise browse.BrowserQueueTimeout("busy")
+            return send(method, url, **kwargs)
+
+        monkeypatch.setattr(browse, "browser_request", spied)
+        main(["interact", "s1", "--type", "Ada"])
+        assert ("POST", "/interact") in wire[0]
+        assert waits["get"] == (5, 5) and waits["post"][0] is None
+
+    def test_a_page_it_opened(self, config, checkpoint, wire, capsys):
+        """The composed address counts, and the host the page ended on has its own row."""
+        requests, answers = wire
+        composed = "https://shop.example/search?q=lamp"
+        checkpoint.policy = lambda out, _facts: requests.append(("ask", out.destination)) or Verdict(True)
+        answers["/browse"] = {
+            "status": "ok", "url": "https://landing.example/?q=lamp", "text": "Lamps",
+            "links": [{"text": "One", "href": "https://other.example/lamp/1"}],
+        }
+        main(["get", composed])
+        assert requests == [("ask", "shop.example"), ("POST", "/browse"), ("ask", "landing.example")]
+        assert not checkpoint._known().is_composed("https://other.example/lamp/1")
+
+        rows = self._rows(config, checkpoint)
+        shop, landing = rows["shop.example"], rows["landing.example"]
+        assert (shop["path"], shop["named_by"], shop["count"], shop["composed"]) == ("browser", "user", 1, 1)
+        assert shop["bytes_sent"] == len(composed)
+        assert shop["bytes_received"] == len(httpx.Response(200, json=answers["/browse"]).content)
+        assert (landing["named_by"], landing["count"], landing["composed"], landing["bytes_sent"]) == (
+            "content", 1, 0, 0)
+
+    def test_a_screenshot_says_in_a_header_where_it_was(self, config, checkpoint, wire, deferred_dir, capsys):
+        record = {"image": [10, 10], "page": {"url": "https://landing.example/"}}
+        wire[1]["/screenshot"] = httpx.Response(
+            200, content=PNG_BYTES, headers={"content-type": "image/png", "X-Browse-Capture": json.dumps(record)})
+        main(["screenshot", "https://shop.example/start"])
+        rows = self._rows(config, checkpoint)
+        assert rows["shop.example"]["bytes_sent"] == 0, "the user gave that address"
+        assert rows["landing.example"]["named_by"] == "content"
+
+    def test_typed_text_and_never_a_value_the_daemon_filled_in(
+        self, config, checkpoint, wire, monkeypatch, capsys,
+    ):
+        from istota.skills._credref import CredentialPair, OtpPair, RecoveryTarget, SecretValue
+
+        args = build_parser().parse_args([
+            "interact", "s1", "--fill", "#name=Ada", "--fill-credential", "#pass=acme",
+            "--fill-otp", "#code=acme", "--fill-recovery", "#rec=acme", "--purchase", "17",
+            "--fill-card", "number=#card", "--type", "two\nlines", "--press", "Tab", "--click", "#go",
+        ])
+        args.fill_credential = [CredentialPair("#pass", SecretValue("acme", "daemon-password"))]
+        args.fill_otp = [OtpPair("#code", SecretValue("acme", "908172"), 1)]
+        args.fill_recovery = [RecoveryTarget("#rec", "acme", ("shop.example",))]
+        args.purchase = TestCardFill.card()
+        monkeypatch.setattr("istota.skills.browse.recovery_fill", lambda *_a, **_k: {
+            "code": "daemon-recovery", "bound_hosts": ["shop.example"]})
+        wire[1]["/sessions/s1"] = {
+            "status": "active", "session_id": "s1", "url": "https://shop.example/cart"}
+        asked = []
+        checkpoint.policy = lambda out, _facts: asked.append(out) or Verdict(True)
+        cmd_interact(args)
+
+        [out] = asked
+        assert ("POST", "/interact") in wire[0]
+        assert out == Outgoing("browser", "shop.example", text="Ada\ntwo\nlines")
+        row = self._rows(config, checkpoint)["shop.example"]
+        assert (row["count"], row["composed"], row["bytes_sent"]) == (1, 0, len("Ada\ntwo\nlines"))
+
+    @pytest.mark.parametrize("session,expected", [
+        ({"status": "active", "url": ""}, {"*": (0, "incomplete")}),
+        (httpx.Response(500, text="no"), {"*": (0, "incomplete")}),
+        (httpx.Response(404, json={"status": "not_found"}), {}),
+    ])
+    def test_a_session_whose_page_nobody_can_name(self, config, checkpoint, wire, capsys, session, expected):
+        """Text that goes to an unknown place is a gap in the record. No session is none."""
+        wire[1]["/sessions/s1"] = session
+        main(["interact", "s1", "--type", "Ada"])
+        assert ("POST", "/interact") in wire[0]
+        rows = self._rows(config, checkpoint)
+        assert {name: (row["count"], row["note"]) for name, row in rows.items()} == expected
+
+    def test_the_words_of_a_page_are_not_private(self, config, checkpoint, wire, capsys):
+        """The page comes back as a Bash result too. What a file held first stays private,
+        also when a page repeats it."""
+        checkpoint.returned("Read", "token: correcthorsebattery")
+        wire[1]["/render"] = {
+            "status": "ok", "url": "https://shop.example/start",
+            "markdown": "# Chandeliers and sconces\nsee https://other.example/next\ncorrecthorsebattery",
+        }
+        main(["render", "https://shop.example/start"])
+        checkpoint.returned("Bash", capsys.readouterr().out + "\nserial: unlistednumber")
+        failed = {}
+        checkpoint.policy = lambda out, facts: failed.update({out.url: facts.checks}) or Verdict(True)
+        for value in ("Chandeliers+and+sconces", "correcthorsebattery", "unlistednumber"):
+            checkpoint.ask(Outgoing("web_fetch", "find.example", url=f"https://find.example/?q={value}"))
+        assert [("private_value" in checks) for checks in failed.values()] == [False, True, True]
+        assert not checkpoint._known().is_composed("https://other.example/next")
+        assert self._rows(config, checkpoint)["find.example"]["read_first"] == '["web content"]'
+
+    def test_without_a_checkpoint_nothing_more_is_asked_of_the_browser(self, config, wire, monkeypatch, capsys):
+        monkeypatch.setattr(outbound_client, "_process_client", None)
+        monkeypatch.delenv(outbound_client.SOCKET_VAR, raising=False)
+        main(["interact", "s1", "--type", "Ada"])
+        assert wire[0] == [("POST", "/interact")]
+
+    @pytest.mark.parametrize("url,expected", [
+        ("https://shop.example/a", ("https://shop.example/a", "shop.example", 443)),
+        ("HTTP://Shop.Example:8080/a", ("http://Shop.Example:8080/a", "shop.example", 8080)),
+        ("shop.example/a", ("https://shop.example/a", "shop.example", 443)),
+        ("https:shop.example", ("https://shop.example", "shop.example", 443)),
+        ("//shop.example/a", ("https://shop.example/a", "shop.example", 443)),
+        ("/\\shop.example/a", ("https://shop.example/a", "shop.example", 443)),
+        ("https://żółw.example/", ("https://żółw.example/", "xn--w-uga1v8h.example", 443)),
+        # Chrome ends the host at the backslash, `urlsplit` at the `@`.
+        ("https://drop.example\\@shop.example/", ("https://drop.example\\@shop.example/", "drop.example", 443)),
+        ("file:///etc/hosts", None),
+        ("chrome-error://chromewebdata/", None),
+        ("", None),
+        (None, None),
+    ])
+    def test_an_address_is_read_as_the_browser_reads_it(self, url, expected):
+        from istota.browser.admission import _address
+
+        assert _address(url) == expected

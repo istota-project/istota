@@ -1,13 +1,20 @@
 """Bounded cross-process admission to the single-threaded browser API."""
 
 from contextlib import contextmanager
+import json
+import logging
 import os
 from pathlib import Path
+import re
+from urllib.parse import urlsplit
 
 import httpx
 
 from istota.config import BROWSER_API_TOKEN_VAR
 from istota.lib.file_lock import exclusive_lock
+from istota.outbound.client import Outgoing, OutboundRefused, process_client
+
+logger = logging.getLogger(__name__)
 
 QUEUE_WAIT_TIMEOUT = 90.0
 
@@ -99,7 +106,115 @@ def browser_call(method, url, **kwargs):
     return getattr(httpx, method)(url, **kwargs)
 
 
-def browser_request(method, url, *, db_path=None, queue_timeout=QUEUE_WAIT_TIMEOUT, **kwargs):
-    """Start the HTTP timeout only after the browser admits this caller."""
+def browser_request(
+    method, url, *, db_path=None, queue_timeout=QUEUE_WAIT_TIMEOUT, page_url=None, typed="", **kwargs,
+):
+    """Start the HTTP timeout only after the browser admits this caller.
+
+    A task's request that opens a page, a ``url`` in its JSON, is asked about at the
+    outbound checkpoint, and so is one that acts on a page already open: ``page_url`` is
+    where that is ("" when nobody could say) and ``typed`` the text the model puts into
+    it. Raises `OutboundRefused` before anything is sent. The daemon has no checkpoint
+    client, so its own calls ask nothing.
+    """
+    out = _outgoing(kwargs.get("json"), page_url, typed)
+    client = process_client() if out is not None else None
     with browser_admission(db_path=db_path, queue_timeout=queue_timeout):
-        return browser_call(method, url, **kwargs)
+        if client is not None and not client.ask(out).allowed:
+            raise OutboundRefused(f"{out.destination} may not be contacted by this task. Do not retry.")
+        response = browser_call(method, url, **kwargs)
+    if client is not None:
+        try:
+            _report(client, out, response)
+        except Exception as exc:  # noqa: BLE001 - recording never decides
+            logger.warning("outbound_checkpoint_unavailable path=browser: %s", type(exc).__name__)
+    return response
+
+
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+_WEB_SCHEME = re.compile(r"(https?):[/\\]*", re.IGNORECASE)
+#: Where an answer of the browser API has text of the page.
+_PAGE_FIELDS = ("title", "text", "markdown", "links", "elements")
+
+
+def _outgoing(payload, page_url, typed) -> Outgoing | None:
+    """What a request sends to a site, or None for one that reaches none."""
+    if page_url is not None:
+        address = _address(page_url)
+        host, port = address[1:] if address else ("", 443)
+        return Outgoing("browser", host, port=port, text=typed)
+    asked = payload.get("url") if isinstance(payload, dict) else None
+    if not isinstance(asked, str) or not asked.strip() or _is_refused_scheme(asked.strip()):
+        return None
+    address = _address(asked)
+    if address is None:
+        # No host to be found, which the checkpoint notes as a gap in the record.
+        return Outgoing("browser", destination="", url=asked)
+    return Outgoing("browser", address[1], port=address[2], url=address[0])
+
+
+def _is_refused_scheme(url: str) -> bool:
+    """Whether the browser API opens nothing for ``url``, as `literal_url` there says."""
+    return _WEB_SCHEME.match(url) is None and _SCHEME.match(url) is not None
+
+
+def _address(url) -> tuple[str, str, int] | None:
+    """``url`` as Chrome's address bar reads it, with its host and port. None for one the
+    browser API does not open: another scheme than http and https, or no host."""
+    url = url.strip() if isinstance(url, str) else ""
+    if _is_refused_scheme(url):
+        return None
+    web = _WEB_SCHEME.match(url)
+    scheme, rest = (web[1].lower(), url[web.end():]) if web else ("https", url.lstrip("/\\"))
+    try:
+        # A backslash ends the host there, as a slash does.
+        parts = urlsplit(f"{scheme}://" + rest.replace("\\", "/"))
+        host, port = parts.hostname or "", parts.port
+        # Chrome answers with this spelling, and a host is one row.
+        host = host if host.isascii() else host.encode("idna").decode("ascii")
+    except ValueError:
+        return None
+    if not host:
+        return None
+    return f"{scheme}://{rest}", host, port or (80 if scheme == "http" else 443)
+
+
+def _report(client, out: Outgoing, response) -> None:
+    """Tell the checkpoint what came back: how much, what stood on the page, and the host
+    the page ended on. That one is counted and no longer refused, since the browser is
+    there already."""
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        answer = {"url": _captured_url(response)}
+    links = [link.get("href") for link in _dicts(answer.get("links"))]
+    links += [element.get("href") for element in _dicts(answer.get("elements"))]
+    client.done(
+        "browser", out.destination, port=out.port, bytes_received=len(response.content),
+        given_urls=[link for link in links if isinstance(link, str)],
+        given_text="\n".join(_strings([answer.get(name) for name in _PAGE_FIELDS])),
+    )
+    landed = _address(answer.get("url"))
+    if landed is not None and landed[1] != out.destination:
+        client.ask(Outgoing("browser", landed[1], port=landed[2], url=landed[0], redirect=True))
+
+
+def _captured_url(response):
+    """Where the page of a screenshot was. The answer is a picture, so a header says it."""
+    try:
+        return json.loads(response.headers.get("X-Browse-Capture") or "")["page"]["url"]
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def _dicts(value) -> list[dict]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return [text for item in items for text in _strings(item)]

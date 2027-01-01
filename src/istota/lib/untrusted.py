@@ -177,6 +177,39 @@ def quoted_for_a_person(text: str) -> str:
     return "\n".join(out)
 
 
+# The annotation is bounded, or a text full of markers that never close is read to the
+# end of its line from each of them.
+_FENCE_MARKER = re.compile(r"\[(END )?UNTRUSTED ([A-Z0-9 ]{1,64})(?: — [^\]\n]{0,500})?\]")
+
+
+def split_fences(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """``text`` outside its fences, and each fence as its label and its body.
+
+    A fence nobody closed runs to the end, as in a result that was cut. A marker
+    inside another fence is part of its body.
+    """
+    outside: list[str] = []
+    fences: list[tuple[str, str]] = []
+    label, start = "", 0
+    for marker in _FENCE_MARKER.finditer(text):
+        if label:
+            if not marker[1] or marker[2] != label:
+                continue
+            fences.append((label, text[start:marker.start()]))
+            label = ""
+        elif marker[1]:
+            continue
+        else:
+            outside.append(text[start:marker.start()])
+            label = marker[2]
+        start = marker.end()
+    if label:
+        fences.append((label, text[start:]))
+    else:
+        outside.append(text[start:])
+    return "\n".join(outside), fences
+
+
 def redact_markers(text: object, label: str) -> str:
     """``text`` with anything that reads as either marker for ``label``
     replaced by `MARKER_REDACTION`.

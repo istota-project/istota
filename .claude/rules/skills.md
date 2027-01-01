@@ -259,6 +259,16 @@ Body stats, bloodwork, history, immunizations, Garmin, documents. Env `HEALTH_DB
 
 Feeds and money facades emit `{"status":"error","error":"…"}` via `_output()` (= `skills/_cli.py`'s `emit`), which exits 1 on an error envelope; `_execute_command_task()` also detects the envelope (scheduler.md). New facades dispatch through `run_skill_cli`; `tests/test_skill_cli_facade.py` pins it, with `EPILOGUE_EXEMPT` naming the six exceptions.
 
+## Outbound lookups
+
+A bundled command asks the task's outbound checkpoint (sandbox.md) at each name lookup, through an audit hook `istota/skills/__init__.py` installs, so a new skill needs nothing of its own. A command that also knows the URL, the recipient or typed text goes through the seam that asks for it: `browser.admission.browser_request`, `mail.send.deliver`. Three things to keep:
+
+- After a refusal, `skills/_cli.py` puts `reason: "outbound_refused"` in every error envelope, over the command's own reason. A command that prints its own envelope has it in the message only.
+- `browse` reports the text and the links of the page it read (`done(given_text=, given_urls=)`). Without that its words come back as a Bash result and count as private.
+- A command that connects to an address it resolved itself does it through `net_guard.resolve_host`, whose audit event keeps the address from being a second contact.
+
+A plugin gets no socket (`SkillProxy.plugin_skills`) and is listed as not covered.
+
 ## How to add a new skill
 
 1. `src/istota/skills/<name>/skill.md`: frontmatter plus body.

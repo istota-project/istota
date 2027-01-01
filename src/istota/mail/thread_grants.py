@@ -23,7 +23,6 @@ Timestamps are second-precision ISO with a ``Z`` suffix, the
 """
 
 import logging
-import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -112,7 +111,7 @@ def own_send_address(conn: sqlite3.Connection, config: Config, task) -> str | No
     their own strong, attended, private turn (`assignments.caller`), or the
     body of their own mail in their private email room. Attachment names are
     cut first, then whatever the user pasted rather than wrote
-    (:func:`_users_words`). Of the addresses found, the bot's and the trusted
+    (`outbound.origin.users_words`). Of the addresses found, the bot's and the trusted
     ones are dropped; the user's own still count, so "email bob, my address
     is me" names two people. Exactly one left, and not the user's own, is the
     answer; none or several is None, so a pasted mail or a list of people is
@@ -125,13 +124,14 @@ def own_send_address(conn: sqlite3.Connection, config: Config, task) -> str | No
     from istota.lib.addresses import addresses_in_text
     from istota.mail.ownership import is_bot_address
     from istota.mail.support import own_addresses
+    from istota.outbound.origin import users_words
 
     text = _users_own_text(conn, config, task)
     if not text:
         return None
     own = own_addresses(config, task.user_id)
     named: list[str] = []
-    for found in addresses_in_text(_users_words(text)):
+    for found in addresses_in_text(users_words(text)):
         key = address_key(found)
         if key is None or key in named or is_bot_address(config, key):
             continue
@@ -141,24 +141,6 @@ def own_send_address(conn: sqlite3.Connection, config: Config, task) -> str | No
     if len(named) != 1 or named[0] in own:
         return None
     return named[0]
-
-
-# A header line of a pasted or forwarded mail: its addresses are the mail's
-# people, not anyone the user named.
-_HEADER_LINE = re.compile(r"^\s*(?:from|to|cc|bcc|reply-to|sender)\s*:", re.IGNORECASE)
-
-
-def _users_words(text: str) -> str:
-    """``text`` without what the user did not write.
-
-    The quoted history is cut where a mail reader cuts it (`threads.new_text`:
-    an attribution line and what follows, a forward marker, ``>`` lines), and
-    each header-shaped line left is dropped.
-    """
-    from istota.transport.email.threads import new_text
-
-    kept = [line for line in new_text(text).splitlines() if not _HEADER_LINE.match(line)]
-    return "\n".join(kept)
 
 
 def verified_own_send(

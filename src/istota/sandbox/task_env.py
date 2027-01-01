@@ -48,6 +48,8 @@ from ..credentials.forge_accounts import (
 )
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
+from ..outbound.checkpoint import Checkpoint
+from ..outbound.client import SOCKET_VAR
 from .claude_runtime_env import without_claude_runtime_env
 from .developer_dir import DEVELOPER_DIR_NAME
 from .developer_scope import DeveloperScope, developer_scope
@@ -113,7 +115,8 @@ class TaskRuntime:
     Every field is read by ``execute_task`` after the call: ``env`` and the two
     sockets go onto the ``BrainRequest``, the two context managers are entered
     in its ``ExitStack``, and ``extra_ro_binds`` / ``authorized_skills`` are
-    captured by the sandbox wrap closures.
+    captured by the sandbox wrap closures. ``checkpoint`` is started before the
+    proxies and closed once they have stopped.
     """
 
     env: dict[str, str]
@@ -130,6 +133,8 @@ class TaskRuntime:
     # What the caller hands `build_bwrap_cmd` and `native_fs_roots`, so the bind
     # covers the cache this runtime's env names.
     developer: DeveloperScope | None
+    # Constructed, not started. None for a heartbeat check.
+    checkpoint: Checkpoint | None
     # Applied by the sandbox exec wrapper, never by the daemon or skill proxy.
     sandbox_env: dict[str, str] = field(default_factory=dict)
 
@@ -253,6 +258,7 @@ def build_task_runtime(
     send_mail_policy: bool = False,
     mail_trigger: "Mapping[str, object] | None" = None,
     posture_gmail: bool = False,
+    record_traffic: bool = True,
 ) -> TaskRuntime:
     """Build the model's environment and the per-task proxies for one attempt.
 
@@ -302,6 +308,9 @@ def build_task_runtime(
     ``group_ids`` is the task's resolved group set
     (``room_scopes.task_group_ids``), handed to the proxy's skill CLIs as
     ``ISTOTA_TASK_GROUPS`` for the ``kv --group`` gate (multiplayer D21).
+
+    ``record_traffic`` false makes no outbound checkpoint: a heartbeat check has no
+    task row, so there is nothing a record could hang on.
 
     Raises whatever ``dispatch_setup_env_hooks`` and
     ``resolve_sandbox_cache_dir`` raise, as the inline block did. Nothing here
@@ -494,6 +503,12 @@ def build_task_runtime(
     # are the first line; this is the guarantee.
     env = strip_model_credentials(env)
 
+    # Before the proxies, which ask it. Its socket is bound into no sandbox.
+    checkpoint = None
+    checkpoint_sock = Path(tempfile.gettempdir()) / f"istota-out-{os.getpid()}-{task.id}.sock"
+    if record_traffic:
+        checkpoint = Checkpoint(config, task, socket_path=checkpoint_sock)
+
     # Credential isolation via skill proxy: strip secrets from Claude's env
     # and run skill CLIs through a Unix socket proxy that injects them.
     _proxy_ctx = None
@@ -616,6 +631,8 @@ def build_task_runtime(
         from istota.lib.egress_log import EGRESS_LIMITED_VAR, EGRESS_LOG_VAR, SEND_MAIL_POLICY_VAR
         if egress_log is not None:
             proxy_base_env[EGRESS_LOG_VAR] = str(egress_log)
+        if checkpoint is not None:
+            proxy_base_env[SOCKET_VAR] = str(checkpoint_sock)
         if egress_hosts is not None:
             proxy_base_env[EGRESS_LIMITED_VAR] = "1"
         else:
@@ -919,6 +936,7 @@ def build_task_runtime(
             ),
             max_connections=config.security.network_proxy_max_connections,
             refusal_log=egress_log if egress_hosts is not None else None,
+            checkpoint=checkpoint,
         )
 
     # Collect extra paths to RO bind-mount into the sandbox.
@@ -957,7 +975,8 @@ def build_task_runtime(
         sandbox_env = write_trust_bundle(authority, control_dir / "trust")
         if _net_proxy_ctx is not None:
             from istota.credentials.broker.intercept import Broker
-            _net_proxy_ctx.broker = Broker(config, task.id, task.user_id, authority, accounts)
+            _net_proxy_ctx.broker = Broker(
+                config, task.id, task.user_id, authority, accounts, checkpoint)
         else:
             logger.warning("Credential broker enabled without a network proxy: placeholders cannot authenticate")
         if not effective_sandboxing(config):
@@ -973,4 +992,5 @@ def build_task_runtime(
         extra_ro_binds=_extra_ro_binds,
         authorized_skills=frozenset(authorized_skills),
         developer=developer,
+        checkpoint=checkpoint,
     )

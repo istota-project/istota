@@ -1,5 +1,6 @@
 """Shared test fixtures for istota tests."""
 
+import functools
 import importlib
 import logging
 import os
@@ -195,6 +196,23 @@ def _skip_dac_tests_as_root(request):
     if request.node.get_closest_marker("requires_dac"):
         if getattr(os, "geteuid", lambda: -1)() == 0:
             pytest.skip("running as root: POSIX permission bits do not constrain this process")
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _unlisted_outbound_paths_fail():
+    """A sender whose path is not in `outbound.paths.PATHS` is let through and noted in
+    the record, which no test would see. `pytest.fail` passes the checkpoint's own
+    `except Exception`."""
+    from istota.outbound import checkpoint
+
+    @functools.wraps(checkpoint._listed)
+    def listed(path):
+        if path not in checkpoint.PATHS:
+            pytest.fail(f"{path!r} is not a path of istota.outbound.paths.PATHS")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(checkpoint, "_listed", listed)
+        yield
 
 
 @pytest.fixture(autouse=True)

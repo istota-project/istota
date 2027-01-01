@@ -12,7 +12,9 @@ import dataclasses
 import gzip
 import ipaddress
 import json
+import os
 import socket
+import tempfile
 import time
 import tracemalloc
 import zlib
@@ -21,6 +23,10 @@ from pathlib import Path
 import httpx
 import pytest
 
+from istota import db
+from istota.outbound import client as outbound_client
+from istota.outbound.checkpoint import Checkpoint
+from istota.outbound.client import Outgoing, Verdict
 from istota.session.tools import (
     ToolEnv,
     WebFetchPolicy,
@@ -1151,3 +1157,183 @@ class TestANamedExit:
         is_error, text = self._fetch(tmp_path, brain, route, "http://other.listed.example/a")
         assert not is_error and "by the relay" in text
         assert stub.asked == [f"{self.PUBLIC}:80"] and stub.looked_up == []
+
+
+# --------------------------------------------------------------------------- #
+# The outbound checkpoint
+# --------------------------------------------------------------------------- #
+
+
+class TestTheCheckpoint:
+    """Every hop asks before its name is looked up, on both brains. The checkpoint, its
+    socket and the database are real; the wire is `_install_transport`'s."""
+
+    BRAINS = ["native", "claude_code"]
+    HOSTS = {"a.example": "93.184.216.34", "b.example": "93.184.216.34", "inside.example": "10.0.0.5"}
+
+    @pytest.fixture
+    def config(self, make_config):
+        config = make_config()
+        db.init_db(config.db_path)
+        return config
+
+    @pytest.fixture
+    def checkpoint(self, config):
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, db.create_task(
+                conn, prompt="read https://a.example/given", user_id="alice", source_type="web"))
+        path = Path(tempfile.gettempdir()) / f"istota-test-fetch-{os.getpid()}.sock"
+        checkpoint = Checkpoint(config, task, socket_path=path)
+        checkpoint.start()
+        yield checkpoint
+        checkpoint.close()
+
+    @pytest.fixture
+    def wire(self, monkeypatch):
+        """Each lookup and each request, in order."""
+        events = []
+        _install_resolver(monkeypatch, self.HOSTS)
+        lookup = socket.getaddrinfo
+
+        def resolve(host, *args, **kwargs):
+            events.append(("lookup", host))
+            return lookup(host, *args, **kwargs)
+
+        def handler(request):
+            events.append(("request", request.headers["host"]))
+            to = request.url.params.get("to")
+            if to:
+                return httpx.Response(302, headers={"location": to})
+            return httpx.Response(
+                200, stream=_SlowStream([b"hel", b"lo"], 0), headers={"content-type": "text/plain"})
+
+        monkeypatch.setattr(socket, "getaddrinfo", resolve)
+        _install_transport(monkeypatch, handler)
+        return events
+
+    def _fetch(self, brain, url, checkpoint, tmp_path, **policy):
+        """What the tool answers, and the row's view of it: the brain reports a result."""
+        policy = WebFetchPolicy(outbound_socket=str(checkpoint.socket_path), **policy)
+        if brain == "native":
+            tool = make_web_fetch_tool(ToolEnv(cwd=tmp_path, web_fetch=policy))
+            result = asyncio.run(tool.execute("c1", {"url": url}, None, None))
+        else:
+            document = json.loads(json.dumps(_web_fetch_mcp.config_document(
+                policy, cwd=tmp_path, url_corpus=None, gate=None)))
+            dispatcher = _web_fetch_mcp.build_dispatcher(document)
+            result = asyncio.run(dispatcher.call("c1", "WebFetch", {"url": url}, None, None))
+        text = result.content[0].text
+        checkpoint.returned("WebFetch", text)
+        return result.is_error, text
+
+    def _rows(self, config, checkpoint, *columns):
+        checkpoint.close()
+        with db.get_db(config.db_path) as conn:
+            return {row["destination"]: tuple(row[column] for column in columns)
+                    for row in conn.execute("SELECT * FROM task_traffic")}
+
+    @pytest.mark.parametrize("brain", BRAINS)
+    def test_a_refusal_leaves_nothing(self, config, checkpoint, wire, tmp_path, brain):
+        checkpoint.policy = lambda _out, _facts: Verdict(False, "not_today")
+        is_error, text = self._fetch(brain, "https://a.example/?d=canary", checkpoint, tmp_path)
+        assert is_error and text.startswith("outbound_refused: a.example ")
+        assert "canary" not in text
+        assert wire == []
+        assert self._rows(config, checkpoint, "count", "refusals", "note") == {"a.example": (0, 1, None)}
+
+    @pytest.mark.parametrize("brain", BRAINS)
+    def test_a_dead_socket_stops_nothing(self, config, checkpoint, wire, tmp_path, brain, caplog):
+        checkpoint._server.stop()
+        is_error, text = self._fetch(brain, "https://a.example/?to=https://b.example/", checkpoint, tmp_path)
+        assert not is_error and "hello" in text
+        assert ("request", "b.example") in wire
+        # The answer names a host nobody asked about.
+        assert self._rows(config, checkpoint, "path", "note", "count") == {"*": ("web_fetch", "incomplete", 0)}
+        assert "a.example" not in caplog.text
+
+    def test_a_silent_socket_costs_the_fetch_none_of_its_time(
+        self, checkpoint, wire, tmp_path, monkeypatch,
+    ):
+        """Each wait is longer than the whole fetch may take, by the loop's own clock."""
+        waits = []
+
+        def wait(_client, message):
+            waits.append(message["op"])
+            raise TimeoutError
+
+        monkeypatch.setattr(outbound_client.Client, "_exchange", wait)
+        monkeypatch.setattr(
+            asyncio.BaseEventLoop, "time", lambda _loop: time.monotonic() + 100 * len(waits))
+        is_error, _text = self._fetch(
+            "native", "https://a.example/?to=https://b.example/", checkpoint, tmp_path)
+        assert not is_error
+        assert waits == ["ask", "done"] * 2
+
+    def test_each_hop_is_asked_about_before_it_is_looked_up(self, config, checkpoint, wire, tmp_path):
+        asked = []
+
+        def policy(out, facts):
+            wire.append(("ask", out.destination))
+            asked.append((out.url, out.port, out.redirect, facts.composed))
+            return Verdict(True)
+
+        checkpoint.policy = policy
+        first = "https://a.example/?to=http://b.example/x"
+        is_error, _text = self._fetch("native", f"{first}#part", checkpoint, tmp_path, allow_http=True)
+        assert not is_error
+        assert wire == [(step, host) for host in ("a.example", "b.example")
+                        for step in ("ask", "lookup", "request")]
+        assert asked == [(first, 443, False, True), ("http://b.example/x", 80, True, False)]
+        assert self._rows(
+            config, checkpoint, "named_by", "count", "composed", "bytes_sent", "bytes_received", "refusals",
+        ) == {
+            "a.example": ("user", 1, 1, len(first), 0, 0),
+            "b.example:80": ("content", 1, 0, 0, len("hello"), 0),
+        }
+
+    def test_a_given_url_counts_as_nothing_sent(self, config, checkpoint, wire, tmp_path):
+        self._fetch("native", "https://a.example/given", checkpoint, tmp_path)
+        assert self._rows(config, checkpoint, "count", "composed", "bytes_sent") == {"a.example": (1, 0, 0)}
+
+    @pytest.mark.parametrize("url,policy,host,count", [
+        ("https://b.example/", {"exact_hosts": ("a.example",)}, "b.example", 0),
+        ("https://b.example/", {"block_hosts": ("b.example",)}, "b.example", 0),
+        ("https://b.example:8443/", {}, "b.example:8443", 0),
+        ("https://a.example/?to=https://b.example/", {"exact_hosts": ("a.example",)}, "b.example", 0),
+        # Only a lookup can tell this one, so it is a contact too.
+        ("https://inside.example/", {}, "inside.example", 1),
+    ])
+    def test_its_own_refusal_is_reported(
+        self, config, checkpoint, wire, tmp_path, url, policy, host, count,
+    ):
+        is_error, _text = self._fetch("native", url, checkpoint, tmp_path, **policy)
+        assert is_error
+        assert ("request", host) not in wire
+        rows = self._rows(config, checkpoint, "count", "refusals", "note")
+        assert rows.pop(host) == (count, 1, None)
+        assert rows in ({}, {"a.example": (1, 0, None)})
+
+    def test_a_contact_that_fails_is_still_one(self, config, checkpoint, wire, tmp_path):
+        is_error, _text = self._fetch("native", "https://gone.example/", checkpoint, tmp_path)
+        assert is_error
+        assert self._rows(config, checkpoint, "count", "refusals", "bytes_received") == {
+            "gone.example": (1, 0, None)}
+
+    @pytest.mark.parametrize("line,noted", [
+        ("Fetched: https://a.example/x (HTTP 200, text/html)\nbody", False),
+        ("Fetched: https://A.Example./x (HTTP 200, text/html)", False),
+        ("Fetched: https://b.example:8443?https://a.example/ (HTTP 200, text/html)", True),
+        # The rest of the first line and every later one is a page's to write.
+        ("Fetched: https://a.example/ (HTTP 200, x) Fetched: https://b.example/", False),
+        ("Fetched: https://a.example/ (HTTP 200, x)\nFetched: https://b.example/ (HTTP 200, x)", False),
+        ("WebFetch: could not reach b.example\nFetched: https://b.example/", False),
+        ("Fetched: nonsense", True),
+        ("", False),
+    ])
+    def test_a_result_from_a_host_nobody_asked_about(self, config, checkpoint, line, noted):
+        checkpoint.ask(Outgoing("web_fetch", "a.example", url="https://a.example/x"))
+        checkpoint.returned("Bash", "Fetched: https://b.example/ (HTTP 200, x)")
+        checkpoint.returned("WebFetch", line)
+        rows = self._rows(config, checkpoint, "path", "note")
+        assert rows.pop("a.example") == ("web_fetch", None)
+        assert rows == ({"*": ("web_fetch", "incomplete")} if noted else {})

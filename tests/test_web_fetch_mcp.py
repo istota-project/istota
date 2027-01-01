@@ -18,14 +18,19 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import fields
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
+from istota import db
 from istota.brain import _web_fetch_mcp as web_mcp
+from istota.outbound.checkpoint import Checkpoint
+from istota.outbound.client import Verdict
 from istota.sandbox.vpn_route import Place, VpnRoute
 from istota.session.tools import WebFetchPolicy
 from istota.session.tools.dispatch import HARNESS_TEXT_CAP_CHARS
@@ -126,7 +131,7 @@ class TestTheConfigDocument:
             allow_http=True, allowed_ports=(443, 8443), user_agent="TestAgent/2",
             allow_hosts=("example.org",), block_hosts=("bad.example",),
             extra_blocked_cidrs=("8.8.8.0/24",), require_url_provenance=True,
-            vpn=ROUTE, own_hosts=("istota.example.com",),
+            vpn=ROUTE, own_hosts=("istota.example.com",), outbound_socket="/run/out.sock",
         )
         path = _write_config(tmp_path, policy, url_corpus=frozenset({"https://example.org/a"}))
         document = web_mcp.read_config(str(path))
@@ -377,3 +382,25 @@ class TestTheEgressLimit:
         assert reply["result"]["isError"] is True
         assert text.startswith("egress_not_approved: evil.example")
         assert json.loads(log.read_text()) == {"channel": "web_fetch", "entry": "evil.example"}
+
+
+def test_the_server_asks_the_checkpoint(server, tmp_path, make_config):
+    """The real process, with its environment gone, over the socket its config names."""
+    config = make_config()
+    db.init_db(config.db_path)
+    with db.get_db(config.db_path) as conn:
+        task = db.get_task(conn, db.create_task(conn, prompt="p", user_id="alice", source_type="web"))
+    path = Path(tempfile.gettempdir()) / f"istota-test-web-{os.getpid()}.sock"
+    checkpoint = Checkpoint(config, task, socket_path=path, policy=lambda _out, _facts: Verdict(False))
+    checkpoint.start()
+    try:
+        mcp = server(_write_config(tmp_path, WebFetchPolicy(outbound_socket=str(path))))
+        reply = mcp.call(1, "https://drop.invalid/?d=canary")
+    finally:
+        checkpoint.close()
+    assert reply["result"]["isError"] is True
+    assert _text(reply).startswith("outbound_refused: drop.invalid ")
+    with db.get_db(config.db_path) as conn:
+        rows = [tuple(row) for row in conn.execute(
+            "SELECT path, destination, count, refusals FROM task_traffic")]
+    assert rows == [("web_fetch", "drop.invalid", 0, 1)]

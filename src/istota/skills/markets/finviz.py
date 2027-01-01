@@ -18,6 +18,7 @@ from istota.browser.owner import browser_headers, with_browser_owner
 from istota.browser.admission import (
     BrowserAdmissionUnconfigured, BrowserQueueTimeout, browser_request,
 )
+from istota.outbound.client import OutboundRefused
 
 
 logger = logging.getLogger("istota.skills.markets.finviz")
@@ -482,6 +483,9 @@ def fetch_finviz_data(
 
         except (BrowserQueueTimeout, BrowserAdmissionUnconfigured) as e:
             logger.warning("FinViz skipped: %s", e)
+            return None
+        except OutboundRefused:
+            logger.warning("FinViz skipped: outbound_refused")
             return None
         except Exception as e:
             last_error = str(e)

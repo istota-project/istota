@@ -83,6 +83,7 @@ from istota.llm.types import (
     ImageContent,
     Message,
     TextContent,
+    ToolCallContent,
     ToolResultMessage,
     UserMessage,
 )
@@ -506,6 +507,25 @@ def _turn_budget_nudge_message(remaining: int, phase: str) -> UserMessage:
 
 # How many failing Bash commands the tool-health notice names by first word.
 _FAILURE_NUDGE_COMMANDS_SHOWN = 3
+
+
+def _observe_message(observer, message) -> None:
+    """Reports a step's tool calls and each result to a `ToolObserver`.
+
+    The calls come off the assistant message, not off `tool_execution_start`: a step
+    that runs its calls one by one starts the second after the first has returned, and
+    an argument of the second would read as taken from that result.
+    """
+    try:
+        if isinstance(message, AssistantMessage):
+            for block in message.content:
+                if isinstance(block, ToolCallContent):
+                    observer.called(block.name, block.arguments)
+        elif isinstance(message, ToolResultMessage):
+            text = "\n".join(b.text for b in message.content if isinstance(b, TextContent))
+            observer.returned(message.tool_name, text)
+    except Exception:
+        logger.debug("tool observer failed", exc_info=True)
 
 
 def _tool_failed(tool_name: str, result: ToolResultMessage | None, is_error: bool) -> bool:
@@ -1897,6 +1917,8 @@ class NativeBrain:
                 # than the loop paying for durability per tool result.
                 if event.message is not None:
                     log.message(event.message)
+                    if req.tool_observer is not None:
+                        _observe_message(req.tool_observer, event.message)
                     # Counted here rather than at `turn_end` so the `result`
                     # record's `turns` always equals the number of assistant
                     # `message` records in the same file. A hard cancel can
@@ -3160,6 +3182,7 @@ class NativeBrain:
         return web_fetch_policy_for_task(
             getattr(self._config, "web_fetch", None), req.egress_hosts,
             vpn=req.vpn, own_hosts=req.own_hosts, refusal_log=req.egress_log, subject=req.egress_subject,
+            outbound_socket=req.outbound_socket,
         )
 
     def _convert_to_llm(self, messages: list[AgentMessage]) -> list[Message]:

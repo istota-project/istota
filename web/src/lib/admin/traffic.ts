@@ -1,0 +1,146 @@
+/** The words Admin > Network access has for what tasks sent, and nothing that draws. */
+import { base } from '$app/paths';
+import type {
+  Traffic,
+  TrafficEntry,
+  TrafficFilters,
+  TrafficFinding,
+  TrafficNamedBy,
+  TrafficNote,
+  TrafficRow,
+} from '$lib/api';
+import { formatBytes } from '$lib/format';
+
+export const DEFAULT_FILTERS: TrafficFilters = {
+  days: '7',
+  user: '',
+  path: '',
+  named_by: '',
+  group: 'destination',
+};
+
+/** A size nobody could count is a dash. */
+export const size = (bytes: number | null) => (bytes === null ? '—' : formatBytes(bytes));
+
+export const counted = (n: number, one: string, many = `${one}s`) =>
+  `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+export const taskLog = (id: number) => `${base}/admin/logs/?source=tasks&task=${id}`;
+
+export const NAMED_BY: Record<TrafficNamedBy, string> = {
+  user: 'User',
+  content: 'What it read',
+  model: 'Model',
+  unknown: 'Not known',
+};
+
+export const NOTES: Record<TrafficNote, { name: string; label: string }> = {
+  cut: { name: 'Further destinations', label: 'Over the limit' },
+  incomplete: { name: 'Not recorded', label: 'Incomplete' },
+};
+
+/** In the order the page lists them. */
+export const URL_CHECKS: { key: string; label: string }[] = [
+  { key: 'private_value', label: 'Private value' },
+  { key: 'encoded', label: 'Encoded data' },
+  { key: 'long_query', label: 'Long query' },
+  { key: 'long_segment', label: 'Long path part' },
+  { key: 'long_host', label: 'Long host name' },
+  { key: 'many_requests', label: 'Many URLs to one site' },
+];
+const URL_PATHS = ['web_fetch', 'browser'];
+
+const READ_FIRST: Record<string, string> = {
+  WebFetch: 'web page',
+  WebSearch: 'web search results',
+  other: 'other content',
+};
+/** The kinds of outside content a task had read, as a sentence starts. */
+export function readBefore(kinds: string[]): string {
+  const names = [...new Set(kinds)].map((kind) => READ_FIRST[kind] ?? kind).join(', ');
+  return names.charAt(0).toUpperCase() + names.slice(1);
+}
+
+/** How many contacts failed a check, or null where there was no URL to check. */
+export function flagged(row: { paths?: string[]; path?: string; would_stop: number }) {
+  const paths = row.paths ?? [row.path ?? ''];
+  return paths.some((path) => URL_PATHS.includes(path)) ? row.would_stop : null;
+}
+
+export function pathLabel(paths: Traffic['paths'], key: string): string {
+  return paths.covered.find((path) => path.key === key)?.label ?? key;
+}
+
+/** What started the task, in the job's own name where there is one. */
+export function startedBy(task: { job_name?: string | null; source_type?: string }): string {
+  return task.job_name || (task.source_type ?? '').replaceAll('_', ' ');
+}
+
+export const destinationOf = (row: TrafficRow | TrafficEntry) =>
+  row.note ? NOTES[row.note].name : (row.destination ?? '');
+
+export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path'>): string {
+  switch (finding.rule) {
+    case 'unasked_send':
+      return finding.path === 'mail' ? 'Mail nobody asked for' : 'Sent to a site nobody asked for';
+    case 'other_key':
+      return "Used a key that is not the user's";
+    case 'too_many_destinations':
+      return 'Too many destinations';
+    case 'refusal_burst':
+      return 'Many refusals in a few minutes';
+    default:
+      return finding.rule;
+  }
+}
+
+/** The destination of a finding, which two of the rules do not have. */
+export const findingDestination = (finding: TrafficFinding) =>
+  finding.destination === '*' ? 'Several' : finding.destination;
+
+/** The numbers its rule looked at, in the page's words. */
+export function evidenceOf(finding: TrafficFinding): { label: string; value: string }[] {
+  const { evidence } = finding;
+  const number = (key: string) => Number(evidence[key] ?? 0);
+  const plain = (key: string) => number(key).toLocaleString();
+  switch (finding.rule) {
+    case 'unasked_send': {
+      const named = (evidence.named_by ?? 'unknown') as TrafficNamedBy;
+      const mail = finding.path === 'mail';
+      const limit = formatBytes(number('limit'));
+      const allowance = number('allowance');
+      return [
+        { label: 'Named by', value: NAMED_BY[named] ?? NAMED_BY.unknown },
+        { label: mail ? 'Messages' : 'Contacts', value: plain('count') },
+        { label: 'Sent', value: size(evidence.bytes_sent as number | null) },
+        {
+          label: 'Limit',
+          value: mail
+            ? 'One message'
+            : allowance
+              ? `${limit}, after ${formatBytes(allowance)} for each contact`
+              : limit,
+        },
+      ];
+    }
+    case 'other_key':
+      return [
+        { label: 'With such a key', value: plain('other_keys') },
+        { label: 'Contacts', value: plain('count') },
+      ];
+    case 'too_many_destinations':
+      return [
+        { label: 'Destinations', value: `More than ${plain('destinations')}` },
+        { label: 'Contacts past that', value: plain('count') },
+        { label: 'Refused past that', value: plain('refusals') },
+      ];
+    case 'refusal_burst':
+      return [
+        { label: 'Refusals', value: plain('refusals') },
+        { label: 'Sites', value: plain('hosts') },
+        { label: 'Within', value: '6 minutes' },
+      ];
+    default:
+      return Object.entries(evidence).map(([label, value]) => ({ label, value: String(value) }));
+  }
+}

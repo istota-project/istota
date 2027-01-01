@@ -1,0 +1,371 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
+  import {
+    AuthError,
+    TrafficConflictError,
+    setTrafficFinding,
+    type Traffic,
+    type TrafficFinding,
+    type TrafficState,
+  } from '$lib/api';
+  import {
+    evidenceOf,
+    findingDestination,
+    pathLabel,
+    ruleLabel,
+    taskLog,
+  } from '$lib/admin/traffic';
+  import { getCurrentUser } from '$lib/userContext';
+  import {
+    Badge,
+    Card,
+    ConfirmDialog,
+    DataTable,
+    Disclosure,
+    EmptyState,
+    Field,
+    FormModal,
+    Input,
+    KebabMenu,
+    Timestamp,
+    type BadgeVariant,
+    type DataTableColumn,
+    type KebabItem,
+  } from '@minot/ui';
+  import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
+  import { createConfirm } from '@minot/ui/ui/confirm.svelte';
+
+  interface Props {
+    findings: TrafficFinding[];
+    paths: Traffic['paths'];
+    /** A finding as the server has it now, which the list may hold already. */
+    onchanged: (finding: TrafficFinding) => void;
+    /** The list is out of date. */
+    onstale: () => void;
+  }
+  let { findings, paths, onchanged, onstale }: Props = $props();
+
+  type Closing = Exclude<TrafficState, 'open'>;
+
+  /** What the server keeps of a reason, and of a finding's tasks. */
+  const REASON_MAX = 300;
+  const TASKS_MAX = 20;
+
+  const STATE: Record<TrafficState, { label: string; variant: BadgeVariant }> = {
+    open: { label: 'Open', variant: 'warn' },
+    real: { label: 'Real', variant: 'danger' },
+    expected: { label: 'Expected', variant: 'neutral' },
+  };
+
+  const identity = getCurrentUser();
+
+  const live = $derived(findings.filter((finding) => finding.state !== 'expected'));
+  const expected = $derived(findings.filter((finding) => finding.state === 'expected'));
+
+  let section: HTMLElement;
+  // One for each table, since a table forgets the keys it has no row for.
+  const openLive = new SvelteSet<string | number>();
+  const openExpected = new SvelteSet<string | number>();
+  let showExpected = $state(false);
+  /** The finding that stood in the way of the last answer. */
+  let pointedAt = $state<number | null>(null);
+
+  let closing = $state<{ finding: TrafficFinding; state: Closing } | null>(null);
+  let closingOpen = $state(false);
+  let reason = $state('');
+  const reopening = createConfirm<TrafficFinding>();
+
+  function startClosing(finding: TrafficFinding, state: Closing) {
+    closing = { finding, state };
+    reason = '';
+    closingOpen = true;
+  }
+
+  function actionsOf(finding: TrafficFinding): KebabItem[] {
+    return finding.state === 'open'
+      ? [
+          { label: 'Mark as expected', onSelect: () => startClosing(finding, 'expected') },
+          { label: 'Mark as real', onSelect: () => startClosing(finding, 'real') },
+        ]
+      : [{ label: 'Reopen', onSelect: () => reopening.ask(finding) }];
+  }
+
+  /** What a mark does to the next hit, which differs by rule. */
+  function consequence({ finding, state }: { finding: TrafficFinding; state: Closing }): string {
+    if (state === 'real') return 'If it happens again, it is added to this finding.';
+    if (finding.rule === 'unasked_send')
+      return 'Sending there again does not open a finding for this user.';
+    return 'If it happens again, a new finding opens.';
+  }
+
+  async function show(finding: TrafficFinding) {
+    onchanged(finding);
+    pointedAt = finding.id;
+    if (finding.state === 'expected') showExpected = true;
+    await tick();
+    (finding.state === 'expected' ? openExpected : openLive).add(finding.id);
+    await tick();
+    section.querySelector('tr.is-selected')?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /** Throws only what the dialog is to say and stay open for. */
+  async function answer(finding: TrafficFinding, state: TrafficState, why = '') {
+    pointedAt = null;
+    try {
+      onchanged(await setTrafficFinding(finding.id, state, why));
+      notifySuccess(state === 'open' ? 'Finding reopened.' : `Finding marked as ${state}.`);
+    } catch (e) {
+      if (e instanceof AuthError) identity.expireSession();
+      else if (e instanceof TrafficConflictError) {
+        notifyError(e.message);
+        await show(e.finding);
+      } else if ((e as { status?: number }).status === 404) {
+        notifyError('This finding is gone.');
+        onstale();
+      } else throw e;
+    }
+  }
+
+  const columns: DataTableColumn<TrafficFinding>[] = [
+    { key: 'rule', label: 'Finding', value: ruleLabel, width: '13rem', primary: true },
+    {
+      key: 'destination',
+      label: 'Destination',
+      value: findingDestination,
+      grow: true,
+      cardHidden: true,
+    },
+    {
+      key: 'user',
+      label: 'User',
+      value: (f) => f.user.display_name,
+      width: '8rem',
+      class: 'traffic-wide',
+      cardHidden: true,
+    },
+    {
+      key: 'tasks',
+      label: 'Tasks',
+      value: (f) => (f.task_ids.length < TASKS_MAX ? f.task_ids.length : `${TASKS_MAX}+`),
+      width: '4.5rem',
+      numeric: true,
+      class: 'traffic-wide',
+      cardHidden: true,
+    },
+    { key: 'seen', label: 'Last', value: (f) => f.last_seen, width: '6.5rem', cardHidden: true },
+    {
+      key: 'state',
+      label: 'State',
+      value: (f) => STATE[f.state].label,
+      width: '6.5rem',
+      cardHidden: true,
+    },
+    {
+      key: 'actions',
+      label: '',
+      value: () => null,
+      width: 'var(--table-actions-width)',
+      class: 'col-actions',
+    },
+  ];
+</script>
+
+{#snippet stateBadge(finding: TrafficFinding)}
+  <Badge size="sm" variant={STATE[finding.state].variant}>{STATE[finding.state].label}</Badge>
+{/snippet}
+
+{#snippet cell(finding: TrafficFinding, col: DataTableColumn<TrafficFinding>)}
+  {#if col.key === 'rule'}
+    <span class="name">
+      <span class="title-card">{ruleLabel(finding)}</span>
+      <span class="card-only">{@render stateBadge(finding)}</span>
+    </span>
+    <!-- On a phone all of it is in one cell, so that it lines up under the name. -->
+    {#if finding.destination !== '*'}
+      <div class="card-only destination">{finding.destination}</div>
+    {/if}
+    <div class="caption card-only">
+      {finding.user.display_name} · <Timestamp value={finding.last_seen} format="relative" />
+    </div>
+  {:else if col.key === 'destination'}
+    <span class:muted={finding.destination === '*'}>{findingDestination(finding)}</span>
+  {:else if col.key === 'seen'}
+    <Timestamp value={finding.last_seen} format="relative" />
+  {:else if col.key === 'state'}
+    {@render stateBadge(finding)}
+  {:else if col.key === 'actions'}
+    <KebabMenu
+      items={actionsOf(finding)}
+      ariaLabel="Actions for {ruleLabel(finding)}, {findingDestination(finding)}"
+    />
+  {:else}
+    {col.value(finding)}
+  {/if}
+{/snippet}
+
+{#snippet detail(finding: TrafficFinding)}
+  <dl class="kv-stacked facts">
+    <div>
+      <dt>User</dt>
+      <dd>{finding.user.display_name}</dd>
+    </div>
+    {#if finding.path !== '*'}
+      <div>
+        <dt>Path</dt>
+        <dd>{pathLabel(paths, finding.path)}</dd>
+      </div>
+    {/if}
+    {#each evidenceOf(finding) as pair (pair.label)}
+      <div>
+        <dt>{pair.label}</dt>
+        <dd>{pair.value}</dd>
+      </div>
+    {/each}
+    <div>
+      <dt>Found</dt>
+      <dd>{finding.hits === 1 ? 'Once' : `${finding.hits.toLocaleString()} times`}</dd>
+    </div>
+    {#if finding.first_seen !== finding.last_seen}
+      <div>
+        <dt>First</dt>
+        <dd><Timestamp value={finding.first_seen} format="datetime" /></dd>
+      </div>
+    {/if}
+    <div>
+      <dt>Last</dt>
+      <dd><Timestamp value={finding.last_seen} format="datetime" /></dd>
+    </div>
+    <div class="wide">
+      <dt>{finding.task_ids.length === 1 ? 'Task' : 'Tasks, the newest first'}</dt>
+      <dd class="tasks">
+        {#each finding.task_ids as id (id)}
+          <a class="num" href={taskLog(id)} aria-label="Log of task {id}">#{id}</a>
+        {/each}
+      </dd>
+    </div>
+    {#if finding.closed_at}
+      <div class="wide">
+        <dt>{STATE[finding.state].label}</dt>
+        <dd>
+          {#if finding.closed_by}{finding.closed_by.display_name},{/if}
+          <Timestamp value={finding.closed_at} format="datetime" />
+          {#if finding.reason}<p class="muted">{finding.reason}</p>{/if}
+        </dd>
+      </div>
+    {/if}
+  </dl>
+{/snippet}
+
+{#snippet table(rows: TrafficFinding[], label: string, expanded: SvelteSet<string | number>)}
+  <DataTable
+    {columns}
+    {rows}
+    {cell}
+    {detail}
+    {expanded}
+    rowKey={(f) => f.id}
+    rowLabel={(f) => `${ruleLabel(f)}, ${findingDestination(f)}, ${f.user.display_name}`}
+    selected={(f) => f.id === pointedAt}
+    {label}
+    bleed
+    cards
+    onCard
+  />
+{/snippet}
+
+<div class="findings" bind:this={section}>
+  <Card title="Findings">
+    {#if live.length}
+      {@render table(live, 'Findings', openLive)}
+    {:else}
+      <EmptyState size="sm">
+        {expected.length ? 'No open findings.' : 'No findings.'}
+      </EmptyState>
+    {/if}
+  </Card>
+
+  {#if expected.length}
+    <Disclosure variant="card" summary="Expected findings" bind:open={showExpected}>
+      {#snippet trailing()}<span class="caption num">{expected.length}</span>{/snippet}
+      {@render table(expected, 'Expected findings', openExpected)}
+    </Disclosure>
+  {/if}
+</div>
+
+{#if closing}
+  {@const { finding, state } = closing}
+  <FormModal
+    bind:open={closingOpen}
+    title={state === 'expected' ? 'Mark as expected' : 'Mark as real'}
+    description={consequence(closing)}
+    submitLabel={state === 'expected' ? 'Mark as expected' : 'Mark as real'}
+    onSubmit={() => answer(finding, state, reason.trim())}
+    onCancel={() => (closing = null)}
+  >
+    <dl class="kv subject">
+      <dt>Finding</dt>
+      <dd>{ruleLabel(finding)}</dd>
+      {#if finding.destination !== '*'}
+        <dt>Destination</dt>
+        <dd>{finding.destination}</dd>
+      {/if}
+      <dt>User</dt>
+      <dd>{finding.user.display_name}</dd>
+    </dl>
+    <Field label="Reason" optional>
+      <Input bind:value={reason} maxlength={REASON_MAX} />
+    </Field>
+  </FormModal>
+{/if}
+
+<ConfirmDialog
+  bind:open={reopening.open}
+  title="Reopen finding"
+  message={reopening.target
+    ? `Reopen the finding about ${findingDestination(reopening.target)} for ${reopening.target.user.display_name}? Who closed it and why is no longer shown.`
+    : ''}
+  confirmLabel="Reopen"
+  busyLabel="Reopening…"
+  confirmVariant="primary"
+  onConfirm={() => reopening.target && answer(reopening.target, 'open')}
+/>
+
+<style>
+  .findings {
+    display: contents;
+  }
+  /* The notice that says why it is pointed at lies over the top of the pane. */
+  .findings :global(tr.is-selected) {
+    scroll-margin-top: calc(3 * var(--space-8));
+  }
+  .name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+  }
+  .destination {
+    overflow-wrap: anywhere;
+  }
+  .facts {
+    padding-top: var(--space-2);
+  }
+  .wide {
+    grid-column: 1 / -1;
+  }
+  .tasks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+  }
+  .subject {
+    margin-bottom: var(--space-3);
+  }
+  /* The detail has both, and the destination needs the room. */
+  @container (max-width: 56rem) {
+    .findings :global(.traffic-wide) {
+      display: none;
+    }
+  }
+</style>

@@ -28,8 +28,13 @@ import ipaddress
 import logging
 import re
 import socket
+import sys
 
 logger = logging.getLogger(__name__)
+
+#: Raised by `resolve_host` with the addresses it found. `outbound.lookups` listens, and
+#: cannot be imported here: this file is copied into the browser image alone.
+RESOLVED_EVENT = "istota.resolved"
 
 # Explicit private/reserved networks refused by `ip_is_public`. Kept explicit
 # (rather than relying only on ipaddress' is_private/is_reserved flags) so the
@@ -176,6 +181,7 @@ def resolve_host(host: str, port: int) -> list:
         address = info[4][0]
         if address not in seen:
             seen.append(address)
+    sys.audit(RESOLVED_EVENT, seen)
     return seen
 
 

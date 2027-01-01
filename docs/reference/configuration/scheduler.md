@@ -108,6 +108,7 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 |---|---|---|
 | `task_retention_days` | `7` | Finished tasks, with their logs. `0` does not keep them: it deletes every finished task at the next clean-up |
 | `usage_retention_days` | `180` | Token and cost records. `0` keeps them |
+| `traffic_retention_days` | `90` | [The record of where tasks sent something](../sandbox.md#the-record-of-traffic), and findings about it that an admin has closed. Open findings stay. `0` keeps all |
 | `email_retention_days` | `7` | Mail in the bot's mailbox, which is deleted after this. `0` keeps it |
 | `processed_email_retention_days` | `90` | The list of mail already handled. Never less than `email_retention_days` plus one, and kept for good when that is 0. A row that a stored conversation refers to is kept, and of an email thread the bot is switched off in, the Message-ID. `0` keeps all |
 | `temp_file_retention_days` | `7` | Tasks' temporary files. `0` keeps them |

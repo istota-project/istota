@@ -16,6 +16,7 @@ sandboxed process nor a holder of the user's secrets*. This tool:
   validated IP (DNS-rebinding mitigation);
 - refuses the install's own names (`WebFetchPolicy.own_hosts`), by name and on
   every hop too, since a public name of ours resolves to a public address;
+- asks the task's outbound checkpoint before each hop (`WebFetchPolicy.outbound_socket`);
 - returns content wrapped in an explicit untrusted-content delimiter.
 
 It does not eliminate model-driven exfiltration (a GET query string is a
@@ -32,7 +33,7 @@ import re
 import socket
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 import httpx
 
@@ -40,6 +41,7 @@ from istota.agent.tools import AgentTool, ToolResult
 from istota.lib.capped_decode import ACCEPT_ENCODING, BadEncoding, BodyDecoder
 from istota.lib.egress_log import append_refusal
 from istota.llm.types import TextContent, ToolParameter, ToolSchema
+from istota.outbound.client import Client, Outgoing, Verdict
 from istota.sandbox import vpn_transport
 from istota.sandbox.net_guard import (
     ip_is_public as _ip_is_public,
@@ -97,6 +99,14 @@ class WebFetchNotApproved(WebFetchError):
     def __init__(self, host: str) -> None:
         self.host = host
         super().__init__(f"{host} is not approved for this task")
+
+
+class WebFetchOutboundRefused(WebFetchError):
+    """The outbound checkpoint said no."""
+
+    def __init__(self, host: str) -> None:
+        self.host = host
+        super().__init__(f"{host} was refused by the outbound checkpoint")
 
 
 class WebFetchSSRF(WebFetchError):
@@ -550,19 +560,61 @@ async def _send_through_vpn(client, target, way, ips, policy, deadline, loop):
     raise WebFetchNetworkError(f"could not reach {shown} through the VPN.")
 
 
+def _destination(url: str) -> tuple[str, int]:
+    """Host and port of a URL `_validate_url` refused, the host "" for one with none."""
+    parts = urlsplit(url)
+    default = 80 if parts.scheme.lower() == "http" else 443
+    try:
+        return parts.hostname or "", parts.port or default
+    except ValueError:
+        return parts.hostname or "", default
+
+
 async def _fetch(url, policy, corpus, abort, client):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + policy.timeout_seconds
     current = url
+    outbound = Client(policy.outbound_socket) if policy.outbound_socket else None
+
+    async def off_the_clock(call, *args, **kwargs):
+        """The checkpoint's answer. A slow one costs the fetch none of its own time."""
+        nonlocal deadline
+        began = loop.time()
+        try:
+            return await asyncio.to_thread(call, *args, **kwargs)
+        finally:
+            deadline += loop.time() - began
+
+    async def ask(host, port, redirect) -> Verdict:
+        if outbound is None:
+            return Verdict(True)
+        # A fragment never leaves.
+        return await off_the_clock(outbound.ask, Outgoing(
+            "web_fetch", host, port=port, url=urldefrag(current).url, redirect=redirect))
+
+    async def report(host, port, **counts) -> None:
+        if outbound is not None and host:
+            await off_the_clock(outbound.done, "web_fetch", host, port=port, **counts)
 
     for hop in range(policy.max_redirects + 1):
         # Provenance constrains only the model-supplied initial URL (hop 0); a
         # server-driven redirect target (http→https, canonicalization) isn't
         # "model-fabricated" and is still SSRF-validated below.
-        scheme, host, port = _validate_url(
-            current, policy, corpus=corpus, enforce_provenance=(hop == 0)
-        )
-        ips = await _resolve_public_ips(host, port, policy, loop)
+        try:
+            scheme, host, port = _validate_url(
+                current, policy, corpus=corpus, enforce_provenance=(hop == 0)
+            )
+        except WebFetchError:
+            await report(*_destination(current), refused=True)
+            raise
+        # Before the lookup: a name can carry data by itself.
+        if not (await ask(host, port, redirect=hop > 0)).allowed:
+            raise WebFetchOutboundRefused(host)
+        try:
+            ips = await _resolve_public_ips(host, port, policy, loop)
+        except WebFetchSSRF:
+            await report(host, port, refused=True)
+            raise
         remaining = deadline - loop.time()
         if remaining <= 0:
             raise WebFetchTimeout()
@@ -589,6 +641,7 @@ async def _fetch(url, policy, corpus, abort, client):
             body, truncated = await _read_capped(resp, policy, deadline, abort, loop)
         finally:
             await resp.aclose()
+            await report(host, port, bytes_received=resp.num_bytes_downloaded)
 
         return _FetchOutcome(
             final_url=current,
@@ -667,6 +720,9 @@ def make_web_fetch_tool(env: ToolEnv) -> AgentTool:
                 f"WebFetch: refused — {exc.host} resolves to a private or "
                 "reserved address."
             )
+        except WebFetchOutboundRefused as exc:
+            shown = _header_scalar(exc.host, _HEADER_URL_MAX_CHARS)
+            return _err(f"outbound_refused: {shown} may not be contacted by this task. Do not retry.")
         except WebFetchNotApproved as exc:
             append_refusal(policy.refusal_log, "web_fetch", exc.host)
             # A redirect's host is the server's choice, on a line outside any fence.

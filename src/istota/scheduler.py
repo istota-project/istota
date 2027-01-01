@@ -110,6 +110,7 @@ from istota import confirmations, db
 from istota.mail import aliases as mail_aliases, job_posture, sender_flags, thread_grants
 from istota.mail.support import sender_claims_to_be_user
 from istota.notifications.keepers import is_kept
+from istota.outbound import store as outbound_store
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
 from .brain import (
@@ -10718,6 +10719,15 @@ def run_cleanup_checks(config: Config) -> None:
         # a table that gains a row per brain attempt, and a prune that has been
         # silently failing for weeks looks exactly like one that is working.
         logger.warning(f"Usage prune skipped: {e}")
+
+    # 4c'. The outbound record, on its own for the same reasons.
+    try:
+        with db.get_db(config.db_path) as conn:
+            traffic_rows = outbound_store.prune(conn, sched.traffic_retention_days)
+        if traffic_rows > 0:
+            logger.info(f"Pruned {traffic_rows} outbound traffic row(s)")
+    except Exception as e:
+        logger.warning(f"Outbound traffic prune skipped: {e}")
 
     # 4e. The two notification-inbox sweeps, in a transaction of their own and
     # for the same reason 4c is: the block above is one long write transaction,

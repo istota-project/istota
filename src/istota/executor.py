@@ -4439,6 +4439,7 @@ def harness_web_fetch_policy(
     egress_hosts: frozenset[str] | None = None,
     refusal_log: Path | None = None,
     subject: str | None = None,
+    outbound_socket: str = "",
 ):
     """`HarnessSpec.web_fetch`: the daemon-side WebFetch's policy, or None.
 
@@ -4457,6 +4458,7 @@ def harness_web_fetch_policy(
     return web_fetch_policy_for_task(
         config.brain.native.web_fetch, egress_hosts, vpn=config.vpn.route("web_fetch"),
         own_hosts=own_hosts(config), refusal_log=refusal_log, subject=subject,
+        outbound_socket=outbound_socket,
     )
 
 
@@ -10613,6 +10615,8 @@ def execute_task(
         _proxy_sock = _runtime.proxy_sock
         _net_proxy_ctx = _runtime.net_proxy_ctx
         _net_proxy_sock = _runtime.net_proxy_sock
+        _checkpoint = _runtime.checkpoint
+        _outbound_socket = str((_checkpoint and _checkpoint.socket_path) or "")
         _extra_ro_binds = _runtime.extra_ro_binds
         authorized_skills = _runtime.authorized_skills
 
@@ -10685,9 +10689,13 @@ def execute_task(
             try:
                 with db.get_db(config.db_path) as steer_conn:
                     steers = db.claim_pending_steers(steer_conn, task.id)
-                return [s.text for s in steers]
             except Exception:
                 return []
+            if _checkpoint is not None:
+                for steer in steers:
+                    if steer.user_id == task.user_id:
+                        _checkpoint.user_said(steer.text)
+            return [s.text for s in steers]
 
         # Custom system prompt path (brain ignores it if the file is missing).
         # Read daemon-side: the CLI runs outside the sandbox, and NativeBrain
@@ -10759,6 +10767,7 @@ def execute_task(
             egress_subject=_reach.egress_subject,
             vpn=config.vpn.route("web_fetch"),
             own_hosts=own_hosts(config),
+            outbound_socket=_outbound_socket,
             # Non-sandbox path (Mac/dev/Docker): the REPL points the brain's
             # working directory at the launch dir directly. No blocklist here —
             # without bwrap the process already runs with the user's own FS
@@ -10859,6 +10868,7 @@ def execute_task(
                 SteerFeed(_poll_steers)
                 if getattr(brain, "supports_steering", False) else None
             ),
+            tool_observer=_checkpoint,
             on_pid=_on_pid,
             # NativeBrain has no single subprocess and so never calls `on_pid`
             # — its Bash tool spawns one child per execution. It places each of
@@ -10907,7 +10917,7 @@ def execute_task(
                 web_fetch=harness_web_fetch_policy(
                     config, allowed,
                     egress_hosts=_reach.egress_hosts, refusal_log=_egress_log,
-                    subject=_reach.egress_subject,
+                    subject=_reach.egress_subject, outbound_socket=_outbound_socket,
                 ),
                 # Bound read-only by `_tool_server_wrap` above: where the
                 # harness hands the CLI-spawned tool server its hello and gate.
@@ -10933,6 +10943,8 @@ def execute_task(
                 # that is going away.
                 if _task_cg is not None:
                     stack.callback(_release_task_cgroup, task.id, _task_cg)
+                if _checkpoint is not None:
+                    _checkpoint.start()
                 if _proxy_ctx is not None:
                     stack.enter_context(_proxy_ctx)
                 if _net_proxy_ctx is not None:
@@ -10956,6 +10968,8 @@ def execute_task(
         finally:
             # After the ExitStack, so the proxies have stopped writing to it.
             record_egress_refusals(config, task, _egress_log)
+            if _checkpoint is not None:
+                _checkpoint.close()
             _cron_md_recorded = record_cron_md_digest(config, task, _cron_md_before)
             # Final flush: emit any buffered streamed thinking + text before the
             # scheduler emits the terminal event. Thinking first so its rows keep
