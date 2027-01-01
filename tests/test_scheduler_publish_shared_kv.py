@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from istota import db, scheduler
 from istota.briefings.sources.kv import parse_shared_kv_target
 from istota.config import Config, UserConfig
@@ -47,6 +49,7 @@ class TestPublish:
 
         class _T:
             user_id = "alice"
+            heartbeat_silent = False
         with db.get_db(cfg.db_path) as conn:
             job = _make_job(conn, "alice", publish="film-digest", trusted=False)
             ok = scheduler._publish_result_to_shared_kv(conn, cfg, _T(), job, "# Digest\nbody")
@@ -62,6 +65,7 @@ class TestPublish:
         class _T:
             user_id = "alice"
             id = 0
+            heartbeat_silent = False
         with db.get_db(cfg.db_path) as conn:
             job = _make_job(conn, "alice", publish="markets", trusted=True)
             scheduler._publish_result_to_shared_kv(conn, cfg, _T(), job, "table")
@@ -74,12 +78,16 @@ class TestPublish:
 
         class _T:
             user_id = "alice"
+            heartbeat_silent = False
         with db.get_db(cfg.db_path) as conn:
             job = _make_job(conn, "alice", publish="custom/key1")
             scheduler._publish_result_to_shared_kv(conn, cfg, _T(), job, "x")
             assert db.shared_kv_get(conn, "custom", "key1") is not None
 
-    def test_unauthorized_fails_loud(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("quiet,result", [
+        (False, "body"), (True, "ACTION: body"), (True, "NO_ACTION: nothing new"),
+    ])
+    def test_unauthorized_fails_loud(self, tmp_path, monkeypatch, quiet, result):
         # No admin allowlist entry for the task user → not a shared_kv writer.
         cfg = _config(tmp_path, admins=("someoneelse",))
         db.init_db(cfg.db_path)
@@ -91,9 +99,10 @@ class TestPublish:
 
         class _T:
             user_id = "alice"
+            heartbeat_silent = quiet
         with db.get_db(cfg.db_path) as conn:
             job = _make_job(conn, "alice", publish="film-digest")
-            ok = scheduler._publish_result_to_shared_kv(conn, cfg, _T(), job, "body")
+            ok = scheduler._publish_result_to_shared_kv(conn, cfg, _T(), job, result)
             assert ok is False
             # Nothing written.
             assert db.shared_kv_get(conn, "briefing_shared_blocks", "film-digest") is None
@@ -102,19 +111,22 @@ class TestPublish:
             assert fresh.consecutive_failures == 1
         assert alerts and "non-writer" in alerts[0]
 
-    def test_empty_result_skips(self, tmp_path):
+    # "(no output)" stands in for a command that printed nothing.
+    @pytest.mark.parametrize("result", ["   ", "(no output)"])
+    def test_empty_result_skips(self, tmp_path, result):
         cfg = _config(tmp_path)
         db.init_db(cfg.db_path)
 
         class _T:
             user_id = "alice"
+            heartbeat_silent = False
         with db.get_db(cfg.db_path) as conn:
             db.shared_kv_set(
                 conn, "briefing_shared_blocks", "film-digest",
                 json.dumps({"text": "old"}), "alice",
             )
             job = _make_job(conn, "alice", publish="film-digest")
-            ok = scheduler._publish_result_to_shared_kv(conn, cfg, _T(), job, "   ")
+            ok = scheduler._publish_result_to_shared_kv(conn, cfg, _T(), job, result)
             assert ok is True  # clean skip, not a failure
             row = db.shared_kv_get(conn, "briefing_shared_blocks", "film-digest")
         assert json.loads(row["value"]) == {"text": "old"}  # last-known-good

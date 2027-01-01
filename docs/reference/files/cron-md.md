@@ -264,7 +264,7 @@ Under "Ask me, except for people I trust and threads I'm part of", the job's fir
 
 ## Publishing a result
 
-With `publish_shared_kv`, a run that worked puts its result where the [shared block](../briefings.md) of any user's briefing can read it. A name alone goes to the namespace `briefing_shared_blocks`. An empty result is skipped, and the last one stays. When the result cannot be published, the run counts as failed. Only an admin's job can publish. No approval is asked, also for a limited job, although its answer can contain what it read in the admin's files and memory.
+With `publish_shared_kv`, a run that worked puts its result where the [shared block](../briefings.md) of any user's briefing can read it. A name alone goes to the namespace `briefing_shared_blocks`. From a [quiet job](#quiet-jobs), that is the answer without the marker. Nothing is published, and the last result stays, when a quiet job answers `NO_ACTION:`, when the result is empty and when a command printed nothing. When the result cannot be published, the run counts as failed. Only an admin's job can publish. No approval is asked, also for a limited job, although its answer can contain what it read in the admin's files and memory.
 
 ## Brain, provider and model
 

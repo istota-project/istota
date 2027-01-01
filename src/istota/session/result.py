@@ -154,6 +154,15 @@ def is_no_final_answer(text: str) -> bool:
     return text.startswith(_NO_FINAL_ANSWER_NOTICE)
 
 
+#: The result of a command or skill task that succeeded and printed nothing.
+NO_OUTPUT = "(no output)"
+
+
+def is_blank_result(text: str | None) -> bool:
+    """Whether a finished task has nothing to say, its stand-in included."""
+    return (text or "").strip() in ("", NO_OUTPUT)
+
+
 def _text_similarity(a: str, b: str) -> float:
     """Return 0.0–1.0 Jaccard similarity between two strings using word bigrams.
 

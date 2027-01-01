@@ -89,11 +89,12 @@ def talk_room(config):
         return promoted_room(conn, USER)
 
 
-def _run(config, room, target, answer, *, silent=True, before=None):
+def _run(config, room, target, answer, *, silent=True, before=None, job=None):
     with db.get_db(config.db_path) as conn:
         task_id = db.create_task(
             conn, prompt="look at the river", user_id=USER, source_type="scheduled",
             conversation_token=room, output_target=target, heartbeat_silent=silent,
+            scheduled_job_id=job,
         )
     if before:
         before(task_id)
@@ -289,6 +290,41 @@ class TestTheEmailLeg:
     def test_an_ordinary_jobs_prose_is_still_not_mailed(self, config, sent):
         _run(config, None, "email", NEWS, silent=False)
         assert sent == []
+
+
+class TestPublishing:
+    """`publish_shared_kv` stores the answer without its marker (ISSUE-1647)."""
+
+    def _publish(self, config, answer, *, silent=True):
+        config.admin_users = {USER}
+        with db.get_db(config.db_path) as conn:
+            db.shared_kv_set(conn, "briefing_shared_blocks", "river",
+                             json.dumps({"text": "last good", "trusted": False}), USER)
+            job = conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, "
+                "enabled, silent_unless_action, publish_shared_kv, consecutive_failures) "
+                "VALUES (?, 'river', '0 7 * * *', 'look', 1, ?, 'river', 2)",
+                (USER, int(silent))).lastrowid
+        _run(config, None, None, answer, silent=silent, job=job)
+        with db.get_db(config.db_path) as conn:
+            stored = db.shared_kv_get(conn, "briefing_shared_blocks", "river")
+            assert db.get_scheduled_job(conn, job).consecutive_failures == 0
+        return json.loads(stored["value"])["text"]
+
+    @pytest.mark.parametrize("answer", [
+        f"ACTION: {NEWS}", f"I read the gauge.\nACTION: {NEWS}", NEWS,
+    ])
+    def test_a_quiet_job_publishes_what_it_posts(self, config, sent, answer):
+        assert self._publish(config, answer) == NEWS
+
+    @pytest.mark.parametrize("answer", ["NO_ACTION: the river is low", "ACTION:"])
+    def test_a_quiet_job_with_nothing_to_post_keeps_the_last_content(
+        self, config, sent, answer,
+    ):
+        assert self._publish(config, answer) == "last good"
+
+    def test_an_ordinary_jobs_text_is_published_as_it_is(self, config, sent):
+        assert self._publish(config, f"ACTION: {NEWS}", silent=False) == f"ACTION: {NEWS}"
 
 
 def test_a_plain_talk_room_without_a_target_is_a_talk_destination(config):

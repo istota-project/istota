@@ -172,6 +172,7 @@ from .executor import (
     sandbox_cache_is_derived,
     without_transcript_notes,
 )
+from .session.result import NO_OUTPUT, is_blank_result
 from .async_runtime import reset_async_runtime, run_coro
 from .nextcloud import avatars as nc_avatars
 from .nextcloud._http import nc_configured
@@ -3425,7 +3426,7 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
         # also call sys.exit(1) on the error envelope).
         if err_msg:
             return SkillRun(False, err_msg, 0, stdout)
-        return SkillRun(True, stdout.strip() or "(no output)", 0, stdout)
+        return SkillRun(True, stdout.strip() or NO_OUTPUT, 0, stdout)
 
     # A non-zero exit is the *normal* way that same envelope arrives, and the
     # envelope is on stdout. Reading stderr alone recorded "Exit code 1" and
@@ -3485,7 +3486,7 @@ def _execute_command_task(
 
     stdout = proc.stdout or ""
     if proc.returncode == 0:
-        result = stdout.strip() or "(no output)"
+        result = stdout.strip() or NO_OUTPUT
         # Module-skill subprocesses (feeds, money, …) catch their own errors
         # and print `{"status":"error","error":"…"}` to stdout while exiting 0,
         # which would otherwise look like a successful run. Treat that envelope
@@ -7834,20 +7835,23 @@ def _publish_result_to_shared_kv(
     conn, config: Config, task, job, result_text: str,
     *, notifications: list[RaiseResult | None] | None = None,
 ) -> bool:
-    """Publish a completed job's result text into ``shared_kv`` (gated).
+    """Publish what a completed job has to say into ``shared_kv`` (gated).
+
+    A quiet job's answer goes without its marker, and `NO_ACTION:` publishes
+    nothing (ISSUE-1647).
 
     A post-success gated write in the ``_process_deferred_*`` genre — NOT an
     ``output_target`` surface (a publish job's own delivery is orthogonal). The
     identity is always the task's ``user_id`` (never anything from job payload).
 
     Returns ``True`` when the publish succeeded or was cleanly skipped
-    (empty-result → keep last-known-good), ``False`` when it failed and recorded
+    (nothing to say → keep last-known-good), ``False`` when it failed and recorded
     a job failure — the caller then withholds the success reset so the failure
     survives (observability + de-admin auto-disable).
 
     * Unauthorized (``not is_shared_kv_writer``) → **fail loud**: ERROR log,
       operator alert, job-failure increment → ``False``.
-    * Empty/whitespace result → skip (preserve last-known-good), INFO → ``True``.
+    * Nothing to say → skip (preserve last-known-good), INFO → ``True``.
     * Never raises out of ``process_one_task``.
     """
     from istota.briefings.sources.kv import parse_shared_kv_target
@@ -7887,23 +7891,24 @@ def _publish_result_to_shared_kv(
             logger.error("publish_shared_kv alert failed: %s", e)
         return False
 
-    if not (result_text or "").strip():
+    body = db.scheduled_assistant_body(task.heartbeat_silent, result_text or "")
+    if body is None or is_blank_result(body):
         logger.info(
-            "publish_shared_kv job=%s: empty result, keeping prior value at %s/%s",
+            "publish_shared_kv job=%s: nothing to publish, keeping prior value at %s/%s",
             job.name, ns, key,
         )
         return True
 
     trusted = _publish_is_trusted(conn, task, job)
     value = json.dumps({
-        "text": result_text,
+        "text": body,
         "trusted": trusted,
     })
     try:
         db.shared_kv_set(conn, ns, key, value, task.user_id)
         logger.info(
             "publish_shared_kv job=%s wrote %s/%s (%d bytes, trusted=%s)",
-            job.name, ns, key, len(result_text), trusted,
+            job.name, ns, key, len(body), trusted,
         )
         return True
     except Exception as e:  # noqa: BLE001

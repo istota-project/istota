@@ -53,7 +53,7 @@ A [scheduled job](../automate/schedule-a-job.md) of an admin can put its result 
 publish_shared_kv = "tech-digest"
 ```
 
-Briefings then find it as the shared block `tech-digest`. A script can write it itself, and decide whether each briefing gets a finished text or a list to summarise:
+Briefings then find it as the shared block `tech-digest`. If the job has [`silent_unless_action`](../../reference/files/cron-md.md#quiet-jobs), what follows `ACTION:` is published, and an answer with `NO_ACTION:` leaves the last version in place. A script can write it itself, and decide whether each briefing gets a finished text or a list to summarise:
 
 ```bash
 istota-skill kv set --shared briefing_shared_blocks tech-digest '{"text": "The finished section."}'
