@@ -12,12 +12,12 @@ This guide shows you how to decide when a user asks for a site that programs in 
 
 Every admin gets the notification "A user asks for network access". It names the user and not the site.
 
-1. Choose Review in it, or open Admin > Network access. Each waiting request is a card.
+1. Choose Review in it, or open Admin > Network access. Requests that wait are in the first table.
 2. Read the name of the site from its end. `api.example.com.other.net` belongs to `other.net`.
-3. Read the reason. "Reason, written by" and the bot's name means that the request came from a chat: the user said yes to the site, and the bot wrote the reason. "Reason" alone means that the user typed it in Settings.
-4. Look at the rest of the card. "Stored credential" says whether the user has one for this site, which fits a service that they use. "Denied before" shows earlier refusals of the same site, with their notes.
-5. If you want to say something to the user, write it under Note. They see it with your answer.
-6. Choose Approve or Deny.
+3. Open the row with the arrow in front of it, and read the reason. "Reason, written by" and the bot's name means that the request came from a chat: the user said yes to the site, and the bot wrote the reason. "Reason" alone means that the user typed it in Settings.
+4. Look at the rest. "Stored credential" says whether the user has one for this site, which fits a service that they use. "Denied before" shows earlier refusals of the same site, with their notes.
+5. In the menu of the row, choose Approve or Deny. The dialog shows the same facts again.
+6. If you want to say something to the user, write it under Note. They see it with your answer. Then confirm.
 
 **Deny a site that takes in data from anybody**, such as a file drop, a paste site or a service that shows incoming requests, unless you know why the user needs it. A forge or a storage service has the same weakness, since it also has the accounts of strangers. If you do not know the site or the reason does not explain it, ask the user before you decide.
 

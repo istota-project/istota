@@ -169,8 +169,11 @@ const act = async (name: RegExp, item: string) => {
   await fireEvent.click(await screen.findByRole('button', { name }));
   await fireEvent.click(await screen.findByRole('menuitem', { name: item }));
 };
-const card = async (host: string) =>
-  (await screen.findByRole('heading', { name: host })).closest<HTMLElement>('.ui-card')!;
+/** Opens the dialog behind the menu of a waiting request's row. */
+const decide = async (verdict: string, host: string, name = 'Dave') => {
+  await act(new RegExp(`^Actions for ${host}, ${name}`), verdict);
+  return screen.findByRole('dialog', { name: `${verdict} access` });
+};
 
 afterEach(cleanup);
 beforeEach(() => {
@@ -192,17 +195,23 @@ it('says who wrote the reason, and draws it as text', async () => {
     }),
   );
   render(Page);
-  const chat = await card('api.tasks.example');
+  const table = within(await screen.findByRole('table', { name: 'Waiting requests' }));
+  const opened = async (host: string) => {
+    const row = table.getByRole('row', { name: new RegExp(host) });
+    await fireEvent.click(within(row).getAllByRole('button')[0]);
+    return row.nextElementSibling as HTMLElement;
+  };
+  const chat = await opened('api.tasks.example');
   expect(within(chat).getByText('Reason, written by Istota')).toBeInTheDocument();
   expect(within(chat).getByText('Read <b>tasks</b>')).toBeInTheDocument();
   expect(chat).toHaveTextContent('in a chat');
-  const typed = await card('typed.example');
+  const typed = await opened('typed.example');
   expect(within(typed).getByText('Reason')).toBeInTheDocument();
-  expect(typed).toHaveTextContent('Settings');
-  expect(await card('silent.example')).toHaveTextContent('None given');
+  expect(typed).toHaveTextContent('in Settings');
+  expect(await opened('silent.example')).toHaveTextContent('None given');
 });
 
-it('shows a stored credential and why the site was denied before', async () => {
+it('puts what the decision rests on into the dialog', async () => {
   api.getAdminNetwork.mockResolvedValue(
     view({
       pending: [
@@ -217,34 +226,39 @@ it('shows a stored credential and why the site was denied before', async () => {
     }),
   );
   render(Page);
-  const asked = await card('api.tasks.example');
+  const table = await screen.findByRole('table', { name: 'Waiting requests' });
+  expect(within(table).getAllByText('Denied before')).toHaveLength(1);
+  const asked = await decide('Approve', 'api.tasks.example');
+  expect(asked).toHaveTextContent("Programs in Dave's own chats can then send anything");
+  expect(asked).toHaveTextContent('Read <b>tasks</b>');
   expect(asked).toHaveTextContent('Yes, for this site');
   expect(asked).toHaveTextContent(/Denied before.*by Alice.*Too broad/s);
-  const other = await card('other.example');
+  await fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
+  const other = await decide('Deny', 'other.example');
   expect(other).not.toHaveTextContent('Denied before');
   expect(other).not.toHaveTextContent('Yes, for this site');
+  expect(api.decideNetworkRequest).not.toHaveBeenCalled();
 });
 
 it.each([
   ['Approve', 'approve'],
   ['Deny', 'deny'],
-])('%s sends the note of its own card and reads the list again', async (label, verdict) => {
+])('%s sends the note and reads the list again', async (label, verdict) => {
   api.getAdminNetwork
     .mockResolvedValueOnce(view({ pending: [pending(), pending({ id: 2, host: 'two.example' })] }))
     .mockResolvedValue(view({ pending: [pending()] }));
   render(Page);
-  const asked = await card('two.example');
-  const note = within(asked).getByLabelText(/^Note/);
+  const dialog = await decide(label, 'two.example');
+  const note = within(dialog).getByLabelText(/^Note/);
   expect(note).toHaveAttribute('maxlength', '300');
   await fireEvent.input(note, { target: { value: ' Only for the list ' } });
-  await fireEvent.click(
-    within(asked).getByRole('button', { name: `${label} two.example for Dave` }),
-  );
+  await fireEvent.click(within(dialog).getByRole('button', { name: label }));
   await waitFor(() =>
     expect(api.decideNetworkRequest).toHaveBeenCalledWith(2, verdict, 'Only for the list'),
   );
-  await waitFor(() => expect(screen.queryByRole('heading', { name: 'two.example' })).toBeNull());
-  expect(within(await card('api.tasks.example')).getByLabelText(/^Note/)).toHaveValue('');
+  await waitFor(() => expect(screen.queryByText('two.example')).toBeNull());
+  const next = await decide(label, 'api.tasks.example');
+  expect(within(next).getByLabelText(/^Note/)).toHaveValue('');
   expect(notices.notifyError).not.toHaveBeenCalled();
 });
 
@@ -254,23 +268,23 @@ it('reports a request another admin settled first, and reads the list again', as
   );
   api.getAdminNetwork.mockResolvedValueOnce(view()).mockResolvedValue(view({ pending: [] }));
   render(Page);
-  await fireEvent.click(await screen.findByRole('button', { name: /^Approve api/ }));
+  const dialog = await decide('Approve', 'api.tasks.example');
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
   await waitFor(() =>
     expect(notices.notifyError).toHaveBeenCalledWith('This request is no longer waiting.'),
   );
   expect(await screen.findByText('No requests are waiting.')).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
 
-it('keeps the request and its note when the answer could not be sent', async () => {
+it('keeps the dialog and its note when the answer could not be sent', async () => {
   api.decideNetworkRequest.mockRejectedValue(new Error('Failed to fetch'));
   render(Page);
-  const asked = await card('api.tasks.example');
-  await fireEvent.input(within(asked).getByLabelText(/^Note/), { target: { value: 'Fine' } });
-  const deny = within(asked).getByRole('button', { name: /^Deny/ });
-  await fireEvent.click(deny);
-  await waitFor(() => expect(notices.notifyError).toHaveBeenCalledWith('Failed to fetch'));
-  await waitFor(() => expect(deny).toBeEnabled());
-  expect(within(asked).getByLabelText(/^Note/)).toHaveValue('Fine');
+  const dialog = await decide('Deny', 'api.tasks.example');
+  await fireEvent.input(within(dialog).getByLabelText(/^Note/), { target: { value: 'Fine' } });
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Deny' }));
+  expect(await within(dialog).findByText('Failed to fetch')).toBeInTheDocument();
+  expect(within(dialog).getByLabelText(/^Note/)).toHaveValue('Fine');
   expect(api.getAdminNetwork).toHaveBeenCalledTimes(1);
 });
 
@@ -332,7 +346,7 @@ it('offers to load again after a failed load', async () => {
   render(Page);
   expect(await screen.findByText(/^Could not load/)).toBeInTheDocument();
   await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  expect(await card('api.tasks.example')).toBeInTheDocument();
+  expect(await screen.findByRole('table', { name: 'Waiting requests' })).toBeInTheDocument();
   expect(screen.queryByRole('note')).toBeNull();
 });
 
@@ -353,7 +367,7 @@ describe('traffic', () => {
     api.getAdminTraffic.mockResolvedValue(traffic());
     render(Page);
     expect(await screen.findByText('Could not load the traffic.')).toBeInTheDocument();
-    expect(await card('api.tasks.example')).toBeInTheDocument();
+    expect(await screen.findByRole('table', { name: 'Waiting requests' })).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await destinations()).toHaveTextContent('drop.example');
   });
