@@ -465,6 +465,7 @@ A `group_briefing_research` task uses the reserved `__briefings__` identity and 
 - **A new sender** is a key in `paths.PATHS` with a witness in `tests/test_outbound_paths.py`, or an entry in that test's table with the reason it needs none. The page draws `PATHS` and `NOT_COVERED` word for word, so write both for an admin.
 - **Byte columns are NULL where a path cannot count**, never 0.
 - **A finding raised tells the admins** (`notifications/resolvers/traffic_finding.py`, `[traffic] notify`), in the finding's transaction and never with a destination. Raised is a new one or a hit on a `real` one, which goes back to `open` and keeps `closed_by`, `closed_at` and `reason`: an open finding with a `closed_at` is what says "again", so a writer that opens one by hand clears the three. Code that closes or deletes a finding calls `traffic_finding.close`.
+- **A rule that hits keeps the run's transcript** (`outbound/evidence.py`, `.claude/rules/maintenance.md`), copied after the transaction to `{db_path.parent}/traffic-evidence/<user>/`. It holds the prompt and all the task read, so the directory has the session logs' boundary: bound at no path, in no `native_fs_roots` root, and behind the database mask. Code that gives up a task early gives up its copies too.
 
 ## The isolated browser profile
 

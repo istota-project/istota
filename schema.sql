@@ -2509,6 +2509,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_traffic_findings_live
     ON traffic_findings (rule, user_id, path, destination) WHERE state != 'expected';
 CREATE INDEX IF NOT EXISTS idx_traffic_findings_dest ON traffic_findings (user_id, destination);
 
+-- Copies of transcripts that a finding keeps, for as long as it keeps the task
+-- (`outbound/evidence.py`). The files are in `traffic-evidence/<user>/` beside the
+-- database, and no backup holds them.
+CREATE TABLE IF NOT EXISTS traffic_evidence (
+    id INTEGER PRIMARY KEY,
+    task_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    format TEXT NOT NULL,              -- native | claude_code
+    source TEXT NOT NULL,              -- the name of the file it was copied from
+    file TEXT NOT NULL,                -- its name under traffic-evidence/<user>/
+    bytes INTEGER NOT NULL,
+    left_out INTEGER NOT NULL DEFAULT 0, -- bytes cut from the middle
+    created_at TEXT NOT NULL,          -- ISO-Z
+    UNIQUE (task_id, source)
+);
+
 -- The notification inbox: what is currently waiting on a user.
 --
 -- Distinct from `src/istota/notifications/delivery.py`, which is *delivery*. This table

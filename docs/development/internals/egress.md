@@ -181,6 +181,7 @@ The senders keep their own transport, since a proxy for all of it would see a ho
 | `url_checks.py` | The checks on URLs and typed text. They only count |
 | `rules.py` | The rules that turn rows into findings |
 | `store.py` | The two tables: write, close, open a problem again, prune |
+| `evidence.py` | The transcripts that findings keep: copy, size limits, delete |
 | `report.py` | What the admin page reads, grouped in SQL |
 | `paths.py` | The paths, what each can count, and what is not covered. The page is drawn from it |
 | `lookups.py` | The audit hook that asks for skill commands |
@@ -203,6 +204,13 @@ Where each path asks:
 The checkpoint keeps everything in memory and writes once, in `close()`, after the proxies have stopped. A daemon that is killed loses the rows of the attempts that were running. **No log line names a destination**, because a host name can carry data by itself.
 
 **Telling the admins.** `store.add_hit` returns what it raised: a new finding, or one closed as real that it opened again. `Checkpoint._find` hands those to `notifications/resolvers/traffic_finding.tell` in the same transaction, which writes the rows and leaves the pushes to the daemon, since `for_finished_task` also runs in the web process. An open finding with a `closed_at` is a problem that happened again; a manual reopen clears the field. Whatever closes or deletes a finding has to call `traffic_finding.close`, because the badge counts rows without asking a resolver. A notification that fails costs the notification alone.
+
+**Keeping the transcript.** When a rule hit, `Checkpoint.close` calls `evidence.keep` after the transaction. By then the brain has returned, so its files are complete:
+
+- **native:** the session logs of the attempt, byte for byte.
+- **claude_code:** the CLI's JSONL files in the task's harness directory, opened through `sandbox.confined`. Only the lines of the conversation are copied, without image data. The CLI also writes lines about the account and its requests.
+
+`for_finished_task` has no attempt of its own, so it takes the newest one that left any. Where something is left out, the copy has a line of the type `traffic_evidence`, with the `event` `cut` or `unreadable` and the number of bytes. Each copy is a row in `traffic_evidence` and a file in `traffic-evidence/<user>/` beside the database. `store.kept_tasks` decides how long both stay. `evidence.drop_unkept` runs in every clean-up, and the callers that do not wait for it are the route that closes a finding as expected, the deletion of an incognito room and the removal of a user.
 
 `tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. A policy that refuses is tested on every path, though nothing refuses yet.
 

@@ -34,7 +34,7 @@ The conversation does not go away with time. Delete the room when you are done w
 
 It is refused while a task runs there, or a question waits for your answer.
 
-This removes the conversation, the room's notes, the files you attached, its tasks with their logs and transcripts, and the mails it held. **It cannot be undone.** These stay:
+This removes the conversation, the room's notes, the files you attached, its tasks with their logs and transcripts, also the transcripts that were kept for [a finding](../../reference/sandbox.md#findings), and the mails it held. **It cannot be undone.** These stay:
 
 - what a tool made or sent, and anything you saved with `!export`
 - some files you attached on version 0.58.0 or earlier, in `inbox/web-chat` in My files: ones you did not send, voice notes, files of a message you had deleted, and files another room uses too

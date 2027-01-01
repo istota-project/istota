@@ -11389,12 +11389,14 @@ def _incognito_room_residue(conn, reg, tokens: list[str]) -> _RoomResidue | None
 def _wipe_incognito_room(username: str, token: str, residue: _RoomResidue) -> None:
     """What deleting an incognito room removes beyond the rows and `Channels/<token>`:
     held drafts, inbox rows, the sent-mail ledger's rows for its
-    tasks, session transcripts, its tasks' prompt files and the files uploaded in it.
+    tasks, session transcripts and the copies a traffic finding kept of them, its
+    tasks' prompt files and the files uploaded in it.
 
     Best-effort after the commit, like the `CHANNEL.md` removal. A failure is
     logged by kind, and never with a path, which can carry an upload's name.
     """
     from istota import db
+    from istota.outbound import evidence
 
     try:
         with db.get_db(_config.db_path) as conn:
@@ -11403,6 +11405,10 @@ def _wipe_incognito_room(username: str, token: str, residue: _RoomResidue) -> No
             conn.execute("DELETE FROM sent_emails WHERE conversation_token = ?", (token,))
     except Exception as exc:
         logger.warning("incognito room delete: rows not removed: %s", type(exc).__name__)
+    try:
+        evidence.drop_unkept(_config, residue.task_ids)
+    except Exception as exc:
+        logger.warning("incognito room delete: evidence not removed: %s", type(exc).__name__)
     _wipe_incognito_logs(username, residue)
     _wipe_incognito_task_dirs(username, residue)
     _wipe_incognito_uploads(username, residue)

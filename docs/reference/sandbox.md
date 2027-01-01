@@ -344,6 +344,14 @@ Each admin gets a [notification](notifications.md#sources) for a new finding, an
 
 **The tasks that a finding lists are kept for its review**, the newest 20, whole and with their steps. A finished task is otherwise deleted after `task_retention_days`. One that is listed by a finding that is open or marked as a problem stays until `traffic_retention_days` after it ended, 90 by default. Once no such finding lists it, because the last one was marked as expected, it goes at the next clean-up. Deleting the chat deletes its tasks as always. A task that is kept longer than usual is not read back into later conversations.
 
+**The transcript of the run is kept with the task**, since it holds the page or mail that caused the send. It is copied when the run ends, into the directory of the database, where no task can read it. It goes when the task is given up: at once when the last finding is marked as expected, when an incognito room is deleted or when the user is removed, and otherwise at the next clean-up. Opening a finding again does not bring it back.
+
+| | |
+|---|---|
+| Size | 32 MB for one transcript. Of a longer one the first 8 MB and the end are kept. 1 GB for all. When that is full no more are kept, and none is deleted to make room |
+| No transcript | The run's own files were gone before the finding was made, as with a mail sent long after the task, or [session logs](configuration/models-and-brain.md#brainnativesession_log) are off. Command jobs have none |
+| Backups | They hold the record and the findings, and no transcript |
+
 ### Checks on addresses
 
 They run on addresses that the model wrote, and on text it types into a page. Many URLs to one site also counts the addresses that the task was given.

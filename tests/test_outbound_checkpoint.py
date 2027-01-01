@@ -267,8 +267,11 @@ class TestTheRows:
                 store.write(conn, task, [store.Row(
                     "shell", f"{user}.example", first_seen="t", last_seen="t")])
                 _finding(conn, user, "open", SITE, "t")
+                conn.execute(
+                    "INSERT INTO traffic_evidence (task_id, user_id, attempt, format, source, file, "
+                    "bytes, created_at) VALUES (1, ?, 1, 'native', ?, 'f', 1, 't')", (user, user))
             store.delete_for_user(conn, USER)
-            for table in ("task_traffic", "traffic_findings"):
+            for table in ("task_traffic", "traffic_findings", "traffic_evidence"):
                 assert [r[0] for r in conn.execute(f"SELECT user_id FROM {table}")] == ["bob"]
 
 
@@ -634,3 +637,26 @@ class TestTheRuntime:
         assert checkpoint.ask(Outgoing("shell", SITE)) == Verdict(True)
         checkpoint.close()
         assert len(_rows(config)) == 1
+
+
+@pytest.mark.parametrize("broken", ["istota.outbound.evidence.keep", "istota.outbound.evidence.root"])
+def test_evidence_that_cannot_be_kept_costs_nothing_else(config, task, monkeypatch, caplog, broken):
+    from istota.session.session_log import (
+        SessionLogIdentity, SessionLogPolicy, SessionLogWriter, resolve_session_log_dir,
+    )
+
+    log = SessionLogWriter(
+        resolve_session_log_dir(config.db_path), SessionLogIdentity(task.id, 1, USER), SessionLogPolicy())
+    log.open()
+    log.close()
+    monkeypatch.setattr(broken, _broken)
+    checkpoint = Checkpoint(config, task)
+    checkpoint.ask(Outgoing("shell", SITE))
+    checkpoint.done("shell", SITE, bytes_sent=9000)
+    checkpoint.close()
+    assert len(_rows(config)) == 1
+    with db.get_db(config.db_path) as conn:
+        assert [finding.destination for finding in store.list_findings(conn)] == [SITE]
+        assert conn.execute("SELECT COUNT(*) FROM traffic_evidence").fetchone()[0] == 0
+    [message] = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert f"task={task.id}" in message and SITE not in message

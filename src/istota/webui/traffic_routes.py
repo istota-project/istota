@@ -21,7 +21,7 @@ from istota import db
 from istota.groups.policy import user_label
 from istota.lib.visible_text import visible_line
 from istota.notifications.resolvers import traffic_finding
-from istota.outbound import report, store
+from istota.outbound import evidence, report, store
 from istota.outbound.paths import PATHS
 from istota.webui.router_stubs import require_auth, verify_origin
 from istota.webui.settings_http import (
@@ -144,11 +144,16 @@ async def admin_traffic_finding(
         decision = store.set_state(conn, parsed, state, admin=admin["username"], reason=reason)
         if decision.done and state != store.OPEN:
             traffic_finding.close(conn, parsed, by="web")
-        return decision
+        gone = []
+        if decision.done and state == store.EXPECTED and decision.finding is not None:
+            gone = evidence.drop_rows(conn, config, decision.finding.task_ids)
+        return decision, gone
 
-    decision = await _in_db(config, work)
-    if isinstance(decision, JSONResponse):
-        return decision
+    answered = await _in_db(config, work)
+    if isinstance(answered, JSONResponse):
+        return answered
+    decision, gone = answered
+    await asyncio.to_thread(evidence.remove_files, config, gone)
     if decision.finding is None:
         return not_found()
     view = _finding(config, decision.finding)

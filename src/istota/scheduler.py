@@ -110,6 +110,7 @@ from istota import confirmations, db
 from istota.mail import aliases as mail_aliases, job_posture, sender_flags, thread_grants
 from istota.mail.support import sender_claims_to_be_user
 from istota.notifications.keepers import is_kept
+from istota.outbound import evidence as outbound_evidence
 from istota.outbound import store as outbound_store
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
@@ -10731,6 +10732,11 @@ def run_cleanup_checks(config: Config) -> None:
             logger.info(f"Pruned {traffic_rows} outbound traffic row(s)")
     except Exception as e:
         logger.warning(f"Outbound traffic prune skipped: {e}")
+    # After the prune and step 4, which decide what is still kept.
+    try:
+        outbound_evidence.drop_unkept(config)
+    except Exception as e:
+        logger.warning("traffic_evidence_cleanup_failed: %s", type(e).__name__)
 
     # 4e. The two notification-inbox sweeps, in a transaction of their own and
     # for the same reason 4c is: the block above is one long write transaction,

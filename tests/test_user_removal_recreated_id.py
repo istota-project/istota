@@ -13,6 +13,7 @@ from istota import db, user_profiles
 from istota.config import EmailConfig, UserConfig
 from istota.mail import aliases
 from istota.maintenance import removal_archive
+from istota.outbound import evidence
 from istota.relay import relays
 from istota.wallet import purchases
 
@@ -489,5 +490,43 @@ def test_a_running_tasks_temp_directory_waits_for_the_rerun(config):
     assert path.exists()
     with db.get_db(config.db_path) as conn:
         conn.execute("UPDATE tasks SET status = 'cancelled' WHERE id = ?", (task,))
+    _remove(config)
+    assert not path.exists()
+
+
+# --- the transcripts a traffic finding kept --------------------------------------
+
+
+def _evidence(config, user):
+    path = evidence.root(config) / user / "task-1-1-1.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n")
+    with db.get_db(config.db_path) as conn:
+        conn.execute(
+            "INSERT INTO traffic_evidence (task_id, user_id, attempt, format, source, file, bytes, "
+            "created_at) VALUES (1, ?, 1, 'native', ?, ?, 3, 't')", (user, user, path.name))
+    return path
+
+
+def test_kept_transcripts_are_deleted_and_not_archived(config):
+    alices, bobs = _evidence(config, "alice"), _evidence(config, "bob")
+    report = _remove(config)
+    assert not alices.parent.exists() and bobs.exists()
+    assert any("transcripts" in line for line in report.deleted)
+    assert not [path for path in report.archive.rglob("*") if path.name == alices.name]
+    with db.get_db(config.db_path) as conn:
+        assert [row["user_id"] for row in _rows(conn, "SELECT user_id FROM traffic_evidence")] == ["bob"]
+
+
+def test_kept_transcripts_that_cannot_be_deleted_are_named(config, monkeypatch):
+    path = _evidence(config, "alice")
+
+    def refuse(_config, _user_id):
+        raise PermissionError(13, "no")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(evidence, "delete_user", refuse)
+        report = removal_archive.remove_user(config, "alice")
+    assert report.complete is False and any("transcripts" in line for line in report.problems)
     _remove(config)
     assert not path.exists()

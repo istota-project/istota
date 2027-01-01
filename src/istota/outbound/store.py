@@ -364,12 +364,13 @@ def prune(conn: sqlite3.Connection, retention_days: int) -> int:
 
 def delete_for_user(conn: sqlite3.Connection, user_id: str) -> None:
     """A removed user's rows and the findings about them, on the caller's transaction.
-    The admins' notifications go first, since nothing would close them afterwards."""
+    The admins' notifications go first, since nothing would close them afterwards. The
+    files behind `traffic_evidence` are `evidence.delete_user`'s."""
     from istota.notifications.resolvers import traffic_finding
 
     for [finding_id] in conn.execute(
         "SELECT id FROM traffic_findings WHERE user_id = ?", (user_id,),
     ).fetchall():
         traffic_finding.close(conn, finding_id, by="system")
-    conn.execute("DELETE FROM task_traffic WHERE user_id = ?", (user_id,))
-    conn.execute("DELETE FROM traffic_findings WHERE user_id = ?", (user_id,))
+    for table in ("task_traffic", "traffic_findings", "traffic_evidence"):
+        conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))

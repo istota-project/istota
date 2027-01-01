@@ -71,7 +71,7 @@ Programs in the sandbox can reach only a short list of hosts, such as the packag
 
 Some scheduled checks can run a shell or fetch from the daemon's own network. Only admins may set them up, because anyone who can edit that file, the bot included, would otherwise have that reach.
 
-**Admins can see where tasks connect and whom they write to**, for every user, incognito rooms included. Istota [records](../reference/sandbox.md#the-record-of-traffic) the host or the mail address, the amount and the task, and no contents. It keeps them for 90 days unless you change that. Admins are notified when something looks odd. The task behind it, with what was asked and answered, is then kept for 90 days too and not for 7, unless an admin marks the finding as expected or the chat is deleted. That finds a leak afterwards, and stops none.
+**Admins can see where tasks connect and whom they write to**, for every user, incognito rooms included. Istota [records](../reference/sandbox.md#the-record-of-traffic) the host or the mail address, the amount and the task, and no contents. It keeps them for 90 days unless you change that. Admins are notified when something looks odd. The task behind it, with what was asked and answered and a transcript of the run, is then kept for 90 days too and not for 7, unless an admin marks the finding as expected or the chat is deleted. That finds a leak afterwards, and stops none.
 
 ### The daemon and the web service
 

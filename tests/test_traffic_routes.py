@@ -330,6 +330,31 @@ class TestTheFindings:
         await _set(carol, finding_id, "open")
         assert told() == expected, "an admin who opens one again needs no notification of it"
 
+    async def test_marking_as_expected_deletes_the_transcript_unless_another_keeps_it(
+        self, carol, config, find,  # noqa: F811
+    ):
+        from istota.outbound import evidence
+
+        folder = evidence.root(config) / "alice"
+        folder.mkdir(parents=True)
+        with db.get_db(config.db_path) as conn:
+            conn.execute("INSERT INTO tasks (id, prompt, user_id, source_type, status) "
+                         "VALUES (7, 'p', 'alice', 'web', 'completed')")
+            conn.execute(
+                "INSERT INTO traffic_evidence (task_id, user_id, attempt, format, source, file, "
+                "bytes, created_at) VALUES (7, 'alice', 1, 'native', 's', 'task-7-1-1.jsonl', 3, 't')")
+        copy = folder / "task-7-1-1.jsonl"
+        copy.write_text("{}\n")
+        first, second = find(), find("other.example")
+        for finding_id, state, there in (
+            (first, "expected", True), (second, "real", True), (second, "open", True),
+            (second, "expected", False),
+        ):
+            assert (await _set(carol, finding_id, state)).status_code == 200
+            assert copy.exists() is there, state
+        with db.get_db(config.db_path) as conn:
+            assert evidence.copies(conn) == []
+
     async def test_one_that_happened_again_says_who_closed_it(self, carol, find):  # noqa: F811
         finding_id = find(state="real", reason="Not ours")
         find()
