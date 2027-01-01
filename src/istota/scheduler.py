@@ -172,6 +172,7 @@ from .executor import (
     sandbox_cache_is_derived,
     without_transcript_notes,
 )
+from .session.result import NO_OUTPUT, is_blank_result
 from .async_runtime import reset_async_runtime, run_coro
 from .nextcloud import avatars as nc_avatars
 from .nextcloud._http import nc_configured
@@ -3425,7 +3426,7 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
         # also call sys.exit(1) on the error envelope).
         if err_msg:
             return SkillRun(False, err_msg, 0, stdout)
-        return SkillRun(True, stdout.strip() or "(no output)", 0, stdout)
+        return SkillRun(True, stdout.strip() or NO_OUTPUT, 0, stdout)
 
     # A non-zero exit is the *normal* way that same envelope arrives, and the
     # envelope is on stdout. Reading stderr alone recorded "Exit code 1" and
@@ -3485,7 +3486,7 @@ def _execute_command_task(
 
     stdout = proc.stdout or ""
     if proc.returncode == 0:
-        result = stdout.strip() or "(no output)"
+        result = stdout.strip() or NO_OUTPUT
         # Module-skill subprocesses (feeds, money, …) catch their own errors
         # and print `{"status":"error","error":"…"}` to stdout while exiting 0,
         # which would otherwise look like a successful run. Treat that envelope
@@ -4946,6 +4947,7 @@ def _process_one_task(
     # room is not the one the canonical row went to. See `_talk_result_mirror_body`.
     post_talk_mirror_body = None
     post_email = False
+    command_job_name = None
     is_failure_notify = False
     # A user-facing notice for a task whose plan has no room leg to carry one
     # (ISSUE-255). Buffered rather than sent inline for the reason every other
@@ -5859,6 +5861,9 @@ def _process_one_task(
                 # Track scheduled job success
                 if task.scheduled_job_id:
                     job = db.get_scheduled_job(conn, task.scheduled_job_id)
+                    if job and job.command:
+                        # Read here: a `once` job's row is gone when the mail goes out.
+                        command_job_name = " ".join(job.name.split())
                     # The message this task answered is done, so its precheck
                     # moves past it. A failed task leaves it to be reported again.
                     if task.trigger_cursor is not None:
@@ -6567,6 +6572,15 @@ def _process_one_task(
                 db.upsert_talk_messages(conn, talk_token, [cache_msg])
         except Exception as e:
             logger.warning("Failed to cache result message for task %d: %s", task_id, e)
+    job_has_other_legs = any(d.surface != "email" for d in plan)
+    if post_email and task.source_type == "scheduled" and job_has_other_legs:
+        from .transport.email.outbound import job_mail_obstacle
+        obstacle = job_mail_obstacle(config, task)
+        if obstacle:
+            # Another place has the answer, so the run did not fail (ISSUE-1646).
+            post_email = False
+            with db.get_db(config.db_path) as conn:
+                db.log_task(conn, task_id, "warn", f"The answer was not mailed: {obstacle}")
     if post_email:
         email_subject = None
         if task.source_type == "briefing":
@@ -6575,6 +6589,14 @@ def _process_one_task(
             email_subject = briefing_title or briefing_title_for_task(config, task)
         else:
             email_result = answer_text
+            if command_job_name:
+                email_subject = f"[{config.bot_name}] {command_job_name}"
+        # A job with no other leg. Read before the send, which drops the
+        # composed mail whether it goes out or not.
+        undelivered_job_mail = None
+        if task.source_type == "scheduled" and not job_has_other_legs:
+            from .transport.email.outbound import composed_email_body
+            undelivered_job_mail = composed_email_body(config, task, email_result)
         email_ok = asyncio.run(post_result_to_email(
             config, task, email_result, subject=email_subject,
             briefing_document=briefing_document,
@@ -6603,6 +6625,13 @@ def _process_one_task(
                     f"{email_transcript_body(email_result)}"
                 )
                 failure_alert_title = f"Could not send the email reply — task #{task.id}"
+                failure_alert_push = task_alert_source.undelivered_push(failure_alert_title)
+            elif undelivered_job_mail is not None:
+                failure_alert = (
+                    "The answer is below so it is not lost:\n\n"
+                    f"{undelivered_job_mail}"
+                )
+                failure_alert_title = f"Could not mail a scheduled job's answer — task #{task.id}"
                 failure_alert_push = task_alert_source.undelivered_push(failure_alert_title)
     if (success and task.source_type == "email" and not is_confirmation_request):
         if task.guest_participant_id is not None:
@@ -7834,20 +7863,23 @@ def _publish_result_to_shared_kv(
     conn, config: Config, task, job, result_text: str,
     *, notifications: list[RaiseResult | None] | None = None,
 ) -> bool:
-    """Publish a completed job's result text into ``shared_kv`` (gated).
+    """Publish what a completed job has to say into ``shared_kv`` (gated).
+
+    A quiet job's answer goes without its marker, and `NO_ACTION:` publishes
+    nothing (ISSUE-1647).
 
     A post-success gated write in the ``_process_deferred_*`` genre — NOT an
     ``output_target`` surface (a publish job's own delivery is orthogonal). The
     identity is always the task's ``user_id`` (never anything from job payload).
 
     Returns ``True`` when the publish succeeded or was cleanly skipped
-    (empty-result → keep last-known-good), ``False`` when it failed and recorded
+    (nothing to say → keep last-known-good), ``False`` when it failed and recorded
     a job failure — the caller then withholds the success reset so the failure
     survives (observability + de-admin auto-disable).
 
     * Unauthorized (``not is_shared_kv_writer``) → **fail loud**: ERROR log,
       operator alert, job-failure increment → ``False``.
-    * Empty/whitespace result → skip (preserve last-known-good), INFO → ``True``.
+    * Nothing to say → skip (preserve last-known-good), INFO → ``True``.
     * Never raises out of ``process_one_task``.
     """
     from istota.briefings.sources.kv import parse_shared_kv_target
@@ -7887,23 +7919,24 @@ def _publish_result_to_shared_kv(
             logger.error("publish_shared_kv alert failed: %s", e)
         return False
 
-    if not (result_text or "").strip():
+    body = db.scheduled_assistant_body(task.heartbeat_silent, result_text or "")
+    if body is None or is_blank_result(body):
         logger.info(
-            "publish_shared_kv job=%s: empty result, keeping prior value at %s/%s",
+            "publish_shared_kv job=%s: nothing to publish, keeping prior value at %s/%s",
             job.name, ns, key,
         )
         return True
 
     trusted = _publish_is_trusted(conn, task, job)
     value = json.dumps({
-        "text": result_text,
+        "text": body,
         "trusted": trusted,
     })
     try:
         db.shared_kv_set(conn, ns, key, value, task.user_id)
         logger.info(
             "publish_shared_kv job=%s wrote %s/%s (%d bytes, trusted=%s)",
-            job.name, ns, key, len(result_text), trusted,
+            job.name, ns, key, len(body), trusted,
         )
         return True
     except Exception as e:  # noqa: BLE001

@@ -115,9 +115,12 @@ default `general` room, **not** the job's `room` field), bare `"talk"` (the
 Talk side of the room named by `room`; without one the result arrives nowhere),
 `"none"`, and a comma-separated list of any of these.
 
-With `"email"`, only a job with `silent_unless_action` has its answer mailed as
-it is. For any other job, write in the prompt that the result is to be mailed to
-the user, or nothing arrives. The output of a `command` job is not mailed.
+With `"email"`, the answer itself is mailed to the user, and so is what a
+`command` job printed. Write the prompt for the answer and do not have it send
+the user a mail too. A run that has already mailed the user from the bot's own
+address sends no second one, but a send through `--account`, or with the user in
+`--bcc`, is not recognised, so the user would get both. Mail the job sends to
+somebody else does not count.
 
 `room:<token>` also works, and means "this room, whichever surfaces it is on at
 the time the job runs". The token must be the room's **canonical** one, the
@@ -141,7 +144,7 @@ posts only in the Talk side of its `room`.
 
 Content that is identical for everyone (a world-news digest, a markets snapshot, a curated roundup) should be generated **once** and read by every user's briefing, instead of each user's briefing fetching and summarizing it separately. A scheduled job does the generation; `publish_shared_kv` writes its result where briefings pick it up.
 
-Set `publish_shared_kv` to a shared-content key. A bare key (e.g. `world-headlines`) targets the `briefing_shared_blocks` namespace, so a briefing's **Shared block** source reading that name gets this job's output. Use `<namespace>/<key>` for any other namespace. On each successful run the job's result text is stored; an empty result is skipped (the previous value is kept). A user then adds a `shared_block` (or `kv`) source pointing at the same name to any briefing block.
+Set `publish_shared_kv` to a shared-content key. A bare key (e.g. `world-headlines`) targets the `briefing_shared_blocks` namespace, so a briefing's **Shared block** source reading that name gets this job's output. Use `<namespace>/<key>` for any other namespace. On each successful run the job's result text is stored; an empty result is skipped (the previous value is kept). With `silent_unless_action = true`, what follows `ACTION:` is stored, and an answer with `NO_ACTION:` keeps the previous value. A user then adds a `shared_block` (or `kv`) source pointing at the same name to any briefing block.
 
 This is the path for a **rich, agentic** shared block: unlike the built-in shared-block generator (which is tool-less), a scheduled `prompt` job runs with the full sandbox and tools, so it can browse, follow into individual articles, verify, and link them, then publish the digest for everyone.
 

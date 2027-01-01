@@ -13,7 +13,7 @@ A user's scheduled jobs, in their folder at `Users/<user>/<bot>/config/CRON.md`.
 [[jobs]]
 name = "daily-check"
 cron = "0 9 * * *"
-prompt = "Look at my calendar for today and send me a mail with what is coming up"
+prompt = "Look at my calendar for today and tell me what is coming up"
 target = "email"
 
 [[jobs]]
@@ -181,7 +181,7 @@ It runs in the job's sandbox with the job's access. Its own output is posted now
 | `room:<token>` | That room, wherever it is open at the time |
 | `web` | The user's [default room](../delivery-routing.md#the-default-room), and not the job's `room` |
 | `talk` | The Talk side of `room`. Without a `room`, or with one that is only in web chat, it arrives nowhere |
-| `email` | The user's own address. Only a [quiet job](#quiet-jobs) has its answer mailed as it is. Any other job has to write the mail itself, so the prompt must ask for one, and a command's output is not mailed |
+| `email` | The first address in the user's profile. [More](#by-mail) |
 | `ntfy`, `sms`, `whatsapp` | The user's own topic or phone. `sms` and `whatsapp` are left out where the channel is off, and no job posts in a WhatsApp group |
 | `both`, `all` | `talk` and `email`; `talk`, `email` and `ntfy` |
 
@@ -190,6 +190,15 @@ Several are separated with commas. The bot can list a user's rooms with their to
 `room` is always the room's own token, never its Talk token. When `target` names the same room, the result shows as an answer in it. When it names another, it shows as a separate note there. A job does not post into a shared room other than its own `room`.
 
 In a shared room the bot knows of a job only the answer the room was given. One that went elsewhere, or that a quiet job kept back, does not come up there. In a room of your own the bot can refer to the job's last results when you ask.
+
+### By mail
+
+With `email` in `target`, the answer is mailed as it is, and so is what a command printed. The prompt does not have to ask for a mail. The subject is the beginning of the prompt, or the job's name for a command.
+
+- When the job has already mailed the user from the bot's own address, its answer is not mailed as well. Mail to somebody else does not count, and neither does one with the user in Bcc or one sent through an account that the user connected.
+- A run that failed mails nothing, and neither does one that has nothing to say, such as a command that printed nothing.
+- When the user has no address in their profile, or email is off, the mail is left out if `target` has another place too. The job's task log says so.
+- When `email` is the only place and the mail cannot be sent, the run counts as failed and the answer is under the bell.
 
 ### Quiet jobs
 
@@ -204,7 +213,6 @@ With `silent_unless_action = true`:
 The prompt has to tell the bot about the markers. What is posted goes to every place that `target` names, and never with the marker.
 
 - Without a `target`, it goes to the Talk side of `room`. With `target = "none"`, or without a `target` in a room that is not in Talk, it goes nowhere, and the job's task log says so.
-- With `email`, the answer itself is mailed to the user, unless the job already sent them a mail from the bot's own address.
 - When Talk is one of the places and ntfy is not, an answer that ends on a question such as "Should I proceed?" waits for a yes or no, as it does for any job that posts in Talk. The job does not run again until the question is answered or expires.
 
 ## Network access
@@ -267,7 +275,7 @@ Under "Ask me, except for people I trust and threads I'm part of", the job's fir
 
 ## Publishing a result
 
-With `publish_shared_kv`, a run that worked puts its result where the [shared block](../briefings.md) of any user's briefing can read it. A name alone goes to the namespace `briefing_shared_blocks`. An empty result is skipped, and the last one stays. When the result cannot be published, the run counts as failed. Only an admin's job can publish. No approval is asked, also for a limited job, although its answer can contain what it read in the admin's files and memory.
+With `publish_shared_kv`, a run that worked puts its result where the [shared block](../briefings.md) of any user's briefing can read it. A name alone goes to the namespace `briefing_shared_blocks`. From a [quiet job](#quiet-jobs), that is the answer without the marker. Nothing is published, and the last result stays, when a quiet job answers `NO_ACTION:`, when the result is empty and when a command printed nothing. When the result cannot be published, the run counts as failed. Only an admin's job can publish. No approval is asked, also for a limited job, although its answer can contain what it read in the admin's files and memory.
 
 ## Brain, provider and model
 

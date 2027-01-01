@@ -82,6 +82,7 @@ def _run_job(config, room, target, *, source="scheduled", silent=False, answer=A
             conversation_token=room, output_target=target, heartbeat_silent=silent,
         )
     with patch("istota.scheduler.execute_task", return_value=(True, answer, ACTIONS, None)), \
+         patch("istota.scheduler.post_result_to_email", return_value=True), \
          patch("istota.scheduler.run_coro",
                side_effect=lambda coro, *a, **k: (coro.close(), 42)[1]):
         process_one_task(config)
