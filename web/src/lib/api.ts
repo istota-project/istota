@@ -1165,6 +1165,8 @@ export interface AdminUser {
   is_admin: boolean;
   state: 'nextcloud_only' | 'passwordless' | 'password_set';
   identity: { email: string; disabled: boolean; last_login_at: string | null } | null;
+  /** Who an account nobody reads answers to; `problem` says why nobody is there. */
+  delegated?: { label: string; problem: string } | null;
 }
 
 export interface AdminUsers {

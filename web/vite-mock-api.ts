@@ -10,6 +10,7 @@ import type {
   AdminUserDetail,
   AdminUserProfile,
   AnswersToChoices,
+  AdminUser,
   AdminUsers,
 } from './src/lib/api';
 import { createHash } from 'node:crypto';
@@ -8972,6 +8973,19 @@ function mockAnswersToChoices(userId: string): AnswersToChoices {
     })),
   };
 }
+/** `keepers.delegations` for one row of the list. */
+function mockDelegated(userId: string): AdminUser['delegated'] {
+  const stored = (mockAdminUserProfiles[userId] ?? MOCK_ANSWERS_TO[userId])?.answers_to;
+  if (!stored) return null;
+  const [kind, id] = stored.split(':');
+  const { users, groups } = mockAnswersToChoices(userId);
+  const holder =
+    kind === 'user' ? users.find((u) => u.user_id === id) : groups.find((g) => g.group_id === id);
+  return {
+    label: holder?.display_name ?? id,
+    problem: holder ? '' : `${kind} ${id}, ${kind === 'user' ? 'who' : 'which'} does not exist`,
+  };
+}
 /** The refusals a page can still reach: its choices went stale. */
 function mockAnswersToRefusal(userId: string, patch: Record<string, unknown>) {
   const stored = mockAdminUserProfiles[userId];
@@ -9159,7 +9173,11 @@ const adminUserDetailHandler: MockHandler = ({ url, method, body }) => {
 
 const adminUsersHandler: MockHandler = ({ url, method, body }) => {
   if (url === '/istota/api/admin/users') {
-    if (method === 'GET') return mockAdminUsers;
+    if (method === 'GET')
+      return {
+        ...mockAdminUsers,
+        users: mockAdminUsers.users.map((u) => ({ ...u, delegated: mockDelegated(u.user_id) })),
+      };
     if (method !== 'POST') return undefined;
     const userId = String(body?.user_id ?? '').trim();
     const email = String(body?.email ?? '')

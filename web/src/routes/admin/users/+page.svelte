@@ -238,7 +238,18 @@
 
 {#snippet cell(user: AdminUser, col: DataTableColumn<AdminUser>)}
   {#if col.key === 'user'}
-    <UserCell userId={user.user_id} displayName={user.display_name} isAdmin={user.is_admin} />
+    <UserCell userId={user.user_id} displayName={user.display_name} isAdmin={user.is_admin}>
+      {#snippet badges()}
+        {#if user.delegated?.problem}
+          <Badge size="sm" variant="warn" title="Answers to {user.delegated.problem}"
+            >Unattended</Badge
+          >
+        {:else if user.delegated}
+          <Badge size="sm" variant="info" title="Answers to {user.delegated.label}">Delegated</Badge
+          >
+        {/if}
+      {/snippet}
+    </UserCell>
     <p class="caption sign-in">
       {#if user.identity}{user.identity.email} ·{/if}
       {stateOf(user)}

@@ -109,6 +109,32 @@ it('shows the three states and offers the editor and sign-out on a Nextcloud-onl
   ]);
 });
 
+it('marks an account that answers to somebody else, and one with nobody left', async () => {
+  api.getAdminUsers.mockResolvedValue({
+    users: [
+      rows[0],
+      { ...rows[1], delegated: { label: 'Team', problem: '' } },
+      {
+        ...rows[1],
+        user_id: 'desk',
+        display_name: 'Desk',
+        delegated: { label: 'old', problem: 'group old, which is archived' },
+      },
+    ],
+    orphans: [],
+    email_enabled: true,
+  });
+  render(Page);
+  expect(await screen.findByText('Delegated')).toHaveAttribute('title', 'Answers to Team');
+  expect(screen.getByText('Unattended')).toHaveAttribute(
+    'title',
+    'Answers to group old, which is archived',
+  );
+  expect(
+    within(screen.getByRole('row', { name: /Legacy/ })).queryByText(/Delegated|Unattended/),
+  ).toBeNull();
+});
+
 it('opens the settings editor from a row click and from the menu', async () => {
   render(Page);
   await fireEvent.click(await screen.findByText('Bob'));
