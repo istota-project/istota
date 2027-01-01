@@ -67,8 +67,8 @@ If the host leaves a room on Talk, or the account of a web room's host is remove
 
 **This is permanent, for everyone in the room.** It deletes the conversation, the room's notes and folder, and the notes each member kept about it. [Save the conversation](export-a-conversation.md) first if you need it.
 
-1. Open Settings in the room's menu and press Delete.
-2. Type the room's name to confirm.
+1. Open Settings in the room's menu and press "Delete room".
+2. Type the room's name and press "Delete this room".
 
 It is refused while any member has a task running there, or a question waiting for an answer. Try again afterwards. Look at your list of rooms to see that the room is gone.
 

@@ -47,7 +47,7 @@ In a private conversation there are also notices with a one-use link, for [held 
 
 ## Files
 
-A file that is posted where the bot reads is attached to the request. Voice messages are transcribed first.
+A file that is posted where the bot reads is attached to the request. Voice messages are [transcribed](../transcription.md) first.
 
 | Workspace | |
 |---|---|

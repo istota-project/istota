@@ -15,8 +15,9 @@ Chat in the web app: its rooms, what each state of a message means, how a messag
 | People | More than one person reads it | Yes |
 | Crossed-out eye | [Incognito](#incognito-rooms) | Yes |
 | Phone | Your [SMS](messaging/sms.md) chat | No. You answer by text. Your own texts are marked "Sent by SMS" |
-| WhatsApp bubble, filled for your own chat and an outline for a group | [WhatsApp](messaging/whatsapp.md) | No. You write on WhatsApp. Your own texts are marked "Sent on WhatsApp" |
-| No mark of its own | Your [private email room](messaging/email.md#the-private-email-room), or an [email thread](messaging/email.md#the-thread-in-web-chat) | No. Ask about it in your private chat |
+| Green speech bubble, or two for a group | [WhatsApp](messaging/whatsapp.md) | No. You write on WhatsApp. Your own texts are marked "Sent on WhatsApp" |
+| Envelope | Your [private email room](messaging/email.md#the-private-email-room) | No. You answer by mail |
+| No mark of its own | An [email thread](messaging/email.md#the-thread-in-web-chat) | No. Ask about it in your private chat |
 
 Email threads are in the collapsed group "Email threads" below the other rooms. They are not in All, Unread and Starred, and not in the unread total. "Show in room list" in a thread's menu puts it with the other rooms, for you only.
 
@@ -58,7 +59,7 @@ A group's room in web chat has neither Hide nor Delete, and its settings are cha
 | Held — not sent | It goes out only when you press Send |
 | Couldn't send. | The server refused it or did not answer. Retry sends it again |
 | Working…, with tool names | A task is answering |
-| "✓ N tool calls" | What the task did. Open it for the list |
+| A line with an action and a number | What the task did last, and how many steps it took. Open it for the list. A step that failed has a cross. A command that the model did not describe is "Running a command", and "Private request" is a step whose content is not shown |
 | Retried as #N | The failed or stopped turn was run again as that task |
 | Original message deleted | The message that this one replies to is gone |
 | A small dot | You have not read it yet |
@@ -192,7 +193,7 @@ An approval request stays where it was asked, with one of these:
 | Approved | You approved it, here, under the bell or by typing yes |
 | Declined | You declined it. The turn offers no Retry |
 | Expired | Nobody answered in time |
-| Not answered | You sent another message in its place |
+| Not answered | Another message of yours or a newer question took its place |
 | Not approved | The task was cancelled some other way |
 
 The question, how it ended and when are kept for as long as the message they belong to. For an approved request that is the answer, and otherwise your own message, so deleting your message deletes them too. The steps shown above the question go with the finished task, after [7 days](configuration/scheduler.md) unless set otherwise, and so does Retry. For a task behind a traffic finding, both [stay longer](#what-deleting-removes). In a room with other people only you read the question. The others see that you were asked, where the bot then answered.

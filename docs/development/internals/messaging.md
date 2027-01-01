@@ -60,7 +60,7 @@ What a text may reach, approve and run is decided by the surface being declared 
 
 `transport/whatsapp/providers/` has one adapter for each way. An adapter declares its capabilities (metered, service window, templates, pictures out, body limits) and the gates in `outbound.py` read those, not the provider's name. Only `identity.py` branches on the name.
 
-**Identity.** A binding holds the Cloud user id (BSUID) and the Baileys address (JID), and which adapter set it. The first message from the bootstrap number stores the id, in the same transaction. A number that matches a user with another stored id is refused and raises an alert. The state of an open window is discarded when a Baileys message takes over a binding, since it would otherwise allow a Cloud message later on.
+**Identity.** A binding holds the Cloud user id (BSUID) and the Baileys address (JID), and which adapter set it. The first message from the bootstrap number stores the id, in the same transaction. A Baileys message also stores the key fingerprint of the sender's main phone and the account id (LID). When any of these differs from what the binding has, or WhatsApp reports a changed main phone, `holds.py` puts the number on hold: nothing arriving from it runs as the user and nothing is sent to it until the user or an admin confirms it. `hold_id` names the contested identity, so a third account rotates it and an earlier code no longer works. The state of an open window is discarded when a Baileys message takes over a binding, since it would otherwise allow a Cloud message later on.
 
 **Media.** Files are on disk before the transaction opens, and the transaction sees a path only. The format comes from the bytes. The staging directory is `whatsapp-media` in the state directory. It is derived from `db_path` and has no setting. Every touch sweeps files older than ten minutes, and `whatsapp.media_staging` reports what is left. A GIF arrives as a short MP4 and is decoded in a child process with PyAV, which the `whisper` extra brings, with a limit of 20 seconds.
 
@@ -103,7 +103,7 @@ This is for a development machine with Node, where no daemon runs. `sidecar_comm
 
 The version is pinned in the sidecar's `package.json` and installed from its lockfile. `whatsapp.baileys_release` warns when a newer release of the same major version has been out for 14 days.
 
-1. Run `scripts/bump-baileys.sh <version>` with an exact version of 7 or later. It changes both files, runs the sidecar's tests, builds the image, checks that the library loads in it, and commits nothing.
+1. Run `scripts/bump-baileys.sh <version>` with an exact version of 7 or later. It changes both files, runs the sidecar's tests, builds the image, checks that the library loads in it, and commits nothing. A release less than 7 days old fails with "No matching version found", because of `min-release-age` in `docker/whatsapp-baileys/.npmrc`. For an urgent fix, run it with `npm_config_min_release_age=0`, which lifts the wait for every package in that run.
 2. Review and merge the change.
 
 An install whose config sets `[whatsapp.baileys] library_version` keeps a warning until that is cleared or set to the new version.
