@@ -15,13 +15,13 @@ Open Admin > Network access and go to Traffic. Findings are on top, the open one
 1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is.
 2. Follow the task number to the task's page. It shows who the task ran for, what started it, each step it took and what it answered. The task is deleted after 7 days unless you changed that, and the finding stays.
 3. Ask the user whether the task was meant to do this. Their conversation says what they asked for.
-4. In the menu of the finding, choose "Mark as expected" or "Mark as real". A reason is optional, and other admins see it.
+4. In the menu of the finding, choose "Mark as expected" or "Mark as a problem". A reason is optional, and other admins see it.
 
 What a mark does depends on the finding:
 
 - **Expected**, for a send to a site or an address nobody asked for: that destination is known for this user from now on, and sending there again opens no finding of this kind.
 - **Expected**, for the other three: the next one opens a new finding.
-- **Real**: the finding stays in the list, and what happens later is added to it.
+- **Problem**, for something that should not have been sent: the finding stays in the list, and what happens later is added to it.
 
 To take a mark back, choose Reopen. Expected findings are under Expected findings, below the others. If a newer finding about the same thing is open, the page shows you that one instead.
 

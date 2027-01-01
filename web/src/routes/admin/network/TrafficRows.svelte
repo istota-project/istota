@@ -123,9 +123,14 @@
 {/snippet}
 
 {#snippet badges(row: TrafficRow)}
-  {#if row.new}<Badge size="sm" variant="info">New</Badge>{/if}
-  {#each row.notes as note (note)}<Badge size="sm" variant="warn">{NOTES[note].label}</Badge>{/each}
-  {#if row.other_keys}<Badge size="sm" variant="danger">Other key</Badge>{/if}
+  {#if row.new}<Badge size="sm" variant="info" title="No contact before this period">New</Badge
+    >{/if}
+  {#each row.notes as note (note)}<Badge size="sm" variant="warn" title={NOTES[note].title}
+      >{NOTES[note].label}</Badge
+    >{/each}
+  {#if row.other_keys}<Badge size="sm" variant="danger" title="Used a key that is not the user's"
+      >Other key</Badge
+    >{/if}
   {#if !row.count && row.refusals}<Badge size="sm" variant="neutral">Refused</Badge>{/if}
 {/snippet}
 

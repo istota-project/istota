@@ -53,10 +53,23 @@
   const REASON_MAX = 300;
   const TASKS_MAX = 20;
 
-  const STATE: Record<TrafficState, { label: string; variant: BadgeVariant }> = {
-    open: { label: 'Open', variant: 'warn' },
-    real: { label: 'Real', variant: 'danger' },
-    expected: { label: 'Expected', variant: 'neutral' },
+  const STATE: Record<
+    TrafficState,
+    { label: string; variant: BadgeVariant; mark: string; meaning: string }
+  > = {
+    open: { label: 'Open', variant: 'warn', mark: '', meaning: 'No admin has judged it yet' },
+    real: {
+      label: 'Problem',
+      variant: 'danger',
+      mark: 'Mark as a problem',
+      meaning: 'An admin found that this should not have been sent',
+    },
+    expected: {
+      label: 'Expected',
+      variant: 'neutral',
+      mark: 'Mark as expected',
+      meaning: 'An admin found that this was meant to happen',
+    },
   };
 
   /** To the minute: the seconds of a finding say nothing, and made the line wrap. */
@@ -89,18 +102,19 @@
   function actionsOf(finding: TrafficFinding): KebabItem[] {
     return finding.state === 'open'
       ? [
-          { label: 'Mark as expected', onSelect: () => startClosing(finding, 'expected') },
-          { label: 'Mark as real', onSelect: () => startClosing(finding, 'real') },
+          { label: STATE.expected.mark, onSelect: () => startClosing(finding, 'expected') },
+          { label: STATE.real.mark, onSelect: () => startClosing(finding, 'real') },
         ]
       : [{ label: 'Reopen', onSelect: () => reopening.ask(finding) }];
   }
 
   /** What a mark does to the next hit, which differs by rule. */
   function consequence({ finding, state }: { finding: TrafficFinding; state: Closing }): string {
-    if (state === 'real') return 'If it happens again, it is added to this finding.';
+    if (state === 'real')
+      return 'For something that should not have been sent. The finding stays in the list, and if it happens again, it is added to this one.';
     if (finding.rule === 'unasked_send')
-      return 'Sending there again does not open a finding for this user.';
-    return 'If it happens again, a new finding opens.';
+      return 'For something the task was meant to do. Sending there again does not open a finding for this user.';
+    return 'For something the task was meant to do. If it happens again, a new finding opens.';
   }
 
   async function show(finding: TrafficFinding) {
@@ -118,7 +132,11 @@
     pointedAt = null;
     try {
       onchanged(await setTrafficFinding(finding.id, state, why));
-      notifySuccess(state === 'open' ? 'Finding reopened.' : `Finding marked as ${state}.`);
+      notifySuccess(
+        state === 'open'
+          ? 'Finding reopened.'
+          : `Finding marked as ${state === 'real' ? 'a problem' : 'expected'}.`,
+      );
     } catch (e) {
       if (e instanceof AuthError) identity.expireSession();
       else if (e instanceof TrafficConflictError) {
@@ -183,7 +201,9 @@
 </script>
 
 {#snippet stateBadge(finding: TrafficFinding)}
-  <Badge size="sm" variant={STATE[finding.state].variant}>{STATE[finding.state].label}</Badge>
+  <Badge size="sm" variant={STATE[finding.state].variant} title={STATE[finding.state].meaning}
+    >{STATE[finding.state].label}</Badge
+  >
 {/snippet}
 
 {#snippet cell(finding: TrafficFinding, col: DataTableColumn<TrafficFinding>)}
@@ -257,7 +277,7 @@
     </div>
     {#if finding.closed_at}
       <div class="wide">
-        <dt>{STATE[finding.state].label}</dt>
+        <dt>{finding.state === 'real' ? 'Marked as a problem' : 'Marked as expected'}</dt>
         <dd>
           {#if finding.closed_by}{finding.closed_by.display_name},{/if}
           <Timestamp value={finding.closed_at} format="datetime" options={WHEN} />
@@ -312,9 +332,9 @@
   {@const { finding, state } = closing}
   <FormModal
     bind:open={closingOpen}
-    title={state === 'expected' ? 'Mark as expected' : 'Mark as real'}
+    title={STATE[state].mark}
     description={consequence(closing)}
-    submitLabel={state === 'expected' ? 'Mark as expected' : 'Mark as real'}
+    submitLabel={STATE[state].mark}
     onSubmit={() => answer(finding, state, reason.trim())}
     onCancel={() => (closing = null)}
   >
