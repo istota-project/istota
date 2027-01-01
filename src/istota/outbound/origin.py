@@ -87,6 +87,8 @@ _MAX_NAMES = 50_000
 _MAX_URLS = 50_000
 _MAX_URL_CHARS = 8 * 1024 * 1024
 _MAX_RUNS = 10_000
+#: Every byte of a letter in UTF-8 but its first.
+_LATER_BYTES = bytes(range(0x80, 0xC0))
 
 
 # --- hosts, addresses and URLs in text --------------------------------------
@@ -449,7 +451,9 @@ class Origins:
         return [text for text, on_page in self.texts if not on_page]
 
     def _keep(self, text: str, *, on_page: bool = False) -> None:
-        self.texts.append((Read(text.encode("utf-8", "surrogatepass")[-PRIVATE_BYTES:]), on_page))
+        # Cut, it may begin within a letter.
+        kept_text = text.encode("utf-8", "surrogatepass")[-PRIVATE_BYTES:].lstrip(_LATER_BYTES)
+        self.texts.append((Read(kept_text), on_page))
         self._kept_bytes[on_page] += len(self.texts[-1][0])
         # Each kind drops its own oldest, or a long page would push out what is private.
         while self._kept_bytes[on_page] > PRIVATE_BYTES:
