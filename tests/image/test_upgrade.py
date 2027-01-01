@@ -1044,8 +1044,9 @@ class EntrypointBoot:
     daemon_starts: int
 
 
-#: A line of the daemon's that comes after it has copied the accounts.
-_PAST_THE_IMPORT = "STARTUP doctor:"
+#: A line of the daemon's that comes after it has copied the accounts. The doctor's
+#: is not one: it runs on a thread that starts before the copy.
+_PAST_THE_IMPORT = "STARTUP Started persistent asyncio runtime"
 
 _READ_FORGE_ACCOUNTS = """
 import json, sqlite3
