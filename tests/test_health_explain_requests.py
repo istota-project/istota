@@ -17,7 +17,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from istota import db, scheduler
+from istota import db
 from istota.config import Config, UserConfig
 from istota.health import explain_requests, explainer
 from istota.health._migrate import ensure_initialised
@@ -25,6 +25,8 @@ from istota.health.routes import get_user_context, require_auth, router
 from istota.health.workspace import synthesize_health_context
 from istota.lib.rate_limit import SlidingWindow
 from istota.webui import daemon_requests, shutdown
+
+from .support.web_requests import answer_waiting
 
 ANSWER = {
     "summary": "A high Examplase value may have many causes.",
@@ -40,7 +42,7 @@ FIELDS = {
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     monkeypatch.setattr(explainer, "_runs", SlidingWindow(explainer.RETRY_AFTER_SECONDS, 1))
-    monkeypatch.setattr(explain_requests, "_LOOK_SECONDS", 0)
+    monkeypatch.setattr(daemon_requests, "LOOK_SECONDS", 0)
 
 
 @pytest.fixture
@@ -75,20 +77,24 @@ def brain(monkeypatch):
 
 @pytest.fixture
 def daemon(config, monkeypatch):
-    """Answers each request on a thread of its own, as the gate does."""
-    leave = explain_requests._leave_request
+    """Answers each request on a thread of its own, as the daemon does."""
+    leave = daemon_requests.queue
     threads = []
 
-    def leave_and_answer(*args):
-        request_id = leave(*args)
-        threads.append(threading.Thread(target=explain_requests.answer_pending, args=(config,)))
+    def leave_and_answer(*args, **kwargs):
+        request_id = leave(*args, **kwargs)
+        threads.append(threading.Thread(target=_answer, args=(config,)))
         threads[-1].start()
         return request_id
 
-    monkeypatch.setattr(explain_requests, "_leave_request", leave_and_answer)
+    monkeypatch.setattr(daemon_requests, "queue", leave_and_answer)
     yield
     for thread in threads:
         thread.join(10)
+
+
+def _answer(config) -> None:
+    answer_waiting(config, explain_requests.LANE)
 
 
 def _rows(config) -> list[dict]:
@@ -108,6 +114,12 @@ def _leave(config, user="alice", **changed) -> str:
     return daemon_requests.queue(
         config, explain_requests.EXPLAIN_NAMESPACE, user, {**FIELDS, **changed}, max_pending=99,
     )
+
+
+def _work_waiting(config) -> bool:
+    with db.get_db(config.db_path) as conn:
+        return daemon_requests.work_waiting(
+            conn, explain_requests.EXPLAIN_NAMESPACE, keep=explain_requests.KEEP_SECONDS)
 
 
 def _result(config, request_id, user="alice"):
@@ -148,10 +160,10 @@ class TestTheRoundTrip:
                 with contextlib.closing(sqlite3.connect(path, timeout=0)) as conn:
                     conn.execute("CREATE TABLE written_while_waiting (x)")
                     looked.append(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0])
-            explain_requests.answer_pending(config)
+            _answer(config)
 
         monkeypatch.setattr(
-            explain_requests, "time", SimpleNamespace(monotonic=monotonic, sleep=between_looks),
+            daemon_requests, "time", SimpleNamespace(monotonic=monotonic, sleep=between_looks),
         )
         assert _get(ctx, config).json()["source"] == "generated"
         assert looked == [0, 0]
@@ -172,9 +184,8 @@ class TestTheWebHalf:
 
     def test_a_stopping_web_process_does_not_wait(self, config, monkeypatch):
         monkeypatch.setattr(shutdown, "_shutting_down", True)
-        monkeypatch.setattr(
-            daemon_requests, "request_state", lambda *a: pytest.fail("looked while stopping"),
-        )
+        monkeypatch.setattr(daemon_requests, "time", SimpleNamespace(
+            monotonic=monotonic, sleep=lambda _s: pytest.fail("waited while stopping")))
         assert explain_requests.ask(config, "alice", FIELDS) is None
         assert _rows(config) == []
 
@@ -182,24 +193,26 @@ class TestTheWebHalf:
         """The daemon answered between the last look and taking the request back."""
         monkeypatch.setattr(explain_requests, "WAIT_SECONDS", 0)
         monkeypatch.setattr(explainer, "_call_brain", lambda *a, **k: json.dumps(ANSWER))
-        leave = explain_requests._leave_request
+        leave = daemon_requests.queue
 
-        def leave_and_answer(*args):
-            request_id = leave(*args)
-            explain_requests.answer_pending(config)
+        def leave_and_answer(*args, **kwargs):
+            request_id = leave(*args, **kwargs)
+            _answer(config)
             return request_id
 
-        monkeypatch.setattr(explain_requests, "_leave_request", leave_and_answer)
+        monkeypatch.setattr(daemon_requests, "queue", leave_and_answer)
         assert explain_requests.ask(config, "alice", FIELDS) == ANSWER
         assert _rows(config) == []
 
-    def test_a_user_may_not_fill_the_queue(self, ctx, config):
+    def test_a_user_may_not_fill_the_queue(self, ctx, config, monkeypatch, caplog):
+        monkeypatch.setattr(explain_requests, "WAIT_SECONDS", 0)
         for _ in range(explain_requests.MAX_PENDING_PER_USER):
             _leave(config)
         assert _get(ctx, config).json()["source"] == "fallback"
         assert len(_rows(config)) == explain_requests.MAX_PENDING_PER_USER
         # Another user's requests are no reason to refuse.
-        assert explain_requests._leave_request(config, "bob", FIELDS)
+        explain_requests.ask(config, "bob", FIELDS)
+        assert "health_explain_unanswered user=bob" in caplog.text
 
     def test_a_database_that_cannot_be_written_is_the_general_text(
         self, ctx, config, monkeypatch,
@@ -214,7 +227,7 @@ class TestTheWebHalf:
         def locked(*args, **kwargs):
             raise sqlite3.OperationalError("database is locked")
 
-        monkeypatch.setattr(daemon_requests, "request_state", locked)
+        monkeypatch.setattr(daemon_requests, "_read_state", locked)
         assert explain_requests.ask(config, "alice", FIELDS) is None
         assert _rows(config) == []
 
@@ -235,38 +248,27 @@ class TestTheDaemonHalf:
     ])
     def test_a_field_of_the_wrong_type_runs_nothing(self, config, brain, changed):
         request_id = _leave(config, **changed)
-        explain_requests.answer_pending(config)
+        _answer(config)
         assert brain == []
         assert _result(config, request_id) == {}
 
     def test_fields_that_may_be_missing_are(self, config, brain):
         request_id = _leave(config, unit=None, ref_low=None, ref_high=None, category=None)
-        explain_requests.answer_pending(config)
+        _answer(config)
         assert _result(config, request_id) == ANSWER
 
     @pytest.mark.parametrize("raw", [None, "", "not json", '{"summary": "ok"}'])
     def test_a_model_that_gave_nothing_usable_is_an_empty_answer(self, config, monkeypatch, raw):
         monkeypatch.setattr(explainer, "_call_brain", lambda *a, **k: raw)
         request_id = _leave(config)
-        explain_requests.answer_pending(config)
+        _answer(config)
         assert _result(config, request_id) == {}
 
     def test_another_users_answer_is_not_handed_out(self, config, brain):
         request_id = _leave(config)
-        explain_requests.answer_pending(config)
+        _answer(config)
         assert _result(config, request_id, user="bob") is None
         assert _result(config, request_id) == ANSWER
-
-    def test_the_gate_spawns_only_when_there_is_work(self, config, monkeypatch):
-        spawned = []
-        monkeypatch.setattr(
-            scheduler, "_spawn_background_check", lambda name, *a, **k: spawned.append(name),
-        )
-        scheduler.poll_health_explain_requests(config, {})
-        assert spawned == []
-        _leave(config)
-        scheduler.poll_health_explain_requests(config, {})
-        assert spawned == ["health-explain-request"]
 
 
 class TestHowLongARowStays:
@@ -274,11 +276,12 @@ class TestHowLongARowStays:
         request_id = _leave(config)
 
         def call(*args, **kwargs):
-            daemon_requests.withdraw(config, explain_requests.EXPLAIN_NAMESPACE, request_id)
+            assert daemon_requests.withdraw(
+                config, explain_requests.EXPLAIN_NAMESPACE, request_id)
             return json.dumps(ANSWER)
 
         monkeypatch.setattr(explainer, "_call_brain", call)
-        explain_requests.answer_pending(config)
+        _answer(config)
         assert _rows(config) == []
 
     @pytest.mark.parametrize("answered", [False, True])
@@ -287,39 +290,36 @@ class TestHowLongARowStays:
     ):
         _leave(config)
         if answered:
-            explain_requests.answer_pending(config)
+            _answer(config)
             brain.clear()
         _age(config, explain_requests.KEEP_SECONDS + 2)
 
-        assert explain_requests.work_waiting(config)
-        explain_requests.answer_pending(config)
+        assert _work_waiting(config)
+        _answer(config)
 
         assert _rows(config) == []
         assert brain == []
-        assert not explain_requests.work_waiting(config)
+        assert not _work_waiting(config)
 
     def test_a_fresh_answer_is_left_for_its_reader(self, config, brain):
         request_id = _leave(config)
-        explain_requests.answer_pending(config)
-        assert not explain_requests.work_waiting(config)
-        explain_requests.answer_pending(config)
+        _answer(config)
+        assert not _work_waiting(config)
+        _answer(config)
         assert _result(config, request_id) == ANSWER
 
-    def test_a_request_that_grew_old_behind_another_is_not_run(self, config, monkeypatch):
-        """The user of the second one has been shown the general text already."""
-        runs = []
+    def test_what_was_asked_is_not_stored_while_the_model_runs(self, config, monkeypatch):
+        stored = []
 
-        def call(prompt, _config, user_id=""):
-            runs.append(user_id)
-            _age(config, explain_requests.KEEP_SECONDS + 2)
+        def call(*args, **kwargs):
+            stored.extend(_rows(config))
             return json.dumps(ANSWER)
 
         monkeypatch.setattr(explainer, "_call_brain", call)
         _leave(config)
-        _leave(config, user="bob")
-        explain_requests.answer_pending(config)
-        assert len(runs) == 1
-        assert [r for r in _rows(config) if r["key"].startswith("request:")] == []
+        _answer(config)
+        [row] = stored
+        assert "Examplase" not in row["value"] and "U/L" not in row["value"]
 
     def test_no_log_line_names_the_marker_or_its_range(self, config, monkeypatch, caplog):
         caplog.set_level(logging.DEBUG)
@@ -334,9 +334,9 @@ class TestHowLongARowStays:
 
             monkeypatch.setattr(explainer, "_call_brain", call)
             _leave(config)
-            explain_requests.answer_pending(config)
+            _answer(config)
         _leave(config, unit=["U/L"])
-        explain_requests.answer_pending(config)
+        _answer(config)
         for _ in range(explain_requests.MAX_PENDING_PER_USER):
             _leave(config)
         explain_requests.ask(config, "alice", FIELDS)
@@ -345,6 +345,6 @@ class TestHowLongARowStays:
         assert "health_explain_unanswered" in caplog.text
         assert "health_explain_too_many" in caplog.text
         assert "health_explain_request_refused" in caplog.text
-        assert "daemon_request_failed" in caplog.text
+        assert "web_request_failed" in caplog.text
         for said in ("Examplase", "11.5", "U/L", "Enzymes", "Recent exercise"):
             assert said not in caplog.text

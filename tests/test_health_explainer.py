@@ -24,7 +24,8 @@ from istota.health.routes import (
 )
 from istota.health.workspace import synthesize_health_context
 from istota.lib.rate_limit import SlidingWindow
-from tests.support.explain_daemon import answer_explains
+from istota.health import explain_requests
+from tests.support.web_requests import answer_at_once
 
 
 _GOOD_JSON = (
@@ -62,7 +63,7 @@ def config(tmp_path, monkeypatch) -> Config:
     """With a daemon that answers each request as it is left."""
     path = tmp_path / "istota.db"
     db.init_db(path)
-    answer_explains(monkeypatch)
+    answer_at_once(monkeypatch, explain_requests.LANE)
     return Config(db_path=path, temp_dir=tmp_path / "tmp")
 
 
