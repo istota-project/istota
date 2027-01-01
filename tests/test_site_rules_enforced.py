@@ -425,6 +425,21 @@ class TestTheRuntimeOfATask:
         assert found == (REPLY, BLOCKED, Verdict(True))
         assert _rows(config)["shell", BELOW] == (0, 1, 1, 0)
 
+    @pytest.mark.parametrize("full", [True, False])
+    def test_an_allow_for_everyone_and_a_command_job(self, config, full):
+        config.security.network.extra_hosts = []
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "INSERT INTO site_rules (host, rule, set_by, set_at) VALUES (?, 'allow', 'carol', 'x')",
+                (OTHER,))
+        made = egress.stored_unapproved
+        with patch.object(egress, "stored_unapproved", lambda conn, task_id: (
+                egress.REACH_FULL if full else made(conn, task_id))):
+            ok, said, [found] = self._command(config, lambda runtime: (
+                f"{OTHER}:443" in runtime.net_proxy_ctx.allowed_hosts, runtime.checkpoint.allowed))
+        assert ok, said
+        assert found == ((True, {OTHER}) if full else (False, frozenset()))
+
     def test_a_heartbeat_check_which_has_no_checkpoint(self, config):
         _block(config, user=USER)
 
@@ -508,6 +523,7 @@ class TestTheRuntimeOfATask:
         assert ok, said
         assert found == [REPLY, BLOCKED]
         assert built[0].checkpoint.site_rules == SiteRules(blocked=frozenset({SITE}))
+        assert built[0].checkpoint.allowed == {OTHER}
 
     def test_no_model_runs_on_rules_that_cannot_be_read(self, config, task):
         _unreadable(config)
