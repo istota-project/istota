@@ -82,7 +82,7 @@ An error from either says what went wrong:
 | Error | What to do |
 |---|---|
 | The sign-in is refused | Check the user name and password. Many providers want an app password here |
-| `CERTIFICATE_VERIFY_FAILED` | If the certificate is for another name, enter that name. If it has expired, renew it on the mail server. If a private authority made it, put that authority's certificate and the system's (`/etc/ssl/certs/ca-certificates.crt`) in one file, such as `/srv/app/istota/config/ca-bundle.pem`, readable by everyone. Then run `sudo istota-stack host-env SSL_CERT_FILE=/data/config/ca-bundle.pem` and `sudo istota-stack up` |
+| `CERTIFICATE_VERIFY_FAILED` | If the certificate is for another name, enter that name. If it has expired, renew it on the mail server. If a private authority made it, put that authority's certificate and the system's (`/etc/ssl/certs/ca-certificates.crt`) in one file, such as `/srv/app/istota/config/ca-bundle.pem`, readable by everyone. Then run `sudo istota-stack host-env SSL_CERT_FILE=/data/config/ca-bundle.pem` and `sudo istota-stack up`. On a [VM managed with Ansible](../operate/manage-a-vm-with-ansible.md), set `istota_ssl_cert_file` to that path in the inventory instead, since the next run overwrites `host.env` |
 | "Connection refused", or a timeout | Check the server's name and port, and that the machine may connect to it |
 | "Name or service not known" | The server's name is misspelt |
 | `WRONG_VERSION_NUMBER` | The port and the kind of encryption do not go together. See step 3 above |
@@ -104,7 +104,7 @@ With `gate`, you are asked about each mail that names one of your addresses. To 
 4. Make sure that the server removes such lines when they arrive under its own name, and that all mail in the folder comes through it. If you cannot tell for a server of your own, ask whoever runs it. If it does not, leave `authserv_id` empty and stay with `gate`: a sender could write the line themselves.
 5. In Admin > Configuration, set `authserv_id` to that word and `confirm_sender_match` to `verify` under `[email]`. Submit both together: with `verify` and no `authserv_id`, Istota does not start.
 
-From now on, mail in your name that did not pass is held, and you are asked. Two more things work with it: you can answer the bot's questions by mail, and senders who keep trying to mislead the bot can be held.
+From now on, mail in your name that did not pass is held, and you are asked. Three more things work with it: you can answer the bot's questions by mail, senders who keep trying to mislead the bot can be held, and the bot can [answer people you don't know](../chat/let-istota-answer-people-you-dont-know.md) if you turn that on.
 
 **Keep your own addresses out of the trusted senders**, and patterns that cover them, such as `*@example.com` when you write from there. Mail from a trusted address is not held, whether it passed or not.
 

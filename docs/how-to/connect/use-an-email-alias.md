@@ -12,7 +12,7 @@ You need an install with [a domain of its own](set-up-the-bot-mailbox.md#give-th
 
 ## Know what an alias does
 
-**Mail to an alias never starts any work, whoever wrote it.** It is stored for you to read. The bot does not answer it, also when you write to it yourself. To give the bot a task by mail, write to [your address at Istota](../../reference/messaging/email.md#addresses).
+**Mail to an alias you made never starts any work, whoever wrote it.** It is stored for you to read. The bot does not answer it, also when you write to it yourself. To give the bot a task by mail, write to [your address at Istota](../../reference/messaging/email.md#addresses).
 
 **An alias shows where a mail was sent, not who wrote it.** Anyone who has the address can write there and claim to be the shop. Be as careful with links and invoices as with any other mail.
 
@@ -29,7 +29,7 @@ On the web:
 
 In chat, ask the bot: "Make me an email address for the corner shop." It can make a few in one task.
 
-When the bot opens an account somewhere for you, it makes an alias by itself and stores it as the user name.
+When the bot opens an account somewhere for you, it makes an alias by itself and stores it as the user name. If the first mail to it comes soon after, such as a confirmation link, the bot goes on with the sign-up from it. Later mail starts nothing.
 
 ## Read its mail
 

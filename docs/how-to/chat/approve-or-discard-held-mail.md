@@ -44,7 +44,7 @@ The draft is under the bot's answer in the chat, and in the bell.
 
 1. Read who gets it: To, Cc and Bcc.
 2. Read the text. "Show the whole message" opens a long one.
-3. Choose Send, Edit or Discard. You can change the text only. For another recipient, discard it and ask the bot again.
+3. Choose Send or Discard. In the chat you can also choose Edit, which changes the text only. For another recipient, discard it and ask the bot again.
 
 ### In Talk or WhatsApp
 
@@ -76,7 +76,7 @@ If your operator has [set up the sender check](../connect/set-up-the-bot-mailbox
    | Ask me, except for people I trust and threads I'm part of | The same, but not on a thread you started or approved |
    | Never ask me | Only the mail of scheduled jobs, assignments and briefings that may not send by your setting |
 
-   One kind of mail never waits, whatever you choose. When you write to the bot yourself on an email thread with others, and the [sender check](../connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours) shows that it was you, **its answer goes to everyone on the thread at once**. To get an answer alone, write to the bot alone, or ask in a private chat.
+   One kind of mail never waits, whatever you choose. When you write to the bot yourself on an email thread with others, and the [sender check](../connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours) shows that it was you, **its answer goes to everyone on that mail at once**. To get an answer alone, write to the bot alone, or ask in a private chat.
 
 3. Save.
 
