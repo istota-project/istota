@@ -3,7 +3,8 @@
 Another admin reads here what one user's task did, so this leaves out what is that
 user's alone. `read` starts at the first model turn: before it stands the assembled
 prompt, with memories and earlier messages of the room, which nobody could tell apart
-here. `for_viewer` applies the rules of the admin task page (`webui.app._load_task_events`).
+here. `for_viewer` applies the rules of the admin task page (`webui.app._load_task_events`),
+and leaves the text out of a summary, which can repeat that prompt.
 
 The file holds what a hostile page said, and can be damaged: every value is taken by its
 type, and nothing raises. A line of a type this does not know is counted as unreadable.
@@ -68,10 +69,11 @@ def read(handle: IO[str], fmt: str, *, after: int = 0) -> Iterator[Entry]:
 
 def for_viewer(entries: Iterable[Entry], *, owner: bool, asked: bool) -> Iterator[Entry]:
     """What a reader may see who is not the ``owner``. ``asked``: the task asked its user
-    something. The question is somewhere in the model's own words, so all of those go."""
+    something. The question is somewhere in the model's own words, so all of those go. A
+    `private` entry stays, without its text."""
     for entry in entries:
         if not owner:
-            if entry.kind == STEER or (asked and entry.kind in (MODEL, THINKING, SUMMARY)):
+            if entry.kind == STEER or (asked and entry.kind in (MODEL, THINKING)):
                 continue
             if entry.private:
                 entry = replace(entry, text="", left_out=0)
@@ -123,8 +125,6 @@ class _State:
     started: bool = False
     #: Each call so far: its tool, and whether only the owner may read it.
     calls: dict[str, tuple[str, bool]] = field(default_factory=dict)
-    #: A note, or a gap that can have held one. A summary after it may repeat the note.
-    noted: bool = False
     last_words: str = ""
 
     def entry(self, kind: str, text: str = "", **fields: Any) -> Entry:
@@ -143,8 +143,6 @@ def _entries(handle: IO[str], fmt: str) -> Iterator[Entry]:
         else:
             found = of_record(state, record)
         for entry in found:
-            if entry.kind in (STEER, CUT, UNREADABLE):
-                state.noted = True
             if state.started or entry.kind in (CUT, UNREADABLE):
                 yield entry
     if stats.partial_tail or stats.unreadable:
@@ -229,8 +227,9 @@ def _said(state: _State, text: str, *, summary: bool = False) -> Iterator[Entry]
 
 
 def _summary(state: _State, text: str) -> Iterator[Entry]:
+    """Always private: the prompt and every note are what it was made from."""
     if text:
-        yield state.entry(SUMMARY, text, private=state.noted)
+        yield state.entry(SUMMARY, text, private=True)
 
 
 #: For each format, its name of a call and of that call's arguments.

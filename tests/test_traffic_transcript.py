@@ -336,19 +336,24 @@ class TestWhatAnotherReaderGets:
             "thinking", "model", "call", "result", "call", "result", "summary", "model"]
         assert NOTE not in str(seen)
 
-    def test_a_summary_may_repeat_a_note_that_came_before_it(self, run):
-        """A summary is asked to keep what the user said."""
-        run.say("One.")
-        run.steer(NOTE)
-        run.summary(f"The user said: {NOTE}")
-        assert _brief(_viewed(run)) == [("model", "", "One."), ("summary", "", "")]
-        assert _viewed(run)[1].private
+    @pytest.mark.parametrize("asked", (False, True))
+    def test_a_summary_keeps_its_place_and_not_its_text(self, run, asked):
+        """It can repeat the prompt, which no reader but the owner gets in any other place."""
+        run.prompt(PROMPT)
+        run.call("WebFetch", {"url": "https://news.example"}, PLANT)
+        run.summary(f"So far: {PROMPT}")
+        seen = _viewed(run, asked=asked)
+        assert [entry.kind for entry in seen] == ["call", "result", "summary"]
+        assert (seen[2].text, seen[2].left_out, seen[2].private) == ("", 0, True)
+        assert PROMPT not in str(seen)
+        assert PROMPT in _viewed(run, owner=True, asked=asked)[2].text
 
     def test_of_a_task_that_asked_no_words_of_the_model(self, run):
         self._all(run)
         seen = _viewed(run, asked=True)
         assert [(entry.kind, entry.tool) for entry in seen] == [
-            ("call", "WebFetch"), ("result", "WebFetch"), ("call", "Bash"), ("result", "Bash")]
+            ("call", "WebFetch"), ("result", "WebFetch"), ("call", "Bash"), ("result", "Bash"),
+            ("summary", "")]
         assert QUESTION not in str(seen) and PLANT in seen[1].text
 
     def test_a_private_command_keeps_its_tool_alone(self, run):
