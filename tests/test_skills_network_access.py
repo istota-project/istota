@@ -315,7 +315,7 @@ def test_list_has_what_an_admin_decided_by_themselves(config, run):
     assert code == 0
     assert answer["approved"] == ["img.example.net"]
     assert answer["approved_for_everyone"] == ["maps.example.net"]
-    assert answer["blocked_by_admin"] == [HOST, "closed.example"]
+    assert answer["blocked_by_admin"] == [HOST]
     assert [r["host"] for r in answer["requests"]] == [HOST]
 
 

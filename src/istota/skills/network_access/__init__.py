@@ -116,11 +116,13 @@ def cmd_list(args: argparse.Namespace) -> dict:
         approved = network_requests.approved_hosts(conn, user_id)
         requests = network_requests.list_for_user(conn, user_id)
         rules = site_rules.read(conn, user_id)
+    known = {*approved, *(row["host"] for row in requests)}
     return {
         "status": "ok",
         "approved": [host for host in approved if not rules.blocks(host)],
         "approved_for_everyone": sorted(host for host in rules.allowed if not rules.blocks(host)),
-        "blocked_by_admin": sorted(rules.blocked),
+        # Only what the user has to do with, as on their own page.
+        "blocked_by_admin": sorted(host for host in known if rules.blocks(host)),
         # An admin's own decision is a row too, and nothing the user asked for.
         "requests": [
             {key: row[key] for key in ("host", "status", "created_at", "decided_at", "note")}
