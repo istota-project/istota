@@ -176,7 +176,7 @@ def cmd_users_create(args) -> dict:
     hint = lookup(ctx, "users", "list", "--search", username)
     try:
         user, _ = ctx.client.request("POST", "wp/v2/users", json=body, base=ctx.base,
-                                     idempotent=False)
+                                     idempotent=False, public=False)
     except WordPressError as exc:
         lookup_hint(exc, hint)
         raise
@@ -218,7 +218,7 @@ def cmd_users_update(args) -> dict:
     label = f"user #{shown_id} {fence(current.get('name'))}".rstrip()
     gate(args, ctx, [f"update {label}: {'; '.join(changes)}"])
     user, _ = ctx.client.request("POST", f"wp/v2/users/{ident}", json=body, base=ctx.base,
-                                 idempotent=True)
+                                 idempotent=True, public=False)
     if not isinstance(user, dict):
         raise WordPressError("The site answered with something that is not a user.",
                              "bad_response")
@@ -369,7 +369,7 @@ def _plugin_status(args, new_status: str) -> dict:
     gate(args, ctx, [f"{verb} plugin {args.plugin}{named}{reach}"])
     try:
         after, _ = ctx.client.request("POST", path, json={"status": new_status}, base=ctx.base,
-                                      idempotent=True)
+                                      idempotent=True, public=False)
     except WordPressError as exc:
         if new_status == "network-active" and exc.reason in _NETWORK_REFUSALS:
             raise _network_refused(exc, args.plugin) from None
@@ -420,7 +420,8 @@ def cmd_plugins_install(args) -> dict:
     try:
         plugin, _ = ctx.client.request("POST", "wp/v2/plugins",
                                        json={"slug": slug, "status": status}, base=ctx.base,
-                                       idempotent=False, timeout=UPLOAD_TIMEOUT)
+                                       idempotent=False, timeout=UPLOAD_TIMEOUT,
+                                       public=False)
     except WordPressError as exc:
         # Parameter validation runs before core's install callback, so a
         # refused `network-active` installed nothing.

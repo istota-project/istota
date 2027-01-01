@@ -21,6 +21,10 @@ request passes, in order:
    error or a 5xx. Anything else is sent once, and an ambiguous ending is
    ``outcome_unknown`` rather than a guess (the one-send rule of `sms.md`).
 
+A write that reaches the site's readers is asked about at the outbound checkpoint,
+after the first check and before the second. That is the default: a verb whose
+result is not public says so with ``public=False``.
+
 Everything the server says in an error is fenced before it reaches a message.
 The password is revealed once, into the Authorization header, and appears in no
 message, log line or ``repr``. ``trust_env=False`` so a proxy variable cannot
@@ -37,6 +41,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from istota.outbound import recipients
+from istota.outbound.client import OutboundRefused
 from istota.sandbox import guarded_http, net_guard
 from istota.sandbox.net_guard import resolve_host
 from istota.lib.untrusted import frame_untrusted
@@ -54,6 +60,8 @@ MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 USER_AGENT = "istota-wordpress"
 
 _IDEMPOTENT_METHODS = frozenset({"GET", "OPTIONS", "HEAD"})
+#: These publish nothing.
+_GIVES_NOTHING = _IDEMPOTENT_METHODS | {"DELETE"}
 _WP_CODE_RE = re.compile(r"\A[a-z0-9_]{1,64}\Z")
 _FIELD_NAME_RE = re.compile(r"\A[A-Za-z0-9_\-\[\]]{1,64}\Z")
 #: A selector the model echoes back (a role, a capability, a namespace, a
@@ -115,11 +123,14 @@ class WordPressClient:
         transport: httpx.BaseTransport | None = None,
         resolve=None,
         timeout: float = REQUEST_TIMEOUT,
+        names=(),
     ) -> None:
         self.site_url = site_url.rstrip("/")
         self._username = username
         self._password = password
         self._bound = tuple(bound_hosts or ())
+        #: What the user may call this site.
+        self._names = tuple(names)
         self._private = net_guard.host_set(private_hosts)
         self._resolve = resolve or resolve_host
         self._timeout = timeout
@@ -153,6 +164,13 @@ class WordPressClient:
             raise WordPressError(f"Could not resolve {name}; nothing was sent.",
                                  "connection_failed")
         return addresses
+
+    def _ask_to_publish(self) -> None:
+        try:
+            recipients.ask(recipients.PUBLIC, names=self._names)
+        except OutboundRefused as exc:
+            # Not as the OSError it is, which an upload reads as a file it cannot open.
+            raise WordPressError(str(exc), "outbound_refused") from None
 
     def _build(self, method, url, host, port, address, params, body, *,
                content=None, headers=None, timeout=None) -> httpx.Request:
@@ -200,6 +218,7 @@ class WordPressClient:
         headers: dict | None = None,
         timeout: float | None = None,
         definite_codes: frozenset[str] = frozenset(),
+        public: bool = True,
     ) -> tuple[object, httpx.Headers]:
         """One call to ``{base}/wp-json/{route}``: ``(parsed JSON, headers)``.
 
@@ -209,6 +228,8 @@ class WordPressClient:
         that is not idempotent, mean nothing was stored, because the server
         answers them before it writes (``rest_upload_sideload_error``). Such an
         answer is a refusal rather than ``outcome_unknown``.
+        `public` is whether a write reaches the site's readers; see the module's
+        docstring.
         """
         method = method.upper()
         if idempotent is None:
@@ -218,6 +239,8 @@ class WordPressClient:
             check_bound(url, self._bound)
         except SiteError as exc:
             raise WordPressError(str(exc), exc.reason) from None
+        if public and method not in _GIVES_NOTHING:
+            self._ask_to_publish()
         parts = urlsplit(url)
         host = parts.hostname or ""
         port = parts.port or 443

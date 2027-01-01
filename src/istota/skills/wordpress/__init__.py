@@ -59,6 +59,7 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from istota.skills._cli import error_envelope, fail, parse_and_resolve, run_skill_cli
 from istota.skills._credref import resolve_entry
@@ -465,6 +466,9 @@ def _open_site(args) -> SiteContext:
         private_hosts=config.wordpress.private_hosts,
         transport=_transport(),
         resolve=_resolver(),
+        # A subsite may have a host of its own.
+        names=dict.fromkeys((urlsplit(base).hostname or "", urlsplit(site_url).hostname or "",
+                             record.name)),
     )
     cache = Cache(config.db_path, user_id, site=record.name, blog=blog,
                   scope_key=f"{record.credential}|{base}")
