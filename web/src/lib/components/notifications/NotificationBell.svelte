@@ -40,7 +40,7 @@
       aria-label={label}
     >
       <Icon icon={Bell} size="md" />
-      <CountPill count={open} />
+      <CountPill count={open} shape="overlay" />
     </button>
   {/snippet}
 </NotificationPanel>
@@ -49,35 +49,8 @@
   /* Everything but the resting colour is the shared `.nav-icon-btn` rule. */
   .notification-btn {
     color: var(--text-dim);
-    /* The pill overlaps the glyph's top-right corner rather than sitting beside
-       it: `.nav-right` is a fixed-gap row of icon controls, and a control that
-       widens with its own count would shove its neighbours along the row every
-       time a notification arrived — the same reasoning that put `minChars` on
-       the money year filter. */
+    /* The overlay pill is placed against this, out of flow, so a count arriving
+       or growing moves none of its neighbours in `.nav-right`. */
     position: relative;
-  }
-
-  .notification-btn :global(.count-pill) {
-    position: absolute;
-    top: -0.25rem;
-    /* Anchored to the right edge, not to a percentage from the left: the pill
-       widens with its own digits, and growing rightward pushes it across the
-       fixed 1.25rem gap into the next control — at `99+` it lands on top of it.
-       Anchored here it grows leftward over the glyph instead, so the overhang
-       is 0.4rem whatever the count. */
-    right: -0.4rem;
-    left: auto;
-    /* Compact in this one context. The shared pill is sized to sit *beside*
-       text (chat's room rows); over a 15px glyph in a 1.44rem button it is
-       nearly as wide as the button and hides the bell it is annotating. Only
-       the box shrinks -- the font stays `--text-xs`, which is the token both
-       call sites share. */
-    min-width: 0.95rem;
-    height: 0.95rem;
-  }
-
-  /* A single digit keeps the pill's own zero padding, which makes it a circle. */
-  .notification-btn :global(.count-pill:not(.single)) {
-    padding: 0 var(--space-1);
   }
 </style>

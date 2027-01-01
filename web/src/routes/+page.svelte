@@ -296,16 +296,6 @@
     flex: none;
     margin-left: auto;
   }
-  /* Smaller on a phone, where the longest title and `99+` share half the row. */
-  @media (max-width: 640px) {
-    .feature-count :global(.count-pill) {
-      min-width: 0.95rem;
-      height: 0.95rem;
-    }
-    .feature-count :global(.count-pill:not(.single)) {
-      padding: 0 var(--space-1);
-    }
-  }
   /* Size the glyph in CSS rather than through lucide's `size` prop, which
 	   bakes a px number into the width/height attributes and so wouldn't
 	   follow the text-scale preference. */
