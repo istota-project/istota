@@ -595,8 +595,9 @@ def browser_api(config, monkeypatch):
     server = HTTPServer(("127.0.0.1", 0), _Api)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
-    monkeypatch.setenv("BROWSER_API_URL", f"http://127.0.0.1:{server.server_port}")
-    config.security.passthrough_env_vars.append("BROWSER_API_URL")
+    monkeypatch.delenv("BROWSER_API_URL", raising=False)
+    config.browser.enabled = True
+    config.browser.api_url = f"http://127.0.0.1:{server.server_port}"
     monkeypatch.setattr(scheduler, "discover_calendars_for_task", lambda *_a, **_k: [])
     yield asked, lands
     server.shutdown()

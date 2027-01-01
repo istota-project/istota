@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`!steer` notes in the conversation.** A note you send to a running task stays visible in web chat: below the answer until the bot reads it, then in the answer at that point. It used to jump above the question or approval card, out of sight, or show only in the closed list of steps.
 - **The same repository on two servers.** If a repository is on GitLab and on Forgejo under the same name, the bot could work in its older copy from the wrong one, and push there. It now stops and asks whether the repository moved.
 - **Refused `gh` and `glab` commands.** The check on what the bot may do with `gh` and `glab` covers every short name of a refused command and any order of its arguments. If you lifted a refusal in the settings, its short names stay refused until you list them too.
+- **Scheduled `browse` and FinViz commands.** A job in CRON.md that runs one of these skill commands directly now finds the browser. Before, it failed with "Cannot connect to browser API".
 
 ## [0.60.0] - 2026-12-28
 

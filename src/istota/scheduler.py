@@ -3365,6 +3365,9 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
     from .browser.owner import BROWSER_PROFILE_VAR, ISOLATED_PROFILE
 
     env[BROWSER_PROFILE_VAR] = ISOLATED_PROFILE if reach.isolated_browser else task.user_id
+    if config.browser.enabled:
+        env["BROWSER_API_URL"] = config.browser.api_url
+        env["BROWSER_VNC_URL"] = config.browser.vnc_url
     if reach.public:
         from .sandbox.host_paths import WITHHELD_SCOPES_VAR
 
