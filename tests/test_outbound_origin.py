@@ -156,7 +156,9 @@ class TestWhereItWasFirst:
 
 class TestGivenOrComposed:
     @pytest.mark.parametrize("one,other,same", [
-        ("https://a.example/x", "HTTPS://A.Example:443/x#part", True),
+        ("https://a.example/x", "HTTPS://A.Example:443/x", True),
+        ("https://a.example/x#part", "HTTPS://A.Example:443/x#part", True),
+        ("https://a.example/x", "https://a.example/x#part", False),
         ("http://a.example:80", "http://a.example/", True),
         ("https://a.example/?a=1&b=2", "https://a.example/?a=1&amp;b=2", True),
         ("https://a.example/?a=1&b=2", r"https:\/\/a.example\/?a=1\u0026b=2", True),
@@ -166,17 +168,21 @@ class TestGivenOrComposed:
         ("https://a.example/x", "https://a.example:8443/x", False),
         ("https://a.example/x", "https://a.example/x?q", False),
         ("https://a.example/x", "https://eve@a.example/x", False),
-        ("https://[2001:db8::1]:8443/", "https://[2001:DB8::1]:8443/#a", True),
+        ("https://[2001:db8::1]:8443/", "https://[2001:DB8::1]:8443/", True),
         ("https://a.example:bad/", "https://a.example/", False),
     ])
     def test_two_spellings(self, one, other, same):
         assert (url_key(one) == url_key(other)) is same
 
     @pytest.mark.parametrize("one,other,same", [
-        ("https://a.example/x", "HTTPS://A.Example:443/x#part", True),
+        ("https://a.example/x", "HTTPS://A.Example:443/x", True),
+        ("https://a.example/x#part", "HTTPS://A.Example:443/x#part", True),
+        ("https://a.example/x", "https://a.example/x#part", False),
         ("http://a.example:80", "http://a.example/", True),
         ("https://a.example?q=1", "https://a.example/?q=1", True),
-        ("https://[2001:db8::1]:443/", "https://[2001:DB8::1]/#a", True),
+        ("https://[2001:db8::1]:443/", "https://[2001:DB8::1]/", True),
+        ("https://a.example#part", "https://a.example/#part", True),
+        ("https://a.example:443#a@b", "https://a.example/#a@b", True),
         # Nothing else is the same: each of these is something a request can carry.
         ("https://a.example/x", "https://a.example/x?!;!!?;::", False),
         ("https://a.example/x", "https://a.example/x.", False),
@@ -204,6 +210,14 @@ class TestGivenOrComposed:
             assert not origins.is_composed(url), url
         for url in ("https://a.example/x?!;!!?;::", "https://a.example/x.", "https://a.example/x?",
                     "https://a.example/y!", "https://a.example/y?!;"):
+            assert origins.is_composed(url), url
+
+    def test_a_given_address_with_a_fragment_or_without(self):
+        origins = Origins()
+        origins.outside("see https://a.example/x#part, or https://b.example/y.")
+        for url in ("https://a.example/x#part", "https://a.example/x", "https://b.example/y"):
+            assert not origins.is_composed(url), url
+        for url in ("https://a.example/x#other", "https://a.example/x#", "https://b.example/y#part"):
             assert origins.is_composed(url), url
 
     @pytest.mark.parametrize("text", [

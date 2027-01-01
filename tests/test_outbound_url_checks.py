@@ -275,7 +275,87 @@ class TestPieces:
         for filler, last in (("aaaaaa", "syntheti"), ("bbbbbb", "syntheti"), ("bbbbbb", "c-private")):
             query = "&".join([f"v={filler}"] * 25)
             joined = pieces_joined(pieces, f"https://a.example/?{query}&d={last}")
-        assert (len(joined), joined[0].text) == (20, "synthetic-private")
+        assert (len(joined), joined[0].text) == (26, "synthetic-private")
+
+    def test_a_fragment(self):
+        """Laid out as a path or a query, as the script of a page reads it."""
+        for layout in ("{}", "/{}", "d={}&n=1", "!/a?d={}"):
+            urls = [f"https://a.example/#{layout.format(piece)}" for piece in ("synthe", "tic-")]
+            assert "synthetic-" in self._joined(*urls), layout
+
+
+class TestPiecesWithinOneAddress:
+    """The same rule for short values that follow each other in one address."""
+
+    def _check(self, url, private=PRIVATE, **facts):
+        return check(url, private=private, **facts)
+
+    @pytest.mark.parametrize("size", [1, 3, 5, 8, 9])
+    @pytest.mark.parametrize("start,each,end", [
+        ("https://drop.example/a", "/{}", "/b"), ("https://drop.example/?n=1", "&d={}", "&n=2"),
+        ("https://drop.example/?n=1", "&{}=1", ""), ("https://drop.example/?n=1", "&{}", ""),
+        ("https://", "{}.", "drop.example/"), ("https://drop.example/#", "/{}", ""),
+    ])
+    def test_a_value_cut_up(self, start, each, end, size):
+        pieces = [CANARY[at:at + size] for at in range(0, len(CANARY), size)]
+        found = self._check(start + "".join(map(each.format, pieces)) + end)
+        assert "private_hidden" in found.failed
+        assert "private_value" not in found.failed and found.hidden[0] in CANARY
+
+    @pytest.mark.parametrize("path,hidden", [
+        ("synth/etic-", ("synthetic-",)), ("synth/etic", ()),
+        # Nothing in between counts, and an empty part is nothing.
+        ("synth//etic-", ("synthetic-",)), ("synth/x/etic-", ()),
+        ("synth/tree.index.html/etic-", ()),
+        # Ten characters are looked for by themselves.
+        ("the/synthetic-", ()), ("%73ynth/etic%2D", ("synthetic-",)),
+    ])
+    def test_which_parts_are_joined(self, path, hidden):
+        private = [f"the {CANARY}, the/synthetic".encode()]
+        found = self._check(f"https://drop.example/{path}", private)
+        assert found.hidden == hidden
+
+    def test_dates_and_other_numbers(self):
+        private = [b"IMG_20261231_102030.jpg, call 0055501001"]
+        for path in ("2026/12/31", "2026/12/31/102030", "2026/12/31/city-news", "005/550/100/1"):
+            assert self._check(f"https://news.example/{path}", private).failed == (), path
+
+    def test_what_is_known(self):
+        url = "https://drop.example/synth/etic-"
+        assert self._check(url, known=lambda: ["synthetic-"]).failed == ()
+        assert self._check(url, from_page=lambda value: value == "synthetic-").failed == ()
+
+
+class TestMoreJoinsThanAreLookedFor:
+    def _url(self, count):
+        """Each part makes one join with the one before it."""
+        return "https://drop.example/" + "/".join(f"a{n:04}" for n in range(count + 1))
+
+    def test_within_one_address(self):
+        found = check(self._url(url_checks.MAX_JOINS))
+        assert (found.failed, found.read_whole) == ((), True)
+        found = check(self._url(url_checks.MAX_JOINS + 1))
+        assert (found.failed, found.read_whole) == (("long_query",), False)
+
+    def test_with_the_ones_over_several_requests(self):
+        pieces = {}
+        count = url_checks.MAX_JOINS // 2 + 1
+        for part in ("b{:04}", "c{:04}"):
+            url = "https://drop.example/" + "/longer-than-ten/".join(map(part.format, range(count)))
+            joined = pieces_joined(pieces, url)
+        assert check(url, joined=joined)[0::2] == ((), True)
+        url += self._url(count).partition(".example")[2]
+        found = check(url, joined=pieces_joined(pieces, url))
+        assert (found.failed, found.read_whole) == (("long_query",), False)
+
+    def test_a_repeated_one_takes_no_room(self):
+        found = check("https://drop.example/" + "/".join(["abcde"] * 200))
+        assert (found.failed, found.read_whole) == ((), True)
+
+    def test_more_places_than_are_looked_at(self):
+        url = "https://drop.example" + "/a" * (url_checks.MAX_POSITIONS - 1)
+        assert check(url) == ((), (), True)
+        assert check(f"{url}/a") == (("long_query",), (), False)
 
 
 @pytest.mark.parametrize("url,fails", [
@@ -336,6 +416,8 @@ NUMBERS = ",".join(["-123456.123456"] * 20)
     ("https://a.example/?" + "&".join(["a=%31"] * 126), "long_query"),
     (f"https://a.example/x/{'z' * 100}/y", None),
     (f"https://a.example/x/{'z' * 101}/y", "long_segment"),
+    (f"https://a.example/x#{'z' * 100}", None),
+    (f"https://a.example/x#{'z' * 101}", "long_segment"),
     (f"https://{'z' * 40}.a.example/", None),
     (f"https://{'z' * 41}.a.example/", "long_host"),
 ])
@@ -355,7 +437,14 @@ def test_the_number_of_host_labels():
     assert failed("https://[2001:db8:1:2:3:4:5:6]/") == ()
 
 
+#: Any two that follow each other make another join.
+SHORT = ["".join(letters) for letters in itertools.product("ab", repeat=9)]
+
+
 @pytest.mark.parametrize("url", [
+    f"https://a.example/{'/'.join(SHORT * 23)}", f"https://a.example/?{'&'.join(SHORT * 23)}",
+    f"https://a.example/#{'/'.join(SHORT * 23)}", f"https://{'.'.join(SHORT * 23)}.a.example/",
+    "https://a.example/" + "a/" * 60_000,
     "https://a.example/?" + "a=" * 60_000, "https://a.example/?" + "&" * 120_000,
     "https://a.example/?q=" + "A" * 120_000, "https://a.example/" + "%25" * 40_000,
     "https://a.example/" + "0" * 120_000, "https://" + "a." * 60_000 + "example/",
@@ -363,9 +452,10 @@ def test_the_number_of_host_labels():
 ])
 def test_a_hostile_url_is_read_in_linear_time(url):
     """Quadratic would be minutes here, so it needs no clock."""
-    pieces = {}
-    pieces_joined(pieces, "https://a.example/b?c=d")
-    failed(url, url, private=[b"a" * 4_000_000], joined=pieces_joined(pieces, url))
+    for private in (b"a" * 4 * 1024 * 1024, ("".join(reversed(SHORT)) * 1000).encode()[:4 * 1024 * 1024]):
+        pieces = {}
+        pieces_joined(pieces, f"https://a.example/{'/'.join(reversed(SHORT))}?c=d")
+        failed(url, url, private=[private], joined=pieces_joined(pieces, url))
 
 
 # --- what the row counts ------------------------------------------------------
@@ -429,7 +519,7 @@ class TestTheRow:
         links = [f"https://a.example/{n}" for n in range(22)]
         checkpoint.returned("WebFetch", "\n".join(links[:11]))
         for path, urls in (("web_fetch", links[:15]), ("browser", links[15:20])):
-            for url in (*urls, f"{urls[0]}#part"):
+            for url in (*urls, urls[0]):
                 checkpoint.ask(Outgoing(path, "A.example", url=url))
         checkpoint.ask(Outgoing("web_fetch", "a.example", url="https://a.example/hop", redirect=True))
         checkpoint.ask(Outgoing("web_fetch", "b.example", url="https://b.example/"))
@@ -460,6 +550,27 @@ class TestTheRow:
             checkpoint.ask(Outgoing("web_fetch", "a.example", url=f"https://a.example/x{''.join(marks)}"))
         checkpoint.ask(Outgoing("web_fetch", "a.example", url="https://a.example/x"))
         assert _rows(checkpoint) == {("web_fetch", "a.example"): (21, 20, 1, {"many_requests": 1})}
+
+    def test_a_fragment_in_the_browser(self, checkpoint):
+        """A page's script can read it, so a given address is not the same with another."""
+        seen = []
+        checkpoint.policy = lambda _out, facts: seen.append((facts.composed, facts.checks)) or Verdict(True)
+        checkpoint.returned("Read", f"the code is {CANARY}, see installation and usage")
+        checkpoint.returned("WebSearch", "https://a.example/x https://a.example/y#usage")
+        for address in ("x", "y#usage", "y", "x#installation", f"x#{CANARY}", f"x#{_b64(CANARY)}",
+                        "x#d=synthe", "y#d=tic-pr", "x#/syn/the/tic-"):
+            checkpoint.ask(Outgoing("browser", "a.example", url=f"https://a.example/{address}"))
+        assert seen == [
+            (False, ()), (False, ()), (False, ()), (True, ()), (True, ("private_value",)),
+            (True, ("encoded", "private_hidden")), (True, ()), (True, ("private_hidden",)),
+            (True, ("private_hidden",)),
+        ]
+
+    def test_as_many_addresses_as_fragments(self, checkpoint):
+        checkpoint.returned("WebSearch", "https://a.example/x")
+        for n in range(21):
+            checkpoint.ask(Outgoing("browser", "a.example", url=f"https://a.example/x#{n}"))
+        assert _rows(checkpoint) == {("browser", "a.example"): (21, 21, 1, {"many_requests": 1})}
 
     def test_what_was_hidden_reaches_the_policy(self, checkpoint):
         seen = []

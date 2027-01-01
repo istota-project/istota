@@ -245,3 +245,11 @@ def test_a_value_split_over_subdomains():
 ])
 def test_ordinary_lists_join_to_nothing(urls):
     assert _first_hit(urls) is None
+
+
+def test_ordinary_lists_are_read_whole():
+    """All 89 on one site, where each has the pieces of the others before it."""
+    pieces = {}
+    for url in (*ORDINARY, *ORDINARY_MORE):
+        url = re.sub(r"^(https?://).*?\.example", r"\1one.example", url)
+        assert url_checks.check(url, joined=url_checks.pieces_joined(pieces, url)).read_whole, url

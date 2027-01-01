@@ -132,19 +132,19 @@ def _is_address(host: str) -> bool:
     return True
 
 
-_AUTHORITY = re.compile(r"(https?)://([^/?]*@)?([^/?@]*)", re.IGNORECASE)
+_AUTHORITY = re.compile(r"(https?)://([^/?#]*@)?([^/?#@]*)", re.IGNORECASE)
 
 
 def sent_key(url: str) -> str:
     """What two URLs have in common that send the same: scheme and host in lower case, no
-    fragment, no default port, ``/`` for no path. Anything else can carry something."""
-    whole = url.partition("#")[0]
-    found = _AUTHORITY.match(whole)
+    default port, ``/`` for no path. Anything else can carry something. The fragment too,
+    which a page's script can read in the browser. WebFetch asks with none."""
+    found = _AUTHORITY.match(url)
     if found is None:
-        return whole
+        return url
     scheme, host = found[1].lower(), found[3].lower()
     host = host.removesuffix(":443" if scheme == "https" else ":80")
-    rest = whole[found.end():]
+    rest = url[found.end():]
     return f"{scheme}://{found[2] or ''}{host}{'' if rest.startswith('/') else '/'}{rest}"
 
 
@@ -164,7 +164,8 @@ def url_key(url: str) -> str:
         host = f"{host}:{port}"
     user, at, _ = parts.netloc.rpartition("@")
     query = f"?{parts.query}" if parts.query else ""
-    return f"{parts.scheme}://{user}{at}{host}{parts.path or '/'}{query}".rstrip(_TRAILING)
+    fragment = f"#{parts.fragment}" if parts.fragment else ""
+    return f"{parts.scheme}://{user}{at}{host}{parts.path or '/'}{query}{fragment}".rstrip(_TRAILING)
 
 
 def _urls_in(text: str) -> Iterator[str]:
@@ -349,7 +350,9 @@ class Origins:
                 self._add_url(url, given=given)
 
     def _add_url(self, url: str, *, given: bool) -> None:
-        for key in (url_key(url), sent_key(url)):
+        # Without its fragment too, since leaving that out tells nobody anything.
+        bare = url.partition("#")[0]
+        for key in dict.fromkeys((url_key(url), sent_key(url), url_key(bare), sent_key(bare))):
             if len(self._urls) >= _MAX_URLS or self._url_chars >= _MAX_URL_CHARS:
                 return
             if key not in self._urls:

@@ -9,13 +9,13 @@ counts a URL it was given too, since a page can offer one link per value.
 A private value is two checks. `private_value` is one as the private text has it, which
 an ordinary URL can hold: the number of a commit, or of an order. Two plain words, a date
 and a piece of the site's own address are let through. `private_hidden` is one that shows
-only once it is decoded, or once the pieces sent to one site are put together, and
-nothing is let through there. What ordinary URLs still fail is listed in
+only once it is decoded, or once the pieces in one URL or sent to one site are put together,
+and nothing is let through there. What ordinary URLs still fail is listed in
 `tests/test_outbound_url_corpus.py`.
 
-A hostile URL is read in linear time, and at most `MAX_VALUES` of its values are looked
-for, each in one pass over the private text. A URL with more of them was not read whole,
-which `Checked` says, and it is too long for that alone.
+A hostile URL is read in linear time, and at most `MAX_VALUES` of its values and `MAX_JOINS`
+of its joins are looked for, each in one pass over the private text. A URL with more of
+either was not read whole, which `Checked` says, and it is too long for that alone.
 """
 
 from __future__ import annotations
@@ -54,8 +54,11 @@ MAX_VALUES = 100
 #: is looked for by itself.
 MAX_PIECES = 12
 _PIECE_CHARS = 100
-#: How many joins one URL has looked up.
-MAX_JOINS = 20
+#: How many places of one kind are looked at for pieces. No query that is short enough
+#: has more.
+MAX_POSITIONS = 250
+#: How many joins one URL has looked up. One with 30 parameters makes up to 90.
+MAX_JOINS = 100
 
 _PERCENT_LAYERS = 3
 _TWO_LAYERS = re.compile(r"%25[0-9a-fA-F]{2}")
@@ -131,24 +134,28 @@ def check(
     is not from the web, as UTF-8. ``known`` is asked only once a value was found there:
     the user's words and the URLs that were given, which may name it. ``from_page`` says
     of such a value that a page had it first. ``urls_to_host`` is how many different URLs
-    went to this host, this one included. ``joined`` is what `pieces_joined` says of it.
+    went to this host, this one included. ``joined`` is what `pieces_joined` says of it,
+    beside which the pieces within ``url`` are joined here.
     ``cut`` says that ``url`` is only the beginning of what is to be sent.
     """
-    labels, segments, query, rest = _taken_apart(url)
+    labels, segments, query, fragment, rest = _taken_apart(url)
     parts = [
         *(_part(label, label=True) for label in labels),
         *(_part(segment, whole=True) for segment in segments),
-        *map(_part, rest),
+        _part(rest),
+        _part(fragment, whole=True),
         *(_part(piece, query=True, whole=True) for piece in re.split(r"[&=]", query)),
     ]
     typed = [_part(line) for line in text.splitlines()]
     values, all_values = _to_look_for(parts)
-    read_whole = all_values and not cut
+    joins, all_joins = _joins_to_look_for(url, joined)
+    read_whole = all_values and all_joins and not cut
     in_plain, hidden = _find_private(
-        [*joined, *values, *_to_look_for(typed)[0]], private, known, from_page, url)
+        [*joins, *values, *_to_look_for(typed)[0]], private, known, from_page, url)
     fails = {
         "long_query": _is_long_query(query) or not read_whole,
-        "long_segment": any(len(segment) > MAX_SEGMENT_CHARS for segment in segments),
+        "long_segment": any(
+            len(segment) > MAX_SEGMENT_CHARS for segment in [*segments, *_in_fragment(fragment)]),
         "long_host": len(labels) > MAX_LABELS
         or any(len(label) > MAX_LABEL_CHARS for label in labels),
         "encoded": _is_encoded([*parts, *typed]),
@@ -159,17 +166,22 @@ def check(
     return Checked(tuple(name for name, fail in fails.items() if fail), hidden, read_whole)
 
 
-def _taken_apart(url: str) -> tuple[list[str], list[str], str, list[str]]:
-    """Host labels, path segments, query, and what else can hold a value."""
+def _taken_apart(url: str) -> tuple[list[str], list[str], str, str, str]:
+    """Host labels, path segments, query, fragment, and what else can hold a value."""
     try:
         parts = urlsplit(url)
         address = parts.hostname or ""
     except ValueError:
-        return [], [], "", [url]
+        return [], [], "", "", url
     # `hostname` is lowercase, which would lose what a label spells.
     user, _, host = parts.netloc.rpartition("@")
     labels = [] if ":" in address else host.partition(":")[0].strip(".").split(".")
-    return labels, parts.path.split("/"), parts.query, [user, parts.fragment]
+    return labels, parts.path.split("/"), parts.query, parts.fragment, user
+
+
+def _in_fragment(fragment: str) -> list[str]:
+    """Its parts, which a page may lay out as a path or a query."""
+    return re.split(r"[/?&=]", fragment)
 
 
 def _part(written: str, *, query: bool = False, label: bool = False, whole: bool = False) -> _Part:
@@ -381,39 +393,74 @@ def _longest(found: Iterable[str]) -> tuple[str, ...]:
 Pieces = dict[tuple[str, str, int], deque[str]]
 
 
+def _positions(url: str) -> tuple[str, dict[str, list[str]]]:
+    """The site of ``url``, which is its last two labels, and by kind the decoded value at
+    each place in it, in the order they are written."""
+    labels, segments, query, fragment, _rest = _taken_apart(url)
+    pairs = [pair.partition("=") for pair in query.replace("+", " ").split("&")]
+    return ".".join(labels[-2:]).lower(), {
+        "host": [label.lower() for label in labels[:-2]],
+        "path": list(map(_unquoted, segments)),
+        "query": [_unquoted(value or name) for name, _, value in pairs],
+        "name": [_unquoted(name) for name, _, _ in pairs],
+        "fragment": list(map(_unquoted, _in_fragment(fragment))),
+    }
+
+
 def pieces_joined(pieces: Pieces, url: str) -> list[Value]:
     """Adds the values of ``url`` to ``pieces``, and returns what they make together with
     the ones before them: for each position, as few of the last as have `VALUE_CHARS`.
 
-    A position is the n-th label left of the site's two, the n-th path part, or the n-th
-    value or name of the query. One that did not change is joined again, after those that
-    did, so that the same URL gets the same answer twice.
+    A position is the n-th label left of the site's two, the n-th part of the path or the
+    fragment, or the n-th value or name of the query. One that did not change is joined
+    again, after those that did, so that the same URL gets the same answer twice.
     """
-    labels, segments, query, _rest = _taken_apart(url)
-    site = ".".join(labels[-2:]).lower()
-    pairs = [pair.partition("=") for pair in query.split("&", MAX_VALUES)]
-    positions = {
-        "host": ((label.lower(), False) for label in reversed(labels[:-2])),
-        "path": ((segment, False) for segment in segments),
-        "query": ((value or name, True) for name, _, value in pairs),
-        "name": ((name, True) for name, _, _ in pairs),
-    }
+    site, positions = _positions(url)
     changed: list[Value] = []
     same: list[Value] = []
     for kind, values in positions.items():
-        for at, (written, is_query) in enumerate(itertools.islice(values, MAX_VALUES)):
-            value = _unquoted(written.replace("+", " ") if is_query else written)
+        if kind == "host":
+            values = values[::-1]
+        for at, value in enumerate(values[:MAX_POSITIONS]):
             if not 0 < len(value) <= _PIECE_CHARS:
                 continue
             kept = pieces.setdefault((site, kind, at), deque(maxlen=MAX_PIECES))
             is_new = not kept or kept[-1] != value
             if is_new:
                 kept.append(value)
-            text = _last_joined(kept)
-            if text and not text.isdigit():
-                (changed if is_new else same).append(
-                    Value(text, text, hidden=True, label=kind == "host"))
-    return [*changed, *same][:MAX_JOINS]
+            (changed if is_new else same).extend(_joined(kept, kind))
+    return [*changed, *same]
+
+
+def _joins_to_look_for(url: str, joined: Iterable[Value]) -> tuple[list[Value], bool]:
+    """``joined`` and the joins within ``url``, `MAX_JOINS` different ones at most, and
+    whether these are all."""
+    _site, positions = _positions(url)
+    found: dict[Value, None] = {}
+    for value in itertools.chain(joined, _joined_within(positions)):
+        if value not in found and len(found) == MAX_JOINS:
+            return list(found), False
+        found[value] = None
+    return list(found), all(len(values) <= MAX_POSITIONS for values in positions.values())
+
+
+def _joined_within(positions: dict[str, list[str]]) -> Iterator[Value]:
+    """What short values that follow each other in one URL make together. A longer one is
+    looked for by itself."""
+    for kind, values in positions.items():
+        run: deque[str] = deque(maxlen=VALUE_CHARS)
+        for value in filter(None, values):
+            if len(value) < VALUE_CHARS:
+                run.append(value)
+                yield from _joined(run, kind)
+            else:
+                run.clear()
+
+
+def _joined(pieces: Iterable[str], kind: str) -> Iterator[Value]:
+    text = _last_joined(pieces)
+    if text and not text.isdigit():
+        yield Value(text, text, hidden=True, label=kind == "host")
 
 
 def _last_joined(kept: Iterable[str]) -> str:
