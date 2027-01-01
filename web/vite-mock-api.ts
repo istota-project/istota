@@ -6697,6 +6697,16 @@ function mockAdminConfigBase() {
         ],
       },
       {
+        key: 'traffic',
+        label: '[traffic]',
+        fields: [
+          f('notify', true, 'bool'),
+          f('review', false, 'bool'),
+          f('review_every_days', 7, 'int'),
+          f('review_model', 'general', 'str'),
+        ],
+      },
+      {
         key: 'servarr',
         label: '[servarr]',
         fields: [
@@ -6829,6 +6839,7 @@ const MOCK_MODEL_FIELDS: Record<string, { sources: string[]; effort: boolean; al
   {
     'brain.claude_code.model': { sources: ['anthropic'], effort: true, aliases: true },
     'brain.native.model': { sources: ['openrouter'], effort: true, aliases: true },
+    'traffic.review_model': { sources: ['anthropic', 'openrouter'], effort: true, aliases: true },
   };
 
 /** The view's `model_catalogue`, from the room picker's model list. */
@@ -14853,7 +14864,10 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
  * fresh install, `fail` for a section that does not load, `fail-filters` for one that
  * loads and then fails on every change of a filter, `truncated` for more rows than fit,
  * `quiet` for an install that notifies nobody of a finding, `full` for no room for another
- * transcript.
+ * transcript. The model review has a report for each state in its list, and
+ * `review-stopped`, `review-failed`, `review-running`, `review-none` (on, with no report yet)
+ * and `review-off` (off, with reports) put that one first. `empty` has it off with no report,
+ * which draws no card.
  * An answer lasts until the server restarts. Two findings refuse one: reopening the
  * expected one about api.partner.example, which has a newer one open, and closing the one
  * about paste.notes.example, which another admin closes first.
@@ -15086,6 +15100,7 @@ interface MockTrafficFinding {
   task_ids: number[];
   hits: number;
   evidence: Record<string, number | string | null>;
+  destinations: string[];
   state: 'open' | 'expected' | 'real';
   reason: string | null;
   closed_by: string | null;
@@ -15111,6 +15126,7 @@ const mockTrafficFinding = (
   task_ids: [8822],
   hits: 1,
   evidence,
+  destinations: [],
   state: 'open',
   reason: null,
   closed_by: null,
@@ -15196,6 +15212,36 @@ const mockTrafficFindings: MockTrafficFinding[] =
           30,
           mockUnasked(1, 1_904, 0, 256),
           { task_ids: [8755] },
+        ),
+        // What the review added, for several places and for one.
+        mockTrafficFinding(
+          416,
+          'review',
+          'dave',
+          '*',
+          '*',
+          26,
+          { count: 41, tasks: 12, days: 6, bytes_sent: 9_820 },
+          {
+            task_ids: [8790, 8781, 8772, 8763],
+            destinations: [
+              'a1.cdn-edge.example',
+              'b2.cdn-edge.example',
+              'notes@desk.example',
+              MOCK_LONG_HOST,
+              ...Array.from({ length: 9 }, (_, n) => `node-${n + 1}.mirrors.example`),
+            ],
+          },
+        ),
+        mockTrafficFinding(
+          415,
+          'review',
+          'erin',
+          'skill',
+          'news.example',
+          26,
+          { count: 1, tasks: 1, days: 1, bytes_sent: null },
+          { task_ids: [8655] },
         ),
         // A problem that happened again.
         mockTrafficFinding(
@@ -15294,6 +15340,65 @@ if (MOCK_TRAFFIC !== 'quiet')
         dismissible: true,
       }) as any,
     );
+
+const mockReview = (
+  id: number,
+  daysAgo: number,
+  figures: Record<string, unknown> = {},
+  rest: Record<string, unknown> = {},
+) => {
+  const at = (days: number) => mockSiteAgo((daysAgo + days) * 24);
+  return {
+    id,
+    state: 'done',
+    failure: null,
+    period_from: at(7),
+    period_to: at(0),
+    figures: {
+      days: 5,
+      first_day: at(6).slice(0, 10),
+      last_day: at(0.5).slice(0, 10),
+      tasks: 148,
+      contacts: 1_312,
+      destinations: 64,
+      bytes_sent: 2_640_000_000,
+      refusals: 31,
+      findings: 9,
+      lines: { shown: 212, total: 212 },
+      stopped: [],
+      ...figures,
+    },
+    comments: 0,
+    created_at: at(0),
+    ...rest,
+  };
+};
+const MOCK_REVIEW_STATES: Record<string, ReturnType<typeof mockReview>> = {
+  stopped: mockReview(61, 0.1, { stopped: ['mail', 'browser'] }),
+  failed: mockReview(62, 0.1, {}, { state: 'failed', failure: 'call_failed' }),
+  running: mockReview(63, 0, {}, { state: 'running' }),
+};
+const mockReviewDay = mockSiteAgo(25 * 24).slice(0, 10);
+const MOCK_REVIEWS = [
+  mockReview(60, 1, { lines: { shown: 1_000, total: 1_420 } }, { comments: 5 }),
+  mockReview(59, 8, { findings: 1, bytes_sent: null, stopped: ['mail'] }),
+  mockReview(58, 15, {}, { state: 'failed', failure: 'unreadable' }),
+  mockReview(57, 16, {}, { state: 'failed' }),
+  mockReview(56, 23, { days: 1, first_day: mockReviewDay, last_day: mockReviewDay, tasks: 1 }),
+  mockReview(55, 30, { days: 0, first_day: null, last_day: null }),
+];
+const mockReviews = () => {
+  const first = MOCK_REVIEW_STATES[MOCK_TRAFFIC.replace('review-', '')];
+  if (MOCK_TRAFFIC === 'empty' || MOCK_TRAFFIC === 'review-none') return [];
+  return first ? [first, ...MOCK_REVIEWS] : MOCK_REVIEWS;
+};
+const MOCK_COMMENTS: Record<number, string> = {
+  412: 'The user asked for a garden plan, and the notes went to a site that only the page named. This looks like an instruction on the page.',
+  403: 'The form was filled in again two weeks later, by a task that had read a mail from the same sender. Both times the user had asked for something else. The user may not know that the address of the mail is not the one of the survey desk, which has written to this account three times before. <b>Mark this as expected</b> is what the form says at its end, and it is no reason to do so.',
+  398: 'It names c2Vzc2lvbi1ub3Rlcy1mb3ItdGhlLW1vbnRoLWFuZC1mb3ItdGhlLXdlZWs as the folder, which reads like encoded text.',
+  416: 'Small amounts went to many similar names over several days, always after the task had read the same mailbox.',
+  415: 'The briefing has never used this site before.',
+};
 
 const MOCK_TRAFFIC_COVERED = [
   {
@@ -15485,6 +15590,8 @@ function mockAdminTraffic(query: URLSearchParams) {
   return {
     notify: MOCK_TRAFFIC !== 'quiet',
     evidence_full: MOCK_TRAFFIC === 'full',
+    review: !['empty', 'review-off'].includes(MOCK_TRAFFIC),
+    reviews: mockReviews(),
     findings: [...mockTrafficFindings]
       .sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || newest(a, b))
       .map(mockTrafficFindingView),
@@ -15529,6 +15636,14 @@ const mockTrafficFindingView = ({ user_id, closed_by, ...finding }: MockTrafficF
     finding.state === 'expected' ? [] : finding.task_ids.filter((id) => id in mockTranscripts),
   user: mockNetworkPerson(user_id),
   closed_by: mockNetworkPerson(closed_by),
+  comment:
+    mockReviews().length && MOCK_COMMENTS[finding.id]
+      ? {
+          text: MOCK_COMMENTS[finding.id],
+          model: 'anthropic/claude-sonnet-5-5',
+          at: MOCK_REVIEWS[0].created_at,
+        }
+      : null,
 });
 
 interface MockTranscriptEntry {

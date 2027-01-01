@@ -43,6 +43,8 @@ MAX_FINDINGS = 200
 #: What a review can be.
 DONE = "done"
 FAILED = "failed"
+#: The longest a model is asked, in days: 15 minutes, its retries included.
+_ASKING_DAYS = 15 / (24 * 60)
 
 
 @dataclass
@@ -155,6 +157,14 @@ def each_row(conn: sqlite3.Connection) -> Iterator[tuple[int, str, Row]]:
         "WHERE note IS NULL ORDER BY first_seen, id")
     for task_id, user_id, *values in found:
         yield task_id, user_id, _as_row(values)
+
+
+def destinations_of(conn: sqlite3.Connection, user_id: str, row_ids: Iterable[int]) -> list[str]:
+    """Where the user's rows with these ids went, without those that are pruned."""
+    return [destination for [destination] in conn.execute(
+        "SELECT DISTINCT destination FROM task_traffic WHERE user_id = ? "
+        "AND id IN (SELECT value FROM json_each(?)) ORDER BY destination",
+        (user_id, json.dumps(list(row_ids))))]
 
 
 def _stored(conn: sqlite3.Connection, task_id: int, row: Row) -> Row | None:
@@ -439,6 +449,24 @@ def list_reviews(conn: sqlite3.Connection, limit: int = 12) -> list[Review]:
     """The newest first."""
     return [_as_review(found) for found in conn.execute(
         f"{_SELECT_REVIEW} ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def is_running(review: Review) -> bool:
+    """A failed one with no reason yet. Past the time a model call can take, whoever asked
+    has died."""
+    return (
+        review.state == FAILED and review.failure is None
+        and review.created_at > db.iso_utc_days_ago(_ASKING_DAYS))
+
+
+def latest_comments(conn: sqlite3.Connection) -> dict[int, dict[str, Any]]:
+    """The newest comment on each finding, with the model that made it and when."""
+    found: dict[int, dict[str, Any]] = {}
+    for review in list_reviews(conn, -1):
+        for item in review.comments:
+            found.setdefault(item["finding_id"], {
+                "text": item["text"], "model": review.model, "at": review.created_at})
+    return found
 
 
 def _as_review(found: Iterable[Any]) -> Review:

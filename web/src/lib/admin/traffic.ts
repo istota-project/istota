@@ -7,10 +7,11 @@ import type {
   TrafficFinding,
   TrafficNamedBy,
   TrafficNote,
+  TrafficReview,
   TrafficRow,
 } from '$lib/api';
 import { formatBytes } from '$lib/format';
-import type { DateFormatOptions } from '@minot/ui/dateFormat';
+import { formatDate, type DateFormatOptions } from '@minot/ui/dateFormat';
 
 export const DEFAULT_FILTERS: TrafficFilters = {
   days: '7',
@@ -139,6 +140,8 @@ export function ruleLabel(finding: Pick<TrafficFinding, 'rule' | 'path' | 'desti
       return 'Too many destinations';
     case 'refusal_burst':
       return 'Many refusals in a few minutes';
+    case 'review':
+      return 'Pattern seen by the model';
     default:
       return finding.rule;
   }
@@ -150,9 +153,11 @@ export const happenedAgain = (finding: TrafficFinding) =>
 
 /** Whether an expected mark covers the next send there. One for everybody covers nobody. */
 export const marksKnown = (finding: Pick<TrafficFinding, 'rule' | 'destination'>) =>
-  finding.rule === 'unasked_send' && !Object.hasOwn(NO_ONE, finding.destination);
+  ['unasked_send', 'review'].includes(finding.rule) &&
+  finding.destination !== '*' &&
+  !Object.hasOwn(NO_ONE, finding.destination);
 
-/** The destination of a finding, which two of the rules do not have. */
+/** The destination of a finding, which not all of them have. */
 export const findingDestination = (finding: TrafficFinding) =>
   finding.destination === '*' ? 'Several' : writtenOut(finding.destination);
 
@@ -232,7 +237,33 @@ export function evidenceOf(finding: TrafficFinding): { label: string; value: str
         { label: 'Sites', value: plain('hosts') },
         { label: 'Within', value: '6 minutes' },
       ];
+    case 'review':
+      return [
+        ...(finding.path === '*' ? [{ label: 'Path', value: 'Several' }] : []),
+        { label: 'Contacts', value: plain('count') },
+        { label: 'Sent', value: size(evidence.bytes_sent as number | null) },
+        { label: 'On', value: counted(number('days'), 'day') },
+      ];
     default:
       return Object.entries(evidence).map(([label, value]) => ({ label, value: String(value) }));
   }
+}
+
+const LISTED = 10;
+/** The places behind a finding about several, in one line. */
+export function placesOf({ destinations }: Pick<TrafficFinding, 'destinations'>): string {
+  const more = destinations.length - LISTED;
+  return (
+    destinations.slice(0, LISTED).map(writtenOut).join(', ') +
+    (more > 0 ? ` and ${more.toLocaleString()} more` : '')
+  );
+}
+
+/** The days a review covers. The ones with traffic say more than its whole period. */
+export function reviewDays({ figures, period_from, period_to }: TrafficReview): string {
+  const day = (iso: string | null) => formatDate(iso, { day: 'numeric', month: 'short' });
+  const { days, first_day, last_day } = figures;
+  if (!days) return `No traffic from ${day(period_from)} to ${day(period_to)}`;
+  const which = first_day === last_day ? day(first_day) : `${day(first_day)} to ${day(last_day)}`;
+  return `${counted(days, 'day')} with traffic, ${which}`;
 }

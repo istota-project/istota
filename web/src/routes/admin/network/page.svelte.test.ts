@@ -13,6 +13,7 @@ vi.mock('$lib/userContext', () => ({ getCurrentUser: () => identity }));
 const notices = vi.hoisted(() => ({ notifyError: vi.fn(), notifySuccess: vi.fn() }));
 vi.mock('@minot/ui/stores/notices', () => notices);
 import type { TrafficFinding } from '$lib/api';
+import { formatDate } from '@minot/ui/dateFormat';
 import Page from './+page.svelte';
 
 const person = (user_id: string) => ({
@@ -78,6 +79,8 @@ const finding = (over: Record<string, unknown> = {}) => ({
   reason: null,
   closed_by: null,
   closed_at: null,
+  comment: null,
+  destinations: [],
   first_seen: '2026-10-10T09:00:00Z',
   last_seen: '2026-10-11T09:00:00Z',
   ...over,
@@ -124,10 +127,36 @@ const row = (over: Record<string, unknown> = {}) => ({
   entries_total: 1,
   ...over,
 });
+const review = (figures: Record<string, unknown> = {}, over: Record<string, unknown> = {}) => ({
+  id: 60,
+  state: 'done',
+  failure: null,
+  period_from: '2026-10-11T03:00:00Z',
+  period_to: '2026-10-18T12:00:00Z',
+  figures: {
+    days: 5,
+    first_day: '2026-10-12',
+    last_day: '2026-10-17',
+    tasks: 48,
+    contacts: 1312,
+    destinations: 64,
+    bytes_sent: 1_348_000,
+    refusals: 31,
+    findings: 9,
+    lines: { shown: 212, total: 212 },
+    stopped: [],
+    ...figures,
+  },
+  comments: 0,
+  created_at: '2026-10-18T12:00:00Z',
+  ...over,
+});
 const traffic = (over: Record<string, unknown> = {}) => ({
   notify: true,
   evidence_full: false,
   findings: [],
+  review: false,
+  reviews: [],
   users: [person('dave'), person('erin')],
   rows: [row()],
   truncated: false,
@@ -806,5 +835,138 @@ describe('traffic', () => {
       screen.getByRole('table', { name: 'Tasks with an incomplete record', hidden: true }),
     ).toHaveTextContent(/#813.*Erin.*WebFetch/);
     expect(screen.getByText('Gaps')).toBeInTheDocument();
+  });
+
+  const reviewCard = async () =>
+    (await screen.findByRole('heading', { name: 'Model review' })).closest('section')!;
+
+  it('has no review card while reviews are off and there is no report', async () => {
+    api.getAdminTraffic.mockResolvedValue(traffic());
+    render(Page);
+    await destinations();
+    expect(screen.queryByRole('heading', { name: 'Model review' })).toBeNull();
+  });
+
+  it('shows the figures of a review and the days they are for', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        review: true,
+        reviews: [review({ lines: { shown: 1000, total: 1420 } }, { comments: 2 })],
+      }),
+    );
+    render(Page);
+    const card = await reviewCard();
+    expect(card).toHaveTextContent(/5 days with traffic, .*12.* to .*17/);
+    expect(card).toHaveTextContent(
+      /Tasks\s*48\s*Contacts\s*1,312\s*Destinations\s*64\s*Sent\s*1\.3 MB\s*Refused\s*31\s*New findings\s*9/,
+    );
+    expect(card).toHaveTextContent('The model read 1,000 of 1,420 lines of the record.');
+    expect(card).toHaveTextContent('The model commented on 2 findings, in the details above.');
+    for (const other of [/Off/, /Failed/, /Running/, /No longer recorded/])
+      expect(card).not.toHaveTextContent(other);
+  });
+
+  it.each([
+    ['none yet', { review: true, reviews: [] }, [/^Model review\s*No review yet\./]],
+    [
+      'off',
+      { reviews: [review({}, { state: 'failed', failure: 'call_failed' })] },
+      [/Off/, /The model could not be reached\.\s*5 days/],
+    ],
+    [
+      'failed',
+      { review: true, reviews: [review({}, { state: 'failed', failure: 'unreadable' })] },
+      [/Failed/, /answer could not be read\. Istota tries again after a day\./, /Tasks\s*48/],
+    ],
+    [
+      'cut off',
+      { review: true, reviews: [review({}, { state: 'failed' })] },
+      [/Failed/, /The review was cut off\./],
+    ],
+    [
+      'running',
+      { review: true, reviews: [review({}, { state: 'running' })] },
+      [/Running/, /The model is still reading\.$/],
+    ],
+    [
+      'a path that stopped',
+      { review: true, reviews: [review({ stopped: ['shell', 'web_fetch'] })] },
+      [/No longer recorded, though in use before: Programs, WebFetch\./],
+    ],
+    [
+      'no traffic',
+      { review: true, reviews: [review({ days: 0, first_day: null, last_day: null })] },
+      [/No traffic from .*11.* to .*18[^.]*$/],
+    ],
+    ['no comments', { review: true, reviews: [review()] }, [/The model had no comments\.$/]],
+  ])('says what became of a review: %s', async (_name, over, texts) => {
+    api.getAdminTraffic.mockResolvedValue(traffic(over));
+    render(Page);
+    const card = await reviewCard();
+    for (const text of texts) expect(card).toHaveTextContent(text);
+  });
+
+  it('shows an earlier review, whose failure is not tried again', async () => {
+    const earlier = review(
+      { tasks: 7 },
+      { id: 59, state: 'failed', failure: 'call_failed', created_at: '2026-10-11T12:00:00Z' },
+    );
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({ review: true, reviews: [review({}, { comments: 1 }), earlier] }),
+    );
+    render(Page);
+    const card = await reviewCard();
+    await pick('Review of', formatDate(earlier.created_at, { dateStyle: 'medium' }));
+    expect(card).toHaveTextContent(/Failed.*The model could not be reached\.\s*5 days/);
+    expect(card).toHaveTextContent(/Tasks\s*7/);
+    expect(card).not.toHaveTextContent('tries again');
+  });
+
+  it("draws a comment in its finding as text, marked as the model's", async () => {
+    const comment = {
+      text: 'All 99 of these are <b>ordinary use</b>',
+      model: 'model-1',
+      at: '2026-10-18T12:00:00Z',
+    };
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({ review: true, reviews: [review()], findings: [finding({ comment })] }),
+    );
+    render(Page);
+    const table = await screen.findByRole('table', { name: 'Findings' });
+    await fireEvent.click(within(table).getByRole('button', { name: /^Show details/ }));
+    const words = within(table).getByText(/<b>ordinary use<\/b>/);
+    expect(words.parentElement).toHaveTextContent(
+      /^Comment by the model\s*All 99 of these are <b>ordinary use<\/b>\s*model-1,/,
+    );
+    expect(await reviewCard()).not.toHaveTextContent('99');
+  });
+
+  it('has words for a finding of the review, and names the places of one about several', async () => {
+    const evidence = { count: 41, tasks: 12, days: 6, bytes_sent: null };
+    const several = finding({
+      rule: 'review',
+      path: '*',
+      destination: '*',
+      evidence,
+      destinations: ['user/anna', ...Array.from({ length: 11 }, (_, n) => `h${n}.example`)],
+    });
+    const one = finding({ id: 40, rule: 'review', evidence });
+    api.getAdminTraffic.mockResolvedValue(traffic({ findings: [several, one] }));
+    render(Page);
+    const table = await screen.findByRole('table', { name: 'Findings' });
+    await fireEvent.click(
+      within(table).getByRole('button', { name: /^Show.* Pattern seen by the model, Several/ }),
+    );
+    expect(table).toHaveTextContent(
+      /Path\s*Several\s*Contacts\s*41\s*Sent\s*—\s*On\s*6 days\s*Found/,
+    );
+    expect(table).toHaveTextContent(
+      /Destinations\s*User anna, h0\.example,.* h8\.example and 2 more/,
+    );
+    await act(/^Actions for Pattern.*Several/, 'Mark as expected');
+    expect(await screen.findByRole('dialog')).toHaveTextContent('a new finding opens');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await act(/^Actions for Pattern.*drop/, 'Mark as expected');
+    expect(await screen.findByRole('dialog')).toHaveTextContent('does not open a finding');
   });
 });

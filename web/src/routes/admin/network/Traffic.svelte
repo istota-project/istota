@@ -34,6 +34,7 @@
   import { latest } from '@minot/ui/ui/latest';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
   import TrafficFindings from './TrafficFindings.svelte';
+  import TrafficReview from './TrafficReview.svelte';
   import TrafficRows from './TrafficRows.svelte';
 
   const identity = getCurrentUser();
@@ -251,6 +252,9 @@
         onchanged={changed}
         onstale={load}
       />
+      {#if view.review || view.reviews.length}
+        <TrafficReview on={view.review} reviews={view.reviews} paths={view.paths} />
+      {/if}
 
       <div class="filters toolbar control-row">
         <Select

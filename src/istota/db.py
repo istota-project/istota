@@ -16677,7 +16677,7 @@ def iso_utc_now() -> str:
     return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
 
 
-def iso_utc_days_ago(days: int) -> str:
+def iso_utc_days_ago(days: float) -> str:
     """An ISO-Z bound `days` before now."""
     then = datetime.now(timezone.utc) - timedelta(days=days)
     return then.strftime("%Y-%m-%dT%H:%M:%S.") + f"{then.microsecond // 1000:03d}Z"

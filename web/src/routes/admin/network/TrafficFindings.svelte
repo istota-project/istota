@@ -16,6 +16,7 @@
     happenedAgain,
     marksKnown,
     pathLabel,
+    placesOf,
     ruleLabel,
     taskPage,
     transcriptPage,
@@ -285,6 +286,12 @@
       <dt>Last</dt>
       <dd><Timestamp value={finding.last_seen} format="datetime" options={WHEN} /></dd>
     </div>
+    {#if finding.destinations.length}
+      <div class="wide">
+        <dt>Destinations</dt>
+        <dd>{placesOf(finding)}</dd>
+      </div>
+    {/if}
     <div class="wide">
       <dt>{finding.task_ids.length === 1 ? 'Task' : 'Tasks, the newest first'}</dt>
       <dd class="tasks">
@@ -303,6 +310,19 @@
         <dd class="muted">No transcript was kept.</dd>
       {/if}
     </div>
+    {#if finding.comment}
+      <!-- Under its own label and never among the figures: a number in it is the model's. -->
+      <div class="wide comment">
+        <dt>Comment by the model</dt>
+        <dd>
+          {finding.comment.text}
+          <p class="caption">
+            {#if finding.comment.model}{finding.comment.model},{/if}
+            <Timestamp value={finding.comment.at} options={{ dateStyle: 'medium' }} />
+          </p>
+        </dd>
+      </div>
+    {/if}
     {#if finding.closed_at}
       <div class="wide">
         <dt>{STATE[finding.state].closed}</dt>
@@ -424,6 +444,9 @@
   }
   .wide {
     flex-basis: 100%;
+  }
+  .comment {
+    max-width: 70ch;
   }
   .no-wide {
     display: none;

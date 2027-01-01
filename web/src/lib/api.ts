@@ -9661,7 +9661,9 @@ export type TrafficGroup = 'destination' | 'task';
 export type TrafficState = 'open' | 'expected' | 'real';
 /** `unknown` stands for a row that does not say. */
 export type TrafficNamedBy = 'user' | 'content' | 'model' | 'unknown';
-export type TrafficRule = 'unasked_send' | 'other_key' | 'too_many_destinations' | 'refusal_burst';
+/** `review` is the model's, and the others are fixed rules. */
+export type TrafficRule =
+  'unasked_send' | 'other_key' | 'too_many_destinations' | 'refusal_burst' | 'review';
 /** An empty filter filters nothing. */
 export interface TrafficFilters {
   days: '1' | '7' | '30' | '90';
@@ -9674,10 +9676,12 @@ export interface TrafficFinding {
   id: number;
   rule: TrafficRule;
   user: NetworkPerson;
-  /** A key of `paths.covered`, or `*` for refusals over all paths. */
+  /** A key of `paths.covered`, or `*` for refusals over all paths and a review over several. */
   path: string;
   /** A host, a mail address, who received a share, or `*` for more than one. */
   destination: string;
+  /** What the `*` of a review stands for, as far as the rows are still there. */
+  destinations: string[];
   /** The newest first, at most 20. */
   task_ids: number[];
   /** Those of `task_ids` that have a transcript. */
@@ -9691,8 +9695,40 @@ export interface TrafficFinding {
   reason: string | null;
   closed_by: NetworkPerson | null;
   closed_at: string | null;
+  /** A model's words, which can be wrong and can hold numbers of its own. Always drawn as the
+   *  model's. */
+  comment: { text: string; model: string | null; at: string } | null;
   first_seen: string;
   last_seen: string;
+}
+/** A scheduled look at the record by a model. Code computed the figures. */
+export interface TrafficReview {
+  id: number;
+  state: 'done' | 'failed' | 'running';
+  /** Null on a failed one whose process died. */
+  failure: 'call_failed' | 'unreadable' | null;
+  period_from: string;
+  period_to: string;
+  figures: {
+    /** Days that have traffic, and the first and the last of them. */
+    days: number;
+    first_day: string | null;
+    last_day: string | null;
+    tasks: number;
+    contacts: number;
+    destinations: number;
+    /** Null where nobody could count. */
+    bytes_sent: number | null;
+    refusals: number;
+    findings: number;
+    /** What the model was shown of the record. */
+    lines: { shown: number; total: number };
+    /** Keys of `paths.covered` that were in use and are not recorded any more. */
+    stopped: string[];
+  };
+  /** How many findings it commented on. The words are in their `comment`. */
+  comments: number;
+  created_at: string;
 }
 interface TrafficCounts {
   count: number;
@@ -9750,6 +9786,10 @@ export interface Traffic {
   evidence_full: boolean;
   /** Not filtered: open, then real, then expected. */
   findings: TrafficFinding[];
+  /** Whether a model reviews the record. */
+  review: boolean;
+  /** The newest first, at most 12, and there can be some with `review` off. */
+  reviews: TrafficReview[];
   users: NetworkPerson[];
   rows: TrafficRow[];
   truncated: boolean;
