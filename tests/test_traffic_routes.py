@@ -14,7 +14,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from istota import db
-from istota.outbound import report, store
+from istota.outbound import evidence, report, store
 from istota.outbound.paths import NOT_COVERED, PATHS
 from istota.outbound.rules import Hit
 from istota.webui import traffic_routes
@@ -86,7 +86,8 @@ def _destinations(view):
 class TestWhoMayCallWhat:
     def test_these_are_all_the_routes(self):
         assert {(method, route.path) for route in traffic_routes.router.routes for method in route.methods} == {
-            ("GET", "/admin/traffic"), ("POST", "/admin/traffic/findings/{finding_id}")}
+            ("GET", "/admin/traffic"), ("POST", "/admin/traffic/findings/{finding_id}"),
+            ("GET", "/admin/traffic/findings/{finding_id}/transcript")}
 
     @pytest.mark.parametrize("who,status", [("alice", 403), (None, 401)])
     async def test_nobody_but_an_admin(self, app, config, sign_in, record, find, who, status):  # noqa: F811
@@ -281,7 +282,7 @@ class TestTheFindings:
         assert closed == {
             "id": expected, "rule": "unasked_send", "user": ALICE, "path": "shell",
             "destination": "e.example", "task_ids": [7], "hits": 1, "evidence": {"count": 2},
-            "state": "expected", "reason": "Backup",
+            "state": "expected", "reason": "Backup", "transcripts": [],
             "closed_by": {"user_id": "dana", "display_name": "Dana"}, "closed_at": closed["closed_at"],
             "first_seen": closed["first_seen"], "last_seen": closed["last_seen"],
         }
@@ -354,6 +355,23 @@ class TestTheFindings:
             assert copy.exists() is there, state
         with db.get_db(config.db_path) as conn:
             assert evidence.copies(conn) == []
+
+    async def test_which_of_its_tasks_have_a_transcript(self, carol, config, find):  # noqa: F811
+        first, second = find(), find("other.example")
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE traffic_findings SET task_ids = '[9, 8, 7]' WHERE id = ?", (first,))
+            for task_id, attempt in ((8, 1), (9, 1), (9, 2)):
+                conn.execute(
+                    "INSERT INTO traffic_evidence (task_id, user_id, attempt, format, source, file, bytes, "
+                    "created_at) VALUES (?1, 'alice', ?2, 'native', ?2, ?1 || ?2, 1, 'now')", (task_id, attempt))
+        found = {finding["id"]: finding["transcripts"] for finding in (await _read(carol))["findings"]}
+        assert found == {first: [9, 8], second: []}
+        assert (await _set(carol, first, "real")).json()["finding"]["transcripts"] == [9, 8]
+
+    async def test_a_store_with_no_room_for_another_transcript(self, carol, monkeypatch):  # noqa: F811
+        assert (await _read(carol))["evidence_full"] is False
+        monkeypatch.setattr(evidence, "MAX_TOTAL_BYTES", 0)
+        assert (await _read(carol))["evidence_full"] is True
 
     async def test_one_that_happened_again_says_who_closed_it(self, carol, find):  # noqa: F811
         finding_id = find(state="real", reason="Not ours")

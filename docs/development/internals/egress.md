@@ -182,6 +182,7 @@ The senders keep their own transport, since a proxy for all of it would see a ho
 | `rules.py` | The rules that turn rows into findings |
 | `store.py` | The two tables: write, close, open a problem again, prune |
 | `evidence.py` | The transcripts that findings keep: copy, size limits, delete |
+| `transcript.py` | Reading one of them, in both formats, and what another admin may see of it |
 | `report.py` | What the admin page reads, grouped in SQL |
 | `paths.py` | The paths, what each can count, and what is not covered. The page is drawn from it |
 | `lookups.py` | The audit hook that asks for skill commands |
@@ -211,6 +212,10 @@ The checkpoint keeps everything in memory and writes once, in `close()`, after t
 - **claude_code:** the CLI's JSONL files in the task's harness directory, opened through `sandbox.confined`. Only the lines of the conversation are copied, without image data. The CLI also writes lines about the account and its requests.
 
 `for_finished_task` has no attempt of its own, so it takes the newest one that left any. Where something is left out, the copy has a line of the type `traffic_evidence`, with the `event` `cut` or `unreadable` and the number of bytes. Each copy is a row in `traffic_evidence` and a file in `traffic-evidence/<user>/` beside the database. `store.kept_tasks` decides how long both stay. `evidence.drop_unkept` runs in every clean-up, and the callers that do not wait for it are the route that closes a finding as expected, the deletion of an incognito room and the removal of a user.
+
+**Reading the transcript.** `transcript.py` turns both formats into the same entries: model text, thinking, calls, results, summaries and notes. It starts at the first model turn, because what stands before it is the assembled prompt, with the user's memories and earlier messages of the room. `GET /admin/traffic/findings/{id}/transcript` gives the task's own `prompt` in its place. It answers the same 404 unless the finding lists the task, the task is still there, `groups.rooms.task_readable_by` lets the admin in and a copy can be opened. The admin task page asks the same function.
+
+`for_viewer` leaves out what belongs to the task's user alone when another admin reads: `!steer` notes, the arguments and result of a command that `agent.events.is_private_command` names, and all of the model's words where the task asked its user something. A transcript does not always say whether a command was private, because the session log cuts long arguments and a copy can have a gap. Such a call or result counts as private.
 
 `tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. A policy that refuses is tested on every path, though nothing refuses yet.
 

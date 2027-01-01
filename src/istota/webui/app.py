@@ -6609,21 +6609,13 @@ def _task_owner(task_id: int) -> str | None:
 
 
 def _task_delivery_refused(task_id: int, username: str | None = None) -> bool:
-    """`groups.rooms.task_delivery_refused` for a task id, and for ``username``
-    when given: its group-owned room no longer lets its author in, or does not
-    let ``username`` in, so nothing more of it is served to them. An admin is
-    no group member by being one (ISSUE-811)."""
+    """Not `groups.rooms.task_readable_by`, for a task id. False for a task that is gone."""
     from istota import db
-    from istota.groups.rooms import task_delivery_refused
+    from istota.groups.rooms import task_readable_by
 
     with db.get_db(_config.db_path) as conn:
         task = db.get_task(conn, task_id)
-        if task is None:
-            return False
-        if task_delivery_refused(conn, task):
-            return True
-        return username is not None and not db.group_room_admits(
-            conn, task.conversation_token, username)
+        return task is not None and not task_readable_by(conn, task, username)
 
 
 def _traces_hidden(conn, username: str, turns) -> set[tuple[str, int]]:

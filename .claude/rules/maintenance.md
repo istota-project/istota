@@ -85,7 +85,7 @@ Copies of the transcripts behind a traffic finding, at `{db_path.parent}/traffic
 - **`keep` asks twice whether the task is kept**, before the copy and with the rows, since the finding can be closed or the chat deleted in between.
 - **A full store takes no more** (`MAX_TOTAL_BYTES`, one WARNING `traffic_evidence_full`) and deletes nothing to make room, the opposite of the session logs' ceiling: here the writer may be an attacker.
 - **A staging name reserves the final one** across processes, since the web process copies too when a draft is released there.
-- Of a file over `MAX_COPY_BYTES` the start and the end stay. A line of the type `evidence.MARK` says what is missing (`cut`, `unreadable`), so a reader of a copy has to know it.
+- Of a file over `MAX_COPY_BYTES` the start and the end stay. A line of the type `evidence.MARK` says what is missing (`cut`, `unreadable`), so a reader of a copy has to know it. The only one is `outbound/transcript.py` (`.claude/rules/sandbox.md`).
 - No log line names a file, a path or a destination. Backups hold the rows and not the files.
 
 Tests: `tests/test_traffic_evidence.py`, `tests/test_outbound_replay.py` (both brains), `tests/test_sandbox.py::TestSessionLogContainment`.
