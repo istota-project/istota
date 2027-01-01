@@ -95,11 +95,12 @@ it('explains directory validation and prevents invalid new IDs', async () => {
 it('shows the three states and offers the editor and sign-out on a Nextcloud-only row', async () => {
   render(Page);
   const row = await screen.findByRole('row', { name: /Legacy/ });
-  expect(within(row).getByText('Nextcloud only')).toBeTruthy();
-  expect(screen.getByText('Email code')).toBeTruthy();
-  expect(screen.getByText('Password set')).toBeTruthy();
   for (const state of ['Nextcloud only', 'Email code', 'Password set'])
-    expect(screen.getByText(state).classList.contains('badge')).toBe(true);
+    expect(screen.getByText(state, { selector: '.badge' })).toBeTruthy();
+  // On a phone the two columns go, and the line under the name says both.
+  expect(row.querySelector('.sign-in')).toHaveTextContent(/^Nextcloud only$/);
+  const alice = screen.getByRole('row', { name: /Alice/ });
+  expect(alice.querySelector('.sign-in')).toHaveTextContent('alice@example.com · Password set');
   await fireEvent.click(within(row).getByRole('button', { name: 'Actions for Legacy' }));
   const items = await screen.findAllByRole('menuitem');
   expect(items.map((item) => item.textContent?.trim())).toEqual([

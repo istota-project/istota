@@ -3,7 +3,16 @@
   import { getAdminBrowsers, type AdminBrowsers } from '$lib/api';
   import BrowserConsole from '$lib/admin/browsers/BrowserConsole.svelte';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
-  import { Button, Card, Disclosure, LoadState, Timestamp, ShellScrollReset } from '@minot/ui';
+  import {
+    Button,
+    Card,
+    DataTable,
+    type DataTableColumn,
+    Disclosure,
+    LoadState,
+    Timestamp,
+    ShellScrollReset,
+  } from '@minot/ui';
 
   let report = $state<AdminBrowsers | null>(null);
   let loading = $state(true);
@@ -82,7 +91,42 @@
       clearTimeout(timer);
     };
   });
+
+  type Instance = AdminBrowsers['instances'][number];
+
+  const columns: DataTableColumn<Instance>[] = [
+    { key: 'user', label: 'User', value: (i) => i.user, grow: true, primary: true },
+    {
+      key: 'slot',
+      label: 'Slot',
+      value: (i) => i.slot,
+      width: '4rem',
+      numeric: true,
+      class: 'col-slot',
+    },
+    {
+      key: 'idle',
+      label: 'Idle',
+      value: (i) => idle(i.idle_seconds),
+      width: '5rem',
+      numeric: true,
+    },
+    { key: 'console', label: 'Console', value: () => null, width: '5.5rem', align: 'end' },
+  ];
 </script>
+
+{#snippet cell(instance: Instance, col: DataTableColumn<Instance>)}
+  {#if col.key === 'console'}
+    <Button
+      variant="secondary"
+      size="sm"
+      ariaLabel={`View ${instance.user}'s browser`}
+      onclick={() => selection.push({ user: instance.user })}>View</Button
+    >
+  {:else}
+    {col.value(instance)}
+  {/if}
+{/snippet}
 
 <ShellScrollReset key={consoleUser} />
 
@@ -91,7 +135,7 @@
     <BrowserConsole user={consoleUser} backHref={listHref} onExit={leaveConsole} />
   {/key}
 {:else}
-  <div class="settings admin-page card-pane">
+  <div class="settings admin-page browsers-page card-pane">
     <LoadState
       {loading}
       error={failed || report?.status === 'unavailable' ? 'Browser service is unavailable.' : null}
@@ -115,29 +159,16 @@
         {#if report.instances.length === 0}
           <Card><p class="caption">No live browsers.</p></Card>
         {:else}
-          <Card>
-            <div class="table-scroll">
-              <table class="table table--fixed browser-grid">
-                <thead><tr><th>User</th><th>Slot</th><th>Idle</th><th>Console</th></tr></thead>
-                <tbody>
-                  {#each report.instances as instance (instance.user)}
-                    <tr>
-                      <td class="browser-user">{instance.user}</td><td>{instance.slot}</td><td
-                        >{idle(instance.idle_seconds)}</td
-                      >
-                      <td
-                        ><Button
-                          variant="secondary"
-                          size="sm"
-                          ariaLabel={`View ${instance.user}'s browser`}
-                          onclick={() => selection.push({ user: instance.user })}>View</Button
-                        ></td
-                      >
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
+          <Card title="Live browsers">
+            <DataTable
+              {columns}
+              rows={report.instances}
+              {cell}
+              rowKey={(i) => i.user}
+              label="Live browsers"
+              bleed
+              onCard
+            />
           </Card>
         {/if}
         {#if report.as_of}
@@ -155,10 +186,10 @@
 {/if}
 
 <style>
-  .browser-grid {
-    min-width: 32rem;
-  }
-  .browser-user {
-    overflow-wrap: anywhere;
+  /* On a phone the user's name needs the slot's room. */
+  @container settings (max-width: 34rem) {
+    .browsers-page :global(.col-slot) {
+      display: none;
+    }
   }
 </style>

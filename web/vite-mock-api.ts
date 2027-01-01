@@ -3781,8 +3781,8 @@ const mockAdminStats = {
     },
     {
       username: 'kasia',
-      display_name: 'Kasia',
-      is_admin: false,
+      display_name: 'Kasia Kowalski',
+      is_admin: true,
       tasks_total: 891,
       tasks_last_24h: 77,
       tasks_avg_per_day: 6.2,
@@ -8875,6 +8875,18 @@ const mockAdminUsers: AdminUsers = {
         email: 'carol@example.com',
         disabled: false,
         last_login_at: new Date().toISOString(),
+      },
+    },
+    // A long name and address beside the badge, for the narrow layouts.
+    {
+      user_id: 'severine',
+      display_name: 'Séverine Kowalski',
+      is_admin: true,
+      state: 'passwordless',
+      identity: {
+        email: 'severine.kowalski@mail.example.com',
+        disabled: false,
+        last_login_at: new Date(Date.now() - 5 * 86_400_000).toISOString(),
       },
     },
     {

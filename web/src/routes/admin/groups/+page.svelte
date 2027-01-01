@@ -14,6 +14,8 @@
     Disclosure,
     LoadState,
     Card,
+    DataTable,
+    type DataTableColumn,
     Checkbox,
     Select,
     Timestamp,
@@ -259,7 +261,34 @@
       details.dispose();
     };
   });
+
+  type Membership = AdminGroupDetail['history'][number] & { index: number };
+
+  const historyColumns: DataTableColumn<Membership>[] = [
+    { key: 'member', label: 'Member', value: (m) => m.display_name, grow: true, primary: true },
+    { key: 'role', label: 'Role', value: (m) => m.role, width: '7rem', class: 'col-role' },
+    { key: 'joined', label: 'Joined', value: (m) => m.added_at, width: '10rem', cardLabel: true },
+    { key: 'left', label: 'Left', value: (m) => m.ended_at, width: '10rem', cardLabel: true },
+  ];
 </script>
+
+{#snippet historyCell(membership: Membership, col: DataTableColumn<Membership>)}
+  {#if col.key === 'member'}
+    <UserCell userId={membership.user_id} displayName={membership.display_name} />
+  {:else if col.key === 'role'}
+    <Badge size="sm" variant={membership.role === 'owner' ? 'info' : 'neutral'}
+      >{membership.role === 'owner' ? 'Owner' : 'Member'}</Badge
+    >
+  {:else if col.key === 'joined'}
+    <Timestamp value={membership.added_at} />
+    <div class="caption">by {membership.added_by}</div>
+  {:else if membership.ended_at}
+    <Timestamp value={membership.ended_at} />
+    {#if membership.ended_by}<div class="caption">by {membership.ended_by}</div>{/if}
+  {:else}
+    <span class="muted">Current member</span>
+  {/if}
+{/snippet}
 
 <ShellScrollReset key={selected} />
 
@@ -328,7 +357,7 @@
               <dt>Created</dt>
               <dd>
                 <Timestamp value={group.created_at} />
-                <span class="muted">by {group.created_by}</span>
+                {#if group.created_by}<span class="muted">by {group.created_by}</span>{/if}
               </dd>
               {#if group.archived_at}
                 <dt>Archived</dt>
@@ -379,42 +408,17 @@
           <Card title="Membership history">
             {#if !group.history.length}<EmptyState size="sm">No membership history.</EmptyState
               >{:else}
-              <div class="table-scroll">
-                <table class="table table--fixed" aria-label="Membership history">
-                  <thead
-                    ><tr
-                      ><th scope="col">Member</th><th scope="col" class="col-role">Role</th><th
-                        scope="col">Joined</th
-                      ><th scope="col">Left</th></tr
-                    ></thead
-                  >
-                  <tbody
-                    >{#each group.history as membership}<tr
-                        ><td
-                          ><UserCell
-                            userId={membership.user_id}
-                            displayName={membership.display_name}
-                          /></td
-                        ><td class="col-role"
-                          ><Badge
-                            size="sm"
-                            variant={membership.role === 'owner' ? 'info' : 'neutral'}
-                            >{membership.role === 'owner' ? 'Owner' : 'Member'}</Badge
-                          ></td
-                        ><td
-                          ><Timestamp value={membership.added_at} />
-                          <div class="caption">by {membership.added_by}</div></td
-                        ><td
-                          >{#if membership.ended_at}<Timestamp
-                              value={membership.ended_at}
-                            />{#if membership.ended_by}<div class="caption">
-                                by {membership.ended_by}
-                              </div>{/if}{:else}<span class="muted">Current member</span>{/if}</td
-                        ></tr
-                      >{/each}</tbody
-                  >
-                </table>
-              </div>
+              <DataTable
+                columns={historyColumns}
+                rows={group.history.map((membership, index) => ({ ...membership, index }))}
+                cell={historyCell}
+                rowKey={(m) => m.index}
+                label="Membership history"
+                class="history-table"
+                bleed
+                onCard
+                cards
+              />
             {/if}
           </Card>
           <Card
@@ -525,6 +529,19 @@
   }
   .group-detail[aria-busy='true'] {
     opacity: 0.6;
+  }
+  /* As a card: the role ends the name's line, and the two dates share one. */
+  @container (max-width: 40rem) {
+    .group-detail :global(.history-table td.cell-primary) {
+      flex-basis: 60%;
+    }
+    .group-detail :global(.history-table td.col-role) {
+      order: -1;
+      flex: 0 0 auto;
+    }
+    .group-detail :global(.history-table td[data-label]) {
+      flex: 1 1 40%;
+    }
   }
   .group-facts {
     --kv-gap: var(--space-6);

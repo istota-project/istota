@@ -27,6 +27,8 @@
     type KebabItem,
     LoadState,
     Card,
+    DataTable,
+    type DataTableColumn,
     Timestamp,
   } from '@minot/ui';
   import { StepUpDialog, isStepUpRefusal } from '$lib/components/settings';
@@ -141,6 +143,34 @@
     formOpen = true;
   }
 
+  const stateOf = (user: AdminUser) => signInStateLabel(user.identity, user.state);
+
+  // User and Email are the unsized columns, so they share what the others leave.
+  const columns: DataTableColumn<AdminUser>[] = [
+    { key: 'user', label: 'User', value: (u) => u.display_name || u.user_id, primary: true },
+    {
+      key: 'email',
+      label: 'Email',
+      value: (u) => u.identity?.email,
+      class: 'col-email cell-truncate',
+    },
+    { key: 'access', label: 'Sign-in', value: stateOf, width: '8.5rem', class: 'col-access' },
+    {
+      key: 'login',
+      label: 'Last login',
+      value: (u) => u.identity?.last_login_at,
+      width: '7rem',
+      class: 'col-last-login',
+    },
+    {
+      key: 'actions',
+      label: '',
+      value: () => null,
+      width: 'var(--table-actions-width)',
+      class: 'col-actions',
+    },
+  ];
+
   function userActions(user: AdminUser): KebabItem[] {
     const editItem: KebabItem = { label: 'Edit settings', onSelect: () => edit(user) };
     const signOutItem: KebabItem = {
@@ -206,6 +236,33 @@
   );
 </script>
 
+{#snippet cell(user: AdminUser, col: DataTableColumn<AdminUser>)}
+  {#if col.key === 'user'}
+    <UserCell userId={user.user_id} displayName={user.display_name} isAdmin={user.is_admin} />
+    <p class="caption sign-in">
+      {#if user.identity}{user.identity.email} ·{/if}
+      {stateOf(user)}
+    </p>
+  {:else if col.key === 'email'}
+    <span title={user.identity?.email}>{user.identity?.email ?? '—'}</span>
+  {:else if col.key === 'access'}
+    <Badge size="sm" variant={user.identity?.disabled ? 'partial' : 'neutral'}
+      >{stateOf(user)}</Badge
+    >
+  {:else if col.key === 'login'}
+    {#if user.identity}<Timestamp
+        value={user.identity.last_login_at}
+        format="relative"
+        empty="Never"
+      />{:else}—{/if}
+  {:else if col.key === 'actions'}
+    <KebabMenu
+      items={userActions(user)}
+      ariaLabel="Actions for {user.display_name || user.user_id}"
+    />
+  {/if}
+{/snippet}
+
 <div class="settings admin-page card-pane">
   <LoadState loading={!view && !error} error={view ? null : error} loadingLabel="Loading users…">
     {#if view}
@@ -232,61 +289,19 @@
         {#if view.users.length === 0}
           <EmptyState>No users yet. Add a user to send their first invitation.</EmptyState>
         {:else}
-          <div class="table-scroll">
-            <table
-              class="table table--fixed table--interactive table--on-card users-grid"
-              aria-label="Users"
-            >
-              <thead
-                ><tr
-                  ><th scope="col" class="col-user">User</th>
-                  <th scope="col" class="col-email">Email</th><th scope="col" class="col-access"
-                    >Sign-in</th
-                  ><th scope="col" class="col-last-login">Last login</th><th
-                    scope="col"
-                    class="col-actions"
-                    aria-label="Actions"
-                  ></th></tr
-                ></thead
-              >
-              <tbody>
-                {#each view.users as user (user.user_id)}
-                  <!-- The row is a shortcut; the kebab's "Edit settings" is the
-                       keyboard route to the same editor. -->
-                  <tr class="row-clickable" onclick={() => edit(user)}>
-                    <td>
-                      <UserCell
-                        userId={user.user_id}
-                        displayName={user.display_name}
-                        isAdmin={user.is_admin}
-                      />
-                    </td>
-                    <td class="col-email truncate" title={user.identity?.email}
-                      >{user.identity?.email ?? '—'}</td
-                    >
-                    <td class="col-access">
-                      <Badge size="sm" variant={user.identity?.disabled ? 'partial' : 'neutral'}
-                        >{signInStateLabel(user.identity, user.state)}</Badge
-                      >
-                    </td>
-                    <td class="col-last-login truncate"
-                      >{#if user.identity}<Timestamp
-                          value={user.identity.last_login_at}
-                          format="relative"
-                          empty="Never"
-                        />{:else}—{/if}</td
-                    >
-                    <td class="col-actions">
-                      <KebabMenu
-                        items={userActions(user)}
-                        ariaLabel="Actions for {user.display_name || user.user_id}"
-                      />
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
+          <!-- The row is a shortcut; the kebab's "Edit settings" is the
+               keyboard route to the same editor. -->
+          <DataTable
+            {columns}
+            rows={view.users}
+            {cell}
+            rowKey={(u) => u.user_id}
+            label="Users"
+            onrowclick={edit}
+            class="users-table"
+            bleed
+            onCard
+          />
         {/if}
       </Card>
       {#if view.orphans.length}
@@ -392,7 +407,7 @@
     margin-top: var(--space-1);
     overflow-wrap: anywhere;
   }
-  .row-clickable {
+  .admin-page :global(.users-table tbody tr) {
     cursor: pointer;
   }
   .orphan-row {
@@ -402,34 +417,27 @@
     align-items: center;
     gap: var(--space-3);
   }
-  /* Email is the unsized column: the min-width reserves it 10rem past the
-     sized ones (the actions column is table.css's 2.5rem), and
-     adminTables.test.ts holds the sum. */
-  .users-grid {
-    min-width: 38.5rem;
+  /* Stands in for the two columns that go on a phone, under the name and
+     past its picture. */
+  .sign-in {
+    display: none;
+    margin: var(--space-1) 0 0 calc(1.5rem + var(--space-2));
+    overflow-wrap: anywhere;
   }
-  .col-user {
-    width: 11rem;
-  }
-  .col-access {
-    width: 8rem;
-  }
-  .col-last-login {
-    width: 7rem;
-  }
-  /* Narrow: Last login and Sign-in go (the user editor shows both), so the
-     table fits a phone's card rather than scrolls; the longest sign-in badge
-     needs about 8rem, which a phone does not have beside the email. */
-  @container settings (max-width: 40rem) {
-    .users-grid {
-      min-width: 15rem;
-    }
-    .col-last-login,
-    .col-access {
+  /* Last login goes first (the user editor shows it), so the name and the
+     email keep their room; then the email and the sign-in state move under
+     the name. */
+  @container settings (max-width: 46rem) {
+    .admin-page :global(.col-last-login) {
       display: none;
     }
-    .col-user {
-      width: 7rem;
+  }
+  @container settings (max-width: 34rem) {
+    .admin-page :global(:is(.col-email, .col-access)) {
+      display: none;
+    }
+    .sign-in {
+      display: block;
     }
   }
 </style>

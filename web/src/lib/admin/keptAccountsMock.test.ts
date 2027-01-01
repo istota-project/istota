@@ -29,7 +29,7 @@ it('serves each state of an account that answers to somebody else', async () => 
   const bookings = (await request('GET', '/admin/users/bookings')).body;
   expect(bookings.profile.answers_to).toBe('user:carol');
   const offered = bookings.options.answers_to;
-  expect(offered.users.map((u: any) => u.user_id)).toEqual(['carol', 'alice', 'bob']);
+  expect(offered.users.map((u: any) => u.user_id)).toEqual(['carol', 'severine', 'alice', 'bob']);
   const team = offered.groups.find((g: any) => g.group_id === 'team');
   expect(team.rooms.map((r: any) => r.token)).toEqual(['web-team-planning']);
   const helpdesk = (await request('GET', '/admin/users/helpdesk')).body.profile;
