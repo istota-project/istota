@@ -495,7 +495,38 @@ class TestTheChatSubject:
             conn.commit()
         assert listed("alice") == "chat approved a.example.com b.example.com\n"
         assert json.loads(listed("alice", as_json=True)) == {
-            "user": "alice", "subjects": [], "chat_hosts": ["a.example.com", "b.example.com"]}
+            "user": "alice", "subjects": [], "chat_hosts": ["a.example.com", "b.example.com"],
+            "sites": []}
+
+    def test_the_operator_cli_lists_the_sites_an_admin_decided(self, config, capsys):  # noqa: F811
+        path = config.db_path.parent / "cfg.toml"
+        path.write_text(f'db_path = "{config.db_path}"\n')
+        with db.get_db(config.db_path) as conn:
+            conn.executemany(
+                "INSERT INTO site_rules (host, user_id, rule, note, set_by, set_at) "
+                "VALUES (?, ?, ?, 'Slow', 'carol', ?)", [
+                    ("open.example.com", "", "allow", "2027-01-03T00:00:00Z"),
+                    ("bad.example.com", "", "block", "2027-01-02T00:00:00Z"),
+                    ("mine.example.com", "alice", "block", "2027-01-01T00:00:00Z"),
+                    ("other.example.com", "bob", "block", "2027-01-01T00:00:00Z"),
+                ])
+            conn.commit()
+
+        def listed(as_json):
+            cmd_egress(argparse.Namespace(
+                config=str(path), egress_action="list", user="alice", json=as_json))
+            return capsys.readouterr().out
+
+        assert listed(False) == (
+            "site open.example.com allowed for everyone\n"
+            "site bad.example.com blocked for everyone\n"
+            "site mine.example.com blocked for alice\n")
+        sites = json.loads(listed(True))["sites"]
+        assert [site["host"] for site in sites] == [
+            "open.example.com", "bad.example.com", "mine.example.com"]
+        assert sites[2] == {
+            "host": "mine.example.com", "user_id": "alice", "rule": "block", "note": "Slow",
+            "set_by": "carol", "set_at": "2027-01-01T00:00:00Z"}
 
 
 class TestChoosingAccess:

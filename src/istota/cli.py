@@ -2066,7 +2066,7 @@ def cmd_egress(args):
     text are printed here for that operator.
     """
     from .notifications.resolvers import egress_refused
-    from .rooms import egress, job_approval_links
+    from .rooms import egress, job_approval_links, site_rules
 
     config = load_config(Path(args.config) if args.config else None)
     if not config.db_path.exists():
@@ -2084,12 +2084,20 @@ def cmd_egress(args):
             ]
             # Not a subject here: only an admin's decision in the web app grants one.
             chat_hosts = sorted(egress.approved_hosts(conn, args.user, egress.CHAT_SUBJECT))
+            sites = [
+                site for site in site_rules.list_rules(conn) if site["user_id"] in ("", args.user)
+            ]
             if args.json:
-                listed = {"user": args.user, "subjects": subjects, "chat_hosts": chat_hosts}
+                listed = {
+                    "user": args.user, "subjects": subjects, "chat_hosts": chat_hosts, "sites": sites,
+                }
                 print(json.dumps(listed, indent=2))
                 return
             if chat_hosts:
                 print(f"{egress.CHAT_SUBJECT} approved {' '.join(chat_hosts)}")
+            for site in sites:
+                decided = "allowed" if site["rule"] == "allow" else "blocked"
+                print(f"site {site['host']} {decided} for {site['user_id'] or 'everyone'}")
             for item in subjects:
                 entries = [
                     *item["hosts"], *(f"skill:{name}" for name in item["skills"]),
