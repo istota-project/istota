@@ -282,9 +282,9 @@ class Checkpoint:
         reports itself what stood on a page."""
         self._observe(lambda origins: origins.called(argv))
 
-    def skill_printed(self, stdout: str) -> None:
+    def skill_printed(self, stdout: str, *, every_url: bool = False) -> None:
         """What a skill command printed. Call it before its caller gets the output."""
-        self._observe(lambda origins: origins.skill_printed(stdout))
+        self._observe(lambda origins: origins.skill_printed(stdout, every_url=every_url))
 
     def called(self, name: str, args: object) -> None:
         self._observe(lambda origins: origins.called(args))

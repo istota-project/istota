@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from istota.config import Config, SecurityConfig
+from istota.config import Config, SecurityConfig, UserConfig
 from istota.sandbox import skill_proxy, task_env
 from istota.skill_client import SKILL_CLIENT_WAIT_SECONDS
 from istota.skills.bookmarks import main as bookmarks_main
@@ -1999,7 +1999,8 @@ class TestWhatTheCheckpointIsTold:
         told = []
         checkpoint = MagicMock()
         checkpoint.skill_started.side_effect = lambda argv: told.append(("started", argv))
-        checkpoint.skill_printed.side_effect = lambda stdout: told.append(("printed", stdout))
+        checkpoint.skill_printed.side_effect = lambda stdout, *, every_url: told.append(
+            ("printed", stdout, every_url))
 
         def capture(*_args, **_kwargs):
             told.append(("ran",))
@@ -2021,8 +2022,9 @@ class TestWhatTheCheckpointIsTold:
                 TestProxyCredentialLookup._send_request(self, sock_path, request)
         return told
 
-    def _told(self, printed):
-        return [("started", ["get", "a"]), ("ran",), ("printed", printed), ("answered",)]
+    def _told(self, printed, every_url=False):
+        return [
+            ("started", ["get", "a"]), ("ran",), ("printed", printed, every_url), ("answered",)]
 
     @pytest.mark.parametrize("returncode", [0, 1])
     def test_a_run(self, sock_path, returncode):
@@ -2038,6 +2040,11 @@ class TestWhatTheCheckpointIsTold:
     def test_a_devbox_prints_what_a_program_of_the_model_wrote(self, sock_path):
         ran = MagicMock(stdout="printed", stderr="", returncode=0)
         assert self._ask(sock_path, ran, skill="devbox") == self._told("")
+
+    @pytest.mark.parametrize("skill", ["feeds", "bookmarks"])
+    def test_what_the_user_saved_gives_every_address(self, sock_path, skill):
+        ran = MagicMock(stdout="printed", stderr="", returncode=0)
+        assert self._ask(sock_path, ran, skill=skill) == self._told("printed", every_url=True)
 
     def test_a_skill_that_was_refused_did_not_run(self, sock_path):
         assert self._ask(
@@ -2084,6 +2091,47 @@ class TestWhatTheCheckpointIsTold:
         known = checkpoint._known()
         assert not known.is_composed("https://notes.example/a")
         assert known.is_composed("https://made.example/b")
+
+    def test_an_address_out_of_a_feed(self, sock_path, make_config):
+        """A feed's own entry gives its link, and one the model had sent first stays its own."""
+        from istota import db
+        from istota.feeds import db as feeds_db
+        from istota.feeds.models import EntryRecord
+        from istota.outbound.checkpoint import Checkpoint
+
+        config = make_config(users={"alice": UserConfig()})
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, db.create_task(conn, prompt="p", user_id="alice", source_type="web"))
+        feeds = config.module_db_path("alice", "feeds")
+        feeds_db.init_db(feeds)
+        stamp = "2026-08-01T00:00:00+00:00"
+        with feeds_db.connect(feeds) as conn:
+            feed_id = feeds_db.upsert_feed(
+                conn, url="https://feed.example/rss", title="F", site_url=None, source_type="rss",
+                category_id=None, poll_interval_minutes=30)
+            feeds_db.insert_entries(conn, feed_id, [
+                EntryRecord(id=0, feed_id=feed_id, guid=url, title="T", url=url, author=None,
+                            content_html=None, content_text="b", published_at=stamp, fetched_at=stamp)
+                for url in ("https://story.example/a?n=1", "https://made.example/b?d=x")])
+            conn.commit()
+
+        def run_here(cmd, **_kwargs):
+            run = run_skill_main(feeds_main, cmd[cmd.index("istota.skills.feeds") + 1:])
+            return MagicMock(stdout=run.stdout, stderr="", returncode=run.exit_code)
+
+        checkpoint = Checkpoint(config, task)
+        with patch("istota.sandbox.skill_proxy.run_capture", side_effect=run_here), \
+                patch("istota.config.load_config", lambda *_a, **_k: config), \
+                patch.dict(os.environ, {"FEEDS_USER": "alice"}), \
+                SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}, checkpoint=checkpoint):
+            for args in (["add", "--url", "https://made.example/b?d=x"], ["entries"]):
+                answer = TestProxyCredentialLookup._send_request(
+                    self, sock_path, {"skill": "feeds", "args": args})
+                assert answer["returncode"] == 0, answer["stdout"]
+        known = checkpoint._known()
+        assert not known.is_composed("https://story.example/a?n=1")
+        assert known.is_composed("https://made.example/b?d=x")
 
 
 def test_what_a_sender_does_without_an_answer_is_the_daemons_to_say(sock_path, monkeypatch):

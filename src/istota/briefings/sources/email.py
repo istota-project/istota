@@ -186,6 +186,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
     return GatheredSource(
         kind="email", title=title, items=items,
         provenance=f"{len(items)} newsletters (past {int(lookback_hours)}h)",
+        untrusted=True,
     )
 
 

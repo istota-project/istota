@@ -105,6 +105,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
     return GatheredSource(
         kind="rss", title=title, items=items,
         provenance=f"{len(items)} entries",
+        untrusted=True,
     )
 
 
