@@ -437,14 +437,37 @@ describe('traffic', () => {
     expect(table).toHaveTextContent(/Carol,.*Backup/);
   });
 
+  it('says what the mark of a finding means, and who made it', async () => {
+    api.getAdminTraffic.mockResolvedValue(
+      traffic({
+        findings: [
+          finding({
+            state: 'real',
+            closed_by: person('alice'),
+            closed_at: '2026-10-11T09:00:00Z',
+            reason: 'It sent the notes',
+          }),
+        ],
+      }),
+    );
+    render(Page);
+    const table = await screen.findByRole('table', { name: 'Findings' });
+    expect(within(table).getAllByText('Problem')[0]).toHaveAttribute(
+      'title',
+      'An admin found that this should not have been sent',
+    );
+    await fireEvent.click(within(table).getByRole('button', { name: /^Show details/ }));
+    expect(table).toHaveTextContent(/Marked as a problem\s*Alice,.*It sent the notes/);
+  });
+
   it('stays in the dialog, with the reason, when an answer could not be sent', async () => {
     api.getAdminTraffic.mockResolvedValue(traffic({ findings: [finding()] }));
     api.setTrafficFinding.mockRejectedValue(new Error('Failed to fetch'));
     render(Page);
-    await act(/^Actions for Sent to/, 'Mark as real');
-    const dialog = await screen.findByRole('dialog', { name: 'Mark as real' });
+    await act(/^Actions for Sent to/, 'Mark as a problem');
+    const dialog = await screen.findByRole('dialog', { name: 'Mark as a problem' });
     await fireEvent.input(within(dialog).getByLabelText(/^Reason/), { target: { value: 'Bad' } });
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Mark as real' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Mark as a problem' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Failed to fetch');
     expect(within(dialog).getByLabelText(/^Reason/)).toHaveValue('Bad');
   });
