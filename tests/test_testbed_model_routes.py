@@ -249,6 +249,24 @@ class TestTheAnthropicHalfRoutesToo:
         assert _anthropic_text(body) == "anthropic a"
         assert caught.value.code == 400
 
+    def test_each_turn_is_a_message_of_its_own(self):
+        """The `claude` CLI joins messages with one id, and a route's index counts them."""
+        script = [{"when": "[e2e:a]", "turns": [{"text": "one"}, {"text": "two"}]}]
+        ids = []
+        with serve_script(script) as endpoint:
+            for assistants in range(2):
+                request = urllib.request.Request(
+                    endpoint.url.removesuffix("/v1") + "/v1/messages",
+                    data=json.dumps(
+                        {"model": "m", "messages": _ask("hi [e2e:a]", assistants=assistants)}).encode(),
+                    headers={"content-type": "application/json"}, method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    start = next(line for line in response.read().decode().splitlines()
+                                 if line.startswith("data: ") and '"message_start"' in line)
+                ids.append(json.loads(start[len("data: "):])["message"]["id"])
+        assert len(set(ids)) == 2
+
 
 class TestTheHelpers:
     def test_first_user_text_reads_text_blocks_and_skips_the_system_role(self):
