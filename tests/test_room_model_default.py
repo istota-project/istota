@@ -541,3 +541,43 @@ class TestRoomCommand:
             room = db.get_room(conn, "room1")
         assert room.model == "sonnet"
         assert isinstance(out, str)
+
+
+class TestTheModelForMail:
+    """`user_profiles.mail_model`, filled where a room's own model is."""
+
+    @pytest.fixture
+    def mail(self, config):
+        config.users["alice"].mail_model = "fast:low"
+
+    def _task(self, config, db_path, **kwargs):
+        args = dict(surface="email", surface_ref="thread1", source_type="email", user_id="alice", text="hi")
+        with db.get_db(db_path) as conn:
+            return db.get_task(conn, record_inbound(conn, config, **{**args, **kwargs}).task_id)
+
+    def test_mail_runs_on_it(self, config, db_path, mail):
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "room1", "alice", origin="web")
+            db.add_room_binding(conn, "room1", "web", "room1")
+            db.set_room_model_effort(conn, "room1", "fast", None)
+        in_a_room = self._task(config, db_path, surface="web", surface_ref="room1", source_type="web")
+        task = self._task(config, db_path)
+        assert task.model and task.model == in_a_room.model
+        assert task.effort == "low"
+
+    def test_a_threads_own_model_wins(self, config, db_path, mail):
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "thread1", "alice", origin="email")
+            db.add_room_binding(conn, "thread1", "email", "thread1")
+            db.set_room_model_effort(conn, "thread1", "claude-opus-4-8", "high")
+        task = self._task(config, db_path, room_container=True)
+        assert (task.model, task.effort) == ("claude-opus-4-8", "high")
+
+    def test_other_surfaces_do_not(self, config, db_path, mail):
+        task = self._task(config, db_path, surface="web", surface_ref="room1", source_type="web")
+        assert (task.model, task.effort) == (None, None)
+
+    def test_a_model_named_for_the_turn_wins(self, config, db_path, mail):
+        task = self._task(config, db_path, model="claude-sonnet-4-6")
+        assert (task.model, task.effort) == ("claude-sonnet-4-6", None)
+        assert self._task(config, db_path, apply_room_default=False).model is None

@@ -56,7 +56,7 @@ The category is its name in Settings > Notifications.
 | Briefing changes | `admin_briefing_change` | An admin paused, resumed or deleted your briefing | | You see it |
 | Scheduled job changes | `admin_cron_change` | An admin disabled, enabled or deleted your job | | You see it |
 | Configuration changes | `admin_config_change` | For the other admins: the configuration was changed, or a change failed | | You see it |
-| Task alerts | `task_alert` | One-off alerts: a failed task, mail that was throttled, an approval that timed out, a forged sender, a sign-in from a new browser, mail to one of your alias addresses, or an answer that reached nobody | | You see it. An answer that reached nobody, and a private note without a chat to go to, when you dismiss it |
+| Task alerts | `task_alert` | One-off alerts: a failed task, mail that was throttled, an approval that timed out, a forged sender, a sign-in from a new browser, mail to one of your alias addresses, mail that [was not answered](messaging/email.md#answering-people-the-user-does-not-know), or an answer that reached nobody | | You see it. Mail that was passed on to you, an answer that reached nobody, and a private note without a chat to go to, when you dismiss it |
 
 An alert that the bot writes itself has one of three levels:
 

@@ -23,6 +23,7 @@ from .test_shared_room_restriction import HEALTH_DB, _binds, _capturing_brain, _
 from . import test_shared_room_restriction as _base
 from tests.support.mail_sends import capture_sends
 from tests.support.memory_index import readers
+from tests.support.stranger_mail import answer_strangers, sender_pass
 
 config = _base.config
 _bwrap_flag_cache = _base._bwrap_flag_cache
@@ -709,8 +710,8 @@ class TestAnsweringAStranger:
             bot_email="bot@test.com",
         )
         config.bot_name = "Zorg"
-        config.users["alice"] = UserConfig(email_addresses=["alice@test.com"],
-                                           answer_unknown_senders="on")
+        config.users["alice"] = UserConfig(email_addresses=["alice@test.com"])
+        answer_strangers(config, "alice")
         # The row is what the task reads; the snapshot above is overlaid from it
         # in production, and is what the poller reads.
         _profile(config, answer_unknown_senders="on")
@@ -724,7 +725,7 @@ class TestAnsweringAStranger:
         def _make(conn):
             (task_id,) = _poll(config, sender=CORRESPONDENT,
                                to=("bot+alice@test.com",), message_id=message_id,
-                               body="Are you open Sunday?")
+                               body="Are you open Sunday?", auth=sender_pass(CORRESPONDENT))
             made.append(task_id)
             return task_id
 
@@ -765,7 +766,8 @@ class TestAnsweringAStranger:
         from .test_email_thread_rooms import _poll
 
         (first,) = _poll(config, sender=CORRESPONDENT, to=("bot+alice@test.com",),
-                         message_id="<u4@example.com>", body="Are you open Sunday?")
+                         message_id="<u4@example.com>", body="Are you open Sunday?",
+                         auth=sender_pass(CORRESPONDENT))
         config.users["alice"].answer_unknown_senders = "off"
         _profile(config, answer_unknown_senders="off", **choices)
         made: list[int] = []

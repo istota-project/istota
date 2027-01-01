@@ -60,6 +60,14 @@ await fillApiDouble(api, {
   getModules: vi.fn(async () => ({ modules: [], skills: [] })),
   getProfile: vi.fn(async () => ({ profile: current.profile })),
   updateProfile: vi.fn(async () => ({ ok: true, fields: [] })),
+  getMailModelChoices: vi.fn(async () => ({
+    model_aliases: [
+      { alias: 'fast', target: 'claude-haiku-5-5', effort: null, efforts: ['low', 'medium'] },
+    ],
+    models: [],
+    default_model: 'claude-sonnet-5-5',
+    providers: [],
+  })),
   getMailAccounts: vi.fn(async () => {
     throw Object.assign(new Error('Not found'), { status: 404 });
   }),
@@ -110,8 +118,7 @@ function trigger(label: string) {
   return screen.getByRole('button', { name: selectName(`${label}?`) });
 }
 
-async function pick(label: string, option: string) {
-  const button = trigger(label);
+async function pick(label: string, option: string, button = trigger(label)) {
   await fireEvent.pointerDown(button, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(button, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(button);
@@ -221,5 +228,45 @@ describe('the Mail from other people card', () => {
     expect(screen.getByRole('textbox', { name: /^Trusted email senders/ })).toBeDisabled();
     expect(screen.getByRole('textbox', { name: 'Quiet email senders' })).not.toBeDisabled();
     expect(screen.getAllByText('Set by your administrator')).toHaveLength(1);
+  });
+});
+
+describe('the Model for mail card', () => {
+  const model = () => screen.getByRole('combobox', { name: /^Model/ });
+  const effort = () => screen.getByRole('button', { name: selectName('Effort') });
+
+  it('is absent on a server that predates it', async () => {
+    await mount();
+    expect(screen.queryByRole('heading', { name: 'Model for mail' })).toBeNull();
+  });
+
+  it('stores the model and its effort as one value', async () => {
+    current.profile = profile({ mail_model: '' });
+    await mount();
+    expect(effort()).toBeDisabled();
+    await fireEvent.input(model(), { target: { value: 'fast' } });
+    await pick('Effort', 'low', effort());
+    expect(model()).toHaveValue('fast');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({ mail_model: 'fast:low' }),
+    );
+  });
+
+  it('clears both with the model', async () => {
+    current.profile = profile({ mail_model: 'fast:low' });
+    await mount();
+    expect(model()).toHaveValue('fast');
+    await fireEvent.input(model(), { target: { value: '' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({ mail_model: '' }),
+    );
+  });
+
+  it('says when the stored model is not one the user can pick', async () => {
+    current.profile = profile({ mail_model: 'claude-opus-5-5' });
+    await mount();
+    expect(await screen.findByText(/^Not in your list/)).toBeInTheDocument();
   });
 });

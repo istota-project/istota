@@ -506,6 +506,8 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
         conn.execute(
             f"UPDATE {table} SET user_id = ? WHERE user_id = ?", (db.REMOVED_USER, user_id),
         )
+    conn.execute(
+        "UPDATE processed_emails SET released_by = ? WHERE released_by = ?", (db.REMOVED_USER, user_id))
     moved["sent_emails"] = archive_sent_mail(conn, archive, user_id)
     # What the drafts discarded above added is among them.
     moved["mail_log_entries"] = archive_rows(

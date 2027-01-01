@@ -4979,6 +4979,48 @@ def cmd_answer_note(args):
             return error_envelope(str(exc), reason=exc.reason)
 
 
+def _chat_turn(user_id, app_config, why):
+    """Fail unless this is the user's own message from a chat that proves who wrote it."""
+    from ...mail.note_answers import SOURCES
+    from .._turn_access import calling_turn_passes
+
+    if not calling_turn_passes(
+            user_id, lambda conn, task: task.source_type in SOURCES, config=app_config):
+        fail(f"only the user's own message on web, Talk or WhatsApp can {why}", reason="not_owner_turn")
+
+
+def cmd_unanswered(args):
+    """The mail the user's account, or one that answers to them, did not answer."""
+    from ... import db
+    from ...lib.untrusted import frame_untrusted
+    from ...mail import filed_mail
+
+    app_config, user_id = _account_settings(), _user_id()
+    _chat_turn(user_id, app_config, "ask about unanswered mail")
+    with db.get_db(app_config.db_path) as conn:
+        mails, total = filed_mail.listing(conn, app_config, user_id)
+    return {"status": "ok", "total": total, "mails": [{
+        "number": mail.number, "account": mail.account_id, "received_at": mail.received_at,
+        "mail": frame_untrusted(f"From: {mail.sender}\nSubject: {mail.subject}", "mail sender"),
+        "kind": mail.route, "why": filed_mail.reason_text(mail),
+    } for mail in mails]}
+
+
+def cmd_answer_filed(args):
+    """Have one mail that was not answered run as if it had just come."""
+    from ... import db
+    from ...mail import filed_mail
+
+    app_config, user_id = _account_settings(), _user_id()
+    _chat_turn(user_id, app_config, "have a mail answered")
+    with db.get_db(app_config.db_path) as conn:
+        try:
+            return filed_mail.request_answer(conn, app_config, actor_id=user_id, number=args.number)
+        except filed_mail.AnswerRefused as exc:
+            conn.rollback()
+            return error_envelope(str(exc), reason=exc.reason)
+
+
 def cmd_forward(args):
     """Forward a message as a new one, held like any send.
 
@@ -5528,6 +5570,11 @@ def build_parser():
         "--with-previous", action="store_true",
         help="Pass on the user's message before this one too, when this one only says which note")
 
+    sub.add_parser("unanswered", help="List the mail from strangers that was not answered")
+    p_filed = sub.add_parser(
+        "answer-filed", help="Have a mail that was not answered answered after all, when the user asks")
+    p_filed.add_argument("number", type=int, help="Its number, from `unanswered` or a notification")
+
     # list
     p_list = sub.add_parser("list", help="List mailbox envelopes (scoped)")
     p_list.add_argument("--limit", type=int, default=20, help="Max envelopes to return")
@@ -5832,6 +5879,8 @@ def main(argv=None):
         "reply-all": cmd_reply,
         "forward": cmd_forward,
         "answer-note": cmd_answer_note,
+        "unanswered": cmd_unanswered,
+        "answer-filed": cmd_answer_filed,
         "mark": cmd_mark,
         "delete": cmd_delete,
         "output": cmd_output,

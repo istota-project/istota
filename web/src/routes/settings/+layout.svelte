@@ -134,6 +134,7 @@
         outbound_approval: profile.outbound_approval ?? '',
         answer_unknown_senders: profile.answer_unknown_senders ?? '',
         correspondent_user_md: profile.correspondent_user_md ?? '',
+        ...(profile.mail_model === undefined ? {} : { mail_model: profile.mail_model.trim() }),
       };
       // Send only what changed. The server writes each key it is given, so
       // sending the whole form makes an untouched field overwrite whatever set
@@ -161,6 +162,9 @@
   setUserSettings({
     get profile() {
       return profile;
+    },
+    get savedProfile() {
+      return profileDraft.saved;
     },
     get allModules() {
       return allModules;

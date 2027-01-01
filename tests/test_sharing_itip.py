@@ -1209,6 +1209,7 @@ class TestInboundInvitations:
         """Answering unknown senders runs the stranger's mail without a hold,
         and still records no invitation, as held mail never did."""
         config.users[OWNER].answer_unknown_senders = "on"
+        config.email.stranger_classifier = False
         stranger = "stranger@elsewhere.example.org"
         uid, created, queued = _poll(config, sender=stranger, to=("istota+carol@example.org",),
                                      parts=[_request_ics(organizer=stranger)],

@@ -781,6 +781,8 @@ def _register_sent_thread(
                            "not recorded there", user_id)
             return None
         _sync(conn, config, existing.token, people, acknowledged=False)
+        if _asked_in_a_chat(conn, task_id):
+            db.note_person_step(conn, existing.token)
         return existing
     if _stored_for_someone_else(conn, root_ids, user_id):
         # The ids can come from a deferred file the task wrote: a thread
@@ -799,7 +801,16 @@ def _register_sent_thread(
     if room is not None:
         record_sent_mail(conn, room.token, to=to, cc=cc, subject=subject, body=body,
                          markdown=markdown)
+        if _asked_in_a_chat(conn, task_id):
+            db.note_person_step(conn, room.token)
     return room
+
+
+def _asked_in_a_chat(conn, task_id: int | None) -> bool:
+    """Whether the task that sent a mail answers somebody's chat message, rather
+    than a mail or a schedule."""
+    task = db.get_task(conn, task_id) if task_id is not None else None
+    return task is not None and task.source_type in ("web", "talk", "whatsapp", "sms", "repl", "cli")
 
 
 def recipients_json(email) -> str:

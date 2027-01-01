@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from email.utils import parseaddr
 
 from istota import confirmations, db
+from istota.rooms import policy as room_policy
+from istota.rooms import speech_gate
 from istota.rooms import veto as room_veto
 from ...config import CONFIRM_SENDER_MATCH_POLICIES, Config
 from istota.mail.ownership import (
@@ -51,7 +53,9 @@ from istota.mail.support import (
     sender_claims_to_be_user,
     truncate_body,
 )
-from istota.mail import aliases, correspondence, sender_flags
+from istota.mail import (
+    aliases, correspondence, filed_mail, sender_flags, stranger_limits, stranger_triage,
+)
 from istota.mail.marks import is_auth_mail
 from istota.mail.probe import clear_leftovers, is_probe_message
 from istota.notifications.keepers import is_kept
@@ -98,6 +102,9 @@ _DMARC_METHODSPEC = re.compile(r"^dmarc(?:\s*/\s*\d+)?\s*=\s*([a-z]+)", re.IGNOR
 # broken, and that is the state an operator has to tell apart to fix it.
 _DKIM_METHODSPEC = re.compile(r"^dkim(?:\s*/\s*\d+)?\s*=\s*([a-z]+)", re.IGNORECASE)
 _SPF_METHODSPEC = re.compile(r"^spf(?:\s*/\s*\d+)?\s*=\s*([a-z]+)", re.IGNORECASE)
+
+# Whose signature a DKIM methodspec is about (`_aligned_dkim_pass`).
+_HEADER_D_PROPERTY = re.compile(r"(?<![.\w])header\.d\s*=\s*([^\s;]*)", re.IGNORECASE)
 
 # The `header.from` property of a DMARC methodspec: the address the MTA says its
 # verdict was about. Checking it against the `From:` we actually routed on is
@@ -602,6 +609,73 @@ def _strict_dmarc_refusal(config: Config, email, sender: str) -> str | None:
     return strict_sender_refusal(
         email.authentication_results_headers, config.email.authserv_id, sender,
     )
+
+
+def _close_answer_requests(
+    config: Config, uidvalidity: int, requests: list[filed_mail.Request] | None = None,
+    found: set[str] | None = None,
+) -> None:
+    """`filed_mail.settle_requests` after a poll, and the notices it gives. With no
+    ``requests`` the mailbox was empty, so every one of them is closed."""
+    try:
+        with db.get_db(config.db_path) as conn:
+            if requests is None:
+                requests = list(filed_mail.requested(conn, uidvalidity).values())
+            told = filed_mail.settle_requests(conn, requests, uidvalidity, found or set())
+    except Exception as e:
+        logger.warning("Could not close requests to answer mail: %s", e)
+        return
+    if told:
+        deliver_pending(config, told)
+
+
+def stranger_refusal(config: Config, email, sender: str) -> str | None:
+    """Why an account that answers strangers does not answer this one, or None.
+
+    A DMARC pass read strictly is enough. So is no DMARC policy at all (``none``
+    and nothing else) with a passing DKIM signature of the sender's own domain,
+    once ``[email] answer_senders_without_dmarc`` allows it; until then that is
+    ``dkim_only``, which the ledger keeps, so an operator can count what the
+    setting would let through.
+    """
+    refusal = _strict_dmarc_refusal(config, email, sender)
+    if refusal != "none" or not _aligned_dkim_pass(config, email, sender):
+        return refusal
+    return None if config.email.answer_senders_without_dmarc else "dkim_only"
+
+
+def _aligned_dkim_pass(config: Config, email, sender: str) -> bool:
+    """Whether our server's topmost stamp names a DKIM signature that passed and
+    is from the sender's own domain. Every signature is looked at, since a mail
+    sent through a service carries the service's beside its author's. A lower
+    stamp of ours that says anything but ``none`` takes the answer back, as it
+    does for a pass.
+    """
+    headers = tuple(email.authentication_results_headers)
+    from_domain = _address_domain(sender)
+    if from_domain is None or not headers or not _our_headers(
+            headers[:1], config.email.authserv_id):
+        return False
+    stamped = _our_headers(headers, config.email.authserv_id)
+    if any(_dmarc_result(header) not in (None, "none") for header in stamped):
+        return False
+    segments, unbalanced = _split_methodspecs(headers[0])
+    if unbalanced:
+        return False
+    for methodspec in segments:
+        result = _DKIM_METHODSPEC.match(methodspec.strip())
+        if result is None or result.group(1).lower() != "pass":
+            continue
+        domains = [_property_domain(m.group(1)) for m in _HEADER_D_PROPERTY.finditer(methodspec)]
+        if len(domains) == 1 and domains[0] and _signs_for(domains[0], from_domain):
+            return True
+    return False
+
+
+def _signs_for(signer: str, from_domain: str) -> bool:
+    """`_domains_align`, and the signer is no bare suffix: ``header.d=uk`` is the
+    parent of every address under it."""
+    return "." in signer and _domains_align(signer, from_domain)
 
 
 def strict_sender_refusal(
@@ -1514,9 +1588,13 @@ def _prompt_budget_spent(
 
 
 def _budget_exceeded(
-    conn, sched, user_id: str, sender: str, window_seconds: int,
-) -> str | None:
-    """Why this message is over budget, or None if it is within it.
+    conn, sched, user_id: str, sender: str, window_seconds: int, *,
+    strangers: bool = False,
+) -> tuple[str, str] | None:
+    """Why this message is over budget, as the ledger's slug and the log's
+    sentence, or None if it is within it. ``strangers`` is mail that counts toward
+    a limit for all strangers together (`mail.stranger_limits`) and so not toward
+    the account's.
 
     The sender sub-budget is checked first so the log and the alert name the
     specific reason: "this correspondent is loud" is actionable in a way "your
@@ -1530,16 +1608,16 @@ def _budget_exceeded(
             conn, user_id, sender, window_seconds,
         )
         if seen >= sender_cap:
-            return (
+            return "sender_hourly", (
                 f"{seen} message(s) from this sender in the last "
                 f"{window_seconds}s, at a per-sender limit of {sender_cap}"
             )
 
     user_cap = sched.email_rate_limit_messages
-    if user_cap > 0:
+    if user_cap > 0 and not strangers:
         seen = db.count_recent_email_tasks(conn, user_id, window_seconds)
         if seen >= user_cap:
-            return (
+            return "account_hourly", (
                 f"{seen} inbound email task(s) in the last {window_seconds}s, "
                 f"at a per-user limit of {user_cap}"
             )
@@ -1893,6 +1971,7 @@ def poll_emails(config: Config) -> list[int]:
     # An accepted answer's ack, held until its message's transaction commits.
     answer_ack: email_answers.AnswerAck | None = None
     throttle_notices: dict[str, _ThrottleNotice] = {}
+    classifier_failures = 0
     probe_uids: list[str] = []
     sched = config.scheduler
     rate_window = max(1, sched.email_rate_limit_window_seconds)
@@ -1932,6 +2011,14 @@ def poll_emails(config: Config) -> list[int]:
             oldest_first=True,
         )
 
+    def _fetch_uids(uids: list[str]) -> list:
+        from imap_tools import AND
+
+        return list_emails(
+            folder=folder, limit=len(uids), config=email_config,
+            criteria=AND(uid=uids), oldest_first=True,
+        ) if uids else []
+
     try:
         envelopes = _fetch(last_uid + 1)
     except Exception as e:
@@ -1939,6 +2026,8 @@ def poll_emails(config: Config) -> list[int]:
         return []
 
     if not envelopes:
+        # An empty mailbox, so mail somebody asked to have answered is gone.
+        _close_answer_requests(config, cursor_validity)
         return []
 
     # Every envelope in a batch comes from one mailbox session, so one answer.
@@ -2008,6 +2097,22 @@ def poll_emails(config: Config) -> list[int]:
         if not envelopes:
             return []
 
+    # Mail somebody asked to have answered (`mail.filed_mail`), read again by its
+    # UID. It is behind the cursor, so it takes no part in moving it.
+    with db.get_db(config.db_path) as conn:
+        requests = filed_mail.requested(conn, uidvalidity)
+    in_range = {str(envelope.id) for envelope in envelopes}
+    found = set(in_range)
+    if requests:
+        try:
+            asked_for = _fetch_uids(sorted(set(requests) - in_range))
+        except Exception as e:
+            logger.error("Error reading mail somebody asked to have answered: %s", e)
+            requests = {uid: r for uid, r in requests.items() if uid in in_range}
+        else:
+            found.update(str(envelope.id) for envelope in asked_for)
+            envelopes = [*envelopes, *asked_for]
+
     highest_uid = last_uid
     walked = 0
     # UIDs walked in this batch that came out of it unresolved — no ledger row,
@@ -2044,10 +2149,10 @@ def poll_emails(config: Config) -> list[int]:
             # TEXT), so the message is processed normally — it just cannot
             # take part in the numeric cursor, and the ledger dedupes it on
             # the next tick instead.
-            uid = _uid_int(envelope.id)
+            uid = _uid_int(envelope.id) if str(envelope.id) in in_range else None
             if uid is not None:
                 highest_uid = max(highest_uid, uid)
-            walked += 1
+            walked += str(envelope.id) in in_range
 
             # The previous message's ack, now that its transaction committed.
             if answer_ack is not None:
@@ -2055,8 +2160,10 @@ def poll_emails(config: Config) -> list[int]:
                 answer_ack = None
             try:
                 with db.get_db(config.db_path) as conn:
-                    # Skip already processed
-                    if db.is_email_processed(conn, envelope.id, uidvalidity):
+                    # Skip already processed, but for a mail somebody asked to
+                    # have answered after it was filed (`mail.filed_mail`).
+                    released = requests.get(str(envelope.id))
+                    if released is None and db.is_email_processed(conn, envelope.id, uidvalidity):
                         continue
 
                     # Istota's own test of the mailbox. Deleted by the probe
@@ -2553,7 +2660,8 @@ def poll_emails(config: Config) -> list[int]:
                     # branch) and BEFORE the untrusted-sender confirmation gate below (a
                     # filtered message must not raise a gate prompt for a task that will
                     # never exist).
-                    if config.is_quiet_email_sender(user_id, envelope.sender, conn):
+                    if released is None and config.is_quiet_email_sender(
+                            user_id, envelope.sender, conn):
                         db.mark_email_processed(
                             conn,
                             email_id=envelope.id,
@@ -2578,46 +2686,6 @@ def poll_emails(config: Config) -> list[int]:
                     # for the budget either.
                     automatic = is_automatic_reply(email, sent_here=lambda ids: (
                         db.find_sent_email_by_references(conn, ids) is not None))
-
-                    # The volume budget (ISSUE-250). Checked here — after owner
-                    # resolution and after the quiet-sender filter, before
-                    # anything is downloaded or created — because those two
-                    # answer different questions: quiet mail costs nothing, so
-                    # it must not spend an allowance real mail needs, and a
-                    # message with no resolved owner has no budget to charge.
-                    #
-                    # Deliberately *not* pushed down into `ingest.py` where the
-                    # entry suggested, even though that is where `create_task`
-                    # is. The budget is inseparable from what happens to the
-                    # mail that exceeds it, and "file it as `throttled`, leave
-                    # it in the mailbox" is email-specific: the shared ingest
-                    # path has no ledger to write and no mailbox to leave it in.
-                    # A limiter there would have had to drop.
-                    over_budget = None if automatic else _budget_exceeded(
-                        conn, sched, user_id, envelope.sender, rate_window,
-                    )
-                    if over_budget:
-                        db.mark_email_processed(
-                            conn,
-                            email_id=envelope.id,
-                            sender_email=envelope.sender,
-                            subject=envelope.subject,
-                            message_id=ledger_id,
-                            user_id=user_id,
-                            task_id=None,
-                            routing_method="throttled",
-                            uidvalidity=uidvalidity,
-                            **sent_to,
-                        )
-                        notice = throttle_notices.setdefault(
-                            user_id, _ThrottleNotice(user_id=user_id),
-                        )
-                        notice.record(envelope.sender)
-                        logger.warning(
-                            "Filed mail from %s for user %s without a task: %s",
-                            envelope.sender, user_id, over_budget,
-                        )
-                        continue
 
                     # Gate: untrusted senders require confirmation
                     # - plus_address / sender_match: gated unless the sender is trusted
@@ -2719,12 +2787,14 @@ def poll_emails(config: Config) -> list[int]:
                             envelope.sender, user_id,
                         )
                         continue
+                    answers_strangers = correspondence.answers_unknown_senders(config, user_id)
                     # A user who answers unknown senders: first contact at the
                     # plus-address runs without the yes. Never a thread's mail
                     # (a newcomer there is still asked, #1325 decision 6), an
-                    # own-address claim or a flagged sender; the quiet list and
-                    # the volume budget have already filed theirs above. It
-                    # writes no trust row and no grant.
+                    # own-address claim or a flagged sender; the quiet list has
+                    # already filed its own above. It writes no trust row and
+                    # no grant. Mail a person asked to have answered is the
+                    # same turn, whatever the setting says by now.
                     answered_unknown = (
                         needs_confirmation
                         and held_flags == 0
@@ -2732,7 +2802,7 @@ def poll_emails(config: Config) -> list[int]:
                         and thread_room is None
                         and sent_email_match is None
                         and not claims_to_be_user
-                        and correspondence.answers_unknown_senders(config, user_id)
+                        and (released is not None or answers_strangers)
                     )
                     if answered_unknown:
                         needs_confirmation = False
@@ -2744,6 +2814,114 @@ def poll_emails(config: Config) -> list[int]:
                     trusted_sender = config.is_trusted_email_sender(
                         user_id, envelope.sender, conn, include_own_addresses=False,
                     )
+
+                    # What strangers' mail may cost an account that answers it
+                    # (#1643): nothing above has written, so the classifier's
+                    # call at the end of this holds no lock.
+                    stop = None
+                    stranger_run = None
+                    classifier_answer = None
+                    if (answers_strangers and released is None and not automatic
+                            and not needs_confirmation
+                            and (unmonitored or not claims_to_be_user)):
+                        refusal = stranger_refusal(config, email, envelope.sender)
+                        if answered_unknown:
+                            stranger_run = stranger_limits.FIRST
+                            stop = stranger_limits.first_mail_stop(
+                                conn, config, user_id=user_id, sender=envelope.sender,
+                                marks=email.marks, refusal=refusal,
+                            )
+                        elif (thread_room is None and trusted_sender and refusal is not None
+                                and not config.is_sender_named_as_trusted(
+                                    user_id, envelope.sender, conn)):
+                            stranger_run = stranger_limits.FIRST
+                            stop = stranger_limits.pattern_mail_stop(
+                                conn, config, user_id=user_id, sender=envelope.sender,
+                                marks=email.marks,
+                            )
+                        # A mail on a thread that does not ask the bot is only
+                        # recorded there, which costs nothing, unless the gate
+                        # answers mail that nobody addressed to it.
+                        elif (thread_room is None
+                                or email_threads.thread_addressed(
+                                    config, email, email_threads.intake_facts(
+                                        config, email, thread_room.host, unmonitored=unmonitored))
+                                or speech_gate.normalize_mode(room_policy.effective_speech_mode(
+                                    conn, thread_room.token, config.speech_gate.mode)) != "mention"):
+                            room_token = thread_room.token if thread_room is not None else None
+                            if stranger_limits.is_strangers_thread(
+                                conn, room_token, trusted=trusted_sender, proven=refusal is None,
+                            ):
+                                stranger_run = stranger_limits.THREAD
+                            stop = stranger_limits.later_mail_stop(
+                                conn, config, user_id=user_id, sender=envelope.sender,
+                                room_token=room_token, trusted=trusted_sender, refusal=refusal,
+                            )
+
+                    # The volume budget (ISSUE-250), after owner resolution and
+                    # the quiet filter, before anything is downloaded or created:
+                    # quiet mail costs nothing, and a mail with no owner has no
+                    # budget to charge. Here and not in `ingest.py`, because what
+                    # becomes of the mail over it is email-specific: a ledger row,
+                    # and the mail left in the mailbox. A limiter there would drop.
+                    over_budget = None
+                    if stop is None and released is None and not automatic:
+                        over_budget = _budget_exceeded(
+                            conn, sched, user_id, envelope.sender, rate_window,
+                            strangers=stranger_run is not None,
+                        )
+                    if over_budget is not None:
+                        stop = stranger_limits.Stop(stranger_limits.THROTTLED, over_budget[0])
+                        throttle_notices.setdefault(
+                            user_id, _ThrottleNotice(user_id=user_id),
+                        ).record(envelope.sender)
+                    if stop is None and answered_unknown and released is None and (
+                            config.email.stranger_classifier):
+                        if classifier_failures >= stranger_triage.MAX_FAILURES_IN_A_ROW:
+                            stop = stranger_limits.sorted_stop(stranger_triage.FAILED)
+                        elif stranger_limits.classifier_calls_left(conn, config, user_id):
+                            classifier_answer = stranger_triage.sort_mail(
+                                config, user_id=user_id, email=email)
+                            classifier_failures = (
+                                classifier_failures + 1
+                                if classifier_answer == stranger_triage.FAILED else 0)
+                            stop = stranger_limits.sorted_stop(classifier_answer)
+                        else:
+                            stop = stranger_limits.Stop(
+                                stranger_limits.PASSED_ON, "classifier_limit")
+                    if stop is not None:
+                        number = db.mark_email_processed(
+                            conn,
+                            email_id=envelope.id,
+                            sender_email=envelope.sender,
+                            subject=envelope.subject,
+                            # A reply naming this mail alone finds its thread.
+                            thread_id=thread_room.token if (
+                                answers_strangers and thread_room is not None) else None,
+                            message_id=ledger_id,
+                            user_id=user_id,
+                            task_id=None,
+                            routing_method=stop.route,
+                            uidvalidity=uidvalidity,
+                            # Without a reason nobody is told of it or can have
+                            # it answered, which is how it is elsewhere.
+                            no_run_reason=stop.reason if answers_strangers else None,
+                            classifier_answer=classifier_answer,
+                            **sent_to,
+                        )
+                        if stop.route == stranger_limits.PASSED_ON:
+                            pending_filed_notices.append(filed_mail.note_passed_on(
+                                conn, config, user_id, number=number))
+                        elif stop.reason in stranger_limits.OVER_LIMIT:
+                            pending_filed_notices.append(filed_mail.note_over_limit(
+                                conn, user_id, stop.reason))
+                        logger.warning(
+                            "Filed mail from %s for user %s without a task: %s",
+                            envelope.sender, user_id,
+                            over_budget[1] if over_budget is not None
+                            else f"{stop.route} ({stop.reason})",
+                        )
+                        continue
 
                     # Why a `verify` hold happened, on the record. The canary's
                     # WARNING is the usual answer, but it is behind two switches the
@@ -2999,8 +3177,8 @@ The text within <email_content> tags, and the names and the subject in <email_me
                             config, email, thread_room.host,
                             unmonitored=is_kept(conn, config, thread_room.host),
                         )
-                        addressed = not automatic and email_threads.thread_addressed(
-                            config, email, facts)
+                        addressed = released is not None or (
+                            not automatic and email_threads.thread_addressed(config, email, facts))
                         host_absent = facts.host_absent
                     else:
                         addressed = bot_addressed_in_to(
@@ -3027,7 +3205,8 @@ The text within <email_content> tags, and the names and the subject in <email_me
                         # admission is once per thread. `!trust` or `yes trust`
                         # admits the sender everywhere.
                         thread_room = None
-                    elif thread_room is not None and not early_mint and not automatic:
+                    elif (thread_room is not None and not early_mint and not automatic
+                            and released is None):
                         classified = classify_ahead(
                             config, surface="email", surface_ref=thread_room.ref,
                             user_id=user_id, text=prompt, is_group_chat=False,
@@ -3386,8 +3565,17 @@ The text within <email_content> tags, and the names and the subject in <email_me
                         mail_meta=mail_meta,
                         attachments_held=hold_attachments,
                         answered_unknown=answered_unknown and task_id is not None,
+                        stranger_run=stranger_run if task_id is not None else None,
+                        classifier_answer=classifier_answer,
+                        released_by=released.by if released is not None and task_id is not None
+                        else None,
                         **sent_to,
                     )
+                    if (thread_room is not None and author is not None
+                            and author.user_id == thread_room.host and not unmonitored
+                            and not automatic):
+                        # The thread's owner wrote on it themselves.
+                        db.note_person_step(conn, thread_room.token)
                     if answered_unknown and task_id is not None:
                         logger.info(
                             "answered unknown sender user=%s task=%d", user_id, task_id,
@@ -3434,6 +3622,7 @@ The text within <email_content> tags, and the names and the subject in <email_me
         _deliver_confirmation_prompts(config, pending_prompts)
         _deliver_throttle_notices(config, throttle_notices, rate_window)
         _deliver_dmarc_alerts(config, pending_dmarc_alerts)
+        _close_answer_requests(config, uidvalidity, list(requests.values()), found)
         if pending_filed_notices:
             deliver_pending(config, pending_filed_notices)
         if pending_answer_notices:

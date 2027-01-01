@@ -2535,6 +2535,8 @@ def user_ensure_updates(args):
     for name in ("answer_unknown_senders", "correspondent_user_md"):
         if getattr(args, name, None) is not None:
             updates[name] = getattr(args, name)
+    if getattr(args, "mail_model", None) is not None:
+        updates["mail_model"] = args.mail_model
     for name in ("answers_to", "answers_to_room"):
         if getattr(args, name, None) is not None:
             updates[name] = getattr(args, name)
@@ -2583,6 +2585,12 @@ def cmd_user_ensure(args):
 
     try:
         updates = user_ensure_updates(args)
+        if updates.get("mail_model"):
+            from istota.mail.correspondence import mail_model_selection
+
+            stored = user_profiles.get_profile(db_path, user_id)
+            if stored is None or stored.mail_model != updates["mail_model"].strip():
+                updates["mail_model"] = mail_model_selection(config, updates["mail_model"], is_admin=True)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -2737,6 +2745,8 @@ def cmd_user_ensure(args):
         print(f"  answer_unknown_senders: {profile.answer_unknown_senders}")
     if profile.correspondent_user_md:
         print(f"  correspondent_user_md: {profile.correspondent_user_md}")
+    if profile.mail_model:
+        print(f"  mail_model: {profile.mail_model}")
     if profile.answers_to:
         print(f"  answers_to: {profile.answers_to}")
     if profile.answers_to_room:
@@ -2811,6 +2821,7 @@ def cmd_user_show(args):
         "outbound_approval": profile.outbound_approval,
         "answer_unknown_senders": profile.answer_unknown_senders,
         "correspondent_user_md": profile.correspondent_user_md,
+        "mail_model": profile.mail_model,
         "answers_to": profile.answers_to,
         "answers_to_room": profile.answers_to_room,
         "external_turn_display": profile.external_turn_display,
@@ -6147,6 +6158,15 @@ def add_user_ensure_arguments(user_ensure_parser):
             "Whether this user's USER.md and per-skill notes load when Istota "
             "answers someone else's mail. Pass '' for the default: on, unless "
             "unknown senders are answered for this user."
+        ),
+    )
+    user_ensure_parser.add_argument(
+        "--mail-model",
+        metavar="MODEL[:EFFORT]",
+        help=(
+            "The model that handles this user's mail: an alias such as `fast` "
+            "or a model name. A room's own model still wins. Pass '' for the "
+            "deployment's model."
         ),
     )
     user_ensure_parser.add_argument(

@@ -801,6 +801,13 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     })
     # Which address decided whom a mail is for, in catch-all mode.
     _add_columns(conn, "processed_emails", {"recipient": "TEXT", "recipient_source": "TEXT"})
+    # An account that answers strangers (#1643): which of its limits a run
+    # counts toward, why a mail started none, what the first-mail classifier
+    # said, and the person who asked for the mail to be answered after all.
+    _add_columns(conn, "processed_emails", {
+        "stranger_run": "TEXT", "no_run_reason": "TEXT",
+        "classifier_answer": "TEXT", "released_by": "TEXT",
+    })
 
     # WhatsApp bindings: the adapter split (whatsapp-baileys-adapter spec).
     # `jid` is the Baileys-native identity and `provider` says which adapter
@@ -998,6 +1005,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # user until they or the install default choose.
         "answer_unknown_senders": "TEXT NOT NULL DEFAULT ''",
         "correspondent_user_md": "TEXT NOT NULL DEFAULT ''",
+        # model[:effort] for turns on this user's mail; '' runs the deployment's.
+        "mail_model": "TEXT NOT NULL DEFAULT ''",
         # How an external-origin turn renders in web chat. full | collapsed |
         # hidden — body only. 'collapsed' for existing rows because the
         # alternative is a stranger's full mail body rendered as an ordinary
@@ -5416,11 +5425,14 @@ def count_recent_email_tasks(
     shape: counting `tasks` rather than keeping a separate counter means the
     budget survives a daemon restart and cannot drift from what was actually
     created. A held (`pending_confirmation`) task counts — it cost a prompt and
-    it will cost an invocation the moment it is approved.
+    it will cost an invocation the moment it is approved. Strangers' runs count
+    toward limits of their own (`mail.stranger_limits`) and not here.
     """
     row = conn.execute(
         "SELECT COUNT(*) FROM tasks WHERE user_id = ? AND source_type = 'email' "
-        "AND created_at > datetime('now', ?)",
+        "AND created_at > datetime('now', ?) AND NOT EXISTS ("
+        "SELECT 1 FROM processed_emails p WHERE p.task_id = tasks.id "
+        "AND p.stranger_run IS NOT NULL)",
         (user_id, f"-{int(window_seconds)} seconds"),
     ).fetchone()
     return int(row[0]) if row else 0
@@ -8146,6 +8158,8 @@ def settle_draft_mail(
             if markdown:
                 mail["markdown"] = True
         set_outgoing_mail(conn, row["id"], mail)
+    if rows and state == "sent":
+        note_person_step(conn, room_token)
 
 
 def get_message_room_for_task(conn: sqlite3.Connection, task_id: int) -> str | None:
@@ -9677,6 +9691,10 @@ def _migrate_processed_emails_uidvalidity(conn: sqlite3.Connection) -> None:
                 answered_unknown INTEGER NOT NULL DEFAULT 0,
                 recipient TEXT,
                 recipient_source TEXT,
+                stranger_run TEXT,
+                no_run_reason TEXT,
+                classifier_answer TEXT,
+                released_by TEXT,
                 UNIQUE (uidvalidity, email_id),
                 FOREIGN KEY (task_id) REFERENCES tasks(id)
             )
@@ -11357,15 +11375,55 @@ def _migrate_room_incognito(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_room_answered_unknown(conn: sqlite3.Connection) -> None:
-    """Add `rooms.answered_unknown`. Nothing is backfilled: no release minted a
-    room by answering an unknown sender before the column."""
-    _add_columns(conn, "rooms", {"answered_unknown": "INTEGER NOT NULL DEFAULT 0"})
+    """Add `rooms.answered_unknown` and `rooms.person_step_id`. Nothing is
+    backfilled for the first: no release minted a room by answering an unknown
+    sender before the column. The second starts each existing thread's count of
+    answers at now, since no row says which of its answers a person let go."""
+    added = _add_columns(conn, "rooms", {"answered_unknown": "INTEGER NOT NULL DEFAULT 0",
+                                         "person_step_id": "INTEGER NOT NULL DEFAULT 0"})
+    if "person_step_id" in added:
+        try:
+            conn.execute(
+                "UPDATE rooms SET person_step_id = (SELECT COALESCE(MAX(id), 0) "
+                "FROM messages WHERE room_token = rooms.token) WHERE origin = 'email'"
+            )
+        except sqlite3.OperationalError as e:
+            logger.warning("rooms.person_step_id was not backfilled: %s", e)
 
 
 def mark_room_answered_unknown(conn: sqlite3.Connection, token: str) -> None:
     """Record that ``token``'s room was minted by a stranger's first mail
     answered without asking. Never cleared."""
     conn.execute("UPDATE rooms SET answered_unknown = 1 WHERE token = ?", (token,))
+
+
+def note_person_step(conn: sqlite3.Connection, token: str) -> None:
+    """A person wrote or approved something on ``token``'s email thread, so the
+    count of answers nobody saw starts again after its newest message."""
+    conn.execute(
+        "UPDATE rooms SET person_step_id = "
+        "(SELECT COALESCE(MAX(id), 0) FROM messages WHERE room_token = ?) WHERE token = ?",
+        (token, token),
+    )
+
+
+def answers_since_person(conn: sqlite3.Connection, token: str) -> int:
+    """How many answers the bot sent on ``token``'s thread, or is writing now,
+    since a person last stepped in (`note_person_step`).
+
+    An answer's row is stored when the turn completes and learns what became of
+    its mail after the send, so a row with no outcome yet counts as sent.
+    """
+    row = conn.execute(
+        "SELECT (SELECT COUNT(*) FROM messages m WHERE m.room_token = r.token "
+        "AND m.role = 'assistant' AND m.id > r.person_step_id "
+        "AND COALESCE(json_extract(m.outgoing_mail, '$.state'), 'sent') = 'sent') "
+        "+ (SELECT COUNT(*) FROM tasks t WHERE t.conversation_token = r.token "
+        "AND t.source_type = 'email' AND t.keeper_answer IS NULL "
+        "AND t.status IN ('pending', 'locked', 'running')) "
+        "FROM rooms r WHERE r.token = ?", (token,),
+    ).fetchone()
+    return int(row[0]) if row else 0
 
 
 def room_answered_unknown(conn: sqlite3.Connection, token: str) -> bool:
@@ -13018,6 +13076,10 @@ def mark_email_processed(
     answered_unknown: bool = False,
     recipient: str | None = None,
     recipient_source: str | None = None,
+    stranger_run: str | None = None,
+    no_run_reason: str | None = None,
+    classifier_answer: str | None = None,
+    released_by: str | None = None,
 ) -> int:
     """Record a processed email, keyed by (uidvalidity, email_id).
 
@@ -13030,16 +13092,28 @@ def mark_email_processed(
     ``answered_unknown`` marks first contact run without asking because the
     user answers unknown senders. ``recipient`` and ``recipient_source`` are the
     ``address`` and ``source`` of `mail.ownership.classify_recipient`'s answer.
+
+    ``stranger_run``, ``no_run_reason`` and ``classifier_answer`` are
+    `mail.stranger_limits`' record of a mail on an account that answers
+    strangers, and ``released_by`` the person who asked for it to be answered
+    after it was filed (`mail.filed_mail`). Such a mail is read a second time,
+    so its first row gives way to this one.
     """
+    conn.execute(
+        "DELETE FROM processed_emails WHERE uidvalidity = ? AND email_id = ? "
+        "AND task_id IS NULL AND released_by IS NOT NULL",
+        (uidvalidity, email_id),
+    )
     cursor = conn.execute(
         """
-        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta, attachments_held, answered_unknown, recipient, recipient_source)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta, attachments_held, answered_unknown, recipient, recipient_source, stranger_run, no_run_reason, classifier_answer, released_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (uidvalidity, email_id, sender_email, subject, thread_id, message_id, references, user_id, task_id, routing_method, recipients, int(bool(host_asked)), in_reply_to,
          json.dumps(mail_meta) if mail_meta is not None else None, int(bool(attachments_held)),
-         int(bool(answered_unknown)), recipient, recipient_source),
+         int(bool(answered_unknown)), recipient, recipient_source,
+         stranger_run, no_run_reason, classifier_answer, released_by),
     )
     return cursor.fetchone()[0]
 

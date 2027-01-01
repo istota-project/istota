@@ -1399,7 +1399,9 @@
     "decide-whether-answers-go-out-by-themselves",
     "check-that-it-works",
     "turn-it-off",
-    "related"
+    "related",
+    "see-what-was-not-answered",
+    "choose-a-model-for-your-mail"
   ],
   "/how-to/chat/mail/": [],
   "/how-to/chat/make-a-small-app/": [
@@ -2084,7 +2086,10 @@
     "check-that-it-works",
     "tell-the-people-what-they-can-do",
     "when-people-change",
-    "related"
+    "related",
+    "limit-what-strangers-can-cost",
+    "decide-about-senders-without-a-dmarc-policy",
+    "use-one-account-for-several-public-addresses"
   ],
   "/how-to/operate/run-devboxes/": [
     "before-you-start",
@@ -2848,7 +2853,9 @@
     "checking-where-a-mail-came-from",
     "catch-all-mode",
     "mail-providers",
-    "accounts-nobody-reads"
+    "accounts-nobody-reads",
+    "answering-people-the-user-does-not-know",
+    "the-model-for-mail"
   ],
   "/reference/messaging/sms/": [
     "who-can-text-the-bot",

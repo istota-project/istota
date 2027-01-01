@@ -24,6 +24,7 @@ export { default as JobForm, type JobSaved } from './JobForm.svelte';
 export { default as CardFormModal } from './CardFormModal.svelte';
 export { default as AliasesCard } from './AliasesCard.svelte';
 export { default as MailAccountsCard } from './MailAccountsCard.svelte';
+export { default as MailModelFields } from './MailModelFields.svelte';
 export { default as MailAccountFormModal } from './MailAccountFormModal.svelte';
 export { default as ForgeAccountsCard } from './ForgeAccountsCard.svelte';
 export { default as ForgeAccountFormModal } from './ForgeAccountFormModal.svelte';

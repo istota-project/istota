@@ -80,6 +80,7 @@ class TestTheColumn:
         raw.execute("ALTER TABLE rooms DROP COLUMN run_offered_by")
         raw.execute("ALTER TABLE rooms DROP COLUMN run_by_group")
         raw.execute("ALTER TABLE rooms DROP COLUMN answered_unknown")
+        raw.execute("ALTER TABLE rooms DROP COLUMN person_step_id")
         raw.execute("ALTER TABLE rooms DROP COLUMN incognito")
         raw.execute("ALTER TABLE rooms DROP COLUMN membership_source")
         raw.execute("ALTER TABLE rooms DROP COLUMN group_id")

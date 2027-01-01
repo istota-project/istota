@@ -12317,10 +12317,9 @@ def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
 def check_email_answer_unknown_senders_auth(config: "Config", probe: bool) -> CheckResult:
     """Whether users who answer unknown senders have the sender checks behind them.
 
-    Answering a stranger's first mail without asking leaves the self-claim gate
-    and sender flags as what still holds mail, and both lean on
-    `authserv_id`. A count rather than user ids, since the detail reaches the
-    boot log and the admin Health pane. Reads config only.
+    A stranger is answered only when the mail server proves the address, which is
+    read under `authserv_id`, so without one every such mail is passed on. A count rather than user ids,
+    since the detail reaches the boot log and the admin Health pane. Reads config only.
     """
     from istota.mail.correspondence import answers_unknown_senders
     from istota.transport.email.answers import email_answers_available
@@ -12353,8 +12352,8 @@ def check_email_answer_unknown_senders_auth(config: "Config", probe: bool) -> Ch
             "before the first semicolon of the topmost Authentication-Results header "
             "in the raw source of a message this mailbox received, so a sender "
             "claiming a user's own address is checked. Without it, sender flags "
-            "never count, and answering unknown senders admits anyone who writes "
-            "to the plus address."
+            "never count, and mail from unknown senders is passed on to a person "
+            "instead of answered."
         ),
         scope=DEPLOYMENT,
     )

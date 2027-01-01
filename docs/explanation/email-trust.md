@@ -54,7 +54,9 @@ The setting that leaves out "threads I'm part of" follows from that. You asked f
 
 An address on a website is meant for strangers. If each first mail waits for you, the bot is of little use there. You can therefore let it answer, and this changes only the first of the three questions. The reach stays as small as before, and what goes out follows its own setting.
 
-You give up the look at each new sender. Somebody can send nonsense and use up some of your budget, up to the hourly limit. They can try again and again to mislead the bot. When it notices, it notes the address, and after a few times that person's mail waits for you again. This catches the clumsy and the persistent. Whoever uses a new address each time starts afresh.
+You give up the look at each new sender, and something has to stand in for it. The bot answers only when the mail server can say that the address is real, since an answer to a forged address goes to somebody who never wrote. It answers so many first mails an hour and no more. It does not go on for ever on one thread, because on the other side there may be another bot. What it leaves, you find in a list, and you can have it answered.
+
+Somebody can still send nonsense and use up some of your budget, up to those limits. They can try again and again to mislead the bot. When it notices, it notes the address, and after a few times that person's mail waits for you again. This catches the clumsy and the persistent. Whoever uses a new address each time starts afresh.
 
 ## Your own mailbox
 

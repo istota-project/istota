@@ -125,6 +125,8 @@ class UserProfile:
     # correspondent's turn loads USER.md and per-skill overlays.
     answer_unknown_senders: str = ""
     correspondent_user_md: str = ""
+    # model[:effort] the turns for this user's mail run on; '' = the deployment's.
+    mail_model: str = ""
     # External-origin turn body in web chat: full | collapsed | hidden.
     external_turn_display: str = "collapsed"
     # Relay questions from other users: '' | room | whatsapp | sms. Read by
@@ -184,7 +186,7 @@ _PROFILE_COLUMNS = (
     "disabled_skills", "trusted_email_senders", "quiet_email_senders",
     "disabled_modules",
     "routing", "default_destination", "default_room",
-    "outbound_approval", "answer_unknown_senders", "correspondent_user_md",
+    "outbound_approval", "answer_unknown_senders", "correspondent_user_md", "mail_model",
     "external_turn_display", "relay_delivery",
     "calendar_delivery", "language", "document_languages",
     "default_briefings", "briefing_email_html",
@@ -233,10 +235,11 @@ _E164_PATTERN = re.compile(r"^\+[1-9][0-9]{7,14}$")
 # `answer_unknown_senders` and `correspondent_user_md` are in both: who may reach
 # the user's own turns without asking, and what those turns carry of the user,
 # are the user's to decide; the sender checks still apply either way.
+# `mail_model` is in both: a user picks from the models they may pick for a room.
 SELF_EDITABLE_FIELDS = (
     "display_name", "full_name", "timezone", "log_channel", "alerts_channel",
     "email_addresses", "trusted_email_senders", "quiet_email_senders",
-    "outbound_approval", "answer_unknown_senders", "correspondent_user_md",
+    "outbound_approval", "answer_unknown_senders", "correspondent_user_md", "mail_model",
     "disabled_skills", "disabled_modules",
     "default_destination", "default_room", "routing",
     "briefing_email_html", "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
@@ -247,7 +250,7 @@ SELF_EDITABLE_FIELDS = (
 ADMIN_EDITABLE_FIELDS = (
     "display_name", "full_name", "timezone", "email_addresses",
     "trusted_email_senders", "quiet_email_senders", "outbound_approval",
-    "answer_unknown_senders", "correspondent_user_md",
+    "answer_unknown_senders", "correspondent_user_md", "mail_model",
     "disabled_skills", "disabled_modules",
     "max_foreground_workers", "max_background_workers", "sms_phone_number",
     "correspondent_scopes", "weak_turn_scopes", "language", "document_languages",
@@ -649,6 +652,7 @@ def _row_to_profile(row: sqlite3.Row, *, strict: bool = False) -> UserProfile:
         outbound_approval=str(_row_get(row, "outbound_approval") or ""),
         answer_unknown_senders=str(_row_get(row, "answer_unknown_senders") or ""),
         correspondent_user_md=str(_row_get(row, "correspondent_user_md") or ""),
+        mail_model=str(_row_get(row, "mail_model") or ""),
         external_turn_display=(
             _row_get(row, "external_turn_display") or "collapsed"
         ),
@@ -875,6 +879,7 @@ def _seeded_profile(
         outbound_approval=str(_attr(seed_from, "outbound_approval") or ""),
         answer_unknown_senders=str(_attr(seed_from, "answer_unknown_senders") or ""),
         correspondent_user_md=str(_attr(seed_from, "correspondent_user_md") or ""),
+        mail_model=str(_attr(seed_from, "mail_model") or ""),
         push_chat_alerts=str(_attr(seed_from, "push_chat_alerts") or "alerts"),
         push_preview=_coerce_bool(_attr(seed_from, "push_preview"), True),
         push_inbox_categories=dict(_attr(seed_from, "push_inbox_categories") or {}),
@@ -1424,6 +1429,7 @@ def insert_profile(conn: sqlite3.Connection, profile: UserProfile, *, replace: b
         profile.outbound_approval or "",
         profile.answer_unknown_senders or "",
         profile.correspondent_user_md or "",
+        profile.mail_model or "",
         profile.external_turn_display or "collapsed",
         profile.relay_delivery or "",
         profile.calendar_delivery or "invite",
@@ -1517,6 +1523,7 @@ def import_from_user_configs(
             outbound_approval=str(getattr(user_config, "outbound_approval", "") or ""),
             answer_unknown_senders=str(getattr(user_config, "answer_unknown_senders", "") or ""),
             correspondent_user_md=str(getattr(user_config, "correspondent_user_md", "") or ""),
+            mail_model=str(getattr(user_config, "mail_model", "") or ""),
             push_chat_alerts=getattr(user_config, "push_chat_alerts", "alerts"),
             push_preview=_coerce_bool(getattr(user_config, "push_preview", True), True),
             push_inbox_categories=dict(getattr(user_config, "push_inbox_categories", {})),
@@ -1650,6 +1657,7 @@ def merge_into_user_config(profile: UserProfile, user_config: "object") -> "obje
     setattr(user_config, "outbound_approval", profile.outbound_approval or "")
     setattr(user_config, "answer_unknown_senders", profile.answer_unknown_senders or "")
     setattr(user_config, "correspondent_user_md", profile.correspondent_user_md or "")
+    setattr(user_config, "mail_model", profile.mail_model or "")
     setattr(user_config, "answers_to", profile.answers_to or "")
     setattr(user_config, "answers_to_room", profile.answers_to_room or "")
     setattr(
@@ -1897,6 +1905,11 @@ def validate_provisioning_fields(
                 f"{name} must be on or off, or '' to follow the default; "
                 f"got {fields[name]!r}"
             )
+    if "mail_model" in fields:
+        # Shape only, so that a snapshot restores on an install whose models differ.
+        fields["mail_model"] = str(fields["mail_model"] or "").strip()
+        if len(fields["mail_model"]) > 200 or not fields["mail_model"].isprintable():
+            raise ValueError("mail_model must be one model name, such as `fast` or `fast:low`")
     if "calendar_delivery" in updates and updates["calendar_delivery"] not in CALENDAR_DELIVERY_VALUES:
         raise ValueError("calendar_delivery must be invite or feed")
     if "push_chat_alerts" in updates and updates["push_chat_alerts"] not in PUSH_CHAT_ALERTS_VALUES:

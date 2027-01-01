@@ -32,7 +32,7 @@
   import { ADMIN_MANAGED_BADGE, adminManagedHint } from '$lib/settings/managed';
   import { timezoneOptions } from '$lib/settings/timezones';
   import { signInStateLabel } from '$lib/admin/signInState';
-  import { StepUpDialog, isStepUpRefusal } from '$lib/components/settings';
+  import { MailModelFields, StepUpDialog, isStepUpRefusal } from '$lib/components/settings';
   import AnswersToFields from './AnswersToFields.svelte';
   import { answersToIncomplete, answersToKind } from './answersTo';
   import ScopeWideningField from './ScopeWideningField.svelte';
@@ -619,7 +619,7 @@
               badge={badge('answer_unknown_senders')}
               hint={hint(
                 'answer_unknown_senders',
-                'A first mail to their Istota address from someone with no trust and no thread. Self-claims and flagged senders are still held; mail over the volume limit or from quiet senders is filed without an answer.',
+                'A first mail to their Istota address from someone with no trust and no thread. Self-claims and flagged senders are still held. Spam, bulk mail, mail over the limits and mail from quiet senders is filed without an answer, and mail Istota should not answer alone is passed on.',
               )}
               error={errors.answer_unknown_senders}
             >
@@ -654,6 +654,20 @@
                 }}
               />
             </Field>
+          {/if}
+          {#if form.mail_model !== undefined}
+            <MailModelFields
+              label="Model for mail"
+              value={form.mail_model}
+              stored={detail.profile.mail_model ?? ''}
+              badge={badge('mail_model')}
+              hint={hint('mail_model', 'A thread with a model of its own keeps it.')}
+              error={errors.mail_model}
+              disabled={locked('mail_model')}
+              onChange={(next) => {
+                if (form) form.mail_model = next;
+              }}
+            />
           {/if}
           <ScopeWideningField
             label="Also available to mail from others"

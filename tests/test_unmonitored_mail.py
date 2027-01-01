@@ -29,6 +29,7 @@ from istota.transport.email import inbound as _inbound
 from istota.transport.email.inbound import poll_emails
 from istota.transport.email.outbound import deliver_email_result
 from tests.support.mail_sends import capture_sends
+from tests.support.stranger_mail import answer_strangers, sender_pass
 
 DESK = "frontdesk"
 PUBLIC = "desk@example.com"
@@ -221,8 +222,9 @@ class TestEveryMailIsMeantForTheBot:
         """Unset leaves the profile of a person out once strangers are answered."""
         _set(config, answers_to)
         user_profiles.update_profile(config.db_path, DESK, answer_unknown_senders="on")
-        config.users[DESK].answer_unknown_senders = "on"
-        (task_id,) = _poll(config, sender="someone@nowhere.example", to=(PLUS,))
+        answer_strangers(config, DESK)
+        (task_id,) = _poll(config, sender="someone@nowhere.example", to=(PLUS,),
+                           auth=(sender_pass("someone@nowhere.example"),))
         with db.get_db(config.db_path) as conn:
             reach = reach_for_task(conn, db.get_task(conn, task_id), config=config,
                                    skill_index=load_skill_index(config.skills_dir))

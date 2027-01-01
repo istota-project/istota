@@ -1220,6 +1220,9 @@ export interface AdminUserProfile {
   /** Whether USER.md and skill notes load on a correspondent's turn; `''`
    *  follows `answer_unknown_senders`. Absent on a backend that predates it. */
   correspondent_user_md?: CorrespondenceSetting;
+  /** `model[:effort]` for the user's mail; `''` is the default. Absent on a
+   *  backend that predates it. */
+  mail_model?: string;
   disabled_skills: string[];
   disabled_modules: string[];
   /** `0` is the deployment default. */
@@ -3406,6 +3409,9 @@ export interface UserProfile {
   // Whether USER.md and skill notes load on a correspondent's turn: '' follows
   // answer_unknown_senders (left out while answering strangers).
   correspondent_user_md?: string;
+  // `model[:effort]` for this user's mail; '' is the default. Absent on a
+  // server that predates it.
+  mail_model?: string;
   // Read-only: what '' resolves to with the stored answer_unknown_senders.
   correspondent_user_md_default?: boolean;
   // Read-only: what the stored value resolves to now.
@@ -7685,6 +7691,10 @@ export function getJobModelChoices(brain: string, provider: string): Promise<Job
   if (provider) params.set('provider', provider);
   const query = params.toString();
   return apiFetch(`/settings/jobs/model-choices${query ? `?${query}` : ''}`);
+}
+/** The same for the model a user's mail runs on, whose provider is always the default. */
+export function getMailModelChoices(): Promise<JobModelChoices> {
+  return apiFetch('/settings/mail-model-choices');
 }
 /** What a job's form sends. On an edit, only what changed: what is absent stays as the file has it. */
 export interface ScheduledJobFields {

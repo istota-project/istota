@@ -1,7 +1,8 @@
 """Per-user inbound mail settings: whether first-contact mail from a stranger is
-answered without asking, and whether a correspondent's turn loads ``USER.md``.
+answered without asking, whether a correspondent's turn loads ``USER.md``, and
+the model the user's mail runs on.
 
-Both are tri-state profile columns stored the way ``outbound_approval`` is:
+The first two are tri-state profile columns stored the way ``outbound_approval`` is:
 ``""`` is unset, ``"on"`` and ``"off"`` are a choice. Unset answering follows
 ``[email] answer_unknown_senders_default``; unset ``correspondent_user_md`` is on
 unless answering resolves on for that user, because once strangers reach a turn
@@ -111,3 +112,35 @@ def correspondent_loads_user_md(
     return resolve_correspondent_user_md(
         config, correspondent_user_md, answers_unknown=answers_unknown, user_id=user_id,
     )
+
+
+def mail_model_selection(config: "Config", value: object, *, is_admin: bool) -> str:
+    """What `user_profiles.mail_model` stores for the model a person chose:
+    ``model[:effort]``, or ``""`` for the deployment's own.
+
+    Judged as a room's model is, on the brain mail runs on and its default
+    provider. There is no provider column beside it, so a model of another
+    provider is refused. Raises ``ValueError`` with a sentence for a person.
+    """
+    from istota.brain import resolve_brain_kind
+    from istota.brain._resolve import ResolveError, describe_resolve_error, select_for_person
+
+    if value is not None and not isinstance(value, str):
+        raise ValueError("The model for mail must be a model name.")
+    chosen = (value or "").strip()
+    if not chosen:
+        return ""
+    kind = resolve_brain_kind("email", config.brain).kind
+    selected = select_for_person(chosen, config, kind=kind, provider=None, is_admin=is_admin)
+    if isinstance(selected, ResolveError):
+        raise ValueError(describe_resolve_error(selected))
+    if selected.provider_changed:
+        raise ValueError(f"{chosen} belongs to another provider than the one mail runs on.")
+    if selected.resolution.brain_default:
+        return ""
+    return f"{selected.model}:{selected.effort}" if selected.effort else selected.model
+
+
+def mail_model(config: "Config", user_id: str) -> str:
+    """The stored choice for this user's mail, off the ``config.users`` snapshot."""
+    return str(getattr(config.users.get(user_id), "mail_model", "") or "").strip()

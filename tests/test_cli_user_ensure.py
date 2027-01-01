@@ -394,6 +394,36 @@ class TestUserEnsureCorrespondence:
         assert "correspondent_user_md: off" in out
 
 
+class TestUserEnsureMailModel:
+    """`--mail-model`, through the real parser."""
+
+    def _run(self, monkeypatch, cfg, *flags):
+        import istota.cli as cli
+
+        monkeypatch.setattr("sys.argv", ["istota", "-c", str(cfg), "user", "ensure", "--name", "alice", *flags])
+        try:
+            cli.main()
+        except SystemExit as exc:
+            return exc.code or 0
+        return 0
+
+    def test_set_kept_and_cleared(self, cfg_with_db, monkeypatch, capsys):
+        cfg, db_path = cfg_with_db
+        assert self._run(monkeypatch, cfg, "--mail-model", "fast:low") == 0
+        assert "mail_model: fast:low" in capsys.readouterr().out
+        assert self._run(monkeypatch, cfg, "--display-name", "Alice K") == 0
+        assert user_profiles.get_profile(db_path, "alice").mail_model == "fast:low"
+        assert self._run(monkeypatch, cfg, "--mail-model", "") == 0
+        assert user_profiles.get_profile(db_path, "alice").mail_model == ""
+
+    def test_a_model_nobody_has_exits_and_writes_nothing(self, cfg_with_db, monkeypatch, capsys):
+        cfg, db_path = cfg_with_db
+        self._run(monkeypatch, cfg, "--mail-model", "fast")
+        assert self._run(monkeypatch, cfg, "--mail-model", "no-such-model") == 1
+        assert "no-such-model" in capsys.readouterr().err
+        assert user_profiles.get_profile(db_path, "alice").mail_model == "fast"
+
+
 class TestUserEnsureAnswersTo:
     """`--answers-to` and `--answers-to-room`; the refusals themselves are in
     `test_unmonitored_keepers.py`."""

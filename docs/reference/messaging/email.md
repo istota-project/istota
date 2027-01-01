@@ -152,7 +152,7 @@ A **delivery report**, such as "Undelivered Mail Returned to Sender", contains t
 |---|---|
 | From one of the user's own addresses | Depends on [`confirm_sender_match`](../configuration/messaging.md#mail-from-a-users-own-address). With `gate`, which a new install has, it waits. With `verify` it runs with the user's full reach if it passed the mail server's check, and waits otherwise. With `off` it always runs |
 | From an address on the trusted list | Runs |
-| From somebody new, to a user's address | Waits, unless the user [answers people they don't know](../../how-to/chat/let-istota-answer-people-you-dont-know.md) |
+| From somebody new, to a user's address | Waits, unless the user [answers people they don't know](#answering-people-the-user-does-not-know) |
 | On a thread, from somebody who is on it already | Runs. On a thread without a room yet, that is somebody the bot wrote to |
 | On a thread, from somebody else | Waits |
 | From an address with too many [flags](#flagged-senders) | Waits, on every route |
@@ -178,6 +178,68 @@ A user's own list in Settings > Email takes addresses and patterns, such as `*@e
 
 A pattern that matches everything (`*`) ends both checks for that user. Istota logs it, and `istota doctor` counts the users who have one.
 
+## Answering people the user does not know
+
+A user can [have the first mail of a stranger answered without being asked](../../how-to/chat/let-istota-answer-people-you-dont-know.md). Nobody then looks at such a mail before the bot works on it, so the account gets checks and limits of its own. An account without the setting has none of these.
+
+Mail that the bot does not answer is either filed or passed on:
+
+| | Filed | Passed on |
+|---|---|---|
+| Meant for | Mail that nobody has to see at once | Mail that a person should decide about |
+| Under the bell | In the daily list | In one item for all such mail, which stays until it is dismissed, and in the daily list |
+| Alert | None, but for one when first mail goes over the hourly or the daily limit | One when the item opens, not one for each mail |
+| Who sees it | The user. For an [account nobody reads](#accounts-nobody-reads), its people | The same |
+
+Both stay in the mailbox and start no task.
+
+### First mail from a stranger
+
+In this order, and the first that applies decides:
+
+| Check | Then |
+|---|---|
+| The mail server marked it as spam, in the header that [`spam_header`](../configuration/messaging.md#email) names | Filed |
+| It is from a mailing list or a newsletter, by its headers (`List-Id`, `List-Unsubscribe`, `Precedence: bulk` or `list`) | Filed |
+| [The sender is not proved](#which-senders-count-as-proved) | Passed on |
+| More than `email_stranger_hourly_limit` (10) or `email_stranger_daily_limit` (30) first mails were answered | Filed |
+| The sender has had `email_stranger_sender_daily_limit` (10) mails answered in a day | Filed |
+| A small model, without tools, reads the mail's headers and first 3,000 characters | Answered, filed (advertising, receipts, notifications) or passed on (complaints, legal matters, anything unclear) |
+
+If the model cannot be reached or gives no clear answer, the mail is passed on. After two such mails in a row, the rest of the first mail found at the same time is passed on without asking. It reads at most `email_stranger_classifier_daily_limit` (200) mails a day for one account, and those after that are passed on. `stranger_classifier = false` leaves it out.
+
+### Later mail
+
+Mail on a thread that a stranger opened, and mail from people on the trusted list:
+
+| Limit | Default | Beyond it |
+|---|---|---|
+| Answers on one thread without a person stepping in | `email_stranger_thread_answers` (6). `email_trusted_thread_answers` (20) for a trusted sender | Passed on |
+| Mail from one sender in a day | `email_stranger_sender_daily_limit` (10). `email_trusted_sender_daily_limit` (60) for a trusted sender | Passed on |
+| Later mail on all threads of strangers together, in a day | `email_stranger_thread_daily_limit` (60) | Passed on |
+
+- **A person steps in** when the user writes on the thread, asks for a mail on it in a chat, approves a held answer, or has a passed-on mail answered. For an account nobody reads, so does one of its people who says what to answer. The count then starts again. This limit is what ends an exchange between two programs.
+- The higher limits for a trusted sender hold only for mail whose sender is proved, also on a thread that they opened. Other mail from a trusted address has a stranger's limits for a thread and for one sender. It is answered within them, since the user's list lets the address in.
+- A pattern such as `*@partner.example` lets in addresses that anybody can make up. Mail from an address that only a pattern names, whose sender is not proved and which is on no thread, counts toward the limits for first mail from strangers. Beyond them it is filed, and so is mail that the mail server calls spam.
+- Later mail from a stranger has to prove its sender too, or it is passed on.
+- A flood of first mail leaves the people alone who are writing with the account already: the two have separate limits.
+
+### Which senders count as proved
+
+Your mail server checks each mail and writes the result into it. The sender is proved when the topmost result is from the server that [`authserv_id`](../configuration/messaging.md#email) names and says that DMARC passed for the domain in From. **Without `authserv_id` no stranger is answered**, and their mail is passed on.
+
+Some domains publish no DMARC policy, so there is nothing to pass. With [`answer_senders_without_dmarc`](../configuration/messaging.md#email), their mail is answered when it has a valid DKIM signature of the same domain. [How to decide that](../../how-to/operate/run-a-mailbox-nobody-reads.md#decide-about-senders-without-a-dmarc-policy) is in the guide.
+
+A mail that came through a forward can still be proved. Forwarding breaks the check of the sending server (SPF), and a signature that the forwarder left as it was passes.
+
+### The daily list
+
+At `filed_mail_digest_hour` (8), by the account's time zone, the mail that was not answered since the last list is put under the bell, with sender, subject and reason. There is no list on a day without such mail. The alert has the numbers only.
+
+Each mail has a number. To have one answered, say so in a chat with the bot: "answer mail 123". The bot can also list them. This works on the web, in Talk and in WhatsApp, for the user and for the people of an account nobody reads. The mail is read again within a few minutes and answered past every check and limit here, and whether the answer waits follows the outbound approval as always.
+
+It works until the mail is deleted from the mailbox, `email_retention_days` (7) after it came. The list says so.
+
 ## What somebody else's mail can reach
 
 Mail that a user did not write runs as that user, with this reach. It holds for every correspondent: trusted, approved or a stranger, and for other Istota users.
@@ -194,6 +256,10 @@ An admin can add skills for a user, and `web` for search and fetch: in the user'
 The task can change the notes of the thread's room. The user's later turns there read them as room notes.
 
 Without a [sandbox](../sandbox.md), the workspace is not closed off by the system and a shell command can reach it. `istota doctor` warns.
+
+## The model for mail
+
+A user's mail can run on a model of its own, set under Settings > Email, in the admin's form for the user, or with `istota user ensure --mail-model`. It counts for every mail that the bot answers for the user. Mail to a [signup address](#addresses) runs on the usual model. A model set in the room of a thread comes first. It has to be one that the user may choose in a room, on the brain and the provider that mail runs on. Empty is the model of the install.
 
 ## Flagged senders
 
@@ -334,7 +400,7 @@ What is different with its mail:
 | Its public address is not in its settings | Each reply goes there as well |
 | `!confirm` and `!drafts` mailed from its own address | Do nothing |
 
-Which mail waits, the limits, the quiet list and flags are the same as for any account.
+Which mail waits, the limits, the quiet list and flags are the same as for any account that [answers strangers](#answering-people-the-user-does-not-know).
 
 ### What its people get
 
@@ -344,6 +410,7 @@ Which mail waits, the limits, the quiet list and flags are the same as for any a
 | Mail the bot found nothing to do for | Yes, not counted | |
 | Mail that was not answered because the run failed or was cut off by a restart | Yes, with sender, subject and reason | |
 | Held replies, questions, held mail and other alerts | Yes | |
+| Mail that was [passed on or filed](#answering-people-the-user-does-not-know) without an answer | Yes | |
 
 For all but the mail that needed nothing, each person gets an alert by [their own settings](../delivery-routing.md), with the account's name in front. It says what kind of thing it is and to look under the bell, without the mail's text. How items of another account look and close is in [Notifications](../notifications.md#items-of-another-account).
 
@@ -468,7 +535,7 @@ A job that runs as a correspondent reaches the one message: reading it, its atta
 
 ## Limits
 
-All are under [`[scheduler]`](../configuration/scheduler.md).
+All are under [`[scheduler]`](../configuration/scheduler.md). An account that answers strangers has [more of them](#answering-people-the-user-does-not-know), and the mail of strangers then does not count toward the 60 an hour for the user.
 
 | Setting | Default | Beyond it |
 |---|---|---|
@@ -492,7 +559,7 @@ Stored mail stays in the mailbox, and the user can ask the bot to read it.
 | `email.sender_match` | Mail from a user's own address is believed without a check |
 | `email.confirmation_answers` | A user gets questions only by mail, and answers by mail are off |
 | `email.sender_flags` | A user trusts a pattern, and flags are off |
-| `email.answer_unknown_senders_auth` | A user answers strangers, and flags are off |
+| `email.answer_unknown_senders_auth` | A user answers strangers, and `authserv_id` is not set. Their mail is then passed on instead of answered, and there are no flags |
 | `email.catch_all_trust` | A user trusts everybody |
 | `accounts.unmonitored` | An [account nobody reads](#accounts-nobody-reads) has nobody left to receive its notices, is an admin's, or does not answer strangers |
 | `email.shared_address` | The shared address cannot be used, or a shared block or group briefing reads mail and there is none |

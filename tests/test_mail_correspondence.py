@@ -16,7 +16,7 @@ import sqlite3
 import pytest
 
 from istota import db, user_profiles
-from istota.config import Config, EmailConfig, UserConfig
+from istota.config import Config, EmailConfig, UserConfig, config_from_document
 from istota.mail import correspondence
 
 from .test_admin_user_api import URL as ADMIN_URL
@@ -337,3 +337,85 @@ class TestTheGet:
         assert profile["answer_unknown_senders_effective"] is True
         assert profile["correspondent_user_md_default"] is False
         assert profile["correspondent_user_md_effective"] is True
+
+
+def _mail_model(configured, user="bob"):  # noqa: F811
+    return user_profiles.get_profile(configured._config.db_path, user).mail_model
+
+
+def _native(config):
+    """Mail on the native brain with Anthropic as its provider, OpenRouter beside it."""
+    source = config_from_document({
+        "brain": {"kind": "native", "native": {
+            "provider": "anthropic", "providers": ["openrouter"], "model": "claude-sonnet-5-5"}},
+        "providers": {"anthropic": {"api_key": "test-key"}, "openrouter": {"api_key": "test-key"}},
+    })
+    config.brain, config.providers = source.brain, source.providers
+
+
+class TestTheModelForMail:
+    """What may be stored in `mail_model`, by whom, and what is offered."""
+
+    CHOICES = "/istota/api/settings/mail-model-choices"
+
+    @pytest.mark.parametrize("value,stored", [
+        ("", ""), (None, ""), (" fast ", "fast"), ("fast:low", "fast:low"), ("default", ""),
+    ])
+    def test_what_is_stored(self, value, stored):
+        assert correspondence.mail_model_selection(_config(), value, is_admin=False) == stored
+
+    @pytest.mark.parametrize("value", ["no-such-model", "fast:enormous", 3, True])
+    def test_what_is_refused(self, value):
+        with pytest.raises(ValueError):
+            correspondence.mail_model_selection(_config(), value, is_admin=True)
+
+    def test_a_model_of_another_provider_is_refused(self):
+        config = _config()
+        _native(config)
+        with pytest.raises(ValueError, match="provider"):
+            correspondence.mail_model_selection(
+                config, "openrouter/anthropic/claude-sonnet-5.5", is_admin=True)
+
+    async def test_a_user_sets_it_and_reads_it_back(self, client, configured):  # noqa: F811
+        session(client, configured, "bob")
+        response = await client.put(PROFILE_URL, json={"mail_model": "fast"})
+        assert response.status_code == 200, response.text
+        assert (await client.get(PROFILE_URL)).json()["profile"]["mail_model"] == "fast"
+        assert (await client.put(PROFILE_URL, json={"mail_model": ""})).status_code == 200
+        assert _mail_model(configured) == ""
+
+    async def test_a_user_outside_their_set_is_refused(self, client, configured):  # noqa: F811
+        configured._config.models.enabled = ["claude-sonnet-5-5"]
+        session(client, configured, "bob")
+        response = await client.put(PROFILE_URL, json={"mail_model": "claude-opus-4-8"})
+        assert response.status_code == 400
+        assert _mail_model(configured) == ""
+
+    async def test_an_admins_pick_may_be_saved_again_by_the_user(self, client, configured):  # noqa: F811
+        configured._config.models.enabled = ["claude-sonnet-5-5"]
+        response = await client.patch(ADMIN_URL + "/bob", json={"mail_model": "claude-opus-4-8"})
+        assert response.status_code == 200, response.text
+        assert _mail_model(configured) == "claude-opus-4-8"
+        session(client, configured, "bob")
+        response = await client.put(
+            PROFILE_URL, json={"mail_model": "claude-opus-4-8", "correspondent_user_md": "on"})
+        assert response.status_code == 200, response.text
+
+    async def test_an_admins_bad_value_names_the_field(self, client, configured):  # noqa: F811
+        response = await client.patch(ADMIN_URL + "/bob", json={"mail_model": "no-such-model"})
+        assert response.status_code == 400
+        assert response.json()["fields"] == ["mail_model"]
+
+    async def test_the_choices_are_of_one_provider(self, client, configured):  # noqa: F811
+        """An admin's catalogue spans every provider, and only one can be stored here."""
+        _native(configured._config)
+        response = await client.get(self.CHOICES)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        body = response.json()
+        assert body["model_aliases"]
+        assert {model["provider"] for model in body["models"]} == {"anthropic"}
+
+    async def test_the_choices_need_a_session(self, client, configured):  # noqa: F811
+        client.cookies.clear()
+        assert (await client.get(self.CHOICES)).status_code == 401

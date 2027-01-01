@@ -154,6 +154,8 @@ RISKY_KEYS: frozenset[tuple[str, ...]] = frozenset({
     ("email", "outbound_approval_default"),
     # Answers a stranger's first mail without asking, for every user who never chose.
     ("email", "answer_unknown_senders_default"),
+    # Answers strangers whose domain says nothing about forged mail.
+    ("email", "answer_senders_without_dmarc"),
     ("email", "confirm_sender_match"),
     # Claims every address at the bot's domain; mail to one Istota does not know is dropped.
     ("email", "catchall_domain"),
@@ -226,6 +228,7 @@ MODEL_FIELDS: dict[tuple[str, ...], ModelField] = {
     ("conversation", "selection_model"): ModelField("any", effort=False),
     ("speech_gate", "model"): ModelField("any", effort=False),
     ("email", "draft_reply_model"): ModelField("any", effort=False),
+    ("email", "stranger_classifier_model"): ModelField("any", effort=False),
     ("i18n", "model"): ModelField("any", effort=False),
     ("i18n", "check_model"): ModelField("any", effort=False),
     ("sleep_cycle", "extraction_model"): ModelField("any", effort=True),

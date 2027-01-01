@@ -8958,6 +8958,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
     outbound_approval: '',
     answer_unknown_senders: '',
     correspondent_user_md: '',
+    mail_model: '',
     disabled_skills: [],
     disabled_modules: [],
     max_foreground_workers: 0,
@@ -9705,7 +9706,10 @@ function mockJobRefusal(job: Record<string, unknown>, current: MockJob | null) {
 }
 function mockJobRoutes(url: string, method: string, body: any): unknown | undefined {
   const root = '/istota/api/settings/jobs';
-  if (url.split('?')[0] === `${root}/model-choices` && method === 'GET') {
+  if (
+    method === 'GET' &&
+    [`${root}/model-choices`, '/istota/api/settings/mail-model-choices'].includes(url.split('?')[0])
+  ) {
     return {
       model_aliases: MOCK_ALIAS_NAMES.map((alias) => ({
         alias,
@@ -16830,6 +16834,7 @@ const handlers: MockHandler[] = [
       answer_unknown_senders_default: false,
       answer_unknown_senders_effective: false,
       correspondent_user_md: '',
+      mail_model: 'fast:low',
       correspondent_user_md_default: true,
       correspondent_user_md_effective: true,
       purposes: ['reply', 'alert', 'log', 'briefing', 'notification'],
