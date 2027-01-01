@@ -283,7 +283,7 @@ With `[security.outbound] url_checks = "hold"`, `task_env.build_task_runtime` gi
 
 **The counts.** A refused ask still counts `would_stop` and its `checks`, so the numbers mean the same in both modes. It is no contact and no bytes, and one of `refusals`. `held`, `stopped` and `cleared` say what became of it. `rules.STOPPED_URL` hits whenever `stopped` rose, whoever named the host. A task that tries many subdomains opens a finding for each, and tells the admins of five.
 
-**Another admin never reads the question.** The task page and the transcript leave out the model's words once the task has asked something (`confirmation_prompt`), and that stays set after `forget`. The arguments of a call stay, and a WebFetch call has its address in them.
+**A keeper of the account** (`notifications.keepers`) reads it in the bell like any hold of that account, and has no Approve or Decline. **Another admin never reads the question.** The task page and the transcript leave out the model's words once the task has asked something (`confirmation_prompt`), and that stays set after `forget`. The arguments of a call stay, and a WebFetch call has its address in them.
 
 **No log line has an address, a host or a decoded text.** The completer is built with `log_details=False`, since a provider's error can quote the prompt.
 

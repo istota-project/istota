@@ -844,6 +844,47 @@ class TestWhereItIsAsked:
             conn.execute("UPDATE whatsapp_skill_requests SET kind = 'purchase'")
             assert not asks_about_web_address(conn, own)
 
+    @pytest.mark.parametrize("has_private_room", [True, False])
+    def test_an_account_that_others_answer_for(self, config, has_private_room):
+        """They read it as they read the account's other holds, and answer none of them."""
+        pytest.importorskip("fastapi")
+        from fastapi import HTTPException
+
+        import istota.webui.app as app
+
+        config.admin_users = {"carol"}
+        with db.get_db(config.db_path) as conn:
+            if has_private_room:
+                _web_room(conn)
+            room = _shared_web(conn)
+            conn.execute("INSERT INTO user_profiles (user_id, answers_to) VALUES ('alice', 'user:bob')")
+        task = self._turn(config, "web", room)
+        assert _run(config, URL) == [HELD]
+        with db.get_db(config.db_path) as conn:
+            [view], _ = inbox.list_open(config, conn, "bob", accounts=["alice"])
+        assert (view.title, view.actions) == (confirmation.OUTBOUND_URL_TITLE, ())
+        assert view.status_note.startswith("Sign in as") and f"Site: {DROP}" in view.body
+        with patch.object(app, "_config", config):
+            for answer in (
+                lambda: app._chat_confirm_task(task.id, "bob", preview_digest=requests.text_hash(QUESTION)),
+                lambda: app._chat_cancel_task(task.id, "bob"),
+            ):
+                with pytest.raises(HTTPException) as refused:
+                    answer()
+                assert refused.value.status_code == 403
+        assert _get(config, task.id).status == "pending_confirmation"
+
+    def test_mail_to_an_account_that_others_answer_for_asks_nobody(self, config):
+        """Not even from its own address: nobody writes as it."""
+        task = _task(config, source_type="email")
+        with db.get_db(config.db_path) as conn:
+            db.mark_email_processed(
+                conn, "e1", sender_email="alice@example.com", user_id="alice", task_id=task.id,
+                routing_method="sender_match")
+            assert holds.can_ask(conn, config, task)
+            conn.execute("INSERT INTO user_profiles (user_id, answers_to) VALUES ('alice', 'user:bob')")
+            assert not holds.can_ask(conn, config, task)
+
     def test_a_group_asks_in_the_users_own_whatsapp_chat(self, config, sent):  # noqa: F811
         with db.get_db(config.db_path) as conn:
             _phone_room(conn)
