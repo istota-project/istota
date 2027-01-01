@@ -112,8 +112,8 @@ room = "web-alice-3f21c4d90ab7"
 
 Other values `target` accepts: `"email"`, `"ntfy"`, bare `"web"` (the user's
 default `general` room, **not** the job's `room` field), bare `"talk"` (the
-room named by `room`, or the user's resolved notification channel), `"none"`,
-and a comma-separated list of any of these.
+Talk side of the room named by `room`; without one the result arrives nowhere),
+`"none"`, and a comma-separated list of any of these.
 
 With `"email"`, the answer itself is mailed to the user, and so is what a
 `command` job printed. Write the prompt for the answer and do not have it send

@@ -151,7 +151,7 @@ See [Memory](memory.md).
 
 | Package | Purpose |
 |---|---|
-| `feeds/` | RSS, Atom, Tumblr and Are.na: poller, per-user SQLite, routes, OPML |
+| `feeds/` | RSS, Atom, Tumblr, Are.na and the mail under a Gmail label: poller, per-user SQLite, routes, OPML |
 | `health/` | Body stats, lab panels, biomarker trends, Garmin sync, immunizations, medical history |
 | `location/` (+ `location/logic.py`) | GPS pings, place detection, visit logging, cluster discovery |
 | `money/` | Accounts, transactions, invoices, work log, portfolio, tax estimate |
@@ -162,6 +162,7 @@ See [Memory](memory.md).
 
 | Module | Purpose |
 |---|---|
+| `permissions.py` | What an admin lets a person do beyond a plain account (`develop`): the one reader, `may`, and the one writer, which stops a person's tasks when a permission is taken away |
 | `heartbeat.py` | Evaluates health checks from HEARTBEAT.md |
 | `shared_file_organizer.py` | Scans for files shared with the bot, auto-organizes by owner |
 | `nextcloud/` | Nextcloud OCS + WebDAV client: `_http.py` holds the shared plumbing (`ocs_request`, `dav_request`, `OcsError`); `compat.py` keeps variants that return `None` instead of raising, for four best-effort paths |

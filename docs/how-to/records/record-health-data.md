@@ -35,7 +35,7 @@ If you have a Garmin device, [connect it](../connect/connect-garmin.md) for slee
 3. **Compare each row with the report.** Look at the date, the value, the unit and the decimal point. A model read them and can be wrong. Remove what is wrong, or add a row.
 4. Choose "Confirm and save".
 
-Until you confirm, it is a draft. It is under "Pending review" on the Labs page, counts nowhere, and a notification reminds you. If nothing was read, add the rows by hand or choose "Read again". Results without a number, such as "negative", are left out.
+Until you confirm, it is a draft. It is under "Drafts to review" on the Labs page, counts nowhere, and a notification reminds you. If nothing was read, add the rows by hand or choose "Read again". Results without a number, such as "negative", are left out.
 
 To bring in many results at once, use "Import CSV" on the Labs page. ["Export CSV"](../../reference/modules/health.md#the-lab-csv) shows the form that it takes. A row that differs from a stored report of the same date and lab becomes a draft, so that you can compare.
 
@@ -51,7 +51,7 @@ Under Immunizations, choose "Log dose", or Import, for a picture, a PDF or a pas
 
 ## Add medications
 
-Under Medications, choose "+ Add". When you stop one, use Stop, which keeps it in the list with its end date. For a new dose, stop the old one and add it again with the new dose, so that you can see later what you took when. Istota does not check whether medications go together, and does not remind you.
+Under Medications, choose "Add medication". When you stop one, use Stop, which keeps it in the list with its end date. For a new dose, stop the old one and add it again with the new dose, so that you can see later what you took when. Istota does not check whether medications go together, and does not remind you.
 
 ## Keep the paperwork
 
@@ -72,7 +72,7 @@ The bot can add everything here, change all but measurements, and delete measure
 
 ## Check that it worked
 
-A measurement is on its card under Stats, and in the list below the charts. A lab report has a column in the table under Labs. If it is missing, look under "Pending review" and check the specimen filter.
+A measurement is on its card under Stats, and in the list below the charts. A lab report has a column in the table under Labs. If it is missing, look under "Drafts to review" and check the specimen filter.
 
 ## Related
 

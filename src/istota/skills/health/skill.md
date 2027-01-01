@@ -71,7 +71,7 @@ istota-skill health upload /path/to/lab.pdf --drawn-at 2026-05-08 --lab Kaiser
 istota-skill health import-csv /path/to/labs.csv
 # A row whose marker values match any stored panel is skipped, whatever its date.
 # A row whose newest same-date-and-lab panel is confirmed is saved as a draft,
-# listed under Pending review on the Labs page; any other row is saved confirmed.
+# listed under "Drafts to review" on the Labs page; any other row is saved confirmed.
 # Nothing here replaces, merges or deletes a panel.
 istota-skill health export-csv --output "$NEXTCLOUD_MOUNT_PATH/Users/$ISTOTA_USER_ID/{BOT_DIR}/labs.csv"   # all confirmed panels; the path must be inside your own workspace
 

@@ -6,6 +6,8 @@ This page covers `src/istota/memory/` and how it is connected: what the executor
 src/istota/memory/
 ├── __init__.py
 ├── sleep_cycle.py        # Cron pipeline (user + channel extraction, curation, retention)
+├── fact_ops.py           # The night's fact entries: read, checked and applied
+├── fact_review.py        # The review of facts nobody has confirmed for a while
 ├── search.py             # Hybrid BM25 + vector index, retention sweep
 ├── compact.py            # Report and give back the database's empty space
 ├── knowledge_graph.py    # Temporal triples (subject, predicate, object)

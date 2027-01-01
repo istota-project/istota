@@ -70,7 +70,9 @@ The file is read when Istota starts. On the stack it is changed on the [Configur
 | | An admin | Another user |
 |---|---|---|
 | Web app | The Admin pages too | Their own pages |
-| Skills | `tasks`, `code_review` and `assignment` too | Not these |
+| Skills | `tasks` and `assignment` too | Not these |
+| `developer`, `gitea` and `code_review` skills | Yes, where the install has them on | With the permission `develop` |
+| Mail to the bot's address that [belongs to nobody](../messaging/email.md#which-user-a-mail-belongs-to) | Can read it | Cannot |
 | Subtasks | A task can start others | Dropped |
 | `CRON.md` and `HEARTBEAT.md` | Shell commands, and checks of a web address too | [Refused](../sandbox.md#checks-only-admins-may-schedule) |
 | Brain and provider of a room or job | Can choose from what the operator allows | Cannot |

@@ -191,7 +191,7 @@ Before release 0.48.0 the native brain had one endpoint, in `[brain.native]`. Th
 
 When `ANTHROPIC_API_KEY` and an old native key for `api.anthropic.com` differ, the native brain gets a provider called `native` with its own key, so that both keep working as they did.
 
-`[brain.native]` with neither `base_url` nor `provider` used to mean Anthropic. It now leaves the native brain without a provider.
+With neither `base_url` nor `provider` in `[brain.native]`, the native brain has no provider and does not run. An older configuration that relied on Anthropic there needs `provider = "anthropic"`.
 
 [Moving to the current settings](../how-to/connect/choose-a-model-provider.md#move-from-the-settings-before-providers) has the steps, and what going back needs.
 

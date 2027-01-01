@@ -13,16 +13,16 @@ The bell is at the top right on every page. The number is the count of open item
 | Part of the panel | |
 |---|---|
 | All | Everything open. The panel always opens on it |
-| Needs action | Items with a button |
+| Needs action | Items that wait for you and have a button for it |
 | Coloured dot | How serious the item is |
 | Bold | Not seen yet |
 | `×N` | It happened N times |
 | Showing N of M open | The panel shows the newest 50 |
 | Dismiss all | Dismisses the items that need nothing from you. It asks first |
 
-Choose an item for its full text and all its buttons. Dismiss is there too, unless the item's own buttons close it: Approve and Decline, Send and Discard, or the choice of an invoice. If the same thing happens again, a dismissed item comes back. Titles and texts can hold words from outside, such as a mail's subject. They are shown as plain text, and buttons lead only to pages of Istota.
+Choose an item for its full text and all its buttons. Dismiss is there too, unless the item's own buttons close it: Approve and Decline, Send and Discard, or the choice of an invoice. If the same thing happens again, a dismissed item comes back. Titles and texts can hold words from outside, such as a mail's subject. A title is shown as plain text. In the text, paragraphs, lists, quotes and links are formatted, a picture is only a link, and a link with words of its own says which address it leads to. Buttons lead only to pages of Istota.
 
-Dismiss all leaves everything under Needs action. It also leaves questions that you answer by text message, an assignment that is paused or low on budget, and mail that still needs an answer from a person. It takes only what the panel shows, so with more than 50 open you may have to use it again. Something that happens while it asks you stays. The items of [an account that answers to you](messaging/email.md#accounts-nobody-reads) are gone for everybody who sees them, and the question says how many there are.
+Dismiss all leaves everything under Needs action. It also leaves questions that you answer by text message, a scheduled job that was switched off after failures, an assignment that is paused or low on budget, and mail that still needs an answer from a person. It takes only what the panel shows, so with more than 50 open you may have to use it again. Something that happens while it asks you stays. The items of [an account that answers to you](messaging/email.md#accounts-nobody-reads) are gone for everybody who sees them, and the question says how many there are.
 
 An approval shows what its card in the chat shows: the request and what the bot says it will do. Open leads to the conversation, with the text that came before it. Read that first when the request is about it, such as "Shall I send this?" under a draft. If no conversation shows the question, the item has the whole answer.
 

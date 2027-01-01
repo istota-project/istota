@@ -179,7 +179,9 @@ describe('feed selection history', () => {
   it('toggles an active category back to All', async () => {
     await openReader();
     await fireEvent.click(screen.getByRole('button', { name: 'News 1' }));
+    expect(screen.getByTitle('Mark this category as read')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'News 1' }));
+    expect(screen.getByTitle('Mark every feed as read')).toBeInTheDocument();
     expect(get(selectedCategoryId)).toBe(0);
     expect(currentUrl()).toBe('/istota/feeds/');
     expect(__history.entries).toHaveLength(3);

@@ -221,8 +221,10 @@ The prompt has to tell the bot about the markers. What is posted goes to every p
 | `reach` | Private data | WebFetch | Shell commands |
 |---|---|---|---|
 | `limited` | The user's files, memory and skills. A skill that reaches out itself, such as `browse`, only with approval | The approved hosts | The services that the operator set up, and the approved hosts and `host:port` entries |
-| `public` | None: no files, memory, credentials or notes of the room | Any public host | The services that the operator set up only |
-| `full` | Everything, with the user's browser profile and every skill | Any public host | As under `limited` |
+| `public` | None: no files, memory, credentials or notes of the room | Any public host | The Python package index and the services that the operator set up, and no approved host |
+| `full` | Everything, with the user's browser profile and every skill | Any public host | As under `limited`, with the package registries, the hosts that the user's skills use, and the sites that an admin [allowed for everyone](../sandbox.md#allowed-and-blocked-sites) |
+
+A site that an admin [blocked](../sandbox.md#allowed-and-blocked-sites) stays closed to every job, also when its owner approved it.
 
 How far a job gets without approval is the operator's setting [`scheduled_job_max_unapproved`](../configuration/security.md):
 

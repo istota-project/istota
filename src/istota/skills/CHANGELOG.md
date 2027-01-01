@@ -1,5 +1,8 @@
 # Skills Changelog
 
+## 2027-01-02
+- A scheduled job with `"email"` in its `target` has its answer mailed to the user, and so has a `command` job its output. Write the prompt for the answer and leave out any instruction to mail the user. A prompt that sends the user a mail through `--account` or with `--bcc` now gives them two
+
 ## 2027-01-01
 - The examples in the `google_workspace` skill now show what `gws` takes. Ids and filters go into `--params` as JSON and the body into `--json`: `drive files get --params '{"fileId": "FILE_ID"}'`. `--fileId`, `--query`, `--body` and `spaces.messages` were never accepted. Helpers have flags of their own: `drive +upload --parent`, `sheets +read --spreadsheet`, `sheets +append --json-values`, `calendar +insert --calendar`, `chat +send --space`
 

@@ -16,7 +16,7 @@ The **web** service is the app you open in a browser or on the phone: chat, file
 
 A small web server, **nginx**, stands in front of both. It is the only part that other machines can reach, unless you publish another one yourself.
 
-Three more run only if you use them: a browser for web pages that need one, a helper for WhatsApp through a paired phone, and one that makes Nextcloud Talk react faster. A person who develops software with the bot can also have a container of their own to build in.
+Others run only if you use them: a browser for web pages that need one, a helper for WhatsApp through a paired phone, one that makes Nextcloud Talk react faster, [a VPN](../how-to/operate/send-web-reads-through-a-vpn.md) for the web pages you choose, and [a tunnel](../how-to/operate/reach-a-local-install-from-outside.md) that gives an install on your own computer a public address. A person who develops software with the bot can also have a container of their own to build in.
 
 The databases, the configuration and the credentials are in a folder on that machine. The workspace, which has everybody's files, is there too, unless you keep it in Nextcloud, or in a folder of your Mac. Some state is elsewhere: the logins in the browser, the paired WhatsApp session and the files in development containers are in Docker volumes, which [no backup holds](../reference/stack.md#state-and-volumes). [About where Istota runs](deployment.md) says why the machine has to be its own.
 
@@ -65,7 +65,7 @@ Istota needs a model and a machine. The rest is your choice.
 - **Nextcloud** is optional. Without it, files are in a folder on the machine and people sign in by email. [With or without Nextcloud](deployment.md#with-or-without-nextcloud) says what one adds.
 - **Each way to write to it** is optional: Talk, email, WhatsApp and SMS. Web chat is always there.
 - **Each module** (feeds, health, location, money, briefings) can be off for one person or for all. Each one keeps its data in a database per person.
-- **The browser**, the paired phone for WhatsApp and the development container are separate containers, started only when they are set up.
+- **The browser**, the paired phone for WhatsApp, the VPN and the development container are separate containers, started only when they are set up.
 
 ## What follows from the design
 

@@ -123,7 +123,8 @@ These programs are not Python packages:
 
 | Package | For |
 | --- | --- |
-| `httpx`, `requests` | HTTP |
+| `httpx`, `requests`, `urllib3` | HTTP |
+| `certifi` | The CA roots both HTTP clients trust |
 | `h11` | Reading HTTP/1.1 in the credential broker |
 | `croniter` | Cron expressions |
 | `babel` | Dates and languages |
@@ -152,5 +153,7 @@ Each extra adds a feature. Install one with `uv sync --extra <name>`:
 | `test` | `all` without `memory-search` and `whisper` |
 
 What only the tests need is in the `dev` group, which `uv sync` always installs. The documentation site uses npm: see [Writing documentation](writing-documentation.md#build-and-check-the-site).
+
+The three npm projects, `web/`, `docs-site/` and `docker/whatsapp-baileys/`, set `min-release-age=7` in their `.npmrc`. An `npm install` or update there picks no release younger than a week, and one that names such a release fails as if it did not exist. `@minot/*` in `web/` is exempt. What a lock file pins already is not affected. Pass `--min-release-age=0` for an urgent fix. npm before 11.10 ignores the setting.
 
 Without the `transcribe` extra or the `tesseract` program, the model still sees each image, and the prompt says `OCR unavailable` in place of the text. Tesseract reads the languages whose data is installed (`tesseract --list-langs`): English alone with Homebrew's `tesseract`, all of them with `tesseract-lang` beside it.

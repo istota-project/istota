@@ -50,7 +50,7 @@ Istota does not need a Nextcloud. Without one, you chat in the web app, by mail 
 
 With one, the bot becomes an ordinary user on it and uses the same protocols as other clients. It can answer in Talk, and work with the calendars and contacts that people share with it. People can sign in with their Nextcloud account. The workspace can be in the bot's Nextcloud files, so that people edit their files with the clients they already have.
 
-The Nextcloud is always one you run yourself. Earlier releases ran one inside the stack, and no longer do.
+The Nextcloud is always one you run yourself. The stack has none.
 
 ## Read next
 

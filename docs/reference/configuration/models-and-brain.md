@@ -14,7 +14,7 @@ Which program runs a task, which provider and model it uses, and what the aliase
 | `source_type_overrides` | `{}` | Another brain for one kind of task, [below](#brainsource_type_overrides) |
 | `room_selectable` | `[]` | Brains that an admin may pin to a room (`!brain`, or its settings) or to a scheduled job (`brain` in `CRON.md`). Empty allows none. Anyone else's `brain` in `CRON.md` is dropped with a warning. An unknown name warns and is not offered. `istota doctor` also checks what each listed brain needs. A pinned room or job never falls back: it runs on its brain or fails and says why |
 | `custom_system_prompt` | `false` | Use `config/system-prompt.md`. `claude_code` takes it in place of Claude Code's own prompt, and `native` adds it to its own. Tasks cannot read the file |
-| `fallback` | `""` | Brain that runs a task when the first is not available, because of a usage limit or a missing program. It uses its own settings. A tier (`fast`, `general`, `smart`, `classifier`) carries over; a model pinned for the first brain is dropped, with a note in the reply. There is one level. Empty is none. A value equal to the task's own brain has no effect for that task, and an unknown one is ignored with a warning |
+| `fallback` | `""` | Brain that runs a task when the first is not available, because of a usage limit or a missing program. It uses its own settings. A tier (`fast`, `general`, `smart`, `classifier`) carries over; an exact model is kept only if that brain reaches its provider, and otherwise dropped, with a note in the reply. There is one level. Empty is none. A value equal to the task's own brain has no effect for that task, and an unknown one is ignored with a warning |
 | `fallback_on_transient` | `true` | Also fall back when temporary API errors persist (`transient_api_error`) |
 | `fallback_cooldown_seconds` | `900` | Longest time the first brain is skipped before it is tried again. A Claude subscription's usage limit ends when the quota resets instead, after at least 60 seconds. `0` always tries it |
 
@@ -54,7 +54,7 @@ The usage request reads the token from `CLAUDE_CODE_OAUTH_TOKEN`, then `~/.claud
 |---|---|
 | `"subscription"` | The token (`CLAUDE_CODE_OAUTH_TOKEN`, secret file `claude_code_oauth_token`), never an API key. `[providers.anthropic] base_url` must be Anthropic's |
 | `"api_key"` | The key and base URL of `[providers.anthropic]`, never the token |
-| `""` | The token when there is one. An API key alone never starts billing by API |
+| `""` | The token when there is one. A provider's key alone never starts billing by API. The [old `ANTHROPIC_API_KEY`](../models.md#names-from-before-providers) without a token counts as `"api_key"` |
 
 The credential is in the environment of the `claude` program only, which runs outside the sandbox. No task's environment has it. Without a sandbox, a Bash command can read it from any process of the daemon's user. `istota doctor`'s `models.cli_auth` reports the mode.
 
@@ -67,7 +67,7 @@ Used when `kind`, `fallback` or an override names `native`, or a room or job is 
 | `provider` | `""` | Id of the [provider](#providersid) it uses. There is no default, and without one this brain is not available |
 | `providers` | `[]` | Other providers an admin may choose for a room or a job. `provider` is always one of them |
 | `model` | `""` | Model of a task that names none, as an id of that provider. The tiers mean it too, unless `[models.aliases]` says otherwise. With `native` as brain or fallback and no model, requests fail |
-| `effort` | `""` | `low`, `medium`, `high`, `xhigh` or `max`, lowered to what the model supports. Sent only to a reasoning model. Empty sends none |
+| `effort` | `""` | `low`, `medium`, `high`, `xhigh` or `max`, [fitted to what the model supports](../models.md#effort-levels). Sent only to a reasoning model. Empty sends none |
 | `context_window` | `0` | Context size in tokens. `0` takes it from the catalogue, or 200,000 for a model it does not know. A local server's models need their real size here or on the provider's table |
 | `max_turns` | `100` | Most turns in one task |
 | `max_tokens` | `32000` | Longest answer asked for in one request, thinking included, for a model without an `output_cap` of its own. It is lowered to the model's known limit and to a quarter of the context window ([output cap](../models.md#output-cap)) |
@@ -214,9 +214,9 @@ portable  = true
 - Without a target for a room's provider, a shipped alias keeps its meaning there, and one of your own cannot be picked. An alias never leads to another provider.
 - An alias of your own is dropped when a task falls back to another brain, unless it has `portable = true`.
 - A target for `anthropic` that is neither an alias nor a Claude model id gets a warning. Other targets are sent as written.
-- `[models.roles]` is the old name of this table and is no longer read. Efforts in the name, such as `opus-high`, are no longer read either.
+- `[models.roles]` is the old name of this table and is not read. Efforts in the name, such as `opus-high`, are not read either.
 
-`classifier` is the default of `[speech_gate] model`, `[conversation] selection_model`, `[money] classifier_model`, `[scheduler] confirmation_model`, `[email] draft_reply_model`, `[security.outbound] url_classifier_model` and `[i18n] check_model`. `general` is the default of the sleep cycles and of `[traffic] review_model`.
+`classifier` is the default of `[speech_gate] model`, `[conversation] selection_model`, `[money] classifier_model`, `[scheduler] confirmation_model`, `[email] draft_reply_model` and `stranger_classifier_model`, `[security.outbound] url_classifier_model` and `[i18n] check_model`. `general` is the default of the sleep cycles, `[money] statement_model`, `[traffic] review_model` and `[i18n] model`.
 
 ## `[models.overrides]`
 

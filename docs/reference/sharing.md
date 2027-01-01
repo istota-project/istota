@@ -106,7 +106,7 @@ Istota works on two requests from other servers at a time, and four more can wai
 
 ## Private hosts
 
-Istota fetches calendars and folders only from public addresses, over HTTPS. The operator can allow one host by its exact name:
+Istota fetches calendars and folders only from public addresses, over HTTPS. The operator can allow a host by its name:
 
 ```toml
 [private_hosts]

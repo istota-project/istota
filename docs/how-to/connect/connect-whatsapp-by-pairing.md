@@ -54,7 +54,7 @@ If setup turned the WhatsApp sidecar on, go to [Pair the phone](#pair-the-phone)
 2. Type `unlink` to confirm. After a minute or so the card shows a code, which changes about every 20 seconds.
 3. On the phone, open WhatsApp, Settings, Linked devices, Link a device, and scan it.
 
-The card says "Paired. The session is linked again." You have five minutes. If they pass without a scan, ask again: nothing is linked then. A new request within ten minutes of the last one is refused, and the message says how long to wait.
+The card says "Paired. The session is linked." You have five minutes. If they pass without a scan, ask again: nothing is linked then. A new request within ten minutes of the last one is refused, and the message says how long to wait.
 
 You can pair in a terminal instead, where the same codes are drawn:
 
@@ -76,7 +76,7 @@ The bot answers only people whose number belongs to a user. Everyone else is ign
 
 In a terminal it is `sudo istota user ensure --name alice --whatsapp-number +15551234567`.
 
-When somebody gives up a number, clear it at once. When they keep the number and change phones, and the bot then ignores them, use "Reset identity" beside the field.
+When somebody gives up a number, clear it at once. When they keep the number and change phones, the number goes [on hold](../../reference/messaging/whatsapp.md#a-number-on-another-phone) and they get a code by email, which they send to the bot in the same chat. If they cannot, "Reset identity" beside the field ends the hold, and the next message from the number enrolls again.
 
 ## Check that it worked
 

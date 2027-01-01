@@ -14,9 +14,11 @@ The From line of a mail is a claim. The sender writes it, and can write your add
 
 What makes it more than a claim is the work of mail servers. The domain of an address can publish a rule, DMARC, by which a receiving server can tell whether a mail really came from there. The server that receives the bot's mail checks that. Istota does not check it again. It relies on that server, and there are two ways to do so.
 
-By default Istota assumes that the server throws forged mail away, so that whatever arrives is genuine. That costs nobody any effort, and it is right only as long as it is true. A changed setting at the mail provider can end it without anyone noticing. So Istota looks at the server's verdict anyway and raises an alert when your address comes without a pass.
+One way is to assume that the server throws forged mail away, so that whatever arrives is genuine. That costs nobody any effort, and it is right only as long as it is true. A changed setting at the mail provider can end it without anyone noticing. So Istota looks at the server's verdict anyway and raises an alert when your address comes without a pass.
 
-The better way is to let the verdict decide. Mail from you that passed runs, and the rest waits for you. For that, Istota needs to know the name under which the server signs its verdict, since a sender could add a verdict of their own. **It works only if your server removes foreign verdicts under its name.** Most of what else protects you here rests on the same check: answers to questions by mail, and the record of suspicious senders.
+The better way is to let the verdict decide. Mail from you that passed runs, and the rest waits for you. For that, Istota needs to know the name under which the server signs its verdict, since a sender could add a verdict of their own. **It works only if your server removes foreign verdicts under its name.** Most of what else protects you here rests on the same check: answers to questions by mail, the record of suspicious senders, and whether the bot may answer people you don't know.
+
+A new install does neither until you enter that name. It asks you about every mail that has your address, and a yes lets it run. That is safe and tiresome, which is why the name is worth finding out.
 
 It matters because your own mail is as good as you. It reaches your files and your accounts.
 

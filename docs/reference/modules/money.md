@@ -24,7 +24,7 @@ Money settings > Ledgers lists them. A ledger's name opens its page, where Save 
 |---|---|
 | Add a ledger | With a name, a title, a currency (USD when blank) and an empty or a starter chart. The name cannot be changed afterwards |
 | Move up, Move down | The first one is the default everywhere |
-| Archive, Unarchive | It leaves the menus and its file stays. Refused while something uses it: imported transactions booked or held in it, an import account, a Monarch profile, payment detection, or when it is the only one |
+| Archive, Unarchive | It leaves the menus and "Use for tax calculations" is turned off. Its file stays. Refused while something uses it: imported transactions booked or held in it, a Monarch profile, payment detection, or when it is the only one |
 | Delete | Not offered. The file can be deleted in the workspace like any other, **and nothing asks first** |
 | Use for tax calculations | One ledger at most. [The estimate](money-tax.md#what-it-reads) reads that one |
 

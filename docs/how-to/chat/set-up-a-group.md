@@ -38,7 +38,7 @@ For documents, use Upload under Shared files. Every member can change and delete
 
 ## Choose where the bot uses it
 
-In a private chat, the bot knows the notebooks of all your groups. In a room with other people it uses a group's notebook only if everyone there is in the group, and no guest is.
+In a private chat, the bot knows the notebooks of all your groups, but not that of All users. In a room with other people it uses a group's notebook only if everyone there is in the group, and no guest is.
 
 To limit a room to one group, its host sends `!room group family` in it, or sets Group in the room's settings. `!room group none` undoes it. A link does not let anyone into the room or the group.
 
@@ -82,7 +82,7 @@ Have the members save what they need first. Then choose "Archive group" on the g
 
 Ask the bot in a private chat: "what is in the family notebook?" It should know the lines you wrote. Then have another member do the same.
 
-If it knows nothing in a shared room, look under Group in the room's settings. It names who is not in the group, and one person is enough. An owner can add them on the Groups page.
+If it knows nothing in a room that is linked to the group, look under Group in the room's settings. It names who is not in the group, and one person is enough. An owner can add them on the Groups page.
 
 ## Related
 
