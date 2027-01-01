@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from istota import db
-from istota.outbound import client, origin, rules, store, url_checks
+from istota.outbound import client, origin, recipients, rules, store, url_checks
 from istota.outbound.client import Outgoing, Verdict
 from istota.outbound.paths import PATHS
 from istota.sandbox.net_guard import is_own_host, normal_host
@@ -58,7 +58,7 @@ _FETCHED_HOST = re.compile(r"https?://[^/?#\s\\]+", re.IGNORECASE)
 
 _ASK_FIELDS = {
     "path": str, "destination": str, "port": int, "url": str, "text": str,
-    "redirect": bool, "cleared": bool, "url_length": int, "text_length": int,
+    "redirect": bool, "cleared": bool, "names": list, "url_length": int, "text_length": int,
 }
 _DONE_FIELDS = {
     "path": str, "destination": str, "port": int, "bytes_sent": int, "bytes_received": int,
@@ -248,7 +248,8 @@ class Checkpoint:
         conn.execute("SAVEPOINT outbound_findings")
         try:
             sends = {hit.destination for hit in rules.unasked_sends(changes)}
-            known = store.known(conn, user, self.task.id, sends)
+            # Or one public link that was wanted would clear every later one.
+            known = store.known(conn, user, self.task.id, sends - recipients.NO_ONE)
             for hit in rules.evaluate(changes, known, refusals):
                 store.add_hit(conn, user, self.task.id, hit, now)
             store.still_expected(conn, user, known, now)
@@ -266,6 +267,8 @@ class Checkpoint:
                     named = origin.USER
                 elif out.path == "mail":
                     named = origins.addressed_by(out.destination)
+                elif out.path == "share":
+                    named = origins.given_to(out.destination, out.names)
                 else:
                     named = origins.named_by(out.destination, out.port, redirect=out.redirect)
             # A redirect can carry on only what the first request sent.
@@ -283,8 +286,9 @@ class Checkpoint:
             private=[text for text, on_page in texts if not on_page], known=known,
             from_page=lambda value: origin.first_on_page(texts, value), urls_to_host=urls_to_host,
         )
-        # A skill command takes most of its hosts from settings, not from the model.
-        unseen = None if out.path == "skill" else self._unseen
+        # A skill command takes most of its hosts from settings, not from the model, and a
+        # bare name is not looked for in what the model read and wrote.
+        unseen = None if out.path in ("skill", "share") else self._unseen
         return Facts(named_by=named or unseen, composed=composed, checks=checks)
 
     def _count_url(self, out: Outgoing) -> int:
@@ -363,7 +367,9 @@ class Checkpoint:
         try:
             op = message.pop("op")
             if op == "ask":
-                verdict = self.ask(Outgoing(**_checked(message, _ASK_FIELDS)))
+                fields = _checked(message, _ASK_FIELDS)
+                fields["names"] = tuple(fields.get("names", ()))
+                verdict = self.ask(Outgoing(**fields))
                 return {"allowed": verdict.allowed, "reason": verdict.reason}
             if op == "done":
                 self.done(**_checked(message, _DONE_FIELDS))
@@ -386,8 +392,9 @@ def _size(sent: str, length: int | None) -> int:
 
 
 def _written(path: str, destination: str, port: int) -> str:
-    """The destination as a row holds it: a mail address, the host, or `host:port`."""
-    if path == "mail":
+    """The destination as a row holds it: a mail address, who receives a share, the host,
+    or `host:port`."""
+    if path in ("mail", "share"):
         name = destination.strip().lower()
     else:
         name = normal_host(destination)
@@ -399,7 +406,10 @@ def _written(path: str, destination: str, port: int) -> str:
 
 
 def _host(path: str, destination: str) -> str:
-    """What a refusal counts as a host: without a port, and of a mail its server's name."""
+    """What a refusal counts as a host: without a port, of a mail its server's name, and
+    of a share its recipient."""
+    if path == "share":
+        return destination.strip().lower()
     return normal_host(destination.rpartition("@")[2] if path == "mail" else destination)
 
 

@@ -196,7 +196,7 @@ class TestTheGuard:
                         a.value for a in node.args if isinstance(a, ast.Constant))
         assert asking.keys() == {
             "browser/admission.py", "credentials/broker/intercept.py", "mail/send.py",
-            "outbound/lookups.py", "sandbox/network_proxy.py", "session/tools/web_fetch.py",
+            "outbound/lookups.py", "outbound/recipients.py", "sandbox/network_proxy.py", "session/tools/web_fetch.py",
         }
         # The proxy's path is a variable: the broker's or its own.
         assert set().union(*asking.values()) | {"shell"} == set(PATHS)
@@ -247,6 +247,9 @@ WITNESSES = {
     "mail": ("test_mail_send_seam.py", (
         "test_one_row_per_recipient_from_every_mailbox",
         "test_a_refusal_for_one_recipient_sends_nothing", "test_a_dead_socket_stops_nothing")),
+    "share": ("test_outbound_share.py", (
+        "test_each_recipient_leaves_one_row_without_bytes",
+        "test_one_refused_recipient_refuses_the_share", "test_a_dead_socket_stops_nothing")),
     "skill": ("test_outbound_paths.py", (
         "test_a_command_leaves_one_row_per_host", "test_a_refusal_comes_before_the_lookup",
         "test_a_dead_socket_stops_nothing")),

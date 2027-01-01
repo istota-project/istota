@@ -41,6 +41,8 @@ MAX_LINE_BYTES = 256 * 1024
 _MAX_FIELD_BYTES = 120_000
 #: Longer than any host name or mail address.
 MAX_DESTINATION_CHARS = 320
+MAX_NAMES = 5
+MAX_NAME_CHARS = 120
 #: For one whole exchange.
 TIMEOUT_SECONDS = 2.0
 
@@ -48,12 +50,14 @@ TIMEOUT_SECONDS = 2.0
 @dataclass(frozen=True)
 class Outgoing:
     path: str                 # a key of paths.PATHS
-    destination: str          # host, or the recipient's address for mail
+    destination: str          # host, the address for mail, or as `recipients` for share
     port: int = 443
     url: str = ""             # web_fetch and browser: the whole URL
     text: str = ""            # browser: text the model types into a page
     redirect: bool = False    # the server chose this destination
-    cleared: bool = False     # mail: own, trusted or granted address, or a released draft
+    # mail and share: a check or a decision of the user stands behind the recipient.
+    cleared: bool = False
+    names: tuple[str, ...] = ()  # share: what else the user may call the recipient
     # The full size in UTF-8 bytes of a URL or text the client had to cut, else None.
     url_length: int | None = None
     text_length: int | None = None
@@ -95,6 +99,7 @@ def _cut(value: str, budget: int) -> str:
 def _fields(out: Outgoing) -> dict[str, Any]:
     fields = asdict(out)
     fields["destination"] = out.destination[:MAX_DESTINATION_CHARS]
+    fields["names"] = [name[:MAX_NAME_CHARS] for name in out.names[:MAX_NAMES]]
     for name in ("url", "text"):
         whole = fields[name]
         fields[name] = _cut(whole, _MAX_FIELD_BYTES)

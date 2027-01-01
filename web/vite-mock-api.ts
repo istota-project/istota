@@ -15257,6 +15257,12 @@ const MOCK_TRAFFIC_COVERED = [
     sentence: 'Every address the task sent mail to, with the size of the message.',
   },
   {
+    key: 'share',
+    label: 'Shares',
+    sentence:
+      'Who got access to a file, a page or an event, and what was made public. A public link is recorded when it is made, whether or not somebody opens it.',
+  },
+  {
     key: 'skill',
     label: 'Skill commands',
     sentence:
