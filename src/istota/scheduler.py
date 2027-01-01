@@ -7677,6 +7677,30 @@ def poll_health_extract_requests(config: Config, inflight: dict) -> None:
         )
 
 
+def poll_health_explain_requests(config: Config, inflight: dict) -> None:
+    """The `health-explain-request` gate: one read on the dispatch loop, and the
+    biomarker explainer's model calls on a thread only when a marker page waits
+    for one or left a row behind. Here rather than in the web process because
+    the daemon is the process that can build the `claude` CLI's network
+    namespace. Never raises."""
+    from istota.health import explain_requests
+
+    try:
+        waiting = explain_requests.work_waiting(config)
+    except sqlite3.OperationalError as exc:
+        logger.debug("health_explain_request_poll_skipped reason=%s", exc)
+        return
+    except Exception:  # noqa: BLE001 - a raise here takes the dispatch loop
+        logger.warning("health_explain_request_poll_failed", exc_info=True)
+        return
+    if waiting:
+        _spawn_background_check(
+            "health-explain-request",
+            lambda: explain_requests.answer_pending(config),
+            inflight, overlap_expected=True,
+        )
+
+
 def poll_avatar_uploads(config: Config, inflight: dict) -> None:
     """The `avatar-upload` gate (ISSUE-1506): one read on the dispatch loop, and
     the decode on a thread only when an upload waits. Here rather than in the
@@ -12707,6 +12731,9 @@ def build_interval_gates(
     def _health_extract_request(now: float) -> None:
         poll_health_extract_requests(config, keeper)
 
+    def _health_explain_request(now: float) -> None:
+        poll_health_explain_requests(config, keeper)
+
     def _avatar_upload(now: float) -> None:
         poll_avatar_uploads(config, keeper)
 
@@ -12938,6 +12965,14 @@ def build_interval_gates(
             run=_health_extract_request,
             fixed_interval=1,
             on_error="Error polling health extraction requests: %s",
+        ),
+        # The biomarker explainer's model call, the same shape: the web
+        # process cannot build the `claude` CLI's network namespace.
+        IntervalGate(
+            name="health-explain-request",
+            run=_health_explain_request,
+            fixed_interval=1,
+            on_error="Error polling health explainer requests: %s",
         ),
         # A profile picture or bot icon uploaded in the web UI, the same
         # shape: the web process cannot confine an image decoder.

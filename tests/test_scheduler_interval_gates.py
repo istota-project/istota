@@ -65,6 +65,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("shared-block-request", None),
     # Health document extraction, handed off by the web process (ISSUE-697).
     ("health-extract-request", None),
+    # The biomarker explainer's model call, handed off the same way.
+    ("health-explain-request", None),
     # An avatar or bot icon uploaded in the web UI, handed off the same way (ISSUE-1506).
     ("avatar-upload", None),
     # The money classifier pass over a committed import, handed off the same way.
@@ -1370,6 +1372,7 @@ class TestTheOneShotPathTouchesNoDaemonState:
             "doctor-request",
             "shared-block-request",
             "health-extract-request",
+            "health-explain-request",
             "avatar-upload",
             "money-classify-request",
             "money-convert-request",
