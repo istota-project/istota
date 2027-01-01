@@ -539,6 +539,12 @@ cli_harness_half() {
     cli_harness_control attachments-on "a file named with @ was attached from the note" \
         TestANoteReachesTheRunningCli::test_a_note_sent_during_a_call_is_in_the_next_request \
         TestANoteReachesTheRunningCli::test_a_note_sent_while_the_answer_streams_gets_a_second_turn
+    # bwrap leaves the CLI the daemon's network: the daemon refuses the handover.
+    cli_harness_control cli-in-the-daemons-network "it has no network of its own" \
+        TestTheCliIsHeldToItsEndpoint::test_a_program_in_its_place_reaches_nothing_but_its_proxy
+    # The CLI starts the WebFetch server itself, which is then in the CLI's network.
+    cli_harness_control web-in-the-cli "the WebFetch server is not in the daemon's network" \
+        TestTheToolServerUnderBwrap::test_each_process_is_in_the_network_it_needs
 }
 
 # --------------------------------------------------------------------------

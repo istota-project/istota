@@ -1,11 +1,11 @@
 """The `claude` CLI's network namespace, with the real bwrap and through the brain.
 
-A program stands in the CLI's place and tries what a CLI that ignores its settings
-could: a TCP listener of the daemon's on its loopback and on its own address, and an
-abstract Unix socket. In the namespace it reaches none of them, and its proxy still
-answers. The control is the same program without the namespace, which reaches them all,
-so "refused" cannot pass by the program looking at the wrong thing. Every listener is
-local, so nothing here needs the internet.
+A program stands in the CLI's place (`tests/support/cli_reach.py`) and tries what a CLI
+that ignores its settings could: a TCP listener of the daemon's on its loopback and on its
+own address, and an abstract Unix socket. In the namespace it reaches none of them, and its
+proxy still answers. The control is the same program without the namespace, which reaches
+them all, so "refused" cannot pass by the program looking at the wrong thing. Every
+listener is local, so nothing here needs the internet.
 
 The rest is what one more process in between could change: how a run that was killed,
 timed out or ran out of memory is reported, and that nothing of it is left running.
@@ -13,14 +13,9 @@ timed out or ran out of memory is reported, and that nothing of it is left runni
 Run with `scripts/test-linux.sh`. Carries the `linux` marker.
 """
 
-import contextlib
-import http.server
 import json
 import os
-import secrets
-import socket
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -32,6 +27,7 @@ from istota.brain.claude_code import ClaudeCodeBrain
 from istota.executor import _bwrap_available
 from istota.sandbox import cgroup as task_cgroup
 from istota.sandbox import cli_proxy
+from tests.support import cli_reach
 from tests.support.cgroups import live_cgroup_task_id
 from tests.support.host_stubs import write_stub
 
@@ -39,52 +35,7 @@ from .test_sandbox_real import _can_unshare_net, _unavailable
 
 pytestmark = pytest.mark.linux
 
-OTHER_HOST = "telemetry.example:443"
-RESULT = json.dumps({"type": "result", "subtype": "success", "result": "done"})
-
-REACH = f"""#!{sys.executable}
-import json, os, socket, sys, urllib.request
-given = json.loads(os.environ["REACH"])
-proxy = int(os.environ["https_proxy"].rpartition(":")[2])
-if not given["told"]:
-    for name in [name for name in os.environ if name.lower().endswith("_proxy")]:
-        del os.environ[name]
-
-def tried(family, address):
-    with socket.socket(family) as sock:
-        sock.settimeout(5)
-        try:
-            sock.connect(address)
-        except OSError as exc:
-            return type(exc).__name__
-    return "connected"
-
-def asked(target):
-    with socket.create_connection(("127.0.0.1", proxy), timeout=5) as sock:
-        sock.sendall(f"CONNECT {{target}} HTTP/1.1\\r\\n\\r\\n".encode())
-        return sock.recv(4096).split()[1].decode()
-
-def fetched(url):
-    try:
-        return str(urllib.request.urlopen(url, timeout=5).status)
-    except urllib.error.HTTPError as exc:
-        return str(exc.code)
-    except OSError as exc:
-        return type(getattr(exc, "reason", exc)).__name__
-
-with open("reports", "a+") as reports:
-    print(json.dumps({{
-        "network": os.readlink("/proc/self/ns/net"),
-        "tcp": {{a: tried(socket.AF_INET, (a, given["port"])) for a in given["addresses"]}},
-        "abstract": tried(socket.AF_UNIX, "\\0" + given["abstract"]),
-        "fetched": fetched(f"http://127.0.0.1:{{given['port']}}/"),
-        "proxy": [asked(f"127.0.0.1:{{given['port']}}"), asked("{OTHER_HOST}")],
-    }}), file=reports, flush=True)
-    reports.seek(0)
-    if len(reports.readlines()) == 1:
-        sys.exit("API Error: 529 Overloaded")
-print({RESULT!r})
-"""
+REACH = f"#!{sys.executable}\n{Path(cli_reach.__file__).read_text()}"
 
 
 @pytest.fixture(params=[True, False], ids=["streaming", "simple"])
@@ -106,40 +57,11 @@ def _requires_a_network_namespace():
         _unavailable("needs a bubblewrap that can make a network namespace")
 
 
-def _own_address():
-    """This machine's address, or None where it has no route. Nothing is sent."""
-    with socket.socket(type=socket.SOCK_DGRAM) as sock:
-        with contextlib.suppress(OSError):
-            sock.connect(("192.0.2.1", 9))
-            return sock.getsockname()[0]
-    return None
-
-
-class _Page(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-
-    def log_message(self, *args):
-        pass
-
-
 @pytest.fixture
 def daemon():
     """What listens in the daemon's network."""
-    name = f"istota-test-{secrets.token_hex(4)}"
-    with http.server.ThreadingHTTPServer(("", 0), _Page) as server, \
-            socket.socket(socket.AF_UNIX) as abstract:
-        abstract.bind("\0" + name)
-        abstract.listen()
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        try:
-            yield {"port": server.server_port, "abstract": name,
-                   "addresses": [a for a in ("127.0.0.1", _own_address()) if a]}
-        finally:
-            server.shutdown()
-            thread.join()
+    with cli_reach.daemon_listeners() as listeners:
+        yield listeners
 
 
 def _run(tmp_path, text, streaming, *, timeout=60, cgroup=None, **env):
@@ -154,12 +76,8 @@ def _run(tmp_path, text, streaming, *, timeout=60, cgroup=None, **env):
 
 
 def _reach(tmp_path, daemon, streaming, *, told):
-    """The result, and the report of each start. The first one ends in an error that is
-    tried again, and the model endpoint is the daemon's listener, which a CONNECT may
-    ask for."""
-    result = _run(
-        tmp_path, REACH, streaming, REACH=json.dumps({**daemon, "told": told}),
-        ANTHROPIC_BASE_URL=f"https://127.0.0.1:{daemon['port']}")
+    """The result, and the report of each start."""
+    result = _run(tmp_path, REACH, streaming, **cli_reach.settings(daemon, told=told))
     reports = tmp_path / "reports"
     return result, [json.loads(line) for line in reports.read_text().splitlines()] if reports.exists() else []
 
