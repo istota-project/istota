@@ -361,6 +361,23 @@ class TestTheWriterHasOneSetOfCallers:
         assert found <= self.CHAT_ALLOWED, f"unexpected: {found - self.CHAT_ALLOWED}"
         assert "rooms/egress.py" in found
 
+    def test_only_the_admin_routes_allow_or_block_a_site(self):
+        """An allow opens a site for everybody and a removal lifts a block, so no task
+        and no user's own page may name these."""
+        found = {
+            str(path.relative_to(SRC))
+            for path in SRC.rglob("*.py")
+            if re.search(r"\ballow_site\b|\bblock_site\b|\bremove_site_rule\b", path.read_text())
+        }
+        assert found - {"webui/network_request_routes.py"} == {"rooms/network_decisions.py"}
+
+    def test_only_an_admins_decision_and_a_removed_account_write_a_site_rule(self):
+        writes = re.compile(r"\b(INSERT|REPLACE|UPDATE|DELETE)\b[^\"']*\bsite_rules\b", re.DOTALL)
+        found = {
+            str(path.relative_to(SRC)) for path in SRC.rglob("*.py") if writes.search(path.read_text())
+        }
+        assert found == {"rooms/network_decisions.py", "user_profiles.py"}
+
     def test_no_skill_and_no_deferred_handler_imports_a_writer(self):
         imports = re.compile(
             r"rooms\.(egress|network_decisions)\b"

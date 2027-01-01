@@ -141,6 +141,29 @@ class TestCreate:
         assert _refused(conn, config).reason == "already_allowed"
         assert _create(conn, config, user="bob")[1] is True
 
+    @pytest.mark.parametrize("user,reason", [("", "blocked_site"), (USER, "blocked_site"), ("bob", None)])
+    def test_a_site_an_admin_blocked(self, conn, config, notified, user, reason):
+        """The block wins over the operator's own list too."""
+        conn.execute(
+            "INSERT INTO site_rules (host, user_id, rule, set_by, set_at) "
+            "VALUES ('example.com', ?, 'block', 'carol', '2027-01-01T00:00:00Z')", (user,))
+        if reason is None:
+            assert _create(conn, config)[1] is True
+            return
+        for host in (HOST, "open.example.com"):
+            refusal = _refused(conn, config, host)
+            assert refusal.reason == reason and refusal.reason in network_requests.REASONS
+            assert str(refusal) == "An administrator blocked that site."
+        assert _count(conn) == 0 and notified == []
+
+    def test_a_site_allowed_for_everyone_needs_no_request(self, conn, config, notified):
+        conn.execute(
+            "INSERT INTO site_rules (host, rule, set_by, set_at) "
+            "VALUES (?, 'allow', 'carol', '2027-01-01T00:00:00Z')", (HOST,))
+        assert _refused(conn, config).reason == "already_allowed"
+        assert _count(conn) == 0 and notified == []
+        assert _create(conn, config, f"v2.{HOST}")[1] is True
+
     def test_a_job_that_reaches_the_host_does_not_answer_for_the_chats(self, conn, config):
         conn.execute(
             "INSERT INTO egress_grants (user_id, subject, entry, decided_via) "

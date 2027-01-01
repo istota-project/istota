@@ -103,6 +103,7 @@ _KEPT = {
     ("i18n_strings", "reviewed_by"): "which admin reviewed a translation",
     ("config_change_requests", "admin_id"): "which admin changed the configuration",
     ("network_requests", "decided_by"): "which admin decided somebody else's request",
+    ("site_rules", "set_by"): "which admin allowed or blocked a site for the others",
     ("traffic_findings", "closed_by"): "which admin closed a finding about somebody else",
     ("whatsapp_runtime", "pairing_requested_by"): "which admin asked for the pairing",
     ("permissions", "granted_by"): "which admin gave somebody else the permission",
@@ -121,6 +122,7 @@ _VALUES = {
     "signup_emails": {"user_id": "alice"},
     "outbound_drafts": {"status": "discarded"},
     "message_relays": {"state": "answered"},
+    "site_rules": {"rule": "block"},  # an allow names no user
     "whatsapp_skill_requests": {"kind": "room_post", "state": "sent"},
 }
 _ROOM_COLUMNS = {"room_token", "conversation_token", "token"}
