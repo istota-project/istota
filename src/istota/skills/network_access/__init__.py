@@ -14,7 +14,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from istota import db
-from istota.rooms import network_requests
+from istota.rooms import network_requests, site_rules
 from istota.rooms import scopes as room_scopes
 from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
 from istota.skills._turn_access import calling_task_id
@@ -114,14 +114,18 @@ def cmd_list(args: argparse.Namespace) -> dict:
     config, user_id, _task_id = _caller()
     with db.get_db(config.db_path) as conn:
         approved = network_requests.approved_hosts(conn, user_id)
-        requests = network_requests.list_for_user(conn, user_id)[:_MAX_LISTED]
+        requests = network_requests.list_for_user(conn, user_id)
+        rules = site_rules.read(conn, user_id)
     return {
         "status": "ok",
-        "approved": approved,
+        "approved": [host for host in approved if not rules.blocks(host)],
+        "approved_for_everyone": sorted(host for host in rules.allowed if not rules.blocks(host)),
+        "blocked_by_admin": sorted(rules.blocked),
+        # An admin's own decision is a row too, and nothing the user asked for.
         "requests": [
             {key: row[key] for key in ("host", "status", "created_at", "decided_at", "note")}
-            for row in requests
-        ],
+            for row in requests if row["created_via"] != "admin"
+        ][:_MAX_LISTED],
     }
 
 
@@ -134,7 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     request = sub.add_parser("request", help="Ask for one host, after the user said yes to it")
     request.add_argument("host", help="The exact host, such as api.example.com; port 443")
     request.add_argument("--reason", required=True, help="One line for the administrator: what it is for")
-    sub.add_parser("list", help="The hosts approved for the user's chats, and what they asked for")
+    sub.add_parser("list", help="The hosts the user's chats may reach or not, and what they asked for")
     return parser
 
 

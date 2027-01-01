@@ -296,6 +296,29 @@ def test_list_has_the_hosts_and_the_requests_of_this_user_alone(config, run):
     ]
 
 
+def test_list_has_what_an_admin_decided_by_themselves(config, run):
+    """Without it reading as something the user asked for, or a blocked host as one that works."""
+    with db.get_db(config.db_path) as conn:
+        task = reach_tasks._web(conn)
+        asked, _ = network_requests.create(conn, config, USER, HOST, "first", via="web")
+        network_decisions.approve(conn, config, asked["id"], admin_id="carol")
+        network_decisions.allow_site(
+            conn, config, "img.example.net", admin_id="carol", user_id=USER, note="For the news")
+        network_decisions.allow_site(conn, config, "maps.example.net", admin_id="carol")
+        network_decisions.allow_site(conn, config, "old.closed.example", admin_id="carol")
+        network_decisions.block_site(conn, config, HOST, admin_id="carol", user_id=USER)
+        network_decisions.block_site(conn, config, "closed.example", admin_id="carol", user_id=USER)
+        network_decisions.block_site(conn, config, "bobs.example", admin_id="carol", user_id="bob")
+
+    code, answer = run(task.id, "list")
+
+    assert code == 0
+    assert answer["approved"] == ["img.example.net"]
+    assert answer["approved_for_everyone"] == ["maps.example.net"]
+    assert answer["blocked_by_admin"] == [HOST, "closed.example"]
+    assert [r["host"] for r in answer["requests"]] == [HOST]
+
+
 class TestTheRule:
     def _rule(self, **kwargs):
         text = build_rules_section(
