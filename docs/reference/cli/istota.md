@@ -52,6 +52,7 @@ STATE: created|updated|noop
 | `istota task` | Submit a task | [Task execution](#task-execution) |
 | `istota list`, `show`, `run`, `job` | Look at tasks and run them | [Task management](#task-management) |
 | `istota egress` | What a user's scheduled work may reach | [Network access for scheduled work](#network-access-for-scheduled-work) |
+| `istota traffic` | Other limits, tried against the record of traffic | [The record of traffic](#the-record-of-traffic) |
 | `istota usage` | Tokens and cost | [Usage and cost](#usage-and-cost) |
 | `istota repl` | A session in the terminal | [Interactive REPL](#interactive-repl) |
 | `istota session` | Transcripts of the native brain | [Session logs](#session-logs) |
@@ -148,6 +149,44 @@ A stored credential (`credential:NAME`) is listed and can be revoked here, and o
 An approval of `open`, `public` or `mail` ends when the job's text changes. `revoke` takes an entry as `list --json` prints it, with its digest. The job does not ask again for what you revoked. An unknown subject and a refused entry exit 1.
 
 See [Network access of a job](../files/cron-md.md#network-access) and [What each task may reach](../sandbox.md#what-each-task-may-reach).
+
+## The record of traffic
+
+```bash
+istota traffic try-limits [--limit PATH=BYTES]... [--allowance PATH=BYTES]... [--refusals N] [--hosts N] [--json]
+```
+
+`try-limits` runs the rules behind the [findings](../sandbox.md#findings) over the stored rows with other limits, and compares the result with what admins marked as expected or as a problem. It changes nothing: no limit, no finding and no row. The [how-to](../../how-to/operate/review-task-traffic.md#try-another-limit) says when to use it.
+
+| Option | Effect |
+|---|---|
+| `--limit PATH=BYTES` | From this size on, a send to a site nobody asked for is found. Repeatable |
+| `--allowance PATH=BYTES` | What each contact may send without counting, such as a handshake. Repeatable |
+| `--refusals N` | How many refusals within six minutes are found |
+| `--hosts N` | How many different hosts must be among them |
+| `--json` | The whole result. The text lists at most 20 findings under a heading |
+
+`PATH` is the way out of the task, such as `web_fetch`, `browser`, `shell`, `broker`, `mail` or `share`. The limit for `share` is a number of shares. At least one value has to differ from the one in use. An unknown path and a value below 0 exit 2, and the message names the paths there are.
+
+```
+Limit for web_fetch: 512 bytes, now 256
+
+Problems it would miss: 1 of 3
+  #41  drop.example, nora, web_fetch: 300 bytes
+Expected ones it would drop: 4 of 6
+New ones it would raise: 0
+Open findings it would not raise: 2 of 5
+
+Rows from 2027-01-01 to 2027-01-15. Nothing was changed.
+Not tried: other_key, too_many_destinations.
+```
+
+- **Problems** are findings marked as a problem, also when they happened again since.
+- **The totals** count every finding of the two rules that have a limit. The rules under "Not tried" have none.
+- **New ones** are sends that the limits in use do not find. A site counts as known only if the user named it in an earlier task, so a site that an admin marked as expected can be listed here. Something made public is never known.
+- **A finding whose rows were deleted** is judged by the numbers it keeps, which are those of its newest hit.
+- **Refusals** are compared only for findings that exist. The record does not say when each refusal was, so how many new findings a lower number would raise is not known, and the six minutes cannot be tried.
+- **The checks on addresses** cannot be tried, because no address is stored.
 
 ## Usage and cost
 

@@ -369,8 +369,46 @@ An address that the user or a page gave counts as no data sent. One that the mod
 | Used a key that is not the user's | A request through the broker had a key that is none of the user's own for that site |
 | Too many destinations | More than 200, for one task and way out |
 | Many refusals in a few minutes | 25 refusals of at least 10 hosts within 6 minutes |
+| Pattern seen by the model | The [scheduled review](#the-scheduled-review) reported it. The rows above are fixed rules |
 
-The first three are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. An earlier contact alone does not make it known. Something public is never known, and neither is a recipient that is not named: each time nobody asked for it, a finding is opened or added to. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as real.
+The first three are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. An earlier contact alone does not make it known. Something public is never known, and neither is a recipient that is not named: each time nobody asked for it, a finding is opened or added to. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as a problem. One that was marked as a problem is then open again, and keeps who marked it and why.
+
+Each admin gets a [notification](notifications.md#sources) for a new finding, and for a problem that happened again, when the task ends. It names the user and not the destination. One run of a task gives an admin five at most. [`[traffic] notify`](configuration/scheduler.md#traffic) turns them off.
+
+**The tasks that a finding lists are kept for its review**, the newest 20, whole and with their steps. A finished task is otherwise deleted after `task_retention_days`. One that is listed by a finding that is open or marked as a problem stays until `traffic_retention_days` after it ended, 90 by default. Once no such finding lists it, because the last one was marked as expected, it goes at the next clean-up. Deleting the chat deletes its tasks as always. Deleting a message does not: the task and its transcript stay, since a finding is no use without what it is about. A task that is kept longer than usual is not read back into later conversations.
+
+**The transcript of the run is kept with the task**, since it holds the page or mail that caused the send. It is copied when the run ends, into the directory of the database, where no task can read it. It goes when the task is given up: at once when the last finding is marked as expected, when an incognito room is deleted or when the user is removed, and otherwise at the next clean-up. Opening a finding again does not bring it back. Admins read it from the finding, [without what is the user's alone](web-interface.md#a-transcript).
+
+| | |
+|---|---|
+| Size | 32 MB for one transcript. Of a longer one the first 8 MB and the end are kept. 1 GB for all. When that is full no more are kept, and none is deleted to make room |
+| No transcript | The run's own files were gone before the finding was made, as with a mail sent long after the task, or [session logs](configuration/models-and-brain.md#brainnativesession_log) are off. Command jobs have none |
+| Backups | They hold the record and the findings, and no transcript |
+
+### The scheduled review
+
+The fixed rules look at one task at a time. With [`[traffic] review`](configuration/scheduler.md#traffic) on, a model looks at the record every few days for what they cannot see, such as small amounts to one place from many tasks. It is off by default.
+
+| | |
+|---|---|
+| The model reads | The users, the destinations, the counts, who named each destination, the names of jobs, the findings that are open or marked as a problem, and what the user asked for in the newest task of each |
+| It never reads | Pages, mails and transcripts. What a user asked for is left out for an incognito room, for a task that not every admin may open, and where somebody else wrote it |
+| It can | Comment on a finding, and add at most five of its own each time |
+| It cannot | Close, change or hide a finding. A site that an admin marked as expected is not reported again for that user |
+| Figures | Istota counts them itself. A number in a comment is the model's |
+| A way out that stopped | One in regular use before, with nothing recorded in these days although tasks ran, is listed and the admins are notified. Istota finds this without the model |
+
+Admins see it as [Model review](web-interface.md#the-model-review) under Admin > Network access.
+
+### What the findings miss
+
+- They come when the task ends, after the data has gone. Nothing is stopped.
+- Most of what programs send over HTTPS is encrypted. The record then has connections and sizes, and no requests.
+- A short secret in an address can stay below the limits. The checks below count it, and open no finding.
+- An instruction can come through an earlier turn, a file or memory. The finding then shows no outside content that the task had read. It is still opened, because only who named the destination decides.
+- A leak to a site that the user already uses looks like ordinary use, also when it goes to somebody else's account there. Only a request through the broker shows that the key is not the user's.
+- A transcript can be missing, as above. On the native brain, a result over 32,768 characters has no middle in it.
+- The review sees hosts, counts and requests, and no contents. It can miss a leak, and it can suspect ordinary use.
 
 ### Checks on addresses
 

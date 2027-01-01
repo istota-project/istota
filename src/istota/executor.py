@@ -6321,7 +6321,9 @@ def native_fs_roots(
 _NON_CONVERSATIONAL_SOURCE_TYPES = ("subtask", "heartbeat")
 
 
-def _reply_parent_task(c: "db.sqlite3.Connection", task: db.Task) -> db.Task | None:
+def _reply_parent_task(
+    c: "db.sqlite3.Connection", task: db.Task, config: Config,
+) -> db.Task | None:
     """The completed task a reply cites, or None.
 
     The parent is addressed in one of two namespaces, resolved by two distinct
@@ -6341,13 +6343,14 @@ def _reply_parent_task(c: "db.sqlite3.Connection", task: db.Task) -> db.Task | N
     if not task.conversation_token:
         return None
     parent = None
+    retention_days = config.scheduler.task_retention_days
     if task.reply_to_message_id:
         parent = db.get_reply_parent_task_by_message_id(
-            c, task.conversation_token, task.reply_to_message_id,
+            c, task.conversation_token, task.reply_to_message_id, retention_days,
         )
     if parent is None and task.reply_to_talk_id:
         parent = db.get_reply_parent_task(
-            c, task.conversation_token, task.reply_to_talk_id,
+            c, task.conversation_token, task.reply_to_talk_id, retention_days,
         )
     if parent is not None and parent.source_type in _NON_CONVERSATIONAL_SOURCE_TYPES:
         return None
@@ -6367,7 +6370,7 @@ def _detect_notification_reply(
     """
     if not conn:
         return None
-    parent = _reply_parent_task(conn, task)
+    parent = _reply_parent_task(conn, task, config)
     if not parent or parent.source_type not in ("scheduled", "briefing"):
         return None
     # The caller quotes the post, so it is what the room shows of it.
@@ -6490,7 +6493,7 @@ def _ensure_reply_parent_in_history(
     # surface an email turn and needs the same sender attribution as the bulk
     # readers (ISSUE-226).
     def _lookup(c: db.sqlite3.Connection) -> db.ConversationMessage | None:
-        parent = _reply_parent_task(c, task)
+        parent = _reply_parent_task(c, task, config)
         if parent is None:
             return None
         address_map = _user_email_address_map(config, c)
@@ -6790,6 +6793,7 @@ def _build_db_context(
                 limit=config.conversation.lookback_count,
                 exclude_source_types=_exclude_types,
                 user_email_addresses=own_email_addresses,
+                retention_days=config.scheduler.task_retention_days,
             )
 
     # Inject recent scheduled/briefing tasks in the same channel — these are
@@ -6808,6 +6812,7 @@ def _build_db_context(
                 limit=config.conversation.previous_tasks_count,
                 exclude_source_types=_prev_exclude,
                 user_email_addresses=own_email_addresses,
+                retention_days=config.scheduler.task_retention_days,
             )
 
     if prev_tasks:
@@ -9965,7 +9970,7 @@ def execute_task(
                 limit=2,
             )
             # Also include skills from explicit reply parent (no time limit)
-            parent = _reply_parent_task(c, task)
+            parent = _reply_parent_task(c, task, config)
             if parent and parent.selected_skills:
                 try:
                     skills |= set(json.loads(parent.selected_skills))

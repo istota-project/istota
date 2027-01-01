@@ -2968,6 +2968,24 @@ class TestSessionLogContainment:
 
         assert not self._reachable_through_a_bind(result, log_dir)
 
+    @pytest.mark.parametrize("shape, masked", [
+        ("ansible", True), ("docker", True), ("standalone", False)])
+    def test_kept_transcripts_are_in_no_bind_and_masked_with_the_database(
+        self, tmp_path, make_sandbox_task, shape, masked,
+    ):
+        """What `outbound/evidence.py` copies has the logs' boundary and not their directory,
+        which the session log sweep empties."""
+        from istota.outbound import evidence
+
+        config = self._shape(shape, tmp_path)
+        kept = evidence.root(config) / "alice"
+        kept.mkdir(parents=True)
+        result = _run_bwrap(config, make_sandbox_task(), is_admin=True)
+        assert not self._reachable_through_a_bind(result, kept)
+        assert self._masked(result, kept) is masked
+        assert not kept.is_relative_to(Path(config.temp_dir))
+        assert not kept.is_relative_to(self._log_dir(config))
+
     @pytest.mark.parametrize("shape", ["ansible", "docker", "standalone"])
     def test_the_log_directory_is_never_under_the_user_temp_dir(self, tmp_path, shape):
         # `user_temp_dir` is bound read-write into every sandbox because it

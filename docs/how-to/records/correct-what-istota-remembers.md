@@ -80,7 +80,7 @@ For something you will want to be forgotten, start with an [incognito room](../c
 
 Repeat the first section with the same word, the history of facts included. `USER.md`, room notes and dated memories can still show up in search for a day. Look once more the next morning: if the nightly pass wrote it again, it is in a new dated memory or a new fact.
 
-What is then left: the tasks and their logs for about a week, transcripts of whole requests for two weeks on installs that use the native brain, the record of changes, and backups. If you added instructions to a skill, look there too, under Skill instructions in Files. Whoever runs the server can read these. [What is left after something is deleted](../../reference/memory.md#after-something-is-deleted) has the list.
+What is then left: the tasks and their logs for about a week, transcripts of whole requests for two weeks on installs that use the native brain, the record of changes, and backups. Tasks behind a traffic finding, with their transcripts, [stay longer](../../reference/web-chat.md#what-deleting-removes). If you added instructions to a skill, look there too, under Skill instructions in Files. Whoever runs the server can read these. [What is left after something is deleted](../../reference/memory.md#after-something-is-deleted) has the list.
 
 ## Related
 

@@ -213,7 +213,7 @@ The database file does not get smaller when entries go. [`istota-stack compact`]
 
 Also left, whatever you delete:
 
-- tasks with their log for 7 days, and transcripts of the native brain for 14, [unless set otherwise](web-chat.md#what-deleting-removes)
+- tasks with their log for 7 days, and transcripts of the native brain for 14, unless set otherwise. Behind a traffic finding both [stay longer](web-chat.md#what-deleting-removes)
 - [backups](backups.md) of the database, which hold facts, the index and conversations. Istota makes no backup of the workspace's files. The operator, or your Nextcloud, may
 - what a model provider received with earlier requests, under its own rules
 - anything the bot wrote elsewhere: a file, a mail, a calendar event

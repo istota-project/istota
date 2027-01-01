@@ -110,6 +110,7 @@ from istota import confirmations, db
 from istota.mail import aliases as mail_aliases, job_posture, sender_flags, thread_grants
 from istota.mail.support import sender_claims_to_be_user
 from istota.notifications.keepers import is_kept
+from istota.outbound import evidence as outbound_evidence
 from istota.outbound import store as outbound_store
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
@@ -10642,7 +10643,10 @@ def run_cleanup_checks(config: Config) -> None:
                 ))
 
         # 4. Clean up old completed tasks
-        deleted_count = db.cleanup_old_tasks(conn, sched.task_retention_days)
+        deleted_count = db.cleanup_old_tasks(
+            conn, sched.task_retention_days,
+            traffic_retention_days=sched.traffic_retention_days,
+        )
         if deleted_count > 0:
             logger.info(f"Cleaned up {deleted_count} old task(s)")
         from istota.location.sharing import prune_unattached_cards
@@ -10728,6 +10732,11 @@ def run_cleanup_checks(config: Config) -> None:
             logger.info(f"Pruned {traffic_rows} outbound traffic row(s)")
     except Exception as e:
         logger.warning(f"Outbound traffic prune skipped: {e}")
+    # After the prune and step 4, which decide what is still kept.
+    try:
+        outbound_evidence.drop_unkept(config)
+    except Exception as e:
+        logger.warning("traffic_evidence_cleanup_failed: %s", type(e).__name__)
 
     # 4e. The two notification-inbox sweeps, in a transaction of their own and
     # for the same reason 4c is: the block above is one long write transaction,
@@ -12867,6 +12876,11 @@ def build_interval_gates(
 
         store.reconcile(config.db_path)
 
+    def _traffic_review(now: float) -> None:
+        from istota.outbound import review
+
+        review.run_due(config)
+
     def _operator_persona(now: float) -> None:
         from istota.prompts.persona import sync_operator_persona
 
@@ -13351,6 +13365,16 @@ def build_interval_gates(
             run=_closed_question_index,
             fixed_interval=60,
             background=True,
+        ),
+        # Hourly looks; `[traffic] review_every_days` decides. Background, since
+        # a review holds a model call for up to two minutes.
+        IntervalGate(
+            name="traffic-review",
+            run=_traffic_review,
+            fixed_interval=3600,
+            enabled=lambda c: c.traffic.review,
+            background=True,
+            on_error="Error reviewing the outbound traffic: %s",
         ),
         # The string catalog's translator (i18n-catalog spec). Background, since
         # a batch holds a model call for up to `[i18n] timeout_seconds`. A

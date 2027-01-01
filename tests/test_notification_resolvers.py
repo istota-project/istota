@@ -1528,6 +1528,50 @@ class TestNetworkRequest(_NetworkRequests):
             ("carol", "resolved", "system"), ("root", "resolved", "system")]
 
 
+class TestTrafficFinding(_NetworkRequests):
+    """Object-backed: one row for each admin, open while the finding is. Who is told and
+    when is `test_traffic_notifications.py`'s."""
+
+    @pytest.fixture
+    def finding_id(self, conn, config):
+        from istota.notifications.resolvers import traffic_finding
+        from istota.outbound import store as traffic
+        from istota.outbound.rules import Hit
+
+        raised = traffic.add_hit(
+            conn, "alice", 7, Hit("unasked_send", "shell", "canary.example", {"count": 2}), "t")
+        traffic_finding.tell(conn, config, "alice", [raised.finding_id])
+        return raised.finding_id
+
+    def test_registered(self):
+        from istota.push.preferences import notification_categories
+
+        assert "traffic_finding" in sources.all_resolvers()
+        assert "traffic_finding" not in sources.auto_resolve_sources()
+        assert {"id": "traffic_finding", "label": "Network access findings"} in notification_categories()
+
+    def test_the_bell_leads_to_the_page_and_answers_nothing(self, conn, config, finding_id):
+        [view], total = store.list_open(config, conn, "carol")
+        assert total == 1
+        assert (view.title, view.link) == ("Check what a task sent", "/admin/network")
+        assert view.body == "A task of Alice sent something that looks odd. Review it in Istota."
+        [review] = view.actions
+        assert (review.label, review.method, review.href) == ("Review", "LINK", "/admin/network")
+        assert view.dismissible is True
+        assert "canary" not in repr(view)
+
+    @pytest.mark.parametrize("gone", ["real", "expected", "deleted", "demoted"])
+    def test_a_row_nobody_closed_goes_on_read(self, conn, config, finding_id, gone):
+        if gone == "deleted":
+            conn.execute("DELETE FROM traffic_findings")
+        elif gone == "demoted":
+            config.admin_users = {"root"}
+        else:
+            conn.execute("UPDATE traffic_findings SET state = ?", (gone,))
+        assert store.list_open(config, conn, "carol") == ([], 0)
+        assert self._rows(conn, "traffic_finding")[0]["state"] == "stale"
+
+
 class TestNetworkRequestAnswer(_NetworkRequests):
     """Fire-and-forget: the user's own news, with the host and the note only in the view."""
 

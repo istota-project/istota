@@ -56,7 +56,8 @@ def unmeasured_window(since_iso, since_sql, until_sql, retention_days, now=None)
     Returns `(since_sql, since_iso, covered)`. The counter reads `tasks`, which
     `cleanup_old_tasks` empties after `task_retention_days`, while the usage
     table beside it keeps 180 days; a bound older than the retention floor is
-    raised to it (ISSUE-680). `covered` is False when the whole window ends
+    raised to it (ISSUE-680), which also leaves out the few older tasks that a
+    traffic finding keeps. `covered` is False when the whole window ends
     before the floor, where no retained task can answer and the count is
     unknown rather than zero.
     """

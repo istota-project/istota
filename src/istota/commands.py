@@ -3617,7 +3617,10 @@ async def cmd_export(ctx: CommandContext):
     # web chat, future ones — without reaching into a surface's message store.
     messages = db.turns_as_the_room_shows(
         conn, conversation_token,
-        db.get_conversation_history(conn, conversation_token, limit=_EXPORT_LIMIT),
+        db.get_conversation_history(
+            conn, conversation_token, limit=_EXPORT_LIMIT,
+            retention_days=config.scheduler.task_retention_days,
+        ),
         viewer=user_id,
     )
     format_md = fmt == "markdown"
@@ -3906,9 +3909,10 @@ async def _resolve_retry_target(ctx: CommandContext) -> "tuple[db.Task | None, s
         WHERE user_id = ? AND conversation_token = ?
           AND source_type IN ({placeholders})
           AND status IN ('failed', 'cancelled')
+          AND {db.within_retention_sql()}
         ORDER BY created_at DESC LIMIT 1
         """,
-        (user_id, room_token, *_RETRYABLE_SOURCE_TYPES),
+        (user_id, room_token, *_RETRYABLE_SOURCE_TYPES, config.scheduler.task_retention_days),
     ).fetchone()
     if row is None:
         return None, "No failed or cancelled task in this room to retry."

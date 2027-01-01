@@ -182,7 +182,11 @@ The senders keep their own transport, since a proxy for all of it would see a ho
 | `public_words.py` | Whether a text asks for something public, by the beginnings of words in the languages of `[i18n] languages` |
 | `url_checks.py` | The checks on URLs and typed text. They only count |
 | `rules.py` | The rules that turn rows into findings |
-| `store.py` | The two tables: write, close, prune |
+| `store.py` | Three tables, for rows, findings and reviews: write, close, open a problem again, prune |
+| `evidence.py` | The transcripts that findings keep: copy, size limits, delete |
+| `transcript.py` | Reading one of them, in both formats, and what another admin may see of it |
+| `trial.py` | Other limits for the rules, run over the stored rows and compared with the findings. `istota traffic try-limits` prints it |
+| `review.py` | The scheduled review by a model: what it reads, its figures, and what counts of its answer |
 | `report.py` | What the admin page reads, grouped in SQL |
 | `paths.py` | The paths, what each can count, and what is not covered. The page is drawn from it |
 | `lookups.py` | The audit hook that asks for skill commands |
@@ -210,6 +214,37 @@ Where each path asks:
 **Recording never decides.** With no socket, no answer within two seconds or an unreadable one, the client answers `client.ON_FAILURE`, which allows, and logs `outbound_checkpoint_unavailable` once for each process. A failure inside the checkpoint does the same and marks the path as incomplete for the task. A change that starts to refuse has to choose `ON_FAILURE` again for tasks with nobody present.
 
 The checkpoint keeps everything in memory and writes once, in `close()`, after the proxies have stopped. A daemon that is killed loses the rows of the attempts that were running. **No log line names a destination**, because a host name can carry data by itself.
+
+**Telling the admins.** `store.add_hit` returns what it raised: a new finding, or one closed as real that it opened again. `Checkpoint._find` hands those to `notifications/resolvers/traffic_finding.tell` in the same transaction, which writes the rows and leaves the pushes to the daemon, since `for_finished_task` also runs in the web process. An open finding with a `closed_at` is a problem that happened again; a manual reopen clears the field. Whatever closes or deletes a finding has to call `traffic_finding.close`, because the badge counts rows without asking a resolver. A notification that fails costs the notification alone.
+
+**Trying a limit.** The rules take their limits as a parameter, `rules.LIMITS` by default, so `trial.py` runs the real ones. It tries the rules in `TRIED_RULES` and names every other one in `rules.RULES` or in a stored finding. A new rule goes into `RULES`, and a new path needs nothing but its entry in `UNASKED_LIMITS`.
+
+**Keeping the transcript.** When a rule hit, `Checkpoint.close` calls `evidence.keep` after the transaction. By then the brain has returned, so its files are complete:
+
+- **native:** the session logs of the attempt, byte for byte.
+- **claude_code:** the CLI's JSONL files in the task's harness directory, opened through `sandbox.confined`. Only the lines of the conversation are copied, without image data. The CLI also writes lines about the account and its requests.
+
+`for_finished_task` has no attempt of its own, so it takes the newest one that left any. Where something is left out, the copy has a line of the type `traffic_evidence`, with the `event` `cut` or `unreadable` and the number of bytes. Each copy is a row in `traffic_evidence` and a file in `traffic-evidence/<user>/` beside the database. `store.kept_tasks` decides how long both stay. `evidence.drop_unkept` runs in every clean-up, and the callers that do not wait for it are the route that closes a finding as expected, the deletion of an incognito room and the removal of a user.
+
+**Reading the transcript.** `transcript.py` turns both formats into the same entries: model text, thinking, calls, results, summaries and notes. It starts at the first model turn, because what stands before it is the assembled prompt, with the user's memories and earlier messages of the room. `GET /admin/traffic/findings/{id}/transcript` gives the task's own `prompt` in its place. It answers the same 404 unless the finding lists the task, the task is still there, `groups.rooms.task_readable_by` lets the admin in and a copy can be opened. The admin task page asks the same function.
+
+`for_viewer` leaves out what belongs to the task's user alone when another admin reads: `!steer` notes, the text of a compaction summary, which can repeat the prompt, the arguments and result of a command that `agent.events.is_private_command` names, and all of the model's words where the task asked its user something. A transcript does not always say whether a command was private, because the session log cuts long arguments and a copy can have a gap. Such a call or result counts as private.
+
+A private command that runs in the background answers through `BashOutput`, which with no id also lists the commands of all jobs. From the first start of one, or a gap that can hide one, every `BashOutput` and `KillShell` is private. The exception is a `job_id` that an earlier start gave to a command that is not private. A file with the rest of a long output is private when a private result named it.
+
+**The review.** `review.run_due` is the body of the `traffic-review` gate, off by default (`[traffic] review`). It runs when the newest row of `traffic_reviews` is done and older than `review_every_days`, or failed and older than a day. While the primary brain is unavailable it waits. Its steps:
+
+1. **Read**, in one snapshot. The period starts where the last finished review ended, 30 days back at most. It ends `task_timeout_minutes` ago: a task's rows are written when it ends, with the times of its contacts, so the rows of a task that still runs belong to the next period.
+2. **Count.** Every figure comes from SQL before the model is asked. The figures name no user and no destination.
+3. **Store the review as failed.** `start_review` refuses when another one was started since, so two processes make one call. A process that dies leaves a row that holds the next try back for a day.
+4. **Ask** through `sleep_cycle._run_sleep_cycle_brain`, with no tools. The prompt has a JSON line for each user, path, destination and `named_by`, 1,000 at most, and up to 50 open or real findings with what the user asked for. Each value is on one line with undrawn characters spelled out, inside one kind of fence. `origin.asked_for` gives the user's own words. The review leaves them out where somebody else wrote the turn, for an incognito room, and where one of the admins could not open the task (`task_readable_by`), since a comment is for every admin.
+5. **Apply** the answer in one transaction. The two ops are `comment` and `finding`; an entry of any other shape is dropped and counted. An id counts if it was shown and still means the same row or finding.
+
+A new finding goes through `store.add_hit` with the rule `review`, one for each user, with numbers summed in SQL. The text goes into the review's comments. Lines that all have a live finding of a rule get a comment there and open nothing, and so nothing in an answer changes a finding of another rule. A destination that an admin marked as expected is not raised again, except `public` and `unnamed`.
+
+**A path that has stopped** is found by code, also when the call fails: rows on 5 of the 14 days before the period, none in it, and at least half as many tasks as in the time before. It stays in `figures.stopped` until the path records again, and an `incomplete` mark is no record. `traffic_finding.tell_review` and `close_review` handle its notification, and the one for a failed review.
+
+**On the page**, the figures and the model's words stand apart. `GET /admin/traffic` gives `reviews` with the figures and only the number of comments, and each finding its newest comment, which the page labels as the model's.
 
 `tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. `TestTheSharingGuard` there does the same for shares: every use of a function that gives something to others, every module that holds a share or Talk address, every verb of the `nextcloud` and `shares` skills, every skill with commands, every WordPress verb that passes `public=`, and the pinned version of `gws`. When `GWS_VERSION` moves, read the new version's commands again before you move `CHECKED_WITH`. The guard does not see a new verb in any other skill, a skill plugin, or what the model does with `curl`. A policy that refuses is tested on every path, though nothing refuses yet.
 

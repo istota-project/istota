@@ -63,6 +63,15 @@ def task_delivery_refused(conn: sqlite3.Connection, task: db.Task) -> bool:
     return not db.group_room_admits(conn, task.conversation_token, task.user_id)
 
 
+def task_readable_by(conn: sqlite3.Connection, task: db.Task, username: str | None) -> bool:
+    """Whether a route may still show this task: its group-owned room delivers it, and
+    lets ``username`` in where given. An admin is no group member by being one
+    (ISSUE-811). Everything else about who may read it is the route's to ask."""
+    if task_delivery_refused(conn, task):
+        return False
+    return username is None or db.group_room_admits(conn, task.conversation_token, username)
+
+
 #: The task states a removal or an archive stops. A park is answered nowhere
 #: once its asker is out of the room, so it goes with the queued ones.
 _STOPPABLE = ("pending", "locked", "running", "pending_confirmation")
