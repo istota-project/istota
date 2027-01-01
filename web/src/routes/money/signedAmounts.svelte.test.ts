@@ -12,7 +12,7 @@ vi.mock('$lib/money/api', async (original) => ({
 
 import { getAccounts, getInvoiceDetails, getInvoices, getPortfolioSummary } from '$lib/money/api';
 import { selectedLedger } from '$lib/money/stores/ledger';
-import { selectedReportYear } from '$lib/money/stores/transactions';
+import { selectedYear } from '$lib/money/stores/transactions';
 import BalanceSheetPage from './reports/balance-sheet/+page.svelte';
 import IncomeStatementPage from './reports/income-statement/+page.svelte';
 import PortfolioOverviewPage from './portfolio/overview/+page.svelte';
@@ -26,7 +26,7 @@ function amount(text: string): HTMLElement {
 beforeEach(() => {
   vi.clearAllMocks();
   selectedLedger.set('');
-  selectedReportYear.set(2026);
+  selectedYear.set(2026);
 });
 afterEach(cleanup);
 

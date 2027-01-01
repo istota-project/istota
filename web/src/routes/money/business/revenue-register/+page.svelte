@@ -17,14 +17,18 @@
   import { exemptLimitSummary, exemptLimitWarning } from '$lib/money/exemptLimit';
 
   const thisYear = new Date().getFullYear();
-  const yearOptions = Array.from({ length: 5 }, (_, i) => {
-    const year = String(thisYear - i);
-    return { value: year, label: year };
-  });
+  const yearOptions = [
+    { value: '', label: 'All' },
+    ...Array.from({ length: 5 }, (_, i) => {
+      const year = String(thisYear - i);
+      return { value: year, label: year };
+    }),
+  ];
 
   let entities: EntityRow[] = $state([]);
   let entity = $state('');
-  let year = $state(String(thisYear));
+  /** '' for all years. */
+  let year = $state('');
   let register = $state<RevenueRegisterResponse | null>(null);
   let loading = $state(true);
   let error = $state('');
@@ -47,7 +51,7 @@
         register = null;
         return;
       }
-      const answer = await getRevenueRegister(entity, Number(year));
+      const answer = await getRevenueRegister(entity, Number(year) || undefined);
       if (!isCurrent()) return;
       register = answer;
     } catch (e) {
@@ -126,7 +130,7 @@
           {#if entity}
             <Button
               variant="secondary"
-              href={revenueRegisterCsvUrl(entity, Number(year))}
+              href={revenueRegisterCsvUrl(entity, Number(year) || undefined)}
               download=""
               reload
             >
@@ -157,7 +161,7 @@
           >No entity has a Polish jurisdiction. Set one on an entity in Settings → Invoicing.</EmptyState
         >
       {:else}
-        <EmptyState>No revenue recorded for {year}.</EmptyState>
+        <EmptyState>No revenue recorded{year ? ` for ${year}` : ''}.</EmptyState>
       {/if}
     {/snippet}
     <div class="record-list">

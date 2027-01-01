@@ -14,6 +14,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -107,9 +108,11 @@ def split_by_rate(snapshot: dict, amount_pln: Decimal) -> dict[str, Decimal]:
 
 
 def register_for(
-    conn, config, entity: str, year: int, *, fetch: bool = True, nbp: bool = True,
+    conn, config, entity: str, year: int | None, *, fetch: bool = True, nbp: bool = True,
 ) -> list[RegisterRow]:
     """The register rows of ``entity``'s revenue in ``year``, in order of revenue date.
+
+    ``None`` is every year, each numbered from 1 as its own register is.
 
     Rows come from the entity's invoices that are not voided and carry a
     ``PL`` snapshot; a row's year is its revenue date's. ``conn`` is the
@@ -130,14 +133,16 @@ def register_for(
             continue
         paid = date.fromisoformat(row["paid_date"]) if row["paid_date"] else None
         when = revenue_date(snapshot, paid)
-        if when.year != year:
+        if year is not None and when.year != year:
             continue
         client = (snapshot.get("buyer") or {}).get("name") or _client_name(config, row["client"])
         pending.append((when, date.fromisoformat(row["issue_date"]), row["number"], client, snapshot))
     pending.sort(key=lambda item: (item[0], item[1], item[2]))
 
     rows: list[RegisterRow] = []
-    for lp, (when, issued, number, client, snapshot) in enumerate(pending, start=1):
+    numbered: Counter[int] = Counter()
+    for when, issued, number, client, snapshot in pending:
+        numbered[when.year] += 1
         currency = snapshot["currency"]
         # A VAT payer's revenue excludes the VAT due; for anyone else the two are equal.
         amount = Decimal(snapshot["net_total"])
@@ -165,7 +170,7 @@ def register_for(
         if any(not line.get("ryczalt_rate") for line in snapshot.get("lines", [])):
             notes.insert(0, MISSING_RYCZALT_NOTE)
         rows.append(RegisterRow(
-            lp=lp, revenue_date=when, entry_date=issued, document=number, client=client,
+            lp=numbered[when.year], revenue_date=when, entry_date=issued, document=number, client=client,
             currency=currency, amount=amount, rate=rate, amount_pln=amount_pln,
             by_rate=by_rate, note="; ".join(notes),
         ))
@@ -219,9 +224,13 @@ def register_entity(config, entity: str):
 
 
 def register_view(
-    conn, config, entity: str, year: int, *, fetch: bool = True, nbp: bool = True,
+    conn, config, entity: str, year: int | None, *, limit_year: int | None = None,
+    fetch: bool = True, nbp: bool = True,
 ) -> dict:
     """The register as the CLI, the skill and the route answer it.
+
+    The exemption limit belongs to one year: ``limit_year`` names it when
+    ``year`` is ``None`` for every year, and with neither there is no status.
 
     Raises ``KeyError`` for an entity the config does not hold and
     ``ValueError`` for one whose jurisdiction is not ``PL``.
@@ -230,7 +239,8 @@ def register_view(
 
     company = register_entity(config, entity)
     rows = register_for(conn, config, entity, year, fetch=fetch, nbp=nbp)
-    status = exempt_limit_status(conn, company, year)
+    limit_year = year if year is not None else limit_year
+    status = exempt_limit_status(conn, company, limit_year) if limit_year is not None else None
     return {
         "entity": entity,
         "entity_name": company.name,

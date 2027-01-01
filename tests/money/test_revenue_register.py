@@ -295,6 +295,19 @@ class TestRegister:
         rows = register.register_for(conn, _config(), "jdg", 2027, fetch=False)
         assert [(r.lp, r.document) for r in rows] == [(1, "FV/1/2027"), (2, "FV/2/2027")]
 
+    def test_every_year_is_listed_and_numbered_on_its_own(self, conn):
+        _invoice(conn, "FV/1/2027", _snapshot(sale_date="2027-04-10", issue="2027-04-10"))
+        _invoice(conn, "FV/1/2026", _snapshot(sale_date="2026-04-10", issue="2026-04-10"))
+        _invoice(conn, "FV/2/2026", _snapshot(sale_date="2026-05-10", issue="2026-05-10"))
+
+        view = register.register_view(conn, _config(), "jdg", None, limit_year=2027, fetch=False)
+
+        assert [(r["lp"], r["document"]) for r in view["rows"]] == [
+            (1, "FV/1/2026"), (2, "FV/2/2026"), (1, "FV/1/2027"),
+        ]
+        assert view["year"] is None
+        assert view["exempt_limit"]["year"] == 2027
+
 
 class TestCsv:
     def test_the_header_is_jpk_ewp_order(self, conn):

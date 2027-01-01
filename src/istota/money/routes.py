@@ -1802,7 +1802,8 @@ async def api_revenue_register(
 
     The same reading as ``istota money revenue-register``
     (``core/revenue_register.register_view``), except that it reads stored
-    NBP rates only, where the CLI fetches a missing one. 404 for an unknown
+    NBP rates only, where the CLI fetches a missing one, and that no ``year``
+    is every year, with the exemption limit of the current one. 404 for an unknown
     entity, 400 for one without the ``PL`` jurisdiction.
     """
     from istota.money import db
@@ -1826,7 +1827,7 @@ async def api_revenue_register(
         return _error("unknown entity", 404)
     except ValueError as exc:
         return _error(str(exc), 400)
-    year = year or _resolve_today(request, user["username"]).year
+    this_year = _resolve_today(request, user["username"]).year
 
     nbp = "NBP" in user_ctx.fx_sources
 
@@ -1836,7 +1837,9 @@ async def api_revenue_register(
                 return register.register_csv(
                     register.register_for(conn, config, entity, year, fetch=False, nbp=nbp),
                 )
-            return register.register_view(conn, config, entity, year, fetch=False, nbp=nbp)
+            return register.register_view(
+                conn, config, entity, year, limit_year=this_year, fetch=False, nbp=nbp,
+            )
 
     result = await asyncio.to_thread(read)
     if format == "csv":
@@ -1844,7 +1847,7 @@ async def api_revenue_register(
             result, media_type="text/csv; charset=utf-8",
             headers={
                 "Content-Disposition":
-                    f'attachment; filename="revenue-register-{entity}-{year}.csv"',
+                    f'attachment; filename="revenue-register-{entity}-{year or "all"}.csv"',
                 "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff",
             },

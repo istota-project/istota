@@ -197,7 +197,7 @@ From 80% there is a warning in the preview and a notice in the bell. Over 100%, 
 
 ### The revenue register
 
-Business > Revenue register lists the revenue of a year for the flat-rate tax (ryczałt). It is made from the invoices that are not voided.
+Business > Revenue register lists the revenue for the flat-rate tax (ryczałt), of all years or of the one you select. It is made from the invoices that are not voided. Each year is numbered from 1. With all years, the VAT exemption above the list is that of the current year.
 
 - The date is the earliest of the end of the sale, the issue date and the payment.
 - Another currency is converted at the NBP's rate of the last working day before that date.

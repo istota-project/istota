@@ -18550,16 +18550,28 @@ const handlers: MockHandler[] = [
         ['Expenses:Travel', 760],
       ];
       const results = [];
-      for (let month = 1; month <= 12; month++) {
+      const years = params.get('year') ? [year] : [year - 2, year - 1, year];
+      for (let index = 0; index < years.length * 12; index++) {
+        const month = (index % 12) + 1;
         // Deterministic wobble — a mock that changes on every reload makes a
         // chart impossible to eyeball against itself.
         const wobble = 1 + (((month * 37) % 23) - 11) / 100;
         for (const [account, base] of accounts) {
           const amount = (base * wobble).toFixed(2);
-          results.push({ year, month, account, 'sum(position)': `${amount} USD` });
+          results.push({
+            year: years[Math.floor(index / 12)],
+            month,
+            account,
+            'sum(position)': `${amount} USD`,
+          });
         }
       }
-      const answer = { status: 'ok', report_type: reportType, year, operating_currency: 'USD' };
+      const answer = {
+        status: 'ok',
+        report_type: reportType,
+        year: params.get('year') ? year : null,
+        operating_currency: 'USD',
+      };
       if (params.get('ledger') !== 'business') {
         return { ...answer, row_count: results.length, results };
       }
@@ -19790,13 +19802,13 @@ const handlers: MockHandler[] = [
             error: `${key} has no Polish jurisdiction, so it keeps no revenue register`,
           };
         }
-        const year = Number(q.get('year')) || new Date().getFullYear();
+        const year = Number(q.get('year')) || null;
         const register = mockRevenueRegister(found, year);
         if (q.get('format') === 'csv') {
           return {
             __raw: mockRevenueRegisterCsv(register.rows),
             __contentType: 'text/csv; charset=utf-8',
-            __disposition: `attachment; filename="revenue-register-${key}-${year}.csv"`,
+            __disposition: `attachment; filename="revenue-register-${key}-${year ?? 'all'}.csv"`,
           };
         }
         return { status: 'ok', ...register };
@@ -30160,8 +30172,37 @@ export function mockApi(): Plugin {
 // exemption limit near 80%. Names are fabricated.
 function mockRevenueRegister(
   entity: { key: string; name: string; business_start?: string },
-  year: number,
+  onlyYear: number | null,
 ) {
+  const thisYear = new Date().getFullYear();
+  const years = onlyYear ? [onlyYear] : [thisYear - 1, thisYear];
+  const rows = years.flatMap(mockRevenueRegisterRows);
+  const byRate: Record<string, number> = {};
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row.by_rate)) {
+      byRate[key] = (byRate[key] ?? 0) + Number(value);
+    }
+  }
+  const order = ['17', '15', '14', '12.5', '12', '10', '8.5', '5.5', '3', '?'];
+  const total = Object.values(byRate).reduce((s, v) => s + v, 0);
+  return {
+    entity: entity.key,
+    entity_name: entity.name,
+    year: onlyYear,
+    rates: order.slice(0, -1),
+    rows,
+    totals: {
+      by_rate: Object.fromEntries(
+        order.filter((k) => k in byRate).map((k) => [k, byRate[k].toFixed(2)]),
+      ),
+      total: total.toFixed(2),
+      unconverted: 0,
+    },
+    exempt_limit: mockExemptLimit(entity, onlyYear ?? thisYear, 0),
+  };
+}
+
+function mockRevenueRegisterRows(year: number) {
   const usdRate = {
     source: 'NBP',
     base: 'USD',
@@ -30228,29 +30269,7 @@ function mockRevenueRegister(
       flagged: false,
     },
   ];
-  const byRate: Record<string, number> = {};
-  for (const row of rows) {
-    for (const [key, value] of Object.entries(row.by_rate)) {
-      byRate[key] = (byRate[key] ?? 0) + Number(value);
-    }
-  }
-  const order = ['17', '15', '14', '12.5', '12', '10', '8.5', '5.5', '3', '?'];
-  const total = Object.values(byRate).reduce((s, v) => s + v, 0);
-  return {
-    entity: entity.key,
-    entity_name: entity.name,
-    year,
-    rates: order.slice(0, -1),
-    rows,
-    totals: {
-      by_rate: Object.fromEntries(
-        order.filter((k) => k in byRate).map((k) => [k, byRate[k].toFixed(2)]),
-      ),
-      total: total.toFixed(2),
-      unconverted: 0,
-    },
-    exempt_limit: mockExemptLimit(entity, year, 0),
-  };
+  return rows;
 }
 
 // The VAT exemption limit with 80.4% used, pro rata by days in the year
