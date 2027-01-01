@@ -15308,7 +15308,7 @@ const MOCK_TRAFFIC_NOT_COVERED = [
   [
     'own_connections',
     'Google Workspace and stock prices',
-    'The program and the library these skill commands use (gws and curl_cffi) connect on their own, without telling the command. So does any other program a skill command starts. Whom a Drive, Calendar or Chat command shares with is under Shares, but not a Chat space whose settings open it to an organisation, nor a change to a message that was already sent.',
+    'These programs connect on their own: gws, curl_cffi and any other that a skill command starts. Whom a Drive, Calendar or Chat command shares with is under Shares, except a Chat space opened by its settings and an edited Chat message.',
   ],
   [
     'answers',
