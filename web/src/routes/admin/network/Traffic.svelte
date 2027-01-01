@@ -3,6 +3,7 @@
   import {
     AuthError,
     getAdminTraffic,
+    getAdminTrafficRows,
     type Traffic,
     type TrafficFilters,
     type TrafficFinding,
@@ -40,6 +41,9 @@
   import TrafficRows from './TrafficRows.svelte';
 
   const identity = getCurrentUser();
+  const PAGE = 50;
+  /** The most rows that the server gives at once. */
+  const MOST = 500;
 
   let filters = $state<TrafficFilters>({ ...DEFAULT_FILTERS });
   /** What is on screen, with the filters it was read for. */
@@ -48,6 +52,8 @@
   let loadError = $state('');
   /** The last read failed, so the rows on screen are not to come back while it is retried. */
   let failed = $state(false);
+  let loadingMore = $state(false);
+  let moreError = $state('');
 
   const loads = latest();
 
@@ -61,13 +67,16 @@
   async function load() {
     const current = loads.next();
     const asked = $state.snapshot(filters);
+    // Reading again keeps the pages that are on screen.
+    const limit = shown && matches ? Math.min(Math.max(shown.view.rows.length, PAGE), MOST) : PAGE;
     loading = true;
     loadError = '';
     try {
-      const view = await getAdminTraffic(asked);
+      const view = await getAdminTraffic(asked, limit);
       if (!current()) return;
       shown = { view, filters: asked };
       failed = false;
+      moreError = '';
     } catch (e) {
       if (!current()) return;
       if (e instanceof AuthError) identity.expireSession();
@@ -77,6 +86,33 @@
       }
     } finally {
       if (current()) loading = false;
+    }
+  }
+
+  async function loadMore() {
+    // Nothing is in flight that the request below could supersede.
+    if (!shown || shown.view.next === null || loading || loadingMore) return;
+    const { view, filters: asked } = shown;
+    const current = loads.next();
+    loadingMore = true;
+    moreError = '';
+    try {
+      const page = await getAdminTrafficRows(asked, {
+        offset: view.next!,
+        limit: PAGE,
+        upto: view.upto,
+      });
+      if (!current()) return;
+      // A row that changed meanwhile can come twice, and the table needs each once.
+      const known = new Set(view.rows.map((row) => row.id));
+      view.rows = [...view.rows, ...page.rows.filter((row) => !known.has(row.id))];
+      view.next = page.next;
+    } catch (e) {
+      if (!current()) return;
+      if (e instanceof AuthError) identity.expireSession();
+      else moreError = 'Could not load more.';
+    } finally {
+      loadingMore = false;
     }
   }
 
@@ -94,7 +130,7 @@
     void load();
   }
 
-  /** What narrows the rows. The grouping and the period only arrange them. */
+  /** What narrows the rows. The grouping, the order and the period only arrange them. */
   const NARROWING = { user: '', path: '', named_by: '' } satisfies Partial<TrafficFilters>;
   const narrowed = $derived(!!(filters.user || filters.path || filters.named_by));
 
@@ -112,6 +148,13 @@
   const GROUPS = [
     { value: 'destination', label: 'By destination' },
     { value: 'task', label: 'By task' },
+  ];
+  const SORTS = [
+    { value: 'last', label: 'Newest first' },
+    { value: 'flagged', label: 'Most flagged' },
+    { value: 'count', label: 'Most contacts' },
+    { value: 'sent', label: 'Most sent' },
+    { value: 'received', label: 'Most received' },
   ];
   const PERIODS = [
     { value: '1', label: 'Last day' },
@@ -269,6 +312,13 @@
           onValueChange={(group) => filter({ group: group as TrafficFilters['group'] })}
         />
         <Select
+          value={filters.sort}
+          options={SORTS}
+          ariaLabel="Sort"
+          minChars={13}
+          onValueChange={(sort) => filter({ sort: sort as TrafficFilters['sort'] })}
+        />
+        <Select
           value={filters.days}
           options={PERIODS}
           ariaLabel="Period"
@@ -309,13 +359,20 @@
         hasData={matches || (loading && !failed)}
         onRetry={load}
       >
-        <TrafficRows
-          rows={view.rows}
-          group={shown.filters.group}
-          truncated={view.truncated}
-          paths={view.paths}
-          fresh={!view.users.length}
-        />
+        <!-- Another filter is another list: its pane starts at the top, with nothing open. -->
+        {#key JSON.stringify(shown.filters)}
+          <TrafficRows
+            rows={view.rows}
+            total={view.total}
+            group={shown.filters.group}
+            paths={view.paths}
+            fresh={!view.users.length}
+            hasMore={view.next !== null}
+            loadingMore={loadingMore || loading}
+            {moreError}
+            onmore={loadMore}
+          />
+        {/key}
 
         {@const checked = checkedIn(view.url_checks)}
         <Card title="URL checks">
@@ -451,12 +508,12 @@
     gap: var(--space-1) var(--space-2);
   }
   @media (max-width: 640px) {
-    /* Two to a line and all of one width; the fifth has a line of its own. */
+    /* Two to a line and all of one width; the button has a line of its own. */
     .filters {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .filters > :global(:nth-child(n + 5)) {
+    .filters > :global(:nth-child(n + 7)) {
       grid-column: 1 / -1;
     }
     .check {

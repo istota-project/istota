@@ -14880,7 +14880,7 @@ function mockChatNetworkRoutes(url: string, method: string, body: any): unknown 
 /**
  * Admin > Network access, Traffic. `VITE_MOCK_TRAFFIC` picks another state: `empty` for a
  * fresh install, `fail` for a section that does not load, `fail-filters` for one that
- * loads and then fails on every change of a filter, `truncated` for more rows than fit,
+ * loads and then fails on every change of a filter, `many` for more rows than a page,
  * `quiet` for an install that notifies nobody of a finding, `full` for no room for another
  * transcript. The model review has a report for each state in its list, and
  * `review-stopped`, `review-failed`, `review-running`, `review-none` (on, with no report yet)
@@ -15157,7 +15157,7 @@ const mockTrafficRows: MockTrafficRow[] =
               ),
             ]
           : []),
-        ...(MOCK_TRAFFIC === 'truncated'
+        ...(MOCK_TRAFFIC === 'many'
           ? Array.from({ length: 620 }, (_, n) =>
               mockTrafficRow(
                 [9000 + Math.floor(n / 20), n % 2 ? 'dave' : 'carol', 'talk'],
@@ -15696,6 +15696,22 @@ function mockAdminTraffic(query: URLSearchParams) {
       };
     })
     .sort(newest);
+  const sorted = {
+    flagged: 'would_stop',
+    count: 'count',
+    sent: 'bytes_sent',
+    received: 'bytes_received',
+  } as const;
+  const by = sorted[query.get('sort') as keyof typeof sorted];
+  if (by) rows.sort((a, b) => (b[by] ?? -1) - (a[by] ?? -1));
+  const offset = Number(query.get('offset') ?? 0);
+  const end = offset + Number(query.get('limit') ?? 50);
+  const page = {
+    rows: rows.slice(offset, end),
+    total: rows.length,
+    next: end < rows.length ? end : null,
+    upto: mockTrafficId,
+  };
   const fetches = found.filter((row) => ['web_fetch', 'browser'].includes(row.path));
   const order = ['open', 'real', 'expected'];
   return {
@@ -15710,8 +15726,7 @@ function mockAdminTraffic(query: URLSearchParams) {
     users: [...new Set([...mockTrafficRows, ...mockTrafficFindings].map((row) => row.user_id))]
       .sort()
       .map(mockNetworkPerson),
-    rows: rows.slice(0, 500),
-    truncated: rows.length > 500,
+    ...page,
     url_checks: {
       count: sum(fetches, 'count'),
       composed: sum(fetches, 'composed'),
@@ -16036,10 +16051,15 @@ function mockAdminTrafficRoutes(url: string, method: string, body: any): unknown
       query.has('path') ||
       query.has('named_by') ||
       query.get('days') !== '7' ||
-      query.get('group') !== 'destination';
+      query.get('group') !== 'destination' ||
+      query.get('sort') !== 'last';
     return MOCK_TRAFFIC === 'fail' || (MOCK_TRAFFIC === 'fail-filters' && filtered)
       ? { __status: 500, error: 'error', detail: 'Something went wrong. Try again.' }
       : mockAdminTraffic(query);
+  }
+  if (path === `${root}/rows` && method === 'GET') {
+    const { rows, total, next, upto } = mockAdminTraffic(new URLSearchParams(search));
+    return { rows, total, next, upto };
   }
   const read = path.match(/^\/istota\/api\/admin\/traffic\/findings\/(\d+)\/transcript$/);
   if (read && method === 'GET')

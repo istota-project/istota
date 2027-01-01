@@ -1,9 +1,8 @@
 """What Admin > Network access shows of the record, for one set of filters.
 
-Rows are put together in SQL, by destination or by task, and at most `MAX_ROWS` groups
-come back. Where that cuts something, groups with a failed check or somebody else's key
-stay, since they are what the page is read for. The coverage ignores the filters: it
-says what is recorded at all.
+Rows are put together in SQL, by destination or by task, and read a page at a time. They
+are sorted here over all of them, since the page that has some cannot. The coverage
+ignores the filters: it says what is recorded at all.
 """
 
 from __future__ import annotations
@@ -27,6 +26,18 @@ GROUPS = (DESTINATION, TASK)
 UNKNOWN = "unknown"
 NAMED_BY = (USER, CONTENT, MODEL, UNKNOWN)
 
+#: How the groups can be sorted, each the largest first. Ties are the newest first.
+SORTS = {
+    "last": "MAX(last_seen)",
+    "flagged": "SUM(would_stop)",
+    "count": "SUM(count)",
+    "sent": "SUM(bytes_sent)",
+    "received": "SUM(bytes_received)",
+}
+NEWEST = "last"
+
+#: The groups of a page, and the most that one answer holds.
+PAGE_ROWS = 50
 MAX_ROWS = 500
 #: The newest rows behind a group.
 MAX_ENTRIES = 10
@@ -34,7 +45,7 @@ MAX_INCOMPLETE = 50
 
 _WHERE = """
     last_seen >= :since AND (:user = '' OR user_id = :user) AND (:path = '' OR path = :path)
-    AND (:named_by = '' OR COALESCE(named_by, 'unknown') = :named_by)
+    AND (:named_by = '' OR COALESCE(named_by, 'unknown') = :named_by) AND id <= :upto
 """
 _KEYS = {DESTINATION: "json_array(destination, note)", TASK: "json_array(task_id)"}
 #: What names a group. A task's rows share its source and job, but for mail that left once
@@ -55,25 +66,52 @@ class Filters:
     path: str = ""
     named_by: str = ""
     group: str = DESTINATION
+    sort: str = NEWEST
 
 
-def read(conn: sqlite3.Connection, filters: Filters, *, retention_days: int) -> dict[str, Any]:
-    """The page's rows, counts and coverage. Users are ids, for the caller to name."""
-    values = {**asdict(filters), "since": db.iso_utc_days_ago(filters.days)}
-    rows, truncated = _rows(conn, filters, values, retention_days)
+@dataclass(frozen=True)
+class Page:
+    """Some of the groups. ``upto`` is the newest row that the first page knew of, so that
+    what tasks send meanwhile does not move the groups between pages."""
+
+    offset: int = 0
+    limit: int = PAGE_ROWS
+    upto: int | None = None
+
+
+def read(
+    conn: sqlite3.Connection, filters: Filters, *, retention_days: int, limit: int = PAGE_ROWS,
+) -> dict[str, Any]:
+    """The page's first rows, its counts and coverage. Users are ids, for the caller to name."""
+    values = _values(conn, filters, None)
     return {
-        "rows": rows, "truncated": truncated, "url_checks": _url_checks(conn, values),
-        "paths": _coverage(conn), "users": _users(conn),
+        **_rows(conn, filters, Page(limit=limit), values, retention_days),
+        "url_checks": _url_checks(conn, values), "paths": _coverage(conn), "users": _users(conn),
     }
 
 
+def read_rows(
+    conn: sqlite3.Connection, filters: Filters, page: Page, *, retention_days: int,
+) -> dict[str, Any]:
+    """One more page of the rows, and nothing else."""
+    return _rows(conn, filters, page, _values(conn, filters, page.upto), retention_days)
+
+
+def _values(conn: sqlite3.Connection, filters: Filters, upto: int | None) -> dict[str, Any]:
+    if upto is None:
+        [upto] = conn.execute("SELECT COALESCE(MAX(id), 0) FROM task_traffic").fetchone()
+    return {**asdict(filters), "since": db.iso_utc_days_ago(filters.days), "upto": upto}
+
+
 def _rows(
-    conn: sqlite3.Connection, filters: Filters, values: dict[str, Any], retention_days: int,
-) -> tuple[list[dict[str, Any]], bool]:
+    conn: sqlite3.Connection, filters: Filters, page: Page, values: dict[str, Any],
+    retention_days: int,
+) -> dict[str, Any]:
+    """``rows``, how many there are in ``total``, and the offset of the ``next`` page."""
     key, names = _KEYS[filters.group], _NAMES[filters.group]
-    found = _dicts(conn.execute(
+    rows = _dicts(conn.execute(
         f"""
-        SELECT {key} AS key, MIN(id) AS id, {names},
+        SELECT {key} AS key, MIN(id) AS id, {names}, COUNT(*) OVER () AS total,
             COUNT(DISTINCT task_id) AS tasks,
             COUNT(DISTINCT CASE WHEN note IS NULL THEN destination END) AS destinations,
             json_group_array(DISTINCT user_id) AS users,
@@ -87,25 +125,28 @@ def _rows(
             COUNT(*) AS entries_total,
             MIN(first_seen) AS first_seen, MAX(last_seen) AS last_seen
         FROM task_traffic WHERE {_WHERE} GROUP BY key
-        ORDER BY SUM(would_stop) + SUM(other_keys) > 0 DESC, MAX(last_seen) DESC, MIN(id) DESC
-        LIMIT {MAX_ROWS + 1}
-        """, values,
+        ORDER BY {SORTS[filters.sort]} DESC, MAX(last_seen) DESC, MIN(id) DESC
+        LIMIT :limit OFFSET :offset
+        """, {**values, "limit": page.limit, "offset": page.offset},
     ))
-    truncated = len(found) > MAX_ROWS
-    rows = sorted(found[:MAX_ROWS], key=lambda row: (row["last_seen"], row["id"]), reverse=True)
+    total = rows[0]["total"] if rows else 0
     values = {**values, "keys": json.dumps([row["key"] for row in rows])}
     entries = _entries(conn, key, values)
     checks = _checks_of(conn, key, values)
     new = _new(conn, rows, values, retention_days) if filters.group == DESTINATION else set()
     for row in rows:
         group = row.pop("key")
+        del row["total"]
         for name in ("users", "paths", "named_by", "notes"):
             row[name] = sorted(value for value in json.loads(row[name]) if value is not None)
         row["entries"] = entries.get(group, [])
         row["checks"] = checks.get(group, {})
         if filters.group == DESTINATION:
             row["new"] = row["note"] is None and row["destination"] in new
-    return rows, truncated
+    end = page.offset + len(rows)
+    return {
+        "rows": rows, "total": total, "next": end if end < total else None, "upto": values["upto"],
+    }
 
 
 def _entries(

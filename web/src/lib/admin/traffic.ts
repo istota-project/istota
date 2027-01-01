@@ -19,6 +19,7 @@ export const DEFAULT_FILTERS: TrafficFilters = {
   path: '',
   named_by: '',
   group: 'destination',
+  sort: 'last',
 };
 
 /** To the minute: the seconds of a finding or a task say nothing, and made the line wrap. */

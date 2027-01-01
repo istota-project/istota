@@ -67,7 +67,7 @@ A message in a room, a question to another user and a push to an ntfy topic have
 A password or a token is small, and stays below the limits of the rules, so nobody is notified of it. Look for it in the table from time to time:
 
 1. Set the period, and choose "Named by what it read" or "Named by the model".
-2. Sort by Flagged. The number is how many addresses failed a check.
+2. Choose "Most flagged". The number under Flagged is how many addresses failed a check.
 3. Click a row to open it. It lists the tasks, and names the checks that failed and what kind of outside content each had read before.
 
 Shares have no Flagged number. For them, set Path to Shares: one that is public, or whose name you do not know, in a task that had read a mail or a web page before, is worth a look.
@@ -117,7 +117,7 @@ Istota can hold a web address that fails a check. It then asks the user before i
 
 1. In Admin > Network access, set the period to 30 days, or to 7 days while the release is younger than that. Wait until the period you choose has passed since that day.
 2. Look at URL checks. "By the model" is how many addresses the model put together, and "Flagged" how many addresses failed a check. Divide Flagged by the number of users and by the days. That is about how many questions or refusals each user would get in a day.
-3. In the table above it, sort by Flagged and open the first rows. Was the site wanted? If most of them were, holding will ask about many harmless addresses. Then leave it off for now, or have a model clear some of them, as below.
+3. In the table above it, choose "Most flagged" and open the first rows. Was the site wanted? If most of them were, holding will ask about many harmless addresses. Then leave it off for now, or have a model clear some of them, as below.
 4. Set `url_checks` to `hold` under `[security.outbound]`, [in Admin > Configuration](change-configuration-from-the-web.md#make-a-change), which restarts Istota. Or add it to `config.toml` and [restart the stack](manage-the-stack.md#change-a-setting):
 
    ```toml
