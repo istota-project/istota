@@ -48,6 +48,7 @@ from ..credentials.forge_accounts import (
 )
 from ..lib.timezones import is_valid_timezone
 from ..lib.workspace_marker import mount_env
+from ..outbound import url_policy
 from ..outbound.checkpoint import Checkpoint
 from ..outbound.client import SOCKET_VAR
 from .claude_runtime_env import without_claude_runtime_env
@@ -507,7 +508,10 @@ def build_task_runtime(
     checkpoint = None
     checkpoint_sock = Path(tempfile.gettempdir()) / f"istota-out-{os.getpid()}-{task.id}.sock"
     if record_traffic:
-        checkpoint = Checkpoint(config, task, socket_path=checkpoint_sock)
+        checkpoint = Checkpoint(
+            config, task, socket_path=checkpoint_sock,
+            policy=url_policy.for_task(config, task, limited=egress_hosts is not None),
+        )
 
     # Credential isolation via skill proxy: strip secrets from Claude's env
     # and run skill CLIs through a Unix socket proxy that injects them.

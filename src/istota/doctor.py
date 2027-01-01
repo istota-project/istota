@@ -996,6 +996,7 @@ _INTERNAL_MODEL_FIELDS = (
     ("[developer.review] model", ("developer", "review", "model")),
     ("[money] classifier_model", ("money", "classifier_model")),
     ("[scheduler] confirmation_model", ("scheduler", "confirmation_model")),
+    ("[security.outbound] url_classifier_model", ("security", "outbound", "url_classifier_model")),
 )
 _SHOWN_MODEL_CHARS = 80
 

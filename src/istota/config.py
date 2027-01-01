@@ -2353,6 +2353,18 @@ class CredentialBrokerConfig:
         return self.enabled and self.enforce_reveal
 
 
+URL_CHECK_MODES = ("record", "hold")
+
+
+@dataclass
+class OutboundConfig:
+    """What happens to a web address that a task put together and that fails a check."""
+    url_checks: str = "record"  # "hold" refuses it. A typo reads as "hold".
+    url_classifier: bool = False  # a small model may clear one, never a coded private value
+    url_classifier_model: str = "classifier"
+    url_classifier_timeout_seconds: float = 15.0  # the CLI takes some seconds to start
+
+
 JOB_REACH_LEVELS = ("limited", "public", "full")
 
 
@@ -2364,6 +2376,7 @@ class SecurityConfig:
     credential_exports_per_day: int = 3
     credential_backup_retention: int = 30
     credential_broker: CredentialBrokerConfig = field(default_factory=CredentialBrokerConfig)
+    outbound: OutboundConfig = field(default_factory=OutboundConfig)
     sandbox_enabled: bool = True  # bwrap filesystem isolation per user
     skill_proxy_enabled: bool = True  # proxy skill CLI calls via Unix socket
     skill_proxy_timeout: int = 300  # timeout for proxied skill commands (seconds)
@@ -7029,6 +7042,8 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "security.vault_writes_per_task": _non_negative_int,
     "security.alias_mints_per_task": _non_negative_int,
     "security.scheduled_job_max_unapproved": _one_of(*JOB_REACH_LEVELS, fallback="limited"),
+    "security.outbound.url_checks": _one_of(*URL_CHECK_MODES, fallback="hold"),
+    "security.outbound.url_classifier_timeout_seconds": _float_at_least(1.0),
     "security.wallet_requests_per_task": _non_negative_int,
     "security.wallet_fills_per_purchase": _non_negative_int,
     "security.wallet_authorization_minutes": _wallet_authorization_minutes,
@@ -7063,6 +7078,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
 FIELD_CHOICES: dict[tuple[str, ...], tuple[str, ...]] = {
     ("web", "token_storage"): _CONFIG_HOOKS["web.token_storage"].choices,
     ("security", "scheduled_job_max_unapproved"): JOB_REACH_LEVELS,
+    ("security", "outbound", "url_checks"): URL_CHECK_MODES,
     ("nextcloud", "sharing", "calendars"): _CONFIG_HOOKS["nextcloud.sharing.calendars"].choices,
     ("nextcloud", "sharing", "contacts"): _CONFIG_HOOKS["nextcloud.sharing.contacts"].choices,
     ("email", "outbound_approval_floor"): OUTBOUND_APPROVAL_POLICIES,

@@ -15,6 +15,7 @@ from typing import Any
 
 from istota import db
 from istota.outbound import store
+from istota.outbound.client import URL_PATHS
 from istota.outbound.origin import CONTENT, MODEL, USER
 from istota.outbound.paths import NOT_COVERED, PATHS
 
@@ -30,9 +31,6 @@ MAX_ROWS = 500
 #: The newest rows behind a group.
 MAX_ENTRIES = 10
 MAX_INCOMPLETE = 50
-
-#: The paths with URLs to check.
-_URL_PATHS = ("web_fetch", "browser")
 
 _WHERE = """
     last_seen >= :since AND (:user = '' OR user_id = :user) AND (:path = '' OR path = :path)
@@ -172,7 +170,7 @@ def _new(
 
 
 def _url_checks(conn: sqlite3.Connection, values: dict[str, Any]) -> dict[str, Any]:
-    where = f"{_WHERE} AND path IN {_URL_PATHS}"
+    where = f"{_WHERE} AND path IN {URL_PATHS}"
     [count, composed, would_stop] = conn.execute(
         "SELECT COALESCE(SUM(count), 0), COALESCE(SUM(composed), 0), COALESCE(SUM(would_stop), 0) "
         f"FROM task_traffic WHERE {where}", values,

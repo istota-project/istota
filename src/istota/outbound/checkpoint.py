@@ -1,8 +1,7 @@
 """The daemon's side of the outbound checkpoint: one `Checkpoint` per task attempt.
 
 Every sender asks it before anything leaves and tells it afterwards how much went.
-It allows everything and records. A later policy can refuse without a change to any
-sender.
+It records, and its policy decides: `allow_all`, or what `url_policy.for_task` makes.
 
 It keeps what it learns in memory and writes once, in `close`, so an `ask` never
 waits for the database. A daemon that is killed loses the rows of what was running.
@@ -146,8 +145,15 @@ class Checkpoint:
             with self._lock:
                 written = _written(out.path, out.destination, out.port)
                 row = self._row(out.path, written)
+                # A given URL can fail `many_requests`, so this can pass `composed`. A
+                # refused one counts too, or the numbers would depend on the mode.
+                row.would_stop += bool(facts.checks)
+                for name in facts.checks:
+                    row.checks[name] = row.checks.get(name, 0) + 1
                 if not verdict.allowed:
                     row.refusals += 1
+                    row.held += verdict.reason == client.HELD
+                    row.stopped += verdict.reason == client.STOPPED
                     self._refusals.add(_host(out.path, out.destination), self._clock())
                     return verdict
                 if row.note is None:
@@ -157,14 +163,11 @@ class Checkpoint:
                     if row.count == 0:
                         row.read_first = sorted(origins.kinds)
                 row.count += 1
+                row.cleared += verdict.reason == client.CLEARED
                 row.composed += facts.composed
                 if out.url or out.text:
                     size = _size(out.url, out.url_length) if facts.composed else 0
                     row.bytes_sent = (row.bytes_sent or 0) + size + _size(out.text, out.text_length)
-                # A given URL can fail `many_requests`, so this can pass `composed`.
-                row.would_stop += bool(facts.checks)
-                for name in facts.checks:
-                    row.checks[name] = row.checks.get(name, 0) + 1
             return verdict
         except Exception as exc:  # noqa: BLE001 - recording never decides
             self._failed(out.path, exc)

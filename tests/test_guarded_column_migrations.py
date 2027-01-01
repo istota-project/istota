@@ -54,6 +54,7 @@ NEWEST_COLUMNS = [
     ("device_tokens", "auth_epoch"),
     ("outbound_drafts", "gmail_thread_id"),
     ("received_invitations", "calendar"),
+    ("task_traffic", "cleared"),
 ]
 
 

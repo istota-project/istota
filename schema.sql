@@ -2477,6 +2477,9 @@ CREATE TABLE IF NOT EXISTS task_traffic (
     bytes_received INTEGER,
     refusals INTEGER NOT NULL DEFAULT 0,
     other_keys INTEGER NOT NULL DEFAULT 0,
+    held INTEGER NOT NULL DEFAULT 0,   -- URLs that failed a check: the user was asked
+    stopped INTEGER NOT NULL DEFAULT 0, -- nobody could be asked
+    cleared INTEGER NOT NULL DEFAULT 0, -- the classifier let it through
     note TEXT,                         -- cut | incomplete
     first_seen TEXT NOT NULL,          -- ISO-Z
     last_seen TEXT NOT NULL

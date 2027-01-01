@@ -25,6 +25,7 @@ UNASKED_SEND = "unasked_send"
 OTHER_KEY = "other_key"
 TOO_MANY_DESTINATIONS = "too_many_destinations"
 REFUSAL_BURST = "refusal_burst"
+STOPPED_URL = "stopped_url"
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,10 @@ def evaluate(changes: Iterable[Change], known: frozenset[str], refusals: Refusal
         if row.other_keys > (before.other_keys if before else 0):
             hits.append(Hit(OTHER_KEY, row.path, row.destination, {
                 "other_keys": row.other_keys, "count": row.count}))
+        # Nobody was asked about these, so the finding is the only trace there is.
+        if row.stopped > (before.stopped if before else 0):
+            hits.append(Hit(STOPPED_URL, row.path, row.destination, {
+                "stopped": row.stopped, "checks": ", ".join(sorted(row.checks))}))
         # The row is only there when a further destination came.
         if row.note == store.NOTE_CUT:
             hits.append(Hit(TOO_MANY_DESTINATIONS, row.path, store.ANY, {

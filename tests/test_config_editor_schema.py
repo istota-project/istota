@@ -28,6 +28,8 @@ SECURITY_NOT_RISKY = frozenset({
     "network_proxy_max_connections", "wallet_requests_per_task", "wallet_fills_per_purchase",
     "wallet_authorization_minutes", "sandbox_cache_dir", "sandbox_cache_sweep_enabled",
     "sandbox_cache_max_gb", "network.allow_pypi",
+    "outbound.url_classifier", "outbound.url_classifier_model",
+    "outbound.url_classifier_timeout_seconds",
 })
 
 
@@ -167,6 +169,12 @@ class TestRiskyAndTables:
     ])
     def test_a_field_is_marked_when_an_edit_of_it_can_be_risky(self, dotted, marked):
         assert schema.may_be_risky(tuple(dotted.split("."))) is marked
+
+    def test_the_answer_to_an_address_that_fails_a_check_is_risky(self):
+        path = ("security", "outbound", "url_checks")
+        assert path in schema.RISKY_KEYS
+        assert schema.editor_kind(path, str, "record") == "choice"
+        assert schema.choices_for(path) == ("record", "hold")
 
     def test_any_private_address_grant_is_risky(self):
         assert ("private_hosts",) in schema.RISKY_KEYS

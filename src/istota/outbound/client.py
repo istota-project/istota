@@ -65,6 +65,19 @@ class Verdict:
     reason: str = ""
 
 
+#: Why an address was not opened, or was in spite of a check that it failed.
+HELD = "held"          # its user is asked
+STOPPED = "stopped"    # nobody can be asked
+CLEARED = "cleared"    # the classifier saw nothing wrong with it
+
+URL_PATHS = ("web_fetch", "browser")
+
+
+def is_judged(out: Outgoing) -> bool:
+    """Whether the task chose an address to open. A redirect is the server's choice."""
+    return out.path in URL_PATHS and bool(out.url) and not out.redirect
+
+
 #: The answer when there is none. Right only while the checkpoint just records.
 ON_FAILURE = Verdict(True)
 

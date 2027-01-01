@@ -147,6 +147,8 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "security.wallet_fills_per_purchase": -1,
     "security.wallet_authorization_minutes": "soon",
     "security.scheduled_job_max_unapproved": "sometimes",
+    "security.outbound.url_checks": "sometimes",
+    "security.outbound.url_classifier_timeout_seconds": 0.5,
     "brain.fallback": 5,
     "brain.source_type_overrides": "scheduled",
     "brain.room_selectable": "native",

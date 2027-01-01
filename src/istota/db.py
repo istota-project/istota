@@ -731,6 +731,10 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         "timezone": "TEXT",
     })
 
+    _add_columns(conn, "task_traffic", {
+        name: "INTEGER NOT NULL DEFAULT 0" for name in ("held", "stopped", "cleared")
+    })
+
     # What an edit's dropped approval had approved, so the re-ask can show it (#925).
     _add_columns(conn, "egress_refused", {
         "approved_text": "TEXT",

@@ -93,6 +93,19 @@ browse = 90
 
 `private_hosts` in this table is retired and ignored with a warning. The top-level [`[private_hosts]`](core.md#private_hosts) is a different permission.
 
+## `[security.outbound]`
+
+What happens to a web address that a task put together itself and that [fails a check](../sandbox.md#the-record-of-traffic). It applies to what the WebFetch tool and the browser open. A restart makes a change take effect.
+
+| Setting | Default | Description |
+|---|---|---|
+| `url_checks` | `"record"` | `record` counts the address and opens it. `hold` does not open it. A value that is neither is read as `hold`, with a warning |
+| `url_classifier` | `false` | With `hold`, let a small model clear an address. An address with a private value in coded form is never cleared |
+| `url_classifier_model` | `"classifier"` | The model that is asked |
+| `url_classifier_timeout_seconds` | `15.0` | How long to wait for its answer. At least 1 |
+
+A task held to its approved hosts, a public job and the research for a briefing are not checked this way.
+
 ## `[security.credential_broker]`
 
 The broker puts a credential into a request on its way out, for the hosts that credential is bound to, so that a task can use it without holding it. It needs the sandbox and the network proxy. See [credential broker](../../explanation/credentials.md#how-the-bot-uses-a-password-it-cannot-see).
