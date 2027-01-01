@@ -75,7 +75,7 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 | `stream_text_gate_chars` | `280` | In web chat and the terminal, text before a tool call is shown live only once it is this long. Shorter text is folded into the activity display. The final answer is never shortened. `0` shows all of it. The web app is built for the default |
 | `log_channel_show_skills` | `true` | Name the selected skills in log channel messages |
 | `push_notification_threshold_seconds` | `30` | Shortest task that sends an ntfy message when it is done |
-| `push_notification_sources` | `[]` | Kinds of task that send one. Empty sends none. Jobs with `output_target = "ntfy"` and heartbeat alerts are sent either way |
+| `push_notification_sources` | `[]` | Kinds of task that send one. Empty sends none. Jobs with [`target = "ntfy"`](../files/cron-md.md#rooms-and-delivery) and heartbeat alerts are sent either way |
 
 ### Workers
 

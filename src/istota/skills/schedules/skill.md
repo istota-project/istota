@@ -112,8 +112,12 @@ room = "web-alice-3f21c4d90ab7"
 
 Other values `target` accepts: `"email"`, `"ntfy"`, bare `"web"` (the user's
 default `general` room, **not** the job's `room` field), bare `"talk"` (the
-room named by `room`, or the user's resolved notification channel), `"none"`,
-and a comma-separated list of any of these.
+Talk side of the room named by `room`; without one the result arrives nowhere),
+`"none"`, and a comma-separated list of any of these.
+
+With `"email"`, only a job with `silent_unless_action` has its answer mailed as
+it is. For any other job, write in the prompt that the result is to be mailed to
+the user, or nothing arrives. The output of a `command` job is not mailed.
 
 `room:<token>` also works, and means "this room, whichever surfaces it is on at
 the time the job runs". The token must be the room's **canonical** one, the

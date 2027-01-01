@@ -29,8 +29,8 @@ What you attach is kept in the room's own folder, sent or not, and goes when you
 
 The conversation does not go away with time. Delete the room when you are done with it:
 
-1. Open Settings in the room's menu and press Delete.
-2. Type the room's name and confirm.
+1. Open Settings in the room's menu and press "Delete room".
+2. Type the room's name and press "Delete this room".
 
 It is refused while a task runs there, or a question waits for your answer.
 

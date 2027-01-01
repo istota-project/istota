@@ -29,7 +29,7 @@ Most blogs have a normal feed, at `https://NAME.tumblr.com/rss`, that needs no k
 
 ### Follow a feed on your own network
 
-Istota refuses a feed at a private address, with "The feed's address is not an http or https URL on a public host." The operator can allow one host by its exact name:
+Istota refuses a feed at a private address, with "The feed's address is not an http or https URL on a public host." The operator can allow a host by its name:
 
 ```toml
 [private_hosts]
@@ -84,7 +84,7 @@ Remove in the menu of the label deletes all its feeds here, with their posts. Th
 Choose a feed, a category, Unread or Starred in the sidebar. On a phone, open it with the button at the top left. Click a post to read all of it, or choose List view at the top right, which shows posts whole. In the list, the expand button at the bottom right of a post opens it. The arrow keys go from one open post to the next. A post counts as read when it was on the screen for a second and a half.
 
 - The star keeps a post. **A starred post is never cleaned up. Any other is, one day.**
-- "Mark every feed as read" asks first, and cannot be undone. With a feed open, it is only that feed.
+- "Mark every feed as read" asks first, and cannot be undone. With a feed or a category open, it is only that one.
 - On a computer, "Images" and "Text" at the top hide one or the other, and [keys](../../reference/modules/feeds.md#in-the-reader) help.
 
 **The pictures come from the feed's server, straight to your browser.** So its owner can see your IP address and when you read. A video from YouTube or Vimeo is loaded only when you play it.

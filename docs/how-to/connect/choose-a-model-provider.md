@@ -137,7 +137,7 @@ Before release 0.48.0 the native brain had its endpoint and key in `[brain.nativ
 
 The easy way is to [run setup again](../operate/manage-the-stack.md#go-through-setup-again). It fills in the old answers, writes the current form, and keeps the old file as `config.toml.pre-providers`. It leaves the old credential files alone.
 
-If `[brain.native]` has neither a `base_url` nor a `provider`, set `provider = "anthropic"` and give that provider the key. That used to be the default, and there is none now.
+If `[brain.native]` has neither a `base_url` nor a `provider`, set `provider = "anthropic"` and give that provider the key. Without a provider the native brain does not run.
 
 **Going back** to a release before 0.48.0 needs a database backup from before the update. The database was changed for providers, and an older release refuses to start on it, because it would send rooms to another provider and bill another key. [Restore that backup](../operate/back-up-the-stack.md), and put `config.toml.pre-providers` back as `config.toml` before the older release starts.
 

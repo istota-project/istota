@@ -234,7 +234,7 @@ A mail that came through a forward can still be proved. Forwarding breaks the ch
 
 ### The daily list
 
-At `filed_mail_digest_hour` (8), by the account's time zone, the mail that was not answered since the last list is put under the bell, with sender, subject and reason. There is no list on a day without such mail. The alert has the numbers only.
+At `filed_mail_digest_hour` (8), by the account's time zone, the mail that was not answered since the last list is put under the bell, with sender, subject and reason. It names up to 10 mails of each kind and counts the rest. There is no list on a day without such mail. The alert has the numbers only.
 
 Each mail has a number. To have one answered, say so in a chat with the bot: "answer mail 123". The bot can also list them. This works on the web, in Talk and in WhatsApp, for the user and for the people of an account nobody reads. The mail is read again within a few minutes and answered past every check and limit here, and whether the answer waits follows the outbound approval as always.
 
@@ -246,7 +246,7 @@ Mail that a user did not write runs as that user, with this reach. It holds for 
 
 | | |
 |---|---|
-| Loaded | The thread room's own notes, and the user's `USER.md` and skill additions, unless "Your profile on correspondents' turns" leaves them out |
+| Loaded | The thread room's own notes, and the user's `USER.md` and skill additions, unless "Your profile on correspondents' turns" leaves them out. By default it does for a user who [answers people they don't know](#answering-people-the-user-does-not-know), and not for an [account nobody reads](#accounts-nobody-reads) |
 | Not loaded | Memories, remembered facts, playbooks, pinned files, group notebooks |
 | Skills | `email`, for the reply only; `skills`, `transcribe`, `whisper`, `markets` |
 | Refused | Files, other skills, credentials, web search and web fetch, `CRON.md` and the other files in the workspace |
@@ -541,7 +541,7 @@ All are under [`[scheduler]`](../configuration/scheduler.md). An account that an
 |---|---|---|
 | `email_rate_limit_messages` per `email_rate_limit_window_seconds` | 60 an hour for a user | Stored without a task. The user is told once per window |
 | `email_sender_rate_limit_messages` | 20 an hour for a sender | The same |
-| `email_confirmation_prompts_per_window` | 3 for a sender | One notice covers the rest. Each mail still waits by itself |
+| `email_confirmation_prompts_per_window` | 3 for a sender, 1 for a [flagged](#flagged-senders) one | One notice covers the rest. Each mail still waits by itself |
 | `email_max_body_chars` | 32,000 characters | The text is cut, with a note |
 | `email_max_attachments` | 20 for a mail | Left in the mailbox, and named to the bot |
 | `email_max_attachment_bytes` | 25 MiB for a mail | The same |

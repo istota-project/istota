@@ -72,7 +72,7 @@ What Istota cannot notice: a number that changed hands before the user's own pho
 |---|---|
 | Text | A request, an answer, or a [command](../commands.md) |
 | Photo | JPEG, PNG, GIF, WebP, HEIC. The caption is the request. Without one, the bot looks at the picture and answers |
-| Voice note or audio file | Ogg, MP3, AAC, M4A, WAV, FLAC, WebM. It is transcribed. The words are never taken as a command, a yes or a `STOP` |
+| Voice note or audio file | Ogg, MP3, AAC, M4A, WAV, FLAC, WebM. It is [transcribed](../transcription.md). The words are never taken as a command, a yes or a `STOP` |
 | GIF (Baileys) | Up to four frames are put side by side in one picture. At most two minutes, 3,000 frames and 4K |
 | Video, document, sticker, contact, location, poll, AMR audio | "That WhatsApp message type is not supported yet. Please resend the request as text." |
 | Reaction, edit, deletion | Ignored |

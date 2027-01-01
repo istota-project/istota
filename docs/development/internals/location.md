@@ -37,7 +37,7 @@ Minting refuses before it writes, in this order: 409 with the module off, 409 wi
 
 The receiver keeps a map from hash to user in memory. Minting, removing, a web write to the shared token, and disabling or enabling an account stamp `.location_ingest_reload` beside `istota.db`; the receiver stats it on each request. A stamp that fails means that the change waits for a restart. `istota secret ensure` does not stamp it, so that path needs a restart or a SIGHUP. A reload that cannot read the tables logs a warning and keeps the old map. `last_used_at` is written after a batch, at most every ten minutes.
 
-`PUT /istota/api/settings/secrets/overland/ingest_token` and a settings plan can still write the shared token. They and `istota secret ensure` refuse one under `INGEST_TOKEN_MIN_LENGTH` (32) characters through `value_refusal` in `credentials/schema.py`; the CLI and the plan leave a shorter one alone when it is the value already stored. The old `POST …/ingest_token/generate` is gone.
+`PUT /istota/api/settings/secrets/overland/ingest_token` and a settings plan can still write the shared token. They and `istota secret ensure` refuse one under `INGEST_TOKEN_MIN_LENGTH` (32) characters through `value_refusal` in `credentials/schema.py`; the CLI and the plan leave a shorter one alone when it is the value already stored.
 
 ## The code
 

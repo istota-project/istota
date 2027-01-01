@@ -286,6 +286,12 @@ Chrome runs one process per active user, each with its own profile under `/data/
 
 The image is built for the machine's own architecture, x86-64 or arm64, with the Chrome version that `docker/browser/Dockerfile` pins. The pin moves only after that version has cleared a live Cloudflare challenge, so it can trail Google's stable release. An update to a release with a new pin installs it. `BROWSER_PLATFORM=linux/amd64` in `.env` forces an x86-64 image. `istota doctor`'s `browser.chrome_version` warns when the running Chrome trails a stable release that has been out for more than a week. `browser.challenge_presses` warns when the browser stops getting through Cloudflare's checkbox while the pin stays where it is.
 
+Some things are the same for every user and site:
+
+- Websites see the time zone `Europe/Berlin`, whatever the user's own is, so a page may show its times in that zone.
+- The fonts are those of a Debian desktop. Korean, Thai and Hindi show as empty boxes in a screenshot. The text that a page returns is complete.
+- When a Cloudflare check ends on another website than the one asked for, the read fails with `navigation_mismatch`, which names both addresses.
+
 These settings go in `.env`:
 
 | Variable | Default | Purpose |

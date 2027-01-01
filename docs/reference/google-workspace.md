@@ -59,7 +59,7 @@ Admin > Connections shows Disabled, Setup incomplete or Configured, the client I
 | Action | |
 |---|---|
 | Mail from Gmail | Goes through the [rules for outgoing mail](messaging/email.md#which-outgoing-mail-waits), and can wait as a draft |
-| Changing, sharing or deleting in Drive, Calendar, Sheets, Docs, Contacts, and writing in Chat | Not held. The bot is told to ask before it shares, deletes or commits you to something |
+| Changing, sharing or deleting in Drive, Calendar, Sheets, Docs, Contacts, and writing in Chat | Not held. The bot is told to ask before it shares, deletes or commits you to something. Who received a share is [recorded](sandbox.md#the-record-of-traffic), and administrators are told of one that nobody asked for |
 
 ## The skill
 

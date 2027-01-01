@@ -69,13 +69,13 @@ What a user believes is a fact about the user, and belongs in their `USER.md`.
 
 The persona has the bot's character and tone. What the bot owes people is not in it, so an operator can write a new one without taking a duty away.
 
-There used to be a persona for each user. In a room with two people, that made the bot change its character from one message to the next, under the same name. Now the operator writes one for the whole install.
+With a persona for each user, the bot would change its character from one message to the next in a room with two people, under the same name. So the operator writes one for the whole install.
 
 People still differ, so a user's own preferences come after the persona. They can make the bot brief, formal or Polish. They adjust it, and do not replace it. A persona is style and no protection: what one user's task may reach is a matter of [the sandbox](security.md), and nothing written in the persona changes it.
 
 ## Why writing is a skill
 
-The `writing` skill is aimed at the habits that make a text read as written by a machine. It draws on Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) and the [humanizer](https://github.com/blader/humanizer) skill. These rules were once part of the persona, where a new persona dropped them and an edited one stopped getting updates to them. As a skill they stay whatever the character is, and a user can still add to them or switch them off.
+The `writing` skill is aimed at the habits that make a text read as written by a machine. It draws on Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) and the [humanizer](https://github.com/blader/humanizer) skill. As a part of the persona, they would be lost with a new one, and an edited one would get no updates to them. As a skill they stay whatever the character is, and a user can still add to them or switch them off.
 
 They are for the bot's own words. Applied to somebody else's text, they would take the writer out of it, so `editing` is a skill of its own.
 

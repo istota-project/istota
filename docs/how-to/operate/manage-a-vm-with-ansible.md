@@ -40,7 +40,7 @@ Two files in that directory have the detail. `ansible/defaults/main.yml` lists e
 3. Write the variables of the machine itself in its `host_vars`, with your own values:
 
    ```yaml
-   istota_release: v0.45.0
+   istota_release: v0.60.0
    istota_ingress: proxied
    istota_domain: istota.example.com
    istota_upstream_proxy: 192.0.2.10
@@ -52,6 +52,8 @@ Two files in that directory have the detail. `ansible/defaults/main.yml` lists e
    ```
 
    A snapshot does not have these. `istota migrate role-vars`, given the machine's `host.env` and `.env`, prints the first six under the role's names.
+
+   Each play writes `host.env` from the role's variables, and an empty variable empties the line there. If the machine trusts a certificate file of your own, set `istota_ssl_cert_file` or `istota_ssl_cert_dir`, which are `SSL_CERT_FILE` and `SSL_CERT_DIR` in [`host.env`](../../reference/environment-variables.md#hostenv-and-env). A value set there by hand is lost at the next play.
 
    `istota_secrets` takes the credentials that have a file, and `istota_plan_secrets` those of users and those written in the config. A credential you leave out stays as it is. An empty string empties it.
 
