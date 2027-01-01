@@ -25,7 +25,7 @@ from istota.confirmations import OUTBOUND_GATE_TEXT, check_preview_delivery, fla
 from istota.credentials.recovery_fill import INTERACTIVE_SOURCE_TYPES
 from istota.lib.visible_text import visible_line
 from istota.outbound.origin import sent_key
-from istota.outbound.url_checks import MAX_URLS_PER_HOST
+from istota.outbound.url_checks import MAX_URLS_PER_HOST, site_of
 from istota.relay import requests
 from istota.relay.requests import RequestError
 from istota.rooms import scopes
@@ -72,7 +72,8 @@ class Approved:
     """What the user let this task open."""
 
     urls: frozenset[str] = frozenset()     # by `origin.sent_key`
-    sites: frozenset[str] = frozenset()    # hosts that may be read on, `many_requests` alone
+    # By `url_checks.site_of`, the ones that may be read on: for `many_requests` alone.
+    sites: frozenset[str] = frozenset()
 
     def allows(self, url: str, checks: Sequence[str]) -> bool:
         return sent_key(url) in self.urls or (set(checks) == {_MANY} and _site(url) in self.sites)
@@ -184,7 +185,8 @@ def _address(url: str) -> tuple[str, str, bool]:
 
 
 def _site(url: str) -> str:
-    return normal_host(urlsplit(url).hostname)
+    """What a yes to reading on is for: `many_requests` counts the hosts of one too."""
+    return site_of(normal_host(urlsplit(url).hostname))
 
 
 _ESCAPES = re.compile(r"(?:%[0-9a-fA-F]{2})+")

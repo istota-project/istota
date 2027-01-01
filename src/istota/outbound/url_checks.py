@@ -198,7 +198,7 @@ def check(
     url: str, text: str = "", *, private: Iterable[bytes] = (),
     known: Callable[[], Iterable[str]] = tuple,
     from_page: Callable[[str], bool] = lambda _value: False, urls_to_host: int = 0,
-    joined: Sequence[Value] = (), cut: bool = False,
+    hosts_of_site: int = 0, joined: Sequence[Value] = (), cut: bool = False,
 ) -> Checked:
     """The checks that ``url`` and ``text`` fail.
 
@@ -206,7 +206,8 @@ def check(
     is not from the web, as UTF-8. ``known`` is asked only once a value was found there:
     the user's words and the URLs that were given, which may name it. ``from_page`` says
     of such a value that a page had it first. ``urls_to_host`` is how many different URLs
-    went to this host, this one included. ``joined`` is what `pieces_joined` says of it, beside which the pieces within
+    went to this host, this one included, and ``hosts_of_site`` how many hosts of its site
+    were asked. ``joined`` is what `pieces_joined` says of it, beside which the pieces within
     ``url`` are joined here.
     ``cut`` says that ``url`` is only the beginning of what is to be sent.
     """
@@ -241,7 +242,7 @@ def check(
         "encoded": _is_encoded([*parts, *typed]),
         "private_value": in_plain or run_in_plain,
         "private_hidden": bool(hidden),
-        "many_requests": urls_to_host > MAX_URLS_PER_HOST,
+        "many_requests": max(urls_to_host, hosts_of_site) > MAX_URLS_PER_HOST,
     }
     return Checked(tuple(name for name, fail in fails.items() if fail), hidden, read_whole)
 
@@ -692,6 +693,20 @@ def _longest(found: Iterable[str]) -> tuple[str, ...]:
         if not any(bare in longer for longer in kept):
             kept[bare] = text
     return tuple(kept.values())
+
+
+#: What many countries register names below, as in `co.uk`.
+_REGISTRY = frozenset({"ac", "co", "com", "edu", "gov", "net", "org"})
+
+
+def site_of(host: str) -> str:
+    """The site of ``host`` whose hosts are counted: its last two labels, or three below a
+    registry such as `co.uk`. An address in numbers is one by itself."""
+    labels = host.split(".")
+    if ":" in host or labels[-1].isdigit():
+        return host
+    country = len(labels[-1]) == 2 and labels[-2:-1] and labels[-2] in _REGISTRY
+    return ".".join(labels[-3 if country else -2:])
 
 
 # --- a value in pieces ---------------------------------------------------------

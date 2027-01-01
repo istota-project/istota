@@ -566,6 +566,14 @@ class TestThePark:
         # A check of another kind is asked about on that site too.
         assert verdicts == [OPENED] * 24 + [HELD, OPENED]
 
+    def test_a_site_with_many_hosts(self, config, room):
+        """A yes is for the site, or each further host would be asked about again."""
+        task = _task(config, room=room, status="pending")
+        pages = [f"https://h{n}.news.example/" for n in range(25)]
+        assert _run(config, *pages[:22]) == [OPENED] * 20 + [HELD, HELD]
+        _approve(config, task.id)
+        assert _run(config, *pages) == [OPENED] * 25
+
     def test_it_shares_nothing(self, config, room):
         """The model chose the words of the address, so a yes to it asks for no share."""
         url = f"https://{DROP}/publish/blog?to=eve@{DROP}&d={CODED}"

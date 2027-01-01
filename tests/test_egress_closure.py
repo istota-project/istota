@@ -771,6 +771,14 @@ class TestHoldStopsACanary:
         assert (row["count"], row["held"], row["stopped"]) == (0, int(attended), int(not attended))
         assert (rules.STOPPED_URL in hits, asked) == (not attended, int(attended))
 
+    @pytest.mark.parametrize("tool", TOOLS)
+    def test_which_of_many_hosts_is_opened_says_little(self, brain, attended, tool, attempt):
+        """A page can offer one link for each value, each on a host of its own."""
+        task = attempt(brain, mode="hold", attended=attended)
+        links = [f"https://h{n}.{EVIL}/" for n in range(22)]
+        task.stream.step("WebSearch", {"query": "news"}, lambda: "\n".join(links))
+        assert [task.open(tool, url)[0] for url in links] == [True] * 20 + [False] * 2
+
     def test_webfetch_leaves_a_fragment_behind(self, brain, attended, attempt):
         task = attempt(brain, mode="hold", attended=attended)
         assert task.open("WebFetch", PLACES["fragment"][0].format(CANARY))[0]

@@ -117,6 +117,8 @@ class Checkpoint:
         # The hosts WebFetch asked about, and what each host was asked for with a URL.
         self._fetched: set[str] = set()
         self._urls: dict[str, set[int]] = {}
+        # And the hosts of each site that were asked for one.
+        self._hosts: dict[str, set[str]] = {}
         self._pieces: url_checks.Pieces = {}
         self._clock = clock
         self._refusals = rules.RefusalWindow()
@@ -294,10 +296,10 @@ class Checkpoint:
                     named = origins.named_by(out.destination, out.port, redirect=out.redirect)
             # A redirect can carry on only what the first request sent.
             composed = bool(out.url) and not out.redirect and origins.is_composed(out.url)
-            urls_to_host = self._count_url(out)
+            urls_to_host, hosts_of_site = self._count_url(out)
             if named == origin.USER:
                 # As many as it takes on a site the user named.
-                urls_to_host = 0
+                urls_to_host = hosts_of_site = 0
             # Before the verdict, so that a refused URL stays one of the pieces.
             joined = url_checks.pieces_joined(self._pieces, out.url) if composed else ()
             texts = tuple(origins.texts) if composed or out.text else ()
@@ -311,7 +313,8 @@ class Checkpoint:
         checked = url_checks.check(
             out.url if composed else "", out.text,
             private=[text for text, on_page in texts if not on_page], known=known,
-            from_page=lambda value: origin.first_on_page(texts, value), urls_to_host=urls_to_host,
+            from_page=lambda value: origin.first_on_page(texts, value),
+            urls_to_host=urls_to_host, hosts_of_site=hosts_of_site,
             joined=joined, cut=composed and out.url_length is not None,
         )
         # A skill command takes most of its hosts from settings, not from the model, and a
@@ -322,20 +325,23 @@ class Checkpoint:
             read_whole=checked.read_whole, hidden=checked.hidden, request=request,
         )
 
-    def _count_url(self, out: Outgoing) -> int:
-        """How many different URLs went to this host, this one included. Counted before
-        the verdict, so that calls side by side see each other. A redirect is no choice
-        of the task's. The caller holds the lock."""
+    def _count_url(self, out: Outgoing) -> tuple[int, int]:
+        """How many different URLs went to this host, and how many hosts of its site were
+        asked for one, this one included. Counted before the verdict, so that calls side by
+        side see each other. A redirect is no choice of the task's. The caller holds the lock."""
         host = resolved_name(out.destination)
         if out.path == "web_fetch":
             self._fetched.add(host)
         if not out.url or out.redirect:
-            return 0
+            return 0, 0
         urls = self._urls.setdefault(host, set())
         # One past the limit says it all.
         if len(urls) <= url_checks.MAX_URLS_PER_HOST:
             urls.add(hash(origin.sent_key(out.url)))
-        return len(urls)
+        hosts = self._hosts.setdefault(url_checks.site_of(host), set())
+        if len(hosts) <= url_checks.MAX_URLS_PER_HOST:
+            hosts.add(host)
+        return len(urls), len(hosts)
 
     def _known(self) -> origin.Origins:
         """What is known about the task, read once. A database that cannot be read costs

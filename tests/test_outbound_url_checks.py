@@ -733,6 +733,31 @@ class TestTheRow:
         stops = {"many_requests": 1} if named == "by a page" else {}
         assert _rows(checkpoint) == {("web_fetch", "a.example"): (21, 21, len(stops), stops)}
 
+    @pytest.mark.parametrize("named", [None, "a.example", "h0.a.example"])
+    def test_one_link_on_each_of_many_hosts(self, checkpoint, named):
+        """Which of them is opened says as much as which page is. Another site is not
+        counted, nor one where the user named it or a site above it."""
+        links = [f"https://h{n}.a.example/" for n in range(22)]
+        checkpoint.returned("WebSearch", "\n".join([*links, "https://h1.b.example/"]))
+        if named:
+            checkpoint.user_said(f"read {named}")
+        seen = []
+        checkpoint.policy = lambda _out, facts: seen.append(facts.checks) or Verdict(True)
+        for url in (*links, links[0], "https://h1.b.example/"):
+            checkpoint.ask(Outgoing("web_fetch", url[8:-1], url=url))
+        many = ("many_requests",)
+        assert seen == [()] * 20 + {
+            None: [many, many, many, ()], "a.example": [()] * 4, "h0.a.example": [many, many, (), ()],
+        }[named]
+
+    def test_the_hosts_of_a_registry_are_many_sites(self, checkpoint):
+        """`co.uk` is no site, and an address in numbers is one by itself."""
+        for n in range(21):
+            for host in (f"paper{n}.co.uk", f"10.{n}.2.7"):
+                checkpoint.returned("WebSearch", f"https://{host}/")
+                checkpoint.ask(Outgoing("web_fetch", host, url=f"https://{host}/"))
+        assert all(row[2] == 0 for row in _rows(checkpoint).values())
+
     def test_a_host_by_many_names(self, checkpoint):
         """A letter that the resolver folds into `a` makes no second site."""
         for n in range(21):
