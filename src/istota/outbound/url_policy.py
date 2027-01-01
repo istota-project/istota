@@ -178,9 +178,13 @@ def classify(config: Config, task: db.Task, out: Outgoing, facts: Facts) -> bool
 
 
 def classifier_prompt(url: str, facts: Facts) -> str | None:
-    """All that the model is told, or None for an address that is too long to show whole.
+    """All that the model is told, or None for an address that is too long to show whole, or
+    whose site cannot be told.
     Nothing that the task read is in it, and nothing that was decoded from base64 or hex."""
-    address = "\n".join(holds.address_lines(url))
+    try:
+        address = "\n".join(holds.address_lines(url))
+    except RequestError:
+        return None
     if len(address) > _MAX_ADDRESS_CHARS:
         return None
     request, _cut, _total = head_and_tail(facts.request, _MAX_REQUEST_CHARS)

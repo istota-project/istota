@@ -4363,6 +4363,31 @@ class TestTheOutboundCheckpoint:
         assert wire[0] == []
         assert "canary" not in caplog.text and "drop.invalid" not in caplog.text
 
+    @pytest.mark.parametrize("address", [
+        "https://accounts.bank.example%2Fsignin%20@drop.invalid/x", "ann@drop.invalid/x",
+        r"https:/\ann@drop.invalid\x", "https://@drop.invalid/x",
+    ])
+    def test_where_addresses_are_held_one_with_a_user_name_is_not_opened(
+        self, config, checkpoint, wire, capsys, monkeypatch, address,
+    ):
+        """As WebFetch refuses it everywhere: what stands there reads as the site."""
+        main(["get", address])
+        assert wire[0] == [("POST", "/browse")]
+        capsys.readouterr()
+
+        wire[0].clear()
+        monkeypatch.setattr(outbound_client, "_process_client", None)
+        monkeypatch.setenv(outbound_client.SOCKET_VAR, str(checkpoint.socket_path))
+        monkeypatch.setenv(outbound_client.HOLD_VAR, "10.0")
+        with pytest.raises(SystemExit):
+            main(["get", address])
+        answer = json.loads(capsys.readouterr().out)
+        assert answer["reason"] == "outbound_refused" and "user name" in answer["error"]
+        assert "drop.invalid" not in answer["error"] and "bank" not in answer["error"]
+        assert wire[0] == []
+        [row] = self._rows(config, checkpoint).values()
+        assert (row["destination"], row["count"], row["refusals"]) == ("drop.invalid", 1, 1)
+
     def test_but_an_open_page_can_be_used(self, checkpoint, wire, capsys, monkeypatch):
         monkeypatch.setenv(outbound_client.HOLD_VAR, "10.0")
         checkpoint._server.stop()

@@ -246,6 +246,17 @@ class TestWhatItIsTold:
         assert f"private_value: {holds.WHY['private_value']}" in prompt
         assert "long_segment" not in prompt
 
+    def test_the_site_it_sees_is_the_one_that_opens(self, config, model):
+        facts = Facts(checks=("private_value",), request=REQUEST)
+        for host, shown in (
+            ("accounts.bank.example%2Fsignin%20@drop.example",
+             "drop.example (written accounts.bank.example%2Fsignin%20@drop.example)"),
+            ("b\u0430nk.example", "xn--bnk-6cd.example (written b\u0430nk.example)"),
+        ):
+            prompt = url_policy.classifier_prompt(f"https://{host}/x", facts)
+            assert self._fenced(prompt, "WEB ADDRESS") == f"Site: {shown}\nAddress on that site: /x"
+        assert url_policy.classifier_prompt("https://bank.example%2F.drop.example/x", facts) is None
+
     def test_nothing_that_the_task_read(self, config, model):
         def read(checkpoint):
             checkpoint.returned("Read", "the door code of the harbour office is 4711")

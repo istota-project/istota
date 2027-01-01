@@ -12,7 +12,9 @@ import httpx
 
 from istota.config import BROWSER_API_TOKEN_VAR
 from istota.lib.file_lock import exclusive_lock
-from istota.outbound.client import Outgoing, OutboundRefused, process_client, refusal
+from istota.outbound.client import (
+    USER_NAME_REFUSED, Outgoing, OutboundRefused, process_client, refusal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +123,11 @@ def browser_request(
     out = _outgoing(kwargs.get("json"), page_url, typed)
     client = process_client() if out is not None else None
     if client is not None:
+        if client.hold_seconds and "@" in urlsplit(out.url).netloc:
+            # WebFetch never opens one. Here only where the user may be asked about it, since
+            # what stands before the host can read as the site.
+            client.done("browser", out.destination, port=out.port, refused=True)
+            raise OutboundRefused(USER_NAME_REFUSED)
         verdict = client.ask(out)
         if not verdict.allowed:
             raise OutboundRefused(refusal(verdict, out.destination))

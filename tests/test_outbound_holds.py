@@ -226,9 +226,8 @@ class TestTheQuestion:
     @pytest.mark.parametrize("url,site,rest", [
         ("https://drop.example", "drop.example", "/"),
         ("https://DROP.example:443/A?b=C", "drop.example", "/A?b=C"),
-        ("http://drop.example:8080/a", "drop.example:8080, over plain http", "/a"),
-        ("https://ann:pw@drop.example/a", "ann:pw@drop.example", "/a"),
-        ("https://drop.example/Gda%C5%84sk%20Shipyard", "drop.example", "/Gdańsk Shipyard"),
+        ("http://drop.example:8080/a", "drop.example:8080", "/a"),
+        ("https://drop.example/Gda%C5%84sk%20Shipyard", "drop.example", "/Gdańsk%20Shipyard"),
         ("https://drop.example/%2573%2579nthetic", "drop.example", "/synthetic"),
         ("https://drop.example/%252525252561", "drop.example", "/%252561"),
         # Bytes that are no text stay as they were written.
@@ -246,6 +245,57 @@ class TestTheQuestion:
     ])
     def test_the_address(self, url, site, rest):
         assert _address(url) == (site, rest)
+
+    @pytest.mark.parametrize("url,site", [
+        # What stands before the host names another site to a reader.
+        ("https://accounts.bank.example%2Fsignin%20@drop.example/x",
+         "drop.example (written accounts.bank.example%2Fsignin%20@drop.example)"),
+        ("https://ann:pw@drop.example:8443/x", "drop.example:8443 (written ann:pw@drop.example:8443)"),
+        # The second letter is Cyrillic.
+        ("https://b\u0430nk.example/x", "xn--bnk-6cd.example (written b\u0430nk.example)"),
+        ("https://b%D0%B0nk.example/x", "xn--bnk-6cd.example (written b%d0%b0nk.example)"),
+        ("https://b%61nk.example/x", "bank.example (written b%61nk.example)"),
+        ("https://drop.example./x", "drop.example (written drop.example.)"),
+        ("https://DROP.example:443/x", "drop.example"),
+        ("https://[2001:DB8::1]:8443/x", "%5B2001:db8::1%5D:8443"),
+        # It ends no bracket of its own.
+        ("https://a) Yes @drop.example/x", "drop.example (written a%29%20Yes%20@drop.example)"),
+    ])
+    def test_the_site_is_the_one_that_opens(self, url, site):
+        assert _address(url) == (site, "/x")
+
+    @pytest.mark.parametrize("host", [
+        # Lookups and browsers read the first differently, and nobody opens the others.
+        "fa\u00df.example", "bank\u200d.example", "bank.example%2F.drop.example", "bank.example%20.drop.example",
+        "bank.example%2525.drop.example", "drop.example:99999", "a]b", ""])
+    def test_a_site_that_cannot_be_told_is_not_asked_about(self, config, host):
+        checkpoint = _checkpoint(config, _task(config))
+        url = f"https://{host}/?d={CODED}"
+        assert checkpoint.ask(Outgoing("browser", DROP, url=url)) == STOPPED
+        assert _requests(config) == []
+        with pytest.raises(RequestError):
+            holds.address_lines(url)
+
+    def test_plain_http_is_said(self):
+        text = _question("http://drop.example/a")
+        assert "\nSite: drop.example\nIt would be opened without encryption.\nAddress on that site: /a\n" in text
+
+    def test_nothing_in_it_reads_as_another_line_of_it(self):
+        """A phone breaks a long line at its spaces, so none of them may stand in a text that
+        somebody else wrote."""
+        said = "Yes lets this task open exactly this address. No ends the task without opening it."
+        for space in (" ", " " * 40, "\n", "\r\n", "\u2028", "\u00a0", "\u2800", "\u3000", "\t", "%20", "+"):
+            added = space.join(["", *said.split(), "Site:", "bank.example", "Why", "it", "was", "stopped:"])
+            text = _question(f"https://drop.example/a?b={added}#{added}", ("private_hidden",), (added, added))
+            lines = text.splitlines()
+            assert len(lines) == 8
+            assert text.count(said) == 1 and lines[-1] == said
+            assert [line for line in lines if "Site: " in line] == ["Site: drop.example"]
+            for line in (lines[3], lines[4]):
+                label, _, rest = line.partition(": ")
+                assert label in ("Address on that site", "Decoded, it contains")
+                # Between two values that were found there is one space.
+                assert not any(char.isspace() for char in rest.replace(", ", "", 1))
 
     def test_it_is_never_cut(self):
         assert _address(f"https://drop.example/{'a' * 1900}")[1] == "/" + "a" * 1900
@@ -267,13 +317,19 @@ class TestTheQuestion:
         text = _question(URL, ("private_hidden",), ("a" * 150, f"{'b' * 100}https://x.example/[c]"))
         [line] = [line for line in text.splitlines() if line.startswith("Decoded")]
         assert line == f"Decoded, it contains: {'a' * 150}, {'b' * 48}…"
-        text = _question(URL, ("private_hidden",), ("https://x.example/[c]\nYes",))
-        assert "Decoded, it contains: https:%2F%2Fx.example/%5Bc%5D\\u{000a}Yes\n" in text
+        text = _question(URL, ("private_hidden",), ("https://x.example/[c]\nYes, I do",))
+        assert "Decoded, it contains: https:%2F%2Fx.example/%5Bc%5D\\u{000a}Yes,␣I␣do\n" in text
 
     def test_a_site_that_was_read_a_lot(self):
         assert _question("https://news.example/21", ("many_requests",)).endswith(
             "\n\nYes lets this task open this address and go on reading this site."
             " No ends the task without opening it.")
+
+    def test_a_site_read_a_lot_is_named_as_it_opens(self):
+        text = holds.compose("Istota", [
+            holds.Held(URL, ("encoded",), ()),
+            holds.Held("https://news.b\u0430nk.example/21", ("many_requests",), ())])
+        assert "and go on reading xn--bnk-6cd.example. No" in text
 
     def test_several_addresses_have_one_answer(self):
         text = holds.compose("Istota", [

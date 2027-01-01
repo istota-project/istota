@@ -14,11 +14,12 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from istota import db
 from istota.confirmations import OUTBOUND_GATE_TEXT, check_preview_delivery, flatten
@@ -29,7 +30,7 @@ from istota.outbound.url_checks import MAX_URLS_PER_HOST, site_of
 from istota.relay import requests
 from istota.relay.requests import RequestError
 from istota.rooms import scopes
-from istota.sandbox.net_guard import normal_host
+from istota.sandbox.net_guard import resolved_name
 
 if TYPE_CHECKING:
     from istota.config import Config
@@ -76,7 +77,7 @@ class Approved:
     sites: frozenset[str] = frozenset()
 
     def allows(self, url: str, checks: Sequence[str]) -> bool:
-        return sent_key(url) in self.urls or (set(checks) == {_MANY} and _site(url) in self.sites)
+        return sent_key(url) in self.urls or (set(checks) == {_MANY} and _site_of(url) in self.sites)
 
 
 def can_ask(conn: sqlite3.Connection, config: Config, task: db.Task) -> bool:
@@ -140,7 +141,7 @@ def compose(bot_name: str, held: Sequence[Held]) -> str:
     """The question, whole. An address is never cut, and no line of it holds a link:
     Nextcloud opens one that stands in a Talk message, to show a preview of it."""
     bot = flatten(bot_name) or "Istota"
-    more = [_plain(_site(one.url)) for one in held if _MANY in one.checks]
+    more = [_plain(_site_of(one.url)) for one in held if _MANY in one.checks]
     if len(held) == 1:
         opening = (f"{bot} was about to open a web address that may carry something private."
                    " It was not opened.")
@@ -161,32 +162,62 @@ def compose(bot_name: str, held: Sequence[Held]) -> str:
 
 def _lines(one: Held) -> Iterator[str]:
     yield from address_lines(one.url)
-    hidden = ", ".join(one.hidden)
+    # Their own spaces are drawn (see `_MARKS`), so one is left only between two of them.
+    hidden = ", ".join(text.replace(" ", "␣") for text in one.hidden)
     if hidden:
-        cut = hidden[:_MAX_HIDDEN_CHARS] + "…" if len(hidden) > _MAX_HIDDEN_CHARS else hidden
-        yield f"Decoded, it contains: {_plain(cut)}"
+        shown = ", ".join(map(_plain, hidden[:_MAX_HIDDEN_CHARS].split(", ")))
+        yield f"Decoded, it contains: {shown}{'…' if len(hidden) > _MAX_HIDDEN_CHARS else ''}"
     failed = [name for name in WHY if name in one.checks and not (name == "encoded" and _HIDDEN in one.checks)]
     yield f"Why it was stopped: {'; '.join(dict.fromkeys(WHY[name] for name in failed))}"
 
 
-def address_lines(url: str) -> tuple[str, str]:
-    """The whole address as a question shows it: decoded, and nothing in it undrawn."""
-    site, rest, plain_http = _address(url)
-    return (f"Site: {_plain(_decoded(site))}{', over plain http' if plain_http else ''}",
-            f"Address on that site: {_plain(_decoded(rest))}")
-
-
-def _address(url: str) -> tuple[str, str, bool]:
-    """The site with what stands before it and its port, the rest, and whether it is not
-    encrypted. By the key a yes is matched with, so that the two are one address."""
+def address_lines(url: str) -> list[str]:
+    """The whole address as a question shows it: the site that opens, then the rest, decoded.
+    Raises `RequestError` where the site cannot be told."""
+    opens = _site(url)
+    if opens is None:
+        raise RequestError("outbound_url_unclear")
+    # By the key a yes is matched with, so that the two are one address.
     scheme, _, tail = sent_key(url).partition("://")
-    site = re.split(r"[/?#]", tail, maxsplit=1)[0]
-    return site, tail[len(site):], scheme.lower() != "https"
+    written = re.split(r"[/?#]", tail, maxsplit=1)[0]
+    as_written = f" (written {_plain(written)})" if written != opens else ""
+    return [f"Site: {_plain(opens)}{as_written}",
+            *(["It would be opened without encryption."] if scheme != "https" else []),
+            f"Address on that site: {_plain(_decoded(tail[len(written):]))}"]
 
 
-def _site(url: str) -> str:
+_NAME = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
+_IPV6 = re.compile(r"[0-9a-f:.]*:[0-9a-f:.]*")
+
+
+def _host(url: str) -> str | None:
+    """The host that ``url`` opens, in ASCII. None where it has none, where no host has such
+    a name, and where a lookup and a browser make two names of it, as of one with ``ß``."""
+    try:
+        parts = urlsplit(url)
+        name, _port = unquote(parts.hostname or ""), parts.port
+    except ValueError:
+        return None
+    host = resolved_name(name)
+    labels = unicodedata.normalize("NFKC", name).lower().strip(".").split(".")
+    newer = ".".join(
+        label if label.isascii() else f"xn--{label.encode('punycode').decode()}" for label in labels)
+    return host if host == newer and (_NAME.fullmatch(host) or _IPV6.fullmatch(host)) else None
+
+
+def _site(url: str) -> str | None:
+    """`_host` with the port, where that is not the usual one."""
+    host = _host(url)
+    if host is None:
+        return None
+    port, default = urlsplit(url).port, 443 if url[:6].lower() == "https:" else 80
+    bracketed = f"[{host}]" if ":" in host else host
+    return bracketed if port in (None, default) else f"{bracketed}:{port}"
+
+
+def _site_of(url: str) -> str:
     """What a yes to reading on is for: `many_requests` counts the hosts of one too."""
-    return site_of(normal_host(urlsplit(url).hostname))
+    return site_of(_host(url) or "")
 
 
 _ESCAPES = re.compile(r"(?:%[0-9a-fA-F]{2})+")
@@ -208,10 +239,11 @@ def _read(escapes: re.Match[str]) -> str:
         lambda char: f"%{ord(char[0]) - 0xDC00:02X}", data.decode("utf-8", "surrogateescape"))
 
 
-#: What a chat reads as formatting, and a space that a reader would miss.
+#: What a chat reads as formatting, and each space: a phone ends a line there, and what
+#: follows would read as a line of the question. U+2800 is a letter of Braille with no dot.
 _MARKS = re.compile(
-    r"[\[\]()`*~<>|\\{}!#\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
-    r"|(?<![^\W_])_|_(?![^\W_])|^ | $| (?= )|(?<= ) ")
+    r"[\[\]()`*~<>|\\{}!# \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u2800\u3000]"
+    r"|(?<![^\W_])_|_(?![^\W_])")
 #: Markdown draws `&copy;` as a sign of its own.
 _ENTITY = re.compile(r"&(\w+);")
 
@@ -256,7 +288,7 @@ def approved(conn: sqlite3.Connection, task: db.Task) -> Approved:
     found = _approved(conn, task)
     return Approved(
         urls=frozenset(sent_key(url) for _, url, _ in found),
-        sites=frozenset(_site(url) for _, url, checks in found if _MANY in checks),
+        sites=frozenset(_site_of(url) for _, url, checks in found if _MANY in checks),
     )
 
 

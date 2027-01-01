@@ -96,6 +96,10 @@ def refusal(verdict: Verdict, destination: str) -> str:
         f"outbound_refused: {destination} may not be contacted by this task. Do not retry.")
 
 
+#: For a sender that refuses an address itself, where addresses are held.
+USER_NAME_REFUSED = (
+    "outbound_refused: an address with a user name or a password in it is not opened. Do not retry.")
+
 URL_PATHS = ("web_fetch", "browser")
 
 

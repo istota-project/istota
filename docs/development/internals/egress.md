@@ -274,6 +274,8 @@ With `[security.outbound] url_checks = "hold"`, `task_env.build_task_runtime` gi
 
 - It is stored while the tool waits, so the tool can say that the user is being asked. Further addresses of the attempt join it, up to `MAX_ADDRESSES`.
 - No line of it has `://`, because Nextcloud would open the address to preview it, and no character that a chat would format.
+- "Site:" has the host and port that open, in ASCII, and the written form in brackets where it differs. `holds._host` reads the name as a lookup and as a browser does. Where the two differ, as for `ß`, or where no host can have the name, nobody is asked and the address is refused. An address with something before an `@` never gets there: WebFetch refuses it always, and `browser_request` while addresses are held.
+- No text that somebody else wrote has a space in it, or a phone could break the line there and show it as a line of the question. A space is `%20` in the address and `␣` in a decoded text. The small model sees the same lines.
 - The run after a yes starts from the beginning. `holds.resume_note` puts the addresses into the user half of its prompt, and the new checkpoint reads the approval from the request row: `approved`, with both digests right.
 - `holds.forget` runs in every pass of the request loop (`requests.cleanup_content`) and clears the address from the request, the task, its events and the private room's row once the task has ended, also when a finding keeps the task. The gate entry in the trace says `OUTBOUND_GATE_TEXT` from the start, since it outlives the task.
 
