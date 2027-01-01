@@ -24,7 +24,7 @@ PRIVATE = [
     b"Author: Ann Lindqvist <ann@home.example>\nDate:   2026-12-31T10:20:30Z\n",
     b'{"name": "trip-planner", "dependencies": {"react-router-dom": "^6.4.0", "typescript": "5.4.2",'
     b' "@scope/tree-view": "1.2.3", "prettier-plugin-svelte": "3.1.0"}}\n'
-    b"README.md CONTRIBUTING.md docker-compose.yml pyproject.toml docs/getting-started.md"
+    b"README.md CONTRIBUTING.md docker-compose.yml pyproject.toml docs/" b"getting-started.md"
     b" package-lock.json src/configuration/environment.py\n"
     b"See https://docs.example/guide/getting-started/first-steps-after-install and the documentation."
     b" We use PostgreSQL and the environment variables in configuration.\n",
