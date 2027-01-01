@@ -34,9 +34,17 @@ export const NAMED_BY: Record<TrafficNamedBy, string> = {
   unknown: 'Not known',
 };
 
-export const NOTES: Record<TrafficNote, { name: string; label: string }> = {
-  cut: { name: 'Further destinations', label: 'Over the limit' },
-  incomplete: { name: 'Not recorded', label: 'Incomplete' },
+export const NOTES: Record<TrafficNote, { name: string; label: string; title: string }> = {
+  cut: {
+    name: 'Further destinations',
+    label: 'Over the limit',
+    title: 'Past the number of destinations listed for one task',
+  },
+  incomplete: {
+    name: 'Not recorded',
+    label: 'Incomplete',
+    title: 'Some of it could not be recorded',
+  },
 };
 
 /** In the order the page lists them. */
