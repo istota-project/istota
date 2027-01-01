@@ -48,7 +48,7 @@ Pending transactions come only when the bank has posted them.
 
 ## Stop the sync
 
-Open Money settings > Connections, and choose Clear at `session_id` and at `csrftoken`. Your ledger keeps everything. In Monarch, sign out the other sessions as well.
+Open Money settings > Connections, and choose Disconnect under "Monarch Money". Your ledger keeps everything. In Monarch, sign out the other sessions as well.
 
 ## Move an older install to the store
 

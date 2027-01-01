@@ -150,14 +150,14 @@ What you select on a page is in its address, so it survives a reload and can be 
 | Feeds | One entry | `entry` | Yes |
 | Files | Place and folder, or a list | `place` and `path`, or `view` | Yes |
 | Groups, Admin groups | Group | `group` | Yes |
-| Money transactions | Ledger, account | `ledger`, `account` | Yes |
-| Money transactions | Year, or `all` | `year` | No |
+| Money transactions | Account | `account` | Yes |
+| Money transactions | Ledger; year, or `all` | `ledger`, `year` | No |
 | Health stats | Dates | `range` | No |
 | Location history | Dates | `date`, or `start` and `end` | No |
 | Location | Place | `place` | |
 | Scheduled jobs in Settings | One job, or `new` | `job` | Yes |
 | Assignments in Settings | One assignment | `assignment` | No |
-| Admin logs | Source | `source` | Yes |
+| Admin logs | Source, one task | `source`, `task` | Yes |
 | Admin browsers | User | `user` | Yes |
 | Admin configuration | Section | `section` | |
 
@@ -192,16 +192,16 @@ On a narrow screen, the sections are behind the button at the top left.
 
 | Section | Contents |
 |---|---|
-| Account | Profile picture, display name, email addresses, timezone, [language](languages.md), [document languages](languages.md#document-languages). Security: "Sign out everywhere", and for users with an email sign-in the login address and password |
-| Preferences | Theme and text size, unread marks, modules and skills to turn off, how much of outside mail shows in chat, text messages, the [quick notes](files/workspace.md#quick-notes) folder |
-| Email | Your address at Istota, [mail from people you do not know](../how-to/chat/let-istota-answer-people-you-dont-know.md), trusted and quiet senders, your [aliases](../how-to/connect/use-an-email-alias.md) where the install has them, whether [mail waits for your approval](messaging/email.md#which-outgoing-mail-waits), and your [mail accounts](../how-to/connect/connect-your-own-mail-account.md) |
+| Account | Profile picture, display name, full name, email addresses, timezone, [language](languages.md), [document languages](languages.md#document-languages). Security: "Sign out everywhere", and for users with an email sign-in the login address and password |
+| Preferences | Theme and text size, unread counts, whether reading in All and Unread marks chat messages read, modules and skills to turn off, how much of outside mail shows in chat, text messages, the [quick notes](files/workspace.md#quick-notes) folder |
+| Email | Your address at Istota, [mail from people you do not know](../how-to/chat/let-istota-answer-people-you-dont-know.md), trusted and quiet senders, your [aliases](../how-to/connect/use-an-email-alias.md) where the install has them, whether [mail waits for your approval](messaging/email.md#which-outgoing-mail-waits), the [model for mail](messaging/email.md#the-model-for-mail), and your [mail accounts](../how-to/connect/connect-your-own-mail-account.md) |
 | Notifications | [Push to the iPhone app](notifications.md#push-settings) |
 | Delivery | [Where results, questions, alerts and logs go](delivery-routing.md) |
 | Credentials | [What tasks may use](credentials.md), and import and export. Network access for chats: [ask for a site](../how-to/connect/let-your-chats-reach-a-site.md) that programs in your chats cannot reach. A site that an administrator blocked has the badge Blocked |
 | Wallet | [Payment cards](wallet.md) |
 | Scheduled jobs | [Your jobs](../how-to/automate/schedule-a-job.md), their runs and what each may reach |
 | Assignments | [Your assignments](assignments.md), where the feature is on |
-| Connections | Nextcloud, with its [calendars and address books](nextcloud.md#the-nextcloud-card), [Google](google-workspace.md), [Garmin](../how-to/connect/connect-garmin.md), Karakeep and ntfy. What you type into a field is stored encrypted and never shown again |
+| Connections | Nextcloud, with its [calendars and address books](nextcloud.md#the-nextcloud-card), [Google](google-workspace.md), [Garmin](../how-to/connect/connect-garmin.md), Karakeep and ntfy. Your [Git accounts](../how-to/connect/connect-a-git-account.md) and the name on your commits, for those whom the bot may write code for. "Shared with Istota", for [calendars and folders](sharing.md). What you type into a field is stored encrypted and never shown again |
 | Plugins | [Installed plugins](../how-to/extend/install-a-plugin.md#give-it-its-credentials) and their credentials |
 | Devices | Add a phone. Phones that can send notes, voice or location, and other trackers, each with a button to take its access away |
 | App settings | In the iPhone app only |
@@ -283,11 +283,11 @@ Admin > Users > Edit settings. [How to manage users](../how-to/operate/manage-us
 | Part | Contents |
 |---|---|
 | Identity | Display name, full name, timezone. Whether they are an admin, to read only |
-| Login | The login address. It has a Save of its own, which asks for the admin's own password or a mailed code. "Also add to email addresses" lists it for mail to the bot as well |
-| Email | Addresses, trusted and quiet senders, and whether outgoing mail waits for approval. "Deployment default" follows [`outbound_approval_default`](configuration/messaging.md#email). A level below `outbound_approval_floor` is refused |
+| Login | The login address. "Change login email" saves it, apart from the rest, and asks for the admin's own password or a mailed code. "Send invitation" mails the user a link. "Also add to email addresses" lists it for mail to the bot as well |
+| Email | Addresses, trusted and quiet senders, and whether outgoing mail waits for approval. "Deployment default" follows [`outbound_approval_default`](configuration/messaging.md#email). A level below `outbound_approval_floor` is refused. Whether the bot [answers people they do not know](messaging/email.md#answering-people-the-user-does-not-know), the model for mail, and the [skills that other people's mail may reach](messaging/email.md#what-somebody-elses-mail-can-reach) |
 | Answers to | For a [mailbox nobody reads](messaging/email.md#accounts-nobody-reads): the person or group who gets its notes, alerts and questions, and the room for notes about its mail. Locked for an admin |
-| Phone | SMS and WhatsApp numbers, as `+` with country code, shown where that service is on. "Reset identity" forgets the phone and keeps the number, for a user who moved it to a new phone |
-| Access and limits | Whether the bot may [write code](skills.md#repositories) for them, shown where `[developer]` is on; it is always on for an admin. Modules and skills to turn off, how many tasks run at once (empty for the server's value), and the first briefings |
+| Phone | SMS and WhatsApp numbers, as `+` with country code, shown where that service is on, and the [skills that a text message may reach](messaging/sms.md#what-a-text-can-reach). "Reset identity" forgets the phone and keeps the number, for a user who moved it to a new phone |
+| Access and limits | Whether the bot may [write code](skills.md#repositories) for them, shown where `[developer]` is on; it is always on for an admin. Modules and skills to turn off, and how many tasks run at once (empty for the server's value) |
 | Channels | Rooms for logs and alerts, to read only |
 
 - All changed fields are saved, or none.
