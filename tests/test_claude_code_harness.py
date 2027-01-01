@@ -51,7 +51,9 @@ from istota.executor import (
 )
 from istota.llm import providers
 from istota.llm.providers import resolve_process_auth
+from istota.sandbox import cli_proxy
 from istota.session.tools import WebFetchPolicy
+from tests.support.cli_namespace import stand_in_for_bwrap
 from tests.support.drift import source_of
 from tests.support.host_stubs import write_stub
 from tests.support.developer import scope_for
@@ -876,6 +878,37 @@ class TestTheHarnessRun:
         assert result.stop_reason == "error"
         assert "could not start the tool harness" in result.result_text
         assert not h.record.exists()
+
+
+class TestInItsNetworkNamespace:
+    """With a parent between the brain and the CLI, as bwrap is. The run without tools is
+    in `test_cli_namespace.py`, and the real bwrap in `tests/linux/`."""
+
+    @pytest.fixture(autouse=True)
+    def _with_a_namespace(self, cli_namespace, monkeypatch, tmp_path):
+        stand_in_for_bwrap(monkeypatch, tmp_path)
+
+    def test_the_tool_server_is_admitted_and_the_cli_keeps_its_cwd_and_stdin(self, tmp_path):
+        h = _Harnessed(tmp_path, plan={"calls": [
+            {"name": "Bash", "args": {"command": "echo ran-$((6*7))"}}]})
+
+        result = h.run()
+
+        assert result.success and "ran-42" in result.result_text, result.result_text
+        seen = h.recorded()
+        assert Path(seen["cwd"]).resolve() == h.ws.resolve()
+        assert seen["env"]["HTTPS_PROXY"] == f"http://127.0.0.1:{cli_proxy.CLI_PROXY_PORT}"
+        assert len(h.pids) == 2 and h.pids[1] == 0 and seen["pid"] not in h.pids
+
+    def test_a_refused_handover_is_the_failure(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(cli_proxy, "_has_own_network", lambda pid: False)
+        h = _Harnessed(tmp_path)
+
+        result = h.run()
+
+        assert result.stop_reason == "error"
+        assert result.result_text.endswith("could not be set up: it has no network of its own")
+        assert not h.record.exists() and h.pids == []
 
 
 class TestTheFailureOrder:

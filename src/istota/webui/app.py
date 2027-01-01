@@ -79,6 +79,7 @@ from istota.webui import public_api
 from istota.webui.mobile_routes import read_handoff_fields
 from istota.webui.router_stubs import require_session_or_device, session_or_device as _session_or_device
 from istota.webui import shutdown as web_shutdown
+from istota.webui.cli_requests import web_process
 from istota.build_info import RUNNING_VERSION, build_description
 from istota.lib.filenames import filename_parts
 from istota.brain import make_brain
@@ -157,8 +158,7 @@ def _reload_config(launch_app: FastAPI | None = None):
     """
     global _config, _oauth
     config = load_config()
-    # Two callers build a CLI env here: the speech gate (inside
-    # `record_inbound`) and the biomarker explainer.
+    # The speech gate (inside `record_inbound`) builds a CLI env here.
     from istota.llm.providers import resolve_process_auth
     resolve_process_auth(config)
     _assert_no_auth_launch_safe(config.web.auth, launch_app or app)
@@ -250,7 +250,8 @@ async def lifespan(app: FastAPI):
     # `istota serve` and a plain `uvicorn istota.webui.app:app` share, and it runs
     # after uvicorn has installed the handler being wrapped.
     web_shutdown.install_signal_hook()
-    yield
+    with web_process():
+        yield
 
 
 # Starlette's SessionMiddleware keeps the whole session in a *signed* cookie

@@ -31,6 +31,7 @@ from istota.credentials.schema import INGEST_TOKEN_MIN_LENGTH
 from istota.location.models import LocationContext
 from istota.lib.rate_limit import SlidingWindow
 from istota.lib.timestamps import iso_now
+from istota.webui.cli_requests import web_process
 from istota.webui.origin import proxy_hops
 from istota.webui.request_guards import BodyError, client_network, read_bounded_body
 
@@ -475,7 +476,8 @@ async def lifespan(app: FastAPI):
     logger.info("STARTUP Running %s", build_description())
     reload_config()
     install_sighup_reload()
-    yield
+    with web_process():
+        yield
 
 
 app = FastAPI(title="Istota Webhook Receiver", lifespan=lifespan)

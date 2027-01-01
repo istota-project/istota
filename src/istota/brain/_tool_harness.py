@@ -18,7 +18,7 @@ harness writes ``mcp_config.json`` naming one stdio server,
 reports its pid down the FIFO and execs the tool server under the NATIVE wrap
 with ``--mcp --hello``. Every call then goes CLI to tool server and back, two
 processes, with the server's own ``ToolDispatcher`` applying the subset, the
-lock and the text cap. Nothing in the daemon accepts a connection.
+lock and the text cap. No tool call passes through the daemon.
 
 ``claude_code.py`` reaches the harness only through ``tool_harness``,
 ``HarnessHandle``, ``set_cli_root`` and ``release_calls``.
@@ -29,9 +29,15 @@ lock and the text cap. Nothing in the daemon accepts a connection.
   removed at close.
 - **WebFetch** is a second MCP server, ``istota_web``
   (``brain/_web_fetch_mcp.py``), when the grant names it and
-  ``HarnessSpec.web_fetch`` is on: unwrapped, in the daemon's network
-  namespace as native's runs, reading its policy, corpus and gate from 0600
-  files in the harness dir. It is never reported to the proxies.
+  ``HarnessSpec.web_fetch`` is on. It is the harness's own child, unwrapped
+  and in the daemon's network namespace as native's runs, started with an
+  empty environment and reading its policy, corpus and gate from 0600 files
+  in the harness dir. It is never reported to the proxies. What the CLI starts
+  is ``sandbox/stdio_relay.py``, which hands its stdin, stdout and stderr to
+  the harness over a Unix socket; the server gets those and the connection,
+  whose close ends the relay. One server per CLI, for a peer that descends
+  from the CLI and not from the tool server; a refusal is logged, and the
+  init check then finds ``istota_web`` not connected.
   ``HarnessHandle.mcp_servers`` and ``mcp_tools`` are what ``system/init``
   must then list.
 - **The pid report** is the one input that grants proxy access, so it fails
@@ -66,8 +72,11 @@ import re
 import secrets
 import select
 import signal
+import socket
 import stat
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -78,15 +87,18 @@ from typing import Any
 
 from istota.agent.events import HARNESS_MCP_SERVER, WEB_FETCH_MCP_SERVER
 from istota.llm.providers import CLI_AUTH_VARIABLE
+from istota.sandbox import cgroup as task_cgroup
 from istota.sandbox.claude_runtime_env import without_claude_runtime_env
 from istota.sandbox.peer_process import (
     descends_from,
+    peer_pid,
     report_child_reaped,
     split_pid_lines,
     start_time,
 )
-from istota.sandbox.process_group import kill_process_group
+from istota.sandbox.process_group import kill_group_if_live, kill_process_group
 from istota.sandbox.shell_exec import on_daemon_path
+from istota.sandbox.unix_server import UnixSocketServer, receive_descriptors
 from istota.session.tools.dispatch import HARNESS_TEXT_CAP_CHARS
 
 from ._cli_config_dir import _write_new_file, make_cli_config_dir
@@ -107,6 +119,10 @@ _CLOSE_WAIT_SECONDS = 5.0
 # reports before it execs, so by the CLI's `system/init` it is normally in.
 _REPORT_WAIT_SECONDS = 5.0
 _POLL_SECONDS = 0.25
+# How long a relay that connected may take to send its descriptors.
+_HANDOVER_TIMEOUT_SECONDS = 5.0
+# One is used. Without a sandbox a task's command can connect too.
+_MAX_WEB_CONNECTIONS = 8
 
 
 # ---- The shared tool-server start -------------------------------------------
@@ -298,10 +314,10 @@ class HarnessHandle:
 
 def write_mcp_config(
     path: Path, *, report_fifo: Path, env_file: Path, command: list[str],
-    web_fetch_config: Path | None = None,
+    web_socket: Path | None = None,
 ) -> None:
     """The ``--mcp-config`` file: the tool server's launcher, and with
-    ``web_fetch_config`` the WebFetch server beside it. No env for either.
+    ``web_socket`` the relay to the WebFetch server. No env for either.
 
     The CLI passes its own env to every server whatever ``env`` says, which is
     why both clear it first thing. ``command`` is the wrapped tool server argv
@@ -320,14 +336,11 @@ def write_mcp_config(
             "env": {},
         }
     }
-    if web_fetch_config is not None:
+    if web_socket is not None:
         servers[WEB_FETCH_MCP_SERVER] = {
             "type": "stdio",
             "command": sys.executable,
-            "args": [
-                "-I", "-m", "istota.brain._web_fetch_mcp",
-                "--config", str(web_fetch_config),
-            ],
+            "args": ["-I", "-m", "istota.sandbox.stdio_relay", str(web_socket)],
             "env": {},
         }
     _write_new_file(path, json.dumps({"mcpServers": servers}))
@@ -395,6 +408,9 @@ class _DirectHarness:
         self._read_fd: int | None = None
         self._keep_fd: int | None = None
         self._reader: threading.Thread | None = None
+        self._web_config: Path | None = None
+        self._web_listener: UnixSocketServer | None = None
+        self._web_server: subprocess.Popen | None = None
         self.handle: HarnessHandle | None = None
 
     # -- start ---------------------------------------------------------------
@@ -493,8 +509,8 @@ class _DirectHarness:
         _write_new_file(hello_path, json.dumps(hello))
         self._files.append(hello_path)
 
-        web_fetch_config = self._write_web_fetch_files(harness_dir)
-        if web_fetch_config is not None:
+        web_socket = self._write_web_fetch_files(harness_dir, token)
+        if web_socket is not None:
             handle.mcp_servers += (WEB_FETCH_MCP_SERVER,)
             handle.mcp_tools += (f"mcp__{WEB_FETCH_MCP_SERVER}__WebFetch",)
 
@@ -516,7 +532,7 @@ class _DirectHarness:
         write_mcp_config(
             handle.mcp_config_path,
             report_fifo=pid_fifo, env_file=env_file, command=command,
-            web_fetch_config=web_fetch_config,
+            web_socket=web_socket,
         )
         self._files.append(handle.mcp_config_path)
 
@@ -525,11 +541,14 @@ class _DirectHarness:
         )
         self._reader.start()
 
-    def _write_web_fetch_files(self, harness_dir: Path) -> Path | None:
+    def _write_web_fetch_files(self, harness_dir: Path, token: str) -> Path | None:
         """The ``istota_web`` server's config and gate, both in the harness dir,
         which no sandbox binds: that server runs outside every sandbox. Only
         when the grant names WebFetch and the policy is on. Not the tool
-        server's control dir: nothing in a sandbox reads these."""
+        server's control dir: nothing in a sandbox reads these. Returns the
+        socket the CLI's relay connects to, listening. It is beside the task
+        proxies' sockets, since a path in the harness dir can pass the 107
+        bytes a socket's may have."""
         from ._web_fetch_mcp import config_document
 
         req = self._req
@@ -549,7 +568,15 @@ class _DirectHarness:
         )
         _write_new_file(config_path, json.dumps(document))
         self._files.append(config_path)
-        return config_path
+        self._web_config = config_path
+        self._web_listener = UnixSocketServer(
+            Path(tempfile.gettempdir()) / f"istota-web-{os.getpid()}-{token}.sock",
+            self._on_web_relay,
+            name="tool-harness-web", label="WebFetch relay socket", socket_mode=0o600,
+            logger=logger, max_connections=_MAX_WEB_CONNECTIONS,
+        )
+        self._web_listener.start()
+        return self._web_listener.socket_path
 
     def _failed_handle(self, cwd: Path, harness_dir: Path, reason: str) -> HarnessHandle:
         self.handle = HarnessHandle(
@@ -602,16 +629,20 @@ class _DirectHarness:
                 except Exception:  # noqa: BLE001 — never raise out of the reader
                     logger.exception("tool harness: handling a pid report raised")
 
+    def _await_root(self) -> tuple[int, int] | None:
+        """The CLI, once registered. The caller holds ``_lock``."""
+        deadline = time.monotonic() + _ROOT_GRACE_SECONDS
+        while self._root is None and not self._closing.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self._root_changed.wait(remaining)
+        return self._root
+
     def _on_report(self, pid: int) -> None:
         seen_start = start_time(pid)
         with self._lock:
-            deadline = time.monotonic() + _ROOT_GRACE_SECONDS
-            while self._root is None and not self._closing.is_set():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                self._root_changed.wait(remaining)
-            root = self._root
+            root = self._await_root()
             server = None
             if self._closing.is_set():
                 verdict = "a tool server reported after the harness began closing"
@@ -649,6 +680,86 @@ class _DirectHarness:
                 os.kill(pid, signal.SIGKILL)
         if fail:
             self._fail(reason)
+
+    # -- the WebFetch server ---------------------------------------------------
+
+    def _on_web_relay(self, conn: socket.socket) -> None:
+        """One connection to the relay socket, on a thread of its own."""
+        pid = peer_pid(conn)
+        fds: list[int] = []
+        try:
+            with self._lock:
+                refusal = self._web_refusal(pid)
+            if refusal is None:
+                fds = receive_descriptors(conn, 4, timeout=_HANDOVER_TIMEOUT_SECONDS)
+                if len(fds) != 3:
+                    refusal = "it did not hand over its stdio"
+            if refusal is None:
+                with self._lock:
+                    # Asked again: another connection, a new CLI or the close
+                    # may have come while the descriptors did.
+                    refusal = self._web_refusal(pid)
+                    if refusal is None:
+                        self._web_server = self._spawn_web_server(conn, fds)
+            if refusal is not None and not self._closing.is_set():
+                logger.warning(
+                    "tool harness (%s) refused pid %s on the WebFetch socket: %s",
+                    self._label, pid, refusal,
+                )
+        except Exception as exc:  # noqa: BLE001 — the init check fails the attempt
+            logger.warning(
+                "tool harness (%s): the WebFetch server did not start: %s", self._label, exc,
+            )
+        finally:
+            for fd in fds:
+                os.close(fd)
+            conn.close()
+
+    def _web_refusal(self, pid: int | None) -> str | None:
+        """Why ``pid`` gets no WebFetch server, or ``None``. The caller holds
+        ``_lock``."""
+        root = self._await_root()
+        server = self._server
+        if self._closing.is_set():
+            return "the harness is closing"
+        if root is None:
+            return "it connected before the CLI was registered"
+        if pid is None or not descends_from(pid, {root[0]: root[1]}):
+            return "it connected from outside the CLI"
+        if server is not None and descends_from(pid, {server.pid: server.started}):
+            return "it connected from the tool server"
+        if self._web_server is not None:
+            return "a second connection under one CLI"
+        return None
+
+    def _spawn_web_server(self, conn: socket.socket, fds: list[int]) -> subprocess.Popen:
+        """The server on the CLI's own pipes. It inherits ``conn`` and does
+        nothing with it: its exit closes the last copy, which ends the relay."""
+        cgroup = self._req.task_cgroup
+        with task_cgroup.placement(cgroup) as place_in_cgroup:
+            process = subprocess.Popen(
+                [
+                    sys.executable, "-I", "-m", "istota.brain._web_fetch_mcp",
+                    "--config", str(self._web_config),
+                ],
+                stdin=fds[0], stdout=fds[1], stderr=fds[2],
+                env={}, cwd="/", pass_fds=(conn.fileno(),),
+                start_new_session=True, preexec_fn=place_in_cgroup,
+            )
+        if place_in_cgroup is not None and cgroup is not None:
+            task_cgroup.verify_placement(process.pid, cgroup)
+        return process
+
+    def _end_web_server(self, process: subprocess.Popen, *, grace: float) -> None:
+        """Reap ``process``, killed if it has not ended after ``grace``."""
+        if grace > 0:
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=grace)
+        kill_group_if_live(process)
+        try:
+            process.wait(timeout=_CLOSE_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            logger.warning("tool harness: the WebFetch server (pid %d) outlived its kill", process.pid)
 
     # -- the watcher ---------------------------------------------------------
 
@@ -741,7 +852,9 @@ class _DirectHarness:
         started = start_time(pid)
         with self._lock:
             old = self._server
+            old_web = self._web_server
             self._server = None
+            self._web_server = None
             self._root = None
             # The new CLI's report is still to come, and its result too.
             self._report_settled.clear()
@@ -756,6 +869,8 @@ class _DirectHarness:
             kill_process_group(old.pid, signal.SIGKILL)
         if report_old:
             report_child_reaped(self._req.on_pid)
+        if old_web is not None:
+            self._end_web_server(old_web, grace=0)
         self._restore_env_file()
         with self._lock:
             if started is None:
@@ -810,8 +925,9 @@ class _DirectHarness:
     # -- close ---------------------------------------------------------------
 
     def close(self) -> None:
-        """The server gone (killed after a wait), its reap reported once, the
-        reader stopped and every file this harness wrote removed. Never raises."""
+        """The servers gone (killed after a wait), the tool server's reap
+        reported once, the reader and the listener stopped and every file this
+        harness wrote removed. Never raises."""
         try:
             self._close()
         except Exception:  # noqa: BLE001
@@ -823,6 +939,11 @@ class _DirectHarness:
         with self._lock:
             self._root_changed.notify_all()
             server = self._server
+            web_server = self._web_server
+        if self._web_listener is not None:
+            self._web_listener.stop()
+        if web_server is not None:
+            self._end_web_server(web_server, grace=_EXIT_GRACE_SECONDS)
         if server is not None:
             if not server.exited.wait(_CLOSE_WAIT_SECONDS):
                 if start_time(server.pid) == server.started:

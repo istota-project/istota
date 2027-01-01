@@ -1579,10 +1579,10 @@ def build_daemon_sandbox(
     and the namespace holds no Claude runtime and no credential. The synthetic ``db.Task`` is what the per-user binds key
     on; ``conversation_token`` stays empty, so no channel directory is bound.
 
-    No ``net_proxy_sock``, so no ``--unshare-net``: the tool server runs in the
-    daemon's own network namespace, as the wrapped CLI did before it. That is
-    the same posture ``heartbeat.py`` takes, and it is why
-    :func:`build_model_cli_env` carries the proxy and CA-bundle names forward.
+    No ``net_proxy_sock``, so no ``--unshare-net``: the tool server shares the
+    network of what starts it. On ``claude_code`` that is the CLI, in a namespace
+    with its model proxy alone (``sandbox/cli_proxy.py``); on native it is the
+    daemon.
 
     ``extra_ro_binds`` is how the caller names the document. The
     ``{mount}/Users/{user_id}`` bind covers a bloodwork panel's upload but not
@@ -3431,6 +3431,9 @@ def build_narrow_completer(
 
     Built to be used once: a native provider is closed after its call, so a
     caller making several calls builds one completer per call.
+
+    In the web process the CLI may have to be the daemon's (``webui/cli_requests``).
+    Only the origins in ``web_classifier_calls`` work there.
     """
     completer = build_oneshot_completer(
         config,
@@ -3445,19 +3448,55 @@ def build_narrow_completer(
     if completer is not None:
         return completer
 
-    sink = _oneshot_usage_sink(
-        config, user_id=user_id, source_type=source_type, origin=origin,
-    )
-
     def _cli(prompt: str) -> str | None:
-        from .brain.claude_code import cli_model_name
-        from .context import _claude_cli_triage
+        from .webui import cli_requests
 
-        return _claude_cli_triage(
-            prompt, cli_model_name(model), timeout, config, sink, label=label,
+        if cli_requests.wanted(config):
+            return cli_requests.ask(
+                config, prompt, user_id=user_id, source_type=source_type,
+                origin=origin, timeout=timeout,
+            )
+        return run_narrow_cli(
+            config, prompt, user_id=user_id, source_type=source_type,
+            model=model, timeout=timeout, origin=origin, label=label,
         )
 
     return _cli
+
+
+def run_narrow_cli(
+    config: Config, prompt: str, *, user_id: str, source_type: str,
+    model: str, timeout: float, origin: str, label: str,
+) -> str | None:
+    """``build_narrow_completer``'s CLI half: one tool-less ``claude`` run in this
+    process, its spend recorded here."""
+    from .brain.claude_code import cli_model_name
+    from .context import _claude_cli_triage
+
+    sink = _oneshot_usage_sink(
+        config, user_id=user_id, source_type=source_type, origin=origin,
+    )
+    return _claude_cli_triage(
+        prompt, cli_model_name(model), timeout, config, sink, label=label,
+    )
+
+
+def web_classifier_calls(config: Config) -> dict[str, dict]:
+    """The model, time limit and log label of each classifier the web process uses,
+    by origin. The daemon reads them here too when it runs such a call, so a
+    request cannot choose them."""
+    return {
+        "speech_gate": {
+            "model": config.speech_gate.model,
+            "timeout": config.speech_gate.timeout_seconds,
+            "label": "Speech gate classifier",
+        },
+        "reply_answer": {
+            "model": config.email.draft_reply_model,
+            "timeout": config.email.draft_reply_timeout_seconds,
+            "label": "Reply classifier",
+        },
+    }
 
 
 def build_speech_gate_completer(
@@ -3470,11 +3509,9 @@ def build_speech_gate_completer(
     """The speech gate's classifier completer: ``build_narrow_completer`` with
     ``[speech_gate] model`` and ``timeout_seconds`` and ``origin="speech_gate"``.
     A failed call returns None, which the gate reads as "do not speak"."""
-    gate = config.speech_gate
     return build_narrow_completer(
         config, user_id=user_id, source_type=source_type, brain_kind=brain_kind,
-        model=gate.model, timeout=gate.timeout_seconds, origin="speech_gate",
-        label="Speech gate classifier",
+        origin="speech_gate", **web_classifier_calls(config)["speech_gate"],
     )
 
 
@@ -4271,9 +4308,9 @@ def build_model_cli_env(config: Config) -> dict[str, str]:
     out.
 
     **The extra names are a regression fix, not a widening** (ISSUE-395).
-    These calls all run in the daemon's own network namespace: they build no
-    `--unshare-net` and no CONNECT bridge, so unlike a task they get no
-    `HTTPS_PROXY` pointing at one. They used to pass `dict(os.environ)` and so
+    These calls get no `HTTPS_PROXY` of a task's, and the operator's is how the
+    model is reached: `sandbox/cli_proxy.py` reads it out of this env and dials
+    through it. They used to pass `dict(os.environ)` and so
     inherited the daemon's proxy, CA-bundle and gateway settings by accident.
     Narrowing the env without carrying those forward would have left a
     proxy-only or gateway deployment unable to reach the provider at all, from

@@ -112,6 +112,19 @@ Auto-seeded `_module.*` rows are synced by the `module-job-sync` gate every ten 
 
 Talk polling runs in a separate daemon thread, started at scheduler launch.
 
+### Answers to the web process
+
+`webui/daemon_answers.py` is not a gate. `run_daemon` starts it, and its thread `web-requests` looks for requests every 0.2 s on a connection it keeps, because somebody is waiting for the answer and the gates run once per `poll_interval`. Each kind of request is a lane with threads of its own, so a slow one holds up no other:
+
+| Lane | Threads | Asked by |
+|---|---|---|
+| `_web_cli` (`webui/cli_requests.py`) | 4 | The speech gate for a web room, and the reply classifier for an SMS or a WhatsApp webhook, where the web process cannot make the `claude` CLI its [network namespace](brain.md#claudecodebrain) |
+| `_health_explain` (`health/explain_requests.py`) | 3 | The biomarker explainer |
+
+A request holds a prompt or health values. The daemon takes it out of the database when it finds it and leaves a `taken:<id>` row without the contents. Reading the answer deletes it. A web process that stops waiting takes its request back, and the lane clears what a killed one left. After a restart the daemon answers what the one before it had taken, to say that nobody is at work on it.
+
+The web process can tell a request that nobody worked on from one whose model gave no usable answer, and the explainer asks again at once after the first. The time limit of a classifier counts from when its request was left.
+
 ### Off-thread periodic checks
 
 A gate marked background runs on a thread of its own, because it can outlast a tick. Inline, it would block `pool.dispatch()` for as long as it runs. The reasons:

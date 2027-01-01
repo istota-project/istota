@@ -23,7 +23,12 @@ import pytest
 
 from istota import db, scheduler
 from istota.brain import BrainRequest
-from istota.brain.claude_code import ClaudeCodeBrain, is_signal_termination
+from istota.brain.claude_code import (
+    ClaudeCodeBrain,
+    _cli_returncode,
+    _signal_result,
+    is_signal_termination,
+)
 
 
 def _req(tmp_path: Path, **kw) -> BrainRequest:
@@ -131,6 +136,21 @@ class TestBrainSignalClassification:
             )
 
         assert result.stop_reason == "cancelled"
+
+
+class TestBehindBwrap:
+    """bwrap ends by itself and reports a child that signal N killed as 128 + N."""
+
+    @pytest.mark.parametrize("returncode, reason", [
+        (137, "oom"), (139, "terminated"), (134, "terminated"), (-15, "terminated"),
+        # The CLI exits 143 by its own choice on SIGTERM, with or without bwrap.
+        (143, None), (1, None), (0, None)])
+    def test_the_childs_signal_is_read_back(self, returncode, reason):
+        death = _signal_result(_cli_returncode(returncode, True), None)
+        assert (death and death.stop_reason) == reason
+
+    def test_nothing_changes_without_it(self):
+        assert _cli_returncode(137, False) == 137
 
 
 class TestIsSignalTermination:

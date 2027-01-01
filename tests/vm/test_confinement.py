@@ -9,7 +9,8 @@ Row 20: the daemon container runs under the shipped AppArmor profile, so a
 root `docker exec` (which does not inherit the daemon's drop, and holds the
 root phase's capabilities in a container with a writable /proc/sys) still
 cannot write a VM sysctl or the sysrq trigger, nor bind /proc/sys/kernel
-somewhere else to write it there, while bwrap still starts.
+somewhere else to write it there, while bwrap still starts and the `claude` CLI
+still gets its network namespace.
 
 Row 12, the owner half: read from inside the container, every secret file is
 0400 and owned by uid 10001. Docker Desktop shows every bind as uid 0, so the
@@ -220,6 +221,19 @@ rm -rf $d
 """
 
 
+# The CLI brain is not this stack's, and the check is skipped where nothing runs the CLI.
+# It starts a program of its own in the CLI's place, so the image needs no `claude`.
+_CLI_NETWORK_CHECK = """
+import json
+from istota import doctor
+from istota.config import load_config
+config = load_config()
+config.brain.kind = "claude_code"
+results = doctor.run_checks(config, only=("security.cli_network",), probe=True)
+print(doctor.render_json(results, secrets=doctor.config_secrets(config)))
+"""
+
+
 @parity.witness(20)
 class TestTheContainerIsConfinedByAppArmor:
     def test_the_istota_profile_is_in_force(self, stack):
@@ -255,3 +269,10 @@ class TestTheContainerIsConfinedByAppArmor:
         for check in ("runtime.bwrap", "security.sandbox_effective"):
             result = lima.doctor(stack, check)
             assert result["status"] == "ok", result
+
+    def test_the_claude_cli_gets_a_network_of_its_own(self, stack):
+        """The CLI's namespace has bwrap inside bwrap and a socket handed out of it, and
+        Docker Desktop, where the image tier runs, ignores the profile."""
+        out = lima.stack_exec(stack, f"python3 -c {shlex.quote(_CLI_NETWORK_CHECK)}").stdout
+        [result] = json.loads(out[out.index("["):])
+        assert result["status"] == "ok", result

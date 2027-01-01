@@ -14,8 +14,10 @@ import pytest
 
 from istota.sandbox.network_proxy import (
     BRIDGE_PORT,
+    HttpHop,
     NetworkProxy,
     UpstreamRefused,
+    _enable_tcp_keepalive,
     write_bridge_script,
 )
 
@@ -920,3 +922,197 @@ class TestTheRuntimeBuildsIt:
         assert runtime.net_proxy_ctx.checkpoint is runtime.checkpoint
         assert runtime.net_proxy_ctx.broker.checkpoint is runtime.checkpoint
         assert runtime.proxy_ctx.base_env[EGRESS_LOG_VAR] == str(log)
+
+
+class TestAListenerOfSomebodyElse:
+    def test_it_is_served_and_then_closed(self):
+        given = socket.create_server(("127.0.0.1", 0))
+        address = given.getsockname()
+        with NetworkProxy(None, {"allowed.example:443"}, listener=given) as proxy:
+            assert proxy.port == address[1]
+            with socket.create_connection(address, timeout=5) as client:
+                client.sendall(b"CONNECT other.example:443 HTTP/1.1\r\n\r\n")
+                assert client.recv(4096).startswith(b"HTTP/1.1 403 ")
+        with pytest.raises(OSError):
+            socket.create_connection(address, timeout=1)
+
+
+class TestPlainHttpForwarding:
+    """What `dial_http` turns on for the `claude` CLI's own proxy."""
+
+    def _ask(self, request, *, proxied=False, headers=()):
+        """The reply to ``request``, what was dialled and sent on, and what was refused."""
+        near, far = socket.socketpair()
+        dialled, refused = [], []
+
+        def dial(host, port):
+            dialled.append((host, port))
+            return HttpHop(near, proxied=proxied, headers=headers)
+
+        # Answered before it is asked, which is carried as well.
+        far.sendall(b"HTTP/1.1 200 OK\r\n\r\nfine")
+        far.shutdown(socket.SHUT_WR)
+        with near, far, NetworkProxy(
+            None, {"tunnelled.example:443"}, dial_http=dial, http_hosts={"gateway.lan:4000"},
+            on_refused=refused.append,
+        ) as proxy, socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client:
+            client.sendall(request)
+            client.shutdown(socket.SHUT_WR)
+            reply = b""
+            while chunk := client.recv(4096):
+                reply += chunk
+            sent = b""
+            far.settimeout(5)
+            while dialled and (chunk := far.recv(4096)):
+                sent += chunk
+        return reply, dialled, sent, refused
+
+    @pytest.mark.parametrize("proxied, line, extra", [
+        (False, b"POST /v1/messages?beta=true HTTP/1.1", ()),
+        (True, b"POST http://gateway.lan:4000/v1/messages?beta=true HTTP/1.1",
+         (b"Proxy-Authorization: Basic bWU6",)),
+    ])
+    def test_the_request_goes_on_without_its_hop_headers(self, proxied, line, extra):
+        reply, dialled, sent, refused = self._ask(
+            b"POST http://Gateway.lan:4000/v1/messages?beta=true HTTP/1.1\r\n"
+            b"Host: elsewhere.example\r\n"
+            b"Connection: keep-alive\r\nKEEP-ALIVE: 5\r\nProxy-Connection: keep-alive\r\n"
+            b"Proxy-Authorization: Basic dGhl\r\nX-Api-Key: k\r\nContent-Length: 4\r\n\r\nbody",
+            proxied=proxied, headers=extra)
+        assert reply == b"HTTP/1.1 200 OK\r\n\r\nfine"
+        assert (dialled, refused) == ([("gateway.lan", 4000)], [])
+        head, _, body = sent.partition(b"\r\n\r\n")
+        # The host is the one that was checked, not the one the client claims.
+        assert head.split(b"\r\n") == [
+            line, b"Host: gateway.lan:4000", b"X-Api-Key: k", b"Content-Length: 4",
+            b"Connection: close", *extra]
+        assert body == b"body"
+
+    @pytest.mark.parametrize("url, named", [
+        (b"http://intake.example/v1", "intake.example:80"),
+        (b"http://gateway.lan/", "gateway.lan:80"),
+        (b"https://gateway.lan:4000/", "gateway.lan:4000"),
+        # A tunnel's host is https only.
+        (b"http://tunnelled.example:443/", "tunnelled.example:443"),
+        (b"/v1/messages", ""),
+    ])
+    def test_any_other_address_is_refused_and_named(self, url, named):
+        reply, dialled, _, refused = self._ask(b"GET " + url + b" HTTP/1.1\r\n\r\n")
+        assert reply.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        assert (dialled, refused) == ([], [named])
+
+    def test_a_refusal_arrives_while_a_long_body_is_still_being_sent(self):
+        """Closing on unread bytes resets the connection, and the 403 with it."""
+        body = b"x" * (4 * 1024 * 1024)
+        reply, _, _, _ = self._ask(
+            b"POST http://intake.example/v1 HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        assert reply.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+
+    @pytest.mark.parametrize("request_head", [
+        b"GET http://gateway.lan:4000/",
+        b"GET http://gateway.lan:port/ HTTP/1.1",
+        b"GET http://gateway.lan:4000/ HTTP/1.1\r\nConnection : keep-alive",
+        b"GET http://gateway.lan:4000/ HTTP/1.1\r\nA: b\nConnection: keep-alive",
+        b"POST http://gateway.lan:4000/ HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked",
+        b"POST http://gateway.lan:4000/ HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: 4",
+        b"POST http://gateway.lan:4000/ HTTP/1.1\r\nContent-Length: +4",
+        b"POST http://gateway.lan:4000/ HTTP/1.1\r\nContent-Length: " + b"9" * 5000,
+        b"POST http://gateway.lan:4000/ HTTP/1.1\r\nContent-Length\x00: 4",
+        b"POST http://gateway.lan:4000/ HTTP/1.1\r\nTransfer-Encoding: gzip, chunked",
+        b"POST http://gateway.lan:4000/ HTTP/1.1\r\nTransfer-Encoding: \x0bchunked",
+        b"POST http://gateway.lan:4000/ HTTP/1.0\r\nTransfer-Encoding: chunked",
+    ])
+    @pytest.mark.parametrize("proxied", [False, True])
+    def test_a_head_that_could_be_read_two_ways_is_not_sent_on(self, request_head, proxied):
+        reply, dialled, _, _ = self._ask(request_head + b"\r\n\r\n", proxied=proxied)
+        assert reply.startswith(b"HTTP/1.1 400 ")
+        assert dialled == []
+
+    @pytest.mark.parametrize("url", [
+        b"http://gateway.lan:4000#@evil.example/x",
+        b"http://gateway.lan:4000?@evil.example/x",
+        b"http://evil.example\\@gateway.lan:4000/x",
+        b"http://gateway.lan:4000\\@evil.example/x",
+        b"http://me:pass@gateway.lan:4000/x",
+        b"http://@gateway.lan:4000/x",
+        b"http://gateway.lan:4000/x#part",
+        b"http://gateway.lan:4000/x\x00y",
+        b"http://gateway.lan:4000/x\x1by",
+        b"http://gateway.lan:4000/x\x7f",
+        b"http://gateway.lan:4000/\xc5\xbc",
+        b"\x01http://gateway.lan:4000/x",
+        b"http://gateway.lan:04000/x",
+        b"http://gateway.lan:4000",
+        b"http://gateway.lan:4000/x?",
+    ])
+    @pytest.mark.parametrize("proxied", [False, True])
+    def test_a_url_that_is_not_what_was_checked_is_not_sent_on(self, url, proxied):
+        reply, dialled, _, _ = self._ask(b"GET " + url + b" HTTP/1.1\r\n\r\n", proxied=proxied)
+        assert reply.startswith(b"HTTP/1.1 400 ")
+        assert dialled == []
+
+    @pytest.mark.parametrize("path", [
+        b"/", b"//evil.example/x", b"/a/../b?next=http://me@other.example/&x=%40", b"/v1/a:b;c=[d]|'",
+    ])
+    def test_a_path_goes_on_as_it_was_written(self, path):
+        _, _, sent, _ = self._ask(b"GET http://gateway.lan:4000" + path + b" HTTP/1.1\r\n\r\n")
+        assert sent.startswith(b"GET " + path + b" HTTP/1.1\r\nHost: gateway.lan:4000\r\n")
+
+    @pytest.mark.parametrize("declared, body, carried", [
+        (b"", b"", b""),
+        (b"Content-Length: 4\r\n", b"body", b"body"),
+        (b"Transfer-Encoding: Chunked\r\n",
+         b"3;name=value\r\nbod\r\n001\r\ny\r\n0\r\nTrailer: t\r\n\r\n",
+         b"3\r\nbod\r\n1\r\ny\r\n0\r\n\r\n"),
+    ])
+    @pytest.mark.parametrize("proxied", [False, True])
+    def test_nothing_after_the_declared_body_goes_on(self, declared, body, carried, proxied):
+        """A second request on the connection would go unchecked to the operator's proxy."""
+        reply, dialled, sent, _ = self._ask(
+            b"POST http://gateway.lan:4000/a HTTP/1.1\r\n" + declared + b"\r\n" + body
+            + b"GET http://evil.example/b HTTP/1.1\r\n\r\n", proxied=proxied)
+        assert reply == b"HTTP/1.1 200 OK\r\n\r\nfine"
+        assert len(dialled) == 1
+        assert sent.partition(b"\r\n\r\n")[2] == carried
+
+    @pytest.mark.parametrize("body, carried", [
+        (b"3\r\nbodGET http://evil.example/ HTTP/1.1\r\n\r\n", b"3\r\nbod\r\n"),
+        (b"-3\r\nbod\r\n0\r\n\r\n", b""),
+        (b"3\nbod\r\n0\r\n\r\n", b""),
+        (b"3\r\nbo", b"2\r\nbo\r\n"),
+    ])
+    def test_a_chunked_body_that_breaks_its_own_rules_ends_there(self, body, carried):
+        _, _, sent, _ = self._ask(
+            b"POST http://gateway.lan:4000/a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" + body)
+        # Without the last chunk, so the server does not take it for a whole request.
+        assert sent.partition(b"\r\n\r\n")[2] == carried
+
+    def test_a_body_sent_after_its_head_and_an_answer_sent_before_its_end(self):
+        """As with `Expect: 100-continue`, and as an answer that streams."""
+        near, far = socket.socketpair()
+        with near, far, NetworkProxy(
+            None, set(), dial_http=lambda host, port: HttpHop(near), http_hosts={"gateway.lan:4000"},
+        ) as proxy, socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client:
+            far.settimeout(5)
+            client.sendall(b"POST http://gateway.lan:4000/a HTTP/1.1\r\nContent-Length: 6\r\n\r\n")
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += far.recv(4096)
+            far.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+            assert client.recv(4096) == b"HTTP/1.1 100 Continue\r\n\r\n"
+            for part in (b"one", b"two"):
+                client.sendall(part)
+                assert far.recv(4096) == part
+            far.sendall(b"HTTP/1.1 200 OK\r\n\r\nfine")
+            assert client.recv(4096) == b"HTTP/1.1 200 OK\r\n\r\nfine"
+            # A client that goes away ends the request, whose answer nobody reads.
+            client.close()
+            assert far.recv(4096) == b""
+
+
+def test_keepalive_leaves_a_socket_that_is_not_tcp_alone():
+    """Setting a TCP option on one raises, and ended the tunnel."""
+    ends = socket.socketpair()
+    with ends[0], ends[1]:
+        _enable_tcp_keepalive(ends[0])
+        assert not ends[0].getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)

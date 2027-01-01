@@ -1,15 +1,16 @@
 """The CLI tool harness's WebFetch, served as its own MCP server (#862, Stage 6).
 
 ``python -I -m istota.brain._web_fetch_mcp --config PATH`` is the harness's
-second ``mcpServers`` entry, ``istota_web``. The ``claude`` CLI spawns it as it
-spawns the tool server's launcher, but nothing wraps it: it runs outside the
-sandbox, in the daemon's network namespace, as native WebFetch does, because
-that tool's boundary is the address rule it applies to every hop rather than a
+second MCP server, ``istota_web``. The harness starts it as its own child, on
+the stdin, stdout and stderr that the ``claude`` CLI gave
+``sandbox/stdio_relay.py``, and nothing wraps it: it runs outside the sandbox,
+in the daemon's network namespace, as native WebFetch does, because that
+tool's boundary is the address rule it applies to every hop rather than a
 namespace. It holds no credential and reaches neither proxy, so it is not
 reported to them.
 
-In order: ``os.environ.clear()``, since the CLI hands every MCP server its
-whole environment, credential included; read the config file (``O_NOFOLLOW``,
+In order: ``os.environ.clear()``, though the harness starts it with an empty
+one, since nothing here may read it; read the config file (``O_NOFOLLOW``,
 a regular file, a JSON object); build one ``ToolDispatcher`` over WebFetch
 alone, at the harness's text cap; serve it through the tool server's MCP front
 end (``sandbox.tool_server.serve_mcp``), holding calls behind the config's

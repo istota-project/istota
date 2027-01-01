@@ -281,7 +281,10 @@ features = []
 # advisor_model = ""
 #
 # The CLI reaches its model endpoint and nothing else (a refused host is logged
-# by name). Hosts to let it reach as well: "host" (port 443) or "host:port".
+# by name). With the sandbox and [security.network] on, a network namespace
+# holds it to that; without them, only its proxy settings do. Hosts to let it
+# reach as well: "host" (port 443) or "host:port". What it sends to any of
+# these is not looked at.
 # extra_hosts = []
 #
 # Poll the Claude plan's utilization for /admin and `istota doctor`. The

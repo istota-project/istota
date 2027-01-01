@@ -2831,6 +2831,10 @@ class ClaudeCodeBrainConfig:
     # What the CLI may reach besides its model endpoint, each "host" (443) or
     # "host:port" (`sandbox.cli_proxy`).
     extra_hosts: list[str] = field(default_factory=list)
+    # Filled by the loader from `[security]`: whether "sandbox" and "network" are on,
+    # which decides the CLI's network namespace (`sandbox.cli_proxy.namespace_wanted`).
+    # A brain is given this block alone.
+    boundary: Mapping = field(default_factory=LoaderMap, repr=False, compare=False)
     # Poll api.anthropic.com for plan utilization at all.
     subscription_usage: bool = True
     # One deployment-wide fetch per this window; every surface reads the same
@@ -5192,9 +5196,11 @@ _NOT_CONFIGURATION = frozenset({
     "developer.gitea_username",
     "developer.gitea_default_owner",
     "developer.gitea_reviewer",
-    # The resolved providers and the unconfigured brain kinds, built at load.
+    # The resolved providers, the unconfigured brain kinds and what the CLI brain
+    # needs of `[security]`, built at load.
     "brain.provider_specs",
     "brain.unconfigured",
+    "brain.claude_code.boundary",
 })
 """Declared fields that are not settings, and must not be writable from TOML.
 
@@ -7255,6 +7261,10 @@ def _map_document(data: dict, config: Config) -> list[str]:
     # through the brain.
     _apply_legacy_brain_defaults(data, config)
     _default_broker_to_boundary(data, config)
+    config.brain.claude_code.boundary = LoaderMap({
+        "sandbox": config.security.sandbox_enabled,
+        "network": config.security.network.enabled,
+    })
     _default_warn_on_missing_to_authserv_id(data, config)
     _settle_catchall(data, config)
     _settle_shared_address(config)

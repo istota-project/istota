@@ -68,6 +68,22 @@ class TestDefaults:
         assert config.brain.claude_code == ClaudeCodeBrainConfig()
 
 
+class TestBoundary:
+    """What the loader tells the brain of `[security]`, for the CLI's network namespace."""
+
+    @pytest.mark.parametrize("body, expected", [
+        ("", {"sandbox": True, "network": True}),
+        ("[security]\nsandbox_enabled = false\n", {"sandbox": False, "network": True}),
+        ("[security.network]\nenabled = false\n", {"sandbox": True, "network": False}),
+    ])
+    def test_it_follows_the_document(self, tmp_path, body, expected):
+        assert dict(_load(tmp_path, body).brain.claude_code.boundary) == expected
+
+    def test_a_file_cannot_set_it(self, tmp_path):
+        config = _load(tmp_path, "[brain.claude_code]\nboundary = { network = false }\n")
+        assert config.brain.claude_code.boundary["network"] is True
+
+
 class TestParse:
     def test_every_field_parses(self, tmp_path):
         config = _load(tmp_path, """

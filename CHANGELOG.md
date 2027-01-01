@@ -57,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Clearing out old facts.** An operator can have a model go through the facts nobody has mentioned for a while, read what it would end, and then apply it: `istota memory review-facts`. With `review_facts` on in `[sleep_cycle]`, Istota does this by itself about once a week, for facts the nightly pass wrote down, at most 30 at a time. It is off by default. A line in your log channel says how many ended and which ones you should check.
 - **Seen posts in Feeds.** The check on a post you have seen is now green, where it used to be gray.
 - **Plainer replies.** The bot names a problem for what it is ("the backup failed", not "the backup encountered an issue"), and uses less jargon, padding and worn phrases. Your own preferences on style still win.
-- **The Claude program reaches its model and nothing else.** Each run of the `claude` program now gets a proxy that refuses every other address, so its telemetry to other companies stays in. A proxy you have configured for the daemon is still used for the model. See docs/reference/sandbox.md.
+- **The Claude program reaches its model and nothing else.** Each run of the `claude` program now gets a network of its own, whose one way out is a proxy to the address of its model, so its telemetry to other companies stays in. A proxy you have configured for the daemon is still used for the model. The web service no longer starts the program and asks the daemon instead. This needs the sandbox and its network isolation, and `istota doctor` says whether you have it. See docs/reference/sandbox.md.
 
 ### Fixed
 

@@ -37,7 +37,11 @@ A task sees its own user's folder, the folder of the room it runs in, the folder
 
 **The `claude` program runs outside the sandbox**, because its own sign-in must not be inside. The tools that act on the machine run inside, and the program's own versions of them are turned off. Nothing in the sandbox holds that sign-in: not the environment, not a file, not a process the tools can look at.
 
-A few model calls have tools and no task: reading text from health documents, reviewing code, and one of the self-checks. They run in the same kind of sandbox, but share the daemon's network. The first two have only tools that read files. The self-check has a shell with a fixed prompt, and that shell can reach what the daemon can.
+**The program has a network of its own**, in which it finds one thing: a proxy that leads to the address of its model. The proxy refuses every other address, except one that the operator added, and the program has no way around it. What is not limited is what it sends to the model's own company, its telemetry included, since that goes to the same address as your conversation. It can also ask Istota's page reader for a page, as the model can. And it keeps the daemon's view of the files: it can read and write what the daemon can.
+
+This needs Linux with the sandbox and its network isolation on. Elsewhere the proxy is a setting that the program follows, and no barrier to one that does not. `istota doctor` [says which of the two you have](../reference/doctor-checks.md#security).
+
+A few model calls have tools and no task: reading text from health documents, reviewing code, and one of the self-checks. They run in the same kind of sandbox, but with no network of their own. Started by the `claude` program they share its network, and so reach the model's address at most. Otherwise they share the daemon's. The first two have only tools that read files. The self-check has a shell with a fixed prompt, and runs with the `claude` program only.
 
 ## Credentials
 

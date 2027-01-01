@@ -923,6 +923,13 @@ def lean_config(profile: Profile, services: dict[str, Service]) -> dict:
     """The document a lean stack boots from, with a fresh session key."""
     document = assemble_config(services, base=LEAN_BASE_CONFIG, extra=profile.config)
     document["web"]["session_secret_key"] = secrets.token_hex(32)
+    if document["brain"]["kind"] == "claude_code" and "model" in services:
+        # The port is known only now, and the CLI takes another address than native.
+        address = services["model"].anthropic_container_url
+        merge_config(
+            document, {"providers": {"anthropic": {"base_url": address}}},
+            owner="the claude_code brain",
+        )
     return document
 
 

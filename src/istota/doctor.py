@@ -5976,6 +5976,126 @@ def check_sandbox_effective(config: "Config", probe: bool) -> CheckResult:
     )
 
 
+#: Runs in the `claude` CLI's place. Prints what became of a connection to the port it is
+#: given on 127.0.0.1, and what its proxy answers to a CONNECT it must refuse.
+_CLI_NETWORK_PROBE = """
+import json, os, socket, sys
+try:
+    socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3).close()
+    direct = "connected"
+except OSError as exc:
+    direct = type(exc).__name__
+proxy = int(os.environ["https_proxy"].rpartition(":")[2])
+try:
+    with socket.create_connection(("127.0.0.1", proxy), timeout=3) as sock:
+        sock.sendall(f"CONNECT {sys.argv[2]} HTTP/1.1\\r\\n\\r\\n".encode())
+        answer = sock.recv(4096).split()[1].decode()
+except (OSError, IndexError):
+    answer = "nothing"
+print(json.dumps([direct, answer]))
+"""
+
+_CLI_NETWORK_REMEDY = (
+    "Runs on the claude_code brain fail while their namespace cannot be set up. "
+    "Give the daemon service the run contract docker-compose.yml ships, and look "
+    "in the daemon's log for 'network namespace'."
+)
+
+
+def _cli_network_problem(env: dict[str, str]) -> str:
+    """What is wrong with the namespace a CLI run gets, or "" when it holds."""
+    import socket
+
+    from .sandbox import cli_proxy
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        argv = [sys.executable, "-I", "-c", _CLI_NETWORK_PROBE,
+                str(listener.getsockname()[1]), cli_proxy.PROBE_TARGET]
+        with cli_proxy.held_to_endpoint(argv, env, cwd="/", namespace=True) as held:
+            with subprocess.Popen(
+                held.argv, env=held.env, text=True, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as process:
+                held.started(process.pid)
+                try:
+                    out, err = process.communicate(timeout=PROBE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    return f"the probe timed out after {PROBE_TIMEOUT}s"
+            refused = held.problem(err)
+    if refused:
+        return f"the CLI's network namespace could not be set up: {refused}"
+    try:
+        direct, answer = json.loads(out)
+    except ValueError:
+        return f"the probe gave no answer: {_probe_output_line(err) or '(no output)'}"
+    found = []
+    if direct == "connected":
+        found.append("a program in the CLI's place reached a listener on the daemon's 127.0.0.1")
+    if answer != "403":
+        found.append(f"its proxy answered {answer} for a host that is not allowed")
+    return "; ".join(found)
+
+
+def check_cli_network(config: "Config", probe: bool) -> list[CheckResult]:
+    """Whether a `claude` CLI run gets a network namespace, or its proxy settings alone.
+
+    Not in ``DEEP_CHECKS``: one small program, which takes about as long as the binary
+    checks. It gets no credential, and nothing it asks for is dialled. Where there is no
+    namespace by choice it says so as a SKIP. A SOCKS proxy is a result of its own, since
+    it stops the CLI with a namespace or without.
+    """
+    from .executor import build_model_cli_env
+    from .sandbox import cli_proxy
+
+    name = "security.cli_network"
+    if not _reachable_kinds(config) & _CLI_BRAIN_KINDS:
+        return [CheckResult(name, SKIP, "no reachable brain runs the claude CLI")]
+    env = build_model_cli_env(config)
+    results = [_check_cli_namespace(config, probe, env)]
+    scheme = cli_proxy.unsupported_proxy(env)
+    if scheme:
+        results.append(CheckResult(
+            f"{name}.proxy", WARN,
+            f"the configured proxy is {scheme}://, which the claude CLI does not support, "
+            "so it cannot reach its model endpoint",
+            remedy="Name an http:// or https:// proxy, or add the endpoint's host to NO_PROXY.",
+        ))
+    return results
+
+
+def _check_cli_namespace(config: "Config", probe: bool, env: dict[str, str]) -> CheckResult:
+    from .sandbox import cli_proxy
+
+    name = "security.cli_network"
+    unheld = "the claude CLI is held to its model endpoint by its proxy settings only"
+    reason = cli_proxy.turned_off(config.brain.claude_code)
+    if reason is None and sys.platform != "linux":
+        reason = "only Linux has network namespaces"
+    if reason is not None:
+        return CheckResult(name, SKIP, f"{unheld}: {reason}")
+    effective, why = _deployment_sandboxing(config, probe)
+    if effective is None:
+        return CheckResult(name, SKIP, why)
+    if not effective:
+        return CheckResult(
+            name, WARN, f"{unheld}: bubblewrap cannot create a namespace here",
+            remedy=_SANDBOX_EFFECTIVE_REMEDY,
+        )
+    if not probe:
+        return CheckResult(
+            name, OK, "the claude CLI gets a network namespace of its own (not tried on this run)")
+    try:
+        problem = _cli_network_problem({"PATH": env.get("PATH", "")})
+    except (OSError, subprocess.SubprocessError) as exc:
+        problem = f"the probe could not be run: {exc}"
+    if problem:
+        return CheckResult(name, FAIL, problem, remedy=_CLI_NETWORK_REMEDY)
+    return CheckResult(
+        name, OK,
+        "a program in the claude CLI's network namespace reaches its proxy and nothing else")
+
+
 # Parameters rather than literals so a test can point the check at a tree under
 # `tmp_path`, the way `sandbox/cgroup.py` takes its roots.
 _CGROUP_PROC_ROOT = Path("/proc")
@@ -13809,6 +13929,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("runtime.model_execution", check_model_execution),
     ("security.skill_proxy", check_skill_proxy),
     ("security.sandbox_effective", check_sandbox_effective),
+    ("security.cli_network", check_cli_network),
     ("security.task_cgroups", check_task_cgroups),
     ("security.linked_resource_binds", check_linked_resource_binds),
     ("security.sandbox_credentials", check_sandbox_credentials),
@@ -13976,6 +14097,8 @@ CHECK_SCOPES: dict[str, str] = {
     # no `security_opt` and asserts no check fails, so an IMAGE scope here would
     # fail every correct image. See `check_sandbox_effective`.
     "security.sandbox_effective": DEPLOYMENT,
+    # Deployment: whether a namespace can be made, as above.
+    "security.cli_network": DEPLOYMENT,
     # Deployment: a delegated cgroup subtree is a property of how the install
     # runs the daemon (the container's root phase, or a unit's Delegate=).
     "security.task_cgroups": DEPLOYMENT,

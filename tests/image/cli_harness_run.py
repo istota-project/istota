@@ -17,7 +17,8 @@ Configured by environment:
 
 - `HARNESS_BUILTINS`: `WebSearch` to grant it, empty for none.
 - `HARNESS_WEB_FETCH`: `1` grants WebFetch with the policy on, so the CLI
-  spawns the second MCP server, `istota_web`.
+  spawns the relay to the second MCP server, `istota_web`, which this process
+  then runs.
 - `HARNESS_WRAP`: `bwrap` runs the tool server the way a direct caller does,
   under `build_daemon_sandbox`'s NATIVE wrap with its daemon control dir
   bound read-only (the container must carry the run contract's seccomp and
@@ -48,7 +49,9 @@ Configured by environment:
   has the CLI's own 30-day cutoff; `sweep-dated-cutoff` gives it the longest
   period whose cutoff is still a date; `sweep-not-due` plants the sweep's
   `.last-cleanup` marker, so it never runs; `steer-input-closed` closes stdin
-  after the prompt; `attachments-on` drops `CLAUDE_CODE_DISABLE_ATTACHMENTS`.
+  after the prompt; `attachments-on` drops `CLAUDE_CODE_DISABLE_ATTACHMENTS`;
+  `web-in-the-cli` has the CLI start the WebFetch server itself, in place of
+  the relay.
 
 The daemon's own temp dir is moved off `/tmp` first, so its files do not count
 against the `/tmp` check. The last stdout line is a JSON report.
@@ -201,9 +204,10 @@ def _refuse(handler) -> None:
     handler.wfile.write(body)
 
 
-def _model_server(requests: list[str], respond) -> str:
+def _model_server(requests: list[str], respond, tls=None) -> str:
     """A local stand-in for the model endpoint: records each request body and
-    has ``respond(handler, body)`` answer it. Returns its base URL."""
+    has ``respond(handler, body)`` answer it. Returns its base URL, which is
+    https where ``tls`` is an `ssl.SSLContext`."""
     import http.server
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -217,8 +221,10 @@ def _model_server(requests: list[str], respond) -> str:
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{server.server_address[1]}"
+    return f"http{'s' if tls else ''}://127.0.0.1:{server.server_address[1]}"
 
 
 class _SteeredModel:
@@ -314,6 +320,35 @@ def _comm_after_exec(pid: int) -> str:
     while _comm(pid) != "bwrap" and time.monotonic() < deadline:
         time.sleep(0.02)
     return _comm(pid)
+
+
+def _networks() -> dict[str, str]:
+    """The network namespace of this process, which is the daemon here, and of the
+    CLI, its tool server and the WebFetch server, as found running."""
+    modules = {b"istota.sandbox.tool_server": "tool server",
+               b"istota.brain._web_fetch_mcp": "web server"}
+    pids = {"daemon": os.getpid()}
+    for entry in Path("/proc").iterdir():
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0") if entry.name.isdigit() else []
+        except OSError:
+            continue
+        # Not the bwrap around a tool server, whose argv ends with the same words.
+        if b"-m" in argv and os.path.basename(argv[0]).startswith(b"python"):
+            name = modules.get(argv[argv.index(b"-m") + 1])
+            if name:
+                pids[name] = int(entry.name)
+    if "tool server" in pids:
+        # The CLI renames itself, so it is found as what its tool server came from.
+        pids["cli"] = _parent(pids["tool server"])
+        while _comm(pids["cli"]) == "bwrap":
+            pids["cli"] = _parent(pids["cli"])
+    return {name: os.readlink(f"/proc/{pid}/ns/net") for name, pid in pids.items()}
+
+
+def _parent(pid: int) -> int:
+    status = Path(f"/proc/{pid}/status").read_text()
+    return int(status.partition("\nPPid:")[2].split()[0])
 
 
 def main() -> int:
@@ -412,10 +447,13 @@ def main() -> int:
     claude_code._harness_cli_env = controlled_env
 
     releases: list[int] = []
+    networks: list[dict[str, str]] = []
     release_calls = claude_code.release_calls
 
     def recording_release(handle):
         releases.append(1)
+        # Every server the CLI needs is connected by now.
+        networks.append(_networks())
         release_calls(handle)
 
     claude_code.release_calls = recording_release
@@ -434,6 +472,21 @@ def main() -> int:
             path.write_text(json.dumps(document))
 
         _tool_harness.write_mcp_config = controlled_config
+
+    if CONTROL == "web-in-the-cli":
+        write_config_with_relay = _tool_harness.write_mcp_config
+
+        def without_the_relay(path, **kw):
+            write_config_with_relay(path, **kw)
+            document = json.loads(path.read_text())
+            entry = document["mcpServers"].get(_tool_harness.WEB_FETCH_MCP_SERVER)
+            if entry is not None:
+                assert entry["args"][:3] == ["-I", "-m", "istota.sandbox.stdio_relay"]
+                entry["args"] = ["-I", "-m", "istota.brain._web_fetch_mcp",
+                                 "--config", str(path.parent / "web-fetch.json")]
+                path.write_text(json.dumps(document))
+
+        _tool_harness.write_mcp_config = without_the_relay
 
     frames: list[dict] = []
     parser_factory = claude_code.make_stream_parser
@@ -586,6 +639,7 @@ def main() -> int:
         "init": frames[0] if frames else None,
         "inits": [sorted(frame.get("tools") or []) for frame in frames],
         "releases": len(releases),
+        "networks": networks[0] if networks else {},
         "stop_reason": result.stop_reason,
         "trace": json.loads(result.execution_trace or "[]"),
         "result_text": (result.result_text or "")[:600],
