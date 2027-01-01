@@ -9676,7 +9676,7 @@ export interface TrafficFinding {
   user: NetworkPerson;
   /** A key of `paths.covered`, or `*` for refusals over all paths. */
   path: string;
-  /** A host, a mail address, or `*` for more than one. */
+  /** A host, a mail address, who received a share, or `*` for more than one. */
   destination: string;
   /** The newest first, at most 20. */
   task_ids: number[];

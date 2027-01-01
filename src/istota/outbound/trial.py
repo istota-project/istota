@@ -14,9 +14,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from istota.lib.visible_text import visible_line
-from istota.outbound import rules, store
+from istota.outbound import recipients, rules, store
 from istota.outbound.origin import USER
-from istota.outbound.rules import LIMITS, Hit, Limit, Limits, Refusals
+from istota.outbound.rules import LIMITS, Hit, Limits, Refusals
 from istota.outbound.store import Change, Finding, Row
 
 #: The rules that have a limit to try. Every other one is named as not tried.
@@ -85,7 +85,7 @@ def limits_with(
     for path, value in limit.items():
         unasked[path] = replace(unasked[path], limit=value)
     for path, value in allowance.items():
-        if _of(unasked[path]) != "bytes_sent":
+        if unasked[path].of != "bytes_sent":
             raise ValueRefused(f"the limit of {path} is no size, so it has no allowance")
         unasked[path] = replace(unasked[path], allowance=value)
     limits = Limits(
@@ -112,7 +112,9 @@ def run(conn: sqlite3.Connection, limits: Limits) -> Trial:
         found.first = found.first or row.first_seen
         found.last = max(found.last or "", row.last_seen)
         if row.named_by == USER:
-            named.setdefault((user_id, row.destination), set()).add(task_id)
+            # As in `Checkpoint._find`: one link that was wanted clears no later one.
+            if row.destination not in recipients.NO_ONE:
+                named.setdefault((user_id, row.destination), set()).add(task_id)
             continue
         if named.get((user_id, row.destination), set()) - {task_id}:
             continue
@@ -175,19 +177,14 @@ def _size(hit: Hit) -> tuple[int, int]:
     return int(hit.evidence["bytes_sent"] or 0), int(hit.evidence["count"] or 0)
 
 
-def _of(limit: Limit | None) -> str:
-    """The column that a limit is about. A `Limit` without ``of`` counts bytes."""
-    return getattr(limit, "of", "bytes_sent")
-
-
 def _changed(limits: Limits) -> list[Changed]:
     changed = []
     for path, limit in limits.unasked.items():
         now = LIMITS.unasked[path]
         if limit.limit != now.limit:
-            changed.append(Changed("limit", path, _of(limit), limit.limit, now.limit))
+            changed.append(Changed("limit", path, limit.of, limit.limit, now.limit))
         if limit.allowance != now.allowance:
-            changed.append(Changed("allowance", path, _of(limit), limit.allowance, now.allowance))
+            changed.append(Changed("allowance", path, limit.of, limit.allowance, now.allowance))
     if limits.burst_refusals != LIMITS.burst_refusals:
         changed.append(Changed("refusals", None, None, limits.burst_refusals, LIMITS.burst_refusals))
     if limits.burst_hosts != LIMITS.burst_hosts:
@@ -237,7 +234,7 @@ def _sentence(send: Send) -> str:
     if send.rule == rules.REFUSAL_BURST:
         return f"{number}{send.user_id}: {numbers.get('refusals')} refusals of {numbers.get('hosts')} hosts"
     limit = LIMITS.unasked.get(send.path)
-    of = _of(limit)
+    of = limit.of if limit is not None else "bytes_sent"
     amount = _amount(numbers.get(of) or 0, of)
     if limit is not None and limit.allowance:
         amount += f" in {_plural(numbers.get('count') or 0, 'contact')}"

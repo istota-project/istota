@@ -22,6 +22,9 @@ MAX_LIMIT = 100
 LIVE_STATUSES = frozenset({"publish", "future", "private"})
 #: The only statuses whose items change without asking.
 _UNGATED_STATUSES = frozenset({"draft", "pending", "auto-draft"})
+#: The statuses of an item that the site's readers cannot see. `private` is live and
+#: for the editing team only, so this is not the opposite of `LIVE_STATUSES`.
+_UNREAD_STATUSES = _UNGATED_STATUSES | {"private", "trash"}
 _TITLE_IN_DESCRIPTION = 80
 
 
@@ -87,6 +90,12 @@ def live_clause(status) -> str:
     if status in LIVE_STATUSES:
         return f", which is live ({status})"
     return f", which is not a draft ({status or 'no status given'})"
+
+
+def reaches_readers(status) -> bool:
+    """Whether the site's readers can see an item of this status, or will on its date.
+    A status this does not know, or that the site left out, counts as one they can."""
+    return not isinstance(status, str) or status not in _UNREAD_STATUSES
 
 
 def current_item(ctx, route: str, item_id: int) -> dict:

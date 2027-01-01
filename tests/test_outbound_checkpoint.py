@@ -129,6 +129,7 @@ class TestAskAndDone:
         ("shell", "2001:db8::1", 8443, "[2001:db8::1]:8443"),
         ("mail", "Evelyn@News.Example", 443, "evelyn@news.example"),
         ("mail", "evelyn@news.example", 587, "evelyn@news.example"),
+        ("share", "User/Evelyn", 8443, "user/evelyn"),
     ])
     def test_how_a_destination_is_written(self, config, task, path, destination, port, stored):
         checkpoint = Checkpoint(config, task)
@@ -419,6 +420,7 @@ class TestTheSocket:
         (b'{"op": "ask", "path": "shell", "destination": 5}\n', ["shell"]),
         (b'{"op": "ask", "path": "shell", "destination": "news.example", "port": true}\n', ["shell"]),
         (b'{"op": "ask", "path": "shell", "destination": "news.example", "extra": 1}\n', ["shell"]),
+        (b'{"op": "ask", "path": "share", "destination": "public", "names": [5]}\n', ["share"]),
         (b'{"op": "done", "path": "shell", "destination": "news.example", "bytes_sent": -1}\n', ["shell"]),
         (b'{"op": "done", "path": "shell", "destination": "news.example", "bytes_sent": 1e400}\n', ["shell"]),
         pytest.param(b"x" * (outbound.MAX_LINE_BYTES + 1), [], id="too-long"),

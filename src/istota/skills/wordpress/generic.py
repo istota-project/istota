@@ -262,7 +262,7 @@ def _object_schema(schema) -> bool:
 
 def run_ability(args, ctx, name: str, ability: dict, value, *,
                 described: str | None = None, always_gate: bool = False,
-                hint: str | None = None, gated: bool | None = None):
+                hint: str | None = None, gated: bool | None = None, public: bool = True):
     """Run `ability` with `value` as its input: ``(result, readonly, destructive)``.
 
     The ability's own annotations decide the gate and the method. `described`
@@ -270,7 +270,9 @@ def run_ability(args, ctx, name: str, ability: dict, value, *,
     site claims, for a caller that knows its ability writes. ``gated=False``
     skips the gate for a caller that has already run its own, with its own
     rule (`fields edit` leaves a draft edit ungated); None leaves it to the
-    annotations.
+    annotations. ``public=False`` says that the result is not for the site's
+    readers. Otherwise every ability asks that is not marked readonly, whatever
+    its method: the annotations choose that too, and DELETE says nothing here.
     Never retried (spec §9.1), readonly included: the annotation is the
     site's own claim.
     """
@@ -321,7 +323,8 @@ def run_ability(args, ctx, name: str, ability: dict, value, *,
     try:
         result, _ = ctx.client.request(method, route, params=params, json=json_body,
                                        base=ctx.base, idempotent=False,
-                                       definite_codes=frozenset(definite))
+                                       definite_codes=frozenset(definite),
+                                       public=public and not readonly)
     except WordPressError as exc:
         if hint is not None:
             lookup_hint(exc, hint)

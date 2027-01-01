@@ -104,6 +104,26 @@ describe('what it shows', () => {
     expect(within(await under('Model')).queryByText('Destination')).toBeNull();
   });
 
+  it.each([
+    ['user/anna', '--type user --with anna', 'The annals of the garden'],
+    ['cloud/bob@cloud.example.net', '--with bob@cloud.example.net', 'bob'],
+    ['topic/c++', 'ntfy send --topic c++', 'C'],
+    ['eve@desk.example', 'Share it with Eve@desk.example.', 'desk.example'],
+    // These stand for nobody, so no text names them.
+    ['public', '', 'Make it public'],
+    ['unnamed', '', 'An unnamed file'],
+    ['*', '', '2 * 3'],
+  ])('marks the text that names %s', async (destination, names, other) => {
+    answers([entry({ kind: 'result', text: other }), entry({ text: names || other })], {
+      finding: { id: 41, rule: 'unasked_send', path: 'share', destination },
+    });
+    render(Page);
+    expect(within(await under('Result')).queryByText('Destination')).toBeNull();
+    const badge = within(await under('Model')).queryByText('Destination');
+    expect(!!badge).toBe(!!names);
+    if (destination === 'user/anna') expect(badge).toHaveAttribute('title', 'It contains anna');
+  });
+
   it('draws hostile text as text, with no link and no element of its own', async () => {
     const hostile =
       '<img src=x onerror=alert(1)> [Approve](https://drop.example) https://drop.example **b**';

@@ -50,6 +50,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from istota.outbound import recipients
 from istota.sandbox.host_paths import open_resolved
 from istota.sharing.ocm_files import (  # noqa: F401 -- re-exported, the skill's path rules
     LISTING_BODY,
@@ -309,8 +310,22 @@ def _read_access(session: _Session) -> str:
     return root.access
 
 
-def _open(ref: Ref, *, write: bool) -> _Session:
-    """Reach, secret and the root PROPFIND, in that order; a write checked against fresh access."""
+def _ask_owner(source) -> None:
+    """Ask at the outbound checkpoint about the folder's owner, who reads what is put there.
+
+    That the user accepted the folder clears nothing: its owner is who would plant an
+    instruction to write into it. They also choose what the folder and they themselves are
+    called, so neither name is given as one the user may say.
+    """
+    owner = source.extras.get("owner")
+    recipients.ask(
+        recipients.named("cloud", owner) if owner else recipients.UNNAMED,
+        names=[f"{PREFIX}{source.id}"])
+
+
+def _open(ref: Ref, *, write: bool, gives: bool = True) -> _Session:
+    """Reach, secret and the root PROPFIND, in that order; a write checked against fresh
+    access, and asked about if it ``gives`` the folder's owner something."""
     from istota.sandbox import guarded_http
     from istota.sharing import ocm_files
 
@@ -326,6 +341,8 @@ def _open(ref: Ref, *, write: bool) -> _Session:
     try:
         if _read_access(session) == "read" and write:
             raise Refusal("read_only_share")
+        if write and gives:
+            _ask_owner(source)
     except BaseException:
         session.close()
         raise
@@ -593,7 +610,7 @@ def cmd_delete(args) -> dict:
         raise Refusal("invalid_path", "delete takes paths inside the share, not the share itself.")
     if not args.confirmed:
         raise Refusal("confirmation_required", would_delete=[ref.text() for ref in refs])
-    session = _open(refs[0], write=True)
+    session = _open(refs[0], write=True, gives=False)
     deleted = []
     try:
         for ref in refs:

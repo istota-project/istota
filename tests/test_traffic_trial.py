@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 import json
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import pytest
 
@@ -44,6 +44,15 @@ def _send(config, *destinations, sent, path="web_fetch", user=NORA, prompt="p", 
         checkpoint.done(path, destination, bytes_sent=sent, **done)
     checkpoint.close()
     return task.id
+
+
+def _share(config, recipient, *, times=1, prompt="p"):
+    with db.get_db(config.db_path) as conn:
+        task = db.get_task(conn, db.create_task(conn, prompt=prompt, user_id=NORA, source_type="web"))
+    checkpoint = Checkpoint(config, task)
+    for _ in range(times):
+        checkpoint.ask(Outgoing("share", recipient))
+    checkpoint.close()
 
 
 def _close(config, destination, state):
@@ -179,24 +188,15 @@ class TestAChangedLimit:
         assert _names(_try(config, limit={"post": 90}).new) == [DROP]
         assert _try(config, limit={"post": 91}).new == []
 
-    def test_a_path_whose_limit_counts_contacts(self, config, monkeypatch):
-        """A `Limit` can have the column that it is about in ``of``."""
-        @dataclass(frozen=True)
-        class Counted(Limit):
-            of: str = "count"
-
-        monkeypatch.setitem(rules.UNASKED_LIMITS, "post", Counted(0, 1))
-        with db.get_db(config.db_path) as conn:
-            # As many bytes as contacts, so that it hits by either column.
-            store.add_hit(conn, NORA, 1, rules.Hit(rules.UNASKED_SEND, "post", DROP, {
-                "named_by": "model", "count": 2, "bytes_sent": 2}), "2027-01-02T00:00:00.000Z")
-        _close(config, DROP, "real")
-        assert _try(config, limit={"post": 2}).missed == []
-        text = trial.describe(_try(config, limit={"post": 3}))
-        assert "Limit for post: 3 times, now 1" in text
-        assert f"  #1  {DROP}, {NORA}, post: 2 times" in text
-        with pytest.raises(trial.ValueRefused, match="post"):
-            trial.limits_with(allowance={"post": 5})
+    def test_shares_are_counted_and_have_no_size(self, config):
+        _share(config, "user/anna", times=2)
+        _close(config, "user/anna", "real")
+        assert _try(config, limit={"share": 2}).missed == []
+        text = trial.describe(_try(config, limit={"share": 3}))
+        assert "Limit for share: 3 times, now 1" in text
+        assert f"  #1  user/anna, {NORA}, share: 2 times" in text
+        with pytest.raises(trial.ValueRefused, match="share"):
+            trial.limits_with(allowance={"share": 5})
 
 
 class TestKnown:
@@ -204,6 +204,19 @@ class TestKnown:
         _send(config, DROP, sent=100, prompt=f"send it to {DROP}")
         _send(config, DROP, sent=100)
         assert _try(config, limit={"web_fetch": 50}).new == []
+
+    @pytest.mark.parametrize("recipient,kept", [("public", []), ("user/anna", ["user/anna"])])
+    def test_something_public_never_is(self, config, recipient, kept):
+        """Nor for the rule itself. The finding keeps the numbers of its newest hit, so only
+        the rows say that a task made three."""
+        _share(config, recipient, times=3)
+        _share(config, recipient)
+        with db.get_db(config.db_path) as conn:
+            conn.execute("INSERT INTO task_traffic (task_id, user_id, source_type, path, destination, "
+                         "named_by, count, first_seen, last_seen) VALUES (99, ?, 'web', 'share', ?, "
+                         "'user', 1, '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')",
+                         (NORA, recipient))
+        assert _names(_try(config, limit={"share": 3}).not_raised) == kept
 
     def test_the_same_task_is_no_earlier_one(self, config):
         with db.get_db(config.db_path) as conn:

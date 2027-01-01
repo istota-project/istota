@@ -176,8 +176,10 @@ The senders keep their own transport, since a proxy for all of it would see a ho
 | Module in `outbound/` | Holds |
 |---|---|
 | `client.py` | The sender's side: `Outgoing`, `Verdict`, `Client`. Standard library only, since `istota_web` and every skill command import it |
-| `checkpoint.py` | The daemon's side, one `Checkpoint` for a task attempt, with its socket. `for_finished_task` is the one for mail that leaves after the attempt |
-| `origin.py` | Who named a destination, and whether a URL was given or composed |
+| `checkpoint.py` | The daemon's side, one `Checkpoint` for a task attempt, with its socket. `for_finished_task` is the one for mail that leaves after the attempt, and `may_share` asks through it about what a person released |
+| `recipients.py` | Who receives a share: how each kind is spelled, and `ask`, which a command calls before it gives somebody something. Standard library and `client.py` only |
+| `origin.py` | Who named a destination, and whether a URL was given or composed. `given_to` is the rule for a share |
+| `public_words.py` | Whether a text asks for something public, by the beginnings of words in the languages of `[i18n] languages` |
 | `url_checks.py` | The checks on URLs and typed text. They only count |
 | `rules.py` | The rules that turn rows into findings |
 | `store.py` | The two tables: write, close, open a problem again, prune |
@@ -197,6 +199,13 @@ Where each path asks:
 - **WebFetch.** `_fetch`, at every hop, on both brains.
 - **Browser.** `browser.admission.browser_request`, the one client of the container for tasks. The `browse` command also hands over the text of the page it read (`given_text`), so that a word from a page does not count as private.
 - **Mail.** `mail.send.deliver`, directly before the backend, for every recipient. If one is refused, the mail goes to none.
+- **Shares.** `outbound.recipients.ask`, once for each recipient and before anything is made. If one is refused, nothing is shared. Both byte columns stay NULL and there is no `done` afterwards, since no command can say how much somebody received. An attempt counts, also one that the server then refuses. The places:
+    - Nextcloud: `nextcloud.shares.ask_recipient`, in front of both functions that POST a share, and `_post_into` and `cmd_talk_create` in the skill. Posts into a conversation are cleared, because their readers were checked.
+    - A folder from another server: `skills/shares._open(write=True)`, about its owner. That the user accepted the folder clears nothing, since its owner is who would plant an instruction. The folder's name and the owner's display name are not passed on as names the user may have said, because the owner chooses them.
+    - ntfy: `cmd_send`, for a topic that is not the user's own.
+    - WordPress: `WordPressClient.request`, for every write but a DELETE, unless the verb passes `public=`. `run_ability` asks for each ability that the site does not mark as readonly, whatever its method, since the site's own notes choose that.
+    - Google Workspace: `google_workspace/recipients.py` reads the recipients out of the arguments, directly before `gws` replaces the process.
+    - What a person releases: `checkpoint.may_share`, in `private_replies.deliver_request`, `relays.deliver_question` and `webui/app.relic_share_answer`. Its caller holds no write transaction. It asks for a new delivery only, never for the recovery of a stale claim.
 - **Skill commands.** `istota.skills` installs a Python audit hook that asks at each name lookup, once for each host and process. After a refusal, every error envelope of the command has the reason `outbound_refused`. A skill plugin gets no socket and is not covered.
 
 **The socket** is in the daemon's temp directory and bound into no sandbox. A skill command gets its path as `ISTOTA_OUTBOUND_SOCKET`, which the package takes out of the environment before anything else runs.
@@ -220,9 +229,9 @@ The checkpoint keeps everything in memory and writes once, in `close()`, after t
 
 `for_viewer` leaves out what belongs to the task's user alone when another admin reads: `!steer` notes, the text of a compaction summary, which can repeat the prompt, the arguments and result of a command that `agent.events.is_private_command` names, and all of the model's words where the task asked its user something. A transcript does not always say whether a command was private, because the session log cuts long arguments and a copy can have a gap. Such a call or result counts as private.
 
-`tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. A policy that refuses is tested on every path, though nothing refuses yet.
+`tests/test_outbound_paths.py` finds every module that can open a connection and fails on one that is neither a path nor listed with a reason, so a new sender cannot go unnoticed. `TestTheSharingGuard` there does the same for shares: every use of a function that gives something to others, every module that holds a share or Talk address, every verb of the `nextcloud` and `shares` skills, every skill with commands, every WordPress verb that passes `public=`, and the pinned version of `gws`. When `GWS_VERSION` moves, read the new version's commands again before you move `CHECKED_WITH`. The guard does not see a new verb in any other skill, a skill plugin, or what the model does with `curl`. A policy that refuses is tested on every path, though nothing refuses yet.
 
-Limits, beside those in [About network access](../../explanation/network-access.md#looking-afterwards): a host contacted by a program with no trace in a call or a result counts as `model`. Marking a destination as expected on one path makes it known on all, also where a finding on another path is marked as real.
+Limits, beside those in [About network access](../../explanation/network-access.md#looking-afterwards): a host contacted by a program with no trace in a call or a result counts as `model`. Marking a destination as expected on one path makes it known on all, also where a finding on another path is marked as real. `public` and `unnamed` are never known (`recipients.NO_ONE`), or one link that was wanted would switch the rule off for that user.
 
 ## Paths left open on purpose
 

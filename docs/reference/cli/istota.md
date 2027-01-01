@@ -166,7 +166,7 @@ istota traffic try-limits [--limit PATH=BYTES]... [--allowance PATH=BYTES]... [-
 | `--hosts N` | How many different hosts must be among them |
 | `--json` | The whole result. The text lists at most 20 findings under a heading |
 
-`PATH` is the way out of the task, such as `web_fetch`, `browser`, `shell`, `broker` or `mail`. At least one value has to differ from the one in use. An unknown path and a value below 0 exit 2, and the message names the paths there are.
+`PATH` is the way out of the task, such as `web_fetch`, `browser`, `shell`, `broker`, `mail` or `share`. The limit for `share` is a number of shares. At least one value has to differ from the one in use. An unknown path and a value below 0 exit 2, and the message names the paths there are.
 
 ```
 Limit for web_fetch: 512 bytes, now 256
@@ -183,7 +183,7 @@ Not tried: other_key, too_many_destinations.
 
 - **Problems** are findings marked as a problem, also when they happened again since.
 - **The totals** count every finding of the two rules that have a limit. The rules under "Not tried" have none.
-- **New ones** are sends that the limits in use do not find. A site counts as known only if the user named it in an earlier task, so a site that an admin marked as expected can be listed here.
+- **New ones** are sends that the limits in use do not find. A site counts as known only if the user named it in an earlier task, so a site that an admin marked as expected can be listed here. Something made public is never known.
 - **A finding whose rows were deleted** is judged by the numbers it keeps, which are those of its newest hit.
 - **Refusals** are compared only for findings that exist. The record does not say when each refusal was, so how many new findings a lower number would raise is not known, and the six minutes cannot be tried.
 - **The checks on addresses** cannot be tried, because no address is stored.

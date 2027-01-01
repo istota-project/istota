@@ -191,7 +191,9 @@ src/istota/
 │   └── vpn_transport.py  # The httpx transports WebFetch, the RSS poller and Are.na reach those hosts with → sandbox.md
 ├── outbound/             # The checkpoint every sender of a task asks before something leaves, and the record of where tasks sent → sandbox.md
 │   ├── client.py         # The sender's side: `Outgoing`, `Verdict`, `Client` over a socket; stdlib-only, and an `ask` that fails allows → sandbox.md
-│   ├── checkpoint.py     # The daemon's side: `Checkpoint`, one per task attempt, its socket, `for_finished_task` → sandbox.md
+│   ├── checkpoint.py     # The daemon's side: `Checkpoint`, one per task attempt, its socket, `for_finished_task`, `may_share` → sandbox.md
+│   ├── recipients.py     # Who receives a share, as it is recorded, and `ask`, which a command calls before it gives somebody something; stdlib-only → sandbox.md
+│   ├── public_words.py   # Whether the user's words ask for something public, in the languages Istota offers → sandbox.md
 │   ├── origin.py         # Who named a destination (user, content, model), and whether a URL was given or composed
 │   ├── url_checks.py     # The fixed checks on composed URLs and typed text; they count and refuse nothing
 │   ├── rules.py          # The four rules that turn rows into findings, as pure functions

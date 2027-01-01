@@ -56,6 +56,7 @@ from istota.nextcloud.compat import (
     ocs_list_shares,
     ocs_search_sharees,
 )
+from istota.outbound import recipients
 from istota.skills._cli import error_envelope, parse_and_resolve, run_skill_cli
 from istota.skills._hostpath import EGRESS, WRITE, host_path
 from istota.lib.untrusted import frame_untrusted
@@ -809,6 +810,7 @@ def _private_conversation(token: str) -> PrivateConversation | dict:
     readers = {caller, bot}
     for person in people or []:
         if person.get("actorType") != "users" or person.get("actorId") not in readers:
+            recipients.refused(recipients.named("room", token))
             return error_envelope(
                 "that conversation is read by people besides you, so this task "
                 "cannot write into it. An answer for a room other people read "
@@ -832,6 +834,7 @@ def _post_into(
 ) -> Any:
     """Run ``post(client, token)``, a write other readers of the conversation see."""
     token = postable_token(conversation)
+    recipients.ask(recipients.named("room", token), cleared=True)
     return _talk_run(lambda client: post(client, token))
 
 
@@ -1070,7 +1073,7 @@ def _registry_room_named(name: str) -> dict | None:
     }
 
 
-def _invite_refusal(uids) -> dict | None:
+def _invite_refusal(uids, source: str = "users") -> dict | None:
     """From a task, no one but the caller is added to a conversation.
 
     The roster check judges a conversation as it is, so create, post, then
@@ -1080,9 +1083,14 @@ def _invite_refusal(uids) -> dict | None:
     if not os.environ.get("ISTOTA_TASK_ID", "").strip():
         return None
     caller = _caller()
-    others = [uid for uid in uids or [] if uid != caller]
+    # A group may have the caller's own name, and would bring in everybody in it.
+    others = [uid for uid in uids or [] if source != "users" or uid != caller]
     if not others:
         return None
+    recipients.refused(*(
+        recipients.address(uid) if source == "emails"
+        else recipients.named("group" if source == "groups" else "user", uid)
+        for uid in others))
     return error_envelope(
         "a task cannot add people to a conversation; ask the user to invite "
         f"{', '.join(others)} in Talk",
@@ -1117,6 +1125,9 @@ def cmd_talk_create(args):
             reason="room_exists",
             **existing,
         )
+
+    if args.type == "public":
+        recipients.ask(recipients.PUBLIC)
 
     async def _create(client):
         room = await client.create_conversation(args.name, room_type=_ROOM_TYPES[args.type])
@@ -1154,7 +1165,7 @@ def cmd_talk_describe(args):
 
 
 def cmd_talk_invite(args):
-    refusal = _invite_refusal([args.uid])
+    refusal = _invite_refusal([args.uid], args.source)
     if refusal is not None:
         return refusal
     conversation = _private_conversation(args.token)
@@ -1329,19 +1340,25 @@ def _share_local_file(config: Config, conversation: PostableConversation, path: 
             "only a regular file can be posted", reason="host_path_refused", path=path,
         )
 
-    supports_chunking = _supports_chunking(config, resolved.stat().st_size, False)
-    try:
+    remote = ""
+
+    def upload() -> str:
+        nonlocal remote
         remote = upload_copy(
             config, token, resolved, safe_filename(resolved.name),
-            supports_chunking=supports_chunking,
+            supports_chunking=_supports_chunking(config, resolved.stat().st_size, False),
         )
+        return remote
+
+    try:
+        # Inside, so that a refused conversation gets no copy either.
+        result = _post_into(conversation, lambda c, to: c.share_file(to, upload()))
     except NamesExhausted as exc:
         return error_envelope(
             f"{exc.folder} already holds {MAX_UPLOAD_NAMES} files with this name",
             reason="name_exhausted", path=path,
         )
 
-    result = _post_into(conversation, lambda c, to: c.share_file(to, remote))
     return {
         "status": "ok",
         "token": token,

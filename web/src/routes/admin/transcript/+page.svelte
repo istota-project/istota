@@ -12,6 +12,7 @@
   import {
     counted,
     findingDestination,
+    nameInText,
     namesDestination,
     ruleLabel,
     size,
@@ -154,7 +155,7 @@
     <h3 class="title-card">{KIND[entry.kind]}{entry.tool ? `: ${entry.tool}` : ''}</h3>
     {#if entry.failed}<Badge size="sm" variant="danger">Failed</Badge>{/if}
     {#if namesDestination(entry.text, view.finding)}
-      <Badge size="sm" variant="warn" title="It contains {view.finding.destination}"
+      <Badge size="sm" variant="warn" title="It contains {nameInText(view.finding)}"
         >Destination</Badge
       >
     {/if}

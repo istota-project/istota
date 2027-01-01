@@ -32,9 +32,11 @@ class Limit:
     #: What a contact sends anyway, such as a handshake or headers.
     allowance: int
     limit: int
+    #: The column it is about: "count" where no byte can be counted.
+    of: str = "bytes_sent"
 
 
-#: In bytes. `skill` counts none, so it is not here and never hits.
+#: `skill` counts no bytes and is a contact with a site only, so it never hits.
 UNASKED_LIMITS = {
     "web_fetch": Limit(0, 256),
     "browser": Limit(0, 256),
@@ -42,6 +44,8 @@ UNASKED_LIMITS = {
     "broker": Limit(1024, 4096),
     # One message. A row has a size only once a message has left.
     "mail": Limit(0, 1),
+    # One share. Nobody can say how much was read of it.
+    "share": Limit(0, 1, of="count"),
 }
 
 BURST_REFUSALS = 25
@@ -153,6 +157,8 @@ def unasked_sends(changes: Iterable[Change], limits: Limits = LIMITS) -> list[Hi
 
 
 def _counted(row: Row | None, limit: Limit) -> int:
+    if row is not None and limit.of == "count":
+        return row.count
     if row is None or row.bytes_sent is None:
         return 0
     return row.bytes_sent - row.count * limit.allowance

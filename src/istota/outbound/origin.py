@@ -10,6 +10,8 @@ database holds about the task. The rules, in doubt never ``user``:
 - ``content``: outside text named it first, or the server chose it.
 - ``model``: the model named it first.
 
+Who receives a share is judged by more, and by more names: see `Origins.given_to`.
+
 A guest's message and a correspondent's mail are outside text, and the user's grants and
 credentials say nothing for a turn somebody else wrote.
 
@@ -26,11 +28,15 @@ import re
 import sqlite3
 from collections import deque
 from collections.abc import Iterable, Iterator
+from fnmatch import fnmatch
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from istota.lib.addresses import addresses_in_text
+from istota.lib.text_match import says_name
 from istota.lib.untrusted import split_fences
+from istota.outbound import public_words
+from istota.outbound.recipients import PUBLIC, UNNAMED, named
 from istota.sandbox.net_guard import normal_host
 
 if TYPE_CHECKING:
@@ -62,6 +68,8 @@ _PRECHECK_KIND = "job precheck output"
 
 #: The user's messages in the room before the turn that count as their words.
 ROOM_MESSAGES = 200
+#: And how many of them can ask for something public, which any "send me a link" does.
+PUBLIC_MESSAGES = 10
 #: Results that are not from the web, kept to look for private values, and as much page
 #: text beside them. In UTF-8 bytes.
 PRIVATE_BYTES = 4 * 1024 * 1024
@@ -166,6 +174,11 @@ def _hosts_in(text: str) -> Iterator[str]:
             yield host
 
 
+def _as_host(name: str) -> str:
+    """``name`` as a host when it is written like one, or ""."""
+    return next(_hosts_in(name), "") if _NAME.fullmatch(name) else ""
+
+
 # --- the user's own words ----------------------------------------------------
 
 # A header line of a pasted or forwarded mail: its addresses are the mail's
@@ -205,17 +218,32 @@ class Origins:
         self._kept_bytes = {True: 0, False: 0}
         self._user_names: set[str] = set()
         self._approved: frozenset[str] = frozenset()
+        # For shares: the newest of `user_texts` and the hosts in them, the action the user
+        # said yes to with the hosts and addresses in it, whom they trust, and what
+        # accounts are called.
+        self._recent_texts: list[str] = []
+        self._recent_hosts: set[str] = set()
+        self._agreed = ""
+        self._agreed_names: set[str] = set()
+        self._own: frozenset[str] = frozenset()
+        self._trusted_patterns: tuple[str, ...] = ()
+        self._display_names: dict[str, str] = {}
         self._first: dict[str, str] = {}
         # Each URL, and whether it was given before the model used it.
         self._urls: dict[str, bool] = {}
         self._url_chars = 0
 
-    def user_said(self, text: str) -> None:
-        """Text of the user's turn: their own words, and what they quoted or pasted."""
+    def user_said(self, text: str, *, recent: bool = True) -> None:
+        """Text of the user's turn: their own words, and what they quoted or pasted.
+        ``recent`` is whether it can ask for something public."""
         words = _unescaped(users_words(text)[:_MAX_SCAN_CHARS])
         self.user_texts.append(words)
         # Writing to a mailbox names no site: its server is often everybody's.
-        self._user_names.update(_hosts_in(_MAIL_SERVER.sub(" ", words)))
+        hosts = set(_hosts_in(_MAIL_SERVER.sub(" ", words)))
+        if recent:
+            self._recent_texts.append(words)
+            self._recent_hosts |= hosts
+        self._user_names |= hosts
         self._user_names.update(addresses_in_text(words))
         for url in _urls_in(words):
             self._add_url(url, given=True)
@@ -226,6 +254,23 @@ class Origins:
     def approve(self, endpoints: Iterable[str]) -> None:
         """Exact ``host:port`` endpoints a decision of the user stands behind."""
         self._approved |= frozenset(endpoints)
+
+    def trust(
+        self, own: Iterable[str], patterns: Iterable[str] = (),
+        display_names: dict[str, str] | None = None,
+    ) -> None:
+        """Recipients that are the user's choice whoever wrote the turn: themselves and
+        the addresses they trust, with patterns as `Config.is_trusted_email_sender` reads
+        them. ``display_names`` says what each ``user/<id>`` is called."""
+        self._own = frozenset(own)
+        self._trusted_patterns = tuple(pattern.lower() for pattern in patterns)
+        self._display_names = dict(display_names or {})
+
+    def approved(self, action: str) -> None:
+        """The action the user said yes to in this task."""
+        self._agreed = action
+        self._agreed_names = {
+            *_hosts_in(_MAIL_SERVER.sub(" ", action)), *addresses_in_text(action)}
 
     def outside(self, text: str) -> None:
         """Text the model read and neither it nor the user wrote."""
@@ -278,6 +323,44 @@ class Origins:
         """`named_by` for a mail address, which only the whole address names."""
         address = address.strip().lower()
         return USER if address in self._user_names else self._first.get(address)
+
+    def given_to(self, recipient: str, names: Iterable[str] = ()) -> str | None:
+        """`named_by` for who receives a share, as `outbound.recipients` spells them.
+        ``names`` is what else the user may call them, and never a name that the recipient
+        chose.
+
+        Only an address can be ``content`` or ``model``: a bare name in a page proves
+        nothing, so it is not looked for.
+        """
+        recipient, names = recipient.strip().lower(), list(names)
+        if recipient == UNNAMED:
+            return None
+        if recipient == PUBLIC:
+            texts = [*self._recent_texts, self._agreed]
+            # As a word, a host would be found in another one and in a mail address.
+            hosts = {host for name in names if (host := _as_host(name))}
+            wanted = (
+                any(public_words.asked(text) for text in texts)
+                or not hosts.isdisjoint(self._recent_hosts | self._agreed_names)
+                or _says(texts, (name for name in names if not _as_host(name))))
+            return USER if wanted else None
+        kind, slash, name = recipient.partition("/")
+        is_address = not slash and "@" in recipient
+        if recipient in self._own or is_address and any(
+                fnmatch(recipient, pattern) for pattern in self._trusted_patterns):
+            return USER
+        if is_address or kind == "domain":
+            whole = recipient if is_address else ascii_host(name)
+            if whole in self._user_names or whole in self._agreed_names:
+                return USER
+        elif kind == "topic":
+            return USER if _says_topic([*self.user_texts, self._agreed], name) else None
+        elif slash:
+            display = self._display_names.get(recipient, "")
+            names += [name, display, *display.split()[:1]]
+        if _says([*self.user_texts, self._agreed], names):
+            return USER
+        return self._first.get(recipient) if is_address else None
 
     def is_composed(self, url: str) -> bool:
         return not self._urls.get(url_key(url), False)
@@ -334,6 +417,21 @@ def _host_of(url: str) -> str:
         return ""
 
 
+def _says(texts: Iterable[str], names: Iterable[str]) -> bool:
+    names = list(names)
+    return any(says_name(text, name) for text in texts for name in names)
+
+
+_TOPIC_WORD = re.compile(r"\b(?:ntfy|topics?)\b", re.IGNORECASE)
+
+
+def _says_topic(texts: Iterable[str], topic: str) -> bool:
+    """Whether a text names the ntfy topic and calls it one. Whoever picks a topic can
+    pick any word, so one that stands in the user's messages by itself says nothing."""
+    itself = re.compile(rf"(?<!\w){re.escape(topic)}(?!\w)", re.IGNORECASE)
+    return any(_TOPIC_WORD.search(itself.sub(" ", text)) for text in texts if says_name(text, topic))
+
+
 def _strings(value: object) -> Iterator[str]:
     """Every text in a call's arguments."""
     waiting = [value]
@@ -352,6 +450,7 @@ def _strings(value: object) -> Iterator[str]:
 
 def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
     """What ``task``'s turn was asked with. Raises what the reads raise."""
+    from istota import confirmations, db
     from istota.mail.support import own_addresses
     from istota.rooms import egress
     from istota.rooms.scopes import _decision_root, turn_author
@@ -365,6 +464,13 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
         origins.user_said(text)
 
     own = own_addresses(config, task.user_id)
+    user = config.users.get(task.user_id)
+    trusted = db.list_trusted_senders(conn, task.user_id) if user else []
+    origins.trust(
+        {named("user", task.user_id), *own, *(row["sender_email"] for row in trusted)},
+        user.trusted_email_senders if user else (),
+        {named("user", uid): account.display_name for uid, account in config.users.items()},
+    )
     if turn_author(conn, task, own_addresses=own) != "own":
         # A subtask's prompt was written by a model.
         if task.source_type != "subtask":
@@ -376,9 +482,10 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
         return origins
 
     root = _decision_root(conn, task)
-    for text in _turn_texts(conn, root):
-        origins.user_said(text)
+    for text, recent in _turn_texts(conn, root):
+        origins.user_said(text, recent=recent)
     origins.approve(egress.user_named_endpoints(conn, task.user_id))
+    origins.approved(confirmations.approved_action(task) or "")
     for quoted in (root.prompt, root.reply_to_content, root.precheck_output):
         origins.outside(quoted or "")
     if root.precheck_output:
@@ -386,21 +493,23 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
     return origins
 
 
-def _turn_texts(conn: sqlite3.Connection, root: Task) -> Iterator[str]:
-    """What the user wrote for the turn ``root`` runs, `users_words` not yet applied."""
+def _turn_texts(conn: sqlite3.Connection, root: Task) -> Iterator[tuple[str, bool]]:
+    """What the user wrote for the turn ``root`` runs, `users_words` not yet applied, and
+    whether each text is recent enough to ask for something public."""
     if root.assignment_id is not None:
         from istota.assignments import charter
 
-        yield charter.render_current(conn, root.assignment_id)
+        yield charter.render_current(conn, root.assignment_id), True
         return
-    yield _typed(root.prompt or "", root.source_type == "email", root.attachments)
-    yield root.command or ""
+    yield _typed(root.prompt or "", root.source_type == "email", root.attachments), True
+    yield root.command or "", True
     if root.scheduled_job_id is None:
-        yield from _room_texts(conn, root)
+        for before, text in enumerate(_room_texts(conn, root)):
+            yield text, before < PUBLIC_MESSAGES
 
 
 def _room_texts(conn: sqlite3.Connection, root: Task) -> Iterator[str]:
-    """The user's own messages in the room before ``root``'s."""
+    """The user's own messages in the room before ``root``'s, the newest first."""
     from istota import db
     from istota.rooms.scopes import canonical_token
     from istota.rooms.surfaces import room_turn_source_types
