@@ -171,7 +171,9 @@ const traffic = (over: Record<string, unknown> = {}) => ({
   reviews: [],
   users: [person('dave'), person('erin')],
   rows: [row()],
-  truncated: false,
+  total: 1,
+  next: null,
+  upto: 90,
   url_checks: urlChecks({ count: 40, composed: 3, would_stop: 5, checks: { encoded: 5 } }),
   paths: {
     covered: [
@@ -198,6 +200,7 @@ const fresh = () =>
   traffic({
     users: [],
     rows: [],
+    total: 0,
     url_checks: urlChecks(),
   });
 const pick = async (label: string, option: string) => {
@@ -674,7 +677,6 @@ describe('traffic', () => {
           }),
           row({ id: 73, destination: '*', note: 'cut', notes: ['cut'], named_by: [] }),
         ],
-        truncated: true,
       }),
     );
     render(Page);
@@ -696,7 +698,6 @@ describe('traffic', () => {
     expect(within(table).getByText('Further destinations')).toBeInTheDocument();
     expect(within(table).getByText('Over the limit')).toBeInTheDocument();
     expect(within(table).getAllByText('New')).toHaveLength(1);
-    expect(screen.getByText(/^There are more than these/)).toBeInTheDocument();
     await fireEvent.click(
       within(table).getByRole('button', { name: 'Show details for drop.example' }),
     );
@@ -739,18 +740,108 @@ describe('traffic', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Clear filters' }));
     expect(api.getAdminTraffic).toHaveBeenLastCalledWith(
       expect.objectContaining({ days: '1', user: '', path: '', named_by: '' }),
+      50,
     );
     expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
   });
 
-  it('sorts by the flagged contacts', async () => {
-    api.getAdminTraffic.mockResolvedValue(
-      traffic({ rows: [row({ destination: 'plain.example' }), row({ id: 72, would_stop: 1 })] }),
-    );
+  it('has the server sort, and keeps its order', async () => {
+    const rows = [row({ destination: 'plain.example' }), row({ id: 72, would_stop: 1 })];
+    api.getAdminTraffic.mockResolvedValue(traffic({ rows }));
     render(Page);
     const table = await destinations();
-    await fireEvent.click(within(table).getByRole('button', { name: /flagged/i }));
-    expect(within(table).getAllByRole('row')[1]).toHaveTextContent('drop.example');
+    // A header would sort only the rows that are loaded.
+    expect(within(table).queryByRole('button', { name: /flagged/i })).toBeNull();
+    await pick('Sort', 'Most flagged');
+    expect(api.getAdminTraffic).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: 'flagged' }),
+      50,
+    );
+    expect(within(await destinations()).getAllByRole('row')[1]).toHaveTextContent('plain.example');
+  });
+
+  describe('with more rows than a page', () => {
+    const site = (id: number) => row({ id, destination: `site-${id}.example` });
+    const sites = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, n) => site(from + n));
+    const more = () => screen.getByRole('button', { name: 'Load more' });
+    const drawn = () => screen.getAllByText(/^site-/).map((name) => name.textContent);
+
+    beforeEach(() => {
+      api.getAdminTraffic.mockResolvedValue(traffic({ rows: sites(1, 50), total: 62, next: 50 }));
+    });
+
+    it('adds the next page, each row once, until there is none', async () => {
+      api.getAdminTrafficRows.mockResolvedValue({
+        rows: sites(50, 61),
+        total: 62,
+        next: null,
+        upto: 90,
+      });
+      render(Page);
+      await destinations();
+      expect(screen.getByText('50 of 62')).toBeInTheDocument();
+      await fireEvent.click(more());
+      expect(await screen.findByText('site-61.example')).toBeInTheDocument();
+      expect(api.getAdminTrafficRows).toHaveBeenCalledWith(
+        expect.objectContaining({ days: '7', sort: 'last' }),
+        { offset: 50, limit: 50, upto: 90 },
+      );
+      expect(drawn()).toEqual(sites(1, 61).map((one) => one.destination));
+      expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    });
+
+    it('keeps the rows when a page fails, and tries again', async () => {
+      api.getAdminTrafficRows
+        .mockRejectedValueOnce(new Error('API error: 500'))
+        .mockResolvedValue({ rows: sites(51, 62), total: 62, next: null, upto: 90 });
+      render(Page);
+      await destinations();
+      await fireEvent.click(more());
+      expect(await screen.findByText('Could not load more.')).toBeInTheDocument();
+      expect(drawn()).toHaveLength(50);
+      await fireEvent.click(more());
+      expect(await screen.findByText('site-62.example')).toBeInTheDocument();
+      expect(screen.queryByText('Could not load more.')).toBeNull();
+    });
+
+    it('reads as many again when the page comes back, and keeps an open row', async () => {
+      api.getAdminTrafficRows.mockResolvedValue({
+        rows: sites(51, 62),
+        total: 62,
+        next: null,
+        upto: 90,
+      });
+      render(Page);
+      const table = await destinations();
+      await fireEvent.click(more());
+      await screen.findByText('site-62.example');
+      await fireEvent.click(
+        within(table).getByRole('button', { name: 'Show details for site-3.example' }),
+      );
+      api.getAdminTraffic.mockResolvedValue(traffic({ rows: sites(1, 62), total: 62 }));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => expect(api.getAdminTraffic).toHaveBeenCalledTimes(2));
+      expect(api.getAdminTraffic).toHaveBeenLastCalledWith(expect.anything(), 62);
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(
+        screen.getByRole('button', { name: 'Hide details for site-3.example' }),
+      ).toBeInTheDocument();
+    });
+
+    it('drops a page that comes after another filter was picked', async () => {
+      let finish!: (value: unknown) => void;
+      api.getAdminTrafficRows.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+      render(Page);
+      await destinations();
+      await fireEvent.click(more());
+      api.getAdminTraffic.mockResolvedValue(traffic({ rows: [site(7)] }));
+      await pick('User', 'Erin');
+      await waitFor(() => expect(drawn()).toEqual(['site-7.example']));
+      finish({ rows: sites(51, 62), total: 62, next: null, upto: 90 });
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(drawn()).toEqual(['site-7.example']);
+    });
   });
 
   it('keeps the old rows while a filter loads, and drops an answer that is late', async () => {
@@ -762,20 +853,27 @@ describe('traffic', () => {
     render(Page);
     await destinations();
     await pick('User', 'Erin');
-    expect(api.getAdminTraffic).toHaveBeenLastCalledWith(expect.objectContaining({ user: 'erin' }));
+    expect(api.getAdminTraffic).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user: 'erin' }),
+      50,
+    );
     expect(screen.getAllByText('drop.example')).not.toHaveLength(0);
     await pick('Path', 'Programs');
     expect(await screen.findByText('newest.example')).toBeInTheDocument();
     finish(traffic({ rows: [row({ destination: 'late.example' })] }));
     await new Promise((resolve) => setTimeout(resolve));
     expect(screen.queryByText('late.example')).toBeNull();
-    expect(api.getAdminTraffic).toHaveBeenLastCalledWith({
-      days: '7',
-      user: 'erin',
-      path: 'shell',
-      named_by: '',
-      group: 'destination',
-    });
+    expect(api.getAdminTraffic).toHaveBeenLastCalledWith(
+      {
+        days: '7',
+        user: 'erin',
+        path: 'shell',
+        named_by: '',
+        group: 'destination',
+        sort: 'last',
+      },
+      50,
+    );
   });
 
   it('says so in place of the rows when a filter fails, and keeps the findings', async () => {
