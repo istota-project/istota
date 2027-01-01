@@ -196,7 +196,8 @@ class TestTheGuard:
                         a.value for a in node.args if isinstance(a, ast.Constant))
         assert asking.keys() == {
             "browser/admission.py", "credentials/broker/intercept.py", "mail/send.py",
-            "outbound/lookups.py", "outbound/recipients.py", "sandbox/network_proxy.py", "session/tools/web_fetch.py",
+            "outbound/checkpoint.py", "outbound/lookups.py", "outbound/recipients.py",
+            "sandbox/network_proxy.py", "session/tools/web_fetch.py",
         }
         # The proxy's path is a variable: the broker's or its own.
         assert set().union(*asking.values()) | {"shell"} == set(PATHS)

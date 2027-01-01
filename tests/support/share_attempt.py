@@ -2,6 +2,8 @@
 
 The task, the checkpoint, its socket and the database are real. What the command would
 send over the network is the test's to replace.
+
+And for what a person releases later, `released` and `refuse_released`.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from istota import db
+from istota.outbound import checkpoint as outbound_checkpoint
 from istota.outbound import client, recipients
 from istota.outbound.checkpoint import Checkpoint
 
@@ -55,3 +58,23 @@ def share_attempt(config, monkeypatch, prompt: str = "go on") -> Iterator[ShareA
         yield ShareAttempt(config, checkpoint)
     finally:
         checkpoint.close()
+
+
+def released(config) -> list[tuple]:
+    """Every share recorded, as ``(task_id, destination, count, refusals, named_by)``."""
+    with db.get_db(config.db_path) as conn:
+        return [
+            (row["task_id"], row["destination"], row["count"], row["refusals"], row["named_by"])
+            for row in conn.execute("SELECT * FROM task_traffic WHERE path = 'share' ORDER BY id")]
+
+
+def refuse_released(monkeypatch) -> None:
+    """Refuse whatever is asked about after its task has ended."""
+    make = outbound_checkpoint.for_finished_task
+
+    def refusing(*args, **kwargs):
+        late = make(*args, **kwargs)
+        if late is not None:
+            late.policy = lambda _out, _facts: client.Verdict(False, "not_today")
+        return late
+    monkeypatch.setattr(outbound_checkpoint, "for_finished_task", refusing)

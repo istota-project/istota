@@ -16,6 +16,7 @@ from istota.relics import store
 from istota.rooms import private_replies
 from istota.webui import secret_links
 from tests import test_relics_routes as routes
+from tests.support.share_attempt import refuse_released, released
 from tests.test_relics_routes import FRAMED, OPENED, ORIGIN, PAGE, _get, _login
 from tests.test_relics_readers import disable, leave
 from tests.test_relics_shares import share
@@ -488,3 +489,50 @@ async def test_a_visitor_s_page_opens_from_the_address(client, config, relic, li
     token = address.rsplit("/", 1)[1]
     inside = await _get(client, f"/r/{store.frame_key(token)}/document", None, FRAMED)
     assert inside.status_code == 200 and "Słowa" in inside.text
+
+
+# --- the record of who got access ---------------------------------------------------
+
+
+@pytest.mark.parametrize("names, recorded", [
+    (None, ["public"]), ((BOB, FAMILY), ["user/bob", "group/family"]),
+], ids=["the public link", "people"])
+async def test_the_tap_is_recorded_for_the_task_that_asked(
+    client, config, relic, room, task, members, names, recorded,
+):
+    token, _made = _link(config, relic, room, task, **({"readers": _named(*names)} if names else {}))
+    await _look(client, token)
+    assert released(config) == []
+    await _tap(client, token)
+    # Spent, so a second tap asks about nobody.
+    assert (await _tap(client, token)).json()["state"] == "dead"
+    assert sorted(released(config)) == sorted((task, who, 1, 0, "user") for who in recorded)
+
+
+async def test_a_refused_share_makes_none_and_keeps_the_link(client, config, relic, link, task, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="istota.webui.app")
+    refuse_released(monkeypatch)
+    answer = await _tap(client, link[0])
+    assert (answer.status_code, answer.json()["state"]) == (500, "error")
+    assert _shared(config, relic) is None and _spent(config, link[1]) is None
+    assert released(config) == [(task, "public", 0, 1, None)]
+    assert "outbound_refused" in caplog.text
+    # Putting the link away asks about nobody.
+    assert (await _tap(client, link[0], action="cancel")).json()["state"] == "cancelled"
+    assert len(released(config)) == 1
+
+
+async def test_nothing_is_recorded_where_nothing_is_shared(client, config, relic, room, task, members):
+    token, _made = _link(config, relic, room, task, readers=_named(BOB))
+    disable(config.db_path, "bob")
+    assert (await _tap(client, token)).json()["state"] == "nobody"
+    (store.relics_dir(config.db_path) / f"{relic.id}.html").write_bytes(NEW)
+    public, _made = _link(config, relic, room, task)
+    assert (await _tap(client, public)).json()["state"] == "changed"
+    assert released(config) == []
+
+
+async def test_a_link_the_owner_made_is_no_tasks(client, config, relic, room):
+    token, _made = _link(config, relic, room, secret_links.NO_TASK)
+    assert (await _tap(client, token)).json()["state"] == "shared"
+    assert released(config) == []

@@ -449,3 +449,22 @@ def for_finished_task(
         task = db.Task(
             id=task_id, status="completed", source_type="draft", user_id=user_id, prompt="")
     return Checkpoint(config, task, finished=True)
+
+
+def may_share(
+    config: Config, shared_with: Iterable[str], *, task_id: int | None, user_id: str,
+) -> bool:
+    """Ask about everybody who receives what a person released and a task had prepared,
+    before it goes out. Whether all of them were allowed: True with no task.
+
+    Writes the rows on a connection of its own, so the caller holds no write transaction.
+    """
+    checkpoint = for_finished_task(config, task_id, user_id=user_id)
+    if checkpoint is None:
+        return True
+    try:
+        verdicts = [
+            checkpoint.ask(Outgoing("share", recipient, cleared=True)) for recipient in shared_with]
+        return all(verdict.allowed for verdict in verdicts)
+    finally:
+        checkpoint.close()

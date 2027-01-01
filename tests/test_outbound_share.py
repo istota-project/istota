@@ -19,10 +19,12 @@ from istota.assignments import store as assignment_store
 from istota.config import UserConfig
 from istota.outbound import client as outbound
 from istota.outbound import origin, public_words, recipients, rules, store
-from istota.outbound.checkpoint import Checkpoint, for_finished_task
+from istota.outbound.checkpoint import Checkpoint, for_finished_task, may_share
 from istota.outbound.client import Client, Outgoing, OutboundRefused, Verdict
 from istota.outbound.origin import Origins
 from istota.outbound.recipients import PUBLIC, UNNAMED, address, named
+
+from .support.share_attempt import refuse_released
 
 USER = "alice"
 ANNA = "user/anna"
@@ -492,3 +494,39 @@ class TestTheRule:
             late.ask(Outgoing("share", recipient))
         late.close()
         assert [f.destination for f in _findings(config)] == ["user/bob"]
+
+
+# --- what a person releases -------------------------------------------------------
+
+
+class TestWhatAPersonReleases:
+    def test_everybody_is_recorded_as_the_users(self, config):
+        task = _task(config)
+        assert may_share(config, [ANNA, PUBLIC], task_id=task.id, user_id=USER) is True
+        assert [(r["task_id"], r["destination"], r["count"], r["named_by"]) for r in _rows(config)] == [
+            (task.id, ANNA, 1, "user"), (task.id, PUBLIC, 1, "user")]
+        assert _findings(config) == []
+
+    def test_one_refusal_refuses_it_and_the_others_are_still_asked_about(self, config, monkeypatch, caplog):
+        refuse_released(monkeypatch)
+        assert may_share(config, [ANNA, "user/bob"], task_id=_task(config).id, user_id=USER) is False
+        assert [(r["destination"], r["count"], r["refusals"]) for r in _rows(config)] == [
+            (ANNA, 0, 1), ("user/bob", 0, 1)]
+        assert "anna" not in caplog.text and "bob" not in caplog.text
+
+    def test_what_no_task_prepared_is_not_asked_about(self, config):
+        assert may_share(config, [PUBLIC], task_id=None, user_id=USER) is True
+        assert _rows(config) == []
+
+    def test_a_task_that_is_gone(self, config):
+        assert may_share(config, [PUBLIC], task_id=4711, user_id=USER) is True
+        assert [(r["task_id"], r["source_type"], r["user_id"]) for r in _rows(config)] == [
+            (4711, "draft", USER)]
+
+    def test_a_record_that_cannot_be_written_stops_nothing(self, config, monkeypatch, caplog):
+        def broken(*_args):
+            raise RuntimeError(ANNA)
+        task = _task(config)
+        monkeypatch.setattr(store, "write", broken)
+        assert may_share(config, [ANNA], task_id=task.id, user_id=USER) is True
+        assert "outbound_record_failed" in caplog.text and "anna" not in caplog.text
