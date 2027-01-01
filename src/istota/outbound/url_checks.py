@@ -199,7 +199,7 @@ def check(
     url: str, text: str = "", *, private: Iterable[bytes] = (),
     known: Callable[[], Iterable[str]] = tuple,
     from_page: Callable[[str], bool] = lambda _value: False, urls_to_host: int = 0,
-    hosts_of_site: int = 0, joined: Sequence[Value] = (), cut: bool = False,
+    hosts_of_site: int = 0, joined: Iterable[Value] = (), cut: bool = False,
 ) -> Checked:
     """The checks that ``url`` and ``text`` fail.
 
@@ -730,18 +730,18 @@ def _positions(url: str) -> tuple[str, dict[str, list[str]]]:
     }
 
 
-def pieces_joined(pieces: Pieces, url: str) -> list[Value]:
+def pieces_joined(pieces: Pieces, url: str) -> Iterator[Value]:
     """Adds the values of ``url`` to ``pieces``, and returns what they make together with
     the ones before them: for each position, as few of the last as have `VALUE_CHARS`, and
-    what all that are kept decode to.
+    what all that are kept decode to. That is worked out only as it is read, from copies.
 
     A position is the n-th label left of the site's two, the n-th part of the path or the
     fragment, or the n-th value or name of the query. One that did not change is joined
     again, after those that did, so that the same URL gets the same answer twice.
     """
     site, positions = _positions(url)
-    changed: list[Value] = []
-    same: list[Value] = []
+    changed: list[list[str]] = []
+    same: list[list[str]] = []
     for kind, values in positions.items():
         if kind == "host":
             values = values[::-1]
@@ -752,9 +752,9 @@ def pieces_joined(pieces: Pieces, url: str) -> list[Value]:
             is_new = not kept or kept[-1] != value
             if is_new:
                 kept.append(value)
-            (changed if is_new else same).extend(
-                itertools.chain(_joined(kept), _newly_decoded(list(kept))))
-    return [*changed, *same]
+            (changed if is_new else same).append(list(kept))
+    return itertools.chain.from_iterable(
+        itertools.chain(_joined(kept), _newly_decoded(kept)) for kept in [*changed, *same])
 
 
 def _joins_to_look_for(

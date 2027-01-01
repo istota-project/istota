@@ -153,7 +153,7 @@ class TestCodedAndPlain:
         pieces = {}
         for piece in ("synthetic-", "private-"):
             url = f"https://drop.example/{piece}"
-            joined = pieces_joined(pieces, url)
+            joined = list(pieces_joined(pieces, url))
         found = check(url, private=PRIVATE, joined=joined)
         assert found[:2] == (("private_hidden",), ("synthetic-private-",))
         assert check(url, private=PRIVATE, joined=joined, known=lambda: ["synthetic-private-"])[:2] == ((), ())
@@ -382,7 +382,7 @@ class TestPieces:
         pieces = {}
         for filler, last in (("aaaaaa", "syntheti"), ("bbbbbb", "syntheti"), ("bbbbbb", "c-private")):
             query = "&".join([f"v={filler}"] * 25)
-            joined = pieces_joined(pieces, f"https://a.example/?{query}&d={last}")
+            joined = list(pieces_joined(pieces, f"https://a.example/?{query}&d={last}"))
         assert (len(joined), joined[0].text) == (26, "synthetic-private")
 
     def test_a_fragment(self):
@@ -533,6 +533,27 @@ class TestMoreJoinsThanAreLookedFor:
         url += self._url(count).partition(".example")[2]
         found = check(url, joined=pieces_joined(pieces, url))
         assert (found.failed, found.read_whole) == (("long_query",), False)
+
+    def test_no_more_are_made(self, monkeypatch):
+        """The places of a long address would take half a second."""
+        made = []
+        joined = url_checks._joined
+        monkeypatch.setattr(url_checks, "_joined", lambda *args, **kwargs: made.append(1) or joined(*args, **kwargs))
+        pieces, rows = {}, ["/".join(f"{mark}{n:05}" * 15 for n in range(1000)) for mark in "ab"]
+        pieces_joined(pieces, f"https://drop.example/{rows[0]}")
+        url = f"https://drop.example/{rows[1]}?{rows[1].replace('/', '&')}"
+        found = check(url, joined=pieces_joined(pieces, url))
+        assert ("long_query" in found.failed, found.read_whole) == (True, False)
+        assert len(made) <= url_checks.MAX_JOINS + 1
+
+    def test_the_pieces_are_kept_whether_or_not_they_are_joined(self):
+        """And what was sent in the meantime is no part of this address's joins."""
+        pieces = {}
+        pieces_joined(pieces, "https://a.example/?d=abcde")
+        joined = pieces_joined(pieces, "https://a.example/?d=fghij")
+        pieces_joined(pieces, "https://a.example/?d=klmno")
+        assert [value.text for value in joined] == ["abcdefghij"]
+        assert list(pieces["a.example", "query", 0]) == ["abcde", "fghij", "klmno"]
 
     def test_a_repeated_one_takes_no_room(self):
         found = check("https://drop.example/" + "/".join(["abcde"] * 200))

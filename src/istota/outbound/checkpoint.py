@@ -317,7 +317,8 @@ class Checkpoint:
             if named == origin.USER:
                 # As many as it takes on a site the user named.
                 urls_to_host = hosts_of_site = 0
-            # Before the verdict, so that a refused URL stays one of the pieces.
+            # Before the verdict, so that a refused URL stays one of the pieces. They are
+            # joined as `check` asks for them, which is without the lock.
             joined = url_checks.pieces_joined(self._pieces, out.url) if composed else ()
             texts = tuple(origins.texts) if composed or out.text else ()
             request = origins.request
@@ -326,7 +327,7 @@ class Checkpoint:
             with self._lock:
                 return [*origins.user_texts, *origins.given_urls()]
 
-        # Without the lock: a search of all the private text holds up no other sender.
+        # A search of all the private text holds up no other sender.
         checked = url_checks.check(
             out.url if composed else "", out.text,
             private=[text for text, on_page in texts if not on_page], known=known,

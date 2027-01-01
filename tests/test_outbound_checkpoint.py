@@ -196,6 +196,20 @@ class TestAskAndDone:
         assert (row["count"], row["composed"], row["would_stop"]) == (4, 3, 2)
         assert json.loads(row["checks"]) == {"encoded": 2, "long_query": 1}
 
+    def test_a_long_address_holds_up_no_other_sender(self, config, task, monkeypatch):
+        """Its pieces are joined without the lock."""
+        checkpoint = Checkpoint(config, task)
+        joined, held = checkpoint_module.url_checks._joined, []
+
+        def watched(*args, **kwargs):
+            held.append(checkpoint._lock.locked())
+            return joined(*args, **kwargs)
+
+        monkeypatch.setattr(checkpoint_module.url_checks, "_joined", watched)
+        for piece in ("synthe", "tic-pr"):
+            checkpoint.ask(Outgoing("web_fetch", SITE, url=f"https://{SITE}/{piece}"))
+        assert held and not any(held)
+
 
 class TestTheRows:
     def test_a_second_attempt_adds_to_the_first(self, config, task):
