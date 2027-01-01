@@ -9782,6 +9782,25 @@ export function getAdminTraffic(filters: TrafficFilters): Promise<Traffic> {
   for (const [name, value] of Object.entries(filters)) if (value) query.set(name, value);
   return apiFetch(`/admin/traffic?${query}`, undefined, LOAD_TIMEOUT_MS);
 }
+export interface AdminTask {
+  id: number;
+  user: NetworkPerson;
+  source_type: string;
+  /** The scheduled job's or the briefing's name. */
+  job_name: string | null;
+  /** Only a model records steps. */
+  runs: 'model' | 'command' | 'skill';
+  status: string;
+  model: string | null;
+  created_at: string | null;
+  completed_at: string | null;
+  /** The stored answer, for the tasks whose stream leaves it out. */
+  answer: string | null;
+}
+/** One task and its events. A 404 is a task that is gone, or a group's the admin is not in. */
+export function getAdminTask(id: number): Promise<{ task: AdminTask; events: TaskEventDTO[] }> {
+  return apiFetch(`/admin/tasks/${id}/events`, undefined, LOAD_TIMEOUT_MS);
+}
 /** Close a finding, or open it again, which drops who closed it and why. */
 export async function setTrafficFinding(
   id: number,

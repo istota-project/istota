@@ -7669,25 +7669,56 @@ async def chat_room_stream(
     )
 
 
+def _admin_task_view(task_id: int, since_seq: int, viewer: str) -> dict | None:
+    """One task for the admin task page, or None where ``viewer`` may not read it:
+    what it is, its answer and its events as `_load_task_events` gives them."""
+    from istota.groups.policy import user_label
+    from istota.lib.visible_text import visible_line
+
+    if _task_delivery_refused(task_id, viewer):
+        return None
+    with _db.get_db(_config.db_path) as conn:
+        task = _db.get_task(conn, task_id)
+        if task is None:
+            return None
+        job = conn.execute(
+            "SELECT name FROM scheduled_jobs WHERE id = ?", (task.scheduled_job_id,)).fetchone()
+    # The stream leaves the text of some answers out (mail, above all). The stored one is
+    # not given for a task that asked its owner something, since it can quote the question.
+    asked = task.confirmation_prompt is not None and task.user_id != viewer
+    answer = task.result if _db.answered_by_model(task) and not asked else None
+    name = (job[0] if job else None) or task.briefing_name
+    return {
+        "task": {
+            "id": task.id,
+            "user": user_label(_config, task.user_id),
+            "source_type": task.source_type,
+            "job_name": visible_line(name) if name else None,
+            "runs": "skill" if task.skill else "command" if task.command else "model",
+            "status": task.status,
+            "model": task.model_used,
+            "created_at": _iso_utc(task.created_at),
+            "completed_at": _iso_utc(task.completed_at),
+            "answer": answer or None,
+        },
+        "events": _load_task_events(task_id, since_seq, viewer, admin_view=True),
+    }
+
+
 @api_router.get("/admin/tasks/{task_id}/events")
 async def admin_task_events(
     task_id: int, since_seq: int = 0, user: dict = Depends(_require_admin),
 ):
-    """All events for a task — backs the admin in-flight task-detail view.
+    """A task and all its events, for the admin task page.
 
     A group-room task is refused to an admin the group does not admit with the
     chat routes' 404, the one an unknown task gets: being an admin grants no
     group membership (ISSUE-824).
     """
-    from fastapi import HTTPException
-    owner = await asyncio.to_thread(_task_owner, task_id)
-    if owner is None or await asyncio.to_thread(
-            _task_delivery_refused, task_id, user["username"]):
+    view = await asyncio.to_thread(_admin_task_view, task_id, since_seq, user["username"])
+    if view is None:
         raise HTTPException(status_code=404, detail="task not found")
-    events = await asyncio.to_thread(
-        _load_task_events, task_id, since_seq, user["username"], admin_view=True,
-    )
-    return {"events": events}
+    return view
 
 
 # ---- Admin logs (ISSUE-203) ----

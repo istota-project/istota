@@ -27,6 +27,10 @@ export const counted = (n: number, one: string, many = `${one}s`) =>
 
 export const taskLog = (id: number) => `${base}/admin/logs/?source=tasks&task=${id}`;
 
+/** The page of one task. `from` is the section its way back leads to. */
+export const taskPage = (id: number, from: 'logs' | 'network') =>
+  `${base}/admin/tasks/?task=${id}${from === 'network' ? '&from=network' : ''}`;
+
 export const NAMED_BY: Record<TrafficNamedBy, string> = {
   user: 'User',
   content: 'What it read',

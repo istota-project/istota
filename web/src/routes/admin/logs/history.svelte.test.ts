@@ -100,6 +100,30 @@ describe('log source history', () => {
     expect(currentUrl()).toBe('/istota/admin/logs/?source=tasks');
   });
 
+  it('leads from a line to the page of its task', async () => {
+    __history.reset('/istota/admin/logs/?source=tasks');
+    vi.mocked(getAdminLogPage).mockResolvedValue({
+      records: [
+        {
+          cursor: '1',
+          timestamp: '2026-10-10T09:00:00',
+          level: 'INFO',
+          logger: null,
+          message: 'Task completed',
+          task_id: 812,
+          user_id: 'dave',
+          source_type: 'talk',
+        } satisfies AdminLogRecord,
+      ],
+      next_before: null,
+      tail_cursor: null,
+      truncated: false,
+    });
+    render(Page);
+    const link = await screen.findByRole('link', { name: 'Open task 812' });
+    expect(link.getAttribute('href')).toMatch(/\/admin\/tasks\/\?task=812$/);
+  });
+
   it('takes no task for the application log', async () => {
     __history.reset('/istota/admin/logs/?source=app&task=812');
     render(Page);

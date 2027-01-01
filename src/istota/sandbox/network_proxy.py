@@ -23,16 +23,17 @@ import logging
 import socket
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from istota.lib.atomic_write import write_text_atomic
 from istota.lib.egress_log import append_refusal
 from istota.outbound.client import Outgoing
 from istota.sandbox import net_guard, peer_process
-from istota.sandbox.unix_server import UnixSocketServer, arm_until, drain_queued
+from istota.sandbox.unix_server import LoopbackServer, UnixSocketServer, arm_until, drain_queued
 
 if TYPE_CHECKING:
     from istota.outbound.checkpoint import Checkpoint
@@ -389,6 +390,10 @@ class Upstream:
 class NetworkProxy:
     """CONNECT proxy on a Unix socket with domain allowlist.
 
+    With no ``socket_path`` it listens on 127.0.0.1 instead, at ``port``, and serves
+    whoever connects, since TCP names no peer. Only `sandbox.cli_proxy` does that, for a
+    process that is outside the sandbox and has the daemon's network anyway.
+
     Usage::
 
         with NetworkProxy(sock_path, allowed_hosts) as proxy:
@@ -403,7 +408,7 @@ class NetworkProxy:
 
     def __init__(
         self,
-        socket_path: Path,
+        socket_path: Path | None,
         allowed_hosts: set[str],  # {"api.anthropic.com:443", ...}
         *,
         trusted_roots: Iterable[int] = (),
@@ -412,8 +417,14 @@ class NetworkProxy:
         max_connections: int = DEFAULT_MAX_CONNECTIONS,
         refusal_log: Path | None = None,
         checkpoint: "Checkpoint | None" = None,
+        dial: Callable[[str, int], socket.socket] | None = None,
+        on_refused: Callable[[str], None] | None = None,
     ):
         self.allowed_hosts = allowed_hosts
+        # Connects to an allowed host some other way; no address is looked up here then.
+        self._dial = dial
+        # Told each host that is not on the allowlist.
+        self._on_refused = on_refused
         self.checkpoint = checkpoint
         # A limited task's `egress-refused.jsonl`; None records nothing.
         self.refusal_log = refusal_log
@@ -430,20 +441,26 @@ class NetworkProxy:
         self._peer_roots = peer_process.PeerRoots()
         for pid in trusted_roots:
             self.authorize_pid(pid)
-        self._server = UnixSocketServer(
-            socket_path,
-            # Resolved per connection, not captured here: the accept loop
-            # used to call `self._handle_connection` at accept time, and a
-            # test substitutes it on the instance.
-            lambda client: self._handle_connection(client),
-            name="network-proxy",
-            label="Network proxy",
-            socket_mode=SOCKET_MODE,
-            backlog=LISTEN_BACKLOG,
-            logger=logger,
-            max_connections=max_connections,
-            busy_reply=BUSY_REPLY,
-        )
+        # Resolved per connection, not captured here: the accept loop
+        # used to call `self._handle_connection` at accept time, and a
+        # test substitutes it on the instance.
+        def handler(client: socket.socket) -> None:
+            self._handle_connection(client)
+
+        self._loopback: LoopbackServer | None = None
+        self._server: UnixSocketServer
+        if socket_path is None:
+            self._server = self._loopback = LoopbackServer(
+                handler, name="network-proxy", label="Loopback network proxy",
+                backlog=LISTEN_BACKLOG, logger=logger, max_connections=max_connections,
+                busy_reply=BUSY_REPLY,
+            )
+        else:
+            self._server = UnixSocketServer(
+                socket_path, handler, name="network-proxy", label="Network proxy",
+                socket_mode=SOCKET_MODE, backlog=LISTEN_BACKLOG, logger=logger,
+                max_connections=max_connections, busy_reply=BUSY_REPLY,
+            )
 
     def authorize_pid(self, pid: int) -> None:
         """Serve only this process and its descendants, pinned to its lifetime."""
@@ -454,6 +471,11 @@ class NetworkProxy:
     def socket_path(self) -> Path:
         """The path the server is bound to. One copy, held by the server."""
         return self._server.socket_path
+
+    @property
+    def port(self) -> int:
+        """Where a proxy with no socket path listens, once started."""
+        return self._loopback.port if self._loopback is not None else 0
 
     def start(self) -> None:
         self._stopped = False
@@ -511,8 +533,8 @@ class NetworkProxy:
 
     def _handle_connection(self, client: socket.socket) -> None:
         try:
-            pid = peer_process.peer_pid(client)
-            if not self._peer_roots.contains(
+            pid = None if self._loopback else peer_process.peer_pid(client)
+            if not self._loopback and not self._peer_roots.contains(
                 pid, grace_seconds=PEER_REGISTRATION_GRACE_SECONDS,
             ):
                 logger.warning("network_proxy_rejected pid=%s reason=peer", pid)
@@ -565,6 +587,8 @@ class NetworkProxy:
                 client.settimeout(30)
                 self._handle_http(client, parts[1], data)
             else:
+                if self._on_refused is not None:
+                    self._on_refused(urlsplit(parts[1]).hostname or "")
                 client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
 
         except _RequestTooLarge:
@@ -590,7 +614,6 @@ class NetworkProxy:
             pass
 
     def _handle_http(self, client, url, data):
-        from urllib.parse import urlsplit
         from istota.credentials.broker.bindings import credential_host
         from istota.credentials.broker.intercept import _requests
         try:
@@ -625,6 +648,8 @@ class NetworkProxy:
             logger.debug("Network proxy blocked: %s", "(not logged)" if self.refusal_log else target)
             append_refusal(self.refusal_log, "connect", host.lower())
             report_refused(self.checkpoint, "shell", host, port)
+            if self._on_refused is not None:
+                self._on_refused(target)
             client.sendall(_REFUSED_HOST)
             return
 
@@ -639,7 +664,8 @@ class NetworkProxy:
             return
 
         try:
-            addresses = checked_addresses(host, port, private_hosts=self.private_hosts)
+            addresses = [] if self._dial is not None else checked_addresses(
+                host, port, private_hosts=self.private_hosts)
         except UpstreamRefused:
             logger.warning("network_proxy_rejected target=%s reason=address", target)
             report_refused(self.checkpoint, path, host, port)
@@ -654,7 +680,8 @@ class NetworkProxy:
             return
 
         try:
-            sock = connect_addresses(addresses, port)
+            sock = (connect_addresses(addresses, port) if self._dial is None
+                    else self._dial(host, port))
         except OSError as e:
             logger.debug(
                 "Network proxy upstream connect failed: %s: %s", target, e,

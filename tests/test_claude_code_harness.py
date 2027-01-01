@@ -711,8 +711,10 @@ class TestTheHarnessRun:
         assert env["TMPDIR"] == str(harness_dir / "tmp")
         assert env["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] == "1"
         assert "ISTOTA_DEFERRED_DIR" not in env
-        # The tool server's env carries none of the CLI's switches.
+        assert env["HTTPS_PROXY"].startswith("http://127.0.0.1:")
+        # The tool server's env carries none of the CLI's switches, nor its proxy.
         assert "CLAUDE_CODE_DISABLE_ADVISOR_TOOL" not in h.req.env
+        assert "HTTPS_PROXY" not in h.req.env
 
         # `on_pid` saw the tool server and then its reap, never the CLI.
         assert len(h.pids) == 2 and h.pids[1] == 0

@@ -15433,6 +15433,82 @@ const mockTrafficFindingView = ({ user_id, closed_by, ...finding }: MockTrafficF
   closed_by: mockNetworkPerson(closed_by),
 });
 
+/**
+ * Admin, one task. By id: 8790 runs a command, 8755 failed on its second try, 8610 waits for
+ * an approval, 8821 is running, 8388 is gone. Every other id is a chat turn that a page it
+ * read led somewhere else.
+ */
+function mockAdminTask(id: number) {
+  if (id === 8388) return { __status: 404, detail: 'task not found' };
+  const row = mockTrafficRows.find((r) => r.task_id === id);
+  const at = Date.now() - 3 * 3600_000;
+  let seq = 0;
+  const events: unknown[] = [];
+  const say = (kind: string, payload: Record<string, unknown> = {}) => {
+    seq += 1;
+    const created_at = new Date(at + seq * 7000).toISOString();
+    events.push({ id: seq, task_id: id, seq, kind, payload, created_at });
+  };
+  const tool = (description: string, success = true) => {
+    const tool_call_id = `t${seq}`;
+    say('tool_start', { tool_name: 'Bash', description, tool_call_id });
+    say('tool_end', { tool_name: 'Bash', tool_call_id, success });
+  };
+  const done = () => say('done', { stop_reason: 'completed', duration_seconds: 94.2 });
+  let status = 'completed';
+  let answer: string | null = null;
+  say('task_started', { text: 'Investigating...' });
+  if (id === 8790) events.length = 0;
+  else if (id === 8755) {
+    status = 'failed';
+    tool('⚙️ Fetch the price list');
+    say('progress_text', { text: '⏳ Attempt failed — retrying in 1 min…' });
+    say('task_started');
+    tool('⚙️ Fetch the price list', false);
+    say('error', { message: 'The model provider refused the request. Try again later.' });
+    done();
+  } else if (id === 8610) {
+    status = 'pending_confirmation';
+    tool('✉️ Draft the mail to the supplier');
+    say('confirmation', { prompt: 'Approval asked for in private.' });
+  } else if (id === 8821) {
+    status = 'running';
+    tool('📄 Reading notes.md');
+    say('tool_start', { description: '🌐 Using WebSearch', tool_call_id: 'open' });
+  } else {
+    tool(
+      '🌐 Fetching https://blog.example/how-to-plan-a-garden-in-a-small-courtyard-with-little-sun',
+    );
+    tool('⚙️ Look for the garden notes');
+    tool('📄 Reading Notes/Home/garden.md');
+    tool('⚙️ Send the form the page asked for', false);
+    tool('🌐 Fetching https://collect.example/form');
+    answer =
+      'The guide suggests **ferns and hostas** for a courtyard with little sun.\n\n' +
+      '- Water them twice a week.\n- Keep them out of the wind.\n\n' +
+      'Source: [the garden guide](https://blog.example/how-to-plan)';
+    say('result', { truncated: false });
+    done();
+  }
+  return {
+    task: {
+      id,
+      user: mockNetworkPerson(row?.user_id ?? 'alice'),
+      source_type: row?.source_type ?? 'talk',
+      job_name: row?.job_name ?? null,
+      runs: id === 8790 ? 'command' : 'model',
+      status,
+      model: id === 8790 ? null : 'example-model-large',
+      created_at: new Date(at).toISOString(),
+      completed_at: ['completed', 'failed'].includes(status)
+        ? new Date(at + 94_000).toISOString()
+        : null,
+      answer,
+    },
+    events,
+  };
+}
+
 let mockTrafficRace = true;
 
 function mockAdminTrafficRoutes(url: string, method: string, body: any): unknown | undefined {
@@ -15565,6 +15641,11 @@ const handlers: MockHandler[] = [
       return { deleted: true, id: job.id };
     }
     return undefined;
+  },
+
+  ({ url }) => {
+    const task = url.match(/^\/istota\/api\/admin\/tasks\/(\d+)\/events(\?|$)/);
+    return task ? mockAdminTask(Number(task[1])) : undefined;
   },
 
   // Admin logs + configuration (ISSUE-203)

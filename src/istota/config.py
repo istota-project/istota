@@ -2818,6 +2818,9 @@ class ClaudeCodeBrainConfig:
     # It must be a model able to act as an advisor; Istota does not check that.
     # Read at the root as `advisor_model` until it moved here.
     advisor_model: str = ""
+    # What the CLI may reach besides its model endpoint, each "host" (443) or
+    # "host:port" (`sandbox.cli_proxy`).
+    extra_hosts: list[str] = field(default_factory=list)
     # Poll api.anthropic.com for plan utilization at all.
     subscription_usage: bool = True
     # One deployment-wide fetch per this window; every surface reads the same

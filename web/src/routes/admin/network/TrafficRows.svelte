@@ -11,7 +11,7 @@
     readBefore,
     size,
     startedBy,
-    taskLog,
+    taskPage,
   } from '$lib/admin/traffic';
   import { Badge, Card, DataTable, EmptyState, Timestamp, type DataTableColumn } from '@minot/ui';
 
@@ -155,8 +155,8 @@
       {#if group === 'task'}
         <a
           class="title-card num"
-          href={taskLog(row.task_id!)}
-          aria-label="Log of task {row.task_id}">#{row.task_id}</a
+          href={taskPage(row.task_id!, 'network')}
+          aria-label="Task {row.task_id}">#{row.task_id}</a
         >
         <span class="muted">{startedBy(row)}</span>
       {:else}
@@ -179,7 +179,7 @@
     {#if group === 'task'}
       <span class={entry.note ? 'muted' : 'destination'}>{destinationOf(entry)}</span>
     {:else}
-      <a class="num" href={taskLog(entry.task_id)} aria-label="Log of task {entry.task_id}"
+      <a class="num" href={taskPage(entry.task_id, 'network')} aria-label="Task {entry.task_id}"
         >#{entry.task_id}</a
       >
       <span class="muted"

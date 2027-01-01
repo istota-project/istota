@@ -13,7 +13,7 @@
     URL_CHECKS,
     pathLabel,
     startedBy,
-    taskLog,
+    taskPage,
   } from '$lib/admin/traffic';
   import { getCurrentUser } from '$lib/userContext';
   import {
@@ -204,7 +204,8 @@
   {#if col.key === 'task'}
     <span class="covered">
       <span>
-        <a href={taskLog(gap.task_id)} aria-label="Log of task {gap.task_id}">#{gap.task_id}</a>
+        <a href={taskPage(gap.task_id, 'network')} aria-label="Task {gap.task_id}">#{gap.task_id}</a
+        >
         <span class="muted">{startedBy(gap)}, {gap.user.display_name}</span>
       </span>
       <span class="card-only"><Badge size="sm" variant="warn">Incomplete</Badge></span>

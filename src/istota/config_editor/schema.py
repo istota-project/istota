@@ -173,6 +173,8 @@ RISKY_KEYS: frozenset[tuple[str, ...]] = frozenset({
     ("brain", "kind"),
     ("brain", "fallback"),
     ("brain", "room_selectable"),
+    # What the CLI, which holds the credential and the whole prompt, can send to.
+    ("brain", "claude_code", "extra_hosts"),
     # Every prompt goes to this address, with the provider's key.
     ("brain", "native", "base_url"),
     ("providers", "*", "base_url"),

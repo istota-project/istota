@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Group rooms on Talk and WhatsApp.** The host of a Talk conversation or a WhatsApp group can hand it to a group, whose owners there then decide its settings, and one of them takes over when the host leaves. The owners are told of the offer in their notifications. If somebody outside the group is in the room, the bot says once why it is not using the group's notes and files. See docs/how-to/chat/set-up-a-group.md.
 - **Ask for a site your chats cannot reach.** When a program in a chat cannot reach a public site, such as a service's API, ask for it there or under Settings > Credentials, and an admin approves or denies it under Admin > Network access. Programs in your chats can then send anything to that one site, from your next message on, and you or an admin can take it back. See docs/how-to/connect/let-your-chats-reach-a-site.md and docs/how-to/operate/review-network-requests.md.
 - **See where tasks send something.** Admin > Network access now lists the sites that tasks contacted and the addresses they wrote to, who named each of them, and how much was sent. Four fixed rules point out the odd send, which an admin marks as expected or as a problem. It finds a leak afterwards and stops nothing, keeps no contents, and covers incognito rooms too. See docs/how-to/operate/review-task-traffic.md.
+- **A page for each task.** Admins can open any task from a line in Admin > Logs or from a task number under Admin > Network access, and read who it ran for, what started it, its steps and its answer. The question a task asks its user for approval stays private, and a task in a group's room is shown only to members of the group.
 
 ### Changed
 
@@ -55,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Clearing out old facts.** An operator can have a model go through the facts nobody has mentioned for a while, read what it would end, and then apply it: `istota memory review-facts`. With `review_facts` on in `[sleep_cycle]`, Istota does this by itself about once a week, for facts the nightly pass wrote down, at most 30 at a time. It is off by default. A line in your log channel says how many ended and which ones you should check.
 - **Seen posts in Feeds.** The check on a post you have seen is now green, where it used to be gray.
 - **Plainer replies.** The bot names a problem for what it is ("the backup failed", not "the backup encountered an issue"), and uses less jargon, padding and worn phrases. Your own preferences on style still win.
+- **The Claude program reaches its model and nothing else.** Each run of the `claude` program now gets a proxy that refuses every other address, so its telemetry to other companies stays in. A proxy you have configured for the daemon is still used for the model. See docs/reference/sandbox.md.
 
 ### Fixed
 

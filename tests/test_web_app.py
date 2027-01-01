@@ -2711,6 +2711,7 @@ class TestTaskEventEndpoints:
 
     async def test_admin_events_endpoint(self, tmp_path):
         config = self._config_with_admin(tmp_path)
+        config.users["bob"].display_name = "Bob Falfa"
         tid = self._seed_task_with_events(config, user_id="bob")
         app = _patch_app(config)
         transport = ASGITransport(app=app)
@@ -2718,7 +2719,62 @@ class TestTaskEventEndpoints:
             cookies = await self._login(client, "alice")  # admin
             resp = await client.get(f"/istota/api/admin/tasks/{tid}/events", cookies=cookies)
             assert resp.status_code == 200
-            assert len(resp.json()["events"]) == 4
+            body = resp.json()
+            assert len(body["events"]) == 4
+            assert body["task"]["user"] == {"user_id": "bob", "display_name": "Bob Falfa"}
+            assert (body["task"]["id"], body["task"]["source_type"]) == (tid, "talk")
+            assert (body["task"]["runs"], body["task"]["job_name"]) == ("model", None)
+
+    async def _admin_reads(self, config, tid, username="alice"):
+        transport = ASGITransport(app=_patch_app(config))
+        async with AsyncClient(transport=transport, base_url="https://example.com") as client:
+            cookies = await self._login(client, username)
+            resp = await client.get(f"/istota/api/admin/tasks/{tid}/events", cookies=cookies)
+            assert resp.status_code == 200
+            return resp
+
+    async def test_admin_reads_an_answer_the_stream_left_out(self, tmp_path):
+        """The frame of a mail answer has no text (`transport.registry`)."""
+        from istota import db
+
+        config = self._config_with_admin(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            tid = db.create_task(conn, "a mail", "bob", source_type="email")
+            db.update_task_status(conn, tid, "completed", result="Sent the offer.")
+        task = (await self._admin_reads(config, tid)).json()["task"]
+        assert task["answer"] == "Sent the offer."
+        assert task["status"] == "completed" and task["completed_at"].endswith("Z")
+
+    async def test_admin_reads_no_answer_that_can_quote_a_private_question(self, tmp_path):
+        from istota import db
+
+        question = "May I send the blue folder to Ana?"
+        config = self._config_with_admin(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            tid = db.create_task(conn, "a mail", "bob", source_type="email")
+            db.set_task_confirmation(conn, tid, question)
+            db.update_task_status(conn, tid, "completed", result=f"You approved: {question}")
+        resp = await self._admin_reads(config, tid)
+        assert resp.json()["task"]["answer"] is None and "blue folder" not in resp.text
+
+    async def test_admin_reads_what_a_job_runs_and_not_its_output(self, tmp_path):
+        """A command job has no steps. Its output is its owner's."""
+        from istota import db
+
+        config = self._config_with_admin(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            job = conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, command) "
+                "VALUES ('bob', 'nightly\u200b', '0 2 * * *', '', 'backup.sh')").lastrowid
+            tid = db.create_task(conn, "", "bob", source_type="scheduled",
+                                 command="backup.sh", scheduled_job_id=job)
+            db.update_task_status(conn, tid, "completed", result="42 files")
+        resp = await self._admin_reads(config, tid)
+        task = resp.json()["task"]
+        assert (task["runs"], task["answer"], resp.json()["events"]) == ("command", None, [])
+        # A job's name is the task's to write, so nothing in it stays hidden.
+        assert task["job_name"] == "nightly\\u{200b}"
+        assert "42 files" not in resp.text
 
     async def test_admin_events_forbidden_for_non_admin(self, tmp_path):
         config = self._config_with_admin(tmp_path)

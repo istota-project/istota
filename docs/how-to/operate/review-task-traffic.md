@@ -13,7 +13,7 @@ A hostile page or mail can talk a task into sending private data out. Istota rec
 Open Admin > Network access and go to Traffic. Findings are on top, the open ones first.
 
 1. Click a finding to open it. It says who named the destination, how much was sent, and over what limit that is.
-2. Follow the task number to the task's log. The log is deleted with the task, after 7 days unless you changed that, and the finding stays.
+2. Follow the task number to the task's page. It shows who the task ran for, what started it, each step it took and what it answered. The task is deleted after 7 days unless you changed that, and the finding stays.
 3. Ask the user whether the task was meant to do this. Their conversation says what they asked for.
 4. In the menu of the finding, choose "Mark as expected" or "Mark as a problem". A reason is optional, and other admins see it.
 
@@ -27,7 +27,7 @@ To take a mark back, choose Reopen. Expected findings are under Expected finding
 
 ## If a finding is real
 
-1. Find out what the task had. Its log and the conversation say what it read before.
+1. Find out what the task had. Its page and the conversation say what it read before.
 2. Change each password and token that it could have sent. For "Used a key that is not the user's", the key belongs to somebody else, who read what was sent there.
 3. If an admin approved the site for the user's chats, [take the approval back](review-network-requests.md#take-an-approval-back).
 

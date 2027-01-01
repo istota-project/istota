@@ -1,4 +1,4 @@
-"""Accept-loop lifecycle for a Unix socket server.
+"""Accept-loop lifecycle for a Unix socket server, and for one on the loopback.
 
 Stdlib-only leaf. Bind, listen, accept, hand each connection to a handler
 thread, and shut down promptly. Nothing here decides who may connect or what
@@ -151,20 +151,10 @@ class UnixSocketServer:
                 f"{self.label} is already running on {self.socket_path}"
             )
 
-        # Clean up a stale socket file left by a process that did not stop.
-        if self.socket_path.exists():
-            self.socket_path.unlink()
-
         self._stop_event.clear()
         self._accept_failures = 0
-        self._server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            self._server_sock.bind(str(self.socket_path))
-            # Between bind() and listen(): the path exists after the bind, but
-            # a connect() is refused until the listen, so there is no moment
-            # when the socket is both reachable and at mkstemp-style defaults.
-            os.chmod(str(self.socket_path), self.socket_mode)
-            self._server_sock.listen(self.backlog)
+            self._server_sock = self._listen()
             self._server_sock.setblocking(False)
             # Closing a socket does not reliably wake a thread blocked in
             # accept(), so stop() nudges this pair instead of the loop polling
@@ -184,11 +174,32 @@ class UnixSocketServer:
             self._close_sockets()
             self._server_sock = self._wake_r = self._wake_w = None
             self._thread = None
-            try:
-                self.socket_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            self._unlink()
             raise
+
+    def _listen(self) -> socket.socket:
+        """A listening socket, or nothing left behind."""
+        # Clean up a stale socket file left by a process that did not stop.
+        if self.socket_path.exists():
+            self.socket_path.unlink()
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.bind(str(self.socket_path))
+            # Between bind() and listen(): the path exists after the bind, but
+            # a connect() is refused until the listen, so there is no moment
+            # when the socket is both reachable and at mkstemp-style defaults.
+            os.chmod(str(self.socket_path), self.socket_mode)
+            sock.listen(self.backlog)
+        except BaseException:
+            sock.close()
+            raise
+        return sock
+
+    def _unlink(self) -> None:
+        try:
+            self.socket_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -220,10 +231,7 @@ class UnixSocketServer:
         else:
             self._close_sockets()
         self._server_sock = self._wake_r = self._wake_w = None
-        try:
-            self.socket_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        self._unlink()
 
     def __enter__(self):
         self.start()
@@ -374,3 +382,30 @@ class UnixSocketServer:
             handle.close()
             conn.close()
         return True
+
+
+class LoopbackServer(UnixSocketServer):
+    """The same lifecycle on 127.0.0.1, at a ``port`` the system picks.
+
+    For a client that speaks only TCP. Nothing here says who may connect: there is
+    no file mode, and the kernel names no peer.
+    """
+
+    def __init__(
+        self, handler: Callable[[socket.socket], None], *, name: str,
+        backlog: int = 64, label: str | None = None, logger: logging.Logger | None = None,
+        max_connections: int | None = None, busy_reply: bytes = b"",
+    ):
+        super().__init__(
+            Path("127.0.0.1"), handler, name=name, socket_mode=0, backlog=backlog,
+            label=label, logger=logger, max_connections=max_connections, busy_reply=busy_reply,
+        )
+        self.port = 0
+
+    def _listen(self) -> socket.socket:
+        sock = socket.create_server(("127.0.0.1", 0), backlog=self.backlog)
+        self.port = sock.getsockname()[1]
+        return sock
+
+    def _unlink(self) -> None:
+        """There is no file."""
