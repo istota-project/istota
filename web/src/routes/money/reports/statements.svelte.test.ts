@@ -10,7 +10,7 @@ vi.mock('$lib/money/api', async (original) => ({
 
 import { getAccounts, getReport, type AccountRow } from '$lib/money/api';
 import { selectedLedger } from '$lib/money/stores/ledger';
-import { selectedYear } from '$lib/money/stores/transactions';
+import { selectedReportYear } from '$lib/money/stores/transactions';
 import { accountFilter, showEmptyAccounts } from '$lib/money/stores/accounts';
 import BalanceSheetPage from './balance-sheet/+page.svelte';
 import IncomeStatementPage from './income-statement/+page.svelte';
@@ -20,7 +20,7 @@ const row = (account: string, sum = '1.00 USD'): AccountRow => ({ account, 'sum(
 beforeEach(() => {
   vi.clearAllMocks();
   selectedLedger.set('');
-  selectedYear.set(2026);
+  selectedReportYear.set(2026);
   accountFilter.set('');
   showEmptyAccounts.set(false);
 });
@@ -40,7 +40,7 @@ describe('balance sheet', () => {
       row_count: 1,
       results: rows(opts?.year),
     })) as never);
-    selectedYear.set(2025);
+    selectedReportYear.set(2025);
     render(BalanceSheetPage);
     expect(await screen.findByText('Year2025')).toBeTruthy();
     expect(screen.queryByText('YearAll')).toBeNull();

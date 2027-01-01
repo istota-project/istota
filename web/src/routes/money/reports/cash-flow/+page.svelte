@@ -16,7 +16,7 @@
   import { getCashFlow, type CashFlowRow } from '$lib/money/api';
   import { signedColor, signedDirection } from '@minot/ui/ui/signed';
   import { selectedLedger } from '$lib/money/stores/ledger';
-  import { selectedYear, transactionsUrl } from '$lib/money/stores/transactions';
+  import { selectedReportYear, transactionsUrl } from '$lib/money/stores/transactions';
   import StatementFootnote from '$lib/components/money/StatementFootnote.svelte';
   import { currencySymbol } from '$lib/money/currency';
   import { formatAmount, unconvertedLines, withFigures } from '$lib/money/utils/accounts';
@@ -38,7 +38,7 @@
   );
 
   function navigateToAccount(fullName: string) {
-    goto(transactionsUrl(fullName, $selectedYear));
+    goto(transactionsUrl(fullName, $selectedReportYear));
   }
 
   let loading = $state(true);
@@ -305,7 +305,7 @@
 
   $effect(() => {
     const ledger = $selectedLedger || undefined;
-    const year = $selectedYear || undefined;
+    const year = $selectedReportYear || undefined;
     untrack(() => loadReport(ledger, year));
   });
 
