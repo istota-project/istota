@@ -35,6 +35,7 @@ from istota.llm.providers import (
     resolve_process_auth,
     reveal_inference_key,
 )
+from istota.rooms.site_rules import SiteRules
 from istota.skills._types import EnvSpec, SkillMeta
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "istota"
@@ -204,7 +205,7 @@ def _every_env(config, make_task, monkeypatch, tmp_path) -> dict[str, dict]:
         skill_index=index,
         is_admin=True,
         user_resources=[],
-        user_config=None,
+        user_config=None, site_rules=SiteRules(),
     )
     envs["task_env"] = runtime.env
     envs["skill_proxy_base_env"] = runtime.proxy_ctx.base_env

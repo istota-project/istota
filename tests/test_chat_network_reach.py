@@ -16,6 +16,7 @@ from istota.assignments.wakes import SOURCE_TYPE as ASSIGNMENT_SOURCE_TYPE
 from istota.config import Config, NetworkConfig, NextcloudConfig, SecurityConfig
 from istota.rooms import egress
 from istota.rooms import scopes as room_scopes
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox import task_env
 from istota.skills._types import SkillMeta
 from istota.transport.sms import sms_conversation_token
@@ -210,7 +211,7 @@ class TestTheProxysList:
         return task_env.build_task_runtime(
             config, task, user_temp_dir=work, control_dir=control, task_attempt=1,
             selected_skills=[], skill_index={}, is_admin=False, user_resources=[],
-            user_config=None, egress_log=control / "egress-refused.jsonl",
+            user_config=None, site_rules=SiteRules(), egress_log=control / "egress-refused.jsonl",
             egress_hosts=reach.egress_hosts, granted_hosts=reach.granted_hosts,
         ).net_proxy_ctx
 

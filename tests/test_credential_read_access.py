@@ -21,6 +21,7 @@ from istota.credentials import store as secrets_store
 from istota.credentials.broker import grants
 from istota.credentials.broker.bindings import parse_binding
 from istota.rooms import egress
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox import task_env
 from istota.sandbox.skill_proxy import SkillProxy
 
@@ -240,7 +241,7 @@ class TestTheOneTimeGrant:
             path.mkdir(parents=True, exist_ok=True)
         task_env.build_task_runtime(
             config, task, user_temp_dir=work, control_dir=control, selected_skills=[],
-            skill_index={}, is_admin=False, user_resources=[], user_config=None,
+            skill_index={}, is_admin=False, user_resources=[], user_config=None, site_rules=SiteRules(),
             discovered_calendars=[], task_attempt=1,
         )
         return self._current(config), task_id

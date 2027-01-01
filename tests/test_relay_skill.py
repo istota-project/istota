@@ -6,6 +6,7 @@ import tempfile
 
 from istota import db
 from istota.config import Config
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox.skill_proxy import SkillProxy
 from istota.skills._loader import capability_disabled_skills, load_skill_index
 from . import test_relay_questions
@@ -175,7 +176,7 @@ def test_a_task_that_never_selected_relay_still_gives_its_cli_the_credential(tmp
     rt = task_env.build_task_runtime(
         config, make_task(id=1, user_id='u'), user_temp_dir=temp, control_dir=control,
         task_attempt=1, selected_skills=[], skill_index=index, is_admin=False,
-        user_resources=[], user_config=None)
+        user_resources=[], user_config=None, site_rules=SiteRules())
     assert 'relay' in rt.authorized_skills
     assert 'ISTOTA_NEXTCLOUD_APP_PASSWORD' in rt.proxy_ctx.skill_credential_map['relay']
     assert rt.proxy_ctx.credential_env['ISTOTA_NEXTCLOUD_APP_PASSWORD'] == 'daemon-only'

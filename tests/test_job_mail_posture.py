@@ -21,6 +21,7 @@ from istota.config import Config, UserConfig
 from istota.mail import job_posture
 from istota.rooms import egress
 from istota.rooms import scopes as room_scopes
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox.user_scope import ROOM_NOTES_WITHHELD
 from istota.skills._loader import load_skill_index
 
@@ -337,7 +338,7 @@ class TestTheOtherSeams:
             return task_env.build_task_runtime(
                 config, task, user_temp_dir=temp, control_dir=control_dir, task_attempt=1,
                 selected_skills=["email"], skill_index=index, is_admin=False, user_resources=[],
-                user_config=config.users.get(USER), discovered_calendars=[],
+                user_config=config.users.get(USER), site_rules=SiteRules(), discovered_calendars=[],
                 withheld_scopes=reach.withheld, restricted=reach.restricted,
                 turn_author=reach.author, isolated_browser=reach.isolated_browser,
                 egress_hosts=reach.egress_hosts, egress_withheld=reach.egress_withheld,

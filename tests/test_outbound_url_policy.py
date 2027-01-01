@@ -19,6 +19,7 @@ from istota.config import CredentialBrokerConfig, DevboxConfig, OutboundConfig, 
 from istota.outbound import rules, store, url_policy
 from istota.outbound.checkpoint import Checkpoint, allow_all
 from istota.outbound.client import Outgoing, Verdict, is_judged
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox import task_env
 
 USER = "alice"
@@ -284,7 +285,7 @@ class TestTheRuntime:
         runtime = task_env.build_task_runtime(
             config, _task(config), user_temp_dir=tmp_path / "user", control_dir=tmp_path / "control",
             task_attempt=1, selected_skills=[], skill_index={}, is_admin=True, user_resources=[],
-            user_config=None, discovered_calendars=[], egress_hosts=hosts,
+            user_config=None, site_rules=SiteRules(), discovered_calendars=[], egress_hosts=hosts,
         )
         assert runtime.checkpoint.hold_seconds == hold_seconds
         runtime.checkpoint.returned("Read", f"the code is {CANARY}")

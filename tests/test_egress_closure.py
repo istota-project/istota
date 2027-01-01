@@ -53,6 +53,7 @@ from istota.notifications.resolvers import egress_refused
 from istota.outbound import client as outbound_client
 from istota.outbound import rules
 from istota.rooms import egress
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox import task_env
 from istota.sandbox.network_proxy import NetworkProxy
 from istota.session.session_log import (
@@ -429,7 +430,7 @@ def _runtime(config, index, task, reach, tmp_path):
     return task_env.build_task_runtime(
         config, task, user_temp_dir=temp, control_dir=control, task_attempt=1,
         selected_skills=["email"], skill_index=index, is_admin=True, user_resources=[],
-        user_config=config.users.get(USER), discovered_calendars=[],
+        user_config=config.users.get(USER), site_rules=SiteRules(), discovered_calendars=[],
         withheld_scopes=reach.withheld, restricted=reach.restricted, turn_author=reach.author,
         isolated_browser=reach.isolated_browser, egress_hosts=reach.egress_hosts,
         egress_withheld=reach.egress_withheld, egress_log=control / REFUSED_LOG_NAME,

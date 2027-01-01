@@ -34,6 +34,7 @@ from istota.executor import (
     derive_authorized_skills,
     derive_credential_set,
 )
+from istota.rooms.site_rules import SiteRules
 from istota.skills._env import EnvContext
 from istota.skills._types import EnvSpec, SkillMeta
 
@@ -1660,7 +1661,7 @@ class TestEgressLimitedFlag:
         return task_env.build_task_runtime(
             config, task, user_temp_dir=temp, control_dir=control, task_attempt=1,
             selected_skills=[], skill_index={}, is_admin=False, user_resources=[],
-            user_config=None, discovered_calendars=[], **kwargs,
+            user_config=None, site_rules=SiteRules(), discovered_calendars=[], **kwargs,
         )
 
     def test_a_limited_task_gets_it_in_the_proxy_and_not_the_model(self, tmp_path, make_task):

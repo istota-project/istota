@@ -14,6 +14,7 @@ ClientHello names the CONNECT host. The HTTP ``Host`` inside that TLS is not
 visible here, so a shared front that routes on it (domain fronting) is still
 reachable through an allowed name; only the broker's interception sees it.
 
+A site an admin blocked is refused before the allowlist is looked at, with no checkpoint too.
 What the allowlist lets through is asked at the task's outbound checkpoint before the
 name is looked up, and what each connection carried is reported when it ends.
 """
@@ -66,6 +67,10 @@ _REFUSED_ADDRESS = (
 )
 _REFUSED_OUTBOUND = (
     b"HTTP/1.1 403 Forbidden\r\nX-Istota-Refused: outbound_refused\r\n"
+    b"Connection: close\r\n\r\n"
+)
+_REFUSED_BY_ADMIN = (
+    b"HTTP/1.1 403 Forbidden\r\nX-Istota-Refused: blocked_by_admin\r\n"
     b"Connection: close\r\n\r\n"
 )
 #: Plain http goes only through the broker, to a host bound to a credential.
@@ -467,10 +472,14 @@ def may_send(checkpoint: "Checkpoint | None", path: str, host: str, port: int) -
     return checkpoint.ask(Outgoing(path, _unbracket(host), port=port)).allowed
 
 
-def report_refused(checkpoint: "Checkpoint | None", path: str, host: str, port: int) -> None:
+def report_refused(
+    checkpoint: "Checkpoint | None", path: str, host: str, port: int, *,
+    blocked: bool = False, unlisted: bool = False,
+) -> None:
     """A refusal by a check of the proxy's own; the checkpoint counts its own itself."""
     if checkpoint is not None:
-        checkpoint.done(path, _unbracket(host), port=port, refused=True)
+        checkpoint.done(path, _unbracket(host), port=port, refused=True,
+                        blocked=blocked, unlisted=unlisted)
 
 
 class Upstream:
@@ -524,6 +533,9 @@ class NetworkProxy:
     nothing outside can reach. Without one the CLI has the daemon's network anyway.
     ``dial_http`` and ``http_hosts`` are for it too: its model endpoint may be plain http.
 
+    ``blocked`` is a task's `SiteRules.blocks`. The `claude` CLI's proxy gets none, and the
+    way to ``http_hosts`` does not ask it.
+
     Usage::
 
         with NetworkProxy(sock_path, allowed_hosts) as proxy:
@@ -552,8 +564,10 @@ class NetworkProxy:
         http_hosts: Iterable[str] = (),
         on_refused: Callable[[str], None] | None = None,
         listener: socket.socket | None = None,
+        blocked: Callable[[str], bool] | None = None,
     ):
         self.allowed_hosts = allowed_hosts
+        self._blocked = blocked
         # Connects to an allowed host some other way; no address is looked up here then.
         self._dial = dial
         # With no broker: connects to a host of `http_hosts` for a plain http request.
@@ -763,6 +777,22 @@ class NetworkProxy:
         except OSError:
             pass
 
+    def _refuse_blocked(self, client: socket.socket, host: str, port: int) -> bool:
+        """Answer for a site that an admin blocked. Whether it is one, which it is too where
+        the comparison fails."""
+        if self._blocked is None:
+            return False
+        try:
+            blocked = self._blocked(_unbracket(host))
+        except Exception as exc:  # noqa: BLE001 - what was not compared is not opened
+            logger.warning("site_rules_failed: %s", type(exc).__name__)
+            blocked = True
+        if blocked:
+            # Not in the refusal log: the owner of a limited job cannot answer this.
+            report_refused(self.checkpoint, "shell", host, port, blocked=True)
+            client.sendall(_REFUSED_BY_ADMIN)
+        return blocked
+
     def _handle_http(self, client, url, data):
         from istota.credentials.broker.bindings import credential_host
         from istota.credentials.broker.intercept import _requests
@@ -773,10 +803,12 @@ class NetworkProxy:
             target = credential_host(url, allow_http=True)
             host = parsed.hostname
             port = parsed.port or 80
+            if self._refuse_blocked(client, host, port):
+                return
             authority = f"[{host}]" if ":" in host else host
             if f"{authority}:{port}" not in self.allowed_hosts:
                 append_refusal(self.refusal_log, "connect", host.lower())
-                report_refused(self.checkpoint, "shell", host, port)
+                report_refused(self.checkpoint, "shell", host, port, unlisted=True)
                 client.sendall(_REFUSED_HOST)
                 return
             if not self.broker.covers(target):
@@ -855,12 +887,14 @@ class NetworkProxy:
     def _handle_connect(
         self, client: socket.socket, host: str, port: int,
     ) -> None:
+        if self._refuse_blocked(client, host, port):
+            return
         target = f"{host}:{port}"
         if target not in self.allowed_hosts:
             # A refused name can carry data, so a limited task's stays in its refusal log.
             logger.debug("Network proxy blocked: %s", "(not logged)" if self.refusal_log else target)
             append_refusal(self.refusal_log, "connect", host.lower())
-            report_refused(self.checkpoint, "shell", host, port)
+            report_refused(self.checkpoint, "shell", host, port, unlisted=True)
             if self._on_refused is not None:
                 self._on_refused(target)
             client.sendall(_REFUSED_HOST)

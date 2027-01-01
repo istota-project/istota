@@ -51,6 +51,7 @@ from ..lib.workspace_marker import mount_env
 from ..outbound import url_policy
 from ..outbound.checkpoint import Checkpoint
 from ..outbound.client import HOLD_VAR, SOCKET_VAR
+from ..rooms.site_rules import SiteRules
 from .claude_runtime_env import without_claude_runtime_env
 from .developer_dir import DEVELOPER_DIR_NAME
 from .developer_scope import DeveloperScope, developer_scope
@@ -244,6 +245,7 @@ def build_task_runtime(
     is_admin: bool,
     user_resources: list,
     user_config: object | None,
+    site_rules: SiteRules,
     discovered_calendars: list | None = None,
     withheld_scopes: frozenset[str] = frozenset(),
     restricted: bool | None = None,
@@ -309,6 +311,10 @@ def build_task_runtime(
     ``group_ids`` is the task's resolved group set
     (``room_scopes.task_group_ids``), handed to the proxy's skill CLIs as
     ``ISTOTA_TASK_GROUPS`` for the ``kv --group`` gate (multiplayer D21).
+
+    ``site_rules`` are the sites an admin allowed or blocked for this user
+    (``executor.task_site_rules``). Required, so that a caller cannot leave the blocks out.
+    The network proxy and the checkpoint each hold them.
 
     ``record_traffic`` false makes no outbound checkpoint: a heartbeat check has no
     task row, so there is nothing a record could hang on.
@@ -512,6 +518,8 @@ def build_task_runtime(
         checkpoint = Checkpoint(
             config, task, socket_path=checkpoint_sock, policy=policy,
             hold_seconds=url_policy.hold_seconds(config, policy),
+            # Never the allows: they are grants, and nothing else here reads them.
+            site_rules=SiteRules(blocked=site_rules.blocked),
         )
 
     # Credential isolation via skill proxy: strip secrets from Claude's env
@@ -944,6 +952,7 @@ def build_task_runtime(
             max_connections=config.security.network_proxy_max_connections,
             refusal_log=egress_log if egress_hosts is not None else None,
             checkpoint=checkpoint,
+            blocked=site_rules.blocks,
         )
 
     # Collect extra paths to RO bind-mount into the sandbox.

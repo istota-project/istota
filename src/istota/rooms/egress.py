@@ -150,7 +150,7 @@ MAX_RUNTIME_CREDENTIALS = 8
 #: cap, a declared row and a `public` row would evict each other on every sync.
 MAX_DECLARED = MAX_REFUSED_PER_SUBJECT - len(JOB_REQUESTS)
 #: `egress-refused.jsonl` channels whose entry is a name somebody else can choose.
-_HOST_CHANNELS = frozenset({"web_fetch", "connect"})
+HOST_CHANNELS = frozenset({"web_fetch", "connect"})
 _MAX_HOST_CHARS = 253
 #: A job's text is model-writable and the page compares it on every read.
 _MAX_COMPARED_CHARS = 100_000
@@ -1454,7 +1454,7 @@ def entries_from_log(pairs: "Iterable[tuple[str, str]]") -> set[str]:
     """
     entries = set()
     for channel, text in pairs:
-        if channel in _HOST_CHANNELS:
+        if channel in HOST_CHANNELS:
             try:
                 parsed = parse_entry(text)
             except EntryRefused:

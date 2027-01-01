@@ -15,6 +15,7 @@ from istota.config import (
     NetworkConfig,
     SecurityConfig,
 )
+from istota.rooms.site_rules import SiteRules
 from istota.sandbox import task_env
 from istota.sandbox.developer_scope import Owner, developer_scope, may_develop
 from istota.sandbox.plan import SandboxProfile
@@ -105,7 +106,7 @@ def _reach(config, tmp_path, user_id, withheld, selected=("developer",)):
         runtime = task_env.build_task_runtime(
             config, task, user_temp_dir=user_temp, control_dir=control, task_attempt=1,
             selected_skills=list(selected), skill_index=index,
-            is_admin=config.is_admin(user_id), user_resources=[], user_config=None,
+            is_admin=config.is_admin(user_id), user_resources=[], user_config=None, site_rules=SiteRules(),
             withheld_scopes=withheld,
         )
         argv = executor.build_bwrap_cmd(
