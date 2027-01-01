@@ -23,6 +23,7 @@ A task that can read private data and also fetch an arbitrary URL can be made to
 | The verb rules of limited tasks, and the refusal log | `lib/egress_log.py` |
 | The approval link | `rooms/job_approval_links.py` |
 | Requests for a user's own chats, and an admin's decision | `rooms/network_requests.py`, `rooms/network_decisions.py` |
+| Allowed and blocked sites | `rooms/site_rules.py` reads, `rooms/network_decisions.py` writes |
 | Asking from a chat | `skills/network_access/` |
 | The record of what was sent, and the question before each send | `outbound/` |
 | Connections of the broker | `credentials/broker/intercept.py` |
@@ -69,7 +70,7 @@ Only an authenticated person writes a grant: the web route for the signed-in use
 
 An attended root names the subject `chat` (`egress.CHAT_SUBJECT`), whose grants are hosts an admin approved for that user's own turns. Egress stays open for such a task. The grant widens the shell's list only, through `Reach.granted_hosts`, as a Full job's does, and `Reach.egress_subject` stays unset, so an attended turn records no refusals. `reach_for_task` reads the grants only when nothing is withheld, so a subtask in a shared room gets none, and a guest's, a correspondent's or an SMS turn has returned before the question is asked. `tests/test_chat_network_reach.py` is the table of who gets them.
 
-`_valid_subject` and `subject_exists` answer False for `chat`. That is what keeps a user from approving a host for themselves: `/settings/network/grants`, `/grants/remove` and `istota egress grant` all go through them. The one writer is `approve_chat_host`, called by `network_decisions.approve`, which only the admin route calls. `istota egress list` prints the hosts and gives no way to change them.
+`_valid_subject` and `subject_exists` answer False for `chat`. That is what keeps a user from approving a host for themselves: `/settings/network/grants`, `/grants/remove` and `istota egress grant` all go through them. The one writer is `approve_chat_host`, called by `network_decisions.approve`, which only the admin routes reach. `istota egress list` prints the hosts on its `chat` line, and the rules of `site_rules` that apply to the user as `site HOST allowed|blocked for everyone|USER` (`sites` with `--json`). It gives no way to change them.
 
 `rooms/network_requests.py` files a request and names no writer of grants, so a skill CLI may import it; `rooms/network_decisions.py` decides, and an import of it from a skill or a deferred handler fails `tests/test_egress_grants.py`. A request is a row in `network_requests` with states of its own, since `egress_refused` records what a task ran into and has no author, reason or decision. Grant, request and notifications change in one transaction.
 
@@ -77,6 +78,33 @@ An attended root names the subject `chat` (`egress.CHAT_SUBJECT`), whose grants 
 - **The host and the reason are a model's words** on a request from a chat, so no log line, push or stored notification carries either. The admin page spells out undrawn characters in the reason and says who wrote it. For the same reason the notification has only a link to that page.
 - **No step-up proof.** The Configuration page asks one for `extra_hosts`, which opens a host to every task and may name the local network. This opens one public host to one user, and one click undoes it.
 - **Revoking does not stop a running task**, since the proxy's list is built once for each task. Stopping the task does.
+
+## Allowed and blocked sites
+
+`site_rules` has an admin's allow for everyone, and a block for everyone or for one user. What each does is in [the reference](../../reference/sandbox.md#allowed-and-blocked-sites).
+
+**One user's allow is not in the table.** It is a chat grant with a `network_requests` row, `created_via = 'admin'`, so that the user sees and can remove it. `GET /admin/network` joins both stores in `sites`, and `POST /admin/network/sites/remove` picks the store from the row it is given.
+
+**The writers** are `allow_site`, `block_site` and `remove_site_rule` in `rooms/network_decisions.py`. The admin routes are their only callers, and `tests/test_egress_grants.py` holds that. An allow for everyone approves each pending request for that exact host, so each of those users gets a grant of their own, which outlives the rule. A block denies the pending requests it covers and deletes no grant. `own_hosts` can be neither allowed nor blocked, and the host of `[nextcloud] url` cannot be blocked. No log line has the host.
+
+**`site_rules.blocking` is the boundary.** A browser, a resolver and a proxy client read more spellings of one host than one: capitals, a final dot, IDN, percent encoding, short and numeric IPv4, IPv4 inside IPv6. Both sides are brought into one form and folded further than any of them does, which can only cover more. So it must never decide an allow: that is a plain comparison of exact names. `SiteRules.blocks` is also true, where there is any block, for a host that is neither a name nor an address.
+
+**Read once for each attempt**, by `executor.task_site_rules`, and a required argument of `build_task_runtime`. If the read fails, the attempt fails.
+
+| Where a block holds | How |
+|---|---|
+| Programs, and the broker behind them | `NetworkProxy._refuse_blocked`, before the allowlist, and with no checkpoint too, as in a heartbeat check. It is not written to the refusal log, since the owner of a limited job could not answer it |
+| WebFetch, the browser, skill commands | `Checkpoint.ask`, for `client.BLOCKABLE_PATHS`. The comparison stands outside the `try` whose failure is a yes, and one that fails is a block |
+| A sender that gets no answer | `strict`: see [below](#the-record-of-traffic) |
+| The page where the browser ended up | `admission._ask_landed`, before the text and links are handed over. A page with text or a picture and no address is refused too. A screenshot names its page in `X-Browse-Page-Site`, which an older browser image does not send |
+| A cron `skill:` job | `scheduler._run_skill_task` makes a `Checkpoint(record=False)` where there is a block. It answers from the blocks, has no policy and leaves no row. A plugin gets none, and the jobs that run in the daemon (Garmin) have a fixed provider |
+| What a limited job's owner is asked | `executor.file_egress_refusals` leaves out a blocked host |
+
+The `claude` CLI's own proxy gets no rules, since it carries only the model endpoint.
+
+**An allow has two effects.** `scopes._open_grant_hosts` adds the allows for everyone to `Reach.granted_hosts`, where a chat turn or a Full job with nothing withheld has them. And `Checkpoint.allowed`, the plain names among the grants in force of an unlimited task, takes an address of them out of every check but `private_hidden` (`_checks_that_count`). That is in the checkpoint and not in the policy, so that `record` counts what `hold` would stop. It holds for each chat and job approval, whoever gave it and when. An address that was not read whole, an address on another port and typed text keep all their checks. `rules.evaluate` takes the same names as known.
+
+An allow for everyone does not count as named by the user (`egress.user_named_endpoints`).
 
 ## Asking ahead
 
@@ -132,7 +160,7 @@ The effect on each way out is in [the reference](../../reference/sandbox.md#what
 
 - WebFetch on both brains uses `WebFetchPolicy.exact_hosts`, checked on every redirect hop before anything resolves. On the CLI the policy is in the document that `istota_web` reads.
 - `WebFetchPolicy.own_hosts` and the browser proxy's `BROWSER_OWN_HOSTS` refuse the install's own names (`webui.origin.own_hosts`) before any grant is read, and `_egress_grants_in_force` drops a grant that names one. `extra_hosts` is the operator's and is left alone.
-- A Full job adds its own host and endpoint grants to the shell's list through `Reach.granted_hosts`, under the same operator check. A public job and a job answering a stranger's mail add none, since they read input strangers wrote with open WebFetch.
+- A Full job adds its own host and endpoint grants to the shell's list through `Reach.granted_hosts`, under the same operator check. With nothing withheld, the sites an admin allowed for everyone are in it too. A public job and a job answering a stranger's mail add none, since they read input strangers wrote with open WebFetch.
 - `developer` stays in a limited task. Without `skill:devbox` it has no exec socket, so a shimmed `npm` or `node` exits 120.
 - `briefings` source and block writes are refused because the daemon fetches what they name, and the `briefings_config` ones because research runs with open web on what they write.
 - Mail in a limited task is held, a reply the job defers with `email output` included, unless the job's text holds an approved `mail:` (`send_mail = "policy"`, `ISTOTA_SEND_MAIL_POLICY` beside the limit). Mail naming the bot's address is refused either way. A task whose reach cannot be read is treated as limited here. Gmail through the email skill needs `skill:google_workspace`.
@@ -146,7 +174,7 @@ A skill plugin is always `external`. A plugin whose manifest says `egress: local
 
 Each seam appends `{"channel", "entry"}` to `egress-refused.jsonl` in the task's control directory, and the executor reads it when the task ends. A refused task is told where it can be answered, by `lib/egress_log.refusal_advice`: the page of its subject's kind, or that nothing can be approved for a task with no subject. A refused hostname can carry data, so it stays in the framework database, only its owner reads it, no log line names it, and it is never pushed. The channel decides what a line may become, so `https://open/` cannot read as a request for full access.
 
-The CONNECT proxy's 403 names its reason in `X-Istota-Refused`, as the credential broker's refusals do: `host_not_allowed` for a target off the task's list, `address_not_public` for a listed name whose answer is a private address, `plain_http_not_brokered` for plain http to a listed host no credential is bound to. The words are fixed and the refused name is never in the reply, so a task can tell a missing grant from a network fault.
+The CONNECT proxy's 403 names its reason in `X-Istota-Refused`, as the credential broker's refusals do: `blocked_by_admin` for a blocked site, `host_not_allowed` for a target off the task's list, `address_not_public` for a listed name whose answer is a private address, `plain_http_not_brokered` for plain http to a listed host no credential is bound to. The words are fixed and the refused name is never in the reply, so a task can tell a missing grant from a network fault.
 
 The bell has one row per subject with fixed text. Its detail names the subject and no host, and its one action opens the job's or the assignment's own page, through a redirect whose path carries only the row's integer. There is no Allow in the bell, because a hostile page chooses the hostname.
 
@@ -193,11 +221,11 @@ The senders keep their own transport, since a proxy for all of it would see a ho
 | `paths.py` | The paths, what each can count, and what is not covered. The page is drawn from it |
 | `lookups.py` | The audit hook that asks for skill commands |
 
-**Rules for a sender.** Run your own checks first; if they refuse, call `done(refused=True)` and do not ask. Call `ask` before anything leaves, the name lookup included. If the verdict is not allowed, do not send, and answer with your usual kind of refusal and the reason `outbound_refused`. Then call `done` with the byte counts you have, and leave out what you cannot count. `ask` has counted a composed URL and typed text already.
+**Rules for a sender.** Run your own checks first; if they refuse, call `done(refused=True)` and do not ask. Call `ask` before anything leaves, the name lookup included. If the verdict is not allowed, do not send, and answer with your usual kind of refusal and the reason `client.code(verdict)`: `outbound_blocked` for a blocked site, otherwise `outbound_refused`, or `outbound_held` where the user is asked. Then call `done` with the byte counts you have, and leave out what you cannot count. `ask` has counted a composed URL and typed text already.
 
 Where each path asks:
 
-- **Programs.** `NetworkProxy`, after its own list and before it resolves the name. Bytes are counted before each send and reported at `stop()`, which ends the upstream connections, the broker's too. So nothing waits for a client.
+- **Programs.** `NetworkProxy`, after the blocks and its own list and before it resolves the name. Bytes are counted before each send and reported at `stop()`, which ends the upstream connections, the broker's too. So nothing waits for a client.
 - **Broker.** `intercept._requests`, once for each request. A brokered CONNECT is asked about before its lookup, and that ask stands for its first request. A key in an authentication header that came from no placeholder and equals no value the user has for the site is `other_key`. The request is still sent, and the key leaves that function in no form.
 - **WebFetch.** `_fetch`, at every hop, on both brains.
 - **Browser.** `browser.admission.browser_request`, the one client of the container for tasks. The `browse` command also hands over the text of the page it read (`given_text`), so that a word from a page does not count as private.
@@ -209,11 +237,13 @@ Where each path asks:
     - WordPress: `WordPressClient.request`, for every write but a DELETE, unless the verb passes `public=`. `run_ability` asks for each ability that the site does not mark as readonly, whatever its method, since the site's own notes choose that.
     - Google Workspace: `google_workspace/recipients.py` reads the recipients out of the arguments, directly before `gws` replaces the process.
     - What a person releases: `checkpoint.may_share`, in `private_replies.deliver_request`, `relays.deliver_question` and `webui/app.relic_share_answer`. Its caller holds no write transaction. It asks for a new delivery only, never for the recovery of a stale claim.
-- **Skill commands.** `istota.skills` installs a Python audit hook that asks at each name lookup, once for each host and process. After a refusal, every error envelope of the command has the reason `outbound_refused`. A skill plugin gets no socket and is not covered.
+- **Skill commands.** `istota.skills` installs a Python audit hook that asks at each name lookup, once for each host and process. After a refusal, every error envelope of the command has the reason `outbound_refused`, or `outbound_blocked` where one of the hosts was blocked. A skill plugin gets no socket and is not covered.
 
 **The socket** is in the daemon's temp directory and bound into no sandbox. A skill command gets its path as `ISTOTA_OUTBOUND_SOCKET`, which the package takes out of the environment before anything else runs.
 
 **If there is no verdict.** With no socket, no answer in time or an unreadable one, `client.on_failure` decides, and the client logs `outbound_checkpoint_unavailable` once for each process. It allows, except for a judged address while addresses are held. That one is refused as `unchecked`, which is no row's `stopped` and opens no finding. A failure inside the checkpoint does the same and marks the path as incomplete for the task.
+
+**Where a site is blocked, no answer is a no** on every path of `client.BLOCKABLE_PATHS`, since the site may be the blocked one. `Checkpoint.strict` says so, and a sender learns it beside `hold_seconds`: `BrainRequest.outbound_strict` and `WebFetchPolicy.outbound_strict` for WebFetch, `ISTOTA_OUTBOUND_STRICT` for a skill command. A process that has it and no socket makes a client all the same, which then refuses. Such an ask waits up to `VERDICT_SECONDS` (10). A failure inside the checkpoint stays a yes: it has compared the host by then.
 
 The checkpoint keeps everything in memory and writes once, in `close()`, after the proxies have stopped. A daemon that is killed loses the rows of the attempts that were running. **No log line names a destination**, because a host name can carry data by itself.
 
@@ -264,7 +294,7 @@ With `[security.outbound] url_checks = "hold"`, `task_env.build_task_runtime` gi
 4. `holds.ask` stored a question: refuse, `held`.
 5. Refuse, `stopped`.
 
-**The checkpoint calls it without its lock**, and a sender waits for `hold_seconds`: 10 seconds, and the model's timeout with `url_classifier` on. Every other ask waits two. A sender learns the number from the daemon alone. For WebFetch it is `WebFetchPolicy.outbound_hold_seconds`, which the CLI's `istota_web` reads from the harness's policy file. For a skill command it is `ISTOTA_OUTBOUND_HOLD_SECONDS`, which goes out of the environment with the socket. In `browser_request` the ask comes before the wait for the browser, or one user's question would stop it for all.
+**The checkpoint calls it without its lock**, and a sender waits for `hold_seconds`: 10 seconds, and the model's timeout with `url_classifier` on. Every other ask waits two, and 10 where a site is blocked. A sender learns the number from the daemon alone. For WebFetch it is `WebFetchPolicy.outbound_hold_seconds`, which the CLI's `istota_web` reads from the harness's policy file. For a skill command it is `ISTOTA_OUTBOUND_HOLD_SECONDS`, which goes out of the environment with the socket. In `browser_request` the ask comes before the wait for the browser, or one user's question would stop it for all.
 
 **What counts as given** decides whether an address is checked. `origin.sent_key` compares an address whole, with its fragment, which a page's script can read. Only Istota's own commands can hand over addresses in a fence: `SkillProxy` calls `Checkpoint.skill_started` with the arguments before a command runs, so that a page which repeats them gives nothing, and `skill_printed` with its output. A fence in any other tool result gives nothing. A command could print one itself. `Checkpoint.remembered` takes the memory sections of the prompt as private text.
 
@@ -296,7 +326,8 @@ Known and left: the SSE readers in `llm/` log up to 100 characters of an event t
 Each of these is known. What a user should take from them is in [About network access](../../explanation/network-access.md#what-this-does-not-protect-against).
 
 - **Attended turns.** As above: H-2 stays open for them by default, and where addresses are held it is narrower and not closed.
-- **A host approved for a user's chats.** Any program in that user's own turns can send it anything, beside open browsing in the same turn. It is the risk an admin accepts for one named host.
+- **A host approved for a user's chats or allowed for everyone.** Any program in those turns can send it anything, beside open browsing in the same turn, and only `private_hidden` is left of the checks on its addresses. It is the risk an admin accepts for one named host.
+- **What a block does not reach.** [The reference](../../reference/sandbox.md#what-a-block-does-not-cover) has the list. An older release has no `site_rules` and the schema stamp lets it run, so blocks are inactive after a rollback.
 - **ntfy and Karakeep.** Their requests go out from the daemon's side, to a server the user named. `sandbox/service_http.py` sends them through `guarded_send`, so a private address needs an `ntfy` or `bookmarks` grant in `[private_hosts]`. A grant covers every port on the host.
 - **HEARTBEAT.md `url-health`.** The check runs from the daemon's network, and a task can write the file. It and every redirect hop reach only a host with a `heartbeat` grant in `[private_hosts]`. A grant covers every port and scheme on the host.
 - **Delayed egress.** A limited task can write text into memory or a file, and a later attended turn can read it and act on it. A public job's answer is delivered, and may be indexed where a job's output is.
@@ -335,4 +366,4 @@ Each of these is known. What a user should take from them is in [About network a
 
 ## Verify a change
 
-The default suite drives real proxies and real CLIs on the host and checks argv, so it has not executed the sandbox path. `scripts/test-linux.sh` runs the namespace, `uv run pytest -m image -n0` the browser container, and `scripts/test-upgrade.sh` the seed migration over an older release. `uv run pytest -m smoke -n0` runs five more through the shipped scheduler: `tests/smoke/test_public_job_in_stack.py` is an approved public job and its subtask, with no browser container started, and `tests/smoke/test_limited_mail_account.py` is a limited job's mail from a connected account, read from a real mail server. Neither brings up a room. `tests/smoke/test_chat_network_grant.py` reads the proxy's answer in a user's own turn before and after an admin's approval, and in a second user's. Its host is on a private address, so an approved one answers `address_not_public` where the others get `host_not_allowed`. `tests/smoke/test_traffic_finding_in_stack.py` takes one finding from end to end on both brains, from the mail that leaves to an admin closing it. `tests/smoke/test_held_address_in_stack.py` has an address held, approved and looked up, and a neighbour of it held again. WebFetch opens no private address, so it shows the address rule's refusal after the yes, and not an arrival.
+The default suite drives real proxies and real CLIs on the host and checks argv, so it has not executed the sandbox path. `scripts/test-linux.sh` runs the namespace, `uv run pytest -m image -n0` the browser container, and `scripts/test-upgrade.sh` the seed migration over an older release. `uv run pytest -m smoke -n0` runs six more through the shipped scheduler: `tests/smoke/test_public_job_in_stack.py` is an approved public job and its subtask, with no browser container started, and `tests/smoke/test_limited_mail_account.py` is a limited job's mail from a connected account, read from a real mail server. Neither brings up a room. `tests/smoke/test_chat_network_grant.py` reads the proxy's answer in a user's own turn before and after an admin's approval, and in a second user's. Its host is on a private address, so an approved one answers `address_not_public` where the others get `host_not_allowed`. `tests/smoke/test_traffic_finding_in_stack.py` takes one finding from end to end on both brains, from the mail that leaves to an admin closing it. `tests/smoke/test_held_address_in_stack.py` has an address held, approved and looked up, and a neighbour of it held again. WebFetch opens no private address, so it shows the address rule's refusal after the yes, and not an arrival. `tests/smoke/test_blocked_site_in_stack.py` blocks a site that a task reaches and allows another, through the admin routes on both brains, and reads what the proxy, WebFetch and `browse` answer a user's next task.
