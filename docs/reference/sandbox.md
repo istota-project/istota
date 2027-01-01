@@ -318,7 +318,7 @@ These are recorded as shares, with who received them:
 
 | What | The record says |
 |---|---|
-| A Nextcloud share | The user, group, mail address or account on another server. For a public link: Public |
+| A Nextcloud share | The user, group or account on another server, or each mail address. For a public link: Public |
 | A message or a file in a Talk conversation | The room |
 | A new public Talk conversation | Public |
 | A file, folder or move into [a folder from another server](sharing.md#folders) | The account that owns the folder |

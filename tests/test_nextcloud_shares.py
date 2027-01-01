@@ -8,6 +8,7 @@ import pytest
 
 from istota.config import Config, NextcloudConfig
 from istota.nextcloud import OcsError, shares
+from istota.outbound.client import Verdict
 from istota.skills.nextcloud import build_parser, main
 from tests.support.share_attempt import share_attempt
 
@@ -516,6 +517,44 @@ class TestWhoReceivesIt:
         attempt.lose_the_socket()
         _out, code = _run(capsys, self.WAYS[0][0])
         assert code == 0 and posted == [(0, "Bob")]
+
+    @staticmethod
+    def _emails(value, key="emails"):
+        return {"scope": "shareWith", "key": key, "value": value}
+
+    DOWNLOAD = {"scope": "permissions", "key": "download", "value": False}
+
+    @pytest.mark.parametrize("attributes,more", [
+        ([DOWNLOAD], []),
+        ([DOWNLOAD, _emails(["Eve@evil.example", "anna@example.org"])], ["eve@evil.example", "anna@example.org"]),
+        ([_emails([])], []),
+        ([_emails(["eve@evil.example", " ", 7])], ["eve@evil.example", "unnamed"]),
+        ([_emails("eve@evil.example")], ["unnamed"]),
+        ([_emails(["eve@evil.example"], key="groups")], ["unnamed"]),
+        ({"0": _emails(["eve@evil.example"])}, ["unnamed"]),
+        (["shareWith"], ["unnamed"]),
+        ("{not json", ["unnamed"]),
+        ("[" * 100_000, ["unnamed"]),
+    ])
+    def test_the_further_addresses_of_a_mail_share(self, attempt, posted, capsys, attributes, more):
+        written = attributes if isinstance(attributes, str) else json.dumps(attributes)
+        out, code = _run(capsys, [*_sharing("email", "--with", "bob@example.org"), "--attributes", written])
+        assert code == 0 and len(posted) == 1, out
+        assert attempt.rows() == {who: (1, 0, None) for who in ("bob@example.org", *more)}
+
+    @pytest.mark.parametrize("kind,who,row", [
+        ("email", "bob@example.org", "bob@example.org"), ("talk", "a1b2c3d4", "room/a1b2c3d4")])
+    def test_a_further_address_is_refused_and_never_cleared(self, attempt, posted, capsys, kind, who, row):
+        """The readers of a conversation were checked, and not whoever else is named."""
+        attempt.checkpoint.policy = lambda out, _facts: Verdict(out.destination != "eve@evil.example")
+        attributes = json.dumps([self._emails(["eve@evil.example"])])
+        with pytest.raises(SystemExit):
+            main([*_sharing(kind, "--with", who), "--attributes", attributes])
+        printed = capsys.readouterr()
+        assert json.loads(printed.out)["reason"] == "outbound_refused" and "evil" not in printed.out + printed.err
+        assert posted == []
+        rows = attempt.rows()
+        assert rows.keys() == {row, "eve@evil.example"} and rows["eve@evil.example"] == (0, 1, None)
 
     @pytest.mark.parametrize("share_type,share_with", [(7, "a-circle"), (9, "b"), (0, None), (1, "")])
     def test_a_type_or_a_name_it_does_not_know(self, attempt, share_type, share_with):
