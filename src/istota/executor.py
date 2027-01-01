@@ -7813,10 +7813,11 @@ def _email_room_card(
     guest rule and no whisper. It says whom the bot acts for, that the message
     is untrusted input, what a correspondent's turn withholds
     (``correspondent_line``), that the reply reaches everyone on the message it
-    answers and is the body written with `email output`, and, when the host was
-    not on the message, that the answer text is their note and `NO_ACTION:`
-    means no reply. No display name reaches it: the sender is "the sender",
-    named only in the request.
+    answers and is the body written with `email output`, and, when no address of
+    the host's own mailbox is on the message, that the answer text is their note
+    and `NO_ACTION:` means no reply. The bot-side address of the host can still be
+    in the mail's To, so the card never says they were not on it. No display name
+    reaches it: the sender is "the sender", named only in the request.
     """
     try:
         from istota.rooms import policy as room_policy
@@ -7880,9 +7881,10 @@ def _email_room_card(
                      "`NO_ACTION:` with the reason.")
     elif task.host_absent:
         lines.append(
-            f"'{principal}' was not on this message. Your answer text is shown "
-            f"only to '{principal}', as your note under their copy of this "
-            "message. Do not write a separate alert for them about this mail."
+            f"'{principal}' is not on this message with an address of their own "
+            f"mailbox. Your answer text is shown only to '{principal}', as your note "
+            "under this message. Do not write a separate alert for them about this "
+            "mail."
         )
         lines.append("When it needs no reply, answer `NO_ACTION:`.")
     lines.append("A member's private notes about this room cannot be shown or edited "

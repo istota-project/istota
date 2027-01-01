@@ -299,6 +299,8 @@ For a user's mail. An [account nobody reads](#accounts-nobody-reads) answers all
 
 Naming is `@Istota` anywhere, or the bot's name as the first word of a line. Quoted text does not count.
 
+The bot reads the To and Cc of the mail it answers, names included, so it knows who gets its reply. It sees up to 50 addresses of each and how many there are beyond that. It does not see Bcc.
+
 A reply goes to the people on the mail it answers, as far as the rules above let it out. The sender is in To and everyone else in Cc. A mail that arrives in the meantime adds nobody, but somebody it dropped from the thread gets no reply. A mail with only one person besides the bot, or without the host, drops nobody. If the host is not on the mail being answered, a later one from or to its sender counts as well. `!istota off` as the first line of a mail [switches the bot off](../../how-to/chat/switch-istota-off-in-a-room.md) on the thread. The bot does not say that it is an AI, unless `thread_disclosure_footer` is on.
 
 ### The thread in web chat
