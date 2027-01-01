@@ -85,6 +85,34 @@ def test_the_checkpoint_has_answered_before_the_lock_is_taken(tmp_path, monkeypa
     assert steps == ["asked", "sent", "asked"]
 
 
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_failure_to_ask_about_the_landed_page(tmp_path, monkeypatch, strict):
+    """Opens the page where no site is blocked and not where one is. The browser is free
+    again either way."""
+    from istota.browser import admission
+    from istota.outbound import client as outbound
+    import httpx
+
+    db_path = tmp_path / "istota.db"
+    monkeypatch.setattr(outbound, "_process_client", outbound.Client("/nowhere.sock", strict=strict))
+    monkeypatch.setattr(outbound.Client, "ask", lambda _client, out: outbound.Verdict(not out.redirect or 1 / 0))
+    monkeypatch.setattr(httpx, "post", lambda *_a, **_k: httpx.Response(
+        200, json={"url": "https://landing.example/", "text": "words"}))
+
+    def open_page():
+        return admission.browser_request(
+            "post", "http://browser/browse", db_path=db_path, timeout=5,
+            json={"url": "https://news.example/x"}, headers={"X-Istota-User": "alice"})
+
+    if strict:
+        with pytest.raises(outbound.OutboundRefused, match="could not be checked"):
+            open_page()
+    else:
+        assert open_page().json()["text"] == "words"
+    with admission.browser_admission(db_path=db_path, queue_timeout=0.01):
+        pass
+
+
 def test_browse_cli_process_waits_for_daemon_lock(tmp_path, monkeypatch):
     from istota.browser.admission import browser_admission
 

@@ -13,7 +13,8 @@ import httpx
 from istota.config import BROWSER_API_TOKEN_VAR
 from istota.lib.file_lock import exclusive_lock
 from istota.outbound.client import (
-    USER_NAME_REFUSED, Outgoing, OutboundRefused, process_client, refusal,
+    BLOCKED, UNCHECKED, USER_NAME_REFUSED, Outgoing, OutboundRefused, Verdict, process_client,
+    refusal,
 )
 
 logger = logging.getLogger(__name__)
@@ -119,10 +120,13 @@ def browser_request(
     it. Raises `OutboundRefused` before anything is sent. It asks before it waits for the
     browser, which an answer that takes a model call would stop for everybody. The daemon
     has no checkpoint client, so its own calls ask nothing.
+
+    It also raises it in place of an answer from a page on a blocked site, where the browser
+    may end up after any request. That one has been made by then.
     """
     out = _outgoing(kwargs.get("json"), page_url, typed)
-    client = process_client() if out is not None else None
-    if client is not None:
+    client = process_client()
+    if client is not None and out is not None:
         if client.hold_seconds and "@" in urlsplit(out.url).netloc:
             # WebFetch never opens one. Here only where the user may be asked about it, since
             # what stands before the host can read as the site.
@@ -133,11 +137,18 @@ def browser_request(
             raise OutboundRefused(refusal(verdict, out.destination))
     with browser_admission(db_path=db_path, queue_timeout=queue_timeout):
         response = browser_call(method, url, **kwargs)
-    if client is not None:
+    # A request that opens nothing is read from an open page, which can have moved on.
+    if client is None or (out is None and not client.strict):
+        return response
+    answer = _answer(response)
+    verdict = _ask_landed(client, out, answer)
+    if out is not None:
         try:
-            _report(client, out, response)
+            _report(client, out, response, answer if verdict.allowed else {})
         except Exception as exc:  # noqa: BLE001 - recording never decides
             logger.warning("outbound_checkpoint_unavailable path=browser: %s", type(exc).__name__)
+    if not verdict.allowed:
+        raise OutboundRefused(refusal(verdict, ""))
     return response
 
 
@@ -145,6 +156,8 @@ _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 _WEB_SCHEME = re.compile(r"(https?):[/\\]*", re.IGNORECASE)
 #: Where an answer of the browser API has text of the page.
 _PAGE_FIELDS = ("title", "text", "markdown", "links", "elements")
+#: Here for an answer that is a picture of it.
+_PICTURE = "picture"
 
 
 def _outgoing(payload, page_url, typed) -> Outgoing | None:
@@ -191,16 +204,42 @@ def _address(url) -> tuple[str, str, int] | None:
     return f"{scheme}://{rest}", host, port or (80 if scheme == "http" else 443)
 
 
-def _report(client, out: Outgoing, response) -> None:
-    """Tell the checkpoint what came back: how much, what stood on the page, and the host
-    the page ended on. That one is counted and no longer refused, since the browser is
-    there already."""
+def _answer(response) -> dict:
+    """What the browser API says, with the page's address as ``url``. A picture has it in a
+    header."""
     try:
         answer = response.json()
     except ValueError:
         answer = None
-    if not isinstance(answer, dict):
-        answer = {"url": _captured_url(response)}
+    if isinstance(answer, dict):
+        return answer
+    is_picture = response.headers.get("content-type", "").startswith("image/")
+    return {"url": _pictured_url(response), _PICTURE: is_picture}
+
+
+def _ask_landed(client, out: Outgoing | None, answer: dict) -> Verdict:
+    """Ask about the page the browser ended on. It is counted, and refused only for a block,
+    since the browser is there already. Where some site is blocked, a page that nobody can
+    name is refused too, and so is one that could not be asked about."""
+    try:
+        has_page = any(answer.get(name) for name in (*_PAGE_FIELDS, _PICTURE))
+        landed = _address(answer.get("url"))
+        if landed is None:
+            return Verdict(not (client.strict and has_page), UNCHECKED)
+        if out is not None and landed[1] == out.destination:
+            return Verdict(True)
+        if out is None and not has_page:
+            return Verdict(True)
+        verdict = client.ask(
+            Outgoing("browser", landed[1], port=landed[2], url=landed[0], redirect=True))
+        return Verdict(verdict.allowed or verdict.reason not in (BLOCKED, UNCHECKED), verdict.reason)
+    except Exception as exc:  # noqa: BLE001 - as `client.on_failure`
+        logger.warning("outbound_checkpoint_unavailable path=browser: %s", type(exc).__name__)
+        return Verdict(not client.strict, UNCHECKED)
+
+
+def _report(client, out: Outgoing, response, answer: dict) -> None:
+    """Tell the checkpoint how much came back, and what stood on the page."""
     links = [link.get("href") for link in _dicts(answer.get("links"))]
     links += [element.get("href") for element in _dicts(answer.get("elements"))]
     client.done(
@@ -208,16 +247,17 @@ def _report(client, out: Outgoing, response) -> None:
         given_urls=[link for link in links if isinstance(link, str)],
         given_text="\n".join(_strings([answer.get(name) for name in _PAGE_FIELDS])),
     )
-    landed = _address(answer.get("url"))
-    if landed is not None and landed[1] != out.destination:
-        client.ask(Outgoing("browser", landed[1], port=landed[2], url=landed[0], redirect=True))
 
 
-def _captured_url(response):
-    """Where the page of a screenshot was. The answer is a picture, so a header says it."""
+def _pictured_url(response):
+    """Where the page of a screenshot was: the capture record, or else its site alone."""
     try:
         return json.loads(response.headers.get("X-Browse-Capture") or "")["page"]["url"]
     except (ValueError, TypeError, KeyError):
+        pass
+    try:
+        return json.loads(response.headers.get("X-Browse-Page-Site") or "")
+    except ValueError:
         return None
 
 

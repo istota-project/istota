@@ -2105,6 +2105,17 @@ def _screenshot_size_refusal(img_bytes):
     }), 413
 
 
+#: Read by `istota.browser.admission`, which refuses a picture of a site an admin blocked.
+#: The capture record names the page too, and is not always there.
+PAGE_SITE_HEADER = "X-Browse-Page-Site"
+
+
+def _page_site(page):
+    """The scheme and host of the page, as JSON. The rest could be too long for a header."""
+    parts = urlsplit(page.url)
+    return json.dumps(f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}")
+
+
 @app.route("/screenshot", methods=["POST"])
 def screenshot():
     """Take a screenshot of the current page.
@@ -2121,7 +2132,8 @@ def screenshot():
         def read(page, exit_name):
             img_bytes = page.screenshot(full_page=data.get("full_page", False))
             return _screenshot_size_refusal(img_bytes) or Response(
-                img_bytes, mimetype="image/png", headers={"X-Browse-Capture-Error": "not_on_an_exit"})
+                img_bytes, mimetype="image/png",
+                headers={"X-Browse-Capture-Error": "not_on_an_exit", PAGE_SITE_HEADER: _page_site(page)})
         return _read_through_exit(data, read)
     _cleanup_expired(allow_pressure_eviction=bool(data.get("session_id")))
     url = data.get("url")
@@ -2203,7 +2215,7 @@ def screenshot():
                 _close_session(session_id)
             return refusal
 
-        headers = {}
+        headers = {PAGE_SITE_HEADER: _page_site(page)}
         record, why = visual.build_capture(
             img_bytes, page=page, full_page=full_page,
             # `measure` runs one CDP evaluate for the page's own url, scroll
