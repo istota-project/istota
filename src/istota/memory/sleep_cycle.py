@@ -198,11 +198,14 @@ _SLEEP_CYCLE_TIMEOUT_SECONDS = 120
 
 def _run_sleep_cycle_brain(
     config: Config, prompt: str, model: str, label: str, user_id: str = "",
-    conn=None,
+    conn=None, *, origin: str = "sleep_cycle", log_text: bool = True,
 ) -> tuple[bool, str]:
     """Run a privileged text-only model call through the configured brain.
 
     Returns (success, output). On failure, output is an error description.
+    ``origin`` is whose call it is in the usage table. Without ``log_text`` the log
+    gets the length of a failed call's output and the type of an exception, for a
+    caller whose prompt may not be repeated there.
 
     The sleep cycle is privileged orchestration: no tools, no streaming, no
     sandbox, no progress callbacks, no PID tracking. The brain handles
@@ -263,7 +266,7 @@ def _run_sleep_cycle_brain(
         logger.error("Brain CLI not found for %s", label)
         return False, ""
     except Exception as e:
-        logger.error("%s brain error: %s", label, e)
+        logger.error("%s brain error: %s", label, e if log_text else type(e).__name__)
         return False, ""
 
     # Feed the result into the shared availability breaker so a usage_limit /
@@ -280,7 +283,7 @@ def _run_sleep_cycle_brain(
     # The caller's connection where it has one: it may hold a write again by
     # now, and a second connection would wait on it for the full busy timeout.
     persist_brain_usage(
-        config, conn, usage=result.usage, origin="sleep_cycle",
+        config, conn, usage=result.usage, origin=origin,
         user_id=user_id, brain_kind=result.brain_kind,
         model=result.model_used or req.model, stop_reason=result.stop_reason,
         success=result.success,
@@ -303,11 +306,12 @@ def _run_sleep_cycle_brain(
         logger.error("Brain CLI not found for %s", label)
         return False, ""
     if not result.success:
+        said = result.result_text or ""
         logger.error(
             "%s failed (stop_reason=%s): %s",
             label,
             result.stop_reason,
-            (result.result_text or "")[:200],
+            said[:200] if log_text else f"{len(said)} chars",
         )
         return False, ""
     return True, (result.result_text or "").strip()
@@ -347,7 +351,7 @@ def _excerpt(text: str, budget: int) -> str:
 def _alert_brain_unavailable(
     config: Config, label: str, reason: str
 ) -> None:
-    """Fire one operator alert when the sleep cycle trips the availability breaker.
+    """Fire one operator alert when a call here trips the availability breaker.
 
     The breaker opens exactly once per cooldown window (``report_brain_result``
     returns the reason only on the closed→open transition), so this pages once
@@ -361,9 +365,9 @@ def _alert_brain_unavailable(
 
         send_operator_alert(
             config,
-            f"⏸️ Sleep cycle paused: primary brain unavailable ({reason}) "
-            f"during '{label}'. Memory extraction will resume once the primary "
-            f"recovers. Subsequent channels in this pass are skipped.",
+            f"⏸️ Background model work paused: primary brain unavailable ({reason}) "
+            f"during '{label}'. It and other work that can wait, such as the sleep "
+            f"cycle, resume once the primary recovers.",
         )
     except Exception:
         logger.debug("sleep cycle brain-unavailable alert failed", exc_info=True)
