@@ -197,7 +197,8 @@ With `email` in `target`, the answer is mailed as it is, and so is what a comman
 
 - When the job has already mailed the user from the bot's own address, its answer is not mailed as well. Mail to somebody else does not count, and neither does one with the user in Bcc or one sent through an account that the user connected.
 - A run that failed mails nothing, and neither does one that has nothing to say, such as a command that printed nothing.
-- When the mail cannot be sent and `target` has no other place, the answer is under the bell.
+- When the user has no address in their profile, or email is off, the mail is left out if `target` has another place too. The job's task log says so.
+- When `email` is the only place and the mail cannot be sent, the run counts as failed and the answer is under the bell.
 
 ### Quiet jobs
 

@@ -6572,6 +6572,15 @@ def _process_one_task(
                 db.upsert_talk_messages(conn, talk_token, [cache_msg])
         except Exception as e:
             logger.warning("Failed to cache result message for task %d: %s", task_id, e)
+    job_has_other_legs = any(d.surface != "email" for d in plan)
+    if post_email and task.source_type == "scheduled" and job_has_other_legs:
+        from .transport.email.outbound import job_mail_obstacle
+        obstacle = job_mail_obstacle(config, task)
+        if obstacle:
+            # Another place has the answer, so the run did not fail (ISSUE-1646).
+            post_email = False
+            with db.get_db(config.db_path) as conn:
+                db.log_task(conn, task_id, "warn", f"The answer was not mailed: {obstacle}")
     if post_email:
         email_subject = None
         if task.source_type == "briefing":
@@ -6585,7 +6594,7 @@ def _process_one_task(
         # A job with no other leg. Read before the send, which drops the
         # composed mail whether it goes out or not.
         undelivered_job_mail = None
-        if task.source_type == "scheduled" and {d.surface for d in plan} == {"email"}:
+        if task.source_type == "scheduled" and not job_has_other_legs:
             from .transport.email.outbound import composed_email_body
             undelivered_job_mail = composed_email_body(config, task, email_result)
         email_ok = asyncio.run(post_result_to_email(

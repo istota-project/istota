@@ -370,6 +370,42 @@ class TestTheEmailLeg:
         assert len(bodies) == (1 if kept else 0)
         assert not kept or kept in bodies[0]
 
+    def _without(self, config, missing):
+        if missing == "address":
+            config.users[USER].email_addresses = []
+        else:
+            config.email.enabled = False
+
+    @pytest.mark.parametrize("missing,reason", [
+        ("address", "no address in their profile"), ("email", "email is off"),
+    ])
+    @pytest.mark.parametrize("target", ["talk,email", "both", "all"])
+    @pytest.mark.parametrize("silent", [True, False])
+    def test_a_job_that_cannot_mail_completes_where_it_has_another_place(
+        self, config, sent, fake_talk, talk_room, missing, reason, target, silent,
+    ):
+        self._without(config, missing)
+        task_id = _run(config, talk_room.canonical, target,
+                       f"ACTION: {NEWS}" if silent else NEWS, silent=silent)
+        assert _status(config, task_id) == "completed"
+        assert NEWS in _talk_posts(fake_talk)
+        assert "email" not in [surface for surface, _ in sent]
+        assert reason in _log(config, task_id)
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM notifications").fetchone()[0] == 0
+
+    @pytest.mark.parametrize("missing", ["address", "email"])
+    def test_a_job_that_can_only_mail_and_cannot_fails_with_its_answer_under_the_bell(
+        self, config, sent, missing,
+    ):
+        self._without(config, missing)
+        task_id = _run(config, None, "email", NEWS, silent=False)
+        assert sent == []
+        assert _status(config, task_id) == "failed"
+        with db.get_db(config.db_path) as conn:
+            bodies = [r[0] for r in conn.execute("SELECT body FROM notifications")]
+        assert len(bodies) == 1 and NEWS in bodies[0]
+
 
 class TestPublishing:
     """`publish_shared_kv` stores the answer without its marker (ISSUE-1647)."""

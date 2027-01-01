@@ -703,6 +703,20 @@ def _job_mail(
     return {"subject": None, "body": message, "format": "plain"}
 
 
+def job_mail_obstacle(config: "Config", task: db.Task) -> str | None:
+    """Why a scheduled job's answer cannot be mailed to its user, or None.
+
+    Asked here because the delivery plan keeps an email leg whatever the
+    config says, unlike one for a phone.
+    """
+    if not config.email.enabled:
+        return "email is off"
+    user = config.users.get(task.user_id)
+    if not user or not user.email_addresses:
+        return "the user has no address in their profile"
+    return None
+
+
 async def deliver_email_result(
     config: "Config", task: db.Task, message: str, *, subject: str | None = None,
     briefing_document: dict | None = None,
@@ -741,6 +755,10 @@ async def deliver_email_result(
         if parsed is None:
             _consume_deferred_email_output(config, task)
             return True
+        obstacle = job_mail_obstacle(config, task)
+        if obstacle:
+            logger.warning("The answer of task %d is not mailed: %s", task.id, obstacle)
+            return False
 
     if parsed is None and task.source_type == "briefing":
         # Legacy path: model output is Talk-formatted text, send directly
