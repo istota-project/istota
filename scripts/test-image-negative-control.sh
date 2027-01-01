@@ -81,7 +81,8 @@
 # launcher that skips its pid report, the stub `git` off PATH, `TMPDIR`
 # unset, the CLI's git status left on, its worktree sweep left at 30 days or
 # given a cutoff that is a date, and that sweep never run, its stdin closed
-# after the prompt, and its attachments left on. The tenth runs
+# after the prompt, its attachments left on, the CLI left in the daemon's
+# network, and the WebFetch server started by the CLI. The tenth runs
 # the smoke tier's CLI credential witness with the probe run in the CLI's own
 # process, where the credential is, as a CLI whose own Bash were left on would.
 # The eleventh runs the browser image's console socket witness against an image
