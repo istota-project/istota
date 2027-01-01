@@ -98,12 +98,15 @@ class Checkpoint:
     without a verdict is refused. ``site_rules`` are the sites an admin blocked for this
     task, which are refused whatever becomes of the record. ``record`` false answers from
     them alone: it reads nothing of the task's, asks no policy and leaves no row.
+    ``allowed`` are the plain names of the grants in force for an unlimited task. An address
+    of one is checked for a coded private value alone, and sending there is no finding.
     """
 
     def __init__(
         self, config: Config, task: db.Task, *,
         socket_path: Path | None = None, policy: Policy = allow_all, hold_seconds: float = 0.0,
         finished: bool = False, site_rules: SiteRules = SiteRules(), record: bool = True,
+        allowed: frozenset[str] = frozenset(),
         clock: Callable[[], float] = time.monotonic,
     ):
         self.config = config
@@ -113,6 +116,7 @@ class Checkpoint:
         self.hold_seconds = hold_seconds
         self.site_rules = site_rules
         self.record = record
+        self.allowed = allowed
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str, str | None], store.Row] = {}
         # Whose transcripts a hit keeps. None is the newest attempt that left any.
@@ -340,7 +344,9 @@ class Checkpoint:
             sends = {hit.destination for hit in rules.unasked_sends(changes)}
             # Or one public link that was wanted would clear every later one.
             known = store.known(conn, user, self.task.id, sends - recipients.NO_ONE)
-            hits = rules.evaluate(changes, known, refusals)
+            # An allow says nothing of a finding closed as expected, so `still_expected`
+            # below has `known` alone.
+            hits = rules.evaluate(changes, known | self.allowed, refusals)
             raised = [store.add_hit(conn, user, self.task.id, hit, now) for hit in hits]
             store.still_expected(conn, user, known, now)
             self._tell(conn, [found.finding_id for found in raised if found is not None])
@@ -401,9 +407,20 @@ class Checkpoint:
         # bare name is not looked for in what the model read and wrote.
         unseen = None if out.path in ("skill", "share") else self._unseen
         return Facts(
-            named_by=named or unseen, composed=composed, checks=checked.failed,
+            named_by=named or unseen, composed=composed, checks=self._checks_that_count(out, checked),
             read_whole=checked.read_whole, hidden=checked.hidden, request=request,
         )
+
+    def _checks_that_count(self, out: Outgoing, checked: url_checks.Checked) -> tuple[str, ...]:
+        """The checks that ``out`` fails, fewer for an address of an allowed site. Here and
+        not in the policy, so that `record` counts what `hold` would stop. Typed text and an
+        address that was not read whole keep them all: nobody can say what is in those."""
+        if (
+            not out.url or out.text or not checked.read_whole
+            or out.port != 443 or resolved_name(out.destination) not in self.allowed
+        ):
+            return checked.failed
+        return tuple(name for name in checked.failed if name == "private_hidden")
 
     def _count_url(self, out: Outgoing) -> tuple[int, int]:
         """How many different URLs went to this host, and how many hosts of its site were

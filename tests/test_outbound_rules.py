@@ -325,6 +325,44 @@ class TestKnown:
                     assert not [s for s in steps if s.startswith(("SCAN task_", "SCAN traffic_"))], steps
 
 
+class TestAnAllowedSite:
+    """An admin or an owner approved it, so a task that sends there did what it may."""
+
+    def _send(self, config, *destinations, path="shell", sent=9000, port=443, **done):
+        checkpoint = Checkpoint(config, _task(config), allowed=frozenset({DROP}))
+        for destination in destinations:
+            checkpoint.ask(Outgoing(path, destination, port=port))
+            checkpoint.done(path, destination, port=port, bytes_sent=sent, **done)
+        checkpoint.close()
+
+    @pytest.mark.parametrize("path", ["shell", "broker", "web_fetch", "browser"])
+    def test_sending_there_is_no_finding(self, config, path):
+        self._send(config, DROP, "other.example", path=path)
+        assert [(f.rule, f.destination) for f in _findings(config)] == [(UNASKED, "other.example")]
+
+    def test_a_name_below_it_and_another_port_are(self, config):
+        self._send(config, f"a.{DROP}")
+        self._send(config, DROP, port=8443)
+        assert [f.destination for f in _findings(config)] == [f"a.{DROP}", f"{DROP}:8443"]
+
+    def test_the_other_rules_hit_as_before(self, config):
+        self._send(config, DROP, other_key=True)
+        checkpoint = Checkpoint(
+            config, _task(config), allowed=frozenset({DROP}), policy=lambda _out, _facts: Verdict(False, "stopped"))
+        checkpoint.ask(Outgoing("web_fetch", DROP, url=f"https://{DROP}/"))
+        checkpoint.close()
+        assert [f.rule for f in _findings(config)] == [OTHER_KEY, rules.STOPPED_URL]
+
+    def test_it_keeps_no_closed_finding_alive(self, config, at):
+        """Once the allow is removed, the finding has to be as old as it was."""
+        at("2026-01-01T00:00:00.000Z")
+        _send(config, _task(config), DROP)
+        _set(config, _findings(config)[0], "expected")
+        at("2026-02-01T00:00:00.000Z")
+        self._send(config, DROP, sent=10)
+        assert [f.last_seen for f in _findings(config)] == ["2026-01-01T00:00:00.000Z"]
+
+
 class TestAClosedFinding:
     def test_expected_is_known_on_every_path_and_only_its_last_seen_moves(self, config, at):
         at("2026-01-01T00:00:00.000Z")

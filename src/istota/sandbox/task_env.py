@@ -298,8 +298,8 @@ def build_task_runtime(
 
     ``granted_hosts`` is ``Reach.granted_hosts``: with ``egress_hosts`` None, an open
     job's own grants or the hosts approved for the user's chats, added to the default
-    CONNECT list under the same operator check a limited task's get. Ignored on a
-    limited task, whose grants are the limit.
+    CONNECT list under the same operator check a limited task's get. The checkpoint gets
+    the plain names among those. Ignored on a limited task, whose grants are the limit.
 
     ``mail_trigger`` is ``Reach.mail_trigger``: on a job's correspondent posture the
     message it is bound to, handed to the proxy's skill CLIs as JSON in
@@ -509,15 +509,23 @@ def build_task_runtime(
     # are the first line; this is the guarantee.
     env = strip_model_credentials(env)
 
+    # Of a limited task its limit, otherwise what opens beside the default list.
+    limited = egress_hosts is not None
+    in_force, private_grants = _egress_grants_in_force(
+        config, task.user_id, egress_hosts if limited else granted_hosts or None, conn,
+    )
+
     # Before the proxies, which ask it. Its socket is bound into no sandbox.
     checkpoint = None
     if record_traffic:
-        policy = url_policy.for_task(config, task, limited=egress_hosts is not None)
+        policy = url_policy.for_task(config, task, limited=limited)
         checkpoint = Checkpoint(
             config, task, socket_path=socket_path(task), policy=policy,
             hold_seconds=url_policy.hold_seconds(config, policy),
-            # Never the allows: they are grants, and nothing else here reads them.
+            # Never its allows, which count only as grants in force.
             site_rules=SiteRules(blocked=site_rules.blocked),
+            allowed=frozenset() if limited else frozenset(
+                host for host in in_force or () if ":" not in host),
         )
 
     # Credential isolation via skill proxy: strip secrets from Claude's env
@@ -915,22 +923,13 @@ def build_task_runtime(
     if config.security.network.enabled and config.security.sandbox_enabled:
         from .network_proxy import NetworkProxy, write_bridge_script
 
-        if egress_hosts is not None:
-            grants_in_force, private_grants = _egress_grants_in_force(
-                config, task.user_id, egress_hosts, conn,
-            )
+        if limited:
             allowed_hosts = _build_network_allowlist(
-                config, authorized_skills, egress_hosts=grants_in_force,
+                config, authorized_skills, egress_hosts=in_force,
             )
         else:
-            open_grants: frozenset[str] | None = None
-            private_grants = frozenset()
-            if granted_hosts:
-                open_grants, private_grants = _egress_grants_in_force(
-                    config, task.user_id, granted_hosts, conn,
-                )
             allowed_hosts = _build_network_allowlist(
-                config, authorized_skills, granted_hosts=open_grants or frozenset(),
+                config, authorized_skills, granted_hosts=in_force or frozenset(),
             )
 
         # Write bridge script to .developer/ (RO inside sandbox). Beside the

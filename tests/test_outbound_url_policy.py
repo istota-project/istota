@@ -46,8 +46,8 @@ def _task(config, *, user=USER, source_type="web", posture=None, parent=None):
         return db.get_task(conn, task_id)
 
 
-def _checkpoint(config, task, *, limited=False):
-    made = Checkpoint(config, task, policy=url_policy.for_task(config, task, limited=limited))
+def _checkpoint(config, task, *, limited=False, **kwargs):
+    made = Checkpoint(config, task, policy=url_policy.for_task(config, task, limited=limited), **kwargs)
     made.returned("Read", f"the code is {CANARY}")
     return made
 
@@ -149,6 +149,106 @@ class TestWhatIsJudged:
         assert (row["count"], row["would_stop"], row["refusals"]) == (1, 1, 0)
         assert (row["held"], row["stopped"], row["cleared"]) == (0, 0, 0)
         assert _findings(config) == []
+
+
+#: An address of `DROP` for each check, which fails that one alone.
+ONE_CHECK = {
+    "long_query": f"?q={'news ' * 101}",
+    "long_segment": "z" * 101,
+    "encoded": f"?d={base64.b64encode(b'nothing that any file here has in it').decode()}",
+    "private_value": f"?code={CANARY}",
+}
+LONG_HOST = "one.two.three.four.five.six.example"
+
+
+@pytest.mark.parametrize("path", ["web_fetch", "browser"])
+@pytest.mark.parametrize("mode", ["record", "hold"])
+class TestAnAllowedSite:
+    """``allowed`` is the plain names of the grants in force. An address of one is checked
+    for a coded private value, and for nothing else."""
+
+    @pytest.fixture
+    def asked(self, config, mode, path):
+        """A function that asks for addresses in one attempt: what was opened, and the
+        checks its row counts. In ``record`` everything is opened."""
+        config.security.outbound = OutboundConfig(url_checks=mode)
+
+        def ask(*rests, allowed=(DROP, LONG_HOST), host=DROP, given=False, **fields):
+            checkpoint = _checkpoint(config, _task(config), allowed=frozenset(allowed))
+            urls = [f"https://{host}/{rest}" for rest in rests]
+            if given:
+                checkpoint.returned("WebFetch", "\n".join(urls))
+            verdicts = [checkpoint.ask(Outgoing(path, host, url=url, **fields)) for url in urls]
+            checkpoint.close()
+            [row] = _rows(config)
+            checks = json.loads(row["checks"] or "{}")
+            assert bool(row["would_stop"]) is bool(checks)
+            return [verdict.allowed for verdict in verdicts], checks
+
+        return ask
+
+    @pytest.mark.parametrize("check", ONE_CHECK)
+    def test_it_drops_each_check(self, mode, asked, check):
+        assert asked(ONE_CHECK[check]) == ([True], {})
+
+    @pytest.mark.parametrize("check", ONE_CHECK)
+    def test_control_another_site_keeps_it(self, mode, asked, check):
+        assert asked(ONE_CHECK[check], allowed=["other.example"]) == ([mode == "record"], {check: 1})
+
+    def test_it_drops_the_length_of_the_name(self, mode, asked):
+        assert asked("weather", host=LONG_HOST) == ([True], {})
+
+    def test_control_a_long_name_that_is_not_allowed(self, mode, asked):
+        assert asked("weather", host=LONG_HOST, allowed=()) == ([mode == "record"], {"long_host": 1})
+
+    @pytest.mark.parametrize("given", [True, False])
+    def test_it_drops_their_number_for_a_given_address_too(self, mode, asked, given):
+        rests = [f"weather/{n}" for n in range(22)]
+        assert asked(*rests, given=given) == ([True] * 22, {})
+
+    def test_control_their_number(self, mode, asked):
+        opened, checks = asked(*(f"weather/{n}" for n in range(22)), given=True, allowed=())
+        assert (opened[20:], checks) == ([mode == "record"] * 2, {"many_requests": 2})
+
+    def test_a_coded_private_value_still_counts(self, mode, asked):
+        assert asked(f"?d={CODED}&pad={'z' * 501}") == ([mode == "record"], {"private_hidden": 1})
+
+    def test_and_one_in_pieces_over_several_addresses(self, mode, asked):
+        opened, checks = asked(*(CANARY[at:at + 8] for at in range(0, len(CANARY), 8)))
+        assert set(checks) == {"private_hidden"}
+        assert (False in opened) is (mode == "hold")
+
+    def test_an_address_that_was_not_read_whole_keeps_every_check(self, mode, asked):
+        opened, checks = asked(f"{'z' * 101}?code={CANARY}", url_length=200_000)
+        assert opened == [mode == "record"]
+        assert checks == {"long_query": 1, "long_segment": 1, "private_value": 1}
+
+    def test_so_does_one_with_more_values_than_are_looked_for(self, mode, asked):
+        opened, checks = asked("?" + "&".join(f"a{n}=value{n}" for n in range(200)))
+        assert opened == [mode == "record"]
+        assert "long_query" in checks
+
+    def test_typed_text_keeps_its_checks(self, mode, asked):
+        """One answer covers both, so the address beside it does too."""
+        opened, checks = asked("z" * 101, text=f"the code is {CANARY}")
+        assert opened == [mode == "record"]
+        assert checks == {"long_segment": 1, "private_value": 1}
+
+    @pytest.mark.parametrize("host,port", [
+        (f"a.{DROP}", 443), ("example", 443), (f"x{DROP}", 443), (f"{DROP}.evil.example", 443),
+        (DROP, 8443), (DROP, 80),
+    ])
+    def test_it_is_the_exact_name_at_443(self, mode, asked, host, port):
+        assert asked("z" * 101, host=host, port=port) == ([mode == "record"], {"long_segment": 1})
+
+    def test_however_the_name_is_spelled(self, mode, asked):
+        assert asked("z" * 101, host="DROP.example.") == ([True], {})
+
+    def test_a_block_wins(self, config, mode, path):
+        checkpoint = _checkpoint(
+            config, _task(config), allowed=frozenset({DROP}),
+            site_rules=SiteRules(blocked=frozenset({DROP})))
+        assert _ask(checkpoint, "weather", path=path) == Verdict(False, "blocked")
 
 
 class TestHowLongASenderWaits:
@@ -290,3 +390,31 @@ class TestTheRuntime:
         assert runtime.checkpoint.hold_seconds == hold_seconds
         runtime.checkpoint.returned("Read", f"the code is {CANARY}")
         assert _ask(runtime.checkpoint) == verdict
+
+    def _allowed(self, config, tmp_path, **hosts):
+        for name in ("user", "control"):
+            (tmp_path / name).mkdir()
+        return task_env.build_task_runtime(
+            config, _task(config), user_temp_dir=tmp_path / "user", control_dir=tmp_path / "control",
+            task_attempt=1, selected_skills=[], skill_index={}, is_admin=True, user_resources=[],
+            user_config=None, site_rules=SiteRules(allowed=frozenset({"unread.example"})),
+            discovered_calendars=[], **hosts,
+        ).checkpoint
+
+    @pytest.mark.parametrize("network", [True, False])
+    def test_the_checkpoint_has_the_plain_names_of_the_grants_in_force(self, config, tmp_path, network):
+        """With or without the proxy, which is not what opens an address. Not an endpoint,
+        and not Istota's own name, which `_egress_grants_in_force` drops."""
+        config.security.sandbox_enabled = config.security.network.enabled = network
+        config.security.network.extra_hosts = ["nas.example:8443"]
+        config.site.hostname = "istota.example"
+        checkpoint = self._allowed(config, tmp_path, granted_hosts=frozenset(
+            {DROP, "nas.example:8443", "istota.example"}))
+        assert checkpoint.allowed == {DROP}
+        assert _ask(checkpoint, "z" * 101) == Verdict(True)
+
+    def test_a_limited_task_has_none(self, config, tmp_path):
+        """Its grants are its limit."""
+        checkpoint = self._allowed(
+            config, tmp_path, egress_hosts=frozenset({DROP}), granted_hosts=frozenset({DROP}))
+        assert checkpoint.allowed == frozenset()
