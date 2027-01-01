@@ -1037,6 +1037,8 @@ class SkillProxy:
                 else:
                     channel = self._credential_channel(skill_timeout, skill)
                 output = ""
+                if self.checkpoint is not None:
+                    self.checkpoint.skill_started(args)
                 try:
                     with channel as credential_fd, \
                             task_cgroup.placement(self.task_cgroup) as place, \
@@ -1068,10 +1070,9 @@ class SkillProxy:
                     self._skill_slots.release()
                     for pid in spawned:
                         self.revoke_pid(pid)
-                    # Before any answer, and after a failed run too: the next command
-                    # may print what this one stored.
+                    # Before any answer.
                     if self.checkpoint is not None:
-                        self.checkpoint.skill_ran(args, output)
+                        self.checkpoint.skill_printed(output)
                 if skill == "code_review":
                     _log_code_review_result(self.task_id, result.stdout, result.returncode)
                 self._send_response(conn, {

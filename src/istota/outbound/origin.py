@@ -16,7 +16,7 @@ A guest's message and a correspondent's mail are outside text, and the user's gr
 credentials say nothing for a turn somebody else wrote.
 
 Outside text gives its URLs. It is a web result, the page of a `browse` command, and what
-a skill command fenced, as the proxy that ran it reports (`Origins.skill_ran`). A fence in
+a skill command fenced, as the proxy that ran it reports (`Origins.skill_printed`). A fence in
 any other result gives none, since a program of the model's can print one.
 
 Not thread-safe: `checkpoint.Checkpoint` holds its lock around every call. Nothing here
@@ -349,11 +349,11 @@ class Origins:
         self._read(whole, CONTENT, given=None)
         self._keep(text)
 
-    def skill_ran(self, argv: object, stdout: str) -> None:
-        """A skill command, from the proxy that ran it and before its caller has the
-        output. What it fenced is outside text. Its arguments come first, as they may
-        hold a URL that the shell put together and that the skill only repeats."""
-        self.called(argv)
+    def skill_printed(self, stdout: str) -> None:
+        """The output of a skill command, from the proxy that ran it and before its caller
+        has it. What it fenced is outside text. Its arguments were `called` before it ran,
+        as they may hold a URL that the shell put together, and that the skill, or the page
+        it opens, only repeats."""
         for _label, body in split_fences(_unescaped(stdout[:_MAX_SCAN_CHARS]))[1]:
             self._read(body, CONTENT, given=True)
 

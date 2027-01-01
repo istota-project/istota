@@ -480,7 +480,7 @@ A `group_briefing_research` task uses the reserved `__briefings__` identity and 
   - **The ask stands before the name lookup and before any lock others wait for** (`browser_request` asks in front of `browser_admission`).
   - **The tool's text names neither the check nor the address** (`client.refusal`), or the task learns how to get past it.
   - **A yes is matched by `origin.sent_key`, never `url_key`**, which folds away what data can be written in. `sent_key` keeps the fragment.
-  - **A fence in a tool result gives no address.** `Checkpoint.skill_ran`, from the `SkillProxy` that ran the command, is the only source of one; the model's shell can print a fence.
+  - **A fence in a tool result gives no address.** `Checkpoint.skill_printed`, from the `SkillProxy` that ran the command, is the only source of one; the model's shell can print a fence. `skill_started` has the arguments before the command runs: a page reports its own links while `browse` still runs, and would otherwise give back the address it was asked for.
   - **The model may clear no `private_hidden`** and no address that was not read whole (`Facts.read_whole`), and is told nothing that the task read.
   - **The address is in no log line, push, mail, ntfy or stored bell text**, and `holds.forget` clears its copies once the task has ended. A new place that stores a question's text has to be cleared there. Another admin reads neither the question nor the model's words around it, on the task page and in a kept transcript, because `confirmation_prompt` stays set.
   - **The limits of the checks are constants**, and `tests/test_outbound_url_corpus.py` holds the ordinary addresses that fail. Look at how many move before you change one.

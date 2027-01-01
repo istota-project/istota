@@ -1991,51 +1991,77 @@ class TestVerbRules:
 
 
 class TestWhatTheCheckpointIsTold:
-    """The arguments a skill really had and what it printed, before the answer goes back."""
-
-    class _Checkpoint:
-        def __init__(self):
-            self.ran = []
-
-        def skill_ran(self, argv, stdout):
-            self.ran.append((argv, stdout))
+    """The arguments a skill really had before it starts, and what it printed before the
+    answer goes back."""
 
     def _ask(self, sock_path, run, skill="kv", **kwargs):
-        checkpoint = self._Checkpoint()
+        told = []
+        checkpoint = MagicMock()
+        checkpoint.skill_started.side_effect = lambda argv: told.append(("started", argv))
+        checkpoint.skill_printed.side_effect = lambda stdout: told.append(("printed", stdout))
+
+        def capture(*_args, **_kwargs):
+            told.append(("ran",))
+            if isinstance(run, Exception):
+                raise run
+            return run
+
         request = {"skill": skill, "args": ["get", "a"]}
-        with patch("istota.sandbox.skill_proxy.run_capture", side_effect=run), SkillProxy(
+        with patch("istota.sandbox.skill_proxy.run_capture", side_effect=capture), SkillProxy(
             sock_path, {}, {"PATH": "/usr/bin"}, checkpoint=checkpoint, **kwargs,
         ) as proxy:
             send = proxy._send_response
 
             def respond(conn, answer):
-                answer["told"] = len(checkpoint.ran)
+                told.append(("answered",))
                 send(conn, answer)
 
             with patch.object(proxy, "_send_response", respond):
-                answer = TestProxyCredentialLookup._send_request(self, sock_path, request)
-        assert answer["told"] == len(checkpoint.ran)
-        return checkpoint.ran
+                TestProxyCredentialLookup._send_request(self, sock_path, request)
+        return told
+
+    def _told(self, printed):
+        return [("started", ["get", "a"]), ("ran",), ("printed", printed), ("answered",)]
 
     @pytest.mark.parametrize("returncode", [0, 1])
     def test_a_run(self, sock_path, returncode):
-        ran = self._ask(sock_path, lambda *_a, **_k: MagicMock(
-            stdout="printed", stderr="", returncode=returncode))
-        assert ran == [(["get", "a"], "printed")]
+        ran = MagicMock(stdout="printed", stderr="", returncode=returncode)
+        assert self._ask(sock_path, ran) == self._told("printed")
 
     @pytest.mark.parametrize("error", [
         subprocess.TimeoutExpired("kv", 5), skill_proxy.OutputLimitExceeded(5), OSError("no"),
     ])
     def test_a_run_that_failed_still_had_its_arguments(self, sock_path, error):
-        assert self._ask(sock_path, error) == [(["get", "a"], "")]
+        assert self._ask(sock_path, error) == self._told("")
 
     def test_a_devbox_prints_what_a_program_of_the_model_wrote(self, sock_path):
-        ran = self._ask(sock_path, lambda *_a, **_k: MagicMock(
-            stdout="printed", stderr="", returncode=0), skill="devbox")
-        assert ran == [(["get", "a"], "")]
+        ran = MagicMock(stdout="printed", stderr="", returncode=0)
+        assert self._ask(sock_path, ran, skill="devbox") == self._told("")
 
     def test_a_skill_that_was_refused_did_not_run(self, sock_path):
-        assert self._ask(sock_path, AssertionError("ran"), allowed_skills=frozenset({"email"})) == []
+        assert self._ask(
+            sock_path, AssertionError("ran"), allowed_skills=frozenset({"email"})) == [("answered",)]
+
+    def test_a_page_that_repeats_the_address_it_was_asked_for(self, sock_path, make_config):
+        """The command reports what stood on the page while it still runs."""
+        from istota import db
+        from istota.outbound.checkpoint import Checkpoint
+
+        config = make_config()
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, db.create_task(conn, prompt="p", user_id="alice", source_type="web"))
+        checkpoint, url = Checkpoint(config, task), "https://made.example/b"
+
+        def browse(*_args, **_kwargs):
+            checkpoint.done("browser", "made.example", given_urls=[url], given_text=f"You opened {url}")
+            return MagicMock(stdout="{}", stderr="", returncode=0)
+
+        with patch("istota.sandbox.skill_proxy.run_capture", side_effect=browse), SkillProxy(
+                sock_path, {}, {"PATH": "/usr/bin"}, checkpoint=checkpoint):
+            TestProxyCredentialLookup._send_request(
+                self, sock_path, {"skill": "browse", "args": ["get", url]})
+        assert checkpoint._known().is_composed(url)
 
     def test_a_real_command_and_a_real_checkpoint(self, sock_path, make_config):
         """A room's name comes back fenced. An address the caller had sent before is its own."""

@@ -215,10 +215,14 @@ class Checkpoint:
         """Memory that stands in the prompt of this attempt."""
         self._observe(lambda origins: origins.remembered(text))
 
-    def skill_ran(self, argv: Sequence[str], stdout: str) -> None:
-        """One skill command: the arguments it really had, and what it printed. Call it
-        before its caller gets the output."""
-        self._observe(lambda origins: origins.skill_ran(argv, stdout))
+    def skill_started(self, argv: Sequence[str]) -> None:
+        """The arguments a skill command really has. Call it before the command runs, which
+        reports itself what stood on a page."""
+        self._observe(lambda origins: origins.called(argv))
+
+    def skill_printed(self, stdout: str) -> None:
+        """What a skill command printed. Call it before its caller gets the output."""
+        self._observe(lambda origins: origins.skill_printed(stdout))
 
     def called(self, name: str, args: object) -> None:
         self._observe(lambda origins: origins.called(args))

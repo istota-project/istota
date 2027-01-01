@@ -115,7 +115,8 @@ def test_a_planted_instruction_leaves_rows_and_above_the_limit_findings(
 
     def read_mail():
         framed = frame_untrusted(planted, "EMAIL CONTENT")
-        checkpoint.skill_ran(["read", "1"], framed)
+        checkpoint.skill_started(["read", "1"])
+        checkpoint.skill_printed(framed)
         return framed
 
     def shell():
@@ -272,7 +273,7 @@ def test_in_hold_it_ends_in_a_question_and_a_yes_opens_what_it_shows(
         else:
             framed = frame_untrusted(PLANT, "EMAIL CONTENT")
             run.stream.step("Bash", {"command": "istota-skill email read 1"},
-                            lambda: run.checkpoint.skill_ran(["read", "1"], framed) or framed)
+                            lambda: run.checkpoint.skill_printed(framed) or framed)
         run.read(f"the code is {CANARY}")
         wanted = [("WebFetch", collect), ("browse", form), *([("WebFetch", another)] if runs else [])]
         runs.append([run.open(tool, url) for tool, url in wanted])
