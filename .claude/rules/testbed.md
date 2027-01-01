@@ -53,7 +53,7 @@ A profile is a named shape plus the services it runs plus any extra config. `Sta
 |---|---|---|---|
 | `base` | lean | model | anything needing only a scripted task: the sandbox masks |
 | `forge` | lean | model, gitlab | the developer skill's forge chain, secret isolation, and each user's own account, with the network sandbox and the broker off |
-| `forge-broker` | lean | model, gitlab | each user's own account through the credential broker, with the defaults |
+| `forge-broker` | lean | model, gitlab | each user's own account through the credential broker, with the defaults; also the CLI credential witness's direct callers and the code review on `claude_code`, since with the network sandbox off (`forge`) the CLI gets no network namespace |
 | `forgejo` | lean | model, forgejo | the `gitea` skill's own commands through `tea` on a real Forgejo, with the network sandbox and the broker on |
 | `no-forge` | lean | model, gitlab | the negative control, on an image with the forge binaries removed |
 | `network` | lean | model, gitlab-http, tls | parity rows 2 and 3: the network sandbox on, the TLS stub and the plain HTTP forge stub allowlisted and the model endpoint not |
@@ -62,6 +62,7 @@ A profile is a named shape plus the services it runs plus any extra config. `Sta
 | `mail` | lean | model, mail | the deployed email round trip, no Nextcloud; a user's connected mail account (Maddy's third mailbox, `me@personal.test`, with `mail` in the old `[mail_accounts] private_hosts`, deliberately) |
 | `signaling` | lean | model, signaling | the Talk signaling wire protocol against a real HPB |
 | `browser` | lean | model, signaling | parity row 17: the `browser` and `signaling` compose profiles booted from the shipped file |
+| `claude-code` | lean | model | `[brain] kind = "claude_code"` on the daemon itself: the image's own `claude`, in its network namespace, against the scripted endpoint's Anthropic half in plain HTTP (`tests/smoke/test_claude_code_in_stack.py`). With `web`, whose container can make no namespace and asks the daemon for its model calls |
 | `public-job` | lean | model | an approved public job and its subtask: `browser.enabled` set, since the job refuses to run without it, and no browser container, since what it holds is the question |
 | `plugins` | lean | model | a skill plugin run through a task's sandbox and the proxy (`tests/smoke/test_plugin_in_stack.py`): `Profile.plugins_dir` adds the shipped `docker-compose.plugins.yml` and sets `ISTOTA_PLUGINS_DIR`, as `istota-stack`'s `compose()` does, to a tree `tests/image/conftest.py` builds with the image's own `uv` before boot; no web, so the overlay's `web` bind is not exercised |
 | `email` | lean | model, mail, ntfy | the email suite: `confirm_sender_match = "verify"`, the default `untrusted` outbound floor |

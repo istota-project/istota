@@ -72,13 +72,15 @@ that imports nothing from the package. Roots and paths are parameters.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
 from collections.abc import Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from istota.lib import du
 from istota.session.session_log import LOG_SUFFIX, is_one_component
@@ -182,12 +184,16 @@ class ReadStats:
 # --------------------------------------------------------------------------
 
 def read_records(
-    path: Path | str,
+    path: Path | str | IO[str],
     *,
     skip_malformed: bool = True,
     stats: ReadStats | None = None,
 ) -> Iterator[dict]:
     """Yield each record in file order. Never raises.
+
+    *path* may be a file open for reading text, for a caller that opened it by
+    descriptor. It is read from where it is and left open. `outbound.transcript`
+    is one, and reads the lines of the `claude` CLI with it too.
 
     *stats* is how the counts get out of a generator: the caller owns the object
     and reads it once the iterator is exhausted. The alternative — returning a
@@ -200,11 +206,12 @@ def read_records(
     dropping it and surfacing it.
     """
     st = stats if stats is not None else ReadStats()
-    if _as_path(path) is None:
+    given = isinstance(path, io.TextIOBase)
+    if not given and _as_path(path) is None:
         st.unreadable = f"TypeError: not a path: {type(path).__name__}"
         return
     try:
-        handle = open(path, encoding="utf-8", errors="replace")
+        handle = path if given else open(path, encoding="utf-8", errors="replace")
     except (OSError, ValueError) as exc:
         # `ValueError` and not only `OSError`: a path carrying a NUL byte raises
         # `ValueError: embedded null byte` out of `open`, `stat` and `scandir`
@@ -216,7 +223,7 @@ def read_records(
         st.unreadable = f"{type(exc).__name__}: {exc}"
         return
     try:
-        with handle:
+        with nullcontext(handle) if given else handle:
             for number, raw in enumerate(handle, start=1):
                 st.lines = number
                 if not raw.endswith("\n"):

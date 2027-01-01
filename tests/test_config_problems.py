@@ -102,6 +102,7 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "web.auth_session_max_days": 0,
     "web.auth_enrol_ttl_hours": 0,
     "web.auth_reset_ttl_hours": 0,
+    "traffic.review_every_days": 0,
     "scheduler.talk_poll_wait": -1.0,
     "scheduler.talk_poll_full_sweep_interval": -1,
     "talk.signaling.room_sync_interval": 0,

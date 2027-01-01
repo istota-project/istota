@@ -1192,6 +1192,18 @@ class TestTheLeanConfig:
             assert config.users["testuser"], profile.name
             assert (directory / "admins").read_text().split() == ["testuser"]
 
+    def test_the_claude_code_profile_points_the_cli_at_the_scripted_endpoint(self):
+        """With the daemon's own default the CLI would call the real API."""
+        service = _FakeService("model", {"brain": {"kind": "native"}})
+        service.anthropic_container_url = "http://host.docker.internal:4321"
+
+        document = compose_support.lean_config(profiles.CLAUDE_CODE, {"model": service})
+        native = compose_support.lean_config(profiles.BASE, {"model": service})
+
+        assert document["brain"]["kind"] == "claude_code"
+        assert document["providers"]["anthropic"]["base_url"] == "http://host.docker.internal:4321"
+        assert "anthropic" not in native.get("providers", {})
+
     def test_each_write_mints_its_own_session_key(self):
         one = compose_support.lean_config(profiles.BASE, {})
         two = compose_support.lean_config(profiles.BASE, {})

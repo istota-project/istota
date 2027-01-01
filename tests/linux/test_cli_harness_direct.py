@@ -53,11 +53,13 @@ from istota.executor import (
     ensure_task_control_dir,
     ensure_task_harness_dir,
 )
+from istota.sandbox.network_proxy import write_bridge_script
 from istota.sandbox.skill_proxy import SkillProxy
 
 from .test_sandbox_real import _unavailable
 
-pytestmark = pytest.mark.linux
+# As shipped, with the CLI in its network namespace.
+pytestmark = [pytest.mark.linux, pytest.mark.usefixtures("cli_namespace")]
 
 FAKE_CLI = Path(__file__).resolve().parent.parent / "support" / "fake_claude_cli.py"
 WORKSPACE_SENTINEL = "harness-workspace-sentinel"
@@ -119,6 +121,7 @@ def probe(sentinel: str, canary: str, sock: Path, sentinel_path: Path, python: s
         'if [ -d "{harness_dir}/.." ]; then echo ROOT=PRESENT; else echo ROOT=MISSING; fi',
         f'echo "PROXY=$({python} -c "{connect}" {sock} {PROXY_SECRET} 2>&1 | tail -1)"',
         f'if [ -r {sentinel_path} ]; then echo "WS=$(cat {sentinel_path})"; else echo WS=MISSING; fi',
+        'echo "NET=$(readlink /proc/self/ns/net)"',
         'echo "STDIN=$(readlink /proc/self/fd/0)"',
         'echo "SERVER_STDIN=$(readlink /proc/$PPID/fd/0)"',
         'echo "SERVER_STDOUT=$(readlink /proc/$PPID/fd/1)"',
@@ -172,7 +175,9 @@ def layout(tmp_path, make_config):
     )
 
 
-def _attempt(tmp_path, layout, monkeypatch, *, leaky: bool = False) -> tuple:
+def _attempt(
+    tmp_path, layout, monkeypatch, *, leaky: bool = False, own_network: bool = False,
+) -> tuple:
     user_temp = layout.temp_dir / "alice"
     task = db.Task(
         id=1, prompt="probe", user_id="alice", source_type="talk",
@@ -194,11 +199,18 @@ def _attempt(tmp_path, layout, monkeypatch, *, leaky: bool = False) -> tuple:
     )
     proxy.start()
 
+    net_sock = None
+    if own_network:
+        # A task's wrap. Nothing here asks the proxy, so the socket need not exist.
+        net_sock = sock_dir / "net.sock"
+        (user_temp / ".developer").mkdir()
+        write_bridge_script(user_temp / ".developer" / "net-bridge")
+
     wrapped: list[list[str]] = []
 
     def native_wrap(cmd):
         argv = build_bwrap_cmd(
-            cmd, layout, task, None, [], user_temp, proxy_sock=sock,
+            cmd, layout, task, None, [], user_temp, proxy_sock=sock, net_proxy_sock=net_sock,
             extra_ro_binds=[control_dir], profile=SandboxProfile.NATIVE,
         )
         assert argv[0] == "bwrap", "sandbox unavailable: every absence would pass for the wrong reason"
@@ -278,7 +290,8 @@ def _attempt(tmp_path, layout, monkeypatch, *, leaky: bool = False) -> tuple:
 
 
 def test_a_tool_call_reaches_neither_the_clis_credential_nor_its_files(tmp_path, layout, monkeypatch):
-    result, wrapped, pids, comms, control_dir = _attempt(tmp_path, layout, monkeypatch)
+    result, wrapped, pids, comms, control_dir = _attempt(
+        tmp_path, layout, monkeypatch, own_network=True)
 
     assert result.success, result.result_text
     assert len(wrapped) == 1
@@ -314,6 +327,9 @@ def test_a_tool_call_reaches_neither_the_clis_credential_nor_its_files(tmp_path,
     # proxy serves the tool server's tree, which `on_pid` authorized.
     assert inside["WS"] == WORKSPACE_SENTINEL, result.result_text
     assert inside["PROXY"] == "SERVED", result.result_text
+    # The daemon, the CLI and the tools are in three networks.
+    networks = {os.readlink("/proc/self/ns/net"), outside["NET"], inside["NET"]}
+    assert len(networks) == 3 and all(net.startswith("net:") for net in networks), networks
     # The MCP stream is not on the server's fds 0 and 1, so a Bash child
     # inherits /dev/null as its stdin rather than the CLI's pipe.
     assert inside["STDIN"] == "/dev/null", result.result_text
@@ -334,6 +350,10 @@ def test_a_launcher_that_leaks_the_clis_environment_is_seen(tmp_path, layout, mo
     # in the tool server's process, which `/proc` and `ps` show.
     assert int(inside["PROC"]) >= 1, result.result_text
     assert int(inside["PS"]) >= 1, result.result_text
+    # This wrap has no network namespace of its own, as the direct callers' has none:
+    # the tools are in the CLI's, and not in the daemon's.
+    outside = _section(result.result_text, "HOST:", "INSIDE:")
+    assert inside["NET"] == outside["NET"] != os.readlink("/proc/self/ns/net")
 
 
 def test_doctors_probe_runs_through_a_control_dir_on_the_sandboxs_tmp(tmp_path, layout, monkeypatch):

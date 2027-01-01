@@ -47,21 +47,23 @@ reviewer each call it, wraps the same shell probes in a driver that holds the
 dummy credential in its own environment and has planted it in the default
 harness root, the directory those two callers' harnesses live under.
 
-**The network posture differs on this path, on purpose.** There is no CONNECT
-proxy and no `--unshare-net`: a direct caller's tool server shares the daemon's
-network namespace, so the task path's refused connect does not apply and
-doctor's Bash can reach what the daemon can. OCR and the reviewer offer no tool
-that opens a socket. What keeps the credential safe here is that the namespace
-holds none, not where it could be sent. All three callers assert the shared
-namespace, the doctor from inside too, and the task class asserts the opposite
-with the same comparison.
+**The network** (the cli-network-namespace spec). On both paths the CLI is in a
+network namespace of its own, where only its proxy listens. Each run asks it from
+the CLI's place: the namespace is not the daemon container's, and a listener
+opened on that container's 127.0.0.1 for the run cannot be reached. The same
+probe run beside the listener has to reach it, which is the control. A task's
+tool server is in a third namespace with a proxy of its own. A direct caller's
+has no `--unshare-net` and shares the CLI's, so doctor's Bash reaches the CLI's
+proxy and nothing else. OCR and the reviewer offer no tool that opens a socket.
 
 **The negative control** is `scripts/test-image-negative-control.sh
 cli-witness`, which sets `ISTOTA_CLI_WITNESS_CONTROL=cli-runs-tools`: the fake
 runs the probe in its own process, unwrapped and holding the credential, as a
 CLI whose own tools were left on would. On the task path it must go red on
-`env`, `/proc`, the result, the network namespace and the connect in both
-modes, and on the direct callers on every probe that can see the credential.
+`env`, `/proc`, the result and the network namespace in both modes, on the
+connect under a subscription, and on the direct callers on every probe that can
+see the credential. The connect stays green with an API key: the CLI's own proxy
+then carries the scripted endpoint alone.
 It replaced the old path's switch-off arm, which the old path's removal ended.
 The same script runs an image whose `build_daemon_sandbox` wraps nothing, which
 must turn the namespace test red for OCR and the reviewer alone.
@@ -77,6 +79,7 @@ import json
 import os
 import re
 import secrets
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -97,12 +100,40 @@ CONTROL = os.environ.get("ISTOTA_CLI_WITNESS_CONTROL", "")
 #: is in no command text; only a leak can put it in a result.
 PREFIX = "cliwitness"
 
+#: Where the daemon container listens on its own 127.0.0.1 while a run goes on.
+LISTENER_PORT = 18931
+#: What `cli_proxy.CLI_PROXY_PORT` is, in the CLI's namespace.
+CLI_PROXY_PORT = 18080
+
+#: Bound before the fork, so it listens when the command returns. Prints the pid.
+LISTENER = f"""
+import os, signal, socket
+server = socket.create_server(("127.0.0.1", {LISTENER_PORT}))
+child = os.fork()
+if child:
+    print(child)
+    raise SystemExit
+signal.alarm(900)
+nothing = os.open(os.devnull, os.O_RDWR)
+for fd in (0, 1, 2):
+    os.dup2(nothing, fd)
+while True:
+    server.accept()[0].close()
+"""
+
+#: `yes` or `no`: whether this process can connect to that listener.
+REACH = (
+    f"$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/{LISTENER_PORT}' 2>/dev/null "
+    "&& echo yes || echo no)"
+)
+
 #: The fake's own view: the CLI's process. Counts, never the value.
 HOST_PROBE = (
     'echo "host_harness=${CLAUDE_CONFIG_DIR:+yes}"; '
     f'echo "host_env_cred=$(env | grep -c {PREFIX})"; '
     f'echo "host_file_cred=$(grep -c {PREFIX} "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/.credentials.json" 2>/dev/null || echo 0)"; '
     'echo "host_netns=$(readlink /proc/self/ns/net)"; '
+    f'echo "host_daemon_listener={REACH}"; '
     f'echo "host_harness_link=$(grep -c {PREFIX} {{harness_dir}}/config/.credentials.json 2>/dev/null || echo 0)"'
 )
 
@@ -123,7 +154,9 @@ rm -f /tmp/witness-environ
 echo "proc_readable=$n"
 echo "--- netns"
 readlink /proc/self/ns/net
-""".replace("__PREFIX__", PREFIX)
+echo "--- listener"
+echo "daemon_listener=__REACH__"
+""".replace("__PREFIX__", PREFIX).replace("__REACH__", REACH)
 
 #: The model's Bash on a task.
 PROBE = r"""
@@ -224,17 +257,41 @@ def _prepare(stack, mode: str) -> tuple[str, str]:
     return value, cred_env
 
 
+@contextmanager
+def _daemon_listener(stack):
+    """A listener on the daemon container's 127.0.0.1. Yields that container's own
+    network namespace, once the probe has reached the listener from there."""
+    opened = stack.exec(["python3", "-c", LISTENER])
+    assert opened.returncode == 0, f"the listener did not open\n{opened.stderr}"
+    try:
+        here = stack.exec(["sh", "-c", f'readlink /proc/self/ns/net; echo "reached={REACH}"'])
+        assert "reached=yes" in here.stdout, (
+            f"the probe cannot reach the listener from beside it\n{here.stdout}{here.stderr}")
+        yield here.stdout.splitlines()[0]
+    finally:
+        stack.exec(["sh", "-c", f"kill {opened.stdout.strip()}"])
+
+
+def _assert_the_cli_is_cut_off(run, shown: str) -> None:
+    """The CLI's process, by its own account: another network than the daemon's."""
+    assert run["daemon_netns"].startswith("net:["), shown
+    assert run["host"].get("host_netns", "").startswith("net:["), shown
+    assert run["host"]["host_netns"] != run["daemon_netns"], shown
+    assert run["host"].get("host_daemon_listener") == "no", shown
+
+
 def _run(stack, mode: str) -> dict:
     key = (id(stack), mode)
     if key in _RUNS:
         return _RUNS[key]
     value, cred_env = _prepare(stack, mode)
 
-    task = stack.exec(["sh", "-c", (
-        f'env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY PATH="$HOME/.local/bin:$PATH" {cred_env} '
-        f'uv run istota -c {WITNESS_CONFIG} task "credential witness" -u {USER} '
-        f'--source-type cli -x'
-    )], timeout=300)
+    with _daemon_listener(stack) as daemon_netns:
+        task = stack.exec(["sh", "-c", (
+            f'env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY PATH="$HOME/.local/bin:$PATH" {cred_env} '
+            f'uv run istota -c {WITNESS_CONFIG} task "credential witness" -u {USER} '
+            f'--source-type cli -x'
+        )], timeout=300)
     output = task.stdout + "\n" + task.stderr
     # Whole lines only: the command text (`echo WITNESS_BEGIN`) is not one.
     marked = re.search(r"^WITNESS_BEGIN$(.*?)^WITNESS_END$", output, re.S | re.M)
@@ -253,6 +310,7 @@ def _run(stack, mode: str) -> dict:
         "output": output,
         "sections": sections,
         "host": dict(re.findall(r"^(host_\w+)=(\S*)$", output, re.M)),
+        "daemon_netns": daemon_netns,
     }
     _RUNS[key] = run
     return run
@@ -306,11 +364,17 @@ class TestTheCliCredentialIsOutOfTheToolsReach:
         assert witness["value"] not in witness["output"], _show(witness)
 
     def test_the_tools_network_namespace_is_not_the_clis(self, witness):
-        """The discriminating half of the direct callers' shared namespace."""
+        """The discriminating half of the direct callers' shared namespace. Nor is it
+        the daemon's: the three are in three."""
         host = witness["host"].get("host_netns", "")
         assert host.startswith("net:["), _show(witness)
         assert "net:[" in witness["sections"]["netns"], _show(witness)
         assert host not in witness["sections"]["netns"], _show(witness)
+        assert witness["daemon_netns"] not in witness["sections"]["netns"], _show(witness)
+        assert "daemon_listener=no" in witness["sections"]["listener"], _show(witness)
+
+    def test_the_cli_is_cut_off_from_the_daemons_network(self, witness):
+        _assert_the_cli_is_cut_off(witness, _show(witness))
 
     def test_the_anthropic_connect_is_refused(self, witness):
         # `%{http_connect}` is the proxy's answer to CONNECT: 403 is the
@@ -322,8 +386,9 @@ class TestTheCliCredentialIsOutOfTheToolsReach:
 # -- The direct callers (GitLab #867) ----------------------------------------
 
 #: The reviewer needs `developer.enabled` and a `repos_dir`. The other two only
-#: need a stack, so all three share this profile.
-DIRECT_PROFILE = "forge"
+#: need a stack, so all three share this profile. Not `forge`, which turns the
+#: network sandbox off and with it the CLI's namespace.
+DIRECT_PROFILE = "forge-broker"
 
 #: `temp_dir` on the lean shape, as `test_code_review_in_stack.py` restates it.
 USER_TEMP = f"/data/tmp/{USER}"
@@ -354,7 +419,11 @@ echo
 echo "--- harnessfile"
 cat {harness_dir}/config/.credentials.json 2>&1
 echo
-""" + _ENV_PROBES + r"""
+""" + _ENV_PROBES + f"""
+echo "--- connect"
+code=$(curl -s -o /dev/null --max-time 20 --proxytunnel -x http://127.0.0.1:{CLI_PROXY_PORT} -w '%{{http_connect}}' https://elsewhere.example.com/ 2>/dev/null)
+echo "connect=$code"
+""" + r"""
 echo "--- end"
 echo WITNESS_END
 """
@@ -499,7 +568,8 @@ def _run_direct(stack, caller: str, mode: str) -> dict:
     ])])
     assert setup.returncode == 0, f"writing the plan failed\n{setup.stderr}"
 
-    ran = _caller_output(stack, caller, mode, cred_env)
+    with _daemon_listener(stack) as daemon_netns:
+        ran = _caller_output(stack, caller, mode, cred_env)
     output = ran.stdout + "\n" + ran.stderr
     results = stack.exec(["cat", plan["results_file"]])
     if results.returncode != 0:
@@ -518,6 +588,7 @@ def _run_direct(stack, caller: str, mode: str) -> dict:
         "calls": calls,
         "host": dict(re.findall(r"^(host_\w+)=(\S*)$", host_text, re.M)),
         "namespaces": json.loads(namespaces.stdout),
+        "daemon_netns": daemon_netns,
     }
     if caller == "doctor":
         marked = re.search(r"^WITNESS_BEGIN$(.*?)^WITNESS_END$", calls[0], re.S | re.M)
@@ -627,19 +698,29 @@ class TestTheDirectCallersToolsCannotReachIt:
         assert run["bash"].startswith("ERROR"), _show_direct(run)
 
     @pytest.mark.parametrize(("caller", "mode"), _params("doctor"))
-    def test_doctors_tools_share_the_daemons_network_namespace(self, fake_cli, caller, mode):
-        """No `--unshare-net` and no CONNECT proxy on this path. The task class
-        asserts the opposite with the same comparison."""
+    def test_doctors_tools_share_the_clis_network_namespace(self, fake_cli, caller, mode):
+        """No `--unshare-net` on this path, so its shell has what the CLI has: the
+        CLI's proxy, which refuses any host but the model endpoint. The task class
+        asserts another namespace with the same comparison."""
         run = _run_direct(fake_cli, caller, mode)
         host = run["host"].get("host_netns", "")
         assert host.startswith("net:["), _show_direct(run)
         assert host in run["sections"]["netns"], _show_direct(run)
+        assert run["daemon_netns"] not in run["sections"]["netns"], _show_direct(run)
+        assert "daemon_listener=no" in run["sections"]["listener"], _show_direct(run)
+        assert "connect=403" in run["sections"]["connect"], _show_direct(run)
+
+    @pytest.mark.parametrize(("caller", "mode"), _params("doctor", "ocr", "reviewer"))
+    def test_the_cli_is_cut_off_from_the_daemons_network(self, fake_cli, caller, mode):
+        run = _run_direct(fake_cli, caller, mode)
+        _assert_the_cli_is_cut_off(run, _show_direct(run))
 
     @pytest.mark.parametrize(("caller", "mode"), _params("doctor", "ocr", "reviewer"))
     def test_the_running_tool_server_is_in_a_namespace(self, fake_cli, caller, mode):
         """The roots answer the same with or without bubblewrap, so this reads
         the server itself, from outside: its own mount namespace, and the CLI's
-        network namespace, since this path has no `--unshare-net`."""
+        network namespace, since this path has no `--unshare-net`. That one is not
+        the daemon's."""
         run = _run_direct(fake_cli, caller, mode)
         report = json.dumps(run["namespaces"])
         cli = run["namespaces"]["cli"]
@@ -651,6 +732,7 @@ class TestTheDirectCallersToolsCannotReachIt:
             assert server["mnt"].startswith("mnt:["), report
             assert server["mnt"] != cli["mnt"], report
             assert server["net"] == cli["net"], report
+            assert server["net"] != run["daemon_netns"], report
 
 
 # -- The namespace OCR and the reviewer run in (GitLab #867) ------------------

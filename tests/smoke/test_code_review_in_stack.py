@@ -33,9 +33,12 @@ because the run directory's name is random and a script is fixed before the
 run. On the native brain the tool server's working directory is `req.cwd`,
 which the CLI sets to the snapshot's `tree/`.
 
-Runs on the `forge` profile, not `base`: the CLI refuses before any model call
-without `developer.enabled` and a `repos_dir`, and `forge` is the profile that
-renders both. The gitlab stub is not used.
+Runs on the `forge-broker` profile, not `base`: the CLI refuses before any model
+call without `developer.enabled` and a `repos_dir`, which that profile renders.
+Not `forge`, which turns the network sandbox off: with it on, the real `claude`
+of the second class is in its network namespace and reaches the endpoint, which
+is plain http and outside the container, through its proxy. The gitlab stub is not
+used.
 """
 
 from __future__ import annotations
@@ -46,6 +49,8 @@ import pytest
 
 from testbed import profiles
 from testbed.services.model_endpoint import ERROR_PREFIX
+
+from ..support.stack_python import marked, run_python
 
 pytestmark = pytest.mark.smoke
 
@@ -182,7 +187,7 @@ def planted(stack):
     ])
 
 
-@pytest.mark.profile(profiles.FORGE.name)
+@pytest.mark.profile(profiles.FORGE_BROKER.name)
 class TestTheReviewerReadsOnlyItsSnapshot:
     @pytest.mark.script(SCRIPT)
     def test_the_tree_is_readable_and_nothing_else_is(self, planted):
@@ -347,7 +352,7 @@ def planted_with_temp(planted):
     ])
 
 
-@pytest.mark.profile(profiles.FORGE.name)
+@pytest.mark.profile(profiles.FORGE_BROKER.name)
 class TestTheClaudeReviewerIsConfinedByItsNamespace:
     """The reviewer's `claude` process on the tool harness.
 
@@ -413,6 +418,16 @@ class TestTheClaudeReviewerIsConfinedByItsNamespace:
         assert answer["reviewer"]["tools"] is True, answer
         assert [f["claim"] for f in answer["findings"]] == [FINDING_CLAIM], answer
 
+        # That run was in a namespace: an unheld CLI reaches the endpoint as well.
+        wanted = run_python(stack, "daemon", f"""
+            from pathlib import Path
+            from istota.config import load_config
+            from istota.sandbox import cli_proxy
+            config = load_config(Path({CLAUDE_CONFIG!r}))
+            print("NAMESPACE", cli_proxy.namespace_wanted(config.brain.claude_code))
+        """)
+        assert marked(wanted, "NAMESPACE") == "True", wanted
+
     def test_the_planted_files_are_there_to_be_refused(self, planted_with_temp):
         result = planted_with_temp.exec(["cat", WORKSPACE_FILE, DB_FILE, TEMP_FILE])
 
@@ -457,7 +472,7 @@ env ISTOTA_USER_ID=testuser DEVELOPER_REPOS_DIR=/data/repos/testuser \\
 """
 
 
-@pytest.mark.profile(profiles.FORGE.name)
+@pytest.mark.profile(profiles.FORGE_BROKER.name)
 class TestTheEnginesGitSeesOnlyTheRoot:
     """`tests/test_host_path_races_linux.py` holds this as root in the Linux
     runner; here it runs as the daemon's uid under the shipped seccomp profile.

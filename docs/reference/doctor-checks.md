@@ -64,6 +64,7 @@ A `skip` is not a pass. Some of the forge checks skip when no user has connected
 |---|---|
 | `security.skill_proxy` | The `istota-skill` entry point the proxy runs resolves on the daemon's PATH, and, as `security.skill_proxy.forge_posture`, where the token of a user's Git account sits while the proxy is off |
 | `security.sandbox_effective` | The sandbox the config asks for is in force |
+| `security.cli_network` | Whether the `claude` program runs in a [network namespace of its own](sandbox.md#the-claude-programs-connections), from which it reaches its proxy and nothing else. Starts a small program in its place that tries a listener of the daemon's and a host that is not allowed, and fails if either answers. Without a namespace only the program's proxy settings hold it. That is a skip, with the reason, on a system other than Linux, and with `sandbox_enabled` or `enabled` in `[security.network]` off, and a warning when bubblewrap cannot make one. `security.cli_network.proxy` warns when the configured proxy is a SOCKS one, which the program does not support. Skips where no brain runs the program |
 | `security.task_cgroups` | Each task gets a cgroup of its own with its memory, process and CPU limits written |
 | `security.linked_resource_binds` | This bubblewrap can bind from a file descriptor, which linked folders need |
 | `security.sandbox_credentials` | What `skill_proxy_enabled = false` exposes while the sandbox is on |

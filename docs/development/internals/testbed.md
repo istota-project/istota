@@ -45,6 +45,7 @@ A test names one with `@pytest.mark.profile("forge")`. Without the marker it get
 | `mail` | lean | model, mail |
 | `signaling` | lean | model, signaling |
 | `browser` | lean | model, signaling, with the shipped browser, web and nginx |
+| `claude-code` | lean | model, with web and nginx, and the daemon on the `claude_code` brain with the image's own `claude` |
 | `public-job` | lean | model, with `browser.enabled` set and no browser container |
 | `plugins` | lean | model, with the plugins overlay and a plugin tree built before the start |
 | `email` | lean | model, mail, ntfy, with `confirm_sender_match = "verify"` |

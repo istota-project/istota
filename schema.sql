@@ -2492,7 +2492,8 @@ CREATE INDEX IF NOT EXISTS idx_task_traffic_seen ON task_traffic (last_seen);
 CREATE INDEX IF NOT EXISTS idx_task_traffic_dest ON task_traffic (user_id, destination);
 
 -- What the fixed rules found in those rows, and what an admin made of it. An open
--- one is kept whatever its age.
+-- one is kept whatever its age. One with a `closed_at` was closed as real, and
+-- happened again.
 CREATE TABLE IF NOT EXISTS traffic_findings (
     id INTEGER PRIMARY KEY,
     rule TEXT NOT NULL,
@@ -2512,6 +2513,39 @@ CREATE TABLE IF NOT EXISTS traffic_findings (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_traffic_findings_live
     ON traffic_findings (rule, user_id, path, destination) WHERE state != 'expected';
 CREATE INDEX IF NOT EXISTS idx_traffic_findings_dest ON traffic_findings (user_id, destination);
+
+-- Copies of transcripts that a finding keeps, for as long as it keeps the task
+-- (`outbound/evidence.py`). The files are in `traffic-evidence/<user>/` beside the
+-- database, and no backup holds them.
+CREATE TABLE IF NOT EXISTS traffic_evidence (
+    id INTEGER PRIMARY KEY,
+    task_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    format TEXT NOT NULL,              -- native | claude_code
+    source TEXT NOT NULL,              -- the name of the file it was copied from
+    file TEXT NOT NULL,                -- its name under traffic-evidence/<user>/
+    bytes INTEGER NOT NULL,
+    left_out INTEGER NOT NULL DEFAULT 0, -- bytes cut from the middle
+    created_at TEXT NOT NULL,          -- ISO-Z
+    UNIQUE (task_id, source)
+);
+
+-- The scheduled reviews of those rows (`outbound/review.py`). A row is written as failed
+-- before the model is asked, so one that died is not run again at once. No user and no
+-- destination, except in what the model wrote about a finding.
+CREATE TABLE IF NOT EXISTS traffic_reviews (
+    id INTEGER PRIMARY KEY,
+    state TEXT NOT NULL,               -- done | failed
+    failure TEXT,                      -- call_failed | unreadable, NULL when it did not end
+    period_from TEXT NOT NULL,         -- ISO-Z, as the other two
+    period_to TEXT NOT NULL,
+    figures TEXT NOT NULL,             -- JSON, computed by code
+    comments TEXT NOT NULL DEFAULT '[]', -- JSON: [{"finding_id", "text"}]
+    dropped INTEGER NOT NULL DEFAULT 0, -- entries of the answer that did not count
+    model TEXT,                        -- NULL when none was asked
+    created_at TEXT NOT NULL
+);
 
 -- The notification inbox: what is currently waiting on a user.
 --

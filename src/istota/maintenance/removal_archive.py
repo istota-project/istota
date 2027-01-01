@@ -23,7 +23,7 @@ not mount: the browser API moves it to `removed/<archive name>/profile` there.
 
 Derived data is deleted rather than archived: the memory search index is
 rebuilt from what the archive holds, and the task temp directories hold copies
-and working files. A relic's HTML file is deleted too, since its source is in `files/`
+and working files. So are the transcripts that traffic findings kept. A relic's HTML file is deleted too, since its source is in `files/`
 and its row, saved data included, in `rows.db`. Held outbound mail is discarded before it is archived. The user's private SMS, WhatsApp and email rooms, and the web
 rooms nobody else was ever in (#1373), are archived and then deleted; for the
 private ones that leaves their derived alias a tombstone.
@@ -1080,6 +1080,18 @@ def _delete_temp_dirs(config: "Config", archive: Archive, user_id: str,
         report.deleted.append(f"temp files: {path}")
 
 
+def _delete_kept_transcripts(config: "Config", user_id: str, report: RemovalReport) -> None:
+    """Delete the copies that traffic findings kept. `delete_profile` took their rows."""
+    from istota.outbound import evidence
+
+    try:
+        if evidence.delete_user(config, user_id):
+            report.deleted.append("transcripts kept for traffic findings")
+    except OSError as exc:
+        report.problems.append(
+            f"transcripts kept for traffic findings were not deleted: {type(exc).__name__}")
+
+
 def _archive_module_databases(config: "Config", archive: Archive, user_id: str,
                               report: RemovalReport) -> None:
     try:
@@ -1301,6 +1313,7 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     if not archive.path.exists():
         report.found = False
         return report
+    _delete_kept_transcripts(config, user_id, report)
     _note_shared_addresses(config, report)
     if not report.problems:
         mark_complete(archive)

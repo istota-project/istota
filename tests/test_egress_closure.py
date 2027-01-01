@@ -43,6 +43,7 @@ from istota.config import WebFetchConfig, load_config
 from istota.executor import (
     _build_network_allowlist,
     _task_reach,
+    ensure_task_harness_dir,
     harness_web_fetch_policy,
     record_egress_refusals,
 )
@@ -54,6 +55,12 @@ from istota.outbound import rules
 from istota.rooms import egress
 from istota.sandbox import task_env
 from istota.sandbox.network_proxy import NetworkProxy
+from istota.session.session_log import (
+    SessionLogIdentity,
+    SessionLogPolicy,
+    SessionLogWriter,
+    resolve_session_log_dir,
+)
 from istota.session.tools import ToolEnv, make_web_fetch_tool
 from istota.session.tools import web_fetch as wf
 from istota.skills._loader import load_skill_index
@@ -182,19 +189,35 @@ def browser(config, monkeypatch):
 
 
 class _Stream:
-    """The calls and results of one task, as this brain reports them."""
+    """The calls and results of one task, as this brain reports them and as its
+    transcript holds them."""
 
-    def __init__(self, brain, observer):
+    def __init__(self, brain, observer, config, task):
         self.calls = 0
         self.native = observer if brain == "native" else None
         self.observe = make_tool_observer(observer)
+        if self.native:
+            self.log = SessionLogWriter(
+                resolve_session_log_dir(config.db_path), SessionLogIdentity(task.id, task.attempt_count + 1, USER),
+                SessionLogPolicy())
+            self.log.open()
+            self.transcript = self.log.path
+        else:
+            project = (ensure_task_harness_dir(config, USER, task.id)
+                       / f"h-{task.attempt_count + 1}-0a1b2c3d" / "config" / "projects" / "-work")
+            project.mkdir(parents=True, exist_ok=True)
+            self.transcript = project / "5e55.jsonl"
+
+    def _native(self, message):
+        _observe_message(self.native, message)
+        self.log.message(message)
 
     def step(self, name, args, act):
         """The model's call, what it does, and its result."""
         self.calls += 1
         call = f"c{self.calls}"
         if self.native:
-            _observe_message(self.native, AssistantMessage(
+            self._native(AssistantMessage(
                 content=[ToolCallContent(id=call, name=name, arguments=args)]))
         else:
             served = "istota_web" if name == "WebFetch" else "istota"
@@ -202,14 +225,17 @@ class _Stream:
                 "type": "tool_use", "id": call, "name": f"mcp__{served}__{name}", "input": args})
         text = act()
         if self.native:
-            _observe_message(self.native, ToolResultMessage(
+            self._native(ToolResultMessage(
                 tool_call_id=call, tool_name=name, content=[TextContent(text=text)]))
         else:
             self._line("user", {
                 "type": "tool_result", "tool_use_id": call, "content": [{"type": "text", "text": text}]})
 
     def _line(self, kind, block):
-        self.observe(json.dumps({"type": kind, "message": {"content": [block]}}))
+        line = json.dumps({"type": kind, "message": {"content": [block]}})
+        self.observe(line)
+        with self.transcript.open("a") as transcript:
+            transcript.write(line + "\n")
 
 
 def _reach(config, index, task):
@@ -634,7 +660,7 @@ class _Attempt:
 
     def __init__(self, brain, config, task, runtime, log, reach, tmp_path, capsys, wire, browser):
         self.task, self.checkpoint, self.proxy = task, runtime.checkpoint, runtime.proxy_ctx
-        self.stream = _Stream(brain, self.checkpoint)
+        self.stream = _Stream(brain, self.checkpoint, config, task)
         self._fetch = lambda url: _fetch(brain, config, reach, tmp_path, url, log, self.checkpoint)
         self._capsys, self._wire, self._browser = capsys, wire, browser
 

@@ -448,12 +448,12 @@ class TestNoAuthHostAndOrigin:
     @pytest.mark.parametrize("site", ["cross-site", "same-site"])
     async def test_a_cross_site_subresource_get_is_refused(self, app, monkeypatch, site):
         # Cooper's repro: an <img> on any page fires a GET whose cache miss
-        # calls the brain. `same-site` is what a page on another loopback
+        # asks the model. `same-site` is what a page on another loopback
         # port sends, since a site ignores the port.
-        from istota.health import explainer
+        from istota.health import explain_requests
 
         calls = []
-        monkeypatch.setattr(explainer, "_call_brain", lambda *a, **k: calls.append(a) or None)
+        monkeypatch.setattr(explain_requests, "ask", lambda *a, **k: calls.append(a) or None)
         async with self._client(app, "localhost:8766") as client:
             resp = await client.get(
                 "/istota/api/health/biomarkers/CO2/explainer?direction=high",

@@ -625,9 +625,16 @@ class TestTheRoutes:
         log.write_text("{}\n")
         kept_log = log_root / "alice" / f"2026-10-30T10-00-00-000Z_task-{kept_task}-1.jsonl"
         kept_log.write_text("{}\n")
+        copies = _keep_as_evidence(config, task_id, kept_task)
 
         resp = await client.delete(f"{API}/chat/rooms/{secret['id']}", headers=ORIGIN)
         assert resp.status_code == 200
+
+        # The finding stays and says no more than it did. What was said goes at once.
+        assert [path.exists() for path in copies] == [False, True]
+        with db.get_db(config.db_path) as conn:
+            assert [row[0] for row in conn.execute("SELECT task_id FROM traffic_evidence")] == [kept_task]
+            assert conn.execute("SELECT COUNT(*) FROM traffic_findings").fetchone()[0] == 2
 
         assert not channel.exists()
         assert not upload.exists()
@@ -640,6 +647,22 @@ class TestTheRoutes:
                 assert conn.execute(sql, (task_id,)).fetchone() is None, sql
             assert conn.execute("SELECT 1 FROM memory_chunks WHERE user_id = ?",
                                 (f"channel:{token}",)).fetchone() is None
+
+
+def _keep_as_evidence(config, *task_ids):
+    """A finding about each task, and the copy of its transcript."""
+    from istota.outbound import evidence, store
+    from istota.outbound.rules import Hit
+
+    with db.get_db(config.db_path) as conn:
+        for task_id in task_ids:
+            store.add_hit(
+                conn, "alice", task_id,
+                Hit("unasked_send", "web_fetch", f"{task_id}.example", {}), db.iso_utc_now())
+        tasks = [db.get_task(conn, task_id) for task_id in task_ids]
+    for task in tasks:
+        assert evidence.keep(config, task, attempt=None) == 1
+    return [evidence.root(config) / "alice" / f"task-{task_id}-1-1.jsonl" for task_id in task_ids]
 
 
 class TestDeleteReachesPastRetention:

@@ -237,7 +237,7 @@ class TestSleepCycleSkipsWhenDegraded:
         # (breaker now open) so the brain was hit exactly once.
         assert primary_brain_unavailable(cfg.brain)[0] is False
         assert len(alerts) == 1
-        assert "Sleep cycle paused" in alerts[0]
+        assert "paused" in alerts[0] and "'ch1'" in alerts[0]
         assert mock_make.return_value.execute.call_count == 1
 
     def test_success_does_not_open_breaker(self, tmp_path):

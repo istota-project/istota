@@ -87,6 +87,18 @@ def peer_has_closed(conn: socket.socket) -> bool:
         return True
 
 
+def receive_descriptors(conn: socket.socket, most: int, *, timeout: float) -> list[int]:
+    """The descriptors that came with the peer's next message, close-on-exec.
+
+    Ask for one more than is wanted, so that too many can be told from enough.
+    """
+    conn.settimeout(timeout)
+    _, fds, _, _ = socket.recv_fds(conn, 16, most, getattr(socket, "MSG_CMSG_CLOEXEC", 0))
+    for fd in fds:
+        os.set_inheritable(fd, False)
+    return fds
+
+
 class UnixSocketServer:
     """Listen on ``socket_path`` and run ``handler`` per connection, off-thread.
 
@@ -389,21 +401,26 @@ class LoopbackServer(UnixSocketServer):
 
     For a client that speaks only TCP. Nothing here says who may connect: there is
     no file mode, and the kernel names no peer.
+
+    A ``listener`` is served in place of a new one, and is this server's to close. It
+    can be from another network namespace, so once closed there is no second start.
     """
 
     def __init__(
         self, handler: Callable[[socket.socket], None], *, name: str,
         backlog: int = 64, label: str | None = None, logger: logging.Logger | None = None,
         max_connections: int | None = None, busy_reply: bytes = b"",
+        listener: socket.socket | None = None,
     ):
         super().__init__(
             Path("127.0.0.1"), handler, name=name, socket_mode=0, backlog=backlog,
             label=label, logger=logger, max_connections=max_connections, busy_reply=busy_reply,
         )
         self.port = 0
+        self._given = listener
 
     def _listen(self) -> socket.socket:
-        sock = socket.create_server(("127.0.0.1", 0), backlog=self.backlog)
+        sock = self._given or socket.create_server(("127.0.0.1", 0), backlog=self.backlog)
         self.port = sock.getsockname()[1]
         return sock
 

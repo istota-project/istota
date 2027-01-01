@@ -237,6 +237,7 @@ MODEL_FIELDS: dict[tuple[str, ...], ModelField] = {
     ("money", "statement_model"): ModelField("any", effort=False),
     ("scheduler", "confirmation_model"): ModelField("any", effort=False),
     ("security", "outbound", "url_classifier_model"): ModelField("any", effort=False),
+    ("traffic", "review_model"): ModelField("any", effort=True),
 }
 
 #: `model` / `*_model` string fields that are not edited with the picker.

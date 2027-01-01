@@ -542,7 +542,7 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
         return origins
 
     root = _decision_root(conn, task)
-    for text in [*_turn_texts(conn, root), *notes]:
+    for text in [*_own_texts(conn, root), *notes]:
         origins.user_said(text)
     for before, text in enumerate(_room_texts(conn, root)):
         origins.user_said(text, earlier=True, recent=before < PUBLIC_MESSAGES)
@@ -555,15 +555,27 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
     return origins
 
 
-def _turn_texts(conn: sqlite3.Connection, root: Task) -> Iterator[str]:
-    """What the user wrote for the turn ``root`` runs, `users_words` not yet applied."""
+def _own_texts(conn: sqlite3.Connection, root: Task) -> list[str]:
+    """What the turn itself was asked with."""
     if root.assignment_id is not None:
         from istota.assignments import charter
 
-        yield charter.render_current(conn, root.assignment_id)
-        return
-    yield _typed(root.prompt or "", root.source_type == "email", root.attachments)
-    yield root.command or ""
+        return [charter.render_current(conn, root.assignment_id)]
+    return [
+        _typed(root.prompt or "", root.source_type == "email", root.attachments),
+        root.command or ""]
+
+
+def asked_for(conn: sqlite3.Connection, config: Config, task: Task) -> str | None:
+    """The user's own words in the turn behind ``task``, without what they quoted. None
+    when somebody else wrote the turn. Raises what the reads raise."""
+    from istota.mail.support import own_addresses
+    from istota.rooms.scopes import _decision_root, turn_author
+
+    if turn_author(conn, task, own_addresses=own_addresses(config, task.user_id)) != "own":
+        return None
+    texts = _own_texts(conn, _decision_root(conn, task))
+    return "\n".join(users_words(text) for text in texts if text)
 
 
 def _room_texts(conn: sqlite3.Connection, root: Task) -> Iterator[str]:

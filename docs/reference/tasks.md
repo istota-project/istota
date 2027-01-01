@@ -20,7 +20,7 @@ A question that the bot asked in private about a shared room is not cancelled by
 
 In one conversation, a chat message waits while an earlier one is `locked`, `running` or `pending_confirmation`.
 
-Tasks that are `completed`, `failed` or `cancelled` are deleted after 7 days. The conversation itself stays.
+Tasks that are `completed`, `failed` or `cancelled` are deleted after 7 days. One behind a traffic finding [stays longer](sandbox.md#findings). The conversation itself stays.
 
 ## Retries
 

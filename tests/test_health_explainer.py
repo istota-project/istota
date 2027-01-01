@@ -11,6 +11,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from istota import db
+from istota.config import Config
 from istota.health import db as health_db
 from istota.health import explainer as health_explainer
 from istota.health._migrate import ensure_initialised
@@ -22,6 +24,8 @@ from istota.health.routes import (
 )
 from istota.health.workspace import synthesize_health_context
 from istota.lib.rate_limit import SlidingWindow
+from istota.health import explain_requests
+from tests.support.web_requests import answer_at_once
 
 
 _GOOD_JSON = (
@@ -55,8 +59,18 @@ def ctx(tmp_path):
 
 
 @pytest.fixture
-def client(ctx: HealthContext) -> TestClient:
+def config(tmp_path, monkeypatch) -> Config:
+    """With a daemon that answers each request as it is left."""
+    path = tmp_path / "istota.db"
+    db.init_db(path)
+    answer_at_once(monkeypatch, explain_requests.LANE)
+    return Config(db_path=path, temp_dir=tmp_path / "tmp")
+
+
+@pytest.fixture
+def client(ctx: HealthContext, config) -> TestClient:
     app = FastAPI()
+    app.state.istota_config = config
     app.include_router(router, prefix="/istota/api/health")
     app.dependency_overrides[require_auth] = lambda: {"username": "alice"}
     app.dependency_overrides[get_user_context] = lambda: ctx
@@ -112,13 +126,13 @@ class TestParseResponse:
 
 
 class TestGetOrGenerate:
-    def test_generates_and_caches(self, ctx):
+    def test_generates_and_caches(self, ctx, config):
         with patch.object(health_explainer, "_call_brain", return_value=_GOOD_JSON):
             first = health_explainer.get_or_generate(
                 ctx,
                 name="CO2", display_name="CO2 (Bicarbonate)",
                 direction="high", unit="mmol/L", ref_low=22, ref_high=29,
-                category="CMP", config=object(),
+                category="CMP", config=config,
             )
         assert first["source"] == "generated"
         assert first["summary"].startswith("Elevated CO2")
@@ -133,18 +147,18 @@ class TestGetOrGenerate:
                 ctx,
                 name="CO2", display_name="CO2 (Bicarbonate)",
                 direction="high", unit="mmol/L", ref_low=22, ref_high=29,
-                category="CMP", config=object(),
+                category="CMP", config=config,
             )
         assert second["source"] == "cache"
         assert second["summary"] == first["summary"]
 
-    def test_fallback_when_brain_missing(self, ctx):
+    def test_fallback_when_brain_missing(self, ctx, config):
         with patch.object(health_explainer, "_call_brain", return_value=None):
             out = health_explainer.get_or_generate(
                 ctx,
                 name="CO2", display_name="CO2 (Bicarbonate)",
                 direction="high", unit="mmol/L", ref_low=22, ref_high=29,
-                config=object(),
+                config=config,
             )
         assert out["source"] == "fallback"
         assert out["summary"]
@@ -156,11 +170,11 @@ class TestGetOrGenerate:
                 ctx,
                 name="CO2", display_name="CO2 (Bicarbonate)",
                 direction="high", unit="mmol/L", ref_low=22, ref_high=29,
-                config=object(),
+                config=config,
             )
         assert again["source"] == "fallback"
 
-    def test_fallback_on_unusable_brain_output(self, ctx):
+    def test_fallback_on_unusable_brain_output(self, ctx, config):
         with patch.object(
             health_explainer, "_call_brain",
             return_value='{"summary": "ok"}',  # missing causes + mitigations
@@ -169,7 +183,7 @@ class TestGetOrGenerate:
                 ctx,
                 name="LDL", display_name="LDL Cholesterol",
                 direction="high", unit="mg/dL", ref_low=None, ref_high=100,
-                config=object(),
+                config=config,
             )
         assert out["source"] == "fallback"
 
@@ -181,10 +195,10 @@ class TestGetOrGenerate:
             )
 
 
-def _explain(ctx, *, name="CO2", direction="high"):
+def _explain(ctx, config, *, name="CO2", direction="high"):
     return health_explainer.get_or_generate(
         ctx, name=name, display_name=name, direction=direction,
-        unit="mmol/L", ref_low=22, ref_high=29, config=object(),
+        unit="mmol/L", ref_low=22, ref_high=29, config=config,
     )
 
 
@@ -192,37 +206,37 @@ class TestHoldOffAfterFailure:
     """ISSUE-1433: every visit after a failed answer started another run."""
 
     @pytest.mark.parametrize("bad", [None, "not json", '{"summary": "ok"}'])
-    def test_a_failure_is_not_retried_until_the_hold_ends(self, ctx, bad):
+    def test_a_failure_is_not_retried_until_the_hold_ends(self, ctx, config, bad):
         now = 1000.0
         with (
             patch.object(health_explainer, "monotonic", side_effect=lambda: now),
             patch.object(health_explainer, "_call_brain", return_value=bad) as brain,
         ):
-            assert _explain(ctx)["source"] == "fallback"
-            assert _explain(ctx)["source"] == "fallback"
+            assert _explain(ctx, config)["source"] == "fallback"
+            assert _explain(ctx, config)["source"] == "fallback"
             assert brain.call_count == 1
 
             now += health_explainer.RETRY_AFTER_SECONDS + 1
             brain.return_value = _GOOD_JSON
-            assert _explain(ctx)["source"] == "generated"
+            assert _explain(ctx, config)["source"] == "generated"
             assert brain.call_count == 2
-            assert _explain(ctx)["source"] == "cache"
+            assert _explain(ctx, config)["source"] == "cache"
 
-    def test_the_hold_is_per_user_marker_and_direction(self, ctx, tmp_path):
+    def test_the_hold_is_per_user_marker_and_direction(self, ctx, config, tmp_path):
         other = synthesize_health_context("bob", tmp_path / "other")
         ensure_initialised(other)
         with patch.object(health_explainer, "_call_brain", return_value=None) as brain:
-            _explain(ctx)
-            _explain(ctx, direction="low")
-            _explain(ctx, name="LDL")
-            _explain(other)
+            _explain(ctx, config)
+            _explain(ctx, config, direction="low")
+            _explain(ctx, config, name="LDL")
+            _explain(other, config)
         assert brain.call_count == 4
 
     @pytest.mark.parametrize("answer,sources", [
         (_GOOD_JSON, ["cache", "generated"]),
         (None, ["fallback", "fallback"]),
     ])
-    def test_two_requests_at_once_start_one_run(self, ctx, answer, sources):
+    def test_two_requests_at_once_start_one_run(self, ctx, config, answer, sources):
         started, release = threading.Event(), threading.Event()
         second_run = threading.Event()
         calls = []
@@ -239,9 +253,9 @@ class TestHoldOffAfterFailure:
             patch.object(health_explainer, "_call_brain", side_effect=slow),
             ThreadPoolExecutor(2) as pool,
         ):
-            first = pool.submit(_explain, ctx)
+            first = pool.submit(_explain, ctx, config)
             assert started.wait(10)
-            second = pool.submit(_explain, ctx)
+            second = pool.submit(_explain, ctx, config)
             second_run.wait(0.3)
             release.set()
             got = sorted([first.result(10)["source"], second.result(10)["source"]])

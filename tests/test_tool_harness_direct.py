@@ -9,16 +9,21 @@ so the launcher execs the tool server directly, as on a developer machine.
 The CLI is played by `_RELAY_CLI`, a small script that spawns the launcher
 from `mcp_config.json` with stdio pipes, as the pinned CLI does, and relays
 MCP lines between its own stdio and the server's. The test speaks MCP to it;
-it is the CLI root `set_cli_root` names, and the launcher is its child.
+it is the CLI root `set_cli_root` names, and the launcher is its child. It can
+speak to `istota_web` instead, whose command is the relay: the WebFetch server
+itself is a child of this process, as it is the daemon's.
 """
 
 import json
 import os
 import queue
+import shlex
 import signal
+import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -44,7 +49,11 @@ _SIX = ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
 
 _RELAY_CLI = r"""
 import json, subprocess, sys, threading
-server = json.load(open(sys.argv[1]))["mcpServers"]["istota"]
+servers = json.load(open(sys.argv[1]))["mcpServers"]
+server = servers[sys.argv[2]]
+beside = [subprocess.Popen([servers[name]["command"], *servers[name]["args"]],
+                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+          for name in sys.argv[3:]]
 proc = subprocess.Popen([server["command"], *server["args"]],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 def up():
@@ -68,6 +77,9 @@ try:
     proc.stdin.close()
 except OSError:
     pass
+for other in beside:
+    other.stdin.close()
+    other.wait()
 proc.wait()
 """
 
@@ -136,11 +148,12 @@ def _arg_after(args: list[str], flag: str) -> str:
 
 
 class _Cli:
-    """The relay CLI: spawns the launcher from the harness's MCP config."""
+    """The relay CLI: spawns the launcher from the harness's MCP config, or
+    another server of it, with the ones in ``beside`` started too."""
 
-    def __init__(self, handle):
+    def __init__(self, handle, server=HARNESS_MCP_SERVER, beside=()):
         self.proc = subprocess.Popen(
-            [sys.executable, "-c", _RELAY_CLI, str(handle.mcp_config_path)],
+            [sys.executable, "-c", _RELAY_CLI, str(handle.mcp_config_path), server, *beside],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             cwd=str(handle.cwd),
             env={**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": "the-cli-credential"},
@@ -196,8 +209,8 @@ def clis():
         cli.kill()
 
 
-def _start_cli(handle, clis) -> _Cli:
-    cli = _Cli(handle)
+def _start_cli(handle, clis, *servers) -> _Cli:
+    cli = _Cli(handle, *servers)
     clis.append(cli)
     set_cli_root(handle, cli.pid)
     return cli
@@ -314,8 +327,9 @@ def _web_entry(handle) -> dict:
 
 
 def test_webfetch_is_a_second_server_outside_the_sandbox(tmp_path, rec):
-    """The tool server offers the six; WebFetch is `istota_web`, spawned by the
-    CLI unwrapped, with its policy and URL corpus in a 0600 file."""
+    """The tool server offers the six; WebFetch is `istota_web`, which the
+    harness runs itself. The CLI gets a relay to it, and the policy and URL
+    corpus are in a 0600 file the CLI is not told of."""
     wrapped = []
 
     def wrap(cmd):
@@ -339,10 +353,13 @@ def test_webfetch_is_a_second_server_outside_the_sandbox(tmp_path, rec):
         assert entry["type"] == "stdio"
         assert entry["command"] == sys.executable
         assert entry["env"] == {}
-        assert entry["args"][:4] == ["-I", "-m", "istota.brain._web_fetch_mcp", "--config"]
-        assert len(entry["args"]) == 5
-        config = Path(entry["args"][4])
-        assert config.parent == harness_dir
+        assert entry["args"][:3] == ["-I", "-m", "istota.sandbox.stdio_relay"]
+        assert len(entry["args"]) == 4
+        sock = Path(entry["args"][3])
+        assert sock.parent == Path(tempfile.gettempdir())
+        assert stat.S_ISSOCK(sock.lstat().st_mode)
+        assert stat.S_IMODE(sock.lstat().st_mode) == 0o600
+        config = harness_dir / "web-fetch.json"
         assert stat.S_IMODE(config.lstat().st_mode) == 0o600
         # Only the tool server is wrapped.
         assert len(wrapped) == 1 and "istota.sandbox.tool_server" in " ".join(wrapped[0])
@@ -355,7 +372,7 @@ def test_webfetch_is_a_second_server_outside_the_sandbox(tmp_path, rec):
         assert stat.S_ISFIFO(gate.lstat().st_mode)
         assert stat.S_IMODE(gate.lstat().st_mode) == 0o600
         assert "not-for-the-tool-server" not in config.read_text()
-        files = [config, gate]
+        files = [config, gate, sock]
     for path in files:
         assert not os.path.lexists(path), path
 
@@ -369,50 +386,144 @@ def _gate_has_reader(path: str) -> bool:
     return True
 
 
-def test_the_web_server_waits_for_release_and_reports_no_pid(tmp_path, rec, clis):
+class _Spawns:
+    """Every process the harness starts, started for real."""
+
+    def __init__(self, monkeypatch):
+        self.found: list[tuple[subprocess.Popen, dict]] = []
+        real = subprocess.Popen
+
+        def spawn(argv, **kwargs):
+            proc = real(argv, **kwargs)
+            self.found.append((proc, kwargs))
+            return proc
+
+        monkeypatch.setattr(harness_mod.subprocess, "Popen", spawn)
+
+    def web(self) -> list[subprocess.Popen]:
+        return [proc for proc, _ in self.found if "istota.brain._web_fetch_mcp" in proc.args]
+
+
+@pytest.fixture
+def spawns(monkeypatch):
+    return _Spawns(monkeypatch)
+
+
+def _web_req(tmp_path, tools=("Read", "WebFetch"), **kw):
     policy = WebFetchPolicy(block_hosts=("blocked.example",))
-    req = _req(tmp_path, tools=["Read", "WebFetch"], web_fetch=policy)
-    with _harness(req, rec) as handle:
-        # The tool server reports, as it must before calls are released; the
-        # web server is spawned by hand here and never does.
-        _start_cli(handle, clis).handshake()
+    return _req(tmp_path, tools=list(tools), web_fetch=policy, **kw)
+
+
+_BLOCKED = {"name": "WebFetch", "arguments": {"url": "https://blocked.example/"}}
+
+
+def test_the_web_server_is_the_daemons_child_and_waits_for_release(tmp_path, rec, clis, spawns):
+    with _harness(_web_req(tmp_path), rec) as handle:
+        cli = _start_cli(handle, clis, WEB_FETCH_MCP_SERVER, [HARNESS_MCP_SERVER])
+        assert [tool["name"] for tool in cli.handshake()] == ["WebFetch"]
+        (web,) = spawns.web()
+        kwargs = dict(spawns.found)[web]
+        assert parent_pid(web.pid) == os.getpid()
+        assert os.getpgid(web.pid) == web.pid
+        assert kwargs["env"] == {} and kwargs["cwd"] == "/"
         server_pid = rec.wait_for_pid()
-        entry = _web_entry(handle)
-        proc = subprocess.Popen(
-            [entry["command"], *entry["args"]],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            env={**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": "the-cli-credential"},
-        )
-        lines: queue.Queue = queue.Queue()
 
-        def pump():
-            for line in proc.stdout:
-                lines.put(json.loads(line))
+        cli.send("tools/call", _BLOCKED)
+        with pytest.raises(queue.Empty):
+            cli.reply(timeout=0.6)
+        gate = json.loads((handle.mcp_config_path.parent / "web-fetch.json").read_text())["gate"]
+        assert _wait(lambda: _gate_has_reader(gate))
+        release_calls(handle)
+        assert "host blocked.example is blocked" in cli.reply()["result"]["content"][0]["text"]
 
-        threading.Thread(target=pump, daemon=True).start()
-
-        def send(request_id, method, params=None):
-            message = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}
-            proc.stdin.write(json.dumps(message).encode() + b"\n")
-            proc.stdin.flush()
-
-        try:
-            send(0, "initialize", {"protocolVersion": "2025-11-25"})
-            assert "result" in lines.get(timeout=_TIMEOUT)
-            send(1, "tools/call", {"name": "WebFetch", "arguments": {"url": "https://blocked.example/"}})
-            with pytest.raises(queue.Empty):
-                lines.get(timeout=0.6)
-            gate = json.loads(Path(entry["args"][4]).read_text())["gate"]
-            assert _wait(lambda: _gate_has_reader(gate))
-            release_calls(handle)
-            reply = lines.get(timeout=_TIMEOUT)
-            text = "".join(block["text"] for block in reply["result"]["content"])
-            assert "host blocked.example is blocked" in text
-        finally:
-            proc.kill()
-            proc.wait(timeout=_TIMEOUT)
-        assert rec.pids == [server_pid]
+        assert cli.end() == 0
+        assert web.wait(timeout=_TIMEOUT) == 0
+    assert rec.pids == [server_pid, 0]
     assert not rec.failed.is_set()
+
+
+def test_a_second_connection_of_one_cli_is_refused_and_the_first_goes_on(
+    tmp_path, rec, clis, spawns, caplog,
+):
+    with _harness(_web_req(tmp_path), rec) as handle:
+        cli = _start_cli(handle, clis, WEB_FETCH_MCP_SERVER)
+        cli.handshake()
+        cli.proc.stdin.write(b"RESPAWN\n")
+        cli.proc.stdin.flush()
+        assert _wait(lambda: "a second connection under one CLI" in caplog.text)
+        assert cli.request("ping")["result"] == {}
+        assert len(spawns.web()) == 1
+        assert handle.failure is None
+        cli.end()
+    assert not rec.failed.is_set()
+
+
+def _hand_over(handle, count: int = 3) -> bytes:
+    """Play the relay from this process; what the harness answers, or b""."""
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(_TIMEOUT)
+        sock.connect(_web_entry(handle)["args"][3])
+        null = os.open(os.devnull, os.O_RDWR)
+        try:
+            socket.send_fds(sock, [b"F"], [null] * count)
+            return sock.recv(1)
+        except ConnectionError:
+            return b""
+        finally:
+            os.close(null)
+
+
+def test_a_connection_from_outside_the_cli_is_refused(tmp_path, rec, stranger, spawns, caplog):
+    with _harness(_web_req(tmp_path), rec) as handle:
+        set_cli_root(handle, stranger.pid)
+        assert _hand_over(handle) == b""
+        assert "from outside the CLI" in caplog.text
+        assert handle.failure is None
+    assert spawns.web() == []
+
+
+def test_a_connection_with_no_cli_registered_is_refused(tmp_path, rec, spawns, caplog, monkeypatch):
+    monkeypatch.setattr(harness_mod, "_ROOT_GRACE_SECONDS", 0.1)
+    with _harness(_web_req(tmp_path), rec) as handle:
+        assert _hand_over(handle) == b""
+        assert "before the CLI was registered" in caplog.text
+    assert spawns.web() == []
+
+
+@pytest.mark.parametrize("count", [1, 2, 4])
+def test_anything_but_three_descriptors_is_refused(tmp_path, rec, spawns, caplog, count):
+    with _harness(_web_req(tmp_path), rec) as handle:
+        set_cli_root(handle, os.getpid())
+        assert _hand_over(handle, count) == b""
+        assert "it did not hand over its stdio" in caplog.text
+    assert spawns.web() == []
+
+
+def test_a_command_of_the_tool_server_is_refused(tmp_path, rec, clis, spawns, caplog):
+    """Without a sandbox the model's Bash sees the socket, and descends from the CLI."""
+    with _harness(_web_req(tmp_path, tools=("Bash", "WebFetch")), rec) as handle:
+        cli = _start_cli(handle, clis)
+        cli.handshake()
+        release_calls(handle)
+        entry = _web_entry(handle)
+        command = shlex.join([entry["command"], *entry["args"]]) + " </dev/null; echo ended=$?"
+        reply = cli.request("tools/call", {"name": "Bash", "arguments": {"command": command}})
+        assert "ended=0" in reply["result"]["content"][0]["text"]
+        assert "from the tool server" in caplog.text
+        cli.end()
+    assert spawns.web() == []
+
+
+def test_a_web_server_that_cannot_start_ends_the_relay(tmp_path, rec, clis, caplog, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise OSError("no processes left")
+
+    with _harness(_web_req(tmp_path), rec) as handle:
+        cli = _start_cli(handle, clis, WEB_FETCH_MCP_SERVER)
+        monkeypatch.setattr(harness_mod.subprocess, "Popen", refuse)
+        # The fake waits for the relay, which only the harness can end.
+        cli.end()
+        assert "no processes left" in caplog.text
 
 
 # ---- The happy path ---------------------------------------------------------
@@ -617,6 +728,32 @@ def test_close_kills_a_live_server_removes_the_files_and_reports_the_reap_once(
     for path in files:
         assert not os.path.lexists(path), path
     assert rec.pids == [server_pid, 0]
+    assert not rec.failed.is_set()
+
+
+def test_close_ends_a_web_server_whose_cli_lives_on(tmp_path, rec, clis, spawns, monkeypatch):
+    monkeypatch.setattr(harness_mod, "_EXIT_GRACE_SECONDS", 0.1)
+    with _harness(_web_req(tmp_path), rec) as handle:
+        cli = _start_cli(handle, clis, WEB_FETCH_MCP_SERVER)
+        cli.handshake()
+        sock = Path(_web_entry(handle)["args"][3])
+        (web,) = spawns.web()
+    assert web.returncode == -signal.SIGKILL
+    assert start_time(web.pid) is None, "left unreaped"
+    assert not os.path.lexists(sock)
+    assert cli.proc.poll() is None
+
+
+def test_a_respawned_cli_gets_a_web_server_of_its_own(tmp_path, rec, clis, spawns):
+    with _harness(_web_req(tmp_path), rec) as handle:
+        first = _start_cli(handle, clis, WEB_FETCH_MCP_SERVER)
+        first.handshake()
+        second = _start_cli(handle, clis, WEB_FETCH_MCP_SERVER)
+        assert spawns.web()[0].returncode == -signal.SIGKILL
+        assert [tool["name"] for tool in second.handshake()] == ["WebFetch"]
+        assert len(spawns.web()) == 2
+        assert spawns.web()[1].poll() is None
+        second.end()
     assert not rec.failed.is_set()
 
 

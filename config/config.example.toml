@@ -281,7 +281,10 @@ features = []
 # advisor_model = ""
 #
 # The CLI reaches its model endpoint and nothing else (a refused host is logged
-# by name). Hosts to let it reach as well: "host" (port 443) or "host:port".
+# by name). With the sandbox and [security.network] on, a network namespace
+# holds it to that; without them, only its proxy settings do. Hosts to let it
+# reach as well: "host" (port 443) or "host:port". What it sends to any of
+# these is not looked at.
 # extra_hosts = []
 #
 # Poll the Claude plan's utilization for /admin and `istota doctor`. The
@@ -937,13 +940,15 @@ worker_heartbeat_seconds = 60
 # Reclaim a worker's task after this many minutes of heartbeat silence
 # (default: 10). Independent of task_timeout_minutes.
 worker_stuck_minutes = 10
-# Delete completed/failed/cancelled tasks older than N days (default: 7)
+# Delete completed/failed/cancelled tasks older than N days (default: 7).
+# Tasks behind an open or real traffic finding stay for traffic_retention_days.
 task_retention_days = 7
 # Prune token/cost rows after N days (default: 180, 0 to disable). They
 # outlive the tasks they came from.
 usage_retention_days = 180
 # Prune the record of where tasks send after N days (default: 90, 0 to
-# disable). A finding nobody has closed stays.
+# disable), and the tasks kept for its findings. A finding nobody has closed
+# stays.
 traffic_retention_days = 90
 # Delete emails older than N days from IMAP inbox (default: 7, 0 to disable).
 email_retention_days = 7
@@ -1141,6 +1146,13 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # budget_low_fraction = 0.75           # share of the budget spent that raises a budget_low notice
 # scratchpad_prompt_chars = 24000      # scratchpad cap in a wake's prompt
 # history_prompt_chars = 12000         # cap on earlier wake summaries in a wake's prompt
+
+# [traffic]                            # Findings about where tasks sent something (Admin > Network access)
+# notify = true                        # tell the admins of a new finding, and of a problem that happened again
+# review = false                       # every few days one model call looks for patterns the fixed rules miss. It costs
+                                       # tokens, and sends hosts, mail addresses and what users asked for to the model
+# review_every_days = 7                # at least 1
+# review_model = "general"             # alias or model id, on the configured brain
 
 # ============================================================================
 # Model providers [providers.<id>] — optional

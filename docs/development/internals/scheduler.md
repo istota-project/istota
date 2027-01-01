@@ -76,6 +76,7 @@ Each periodic check is one `IntervalGate` row in `build_interval_gates` (`schedu
 | `room-offers` (the bell rows of owners a room was offered to) | 30s | background |
 | `phone-room-backfill` | 60s | background |
 | `closed-question-index` | 60s | background |
+| `traffic-review` (a model's look at [the record of traffic](egress.md#the-record-of-traffic), when one is due) | 3600s; `[traffic] review` | background |
 | `i18n-translate` (fills the string catalog) | 60s; `[i18n] enabled` | background |
 | `whatsapp-pairing` | every tick; only when the Baileys bridge is wanted | loop |
 | `skill-overlay-reindex` | `skill_overlay_reindex_interval` (6h) | background |
@@ -110,6 +111,19 @@ Auto-seeded `_module.*` rows are synced by the `module-job-sync` gate every ten 
 `cron_max_staleness_minutes` (60) applies when `check_scheduled_jobs` and `check_briefings` insert a task. After a long outage a fire that is later than that is skipped, and the job resumes from its next time. Otherwise everything missed would start at once.
 
 Talk polling runs in a separate daemon thread, started at scheduler launch.
+
+### Answers to the web process
+
+`webui/daemon_answers.py` is not a gate. `run_daemon` starts it, and its thread `web-requests` looks for requests every 0.2 s on a connection it keeps, because somebody is waiting for the answer and the gates run once per `poll_interval`. Each kind of request is a lane with threads of its own, so a slow one holds up no other:
+
+| Lane | Threads | Asked by |
+|---|---|---|
+| `_web_cli` (`webui/cli_requests.py`) | 4 | The speech gate for a web room, and the reply classifier for an SMS or a WhatsApp webhook, where the web process cannot make the `claude` CLI its [network namespace](brain.md#claudecodebrain) |
+| `_health_explain` (`health/explain_requests.py`) | 3 | The biomarker explainer |
+
+A request holds a prompt or health values. The daemon takes it out of the database when it finds it and leaves a `taken:<id>` row without the contents. Reading the answer deletes it. A web process that stops waiting takes its request back, and the lane clears what a killed one left. After a restart the daemon answers what the one before it had taken, to say that nobody is at work on it.
+
+The web process can tell a request that nobody worked on from one whose model gave no usable answer, and the explainer asks again at once after the first. The time limit of a classifier counts from when its request was left.
 
 ### Off-thread periodic checks
 
@@ -254,9 +268,9 @@ Runs every `briefing_check_interval`:
 - [Recover tasks whose worker died](tasks.md#recovering-tasks-whose-worker-died)
 - Log a warning for tasks pending longer than `stale_pending_warn_minutes` (30). This and the next step count from when the task could last run, [not from its creation](tasks.md#recovering-tasks-whose-worker-died)
 - Fail tasks pending longer than `stale_pending_fail_hours` (2), except those scheduled for later, and tell the user unless the task was automated
-- Delete completed tasks older than `task_retention_days` (7), after copying what each asked its user to approve to `messages.approval`; location map cards no answer carries, and group briefing runs past `[briefings] archive_retention_days`
+- Delete completed tasks older than `task_retention_days` (7), after copying what each asked its user to approve to `messages.approval`; location map cards no answer carries, and group briefing runs past `[briefings] archive_retention_days`. A task that a [traffic finding](egress.md#the-record-of-traffic) keeps stays, and when those cannot be read no task is deleted in that pass
 - Prune `task_usage` / `task_usage_models` rows older than `usage_retention_days` (180). This is longer than for tasks, so that the spending history outlives them
-- Prune the [record of traffic](egress.md#the-record-of-traffic) older than `traffic_retention_days` (90), by when a row was last added to. Findings that are still open stay
+- Prune the [record of traffic](egress.md#the-record-of-traffic) older than `traffic_retention_days` (90), by when a row was last added to. Findings that are still open stay. Reviews go by the day they were made. Then delete the [transcripts kept for findings](egress.md#the-record-of-traffic) whose task is not kept any more
 - Prune `processed_emails` rows older than `processed_email_retention_days` (90, floored at `email_retention_days + 1`), except those the stored transcript still refers to. A row on an email thread the bot is switched off in is stripped to its Message-ID instead
 - Blank the bodies of signup mail and of mail to an alias past `[email] signup_body_retention_days`, delete signup aliases whose credential was never stored, and prune email sender flags past `email_sender_flag_window_days` (90)
 - Prune the `message_deletions` ledger (fixed 30 days) which tells a client that reconnects what was deleted while it was away

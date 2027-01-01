@@ -75,7 +75,7 @@ src/istota/
 │   ├── _tool_harness.py  # The shared tool-server start (native and CLI) and the CLI tool harness: the launcher config, hello and gate files, the pid reader with its descent check, the watcher; `tool_harness`, `HarnessHandle`, `set_cli_root`, `release_calls` → brain.md
 │   ├── _cli_input.py    # `CliInput`: the writer that owns the CLI's stdin on a harness run, the prompt and then the `!steer` notes → brain.md
 │   ├── _steering.py     # `SteerFeed`: a task's `!steer` notes, handed out again to a run that starts over; the note's frame, shared by both brains → brain.md
-│   └── _web_fetch_mcp.py # The harness's second MCP server, `istota_web`: the daemon-side WebFetch for the CLI, unwrapped, env cleared, its policy from a 0600 file → brain.md
+│   └── _web_fetch_mcp.py # The harness's second MCP server, `istota_web`: the daemon-side WebFetch for the CLI, the harness's own child, unwrapped, with an empty env, its policy from a 0600 file → brain.md
 ├── llm/                  # Provider abstraction under the native brain: OpenAI-compatible providers, the model catalogue and discovery → brain.md
 ├── agent/                # The brain-agnostic agent loop between `llm/` and `session/`: loop, tool types, hooks, events → brain.md
 ├── memory/               # search.py, compact.py (the database's empty space, `istota memory compact`), knowledge_graph.py, fact_ops.py (the night's fact entries, read and applied one by one), fact_review.py (the review of facts nobody has confirmed for a while, `istota memory review-facts`), sleep_cycle.py, curation/ → memory.md
@@ -162,7 +162,9 @@ src/istota/
 │   ├── mcp_stdio.py      # MCP over stdio for the `claude` CLI: `serve_stdio`, the method table, version negotiation, content mapping; stdlib-only → brain.md
 │   ├── skill_proxy.py    # Unix-socket proxy for credential isolation
 │   ├── network_proxy.py  # CONNECT proxy for network isolation
-│   ├── cli_proxy.py      # The proxy each `claude` CLI run is given: its model endpoint and nothing else → sandbox.md
+│   ├── cli_proxy.py      # Each `claude` CLI run held to its model endpoint: a proxy of its own, and the network namespace it is the only way out of → sandbox.md
+│   ├── cli_launcher.py   # What becomes the CLI inside that namespace: opens the proxy's listener there and hands it to the daemon; stdlib-only → sandbox.md
+│   ├── stdio_relay.py    # What the CLI runs for an MCP server that the daemon runs: hands over its stdio and waits; stdlib-only → sandbox.md
 │   ├── kv_namespaces.py  # Which `istota_kv` namespaces the model may not touch → sandbox.md
 │   ├── git_hardening.py  # The `-c` overrides that stop a repository's own config running a program → sandbox.md
 │   ├── decode_worker.py  # Every image and GIF somebody else made, decoded in a child with no network, no data and no secrets → sandbox.md
@@ -197,7 +199,11 @@ src/istota/
 │   ├── origin.py         # Who named a destination (user, content, model), and whether a URL was given or composed
 │   ├── url_checks.py     # The fixed checks on composed URLs and typed text; they count and refuse nothing
 │   ├── rules.py          # The four rules that turn rows into findings, as pure functions
-│   ├── store.py          # `task_traffic` and `traffic_findings`: write, close and reopen, prune
+│   ├── store.py          # `task_traffic`, `traffic_findings` and `traffic_reviews`: write, close and reopen, which tasks a finding keeps, prune
+│   ├── evidence.py       # The transcripts that findings keep, in `traffic-evidence/` beside the database: copy, limits, delete → maintenance.md
+│   ├── transcript.py     # Reading one of them, from both brains, and what another admin may see of it → sandbox.md
+│   ├── trial.py          # Other limits tried over the stored rows and findings; `istota traffic try-limits`, writes nothing
+│   ├── review.py         # The scheduled review by a model (`[traffic] review`): figures, prompt, what counts of the answer → sandbox.md
 │   ├── report.py         # What Admin > Network access reads of them, grouped in SQL → web-ui.md
 │   ├── paths.py          # The ways out that ask, what each can count, and the ways nothing asks about
 │   └── lookups.py        # The audit hook that asks about each host a skill command looks up → skills.md
@@ -243,6 +249,8 @@ src/istota/
 │   ├── common_passwords.py  # The passwords `password_policy_error` refuses as common ones
 │   ├── webhook_receiver.py  # FastAPI: Overland GPS, etc.
 │   ├── daemon_requests.py  # Work the web process leaves for the daemon with a staged upload, and the answer: health extraction, avatar uploads → sandbox.md
+│   ├── daemon_answers.py  # The daemon's threads that answer what a web request is waiting for, one lane per kind: the classifiers, the explainer → scheduler.md
+│   ├── cli_requests.py   # A message classifier's `claude` run, asked of the daemon where the web process can make no namespace for it → brain.md
 │   ├── avatar_requests.py  # A profile picture or bot icon handed to the daemon, which can confine the decoder → web-ui.md
 │   ├── garmin_routes.py  # Module-agnostic Garmin auth router (/api/garmin/*), shared by Health + Location
 │   ├── setup_app.py      # The first-run setup server (`istota setup --web`): runs with no config, one-use setup code, in-memory draft → install.md
@@ -257,7 +265,7 @@ src/istota/
 │   ├── i18n_routes.py    # Admin › Languages: each language's translations, with edit, review, reject and translate again → i18n.md
 │   ├── egress_routes.py  # A subject's network access for the job and assignment pages: a user's own approvals and refusals → sandbox.md
 │   ├── network_request_routes.py  # Network access for a user's own chats: the user's card in Settings, Credentials, and Admin › Network access → web-ui.md, sandbox.md
-│   ├── traffic_routes.py # Admin › Network access, Traffic: where tasks sent something, and an admin's answer to a finding → web-ui.md
+│   ├── traffic_routes.py # Admin › Network access, Traffic: where tasks sent something, an admin's answer to a finding, its transcript and the model review → web-ui.md
 │   ├── job_routes.py     # Settings, Scheduled jobs: a user's own jobs, the file merged with the table, and the writes → sandbox.md
 │   ├── assignment_routes.py  # Settings, Assignments: a user's own assignments, read and steered → assignments.md
 │   ├── alias_routes.py   # Settings, Email, Aliases: a user's own alias addresses and the mail filed under them, and the bell's link to one → web-ui.md
@@ -340,7 +348,7 @@ src/istota/
 │   ├── gmail_access.py   # Whether a user's Gmail may be read, and the token for it, which leaves the poll and the web process nowhere → feeds.md
 │   ├── mail/             # identity.py (which feed a message belongs to, and which mail is left out), clean.py (a message as an entry's HTML), substack.py, semafor.py and platforms.py (a publisher's or a mailing service's own parts taken out, over blocks.py) → feeds.md
 │   └── providers/gmail.py  # The poll of one label: history since the cursor, then the queued messages one at a time → feeds.md
-├── health/               # Body stats, bloodwork, biomarker trends, encounters, immunizations, Garmin, OCR
+├── health/               # Body stats, bloodwork, biomarker trends, encounters, immunizations, Garmin, OCR; explain_requests.py (the explainer's question, asked of the daemon)
 ├── money/                # Accounting, invoices, work log, portfolio snapshots, the quarterly tax estimator → money.md
 ├── wallet/               # Payment cards, purchase policy and authorization, card-fill claims → wallet.md
 └── location/             # Per-user location.db module (pings, places, visits, state, migration)
@@ -404,7 +412,7 @@ A room or a job may only pin a kind the operator listed in `[brain] room_selecta
 Full posture, with the reasoning and the shape-by-shape caveats, in `.claude/rules/sandbox.md`. The operative rules:
 
 - **Sandbox** (`bwrap`): per-user filesystem isolation. Linux + bubblewrap is the only supported deployment. The `daemon` service carries the run contract in `docker/docker-compose.yml`: the shipped seccomp and AppArmor profiles (`docker/istota/seccomp-istota.json`, `apparmor-istota`) plus `systempaths=unconfined`, `cap_drop: ALL` with six root-phase capabilities, `read_only`, `cgroup: private`. The root phase (`docker/istota/root-phase.sh`) delegates the container's cgroup and drops to uid 10001 through `istota-drop`, which every exec path uses too. On Linux a daemon whose sandbox cannot be built refuses to start.
-- **Every brain's tools are in the sandbox**, one namespace per task attempt: `istota.sandbox.tool_server` through `build_bwrap_cmd(..., profile=NATIVE)`, and the core tools (Read, Write, Edit, Grep, Glob, Bash, BashOutput, KillShell) run in there. `NativeBrain` spawns it over an inherited socketpair; on `claude_code` the `claude` CLI runs outside the sandbox on the tool harness (`brain/_tool_harness.py`) and reaches the same server through one MCP server, with its machine-acting built-ins denied (a second, `istota_web`, serves the daemon-side WebFetch outside the sandbox). The CLI's credential is in the CLI's env only: no task env carries it and the sandbox's allowlist names no Anthropic host. `executor.native_fs_roots` is still enforced and is the only confinement on the unsandboxed shapes, where a Bash call can read the CLI's process environment as the same uid.
+- **Every brain's tools are in the sandbox**, one namespace per task attempt: `istota.sandbox.tool_server` through `build_bwrap_cmd(..., profile=NATIVE)`, and the core tools (Read, Write, Edit, Grep, Glob, Bash, BashOutput, KillShell) run in there. `NativeBrain` spawns it over an inherited socketpair; on `claude_code` the `claude` CLI runs outside the sandbox on the tool harness (`brain/_tool_harness.py`) and reaches the same server through one MCP server, with its machine-acting built-ins denied (a second, `istota_web`, serves the daemon-side WebFetch outside the sandbox). The CLI has a network namespace of its own whose one way out is a proxy to its model endpoint (`sandbox/cli_proxy.py`), on Linux with `sandbox_enabled` and `[security.network] enabled`; elsewhere its proxy settings alone hold it, and what it sends to that endpoint is not looked at on any shape. The CLI's credential is in the CLI's env only: no task env carries it and the sandbox's allowlist names no Anthropic host. `executor.native_fs_roots` is still enforced and is the only confinement on the unsandboxed shapes, where a Bash call can read the CLI's process environment as the same uid.
 - **Native web credentials**: password hashes and token digests live in the framework DB, bound into no sandbox. Email identities are separate from inbound email routing addresses.
 - **No databases in the sandbox**: `build_bwrap_cmd` ends by masking `db_path.parent` and `module_db_root()` with an empty read-only tmpfs, after every other mount. Nothing binds the framework DB for anyone, and `sandbox_ro_paths` defaults to `[]`. Reads and writes go through skill CLIs that run host-side and scope by `ISTOTA_USER_ID`; the masks are defence in depth behind that.
 - **Session logs are unbound** and a transcript holds the assembled prompt: `{db_path.parent}/logs/{user_id}/` is bound at no path and is in no `native_fs_roots` root. That is an absence rather than a guard, so keep `sandbox_ro_paths` narrow and add no `user_resources` row naming it. A task reads its own finished transcripts through `istota-skill tasks transcript`.

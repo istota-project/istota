@@ -156,14 +156,14 @@ class TestChannelSleepCycle:
 
 
 def test_every_named_origin_is_reachable_from_its_module():
-    """The eight task-less origins, checked as source-level presence.
+    """The task-less origins, checked as source-level presence.
 
     Cheap and shallow on purpose — it catches a site losing its call or drifting
     to a different `origin` string, which is the failure the direct-writer tests
     cannot see. The two classes above prove the mechanism actually runs.
 
     `context_triage` is keyed on `executor.py` rather than on `context.py`,
-    unlike the other seven: the inference happens in `context.py`, but the sink
+    unlike the others: the inference happens in `context.py`, but the sink
     that names the origin is built in the executor, which is what knows the
     task, user and source_type the row belongs to.
 
@@ -181,6 +181,7 @@ def test_every_named_origin_is_reachable_from_its_module():
     #: ``{origin site: (origin, file holding the persist_brain_usage call)}``
     expected = {
         "src/istota/memory/sleep_cycle.py": ("sleep_cycle", None),
+        "src/istota/outbound/review.py": ("traffic_review", "src/istota/memory/sleep_cycle.py"),
         "src/istota/briefings/shared_blocks.py": ("shared_blocks", None),
         "src/istota/health/explainer.py": ("health_explainer", health_writer),
         "src/istota/health/ocr.py": ("health_ocr", health_writer),
@@ -192,6 +193,7 @@ def test_every_named_origin_is_reachable_from_its_module():
         ),
         "src/istota/skills/code_review/__init__.py": ("code_review", None),
         "src/istota/executor.py": ("context_triage", None),
+        "src/istota/outbound/url_policy.py": ("outbound_url_check", "src/istota/executor.py"),
     }
     root = pathlib.Path(__file__).resolve().parent.parent
 
@@ -199,7 +201,8 @@ def test_every_named_origin_is_reachable_from_its_module():
         source = (root / path).read_text()
         # The origin argument may pick between two literals (a shared block
         # generated inside a task bills to the task); it must still name this one.
-        assert re.search(rf'origin=[^,\n]*"{origin}"', source), f"{path} lost origin={origin}"
+        # It may also be a parameter's default (the sleep cycle's).
+        assert re.search(rf'origin(?:: str )?=[^,\n]*"{origin}"', source), f"{path} lost origin={origin}"
         writer_source = (root / (writer or path)).read_text()
         assert "persist_brain_usage(" in writer_source, (
             f"{writer or path} lost its persist call"

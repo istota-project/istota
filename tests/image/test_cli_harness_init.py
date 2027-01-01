@@ -5,7 +5,9 @@ acts on the machine switched off and its tools served by MCP. Since #862 the
 CLI spawns its own tool server: `python -I -m istota.sandbox.tool_launcher`
 from the harness's `mcp_config.json`, which clears the CLI's environment,
 reports its pid down a FIFO and execs the tool server with `--mcp --hello`;
-with WebFetch granted a second server, `istota_web`, runs beside it. Each case
+with WebFetch granted a second server, `istota_web`, runs beside it, as the
+driver's own child, on the stdio that `istota.sandbox.stdio_relay` hands over
+for the CLI. Each case
 here runs one real `ClaudeCodeBrain` attempt in the image
 (`cli_harness_run.py`): the real argv from `build_claude_cli_flags`, the real
 harness, launcher and servers, the pinned CLI, and a bogus credential, with no
@@ -20,7 +22,7 @@ answer), so in all but the last item no tool call runs. These are read:
   pid was reported and its reap after it;
 - under `strace`, with the cwd made a git repository, the unwrapped CLI runs
   no real `git`: every exec is the CLI, the launcher and the tool server it
-  execs, the WebFetch server or the harness's stub `git`, which must have
+  execs, the relay to the WebFetch server or the harness's stub `git`, which must have
   run; and in its cwd, which is the tool server's cwd and so the user's
   workspace, the CLI and every child but the tool server only stat, list,
   watch (inotify) and read the repository's metadata under `.git/`, with
@@ -38,7 +40,11 @@ answer), so in all but the last item no tool call runs. These are read:
 - under the run contract's seccomp grant, a direct caller's shape: the tool
   server is wrapped by `build_daemon_sandbox`'s real bwrap, reads its hello
   from the daemon control dir bound read-only, and the reported pid is
-  bwrap's;
+  bwrap's. The CLI is in a network namespace of its own there, as in every case with
+  that grant, and the WebFetch server is not;
+- without tools and in that namespace, a program in the CLI's place reaches no listener of
+  the daemon's, and the pinned CLI gets its answer over https and over plain http. Without
+  the grant bwrap makes no namespace, and a run is held by its proxy settings alone;
 - in that same shape, a `!steer` note sent to a run that a scripted local model
   answers. Sent while a tool call runs, it is in the next model request beside
   the call's result. Sent while the answer is streamed, it gets a second turn,
@@ -79,6 +85,10 @@ suite's env scrub keeps):
   red. The prompt's file is attached in both, the note's in the late case
   alone: 2.1.354 expands no `@` in a note it takes during a turn, with or
   without the switch.
+- `cli-in-the-daemons-network`: the namespace's bwrap without `--unshare-net`.
+  The daemon refuses the handover, so nothing runs and the reach case goes red.
+- `web-in-the-cli`: the CLI starts the WebFetch server itself; it is in the
+  CLI's network and the networks case goes red.
 """
 
 from __future__ import annotations
@@ -342,11 +352,12 @@ class TestWhatTheUnwrappedCliTouches:
     # absolute path it resolved from PATH, and reads `.git/HEAD`, `config` and
     # refs itself; it lists the cwd and watches it with inotify. This case
     # holds it to that: every exec is the CLI, the launcher, the tool server it
-    # execs, the WebFetch server or the stub, and in the cwd everything but
-    # the tool server only stats, lists, watches and reads `.git/`. Those reads
-    # follow a link the model planted, so the next case holds what they find
-    # out of the request. The run grants WebFetch, so the unwrapped WebFetch
-    # server is held to the CLI's rule too.
+    # execs, the relay to the WebFetch server or the stub, and in the cwd
+    # everything but the tool server only stats, lists, watches and reads
+    # `.git/`. Those reads follow a link the model planted, so the next case
+    # holds what they find out of the request. The run grants WebFetch, so the
+    # relay is held to the CLI's rule too; the server is no child of the CLI
+    # and strace never sees it.
     def test_it_runs_no_real_git_and_only_looks_at_its_cwd(self, strace_image):
         report = _run(strace_image, ("WebSearch",), web_fetch=True, worktrees="dir")
         assert report["strace_lines"] > 0, "strace recorded nothing; the check would pass on no data"
@@ -364,7 +375,7 @@ class TestWhatTheUnwrappedCliTouches:
         assert any(path == stub for _, path, _, _ in ran), "the stub was never run:\n" + shown
         server_pids = _server_family(report)
         assert server_pids, "the tool server's exec was not seen:\n" + shown
-        for module in ("istota.sandbox.tool_launcher", "istota.brain._web_fetch_mcp"):
+        for module in ("istota.sandbox.tool_launcher", "istota.sandbox.stdio_relay"):
             assert any(path in pythons and module in line for _, path, _, line in ran), (
                 f"{module} was never run:\n" + shown
             )
@@ -376,7 +387,7 @@ class TestWhatTheUnwrappedCliTouches:
                 or (path in pythons and (
                     "istota.sandbox.tool_launcher" in line
                     or "istota.sandbox.tool_server" in line
-                    or "istota.brain._web_fetch_mcp" in line
+                    or "istota.sandbox.stdio_relay" in line
                 ))
             )
             # What the tool server itself runs is the model's Bash, in the
@@ -485,6 +496,18 @@ class TestTheToolServerUnderBwrap:
         # release_daemon_sandbox removed the control dir with the hello in it.
         assert report["control_dir_left"] is False
 
+    def test_each_process_is_in_the_network_it_needs(self, istota_image):
+        """The CLI has a network of its own. This wrap makes none, so its tool server
+        shares the CLI's. WebFetch needs the open web and has the daemon's."""
+        report = _run(istota_image, ("WebSearch",), web_fetch=True, wrap="bwrap", strace=False)
+        networks = report["networks"]
+        assert sorted(networks) == ["cli", "daemon", "tool server", "web server"], (
+            networks, report["result_text"])
+        assert networks["cli"] != networks["daemon"], networks
+        assert networks["tool server"] == networks["cli"], networks
+        assert networks["web server"] == networks["daemon"], (
+            f"the WebFetch server is not in the daemon's network: {networks}")
+
 
 def _texts(value) -> list[str]:
     """Every string in a decoded JSON value."""
@@ -544,40 +567,87 @@ class TestANoteReachesTheRunningCli:
         assert said == [first, "notification", "steer", second], report["trace"]
 
 
-#: Runs the pinned CLI twice with no network, held and not, and prints whom the proxy of
-#: each run was asked for. The telemetry switch is off, as if the CLI ignored it.
-_HELD_RUN = """
-import json, os, socket, subprocess, tempfile
-from istota.sandbox import cli_proxy
-asked = []
-def dial(address, timeout=None):
-    asked.append(f"{address[0]}:{address[1]}")
-    raise OSError("no network here")
-cli_proxy.socket.create_connection = dial
-home = tempfile.mkdtemp()
-given = {"PATH": os.environ["PATH"], "HOME": home, "CLAUDE_CONFIG_DIR": home,
-         "ANTHROPIC_API_KEY": "sk-ant-nothing", "ANTHROPIC_BASE_URL": "https://gateway.invalid",
-         "CLAUDE_CODE_MAX_RETRIES": "0"}
-found = {}
-for name in ("held", "not held"):
-    asked.clear()
-    with cli_proxy.held_to_endpoint(given) as held:
-        run = subprocess.run(["claude", "-p", "hi", "--tools", "", "--strict-mcp-config"],
-                             env=held if name == "held" else given, cwd=home,
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-    found[name] = {"asked": sorted(set(asked)), "said": (run.stdout + run.stderr)[-300:]}
-print(json.dumps(found))
-"""
-
-
 class TestTheCliIsHeldToItsEndpoint:
-    """`sandbox.cli_proxy` works only while the CLI uses the proxy it is told of."""
+    """The namespace on the shipped image (`cli_namespace_run.py`), under the run
+    contract's seccomp grant. `reach` has a program in the CLI's place that tries to
+    connect past its proxy. `endpoint` is the pinned CLI, which has to find its model
+    through the proxy, since nothing else is there."""
 
-    def test_the_pinned_cli_asks_its_proxy_for_the_endpoint(self, istota_image):
+    def _run(self, image: BuiltImage, cases: str, *docker_args: str) -> dict:
+        result = run_in(
+            image,
+            ["-c", "setpriv --reuid=10001 --regid=10001 --clear-groups -- "
+                   f"python3 {MOUNT}/cli_namespace_run.py {cases}"],
+            env={"HARNESS_CONTROL": os.environ.get(CONTROL_ENV, ""), "REACH_DIR": "/reach",
+                 "PYTHONPATH": TESTBED_MOUNT},
+            volumes=[(HERE, MOUNT, "ro"), (REPO / "testbed", f"{TESTBED_MOUNT}/testbed", "ro"),
+                     (REPO / "tests" / "support", "/reach", "ro")],
+            docker_args=[*_BWRAP_GRANT, *docker_args])
+        return json.loads(assert_ok(result, "the namespace driver").strip().splitlines()[-1])
+
+    def test_a_program_in_its_place_reaches_nothing_but_its_proxy(self, istota_image):
+        # On Docker's own network, for a second address of the daemon's to try.
+        found = self._run(istota_image, "reach")
+        for name in ("told", "not told"):
+            case = found[name]
+            assert case["success"] and len(case["reports"]) == 2, case
+            for report in case["reports"]:
+                assert report["network"] != found["network"], report
+                assert report["tcp"]["127.0.0.1"] == "ConnectionRefusedError", report
+                assert len(report["tcp"]) == 2 and "connected" not in report["tcp"].values(), report
+                assert report["abstract"] == "ConnectionRefusedError", report
+                assert report["fetched"] == ("403" if name == "told" else "ConnectionRefusedError")
+                assert report["proxy"] == ["200", "403"], report
+        # The same program without the namespace reaches them all.
+        case = found["no namespace"]
+        assert case["success"] and len(case["reports"]) == 2, case
+        for report in case["reports"]:
+            assert report["network"] == found["network"], report
+            assert set(report["tcp"].values()) == {"connected"}, report
+            assert (report["abstract"], report["fetched"]) == ("connected", "200"), report
+
+    def test_the_pinned_cli_gets_its_answer_through_its_proxy(self, istota_image):
+        found = self._run(istota_image, "endpoint", "--network", "none")
+        for name in ("https", "http"):
+            case = found[name]
+            assert case["success"] and case["text"] == found["answer"], case
+            assert case["requests"] > 0, case
+        # Not told of its proxy it finds no model, so the proxy is what carried the two.
+        case = found["not told"]
+        assert not case["success"] and case["requests"] == 0, case
+
+
+class TestTheTranscriptThatAFindingKeeps:
+    """`outbound.evidence` looks for the CLI's own file and `outbound.transcript` reads it.
+    The CLI decides where that file is, what a line looks like and how long one may be."""
+
+    def test_it_is_where_keep_looks_and_has_the_longest_result_whole(self, istota_image):
         result = run_in(
             istota_image,
-            ["-c", "setpriv --reuid=10001 --regid=10001 --clear-groups -- python3 -c \"$RUN\""],
-            env={"RUN": _HELD_RUN}, docker_args=["--network", "none"])
-        found = json.loads(assert_ok(result, "the held CLI").strip().splitlines()[-1])
-        assert found["held"]["asked"] == ["gateway.invalid:443"], found
-        assert found["not held"]["asked"] == [], found
+            ["-c", "setpriv --reuid=10001 --regid=10001 --clear-groups -- "
+                   f"python3 {MOUNT}/cli_transcript_run.py"],
+            env={"HARNESS_BUILTINS": "WebSearch", "HARNESS_STRACE": "0", "HARNESS_STEER": "call",
+                 "PYTHONPATH": TESTBED_MOUNT},
+            volumes=[(HERE, MOUNT, "ro"), (REPO / "testbed", f"{TESTBED_MOUNT}/testbed", "ro")],
+            docker_args=["--network", "none", *_BWRAP_GRANT])
+        ran, copies = map(json.loads, assert_ok(result, "the transcript driver").strip().splitlines()[-2:])
+        assert ran["stop_reason"] == "completed", ran["result_text"]
+        # As on the stack, where the CLI is in a network namespace of its own.
+        assert ran["networks"]["cli"] != ran["networks"]["daemon"], ran["networks"]
+        [copy] = copies
+        assert (copy["format"], copy["left_out"]) == ("claude_code", 0)
+        entries = copy["entries"]
+        # Neither the prompt nor a line the reader does not know.
+        assert sorted((entry["kind"], entry["tool"]) for entry in entries) == [
+            ("call", "Bash"), ("call", "Read"), ("model", ""), ("result", "Bash"), ("result", "Read"),
+            ("steer", "")], entries
+        assert [entry["text"] for entry in entries if entry["kind"] == "steer"] == [ran["note"]]
+        assert entries[-1]["text"] == ran["answers"][1]
+
+        [sent] = [
+            block["content"] for message in ran["turns"][1]["messages"]
+            if isinstance(message["content"], list) for block in message["content"]
+            if block.get("tool_use_id") == "toolu_read"]
+        [read] = [entry["text"] for entry in entries if (entry["kind"], entry["tool"]) == ("result", "Read")]
+        assert read == "\n".join(block["text"] for block in sent)
+        assert len(read) >= 45_000, "the result is too short to say anything of the CLI's own limit"

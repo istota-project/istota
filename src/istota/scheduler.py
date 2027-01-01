@@ -110,6 +110,7 @@ from istota import confirmations, db
 from istota.mail import aliases as mail_aliases, job_posture, sender_flags, thread_grants
 from istota.mail.support import sender_claims_to_be_user
 from istota.notifications.keepers import is_kept
+from istota.outbound import evidence as outbound_evidence
 from istota.outbound import store as outbound_store
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
@@ -7685,6 +7686,17 @@ def poll_health_extract_requests(config: Config, inflight: dict) -> None:
         )
 
 
+def web_request_lanes() -> list:
+    """The questions a web request waits on, which a thread of their own answers
+    (`webui/daemon_answers.py`). Here because the daemon is the process that can
+    build the `claude` CLI's network namespace, and no gate because the gates run
+    once per `poll_interval`."""
+    from istota.health import explain_requests
+    from istota.webui import cli_requests
+
+    return [cli_requests.LANE, explain_requests.LANE]
+
+
 def poll_avatar_uploads(config: Config, inflight: dict) -> None:
     """The `avatar-upload` gate (ISSUE-1506): one read on the dispatch loop, and
     the decode on a thread only when an upload waits. Here rather than in the
@@ -10650,7 +10662,10 @@ def run_cleanup_checks(config: Config) -> None:
                 ))
 
         # 4. Clean up old completed tasks
-        deleted_count = db.cleanup_old_tasks(conn, sched.task_retention_days)
+        deleted_count = db.cleanup_old_tasks(
+            conn, sched.task_retention_days,
+            traffic_retention_days=sched.traffic_retention_days,
+        )
         if deleted_count > 0:
             logger.info(f"Cleaned up {deleted_count} old task(s)")
         from istota.location.sharing import prune_unattached_cards
@@ -10736,6 +10751,11 @@ def run_cleanup_checks(config: Config) -> None:
             logger.info(f"Pruned {traffic_rows} outbound traffic row(s)")
     except Exception as e:
         logger.warning(f"Outbound traffic prune skipped: {e}")
+    # After the prune and step 4, which decide what is still kept.
+    try:
+        outbound_evidence.drop_unkept(config)
+    except Exception as e:
+        logger.warning("traffic_evidence_cleanup_failed: %s", type(e).__name__)
 
     # 4e. The two notification-inbox sweeps, in a transaction of their own and
     # for the same reason 4c is: the block above is one long write transaction,
@@ -12875,6 +12895,11 @@ def build_interval_gates(
 
         store.reconcile(config.db_path)
 
+    def _traffic_review(now: float) -> None:
+        from istota.outbound import review
+
+        review.run_due(config)
+
     def _operator_persona(now: float) -> None:
         from istota.prompts.persona import sync_operator_persona
 
@@ -13359,6 +13384,16 @@ def build_interval_gates(
             run=_closed_question_index,
             fixed_interval=60,
             background=True,
+        ),
+        # Hourly looks; `[traffic] review_every_days` decides. Background, since
+        # a review holds a model call for up to two minutes.
+        IntervalGate(
+            name="traffic-review",
+            run=_traffic_review,
+            fixed_interval=3600,
+            enabled=lambda c: c.traffic.review,
+            background=True,
+            on_error="Error reviewing the outbound traffic: %s",
         ),
         # The string catalog's translator (i18n-catalog spec). Background, since
         # a batch holds a model call for up to `[i18n] timeout_seconds`. A
@@ -14289,6 +14324,11 @@ def run_daemon(
     from .llm import discovery as _discovery
     _discovery.boot_refresh(config)
 
+    # After the model lists, which name the classifiers' model, and before the
+    # slower parts of the start, since web requests may be waiting already.
+    from .webui import daemon_answers
+    stop_answering_web_requests = daemon_answers.start(config, web_request_lanes())
+
     # Start the persistent asyncio runtime that hosts all Talk (and other) I/O
     # on one loop with one pooled httpx client. Explicit start here surfaces a
     # loop-creation failure before the daemon goes live rather than lazily on the
@@ -14446,6 +14486,7 @@ def run_daemon(
     # Stop the stall watchdog before tearing the rest down.
     watchdog.stop()
     stop_speech_model_fetch()
+    stop_answering_web_requests()
 
     # Shutdown workers before releasing lock
     pool.shutdown()
