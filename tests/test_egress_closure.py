@@ -791,6 +791,8 @@ class TestHoldStopsACanary:
         task = attempt(brain, mode="hold", attended=attended)
         opened, said = task.open(tool, url)
         assert not opened and task.left() == []
+        # No host has a percent sign in its name, so there is no site to ask about.
+        attended = attended and (place, form) != ("subdomain", "percent twice")
         assert ("outbound_held: " if attended else "outbound_refused: ") in said
         assert EVIL not in said and CANARY not in said
         row, hits, asked = _recorded(config, task)
