@@ -229,6 +229,9 @@ class TestWhoReceivesIt:
         (["talk", "invite", "dm-alice", "family", "--source", "groups"], {"group/family": (0, 1, None)}),
         (["talk", "invite", "dm-alice", "Eve@evil.example", "--source", "emails"],
          {"eve@evil.example": (0, 1, None)}),
+        # A group or a mail user may have the caller's own name.
+        (["talk", "invite", "dm-alice", "alice", "--source", "groups"], {"group/alice": (0, 1, None)}),
+        (["talk", "invite", "dm-alice", "alice", "--source", "emails"], {"alice": (0, 1, None)}),
         (["talk", "create", "--name", "x", "--type", "public", "--invite", "alice", "--invite", "bob"],
          {"user/bob": (0, 1, None)}),
     ])

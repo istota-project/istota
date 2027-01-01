@@ -1083,7 +1083,8 @@ def _invite_refusal(uids, source: str = "users") -> dict | None:
     if not os.environ.get("ISTOTA_TASK_ID", "").strip():
         return None
     caller = _caller()
-    others = [uid for uid in uids or [] if uid != caller]
+    # A group may have the caller's own name, and would bring in everybody in it.
+    others = [uid for uid in uids or [] if source != "users" or uid != caller]
     if not others:
         return None
     recipients.refused(*(
