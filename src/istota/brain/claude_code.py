@@ -43,6 +43,7 @@ from ._events import (
 )
 from istota.agent.events import HARNESS_MCP_SERVER
 from istota.sandbox import cgroup as task_cgroup
+from istota.sandbox.cli_proxy import held_to_endpoint
 from istota.sandbox.peer_process import report_child_reaped, reporting_pid
 from istota.usage import telemetry as usage_types
 from istota.llm.catalog import latest_shipped_id
@@ -1428,15 +1429,9 @@ class ClaudeCodeBrain:
         """``config`` is the ``[brain.claude_code]`` block, or None for none.
 
         Optional because this class is constructed bare in several places, and
-        None is honest for each: they have no deployment default to apply.
-        Most only resolve model *names* — the web brain catalogue and the two
-        alias validators in ``config.py``.
-
-        One bare-constructing caller does *execute*: ``context._claude_cli_triage``
-        builds one for conversation triage. It is unaffected because that request
-        always sets ``model`` itself (from ``conversation.selection_model``), so
-        ``with_defaults`` takes neither branch — a fact about the caller rather
-        than about the construction, which is why it is written down here.
+        None is honest for each: they only resolve model *names* (the web brain
+        catalogue and the two alias validators in ``config.py``). A caller that
+        executes passes the block, which also holds ``extra_hosts``.
         """
         self._config = config
 
@@ -1757,9 +1752,11 @@ class ClaudeCodeBrain:
 
             cmd = self._build_command(req)
 
-            if req.streaming:
-                return self._execute_streaming(cmd, req)
-            return self._execute_simple(cmd, req)
+            with self._held(req.env) as env:
+                held = dataclasses.replace(req, env=env)
+                if req.streaming:
+                    return self._execute_streaming(cmd, held)
+                return self._execute_simple(cmd, held)
         except FileNotFoundError:
             return BrainResult(
                 success=False,
@@ -1801,11 +1798,15 @@ class ClaudeCodeBrain:
                     result_text=attempt_failure_text(handle.failure, _HARNESS_BRAIN_LABEL),
                     stop_reason="error",
                 )
-            run.env = _harness_cli_env(req, handle)
             run.expected_tools = frozenset(harness_builtin_tools(req)) | set(handle.mcp_tools)
             run.expected_servers = handle.mcp_servers
             cmd = self._build_command(req, mcp_config_path=handle.mcp_config_path)
-            return self._execute_streaming(cmd, req, harness=run)
+            with self._held(_harness_cli_env(req, handle)) as run.env:
+                return self._execute_streaming(cmd, req, harness=run)
+
+    def _held(self, env: dict[str, str]):
+        """``env`` with a proxy that carries the model endpoint alone, for one attempt."""
+        return held_to_endpoint(env, getattr(self._config, "extra_hosts", ()))
 
     @staticmethod
     def _build_command(

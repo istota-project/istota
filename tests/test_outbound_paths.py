@@ -128,6 +128,7 @@ SENDERS = {
     "nextcloud/talk.py": "skill",
     "push/apns.py": "daemon work: alerts to the user's own phone",
     "push/relay_client.py": "daemon work: alerts to the user's own phone",
+    "sandbox/cli_proxy.py": "the model provider, which every task talks to",
     "sandbox/guarded_http.py": "skill",
     "sandbox/network_proxy.py": "shell",
     "sandbox/service_http.py": "skill",

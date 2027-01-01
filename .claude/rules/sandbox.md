@@ -166,6 +166,20 @@ Stripped at `_tool_harness.request_hello` (Bash children), `start_request_tool_s
 
 A name list, not a `CLAUDE_*` prefix (would eat `passthrough_env_vars`), guarded over `build_clean_env`'s keys. **Copies, never mutates** `req.env` (carried across a `native -> claude_code` fallback). **`None` and `{}` differ**: `ToolEnv.subprocess_env` reads `None` as inherit-daemon-env, so the caller applies `or None` to the input. Other credentials leave via `_split_credential_env` under `skill_proxy_enabled`; proxy off with sandbox on warns (ISSUE-393). stdlib-only: `brain/native.py` cannot import `executor`.
 
+## sandbox/cli_proxy.py
+
+`held_to_endpoint(env, extra_hosts)` gives one attempt of the `claude` CLI a `NetworkProxy` on 127.0.0.1 that carries its model endpoint and refuses the rest, so its telemetry stays in when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` fails (#1637, stage 1). `ClaudeCodeBrain._held` is the one caller, on both paths, so every CLI run has one: tasks, the direct callers, a `code_review` child in its own process. The two `claude --version` probes send no prompt and have none.
+
+- **The endpoint is read from the env the CLI gets**, `ANTHROPIC_BASE_URL` or Anthropic's. `platform.claude.com` is added only with neither a token nor a key in it, a `claude login` on a development machine: the stack's credentials are never renewed (host read out of CLI 2.1.358).
+- **Both spellings of each proxy name are set**, because the CLI takes the lower-case one first, and `NO_PROXY` is emptied. The env handed in is copied, since a retry or a reroute gets the request again after the proxy has gone.
+- **A loopback listener has no peer check**: TCP names no peer. Whoever reaches it has the daemon's network already; a task's shell has its own namespace. `NetworkProxy(None, ...)` is that form and nothing else may use it.
+- **The operator's proxy is asked per connection** (`connect_through`), by name, with its login. Only an `http://` one: an `SSLSocket` cannot be read and written from the tunnel's two threads. Behind another kind, or with a plain-http endpoint behind a proxy, the CLI keeps the operator's settings and is not held, with one WARNING. A plain-http endpoint with no proxy is put in `NO_PROXY` and the rest is held.
+- **A refused host is one WARNING per process, by name.** The CLI chose it, never the model. `[brain.claude_code] extra_hosts` is the way out when a CLI update needs a new one before a release does; it is a risky key.
+- **A listener that cannot start fails the attempt.**
+- **No boundary** against a CLI that ignores its proxy settings; that needs a network namespace, stage 2 of #1637, whose obstacle is `istota_web`, started by the CLI and in need of the open web.
+
+Measured on macOS, 2.1.358, signed in: a run without tools and one with WebSearch asked for `api.anthropic.com` alone. `tests/image/test_cli_harness_init.py::TestTheCliIsHeldToItsEndpoint` holds that the pinned Linux CLI uses the proxy, with a run that is not given one as its control. `tests/test_cli_proxy.py` has the rest.
+
 ## sandbox/tool_server.py
 
 `python -m istota.sandbox.tool_server --fd N`, one per **task attempt** on either brain, via `build_bwrap_cmd(..., profile=NATIVE)`, placed in the cgroup from `preexec_fn`. Builds one `ToolEnv` from `hello` and binds the core tools (`build_default_tools`) (ISSUE-389). Holds no image library (see `lib/image_sniff.py`) and must not import `istota.skills` (`tests/test_tool_server_env.py::TestTheServerDoesNotImportTheSkillsPackage`; why `sandbox/git_hardening.py`, `sandbox/forge_bin.py`, `lib/untrusted.py` live outside `skills/`).

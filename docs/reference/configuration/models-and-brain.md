@@ -38,6 +38,7 @@ Read whatever `kind` is, since a fallback or an override can use this brain.
 | `effort` | `""` | `low`, `medium`, `high`, `xhigh` or `max`. Empty is the model's own. A task that names a model does not take this |
 | `auth` | `""` | How the CLI signs in, [below](#how-the-cli-signs-in) |
 | `advisor_model` | `""` | Model for the CLI's `--advisor`, by the same names as `model` and without an effort. It must be able to act as an advisor; a cheap model fails every task it is used on. Not used for a task that names its own model (`!model`, `!room model`, a job's `model`), nor on the native brain |
+| `extra_hosts` | `[]` | What the CLI may reach besides its model endpoint, each `host` (port 443) or `host:port`. See [the `claude` program's connections](../sandbox.md#the-claude-programs-connections) |
 | `subscription_usage` | `true` | Ask Anthropic how much of the Claude plan is used, for the admin dashboard and `istota doctor`. Off: no card, and the check is skipped. See [the Claude plan's limits](../usage.md#the-claude-plans-limits) |
 | `subscription_usage_cache_ttl_seconds` | `1800` | One request per this many seconds for the whole install, and the shortest wait after a failure. A `Retry-After` from the server wins, up to six hours. At least 1 |
 | `subscription_usage_timeout_seconds` | `10.0` | Timeout of that request, at least 1 |

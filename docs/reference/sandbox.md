@@ -282,6 +282,22 @@ These fail in a task until you add their host to `extra_hosts`, or in one user's
 
 `gh` runs with `GH_TELEMETRY=0` and `DO_NOT_TRACK=1`, so it asks for no telemetry host. GitHub Enterprise Server needs no extra entry, since its API is on the same host.
 
+### The `claude` program's connections
+
+The `claude` program runs outside the sandbox, so the list above does not apply to it. Each run gets a proxy of its own, which carries the model endpoint and refuses everything else. This keeps the program's telemetry to other companies in, also when its own switch for that fails. The daemon's log names a refused host once.
+
+| How it signs in | It may reach |
+|---|---|
+| A subscription token | `api.anthropic.com` |
+| An API key | The host of `[providers.anthropic] base_url` |
+| `claude login`, on a development machine | `api.anthropic.com`, and `platform.claude.com` to renew the sign-in |
+
+`[brain.claude_code] extra_hosts` adds to that. WebSearch runs at Anthropic, and WebFetch does not go through this proxy.
+
+With `HTTPS_PROXY` or `HTTP_PROXY` in the daemon's environment, the model endpoint is reached through that proxy, and `NO_PROXY` is followed. That proxy must be an `http://` one. Behind any other kind, or with a plain HTTP endpoint behind a proxy, the program keeps your settings and is not held to its endpoint, and the log says so.
+
+It is no barrier against a `claude` program that ignores its proxy settings, and it does not see what is sent to the model endpoint.
+
 ## The record of traffic
 
 Every way out of a task that Istota controls is recorded, whether or not the task is limited. An admin [reviews it](../how-to/operate/review-task-traffic.md) under Admin > Network access. The record stops nothing.

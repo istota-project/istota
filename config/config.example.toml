@@ -280,6 +280,10 @@ features = []
 # Formerly a top-level key, which still loads.
 # advisor_model = ""
 #
+# The CLI reaches its model endpoint and nothing else (a refused host is logged
+# by name). Hosts to let it reach as well: "host" (port 443) or "host:port".
+# extra_hosts = []
+#
 # Poll the Claude plan's utilization for /admin and `istota doctor`. The
 # credential is only read. Off = no admin card and the doctor check skips.
 # subscription_usage = true

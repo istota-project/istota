@@ -542,3 +542,42 @@ class TestANoteReachesTheRunningCli:
         ]
         first, second = report["answers"]
         assert said == [first, "notification", "steer", second], report["trace"]
+
+
+#: Runs the pinned CLI twice with no network, held and not, and prints whom the proxy of
+#: each run was asked for. The telemetry switch is off, as if the CLI ignored it.
+_HELD_RUN = """
+import json, os, socket, subprocess, tempfile
+from istota.sandbox import cli_proxy
+asked = []
+def dial(address, timeout=None):
+    asked.append(f"{address[0]}:{address[1]}")
+    raise OSError("no network here")
+cli_proxy.socket.create_connection = dial
+home = tempfile.mkdtemp()
+given = {"PATH": os.environ["PATH"], "HOME": home, "CLAUDE_CONFIG_DIR": home,
+         "ANTHROPIC_API_KEY": "sk-ant-nothing", "ANTHROPIC_BASE_URL": "https://gateway.invalid",
+         "CLAUDE_CODE_MAX_RETRIES": "0"}
+found = {}
+for name in ("held", "not held"):
+    asked.clear()
+    with cli_proxy.held_to_endpoint(given) as held:
+        run = subprocess.run(["claude", "-p", "hi", "--tools", "", "--strict-mcp-config"],
+                             env=held if name == "held" else given, cwd=home,
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    found[name] = {"asked": sorted(set(asked)), "said": (run.stdout + run.stderr)[-300:]}
+print(json.dumps(found))
+"""
+
+
+class TestTheCliIsHeldToItsEndpoint:
+    """`sandbox.cli_proxy` works only while the CLI uses the proxy it is told of."""
+
+    def test_the_pinned_cli_asks_its_proxy_for_the_endpoint(self, istota_image):
+        result = run_in(
+            istota_image,
+            ["-c", "setpriv --reuid=10001 --regid=10001 --clear-groups -- python3 -c \"$RUN\""],
+            env={"RUN": _HELD_RUN}, docker_args=["--network", "none"])
+        found = json.loads(assert_ok(result, "the held CLI").strip().splitlines()[-1])
+        assert found["held"]["asked"] == ["gateway.invalid:443"], found
+        assert found["not held"]["asked"] == [], found

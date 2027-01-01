@@ -162,6 +162,7 @@ src/istota/
 │   ├── mcp_stdio.py      # MCP over stdio for the `claude` CLI: `serve_stdio`, the method table, version negotiation, content mapping; stdlib-only → brain.md
 │   ├── skill_proxy.py    # Unix-socket proxy for credential isolation
 │   ├── network_proxy.py  # CONNECT proxy for network isolation
+│   ├── cli_proxy.py      # The proxy each `claude` CLI run is given: its model endpoint and nothing else → sandbox.md
 │   ├── kv_namespaces.py  # Which `istota_kv` namespaces the model may not touch → sandbox.md
 │   ├── git_hardening.py  # The `-c` overrides that stop a repository's own config running a program → sandbox.md
 │   ├── decode_worker.py  # Every image and GIF somebody else made, decoded in a child with no network, no data and no secrets → sandbox.md

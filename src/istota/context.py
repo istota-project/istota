@@ -271,7 +271,7 @@ def _claude_cli_triage(
             streaming=False,
             cancel_check=lambda: time.monotonic() >= deadline,
         )
-        result = ClaudeCodeBrain().execute(req)
+        result = ClaudeCodeBrain(config.brain.claude_code).execute(req)
     except Exception as e:  # never let triage crash context assembly
         logger.warning("%s error: %s", label, e)
         return None
