@@ -27,6 +27,8 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
+from istota.outbound import recipients as outbound_recipients
+from istota.outbound.client import OutboundRefused
 from istota.sandbox.host_paths import (
     memory_refusal,
     resolve_host_path,
@@ -121,7 +123,9 @@ def _attached_values(token: str) -> list[tuple[str, str, str]]:
       argparse, Click, pflag and cobra all accept. Whether gws does is
       unverified — it is not in this tree — which is the reason to scan it
       rather than the reason not to.
-    - `@/abs/path`, the response-file convention. Also unverified for gws, and
+    - `@/abs/path`, the response-file convention. gws 0.22.5 was seen to refuse
+      `@file` and `-` as `--json` and `--params`: it parses the value itself as
+      JSON and reads no file and no stdin. Its other flags are unverified, and
       this codebase has its own precedent in the `--paste @PATH` form ISSUE-447
       removed from `health`.
 
@@ -161,9 +165,9 @@ def scan_argv(argv: list[str], *, stage=None) -> tuple[list[str], str | None]:
 
     Each token is passed through untouched or replaced by its resolution.
     Untouched is the common case and has to be: Google Workspace addresses
-    its own objects by opaque id — `--fileId`, `--parents FOLDER_ID`,
+    its own objects by opaque id — a file id, `--parent FOLDER_ID`,
     spreadsheet ids — and a query may legitimately contain a slash
-    (`--query "name contains 'a/b'"`), none of which is path-shaped.
+    (`--params '{"q": "name contains a/b"}'`), none of which is path-shaped.
 
     **There is no `--` arm, and its absence is the rule rather than an
     omission.** Everything after a separator is scanned exactly as everything
@@ -376,6 +380,24 @@ def refused_argument(argv: list[str]) -> str | None:
     return _gmail_refusal(argv) or _gmail_read_refusal(argv)
 
 
+def _ask_who_receives_it(argv: list[str]) -> str | None:
+    """Ask the outbound checkpoint about everybody ``argv`` gives something to: why gws
+    must not run, or None. What cannot be read stops nothing."""
+    from .recipients import of_command
+
+    try:
+        given_to = of_command(argv)
+    except Exception as exc:  # noqa: BLE001 - recording never decides
+        logger.warning("Who a gws command shares with could not be read: %s", type(exc).__name__)
+        # No destination marks the record as incomplete.
+        given_to = [""]
+    try:
+        outbound_recipients.ask(*given_to)
+    except OutboundRefused as exc:
+        return str(exc)
+    return None
+
+
 def main() -> None:
     """Run gws with read-only input copies owned and reaped by the skill proxy.
 
@@ -414,6 +436,9 @@ def main() -> None:
         argv, refusal = scan_argv(sys.argv[1:], stage=stage)
         if refusal is not None:
             fail(refusal, reason="host_path_refused")
+        refusal = _ask_who_receives_it(argv)
+        if refusal is not None:
+            fail(refusal, reason="outbound_refused")
         # gws trusts the Discovery documents it caches in its config dir and
         # sends the bearer token to the `baseUrl` they name, so the dir is a
         # fresh one no task can write, never one inherited (#1059). The parent

@@ -7677,6 +7677,17 @@ def poll_health_extract_requests(config: Config, inflight: dict) -> None:
         )
 
 
+def web_request_lanes() -> list:
+    """The questions a web request waits on, which a thread of their own answers
+    (`webui/daemon_answers.py`). Here because the daemon is the process that can
+    build the `claude` CLI's network namespace, and no gate because the gates run
+    once per `poll_interval`."""
+    from istota.health import explain_requests
+    from istota.webui import cli_requests
+
+    return [cli_requests.LANE, explain_requests.LANE]
+
+
 def poll_avatar_uploads(config: Config, inflight: dict) -> None:
     """The `avatar-upload` gate (ISSUE-1506): one read on the dispatch loop, and
     the decode on a thread only when an upload waits. Here rather than in the
@@ -14281,6 +14292,11 @@ def run_daemon(
     from .llm import discovery as _discovery
     _discovery.boot_refresh(config)
 
+    # After the model lists, which name the classifiers' model, and before the
+    # slower parts of the start, since web requests may be waiting already.
+    from .webui import daemon_answers
+    stop_answering_web_requests = daemon_answers.start(config, web_request_lanes())
+
     # Start the persistent asyncio runtime that hosts all Talk (and other) I/O
     # on one loop with one pooled httpx client. Explicit start here surfaces a
     # loop-creation failure before the daemon goes live rather than lazily on the
@@ -14438,6 +14454,7 @@ def run_daemon(
     # Stop the stall watchdog before tearing the rest down.
     watchdog.stop()
     stop_speech_model_fetch()
+    stop_answering_web_requests()
 
     # Shutdown workers before releasing lock
     pool.shutdown()

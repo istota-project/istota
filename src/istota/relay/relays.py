@@ -855,6 +855,21 @@ def write_recipient_notice(conn, relay_id: str):
     return relay_question.write(conn, relay)
 
 
+async def _ask_to_send(config, row) -> None:
+    """Ask the outbound checkpoint of the asker's task about the recipient, for a fresh
+    question only. Raises `RequestError`. The caller holds no write transaction."""
+    import asyncio
+    from istota.outbound import recipients
+    from istota.outbound.checkpoint import may_share
+
+    if row["state"] != "queued":
+        return
+    if not await asyncio.to_thread(
+            may_share, config, [recipients.named("user", row["recipient_user_id"])],
+            task_id=row["origin_task_id"], user_id=row["requester_user_id"]):
+        raise RequestError("outbound_refused")
+
+
 async def deliver_question(config, row) -> None:
     """Release one approved relay question to its frozen destination.
 
@@ -881,12 +896,14 @@ async def deliver_question(config, row) -> None:
                 providers = await asyncio.to_thread(make_provider_registry, config)
             except (ImportError, ValueError):
                 raise RequestError("sms_unavailable") from None
+            await _ask_to_send(config, row)
             record = await deliver_sms(
                 config, providers, logical_key=logical_key(row), user_id=row["recipient_user_id"],
                 text="", relay_question_id=row["relay_id"],
             )
         else:
             from istota.transport.whatsapp.outbound import deliver_whatsapp
+            await _ask_to_send(config, row)
             record = await deliver_whatsapp(
                 config, logical_key=logical_key(row), user_id=row["recipient_user_id"],
                 text="", task_id=None, request_id=row["id"],
@@ -929,6 +946,7 @@ async def _deliver_room_question(config, row) -> None:
             raise
         except RequestError:
             raise RequestError("destination_not_private") from None
+        await _ask_to_send(config, row)
     claim, notice = await asyncio.to_thread(_claim_room_question, config, row["id"], fresh)
     if notice is not None:
         await asyncio.to_thread(deliver_pending, config, [notice])

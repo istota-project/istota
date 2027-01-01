@@ -10,6 +10,7 @@ from istota.transport.sms import sms_conversation_token
 from istota.transport.sms.providers._types import SmsDeliveryEvent, SmsSendFailure, SmsSendResult
 from istota.transport.sms.webhook import handle_provider_event
 from . import test_relay_questions
+from .support.share_attempt import refuse_released, released
 from .test_relay_questions import approve, hold, park
 from .test_sms_core import _adapter, _inbound, _providers
 
@@ -71,6 +72,17 @@ def inbound(config, text, message_id='bob-1'):
 
 
 class TestTheQuestionSend:
+    def test_the_outbound_checkpoint_hears_of_the_recipient(self, setup, sms):
+        release(setup)
+        asyncio.run(requests.drain_requests(sms['config']))
+        assert released(sms['config']) == [(setup[1], 'user/bob', 1, 0, 'user')]
+
+    def test_and_a_refusal_texts_nobody(self, setup, sms, monkeypatch):
+        refuse_released(monkeypatch)
+        held = release(setup)
+        assert sms['sent'] == []
+        assert request(sms['config'], held['relay_id'])['error_code'] == 'outbound_refused'
+
     def test_one_exact_send_through_the_ledger_however_often_the_drain_runs(self, setup, sms):
         config = sms['config']
         held = release(setup)

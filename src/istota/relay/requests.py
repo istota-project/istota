@@ -13,6 +13,7 @@ import uuid
 
 from istota import db
 from istota.lib.attachment_names import cut_attachment_names
+from istota.lib.text_match import says_name
 
 MAX_CONTENT_CHARS = 2000
 QUEUE_DEADLINE_SECONDS = 600
@@ -591,14 +592,8 @@ def _names_recipient(config, task, recipient_user_id: str) -> bool:
     """
     prompt = cut_attachment_names(task.prompt or "", task.attachments)
     user = config.users.get(recipient_user_id)
-    for name in (recipient_user_id, getattr(user, "display_name", "") or ""):
-        name = name.strip()
-        # A one-character id would be matched by an article.
-        if len(name) < 2:
-            continue
-        if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", prompt, flags=re.IGNORECASE):
-            return True
-    return False
+    names = (recipient_user_id, getattr(user, "display_name", "") or "")
+    return any(says_name(prompt, name) for name in names)
 
 
 _QUOTED_SPAN = re.compile(r'"([^"\n]+)"|“([^”\n]+)”')

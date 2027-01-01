@@ -132,6 +132,15 @@ def text_matches(text: str | None, terms: list[Term], mode: str, *, fold: bool =
     return all(matches) if mode == "strict" else any(matches)
 
 
+def says_name(text: str, name: str) -> bool:
+    """Whether ``text`` holds ``name`` as whole words, in any case."""
+    name = name.strip()
+    # A one-character name would be matched by an article.
+    if len(name) < 2:
+        return False
+    return re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, flags=re.IGNORECASE) is not None
+
+
 def terms_to_plain(terms: list[Term]) -> str:
     return " ".join(term.text for term in terms)
 

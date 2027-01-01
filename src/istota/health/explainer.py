@@ -12,6 +12,9 @@ Hard rules baked into the prompt:
 * Always frame as "may", "can", "possible", "consider".
 * Always close with a note to consult a healthcare professional.
 
+The daemon asks the model (:mod:`istota.health.explain_requests`); the cache,
+the locks and the hold below stay in the web process.
+
 The brain output is parsed strictly: a JSON object with ``summary``
 (string), ``causes`` (list of strings), ``mitigations`` (list of strings).
 Anything else is rejected and the route returns a generic fallback so
@@ -30,6 +33,7 @@ from istota.lib.llm_json import strip_fences, widest_object
 from istota.lib.rate_limit import SlidingWindow
 from istota.health._brain_call import call_health_brain
 from istota.health import db as health_db
+from istota.health import explain_requests
 from istota.health.models import HealthContext
 
 
@@ -118,6 +122,11 @@ def _parse_response(raw: str) -> dict | None:
             parsed = json.loads(widest)
         except json.JSONDecodeError:
             return None
+    return _usable_answer(parsed)
+
+
+def _usable_answer(parsed) -> dict | None:
+    """The three fields, trimmed, or None where one is missing or empty."""
     if not isinstance(parsed, dict):
         return None
     summary = parsed.get("summary")
@@ -136,6 +145,7 @@ def _parse_response(raw: str) -> dict | None:
 
 def _call_brain(prompt: str, config, user_id: str = "") -> str | None:
     """Run the explainer prompt through the active brain. ``None`` on failure.
+    Only the daemon calls this.
 
     Text-only: no tool grant, so ``sandboxed=False`` — there is no wider grant
     for a namespace to be containing, and this call has never built one. See
@@ -250,13 +260,11 @@ def _generate(
     category: str | None,
     config,
 ) -> dict:
-    """One model run: the answer, stored, or the fallback."""
-    prompt = _build_prompt(
-        name=name, display_name=display_name, direction=direction,
-        unit=unit, ref_low=ref_low, ref_high=ref_high, category=category,
-    )
-    raw = _call_brain(prompt, config, user_id=ctx.user_id)
-    parsed = _parse_response(raw) if raw else None
+    """One model run, in the daemon: the answer, stored, or the fallback."""
+    parsed = _usable_answer(explain_requests.ask(config, ctx.user_id, {
+        "name": name, "display_name": display_name, "direction": direction,
+        "unit": unit, "ref_low": ref_low, "ref_high": ref_high, "category": category,
+    }))
 
     if parsed is None:
         return _fallback_payload(name, display_name, direction)

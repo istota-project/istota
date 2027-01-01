@@ -280,6 +280,24 @@ class HeldCli:
     namespaced: bool
 
 
+def _turned_off(block: object) -> str | None:
+    """Why the configuration asks for no namespace, or None where it asks for one."""
+    boundary = getattr(block, "boundary", None) or {}
+    if not boundary.get("sandbox", True):
+        return "[security] sandbox_enabled is off"
+    if not boundary.get("network", True):
+        return "[security.network] enabled is off"
+    return None
+
+
+def namespace_missing(block: object) -> bool:
+    """Whether the configuration asks for a namespace that this process cannot make on
+    Linux, as the web container cannot."""
+    from istota.executor import _bwrap_available
+
+    return sys.platform == "linux" and _turned_off(block) is None and not _bwrap_available()
+
+
 def namespace_wanted(block: object) -> bool:
     """Whether a CLI run gets a network namespace. ``block`` is ``[brain.claude_code]``.
 
@@ -288,18 +306,14 @@ def namespace_wanted(block: object) -> bool:
     """
     from istota.executor import _bwrap_available
 
-    boundary = getattr(block, "boundary", None) or {}
-    level = logging.INFO
-    if not boundary.get("sandbox", True):
-        reason = "[security] sandbox_enabled is off"
-    elif not boundary.get("network", True):
-        reason = "[security.network] enabled is off"
-    elif _bwrap_available():
-        return True
-    elif sys.platform == "linux":
-        level, reason = logging.WARNING, "bwrap cannot make a namespace here"
-    else:
-        reason = "only Linux has network namespaces"
+    level, reason = logging.INFO, _turned_off(block)
+    if reason is None:
+        if _bwrap_available():
+            return True
+        if sys.platform == "linux":
+            level, reason = logging.WARNING, "bwrap cannot make a namespace here"
+        else:
+            reason = "only Linux has network namespaces"
     _log_once(level, "The claude CLI is held to its model endpoint by its proxy settings "
                      f"only: {reason}")
     return False

@@ -1,5 +1,8 @@
 # Skills Changelog
 
+## 2027-01-01
+- The examples in the `google_workspace` skill now show what `gws` takes. Ids and filters go into `--params` as JSON and the body into `--json`: `drive files get --params '{"fileId": "FILE_ID"}'`. `--fileId`, `--query`, `--body` and `spaces.messages` were never accepted. Helpers have flags of their own: `drive +upload --parent`, `sheets +read --spreadsheet`, `sheets +append --json-values`, `calendar +insert --calendar`, `chat +send --space`
+
 ## 2026-12-31
 - `istota-skill memory_search add-fact` answers `similar_fact` and stores nothing when a close fact is stored, or the same one with other dates. Run it again with `--replaces ID` when the new fact corrects the old one, or `--keep-both` when both are true. `--replaces` ends a fact under any predicate and can be repeated. `--until YYYY-MM-DD` gives a fact its end
 - When the user says that a fact is wrong or over, correct it in the same turn. The `memory` skill has a section on it. `facts` and `timeline` print each fact's `id` and the day it was last `confirmed`

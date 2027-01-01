@@ -205,9 +205,8 @@ def classify_reply(config, *, user_id: str, surface: str, text: object) -> Reply
     try:
         # One per call: a native provider is closed after its call.
         completer = executor.build_narrow_completer(
-            config, user_id=user_id, source_type=surface, model=model,
-            timeout=config.email.draft_reply_timeout_seconds,
-            origin="reply_answer", label="Reply classifier",
+            config, user_id=user_id, source_type=surface, origin="reply_answer",
+            **executor.web_classifier_calls(config)["reply_answer"],
         )
         raw = completer(classifier_prompt(text))
     except Exception as exc:  # noqa: BLE001 - a failed call makes a normal task
