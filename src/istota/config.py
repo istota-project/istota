@@ -1222,6 +1222,9 @@ class TrafficConfig:
     """The findings about where tasks send something (`[traffic]`, `istota.outbound`).
     How long they are kept is `[scheduler] traffic_retention_days`."""
     notify: bool = True  # tell the admins of a new finding, and of a problem that happened again
+    review: bool = False  # a model call every few days for patterns the rules miss (`outbound/review.py`)
+    review_every_days: int = 7
+    review_model: str = "general"
 
 
 @dataclass
@@ -7016,6 +7019,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "vpn.all_sites": _only_boolean,
     # Off is the looser answer, so a mistake is on.
     "vpn.owned_only": functools.partial(_only_boolean, otherwise=True),
+    "traffic.review_every_days": _at_least(1),
     "i18n.languages": _i18n_languages,
     "money.fx_sources": _fx_sources,
     "i18n.batch_size": _between(*I18N_BATCH_SIZE_RANGE),

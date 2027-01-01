@@ -108,7 +108,7 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 |---|---|---|
 | `task_retention_days` | `7` | Finished tasks, with their logs, except those that [a finding keeps](../sandbox.md#findings). `0` does not keep them: it deletes every other finished task at the next clean-up |
 | `usage_retention_days` | `180` | Token and cost records. `0` keeps them |
-| `traffic_retention_days` | `90` | [The record of where tasks sent something](../sandbox.md#the-record-of-traffic), and findings about it that an admin has closed. Open findings stay. Also the tasks that an open finding or a problem lists, with their transcripts, counted from when each ended. `0` keeps all |
+| `traffic_retention_days` | `90` | [The record of where tasks sent something](../sandbox.md#the-record-of-traffic), findings about it that an admin has closed, and reviews of it. Open findings stay. Also the tasks that an open finding or a problem lists, with their transcripts, counted from when each ended. `0` keeps all |
 | `email_retention_days` | `7` | Mail in the bot's mailbox, which is deleted after this. `0` keeps it |
 | `processed_email_retention_days` | `90` | The list of mail already handled. Never less than `email_retention_days` plus one, and kept for good when that is 0. A row that a stored conversation refers to is kept, and of an email thread the bot is switched off in, the Message-ID. `0` keeps all |
 | `temp_file_retention_days` | `7` | Tasks' temporary files. `0` keeps them |
@@ -194,6 +194,9 @@ Findings about [where tasks sent something](../sandbox.md#the-record-of-traffic)
 | Setting | Default | Description |
 |---|---|---|
 | `notify` | `true` | Notify the admins of a new finding, and of a problem that happened again. With `false` the findings are only on the page |
+| `review` | `false` | Every few days, one model call looks at the record for patterns the fixed rules miss. It can comment on findings and add new ones, and cannot close or change one. It costs tokens, and it sends sites, mail addresses and what users asked for to the model |
+| `review_every_days` | `7` | Days between two reviews, `1` at least. One looks back 30 days at most. A failed one is tried again after a day |
+| `review_model` | `"general"` | Model or alias for it, on the configured brain |
 
 ## `[briefings]`
 

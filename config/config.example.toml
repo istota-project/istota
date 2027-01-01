@@ -1136,6 +1136,10 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 
 # [traffic]                            # Findings about where tasks sent something (Admin > Network access)
 # notify = true                        # tell the admins of a new finding, and of a problem that happened again
+# review = false                       # every few days one model call looks for patterns the fixed rules miss. It costs
+                                       # tokens, and sends hosts, mail addresses and what users asked for to the model
+# review_every_days = 7                # at least 1
+# review_model = "general"             # alias or model id, on the configured brain
 
 # ============================================================================
 # Model providers [providers.<id>] — optional

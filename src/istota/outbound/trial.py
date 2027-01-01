@@ -174,7 +174,8 @@ def _key(finding: Finding) -> tuple[str, str, str, str]:
 
 
 def _size(hit: Hit) -> tuple[int, int]:
-    return int(hit.evidence["bytes_sent"] or 0), int(hit.evidence["count"] or 0)
+    sent, count = hit.evidence["bytes_sent"], hit.evidence["count"]
+    return sent if isinstance(sent, int) else 0, count if isinstance(count, int) else 0
 
 
 def _changed(limits: Limits) -> list[Changed]:

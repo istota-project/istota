@@ -494,18 +494,37 @@ def load(conn: sqlite3.Connection, config: Config, task: Task) -> Origins:
 
 
 def _turn_texts(conn: sqlite3.Connection, root: Task) -> Iterator[tuple[str, bool]]:
-    """What the user wrote for the turn ``root`` runs, `users_words` not yet applied, and
-    whether each text is recent enough to ask for something public."""
+    """What the user wrote for the turn ``root`` runs and in the room before it,
+    `users_words` not yet applied, and whether each text is recent enough to ask for
+    something public."""
+    for text in _own_texts(conn, root):
+        yield text, True
+    if root.assignment_id is None and root.scheduled_job_id is None:
+        for before, text in enumerate(_room_texts(conn, root)):
+            yield text, before < PUBLIC_MESSAGES
+
+
+def _own_texts(conn: sqlite3.Connection, root: Task) -> list[str]:
+    """What the turn itself was asked with."""
     if root.assignment_id is not None:
         from istota.assignments import charter
 
-        yield charter.render_current(conn, root.assignment_id), True
-        return
-    yield _typed(root.prompt or "", root.source_type == "email", root.attachments), True
-    yield root.command or "", True
-    if root.scheduled_job_id is None:
-        for before, text in enumerate(_room_texts(conn, root)):
-            yield text, before < PUBLIC_MESSAGES
+        return [charter.render_current(conn, root.assignment_id)]
+    return [
+        _typed(root.prompt or "", root.source_type == "email", root.attachments),
+        root.command or ""]
+
+
+def asked_for(conn: sqlite3.Connection, config: Config, task: Task) -> str | None:
+    """The user's own words in the turn behind ``task``, without what they quoted. None
+    when somebody else wrote the turn. Raises what the reads raise."""
+    from istota.mail.support import own_addresses
+    from istota.rooms.scopes import _decision_root, turn_author
+
+    if turn_author(conn, task, own_addresses=own_addresses(config, task.user_id)) != "own":
+        return None
+    texts = _own_texts(conn, _decision_root(conn, task))
+    return "\n".join(users_words(text) for text in texts if text)
 
 
 def _room_texts(conn: sqlite3.Connection, root: Task) -> Iterator[str]:

@@ -10,12 +10,15 @@ It answers nothing, so an admin who leaves the finding to another may dismiss th
 
 Object-backed: open while the finding is. The badge counts rows without running a
 resolver, so whatever closes or deletes a finding calls `close`.
+
+The scheduled review (`outbound/review.py`) has two rows of its own under this source,
+`review:failed` and `review:stopped`. Their text names no path and no reason.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from istota.notifications.resolvers._common import (
     coerce_object_id, object_dedup_key, resolve_for_everyone, row_kwargs,
@@ -36,6 +39,18 @@ TITLE = "Check what a task sent"
 PAGE = "/admin/network"
 #: Findings of one attempt that get a row. One task can raise 200.
 MAX_TOLD = 5
+
+ReviewKind = Literal["failed", "stopped"]
+REVIEW_TYPE = "traffic_review"
+_REVIEW_TEXTS: dict[str, tuple[str, str]] = {
+    "failed": (
+        "The review of task traffic failed",
+        "The scheduled review of what tasks sent did not work. It is tried again in a day."),
+    "stopped": (
+        "Some task traffic may not be recorded",
+        "One of the ways a task can send something was in regular use, and nothing was "
+        "recorded for it since the last review. Review it in Istota."),
+}
 
 
 def dedup_key(finding_id: int) -> str:
@@ -84,6 +99,41 @@ def close(conn: "sqlite3.Connection", finding_id: int, *, by: str) -> None:
     resolve_for_everyone(conn, SOURCE, OBJECT_TYPE, finding_id, by=by)
 
 
+def tell_review(conn: "sqlite3.Connection", config: "Config", kind: ReviewKind) -> None:
+    """`tell` for the review itself: it failed, or a path has stopped recording."""
+    from istota.notifications.store import hand_to_daemon, write_notification
+    from istota.rooms.network_requests import admin_ids
+
+    if not config.traffic.notify:
+        return
+    title, body = _REVIEW_TEXTS[kind]
+    hand_to_daemon(conn, [
+        write_notification(
+            conn, admin_id, link=PAGE,
+            **row_kwargs(
+                source=SOURCE, dedup_key=f"review:{kind}", title=title, body=body,
+                severity=SEVERITY, actionable=True, object_type=REVIEW_TYPE, object_id=kind,
+            ),
+        )
+        for admin_id in admin_ids(conn, config)
+    ])
+
+
+def close_review(conn: "sqlite3.Connection", kind: ReviewKind, *, by: str) -> None:
+    resolve_for_everyone(conn, SOURCE, REVIEW_TYPE, kind, by=by)
+
+
+def _review_text(conn: "sqlite3.Connection", kind: str | None) -> tuple[str, str] | None:
+    """Its title and body while the newest review still says so."""
+    from istota.outbound import store
+
+    last = store.last_review(conn)
+    if last is None:
+        return None
+    holds = {"failed": last.state == store.FAILED, "stopped": bool(last.figures.get("stopped"))}
+    return _REVIEW_TEXTS[kind] if kind is not None and holds.get(kind) else None
+
+
 class TrafficFindingResolver:
     source = SOURCE
     auto_resolve_on_seen = False
@@ -92,18 +142,18 @@ class TrafficFindingResolver:
         self, config: "Config", conn: "sqlite3.Connection", row: "NotificationRow",
     ) -> "NotificationView | None":
         from istota.notifications.sources import NotificationAction, NotificationView
-        from istota.outbound import store
         from istota.rooms.network_requests import admin_ids
 
-        finding_id = coerce_object_id(row, noun="traffic finding", logger=logger)
-        finding = store.finding(conn, finding_id) if finding_id is not None else None
-        if finding is None or finding.state != store.OPEN:
+        if row.object_type == REVIEW_TYPE:
+            text = _review_text(conn, row.object_id)
+        else:
+            text = self._finding_text(config, conn, row)
+        if text is None or row.user_id not in admin_ids(conn, config):
             return None
-        if row.user_id not in admin_ids(conn, config):
-            return None
+        title, body = text
         return NotificationView(
-            title=TITLE,
-            body=body_for(config, finding.user_id, more=row.params.get("more") is True),
+            title=title,
+            body=body,
             severity=SEVERITY,
             link=PAGE,
             actions=(NotificationAction(
@@ -111,6 +161,17 @@ class TrafficFindingResolver:
             ),),
             dismissible=True,
         )
+
+    def _finding_text(
+        self, config: "Config", conn: "sqlite3.Connection", row: "NotificationRow",
+    ) -> tuple[str, str] | None:
+        from istota.outbound import store
+
+        finding_id = coerce_object_id(row, noun="traffic finding", logger=logger)
+        finding = store.finding(conn, finding_id) if finding_id is not None else None
+        if finding is None or finding.state != store.OPEN:
+            return None
+        return TITLE, body_for(config, finding.user_id, more=row.params.get("more") is True)
 
 
 RESOLVER = TrafficFindingResolver()

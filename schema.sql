@@ -2528,6 +2528,22 @@ CREATE TABLE IF NOT EXISTS traffic_evidence (
     UNIQUE (task_id, source)
 );
 
+-- The scheduled reviews of those rows (`outbound/review.py`). A row is written as failed
+-- before the model is asked, so one that died is not run again at once. No user and no
+-- destination, except in what the model wrote about a finding.
+CREATE TABLE IF NOT EXISTS traffic_reviews (
+    id INTEGER PRIMARY KEY,
+    state TEXT NOT NULL,               -- done | failed
+    failure TEXT,                      -- call_failed | unreadable, NULL when it did not end
+    period_from TEXT NOT NULL,         -- ISO-Z, as the other two
+    period_to TEXT NOT NULL,
+    figures TEXT NOT NULL,             -- JSON, computed by code
+    comments TEXT NOT NULL DEFAULT '[]', -- JSON: [{"finding_id", "text"}]
+    dropped INTEGER NOT NULL DEFAULT 0, -- entries of the answer that did not count
+    model TEXT,                        -- NULL when none was asked
+    created_at TEXT NOT NULL
+);
+
 -- The notification inbox: what is currently waiting on a user.
 --
 -- Distinct from `src/istota/notifications/delivery.py`, which is *delivery*. This table

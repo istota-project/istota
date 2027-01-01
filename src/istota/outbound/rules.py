@@ -113,7 +113,7 @@ class Hit:
     path: str
     destination: str
     #: The numbers the rule looked at.
-    evidence: dict[str, int | str | None]
+    evidence: dict[str, int | str | list[int] | None]
 
 
 def evaluate(

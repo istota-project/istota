@@ -12876,6 +12876,11 @@ def build_interval_gates(
 
         store.reconcile(config.db_path)
 
+    def _traffic_review(now: float) -> None:
+        from istota.outbound import review
+
+        review.run_due(config)
+
     def _operator_persona(now: float) -> None:
         from istota.prompts.persona import sync_operator_persona
 
@@ -13360,6 +13365,16 @@ def build_interval_gates(
             run=_closed_question_index,
             fixed_interval=60,
             background=True,
+        ),
+        # Hourly looks; `[traffic] review_every_days` decides. Background, since
+        # a review holds a model call for up to two minutes.
+        IntervalGate(
+            name="traffic-review",
+            run=_traffic_review,
+            fixed_interval=3600,
+            enabled=lambda c: c.traffic.review,
+            background=True,
+            on_error="Error reviewing the outbound traffic: %s",
         ),
         # The string catalog's translator (i18n-catalog spec). Background, since
         # a batch holds a model call for up to `[i18n] timeout_seconds`. A
