@@ -79,7 +79,30 @@ NOT_COVERED: dict[str, NotCovered] = {
         "Google Workspace and stock prices",
         "The program and the library these skill commands use (gws and curl_cffi) connect "
         "on their own, without telling the command. So does any other program a skill "
-        "command starts.",
+        "command starts. Whom a Drive, Calendar or Chat command shares with is under Shares, "
+        "but not a Chat space whose settings open it to an organisation, nor a change to a "
+        "message that was already sent.",
+    ),
+    "answers": NotCovered(
+        "Answers, notes and alerts",
+        "They go to the user's own chats, or into the room the task was asked in, whose "
+        "members read them.",
+    ),
+    "shared_places": NotCovered(
+        "Places that others already read",
+        "A group's notes and files, a shared folder, calendar or document. What a task "
+        "writes there reaches everybody who can open it, and Istota does not look up who "
+        "that is.",
+    ),
+    "repositories": NotCovered(
+        "Repositories",
+        "An issue, a comment or a push shows as a site under Programs. Who can read the "
+        "repository is not known.",
+    ),
+    "live_location": NotCovered(
+        "Location shared with a room for a time",
+        "The owner approves it on a card that names the room and its readers. Nothing "
+        "leaves until somebody there asks.",
     ),
     "numeric_address": NotCovered(
         "Skill commands that connect to a numeric address",

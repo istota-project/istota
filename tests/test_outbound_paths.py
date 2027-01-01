@@ -8,6 +8,7 @@ since an audit hook stays in a process for good.
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import os
 import re
@@ -228,6 +229,286 @@ class TestTheGuard:
     ])
     def test_control_what_sends_nothing_is_not(self, source):
         assert not senders_in(source, "istota.briefings")
+
+
+#: The functions that give somebody else access to something, or put something in front
+#: of them. `make` is one only as `relics.sharing.make`.
+GIVING_CALLS = frozenset({
+    "create_share", "create_talk_share", "create_link", "ocs_create_share",
+    "ocs_create_public_link", "share_file", "send_message", "add_participant",
+    "create_conversation", "deliver_question", "deliver_request", "execvp",
+})
+WORTH_A_LOOK = re.compile(r"\b(?:%s|make)\b" % "|".join(GIVING_CALLS))
+
+
+def gives_in(source: str) -> tuple[set[str], bool]:
+    """Which giving functions ``source`` uses or defines, called or handed on, and
+    whether it asks who receives it."""
+    found, asks, sharing = set(), False, set()
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        module = node.module or ""
+        for alias in node.names:
+            if alias.name == "sharing":
+                sharing.add(alias.asname or alias.name)
+            # Under another name its calls would be missed.
+            if alias.name in GIVING_CALLS or alias.name == "make" and module.endswith("sharing"):
+                found.add(alias.name)
+    for node in ast.walk(tree):
+        name = getattr(node, "attr", None) or getattr(node, "id", None) or getattr(node, "name", None)
+        if isinstance(node, (ast.Attribute, ast.Name, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if name in GIVING_CALLS:
+                found.add(name)
+            asks = asks or isinstance(node, (ast.Attribute, ast.Name)) and name in ("ask_recipient", "may_share")
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if name == "make" and node.value.id in sharing:
+                found.add(name)
+            asks = asks or name == "ask" and node.value.id.endswith("recipients")
+    return found, asks
+
+
+#: What each module with one of them does about it: "share" asks who receives it, a key
+#: of `PATHS` or `NOT_COVERED` is where it is instead, or a sentence says why nobody has
+#: to ask.
+GIVERS = {
+    "location/map_delivery.py": "the picture of a room post, which was asked about when it was released",
+    "nextcloud/compat.py": "share",
+    "nextcloud/shares.py": "share",
+    "nextcloud/talk.py": "the client itself, whose callers are here",
+    "relay/relays.py": "share",
+    "relay/requests.py": "hands each request to the two functions that ask",
+    "relics/owner_routes.py": "a person shares it in Files, and no task prepared it",
+    "rooms/private_replies.py": "share",
+    "rooms/provision.py": "daemon work: a user's own rooms, with that user in them",
+    "skills/email/__init__.py": "mail",
+    "skills/google_workspace/__init__.py": "share",
+    "skills/nextcloud/__init__.py": "share",
+    "transport/talk/__init__.py": "answers",
+    "transport/talk/inbound.py": "answers",
+    "transport/whatsapp/client.py": "answers",
+    "webui/app.py": "share",
+}
+
+#: Modules that hold an address at which Nextcloud makes shares or posts messages.
+SHARING_ADDRESSES = ("/apps/files_sharing/api/v1/shares", "/apps/spreed/api/")
+KNOWS_AN_ADDRESS = {
+    "nextcloud/compat.py", "nextcloud/shares.py", "nextcloud/talk.py",
+    "skills/nextcloud/__init__.py", "transport/talk/signaling.py",
+}
+
+
+def addresses_in(source: str) -> set[str]:
+    return {address for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            for address in SHARING_ADDRESSES if address in node.value}
+
+
+#: The verbs of the two skills that act in Nextcloud: whether one gives somebody
+#: something that they did not have.
+NEXTCLOUD_GIVES = {
+    ("share", "create"), ("share", "link"), ("talk", "create"), ("talk", "invite"),
+    ("talk", "send"), ("talk", "share-file"),
+}
+NEXTCLOUD_GIVES_NOTHING = {
+    ("capabilities", None), ("user", "whoami"), ("user", "search"), ("user", "get"), ("user", "groups"),
+    ("group", "list"), ("group", "members"),
+    # More rights on a share that exists are a limit that the docs name.
+    ("share", "list"), ("share", "get"), ("share", "update"), ("share", "revoke"),
+    ("share", "delete"), ("share", "search"),
+    # A file put into a folder that is shared already is `shared_places`.
+    ("files", "stat"), ("files", "list"), ("files", "search"), ("files", "upload"),
+    ("files", "download"), ("files", "versions"), ("files", "restore-version"),
+    ("files", "trash"), ("files", "favorite"), ("files", "quota"),
+    ("talk", "rooms"), ("talk", "room"), ("talk", "rename"), ("talk", "describe"),
+    ("talk", "participants"), ("talk", "read"), ("talk", "mentions"), ("talk", "search"),
+    ("talk", "leave"), ("talk", "delete"),
+    ("notify", "list"), ("notify", "get"), ("notify", "dismiss"), ("notify", "dismiss-all"),
+    ("activity", "list"),
+}
+SHARES_GIVES = {"put", "mkdir", "move"}
+SHARES_GIVES_NOTHING = {"list", "ls", "get", "delete"}
+
+_NO_WAY = "reads, or changes what is the user's own"
+#: How each bundled skill with commands can give something to others, as in `GIVERS`.
+SKILLS = {
+    "assignment": "answers",
+    "bookmarks": _NO_WAY,
+    "briefings": _NO_WAY,
+    "briefings_config": "shared_places",
+    "browse": "browser",
+    "calendar": "shared_places",
+    "code_review": _NO_WAY,
+    "contacts": _NO_WAY,
+    "devbox": "devbox",
+    "email": "mail",
+    "feeds": _NO_WAY,
+    "google_workspace": "share",
+    "health": _NO_WAY,
+    "kv": "shared_places",
+    "location": "the daemon asks when it posts a one-time share, and the rest is `live_location`",
+    "markets": _NO_WAY,
+    "memory": "shared_places",
+    "memory_search": _NO_WAY,
+    "money": _NO_WAY,
+    "network_access": "asks the admins for a site, in the user's name",
+    "nextcloud": "share",
+    "ntfy": "share",
+    "relay": "the daemon asks when it delivers the question",
+    "relics": "shares nothing itself, and the web app asks when the user does",
+    "room": "the daemon asks when it posts, and a whisper is one of `answers`",
+    "rooms": _NO_WAY,
+    "schedules": _NO_WAY,
+    "sensitive_actions": _NO_WAY,
+    "servarr": _NO_WAY,
+    "shares": "share",
+    "skills": _NO_WAY,
+    "tasks": _NO_WAY,
+    "transcribe": _NO_WAY,
+    "usage": _NO_WAY,
+    "wallet": _NO_WAY,
+    "whatsapp": "answers",
+    "whisper": _NO_WAY,
+    "wordpress": "share",
+}
+
+#: Each function of the WordPress skill that says whether a write reaches the readers.
+SAYS_IF_PUBLIC = {
+    "admin.py": {"_plugin_status", "cmd_plugins_install", "cmd_users_create", "cmd_users_update"},
+    "content.py": {"cmd_create", "cmd_update"},
+    "fields.py": {"cmd_fields_edit"},
+    "generic.py": {"run_ability"},
+}
+
+
+def says_if_public(source: str) -> set[str]:
+    """The functions of ``source`` that pass ``public=``."""
+    return {function.name for function in ast.walk(ast.parse(source))
+            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for node in ast.walk(function)
+            if isinstance(node, ast.Call) and any(word.arg == "public" for word in node.keywords)}
+
+
+def _bundled_commands() -> set[str]:
+    return {path.parent.name for path in (SRC / "skills").glob("*/skill.md")
+            if re.search(r"^cli:\s*true\s*$", path.read_text(encoding="utf-8"), re.MULTILINE)}
+
+
+class TestTheSharingGuard:
+    """Whatever gives something to others asks who receives it, as far as source shows.
+
+    It sees no new verb in a skill other than the two below, no new method of a later gws,
+    no skill plugin, and not what a program the model runs does.
+    """
+
+    HOW = (
+        "Call `outbound.recipients.ask` before anything is shared (or `checkpoint.may_share` "
+        "in the daemon, for what a person released) and mark it \"share\" here, or say here "
+        "why nobody has to ask")
+
+    def test_every_call_that_gives_something_is_placed(self):
+        found = {}
+        for path in sorted(SRC.rglob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            if WORTH_A_LOOK.search(source):
+                gives, asks = gives_in(source)
+                if gives:
+                    found[path.relative_to(SRC).as_posix()] = asks
+        assert sorted(set(found) - set(GIVERS)) == [], f"these modules give something to others. {self.HOW}"
+        assert sorted(set(GIVERS) - set(found)) == [], "these give nothing any more, take them out"
+        assert {name for name, where in GIVERS.items() if where == "share" and not found[name]} == set(), (
+            f"marked \"share\" and nothing in them asks. {self.HOW}")
+
+    @pytest.mark.parametrize("source", [
+        "def cmd(c):\n    c.share_file('room', '/a')",
+        "async def cmd(c):\n    await run(c.send_message)",
+        "from istota.nextcloud.shares import create_link as make_one",
+        "import os\nos.execvp('gws', ['gws'])",
+        "from istota.relics import sharing\nsharing.make(conn)",
+        "from . import sharing as s\ns.make(conn)",
+        "from .sharing import make",
+        "def deliver_request(row):\n    pass",
+    ])
+    def test_control_a_call_that_does_not_ask(self, source):
+        gives, asks = gives_in(source)
+        assert gives and WORTH_A_LOOK.search(source) and not asks
+
+    @pytest.mark.parametrize("source,gives,asks", [
+        ("recipients.ask(recipients.PUBLIC)\nc.share_file(a, b)", {"share_file"}, True),
+        ("outbound_recipients.ask('x')", set(), True),
+        ("to_thread(may_share, config)", set(), True),
+        ("ask_recipient(3, None)", set(), True),
+        # The command's own refusal, and another thing called `ask`.
+        ("recipients.refused('x')\nclient.ask(out)\nsegno.make('x')", set(), False),
+    ])
+    def test_control_what_counts_as_asking(self, source, gives, asks):
+        assert gives_in(source) == (gives, asks)
+
+    def test_nothing_else_knows_an_address_that_shares(self):
+        found = {path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
+                 if "/apps/" in (source := path.read_text(encoding="utf-8")) and addresses_in(source)}
+        assert found == KNOWS_AN_ADDRESS, (
+            "a share or a Talk message made at the address itself passes the functions that "
+            "ask. Go through `nextcloud.shares` or `skills/nextcloud._post_into`. Add a "
+            "module here only when it shares and posts nothing, and take out one that is gone")
+
+    @pytest.mark.parametrize("source", [
+        "PATH = '/apps/files_sharing/api/v1/shares'",
+        "post(f'{base}/ocs/v2.php/apps/spreed/api/v1/chat/{token}')",
+    ])
+    def test_control_an_address_is_found(self, source):
+        assert addresses_in(source)
+        assert not addresses_in("PATH = '/apps/files_sharing/api/v1/sharees'")
+
+    def test_every_nextcloud_verb_is_placed(self):
+        from istota.skills.nextcloud import _COMMANDS
+        from istota.skills.shares import COMMANDS
+
+        for verbs, gives, nothing in (
+            (_COMMANDS, NEXTCLOUD_GIVES, NEXTCLOUD_GIVES_NOTHING),
+            (COMMANDS, SHARES_GIVES, SHARES_GIVES_NOTHING),
+        ):
+            assert not gives & nothing
+            assert set(verbs) == gives | nothing, (
+                "say of each new verb whether it gives somebody something. If it does, it "
+                "calls `outbound.recipients.ask` first and its test reads the row")
+
+    def test_every_skill_with_commands_is_placed(self):
+        assert set(SKILLS) == _bundled_commands(), (
+            "look at what the new skill can give to others, and say so here. If it can, its "
+            "command calls `outbound.recipients.ask` first")
+        for name, where in SKILLS.items():
+            assert where in PATHS or where in NOT_COVERED or " " in where, name
+            if where == "share":
+                assert any(gives_in(path.read_text(encoding="utf-8"))[1]
+                           for path in (SRC / "skills" / name).rglob("*.py")), f"{name}: {self.HOW}"
+
+    def test_a_wordpress_write_asks_unless_its_verb_says_otherwise(self):
+        from istota.skills.wordpress import client, generic
+
+        folder = SRC / "skills" / "wordpress"
+        found = {path.name: said for path in folder.glob("*.py")
+                 if (said := says_if_public(path.read_text(encoding="utf-8")))}
+        # `request` itself asks, and takes it from its caller.
+        assert found == SAYS_IF_PUBLIC, (
+            "a verb that passes `public=` can keep a write out of the record. Pass it only "
+            "where the result is not public, test both answers, and name the function here")
+        for function in (client.WordPressClient.request, generic.run_ability):
+            assert inspect.signature(function).parameters["public"].default is True
+        assert client._GIVES_NOTHING == {"GET", "HEAD", "OPTIONS", "DELETE"}
+
+    def test_control_a_verb_that_says_it_is_not_public(self):
+        assert says_if_public("def cmd(c):\n    c.request('POST', 'x', public=False)") == {"cmd"}
+        assert says_if_public("def cmd(c):\n    c.request('POST', 'x')") == set()
+
+    def test_the_gws_commands_were_read_for_the_version_that_ships(self):
+        from istota.skills.google_workspace.recipients import CHECKED_WITH
+
+        dockerfile = (SRC.parents[1] / "docker" / "istota" / "Dockerfile").read_text(encoding="utf-8")
+        assert re.findall(r"^ARG GWS_VERSION=(\S+)$", dockerfile, re.MULTILINE) == [CHECKED_WITH], (
+            "the image has another gws. Read its commands again for new ways to share, bring "
+            "`google_workspace/recipients.py` up to date, and only then move CHECKED_WITH")
 
 
 #: Where each path is seen to work: a row, a refusal that lets nothing out, and a dead
