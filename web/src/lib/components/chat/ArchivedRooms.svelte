@@ -37,7 +37,6 @@
         {@const options = dateOptions(room.archived_at)}
         <li>
           <ListRow
-            class="archived-row"
             tint={roomColorVar(room.color) ?? undefined}
             title={room.name}
             onclick={() => onOpen(room.id)}

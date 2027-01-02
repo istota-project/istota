@@ -370,6 +370,47 @@ describe('messages waiting to be sent into an archived room', () => {
   });
 });
 
+describe('unarchiving the room on screen', () => {
+  const written: Partial<ChatHistory> = {
+    messages: [{ role: 'assistant', text: 'while archived', msg_id: 9, room_token: 't1' } as never],
+    active_task: null,
+    active_tasks: [],
+  };
+
+  // The room stream leaves an archived room out, so only a reload has them.
+  it.each(['its button', 'a room frame', 'the room list', 'a recovery that loaded the room first'])(
+    'shows what was written meanwhile, by %s',
+    async (by) => {
+      const s = await boot([archived(1), room(2)], { room: 't1' });
+      expect(get(s.messages)).toEqual([]);
+      api.getChatRooms.mockResolvedValue({ rooms: [room(1), room(2)] });
+      api.getRoomMessages.mockResolvedValue(written);
+      if (by.startsWith('a recovery')) {
+        api.getRoomMessages.mockResolvedValueOnce({ ...written, messages: [] });
+      }
+
+      if (by === 'its button') await s.setRoomArchived(1, false);
+      else if (by === 'a room frame') await roomFrame({ action: 'upsert', room: room(1) });
+      else if (by === 'the room list') await s.refreshRooms();
+      else await emit('/stream', 'gap', { cursor: 9 });
+      await settle();
+
+      expect(get(s.messages).map((m) => m.msgId)).toEqual([9]);
+    },
+  );
+
+  it('sends what was waiting although the reload was refused', async () => {
+    seedQueue('t1', 'offline');
+    api.sendChatMessage.mockResolvedValue({ ok: true, status: 200, task_id: 7 });
+    const s = await boot([archived(1), room(2)], { room: 't1' });
+    api.getChatRooms.mockResolvedValue({ rooms: [room(1), room(2)] });
+    api.getRoomMessages.mockRejectedValue(new Error('500'));
+    await s.setRoomArchived(1, false);
+    await settle();
+    expect(api.sendChatMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('the Archived pane', () => {
   const page: Partial<ChatHistory> = {
     messages: [{ role: 'assistant', text: 'hello', msg_id: 5, room_token: 't1' } as never],

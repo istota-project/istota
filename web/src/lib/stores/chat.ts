@@ -690,6 +690,8 @@ function createSession(): ChatSession {
   // never be re-sent. Buffer, then re-apply (dedup makes that idempotent).
   let recoveryBuffer: ChatRoomEvent[] | null = null;
   let recovering = false;
+  // A room came back while a recovery was running, maybe after its reload.
+  let recoveryOwed = false;
   // A recovery reload must not be able to wedge the live path. `applyRoomEvent`
   // buffers every frame while a reload is in flight and only `recoverStream`'s
   // `finally` releases it, so a request that never settles would swallow frames
@@ -1197,7 +1199,7 @@ function createSession(): ChatSession {
    * cost the text. The TTL collects it.
    *
    * An archived room's is left alone too, since the server refuses a send into
-   * it. `bringBackQueue` runs this again when the room is unarchived.
+   * it. `roomIsBack` runs this again when the room is unarchived.
    *
    * A room that already has entries in memory keeps them. `init()` runs again
    * on every remount of the page while the session outlives it, and storage is
@@ -2163,14 +2165,22 @@ function createSession(): ChatSession {
   let archiveAnswers = 0;
 
   /** A room was unarchived, here or on another device: what was waiting to be
-   * sent into it is back, held or not by the rules of a reload. */
-  function bringBackQueue(id: number) {
+   * sent into it is back, held or not by the rules of a reload. If it is on
+   * screen it is loaded again, since the room stream left out what was written
+   * in it while it was archived. */
+  async function roomIsBack(id: number) {
     restoreQueues();
     const token = roomTokenOf(id);
     if (!token || get(activeRoomId) !== id) return;
     appendQueuedRows(token);
-    // Not into a transcript that is being rebuilt; see `onBackOnline`.
-    if (get(loaded) && !recovering) void drainSendQueue(id);
+    if (recovering) {
+      recoveryOwed = true;
+      return;
+    }
+    await recoverStream(null);
+    // The reload sends the queue itself, unless it was refused. Not into a
+    // transcript that is being rebuilt; see `onBackOnline`.
+    if (!recovering && get(activeRoomId) === id) await drainSendQueue(id);
   }
 
   async function refreshRooms(timeoutMs = RECOVERY_FETCH_TIMEOUT_MS) {
@@ -2249,7 +2259,7 @@ function createSession(): ChatSession {
       }
       return sortRoomsByActivity(merged);
     });
-    unarchived.forEach(bringBackQueue);
+    unarchived.forEach((id) => void roomIsBack(id));
     // Write the merged list through, not just `init()`'s first read. A room
     // created or renamed since then would otherwise be missing from the cached
     // sidebar — and a room missing from it has no cached token, which is what
@@ -2961,7 +2971,7 @@ function createSession(): ChatSession {
       return next;
     });
     if (wasArchived && !get(rooms).find((r) => r.id === fresh.id)?.archived) {
-      bringBackQueue(fresh.id);
+      void roomIsBack(fresh.id);
       void refreshRooms(); // the frame has neither its stars nor its activity
     }
   }
@@ -3045,6 +3055,10 @@ function createSession(): ChatSession {
           /* one bad row must not strand the rest */
         }
       });
+      if (recoveryOwed) {
+        recoveryOwed = false;
+        void recoverStream(null);
+      }
     }
   }
 
@@ -3503,6 +3517,7 @@ function createSession(): ChatSession {
     // session permanently swallowing frames (both guards are module-singleton
     // state, so a route remount would otherwise inherit the wedge).
     recovering = false;
+    recoveryOwed = false;
     recoveryBuffer = null;
     pendingSend = null;
     roomStreamLive = false;
@@ -4998,7 +5013,7 @@ function createSession(): ChatSession {
       // `loadRefused` says so when the next room does not load.
       if (get(activeRoomId) === id) void showFirstRoom().catch(() => {});
     } else {
-      bringBackQueue(id);
+      void roomIsBack(id);
       void refreshRooms(); // its stars, and its place in the list
     }
     return true;
