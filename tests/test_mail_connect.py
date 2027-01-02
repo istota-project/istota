@@ -320,6 +320,30 @@ class TestOverTheWire:
         assert ("STARTTLS" in imap.commands) is (not implicit)
 
     @pytest.mark.parametrize("implicit", [False, True], ids=["starttls", "tls"])
+    def test_limits_hold_from_the_greeting_through_the_sign_in(self, monkeypatch, certs, implicit):
+        from tests.support.mail_stub import ImapStub
+
+        (cert, key), _ = certs
+        _pinned(monkeypatch, cert)
+        with ImapStub(cert=cert, key=key, username="ada", password=PASSWORD,
+                      implicit_tls=implicit) as imap:
+            cfg = _cfg(imap_port=imap.port, imap_security="tls" if implicit else "starttls")
+            opened = {"check_public": True, "private_hosts": [TYPED]}
+            with pytest.raises(imaplib.IMAP4.abort):
+                connect.open_imap(cfg, **opened, limits=connect.AnswerLimits(5, None))
+            with pytest.raises(TimeoutError):
+                connect.open_imap(cfg, **opened, limits=connect.AnswerLimits(10_000, 0.0))
+            limits = connect.AnswerLimits(10_000, None)
+            with connect.open_imap(cfg, **opened, limits=limits) as mailbox:
+                connected = limits.left
+                mailbox.login("ada", PASSWORD)
+        assert 0 < limits.left < connected < 10_000 and not limits.exceeded
+
+    def test_limits_are_refused_for_the_bot_box(self):
+        with pytest.raises(ValueError):
+            connect.open_imap(_cfg(), limits=connect.AnswerLimits(5, None))
+
+    @pytest.mark.parametrize("implicit", [False, True], ids=["starttls", "tls"])
     def test_smtp_signs_in_through_the_pinned_address(self, monkeypatch, certs, implicit):
         from tests.support.mail_stub import SmtpStub
 

@@ -209,13 +209,16 @@ def settle(
         if read.skipped:
             sources.count_skipped(conn, source_id, read.skipped)
         return 0
+    # A server that numbered its mail anew names it all again, and the source may
+    # have been regrouped since, where the unique guid of one feed does not hold.
+    # Asked before the mail is routed, which can make a feed.
+    if sources.is_stored(conn, source_id, read.item.guid):
+        return 0
     feed_id = sources.route_identity(
         conn, source_id, identity=read.identity.value, title=read.identity.title,
         subject=read.item.title or "", text=read.text, now=now,
     )
-    # A server that numbered its mail anew names it all again, and the source may
-    # have been regrouped since, where the unique guid of one feed does not hold.
-    if feed_id is None or sources.is_stored(conn, source_id, read.item.guid):
+    if feed_id is None:
         return 0
     return sources.store_message(conn, feed_id, _without_logo(conn, feed_id, read.item), now=now)
 
@@ -280,6 +283,10 @@ def drain(
     two failures in a row are an outage. A run in which it answered for none
     counts against no message, but sends the two behind the others, or a pair
     that always fails would be the start of every run.
+
+    A "lost" connection ends the run and counts against the message it was lost
+    on. The server had answered in this run, and a message it always hangs up on
+    would otherwise never be given up.
     """
     answered = False
     unclear: list[str] = []
@@ -330,7 +337,7 @@ def drain(
                 continue
             if failure == "lost":
                 settle_unclear()
-                put_last([message_id])
+                count_failed([message_id])
                 raise
             if failure == "over":
                 raise

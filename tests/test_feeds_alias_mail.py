@@ -599,11 +599,11 @@ def _received_count(install):
 
 @pytest.mark.parametrize("meanwhile", ["still queued", "read", "read, and then regrouped"])
 def test_a_poll_that_fails_after_the_queue_commit_makes_one_post(
-    install, box, polled, monkeypatch, meanwhile,
+    install, box, polled, monkeypatch, meanwhile, caplog,
 ):
     """Regrouped mail goes to another feed, where no unique guid stops a second post."""
     _, alias = install.create()
-    box.put(("To", alias.alias), subject="Low tide")
+    box.put(("To", alias.alias), sender="notes@harbour.example.com", subject="Low tide")
     mark = db.mark_email_processed
     read = meanwhile != "still queued"
 
@@ -615,6 +615,7 @@ def test_a_poll_that_fails_after_the_queue_commit_makes_one_post(
         patch.setattr(db, "mark_email_processed", write_then_fail)
         assert polled(read) == ["Low tide"] * read
     assert _routes(install) == [] and _received_count(install) == [0]
+    assert "a sender of feeds" in caplog.text and "harbour" not in caplog.text
     if meanwhile == "read, and then regrouped":
         install.feeds("UPDATE feed_sources SET group_by = 'label' RETURNING id")
 
@@ -643,6 +644,22 @@ def test_a_poll_that_fails_before_the_queue_commit_loses_nothing(
 
     assert polled() == ["Low tide"]
     assert _routes(install) == ["alias"]
+
+
+def test_feed_mail_that_cannot_be_read_is_logged_without_its_sender(
+    install, box, polled, monkeypatch, caplog,
+):
+    _, alias = install.create()
+    box.put(("To", alias.alias), sender="notes@harbour.example.com", subject="Low tide")
+
+    def refuse(*args, **kwargs):
+        raise ValueError("no body from notes@harbour.example.com")
+
+    monkeypatch.setattr(inbound, "read_email", refuse)
+    for _ in range(inbound._MAX_MESSAGE_ATTEMPTS):
+        polled(read=False)
+    assert _routes(install) == ["read_error"]
+    assert "a sender of feeds" in caplog.text and "harbour" not in caplog.text
 
 
 def test_the_poll_waits_five_seconds_for_the_feeds_and_not_thirty():

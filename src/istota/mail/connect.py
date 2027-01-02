@@ -1,6 +1,6 @@
 """Every IMAP and SMTP connection istota opens is built here.
 
-Three rules, each held in one place so no caller can drift from them:
+Four rules, each held in one place so no caller can drift from them:
 
 - **Verified TLS on every path** (ISSUE-798). imap-tools and smtplib, handed
   no context, fall back to ``ssl._create_stdlib_context``, which checks neither
@@ -12,6 +12,8 @@ Three rules, each held in one place so no caller can drift from them:
 - **Explicit TLS mode.** ``imap_security`` / ``smtp_security`` (``tls`` or
   ``starttls``) decide implicit TLS or STARTTLS; blank falls back to the port,
   993 and 465 being implicit TLS, as the code always inferred.
+- **A bound on what a stranger's server answers**, for a caller that passes
+  `AnswerLimits`: see `bound_answers`.
 - **Resolve, check, connect to the checked address**, for a host a user typed
   (``check_public=True``). The name is resolved, the connection is refused if
   any address fails `net_guard.ip_is_public` unless the operator granted the
@@ -35,6 +37,8 @@ import imaplib
 import smtplib
 import socket
 import ssl
+from dataclasses import dataclass
+from time import monotonic
 
 from istota.sandbox import net_guard
 
@@ -196,22 +200,95 @@ def _connect(address: str, port: int, timeout) -> socket.socket:
     return socket.create_connection((address, port), timeout)
 
 
+# --- what an IMAP server may answer ------------------------------------------------
+
+
+@dataclass
+class AnswerLimits:
+    """How many more bytes the server may send, and until when (``time.monotonic()``).
+
+    The caller sets ``left`` again before each command. ``exceeded`` says the
+    connection was ended for sending more.
+    """
+    left: int
+    until: float | None
+    exceeded: bool = False
+
+
+def bound_answers(client: imaplib.IMAP4, limits: AnswerLimits) -> None:
+    """Have the client stop reading once ``limits`` are passed.
+
+    A socket timeout alone is no limit, since a server that sends a byte now and
+    then never reaches it. So each read here waits for the socket once, and
+    looks at the time in between.
+    """
+
+    def check(wanted: int) -> None:
+        if limits.until is not None and monotonic() >= limits.until:
+            raise TimeoutError("the server answers too slowly")
+        if wanted > limits.left:
+            # What comes next on this connection is the rest of that answer.
+            limits.exceeded = True
+            client.shutdown()
+            raise imaplib.IMAP4.abort("the server answers with too much")
+
+    # `client.file` is looked up at each read, since STARTTLS replaces it.
+    def read(size: int) -> bytes:
+        parts = []
+        while size > 0:
+            check(size)
+            part = client.file.read1(size)
+            if not part:
+                break
+            limits.left -= len(part)
+            size -= len(part)
+            parts.append(part)
+        return b"".join(parts)
+
+    def readline() -> bytes:
+        line = b""
+        while not line.endswith(b"\n"):
+            check(1)
+            ahead = client.file.peek(1)
+            if not ahead:
+                break
+            part = client.file.read1(ahead.find(b"\n") + 1 or len(ahead))
+            limits.left -= len(part)
+            line += part
+        return line
+
+    client.read, client.readline = read, readline
+
+
 # --- the pinned clients: connect to the checked address, verify the typed name ----
 
 
 class _PinnedIMAP4(imaplib.IMAP4):
-    def __init__(self, host: str, port: int, *, address: str, timeout) -> None:
-        self._address = address
+    def __init__(self, host: str, port: int, *, address: str, timeout, limits=None) -> None:
+        self._address, self._limits = address, limits
         super().__init__(host, port, timeout=timeout)
+
+    def open(self, *args, **kwargs):
+        super().open(*args, **kwargs)
+        # Here, because the constructor goes on to read the greeting.
+        if self._limits is not None:
+            bound_answers(self, self._limits)
 
     def _create_socket(self, timeout):
         return _connect(self._address, self.port, timeout)
 
 
 class _PinnedIMAP4_SSL(imaplib.IMAP4_SSL):
-    def __init__(self, host: str, port: int, *, address: str, ssl_context, timeout) -> None:
-        self._address = address
+    def __init__(
+        self, host: str, port: int, *, address: str, ssl_context, timeout, limits=None,
+    ) -> None:
+        self._address, self._limits = address, limits
         super().__init__(host, port, ssl_context=ssl_context, timeout=timeout)
+
+    def open(self, *args, **kwargs):
+        super().open(*args, **kwargs)
+        if self._limits is not None:
+            bound_answers(self, self._limits)
 
     def _create_socket(self, timeout):
         sock = _connect(self._address, self.port, timeout)
@@ -248,23 +325,30 @@ class _PinnedSMTP_SSL(smtplib.SMTP_SSL):
 if MailBox is not None:
 
     class _PinnedMailBox(MailBox):
-        def __init__(self, host: str, *, port: int, timeout, ssl_context, address: str) -> None:
-            self._address = address
+        def __init__(
+            self, host: str, *, port: int, timeout, ssl_context, address: str, limits=None,
+        ) -> None:
+            self._address, self._limits = address, limits
             super().__init__(host, port=port, timeout=timeout, ssl_context=ssl_context)
 
         def _get_mailbox_client(self) -> imaplib.IMAP4:
             return _PinnedIMAP4_SSL(
                 self._host, self._port, address=self._address,
-                ssl_context=self._ssl_context, timeout=self._timeout,
+                ssl_context=self._ssl_context, timeout=self._timeout, limits=self._limits,
             )
 
     class _PinnedMailBoxStartTls(MailBoxStartTls):
-        def __init__(self, host: str, *, port: int, timeout, ssl_context, address: str) -> None:
-            self._address = address
+        def __init__(
+            self, host: str, *, port: int, timeout, ssl_context, address: str, limits=None,
+        ) -> None:
+            self._address, self._limits = address, limits
             super().__init__(host, port=port, timeout=timeout, ssl_context=ssl_context)
 
         def _get_mailbox_client(self) -> imaplib.IMAP4:
-            client = _PinnedIMAP4(self._host, self._port, address=self._address, timeout=self._timeout)
+            client = _PinnedIMAP4(
+                self._host, self._port, address=self._address, timeout=self._timeout,
+                limits=self._limits,
+            )
             try:
                 check_command_status(client.starttls(self._ssl_context), MailboxStarttlsError)
             except BaseException:
@@ -280,11 +364,16 @@ if MailBox is not None:
 # --- the two openers -------------------------------------------------------------
 
 
-def open_imap(config, *, check_public: bool = False, private_hosts=()):
+def open_imap(
+    config, *, check_public: bool = False, private_hosts=(), limits: AnswerLimits | None = None,
+):
     """A connected, not signed-in imap-tools mailbox, TLS established.
 
     ``check_public`` is for a host a user typed; the bot box passes False.
+    ``limits`` bounds such a host's answers from its greeting on.
     """
+    if limits is not None and not check_public:
+        raise ValueError("answer limits are for a checked host")
     if MailBox is None:
         raise ImportError("imap-tools not installed. Install with: uv sync --extra email")
     host, port = config.imap_host, config.imap_port
@@ -296,7 +385,10 @@ def open_imap(config, *, check_public: bool = False, private_hosts=()):
         return MailBoxStartTls(host, port=port, timeout=timeout, ssl_context=tls_context())
     address = checked_address(host, port, private_hosts=private_hosts)
     pinned = _PinnedMailBox if implicit else _PinnedMailBoxStartTls
-    return pinned(host, port=port, timeout=timeout, ssl_context=tls_context(), address=address)
+    return pinned(
+        host, port=port, timeout=timeout, ssl_context=tls_context(), address=address,
+        limits=limits,
+    )
 
 
 def open_smtp(config, *, timeout: float = DEFAULT_SMTP_TIMEOUT, check_public: bool = False,

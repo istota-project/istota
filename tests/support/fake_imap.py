@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from imap_tools import BaseMailBox
 from imap_tools.imap_utf7 import utf7_decode
 
+from istota.mail.connect import AnswerLimits, bound_answers
+
 RECEIVED = datetime(2026, 3, 1, 10, 0, tzinfo=timezone.utc)
 
 _QUOTED = re.compile(rb'"((?:[^"\\]|\\.)*)"')
@@ -64,14 +66,14 @@ class FakeImap:
         self.folders[folder] = Folder(
             uidvalidity, len(kept) + 1, {n: m for n, m in enumerate(kept, start=1)})
 
-    def open(self, config, *, check_public=False, private_hosts=()):
+    def open(self, config, *, check_public=False, private_hosts=(), limits=None):
         self.opened.append({
             "host": config.imap_host, "user": config.imap_user, "check_public": check_public,
             "private_hosts": tuple(private_hosts), "timeout": config.imap_timeout,
         })
         if self.unreachable is not None:
             raise self.unreachable
-        return _Box(self)
+        return _Box(self, limits)
 
     def asked(self, *words: str) -> list[str]:
         """The commands that start with any of ``words``, without their tags."""
@@ -79,12 +81,12 @@ class FakeImap:
 
 
 class _Box(BaseMailBox):
-    def __init__(self, server: FakeImap):
-        self._server = server
+    def __init__(self, server: FakeImap, limits: AnswerLimits | None):
+        self._server, self._limits = server, limits
         super().__init__()
 
     def _get_mailbox_client(self) -> imaplib.IMAP4:
-        return Client(self._server)
+        return Client(self._server, self._limits)
 
 
 class _Pipe(io.RawIOBase):
@@ -103,8 +105,8 @@ class _Pipe(io.RawIOBase):
 
 
 class Client(imaplib.IMAP4):
-    def __init__(self, server: FakeImap):
-        self._server = server
+    def __init__(self, server: FakeImap, limits: AnswerLimits | None = None):
+        self._server, self._limits = server, limits
         self._folder: Folder | None = None
         self._dropped = False
         super().__init__("imap.example.com")
@@ -112,6 +114,8 @@ class Client(imaplib.IMAP4):
     def open(self, host="", port=143, timeout=None):
         self._pipe = _Pipe()
         self.file = io.BufferedReader(self._pipe)
+        if self._limits is not None:
+            bound_answers(self, self._limits)
 
     def shutdown(self):
         self._dropped = True

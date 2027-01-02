@@ -297,7 +297,9 @@ def _require_imap_tools():
         raise ImportError("imap-tools not installed. Install with: uv sync --extra email")
 
 
-def _get_mailbox(config: EmailConfig) -> MailBox:
+def _get_mailbox(
+    config: EmailConfig, *, limits: mail_connect.AnswerLimits | None = None,
+) -> MailBox:
     """A connected bot-box mailbox, TLS verified, through `istota.mail.connect`.
 
     Always carries an explicit socket timeout so a blackholed / unreachable IMAP
@@ -305,24 +307,30 @@ def _get_mailbox(config: EmailConfig) -> MailBox:
     on an infinite socket wait.
     """
     _require_imap_tools()
+    bounded = {} if limits is None else {"limits": limits}
     if config.check_public:
         return mail_connect.open_imap(
-            config, check_public=True, private_hosts=config.private_hosts,
+            config, check_public=True, private_hosts=config.private_hosts, **bounded,
         )
-    return mail_connect.open_imap(config)
+    return mail_connect.open_imap(config, **bounded)
 
 
 @contextmanager
-def imap_session(config: EmailConfig, *, open_inbox: bool = True):
+def imap_session(
+    config: EmailConfig, *, open_inbox: bool = True,
+    limits: mail_connect.AnswerLimits | None = None,
+):
     """A signed-in IMAP session, logged out on exit.
 
     The one login: every reader here and the first-run setup's connection
     check open their session through it, so a check that passes signed in the
     way the poller will. The sign-in opens the inbox with SELECT, which
     ``open_inbox=False`` leaves out for a caller that only ever examines.
+    ``limits`` bounds what a connected account's server answers.
     """
     opened = {} if open_inbox else {"initial_folder": None}
-    with _get_mailbox(config) as mailbox:
+    bounded = {} if limits is None else {"limits": limits}
+    with _get_mailbox(config, **bounded) as mailbox:
         mailbox.login(
             config.imap_user, mail_connect.reveal_password(config.imap_password), **opened)
         yield mailbox

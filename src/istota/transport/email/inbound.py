@@ -15,6 +15,8 @@ import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parseaddr
@@ -1335,6 +1337,24 @@ class _FeedMailFailed(_MessageFailed):
     """The same for mail to an address for feeds, whose sender no log names."""
 
 
+@contextmanager
+def _feed_mail_failures(alias: "aliases.Alias") -> Iterator[None]:
+    try:
+        yield
+    except (sqlite3.Error, OSError) as e:
+        raise _FeedMailFailed(f"feeds of user {alias.user_id!r}: {type(e).__name__}") from e
+
+
+def _unread_mail_failed(config: Config, conn, envelope, error: Exception) -> _MessageFailed:
+    """The failure of a mail of which only the envelope could be read."""
+    recipient = classify_recipient(config, conn, envelope)
+    if recipient is not None and recipient.kind == ALIAS:
+        alias = aliases.get_alias_by_address(conn, recipient.address or "")
+        if alias is not None and alias.purpose == "feed":
+            return _FeedMailFailed(f"feeds of user {alias.user_id!r}: {type(error).__name__}")
+    return _MessageFailed(str(error))
+
+
 def _reset_message_failures() -> None:
     """Clear the per-message failure counters. For tests."""
     _message_failures.clear()
@@ -1914,10 +1934,8 @@ def _file_alias_mail(
     if alias.user_id not in config.users:
         return _AliasMail("alias_orphaned")
     if alias.purpose == "feed":
-        try:
+        with _feed_mail_failures(alias):
             return _receive_feed_mail(conn, config, alias, email)
-        except (sqlite3.Error, OSError) as e:
-            raise _FeedMailFailed(f"feeds of user {alias.user_id!r}: {type(e).__name__}") from e
     if alias.purpose == "discard":
         aliases.count_received(conn, alias.id)
         return _AliasMail("alias", alias)
@@ -2304,7 +2322,7 @@ def poll_emails(config: Config) -> list[int]:
                         # rather than filing here keeps one rule for the whole
                         # message, instead of a special case that would drop the
                         # mail on a single dropped socket.
-                        raise _MessageFailed(str(e)) from e
+                        raise _unread_mail_failed(config, conn, envelope, e) from e
 
                     # Parsed, so an id SQLite cannot bind is left out.
                     ledger_id = next(iter(parse_message_ids(email.message_id)), None)
@@ -2329,13 +2347,15 @@ def poll_emails(config: Config) -> list[int]:
                             _signup_followup(conn, config, alias, email)
                             if filed_id is not None else None
                         )
-                        db.mark_email_processed(
-                            conn, email_id=envelope.id, sender_email=envelope.sender,
-                            subject=envelope.subject, message_id=ledger_id,
-                            routing_method=mail.route, uidvalidity=uidvalidity, task_id=followup,
-                            **sent_to,
-                        )
-                        if mail.received is not None:
+                        for_feeds = mail.received is not None
+                        with _feed_mail_failures(alias) if for_feeds else nullcontext():
+                            db.mark_email_processed(
+                                conn, email_id=envelope.id, sender_email=envelope.sender,
+                                subject=envelope.subject, message_id=ledger_id,
+                                routing_method=mail.route, uidvalidity=uidvalidity,
+                                task_id=followup, **sent_to,
+                            )
+                        if for_feeds:
                             if filed_id is not None:
                                 pending_filed_notices.append(
                                     _feed_mail_notice(conn, alias, filed_id, mail.received))

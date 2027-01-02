@@ -791,9 +791,9 @@ from tests.support.fake_imap import FakeImap
 from datetime import datetime, timezone
 server = FakeImap("Newsletters", password={password!r})
 server.add(newsletter(subject="Low tide"), received=datetime.now(timezone.utc))
-def open_imap(config, *, check_public, private_hosts):
+def open_imap(config, *, check_public, private_hosts, limits):
     assert check_public and tuple(private_hosts) == ("imap.example.com",)
-    return server.open(config)
+    return server.open(config, limits=limits)
 connect.open_imap = open_imap
 module, sys.argv[1:] = sys.argv[1], sys.argv[2:]
 runpy.run_module(module, run_name="__main__", alter_sys=True)

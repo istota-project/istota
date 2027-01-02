@@ -14,7 +14,7 @@ Rules that hold throughout:
 * **One sign-in for an account**, whatever number of its folders is due, and its
   failure is every one of theirs.
 * **The server is somebody else's.** How much it may answer and for how long is
-  bounded (:func:`_bound_answers`), and a message over ``MAX_MESSAGE_BYTES`` is
+  bounded from its greeting on (``mail.connect.bound_answers``), and a message over ``MAX_MESSAGE_BYTES`` is
   not asked for.
 * **Nothing is locked while the network or the cleaning runs.**
 * **A message is stored only once it is known not to be Istota's own sign-in
@@ -34,7 +34,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import quote
-from time import monotonic
 from typing import Any
 
 from imap_tools import AND, U
@@ -52,7 +51,7 @@ from istota.feeds.providers.mail_items import (
 )
 from istota.feeds.providers.mail_items import past as _past
 from istota.mail.accounts import MailAccount, get_account_by_id
-from istota.mail.connect import ConnectRefused, classify_error
+from istota.mail.connect import AnswerLimits, ConnectRefused, classify_error
 from istota.mail.gmail_api import MAX_MESSAGE_BYTES
 from istota.mail.marks import is_auth_mail
 from istota.skills.email import (
@@ -140,10 +139,10 @@ def _poll_account(
                 account, {"imap": access.imap, "smtp": None},
                 private_hosts=ctx.mail_private_hosts, readonly=True,
             )
-            with imap_session(config, open_inbox=False) as mailbox:
+            limits = AnswerLimits(
+                MAX_ANSWER_BYTES, None if deadline is None else deadline + GRACE_SECONDS)
+            with imap_session(config, open_inbox=False, limits=limits) as mailbox:
                 signed_in = True
-                limits = _bound_answers(
-                    mailbox.client, None if deadline is None else deadline + GRACE_SECONDS)
                 for source_id in claimed_sources(
                     conn, "imap", clock=clock, stop=lambda: _past(deadline), only=source_ids,
                 ):
@@ -200,7 +199,7 @@ class _Session:
     """One signed-in account, and what every step of its run needs."""
     mailbox: Any
     config: Any
-    limits: _Limits
+    limits: AnswerLimits
     account: MailAccount
     framework_conn: sqlite3.Connection
     clock: Callable[[], datetime]
@@ -256,63 +255,6 @@ def _judge(error: Exception) -> tuple[Failure, str]:
     if isinstance(error, (OSError, imaplib.IMAP4.abort)):
         return "lost", named
     return ("unclear" if isinstance(error, _SERVER_FAILURES) else "message"), named
-
-
-# -- what the server may answer -----------------------------------------------
-
-
-@dataclass
-class _Limits:
-    left: int
-    until: float | None
-    exceeded: bool = False
-
-
-def _bound_answers(client: imaplib.IMAP4, until: float | None) -> _Limits:
-    """Have the client stop reading past ``left`` bytes, and past ``until``.
-
-    ``left`` is set again before each command. A socket timeout alone is no
-    limit, since a server that sends a byte now and then never reaches it. So
-    each read here waits for the socket once, and looks at the time in between.
-    """
-    limits = _Limits(left=MAX_ANSWER_BYTES, until=until)
-    answers = client.file
-
-    def check(wanted: int) -> None:
-        if limits.until is not None and monotonic() >= limits.until:
-            raise TimeoutError("the server answers too slowly")
-        if wanted > limits.left:
-            # What comes next on this connection is the rest of that answer.
-            limits.exceeded = True
-            client.shutdown()
-            raise imaplib.IMAP4.abort("the server answers with too much")
-
-    def read(size: int) -> bytes:
-        parts = []
-        while size > 0:
-            check(size)
-            part = answers.read1(size)
-            if not part:
-                break
-            limits.left -= len(part)
-            size -= len(part)
-            parts.append(part)
-        return b"".join(parts)
-
-    def readline() -> bytes:
-        line = b""
-        while not line.endswith(b"\n"):
-            check(1)
-            ahead = answers.peek(1)
-            if not ahead:
-                break
-            part = answers.read1(ahead.find(b"\n") + 1 or len(ahead))
-            limits.left -= len(part)
-            line += part
-        return line
-
-    client.read, client.readline = read, readline
-    return limits
 
 
 # -- discovery ----------------------------------------------------------------
@@ -413,14 +355,16 @@ def _list_recent(
     when the server has numbered the folder's mail anew.
 
     That goes back no further than the day of that read. Without the bound it
-    would bring back, as unread, posts retention has deleted.
+    would bring back, as unread, posts retention has deleted. With mail still
+    queued it goes back as far as a first fill: the queue has only the old
+    numbers, and not when the mail came.
     """
-    if source.last_read_at is None:
-        since, wanted = now - timedelta(days=FIRST_FILL_DAYS), FIRST_FILL_MESSAGES
-    else:
-        # SINCE has no time, and its day is that of the server's own clock.
-        since = datetime.fromisoformat(source.last_read_at) - timedelta(days=1)
+    since, wanted = now - timedelta(days=FIRST_FILL_DAYS), FIRST_FILL_MESSAGES
+    if source.last_read_at is not None:
         wanted = RELIST_MESSAGES
+        # SINCE has no time, and its day is that of the server's own clock.
+        last_read = datetime.fromisoformat(source.last_read_at) - timedelta(days=1)
+        since = min(since, last_read) if sources.count_queued(conn, source.id) else last_read
     found = [uid for uid in _uids(session, AND(date_gte=since.date())) if uid < uidnext]
     with transaction(conn):
         current_source(conn, source.id)

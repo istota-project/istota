@@ -269,8 +269,7 @@ def test_a_folder_numbered_anew_is_listed_again_and_stores_nothing_twice(feeds, 
     feeds.poll()
     if regroup:
         feeds.change(group_by="label")
-    feeds.write("INSERT INTO feed_source_queue (source_id, message_id, queued_at) "
-                "VALUES (?, '7:0000000002', '2026-03-01T00:00:00+00:00')", feeds.source_id)
+    made = feeds.rows("SELECT id FROM feeds")
     server.renumber()
     _issues(server, 1, start=4)
     server.commands.clear()
@@ -279,6 +278,33 @@ def test_a_folder_numbered_anew_is_listed_again_and_stores_nothing_twice(feeds, 
     # From the day of the last full read, so not the old one.
     assert _bodies(server) == [2, 3, 4, 5]
     assert feeds.source()["history_id"] == "8:6" and feeds.queue() == []
+    # Regrouped, Issue 4 is the one that makes a feed.
+    assert len(feeds.rows("SELECT id FROM feeds")) == len(made) + regroup
+
+
+@pytest.mark.parametrize("group_by", ["sender", "label"])
+def test_mail_that_is_only_listed_again_makes_no_feed(feeds, server, group_by):
+    feeds.change(group_by=group_by)
+    _issues(server, 2)
+    feeds.poll()
+    made = feeds.rows("SELECT id FROM feeds")
+    feeds.change(group_by={"sender": "label", "label": "sender"}[group_by])
+    server.renumber()
+    assert feeds.poll()[0].new_entries == 0 and len(_bodies(server)) == 4
+    assert feeds.rows("SELECT id FROM feeds") == made
+
+
+def test_mail_queued_for_days_survives_a_new_numbering(feeds, server, monkeypatch):
+    """Its old number names nothing now, and the last full read is later than it came."""
+    _issues(server, 4, received=NOW - timedelta(days=5))
+    monkeypatch.setattr(imap, "MAX_MESSAGES_PER_RUN", 1)
+    feeds.poll()
+    feeds.poll()
+    assert len(feeds.titles()) == 2 and len(feeds.queue()) == 2
+    server.renumber()
+    for _ in range(5):
+        feeds.poll()
+    assert sorted(feeds.titles()) == [f"Issue {n}" for n in range(1, 5)] and feeds.queue() == []
 
 
 def test_what_was_queued_under_the_old_numbering_goes_with_it(feeds, server, monkeypatch):
@@ -484,7 +510,7 @@ def test_an_account_that_cannot_be_used_at_all_does_not_stop_the_next(feeds, ser
 # ---------------------------------------------------------------------------
 
 
-def test_a_connection_lost_while_reading_counts_against_no_message(feeds, server):
+def test_a_connection_lost_while_reading_counts_against_the_message_it_was_lost_on(feeds, server):
     other = feeds.add("INBOX")
     _issues(server, 3)
     _issues(server, 1, start=9, folder="INBOX")
@@ -492,13 +518,24 @@ def test_a_connection_lost_while_reading_counts_against_no_message(feeds, server
     [result] = feeds.poll()
     assert (result.source_id, result.new_entries, result.reason) == (
         feeds.source_id, 1, "connect_failed")
-    assert [q["attempts"] for q in feeds.queue()] == [0, 0] and len(server.opened) == 1
+    assert [q["attempts"] for q in feeds.queue()] == [1, 0] and len(server.opened) == 1
     # Not read in this run, and not failed by it either.
     assert feeds.source(other)["last_error"] is None and other in feeds.due()
     server.answers.clear()
     feeds.poll()
     assert sorted(feeds.titles()) == ["Issue 1", "Issue 2", "Issue 3", "Issue 9"]
     assert feeds.source()["last_error"] is None
+
+
+def test_a_message_that_always_drops_the_connection_is_given_up(feeds, server):
+    _issues(server, 3)
+    server.answers["UID FETCH 2 (BODY"] = "DROP"
+    for _ in range(8):
+        due = datetime.fromisoformat(feeds.source()["next_poll_at"] or NOW.isoformat())
+        feeds.now = max(feeds.now, due)
+        feeds.poll(after=timedelta(minutes=1))
+    assert sorted(feeds.titles()) == ["Issue 1", "Issue 3"] and feeds.queue() == []
+    assert feeds.source()["skipped_unreadable"] == 1 and feeds.source()["error_count"] == 0
 
 
 def test_a_connection_lost_while_listing_moves_no_cursor(feeds, server):
@@ -583,6 +620,16 @@ def test_a_message_bigger_than_the_server_said_is_not_read(feeds, server, monkey
     feeds.poll(after=timedelta(hours=1))
     assert feeds.titles() == ["Issue 1"] and feeds.queue() == []
     assert _bodies(server) == [2]
+
+
+@pytest.mark.parametrize("asked,line", [
+    ("CAPABILITY", b"* CAPABILITY IMAP4rev1\r\n"), ("LOGIN", b"* OK wait\r\n"),
+])
+def test_an_endless_answer_before_the_sign_in_ends_the_run(feeds, server, monkeypatch, asked, line):
+    monkeypatch.setattr(imap, "MAX_ANSWER_BYTES", 2000)
+    server.answers[asked] = line * 5000 + b"\0 OK done\r\n"
+    assert feeds.poll()[0].reason == "connect_failed"
+    assert server.asked("EXAMINE") == [] and feeds.source()["error_count"] == 1
 
 
 def test_an_endless_listing_ends_the_run(feeds, server, monkeypatch):
@@ -718,7 +765,7 @@ def test_a_server_that_answers_too_slowly_is_left_past_the_deadline(feeds, serve
     _issues(server, 1)
     assert feeds.poll(deadline=1e9)[0].reason is None
     _issues(server, 1, start=2)
-    monkeypatch.setattr(imap, "monotonic", lambda: 2e9)
+    monkeypatch.setattr(mail_connect, "monotonic", lambda: 2e9)
     [result] = feeds.poll(deadline=1e9)
     assert result.reason == "timeout" and feeds.titles() == ["Issue 1"]
 
