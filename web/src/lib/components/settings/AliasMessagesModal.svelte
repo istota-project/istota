@@ -90,6 +90,12 @@
           Credential: <a href="{base}/settings/credentials">{alias.credential}</a>
         </p>
       {/if}
+      {#if alias.purpose === 'feed'}
+        <p class="caption">
+          Its mail is read into your feeds. What is here was held instead.
+          <a href="{base}/feeds/settings">Feeds settings</a>
+        </p>
+      {/if}
     </div>
     <LoadState scope="card" {loading} {error} hasData={messages !== null} onRetry={load}>
       {#if messages?.length}
@@ -124,9 +130,9 @@
         </ul>
       {:else if messages && before === null}
         <EmptyState size="sm">
-          {alias.purpose === 'discard'
-            ? 'Mail to this address is counted and not kept.'
-            : 'No mail here yet.'}
+          {#if alias.purpose === 'discard'}Mail to this address is counted and not kept.
+          {:else if alias.purpose === 'feed'}No held mail.
+          {:else}No mail here yet.{/if}
         </EmptyState>
       {/if}
       {#if withheld}

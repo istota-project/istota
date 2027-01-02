@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ViteDevServer } from 'vite';
 import { mockApi } from '../../../../vite-mock-api';
 
-it('serves the Gmail labels of the feeds settings page on the mock dev server', async () => {
+it('serves the mail sources of the feeds settings page on the mock dev server', async () => {
   let middleware: (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
   const configure = mockApi().configureServer as (server: ViteDevServer) => void;
   configure({
@@ -32,7 +32,8 @@ it('serves the Gmail labels of the feeds settings page on the mock dev server', 
 
   const listing = (await request('GET', '/sources')).body;
   expect(listing.access).toBe('ok');
-  expect(listing.sources.map((s: any) => s.group_by)).toEqual(['sender', 'sender', 'label']);
+  const kinds = (sources: any[]) => [...new Set(sources.map((s) => s.kind))];
+  expect(kinds(listing.sources)).toEqual(['gmail', 'alias', 'imap']);
   const [label] = listing.sources;
   expect(listing.sources[1].last_error_reason).toBe('label_not_found');
   const feeds = label.feeds.filter((n: any) => !n.removed).map((n: any) => n.feed_id);
@@ -55,15 +56,42 @@ it('serves the Gmail labels of the feeds settings page on the mock dev server', 
   const added = await request('POST', '/sources', { label_id: 'Label_13', category: null });
   expect(added.body.source.label).toBe('Recipes');
   expect((await request('POST', '/sources', { label_id: 'Label_13' })).status).toBe(400);
-  expect((await request('POST', '/refresh', {})).body.sources_queued).toBe(4);
+  expect((await request('POST', '/refresh', {})).body.sources_queued).toBe(
+    listing.sources.length + 1,
+  );
   expect((await request('DELETE', `/sources/${added.body.source.id}`)).status).toBe(200);
 
-  await request('GET', '/sources/mock-state?access=reconnect_needed&labels=none');
-  expect((await request('GET', '/sources')).body).toMatchObject({
-    access: 'reconnect_needed',
+  const made = (await request('POST', '/sources/alias', { name: 'Poetry' })).body.source;
+  expect(made.addresses).toHaveLength(1);
+  const twice = (await request('POST', `/sources/${made.id}/addresses`, {})).body.source;
+  expect(twice.addresses).toHaveLength(2);
+  const [, first] = twice.addresses;
+  const off = await request('POST', `/sources/${made.id}/addresses/${first.id}/revoke`, {});
+  expect(off.body.source.addresses.map((a: any) => a.status)).toEqual(['live', 'revoked']);
+  const folder = { account_id: 1, folder: 'Poems' };
+  expect((await request('POST', '/sources/imap', folder)).body.source.account.label).toBe('Work');
+
+  const open = async (state: string) => {
+    await request('GET', `/sources/mock-state?state=${state}`);
+    return (await request('GET', '/sources')).body;
+  };
+  for (const [state, kind] of [
+    ['gmail', 'gmail'],
+    ['address', 'alias'],
+    ['folder', 'imap'],
+  ])
+    expect(kinds((await open(state)).sources)).toEqual([kind]);
+  expect(await open('none')).toMatchObject({
+    access: 'not_connected',
+    aliases: 'catchall_off',
+    mail_accounts: [],
     sources: [],
   });
+  expect((await open('empty')).access).toBe('ok');
+  expect((await open('reconnect_needed')).access).toBe('reconnect_needed');
   expect((await request('GET', '/sources/gmail/labels')).status).toBe(409);
-  await request('GET', '/sources/mock-state');
-  expect((await request('GET', '/sources')).body.sources).toHaveLength(3);
+  expect((await open('catchall_off')).aliases).toBe('catchall_off');
+  expect((await request('POST', '/sources/alias', { name: 'Poetry' })).status).toBe(409);
+  expect((await open('accounts_off')).folders).toBe('mail_accounts_disabled');
+  expect((await open('')).sources).toHaveLength(listing.sources.length);
 });

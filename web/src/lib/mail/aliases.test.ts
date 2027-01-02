@@ -29,7 +29,33 @@ describe('mailTextParts', () => {
     expect(other.text).toMatch(/^xn--/);
   });
 
+  it('keeps the label of a held link as text, and its exact address', () => {
+    const url = 'https://lists.example.com/confirm?t=a.b_c*&u=x%28y%29.';
+    expect(mailTextParts(`Hello. [Confirm *now*](${url})\nBye`)).toEqual([
+      { text: 'Hello. ' },
+      { text: 'Confirm *now* (' },
+      { text: 'lists.example.com/confirm?t=a.b_c*&u=x%28y%29.', href: url },
+      { text: ')' },
+      { text: '\nBye' },
+    ]);
+  });
+
+  it('does not let a held link claim another host by its label', () => {
+    const parts = mailTextParts(
+      '[https://bank.example.com](https://bank.example.com@evil.example.org/x)',
+    );
+    expect(parts.filter((part) => part.href).map((part) => part.text)).toEqual([
+      'evil.example.org/x',
+    ]);
+  });
+
+  it('searches a long run of brackets in one pass', () => {
+    const text = '['.repeat(50_000) + '[a]('.repeat(20_000);
+    expect(mailTextParts(text)).toEqual([{ text }]);
+  });
+
   it.each([
+    '[Confirm](javascript:alert(1))',
     'javascript:alert(1)',
     'data:text/html,x',
     'mailto:a@example.com',

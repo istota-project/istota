@@ -331,7 +331,8 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
  * turns mail accounts off with no Google, `no-mailbox` is an install with email
  * switched off, and `managed` has the operator setting the mail fields. Catch-all
  * mode is off in all of those, so there is no Aliases card; it is on in `aliases`
- * (one of each kind, with the bell's notice of the first one's mail), `no-aliases`
+ * (one of each kind, with the bell's notice of the first one's mail, and the addresses
+ * of `VITE_MOCK_MAIL_FEEDS`, whose mail is read into the feeds), `no-aliases`
  * and `aliases-fail`, where the list cannot be read. `aliases-header` and
  * `aliases-full` are `aliases` with that value of `[email] send_as`. The shared
  * address is there in all but `no-mailbox` and `no-shared`.
@@ -4520,13 +4521,19 @@ function feedsConfigResponse() {
   };
 }
 
-// The Gmail labels of the feeds settings page. `VITE_MOCK_GMAIL_FEEDS` picks what
-// it opens on: `empty` (no labels yet), `not_connected`, `access_not_granted` or
-// `reconnect_needed`; unset is three labels, one of them failing. Without a
-// restart, open `/istota/api/feeds/sources/mock-state?access=<reason>&labels=none`
-// in the browser and load the page again. Both are optional: `access` is `ok`, a
-// reason above or `fail` (the card's own load fails), and `labels=none` drops the
-// labels. Each such request starts from the seed again.
+// The Mail card of the feeds settings page. `VITE_MOCK_MAIL_FEEDS` picks what it
+// opens on, and without a restart `/istota/api/feeds/sources/mock-state?state=<name>`
+// does, from the seed each time; then load the page again. The names:
+// - unset or `all`: every kind, several of each. Labels (one that left Gmail), an
+//   address with held mail beside one that replaces it and one turned off, one with
+//   nothing but a held confirmation, one with no address left; folders (one not
+//   found, one whose account was turned off, one whose account is gone).
+// - `gmail`, `address`, `folder`: one of these alone is available, with its sources.
+// - `empty`: all three are available and nothing is added. `none`: none of the three.
+// - `not_connected`, `access_not_granted`, `reconnect_needed`, `catchall_off`,
+//   `accounts_off`: `all`, with that one thing wrong.
+// - `fail`: the card's own load fails.
+// The held mail opens on the Aliases card with `VITE_MOCK_MAIL=aliases` as well.
 interface MockMailFeed {
   id: number;
   feed_id: number | null;
@@ -4544,7 +4551,33 @@ const MOCK_GMAIL_LABELS = [
   { id: 'Label_15', name: 'Bug reports' },
 ];
 
-function mockGmailSources() {
+const MOCK_FEED_ACCOUNTS = [
+  {
+    id: 1,
+    label: 'Work',
+    address: 'alice@example.com',
+    default_folder: 'INBOX',
+    available: true,
+    reason: '',
+  },
+  {
+    id: 2,
+    label: 'Old mailbox',
+    address: 'alice@mail.example.org',
+    default_folder: 'INBOX',
+    available: false,
+    reason: 'The password of this mail account is missing. Enter it in Settings.',
+  },
+];
+interface MockFeedAddress {
+  id: number;
+  address: string;
+  status: string;
+  last_received_at: string | null;
+  held: number;
+}
+
+function mockMailSources() {
   let nextId = 900;
   const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
   function mailFeed(title: string, changes: Partial<MockMailFeed> = {}): MockMailFeed {
@@ -4560,11 +4593,16 @@ function mockGmailSources() {
       ...changes,
     };
   }
-  function label(id: string, changes: Record<string, unknown> = {}) {
+  function source(kind: string, name: string, changes: Record<string, unknown> = {}) {
     return {
       id: ++nextId,
-      label_id: id as string | null,
-      label: MOCK_GMAIL_LABELS.find((l) => l.id === id)?.name ?? id,
+      kind,
+      label_id: null as string | null,
+      label: name,
+      account: null as { id: number; label: string; address: string } | null,
+      folder: null as string | null,
+      addresses: [] as MockFeedAddress[],
+      held: 0,
       category: 'blogs' as string | null,
       poll_interval_minutes: 15,
       group_by: 'sender',
@@ -4580,7 +4618,90 @@ function mockGmailSources() {
       ...changes,
     };
   }
-  function seed() {
+  const label = (id: string, changes: Record<string, unknown> = {}) =>
+    source('gmail', MOCK_GMAIL_LABELS.find((l) => l.id === id)?.name ?? id, {
+      label_id: id,
+      ...changes,
+    });
+  const folder = (
+    accountId: number | null,
+    name: string,
+    changes: Record<string, unknown> = {},
+  ) => {
+    const names = [
+      ...MOCK_FEED_ACCOUNTS,
+      { id: 3, label: 'Club', address: 'alice@club.example.net' },
+    ];
+    const found = names.find((a) => a.id === accountId);
+    return source('imap', name, {
+      folder: name,
+      account: found ? { id: found.id, label: found.label, address: found.address } : null,
+      ...changes,
+    });
+  };
+  const withAddresses = (name: string, addresses: MockFeedAddress[], changes = {}) =>
+    source('alias', name, {
+      addresses,
+      held: addresses.reduce((sum, a) => sum + a.held, 0),
+      ...changes,
+    });
+  // The ids are those of the feed addresses in the Aliases card's seed.
+  const address = (id: number, name: string, changes: Partial<MockFeedAddress> = {}) => ({
+    id,
+    address: `${name}@bot.example.com`,
+    status: 'live',
+    last_received_at: null,
+    held: 0,
+    ...changes,
+  });
+  function seedAddresses() {
+    return [
+      withAddresses(
+        'Newsletters',
+        [
+          address(14, 'r5xk2wqz8mnd'),
+          address(13, 'h9tcb4vye7pa', { last_received_at: ago(5), held: 2 }),
+          address(12, 'd3gsn6juf2kr', { status: 'revoked', last_received_at: ago(900), held: 1 }),
+        ],
+        {
+          skipped: { transactional: 1, auth: 0, unreadable: 1 },
+          feeds: [
+            mailFeed('Lantern & Key', { last_post_at: ago(5) }),
+            mailFeed('The Night Train Review', { last_post_at: ago(52) }),
+            mailFeed('Weekly Offers', { removed: true, feed_id: null, last_post_at: null }),
+          ],
+        },
+      ),
+      withAddresses('Film club', [
+        address(11, 'y7mqe3fzb9tw', { last_received_at: ago(1), held: 1 }),
+      ]),
+      withAddresses('Gardening', [address(15, 'c8vhj5rdk4sx')]),
+      withAddresses(
+        'Old magazine',
+        [address(10, 'u2pwa6ngt9ce', { status: 'revoked', last_received_at: ago(2000) })],
+        { feeds: [mailFeed('Example Quarterly', { last_post_at: ago(2000) })] },
+      ),
+    ];
+  }
+  function seedFolders() {
+    return [
+      folder(1, 'INBOX/Newsletters', {
+        last_fetched_at: ago(0.2),
+        skipped: { transactional: 0, auth: 2, unreadable: 0 },
+        feeds: [mailFeed('The Signal Box'), mailFeed('Harbour Council Minutes')],
+      }),
+      folder(1, 'Lists/Everything from the allotment association and its committees', {
+        last_error:
+          'No folder named Lists/Everything from the allotment association and its committees in this mail account.',
+        last_error_reason: 'folder_not_found',
+        error_count: 2,
+      }),
+      folder(2, 'Receipts', { last_fetched_at: ago(400), feeds: [mailFeed('Example Energy')] }),
+      folder(3, 'Notices', { last_fetched_at: ago(90), feeds: [mailFeed('Club notices')] }),
+      folder(null, 'Archive', { last_fetched_at: ago(3000) }),
+    ];
+  }
+  function seedLabels() {
     const merged = mailFeed('The Harbour Letter', { last_post_at: ago(3) });
     return [
       label('Label_11', {
@@ -4630,9 +4751,28 @@ function mockGmailSources() {
     ];
   }
 
-  const opening = process.env.VITE_MOCK_GMAIL_FEEDS ?? '';
-  let access = opening && opening !== 'empty' ? opening : 'ok';
-  let sources = opening === 'empty' ? [] : seed();
+  let state = process.env.VITE_MOCK_MAIL_FEEDS || 'all';
+  const isOneOf = (...names: string[]) => names.includes(state);
+  function opening() {
+    const all = [...seedLabels(), ...seedAddresses(), ...seedFolders()];
+    if (isOneOf('empty', 'none')) return [];
+    const kind = { gmail: 'gmail', address: 'alias', folder: 'imap' }[state];
+    return kind ? all.filter((s) => s.kind === kind) : all;
+  }
+  const access = () => {
+    if (isOneOf('address', 'folder', 'none')) return 'not_connected';
+    return state in refusals ? state : 'ok';
+  };
+  const aliases = () =>
+    isOneOf('gmail', 'folder', 'none', 'catchall_off') ? 'catchall_off' : 'ok';
+  const folders = () => (isOneOf('accounts_off') ? 'mail_accounts_disabled' : 'ok');
+  const accounts = () => {
+    if (isOneOf('gmail', 'address', 'none')) return [];
+    const reason = 'Connected mail accounts are turned off on this server.';
+    return folders() === 'ok'
+      ? MOCK_FEED_ACCOUNTS
+      : MOCK_FEED_ACCOUNTS.map((a) => ({ ...a, available: false, reason }));
+  };
   const notFound = { __status: 404, error: 'There is no such label or feed.' };
   const refuse = (error: string) => ({ __status: 400, error });
   const refusals: Record<string, string> = {
@@ -4640,6 +4780,13 @@ function mockGmailSources() {
     access_not_granted: 'Gmail access is not granted. Allow it in Settings.',
     reconnect_needed: 'Google needs to be connected again.',
   };
+  let sources = opening();
+  const noAddress = {
+    __status: 409,
+    error: 'Addresses for mail are turned off on this server.',
+    code: 'catchall_off',
+  };
+  const newAddress = () => address(++nextId, Math.random().toString(36).slice(2, 14));
 
   function handler({ url, method, body }: MockReq): unknown {
     const [path, query] = url.split('?');
@@ -4648,18 +4795,47 @@ function mockGmailSources() {
     const parts = path.slice(prefix.length).split('/').filter(Boolean);
 
     if (parts[0] === 'mock-state') {
-      const params = new URLSearchParams(query ?? '');
-      access = params.get('access') || 'ok';
-      sources = params.get('labels') === 'none' ? [] : seed();
-      return { access, labels: sources.length };
+      state = new URLSearchParams(query ?? '').get('state') || 'all';
+      sources = opening();
+      return { state, sources: sources.length };
     }
     if (parts[0] === 'gmail') {
-      if (access in refusals) return { __status: 409, error: refusals[access], code: access };
+      const refused = access();
+      if (refused !== 'ok') return { __status: 409, error: refusals[refused], code: refused };
       return { labels: [...MOCK_GMAIL_LABELS].sort((a, b) => a.name.localeCompare(b.name)) };
     }
     if (!parts.length && method === 'GET') {
-      if (access === 'fail') return { __status: 503, error: 'Your feeds could not be read.' };
-      return { access, categories: mockFeedsConfig.categories, sources };
+      if (state === 'fail') return { __status: 503, error: 'Your feeds could not be read.' };
+      return {
+        access: access(),
+        aliases: aliases(),
+        folders: folders(),
+        mail_accounts: accounts(),
+        categories: mockFeedsConfig.categories,
+        sources,
+      };
+    }
+    if (parts[0] === 'alias' && method === 'POST') {
+      if (aliases() !== 'ok') return noAddress;
+      const { name, ...settings } = body;
+      if (String(name).includes('@'))
+        return {
+          ...refuse('Give a name, not an email address. The address is made for you.'),
+          field: 'name',
+        };
+      const added = withAddresses(name, [newAddress()], settings);
+      sources.push(added);
+      return { status: 'ok', source: added };
+    }
+    if (parts[0] === 'imap' && method === 'POST') {
+      const { account_id, folder: name, ...settings } = body;
+      if (/[*%]/.test(String(name)))
+        return { ...refuse('A folder name cannot contain * or %.'), field: 'folder' };
+      if (sources.some((s) => s.folder === name && s.account?.id === account_id))
+        return refuse('This folder is already added.');
+      const added = folder(account_id, name, settings);
+      sources.push(added);
+      return { status: 'ok', source: added };
     }
     if (!parts.length && method === 'POST') {
       const found = MOCK_GMAIL_LABELS.find((l) => l.id === body?.label_id);
@@ -4684,13 +4860,25 @@ function mockGmailSources() {
     }
     if (parts.length === 1 && method === 'PATCH') {
       const before = source.category;
-      Object.assign(source, body);
+      const { name, ...settings } = body;
+      Object.assign(source, settings, name ? { label: name } : {});
       for (const n of source.feeds) {
         if (!n.removed && n.category === before) n.category = source.category;
       }
       return { status: 'ok', source };
     }
     if (parts[1] === 'refresh') return { status: 'queued', source };
+    if (parts[1] === 'addresses') {
+      if (parts.length === 2) {
+        if (aliases() !== 'ok') return noAddress;
+        source.addresses.unshift(newAddress());
+        return { status: 'ok', source };
+      }
+      const turned = source.addresses.find((a) => a.id === Number(parts[2]));
+      if (!turned) return notFound;
+      turned.status = 'revoked';
+      return { status: 'ok', source };
+    }
 
     const target = source.feeds.find((n) => n.id === Number(parts[2]));
     if (!target) return notFound;
@@ -4729,7 +4917,7 @@ function mockGmailSources() {
 
   return { handler, count: () => sources.length };
 }
-const mockGmailFeeds = mockGmailSources();
+const mockMailFeeds = mockMailSources();
 
 interface MockPlace {
   id: number;
@@ -10279,9 +10467,47 @@ let mockAliases: any[] = MOCK_ALIASES
         sender_domains: ['magazine.example.com'],
         sender_domain_count: 1,
       }),
+      ...[
+        { id: 15, alias: 'c8vhj5rdk4sx@bot.example.com', label: 'Gardening' },
+        { id: 14, alias: 'r5xk2wqz8mnd@bot.example.com', label: 'Newsletters' },
+        {
+          id: 13,
+          alias: 'h9tcb4vye7pa@bot.example.com',
+          label: 'Newsletters',
+          last_received_at: mockAliasTime(5),
+          received_count: 18,
+          sender_domains: ['lantern.example.net', 'nighttrain.example.org'],
+          sender_domain_count: 2,
+        },
+        {
+          id: 12,
+          alias: 'd3gsn6juf2kr@bot.example.com',
+          label: 'Newsletters',
+          status: 'revoked',
+          last_received_at: mockAliasTime(900),
+          received_count: 40,
+        },
+        {
+          id: 11,
+          alias: 'y7mqe3fzb9tw@bot.example.com',
+          label: 'Film club',
+          last_received_at: mockAliasTime(1),
+          received_count: 1,
+          sender_domains: ['filmclub.example.org'],
+          sender_domain_count: 1,
+        },
+        {
+          id: 10,
+          alias: 'u2pwa6ngt9ce@bot.example.com',
+          label: 'Old magazine',
+          status: 'revoked',
+          last_received_at: mockAliasTime(2000),
+          received_count: 7,
+        },
+      ].map((fields) => mockAliasRow({ purpose: 'feed', service: 'feed', ...fields })),
     ]
   : [];
-let nextMockAlias = 7;
+let nextMockAlias = 1000;
 const mockAliasMail = (id: number, hours: number, fields: Record<string, unknown>) => ({
   id,
   received_at: mockAliasTime(hours),
@@ -10291,7 +10517,35 @@ const mockAliasMail = (id: number, hours: number, fields: Record<string, unknown
   body_expired: false,
   ...fields,
 });
+// As the server files HTML mail: links as markdown, their addresses untouched.
+const mockConfirmation = (id: number, hours: number, name: string, host: string) =>
+  mockAliasMail(id, hours, {
+    sender: `hello@${host}`,
+    subject: `Please confirm your subscription to ${name}`,
+    body: `# ${name}
+
+Somebody, we hope you, subscribed this address. Press the button to go on.
+
+[Yes, subscribe me](https://${host}/confirm?token=${'f00dcafe'.repeat(10)}&step=2)
+
+If it was not you, do nothing. [Our address and terms](https://${host}/about)
+[https://bank.example.com](https://click.example.net/not-the-bank)
+[Not a link](javascript:alert(1))
+`,
+  });
 const mockAliasPages: Record<number, any> = {
+  13: {
+    messages: [
+      mockConfirmation(63, 5, 'The Night Train Review', 'nighttrain.example.org'),
+      mockAliasMail(62, 30, {
+        sender: 'billing@lantern.example.net',
+        subject: 'Your receipt from Lantern & Key',
+        body: 'Total: 4.00. Thank you.',
+      }),
+    ],
+  },
+  12: { messages: [mockAliasMail(60, 900, { body: null, body_expired: true })] },
+  11: { messages: [mockConfirmation(61, 1, 'The Film Club', 'filmclub.example.org')] },
   6: {
     sign_in_mail_withheld: 1,
     before: 40,
@@ -18428,7 +18682,7 @@ const handlers: MockHandler[] = [
     };
   })(),
 
-  mockGmailFeeds.handler,
+  mockMailFeeds.handler,
 
   // Feeds settings: config GET/PUT
   ({ url, method, body }) => {
@@ -18540,7 +18794,7 @@ const handlers: MockHandler[] = [
     return {
       status: 'queued',
       feeds_queued: mockFeedsConfig.feeds.length,
-      sources_queued: mockGmailFeeds.count(),
+      sources_queued: mockMailFeeds.count(),
     };
   },
   ({ url }) => {

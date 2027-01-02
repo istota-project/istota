@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { base } from '$app/paths';
   import { onMount } from 'svelte';
   import { AuthError, getMailAliases, setMailAliasOn, type MailAlias } from '$lib/api';
   import { aliasName, isCatchallOff } from '$lib/mail/aliases';
@@ -170,6 +171,8 @@
         onSelect: () => void turn(alias, next),
       });
     }
+    if (alias.purpose === 'feed')
+      items.push({ label: 'Feeds settings', href: `${base}/feeds/settings` });
     return items;
   }
 
@@ -184,6 +187,7 @@
       <span class="name-text" title={aliasName(alias)}>{aliasName(alias)}</span>
       {#if alias.purpose === 'discard'}<Badge size="sm">Not kept</Badge>{/if}
       {#if alias.credential}<Badge size="sm">Credential</Badge>{/if}
+      {#if alias.purpose === 'feed'}<Badge size="sm">Feeds</Badge>{/if}
     </span>
   {:else if col.key === 'address'}
     <span class="address">

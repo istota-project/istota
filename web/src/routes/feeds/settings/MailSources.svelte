@@ -2,32 +2,52 @@
   import { onMount } from 'svelte';
   import { base } from '$app/paths';
   import {
+    addFeedAddress,
     deleteFeedSource,
     getFeedSources,
     refreshFeedSource,
     removeMailFeed,
     restoreMailFeed,
+    revokeFeedAddress,
+    type FeedAddress,
     type MailFeed,
     type FeedSource,
     type FeedSourcesResponse,
-    type GmailAccess,
   } from '$lib/api';
   import MailFeedModal, { type MailFeedMode } from '$lib/components/MailFeedModal.svelte';
   import FeedSourceModal from '$lib/components/FeedSourceModal.svelte';
+  import FirstLine from '$lib/components/workspace/FirstLine.svelte';
+  import {
+    addProblem,
+    groupingText,
+    intervalText,
+    isBlocked,
+    KIND,
+    kindProblem,
+    KINDS,
+    leftOutText,
+    sourceProblem,
+    type Problem,
+    type SourceKind,
+  } from '$lib/feeds/mailSources';
   import { invalidateNavUnreadCounts } from '$lib/stores/navUnread';
   import {
     Alert,
     Button,
     Card,
     ConfirmDialog,
+    CopyField,
     DataTable,
     Disclosure,
     EmptyState,
     KebabMenu,
     LoadState,
+    Menu,
+    Modal,
     Timestamp,
     type DataTableColumn,
     type KebabItem,
+    type MenuItem,
     type SelectOption,
   } from '@minot/ui';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
@@ -35,10 +55,12 @@
   import { failureMessage } from '@minot/ui/ui/failure';
   import { latest } from '@minot/ui/ui/latest';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
+  import SourceAddresses from './SourceAddresses.svelte';
 
   /**
-   * The Gmail labels that are read into feeds. Everything here acts at once
-   * through its own routes, so it is no part of the page's draft and its Save.
+   * The mail that is read into feeds: Gmail labels, addresses of Istota's and
+   * folders of connected mail accounts. Everything here acts at once through its
+   * own routes, so it is no part of the page's draft and its Save.
    */
 
   /** One feed: what was merged into it is one row. */
@@ -46,21 +68,6 @@
     feedId: number;
     feeds: MailFeed[];
   }
-
-  const ACCESS: Record<Exclude<GmailAccess, 'ok'>, { problem: string; link: string }> = {
-    not_connected: {
-      problem: 'Google is not connected, so Istota cannot read your Gmail labels.',
-      link: 'Connect Google',
-    },
-    access_not_granted: {
-      problem: 'Google is connected, but not with access to Gmail.',
-      link: 'Allow Gmail',
-    },
-    reconnect_needed: {
-      problem: 'Google no longer accepts the connection. Connect it again.',
-      link: 'Reconnect Google',
-    },
-  };
 
   const columns: DataTableColumn<MailFeedRow>[] = [
     {
@@ -98,7 +105,12 @@
   let error = $state('');
   let restoring: number | null = $state(null);
 
-  let sourceForm: { source: FeedSource | null } | null = $state(null);
+  /** The source an address is being made for. */
+  let addressing: number | null = $state(null);
+  /** An address just made, to copy. `another` is one beside those it has. */
+  let made: { address: string; another: boolean } | null = $state(null);
+
+  let sourceForm: { kind: SourceKind; source: FeedSource | null } | null = $state(null);
   let mailFeedForm: {
     mode: MailFeedMode;
     source: FeedSource;
@@ -106,9 +118,33 @@
   } | null = $state(null);
   const removingSource = createConfirm<FeedSource>();
   const removingMailFeed = createConfirm<{ source: FeedSource; row: MailFeedRow }>();
+  const turningOff = createConfirm<{ source: FeedSource; address: FeedAddress }>();
 
-  const refusal = $derived(data && data.access !== 'ok' ? ACCESS[data.access] : null);
-  const connections = `${base}/settings/connections`;
+  const groups = $derived.by(() => {
+    const page = data;
+    if (!page) return [];
+    return KINDS.map((kind) => ({
+      kind,
+      problem: kindProblem(kind, page),
+      sources: page.sources.filter((source) => source.kind === kind),
+    })).filter((group) => group.sources.length);
+  });
+  const ways = $derived.by(() => {
+    const page = data;
+    return page ? KINDS.map((kind) => ({ kind, problem: addProblem(kind, page) })) : [];
+  });
+  const addMenu: MenuItem[] = $derived(
+    ways.map(({ kind, problem }) => {
+      if (!problem) return { label: KIND[kind].add, onSelect: () => add(kind) };
+      return {
+        label: KIND[kind].add,
+        ariaLabel: `${KIND[kind].add}: ${problem.fix?.label ?? 'turned off on this server'}`,
+        title: problem.text,
+        ...(problem.fix ? { href: `${base}${problem.fix.path}` } : { disabled: true }),
+        trailing: { gmail: gmailNote, alias: aliasNote, imap: imapNote }[kind],
+      };
+    }),
+  );
 
   const categoryOptions: SelectOption[] = $derived([
     { value: '', label: '(none)' },
@@ -117,7 +153,7 @@
 
   const loads = latest();
 
-  /** Reads the labels again. The page calls it when a save changed categories. */
+  /** Reads the sources again. The page calls it when a save changed categories. */
   export async function reload() {
     const current = loads.next();
     loading = true;
@@ -126,7 +162,7 @@
       const response = await getFeedSources();
       if (current()) data = response;
     } catch (e) {
-      if (current()) error = failureMessage(e, 'The Gmail labels could not be loaded.');
+      if (current()) error = failureMessage(e, 'Your mail sources could not be loaded.');
     } finally {
       if (current()) loading = false;
     }
@@ -196,42 +232,8 @@
       }));
   }
 
-  function count(n: number, one: string, many: string): string {
-    return `${n} ${n === 1 ? one : many}`;
-  }
-
-  function intervalText(minutes: number): string {
-    const [n, unit] =
-      minutes % 1440 === 0
-        ? [minutes / 1440, 'day']
-        : minutes % 60 === 0
-          ? [minutes / 60, 'hour']
-          : [minutes, 'minute'];
-    return n === 1 ? unit : `${n} ${unit}s`;
-  }
-
-  function readingText(source: FeedSource): string {
-    const every = `Checked every ${intervalText(source.poll_interval_minutes)}.`;
-    const parts = [every];
-    if (source.category) parts.unshift(`Category ${categoryTitle(source.category)}.`);
-    if (source.group_by === 'label') parts.unshift('One feed for the whole label.');
-    return parts.join(' ');
-  }
-
-  function skippedText(source: FeedSource): string {
-    const { transactional, auth, unreadable } = source.skipped;
-    const parts: string[] = [];
-    if (transactional)
-      parts.push(count(transactional, 'receipt or payment notice', 'receipts and payment notices'));
-    if (auth) parts.push(count(auth, 'sign-in mail', 'sign-in mails'));
-    if (unreadable) parts.push(`${unreadable} that could not be read`);
-    return parts.length ? `Left out: ${parts.join(', ')}.` : '';
-  }
-
-  /** The label's own problem. One of access is the card's, and `access` says it. */
-  function sourceProblem(source: FeedSource): string {
-    if (!source.last_error || (source.last_error_reason ?? '') in ACCESS) return '';
-    return source.last_error;
+  function add(kind: SourceKind) {
+    sourceForm = { kind, source: null };
   }
 
   async function refresh(source: FeedSource) {
@@ -267,10 +269,54 @@
     invalidateNavUnreadCounts();
   }
 
-  function sourceMenu(source: FeedSource): KebabItem[] {
+  async function addAddress(source: FeedSource) {
+    if (addressing !== null) return;
+    addressing = source.id;
+    try {
+      const changed = await addFeedAddress(source.id);
+      applySource(changed);
+      showMade(changed, source);
+    } catch (e) {
+      notifyError(failureMessage(e));
+    } finally {
+      addressing = null;
+    }
+  }
+
+  /** Offers the address a change made, which the answer lists with the others. */
+  function showMade(changed: FeedSource, before: FeedSource | null) {
+    const known = (before?.addresses ?? []).map((address) => address.id);
+    const address = changed.addresses.find((a) => !known.includes(a.id));
+    if (!address) return;
+    const another = (before?.addresses ?? []).some((a) => a.status !== 'revoked');
+    made = { address: address.address, another };
+  }
+
+  async function turnOff(source: FeedSource, address: FeedAddress) {
+    applySource(await revokeFeedAddress(source.id, address.id));
+  }
+
+  /** The newest address with mail filed for the user, while there is a card to read it on. */
+  function firstHeld(source: FeedSource): FeedAddress | undefined {
+    if (data?.aliases !== 'ok') return undefined;
+    return source.addresses.find((address) => address.held);
+  }
+
+  function sourceMenu(source: FeedSource, page: FeedSourcesResponse): KebabItem[] {
+    const edit = { kind: source.kind, source };
     return [
-      { label: 'Edit', onSelect: () => (sourceForm = { source }) },
-      { label: 'Refresh now', disabled: !!refusal, onSelect: () => void refresh(source) },
+      { label: 'Edit', onSelect: () => (sourceForm = edit) },
+      source.kind === 'alias'
+        ? {
+            label: 'New address',
+            disabled: page.aliases !== 'ok' || addressing !== null,
+            onSelect: () => void addAddress(source),
+          }
+        : {
+            label: 'Refresh now',
+            disabled: isBlocked(source, page),
+            onSelect: () => void refresh(source),
+          },
       { label: 'Remove', danger: true, onSelect: () => removingSource.ask(source) },
     ];
   }
@@ -305,8 +351,10 @@
   }
 
   function onSourceSaved(source: FeedSource) {
+    const added = !sourceForm?.source;
     applySource(source);
     sourceForm = null;
+    if (added) showMade(source, null);
   }
 
   function onMailFeedSaved(source: FeedSource) {
@@ -315,67 +363,147 @@
   }
 </script>
 
+{#snippet note(kind: SourceKind)}
+  {@const problem = ways.find((way) => way.kind === kind)?.problem}
+  <span class="caption">{problem?.fix?.label ?? 'Turned off'}</span>
+{/snippet}
+{#snippet gmailNote()}{@render note('gmail')}{/snippet}
+{#snippet aliasNote()}{@render note('alias')}{/snippet}
+{#snippet imapNote()}{@render note('imap')}{/snippet}
+
+{#snippet problemAlert(problem: Problem, variant: 'warn' | 'danger', after = '')}
+  {#snippet fix()}
+    <Button variant="secondary" size="sm" href="{base}{problem.fix?.path}"
+      >{problem.fix?.label}</Button
+    >
+  {/snippet}
+  <Alert appearance="inline" {variant} actions={problem.fix ? fix : undefined}>
+    {problem.text}{after}
+  </Alert>
+{/snippet}
+
 <Card
-  title="Gmail labels"
-  description="Read the mail under a Gmail label here as feeds: newsletters, bug reports, notices from a service. Changes here apply at once, without Save."
+  title="Mail"
+  description="Read newsletters, bug reports and other mail here as feeds. Changes here apply at once, without Save."
 >
   {#snippet actions()}
-    {#if refusal}
-      <Button variant="pill" size="sm" href={connections}>{refusal.link}</Button>
-    {:else if data}
-      <Button variant="pill" size="sm" onclick={() => (sourceForm = { source: null })}>
-        + Add a label
-      </Button>
+    {#if data?.sources.length}
+      <Menu items={addMenu} label="Add mail">
+        {#snippet trigger(props)}
+          <Button {...props} variant="pill" size="sm">+ Add mail</Button>
+        {/snippet}
+      </Menu>
     {/if}
   {/snippet}
   <LoadState scope="card" {loading} {error} hasData={!!data} onRetry={reload}>
     {#if data}
       {#if data.sources.length === 0}
-        <EmptyState size="sm">
-          {#if refusal}{refusal.problem}{:else}No labels added yet. In Gmail, put the mail you want
-            to read here under a label of its own. A Gmail filter can do that.{/if}
-        </EmptyState>
-      {:else if refusal}
-        <Alert appearance="inline" variant="warn">
-          {refusal.problem} Until then nothing new is read. The posts you have stay.
-        </Alert>
+        <ul class="divided-list" aria-label="Ways to add mail">
+          {#each ways as { kind, problem } (kind)}
+            <li class="split">
+              <div class="split-text">
+                <h3 class="title-section">{KIND[kind].add}</h3>
+                <p class="caption">{problem ? problem.text : KIND[kind].about}</p>
+              </div>
+              {#if !problem}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  ariaLabel="Add: {KIND[kind].add}"
+                  onclick={() => add(kind)}>Add</Button
+                >
+              {:else if problem.fix}
+                <Button variant="secondary" size="sm" href="{base}{problem.fix.path}"
+                  >{problem.fix.label}</Button
+                >
+              {/if}
+            </li>
+          {/each}
+        </ul>
       {/if}
-      {#each data.sources as source (source.id)}
-        {@render sourceBlock(source)}
+      {#each groups as group (group.kind)}
+        <section class="group" aria-label={KIND[group.kind].heading}>
+          <h3 class="micro-label">{KIND[group.kind].heading}</h3>
+          {#if group.problem}
+            {@render problemAlert(
+              group.problem,
+              'warn',
+              ' Until then nothing new is read. The posts you have stay.',
+            )}
+          {/if}
+          {#each group.sources as source (source.id)}
+            {@render sourceBlock(source, data)}
+          {/each}
+        </section>
       {/each}
     {/if}
   </LoadState>
 </Card>
 
-{#snippet sourceBlock(source: FeedSource)}
+{#snippet sourceBlock(source: FeedSource, page: FeedSourcesResponse)}
   {@const rows = mailFeedRows(source)}
   {@const removed = source.feeds.filter((n) => n.removed)}
-  {@const problem = sourceProblem(source)}
-  {@const skipped = skippedText(source)}
+  {@const problem = sourceProblem(source, page)}
+  {@const leftOut = leftOutText(source)}
+  {@const words = KIND[source.kind]}
   <Card variant="inset" padding="sm" aria-label={source.label}>
-    <div class="source-head">
-      <div class="source-title">
-        <h3 class="title-section">{source.label}</h3>
-        <p class="caption">
-          {readingText(source)}
-          {#if source.last_fetched_at}Last read <Timestamp
-              value={source.last_fetched_at}
-              format="relative"
-            />.{:else}Not read yet.{/if}
-        </p>
-        {#if skipped}<p class="caption">{skipped}</p>{/if}
-      </div>
-      <KebabMenu items={sourceMenu(source)} ariaLabel="Actions for the label {source.label}" />
+    <div class="split">
+      <h4 class="title-section split-text">{source.label}</h4>
+      <FirstLine>
+        <KebabMenu
+          items={sourceMenu(source, page)}
+          ariaLabel="Actions for the {words.noun} {source.label}"
+        />
+      </FirstLine>
     </div>
+    {#if source.kind === 'alias'}
+      <SourceAddresses
+        {source}
+        available={page.aliases === 'ok'}
+        adding={addressing === source.id}
+        onAdd={() => void addAddress(source)}
+        onTurnOff={(address) => turningOff.ask({ source, address })}
+      />
+    {/if}
+    <dl class="kv-stacked">
+      {#if source.account}
+        <div>
+          <dt>Account</dt>
+          <dd title={source.account.address}>{source.account.label}</dd>
+        </div>
+      {/if}
+      <div>
+        <dt>Feeds</dt>
+        <dd>{groupingText(source)}</dd>
+      </div>
+      <div>
+        <dt>Category</dt>
+        <dd>{categoryTitle(source.category) || 'None'}</dd>
+      </div>
+      {#if source.kind !== 'alias'}
+        <div>
+          <dt>Checked</dt>
+          <dd>{intervalText(source.poll_interval_minutes)}</dd>
+        </div>
+        <div>
+          <dt>Last read</dt>
+          <dd><Timestamp value={source.last_fetched_at} format="relative" empty="Not yet" /></dd>
+        </div>
+      {/if}
+      {#if leftOut}
+        <div>
+          <dt>Left out</dt>
+          <dd>{leftOut}</dd>
+        </div>
+      {/if}
+    </dl>
     {#if problem}
-      <Alert appearance="inline" variant="danger">
-        {problem}
-        {#if source.last_error_reason === 'label_not_found'}
-          If you deleted it, remove it here too, or make it again in Gmail.
-        {/if}
-      </Alert>
+      {@render problemAlert(problem, problem.fix ? 'warn' : 'danger')}
     {:else if source.last_throttled_at}
-      <p class="caption">Gmail asked for fewer requests, so the next read waits a little longer.</p>
+      <p class="caption">
+        {source.kind === 'gmail' ? 'Gmail' : 'The mail server'} asked for fewer requests, so the next
+        read waits a little longer.
+      </p>
     {/if}
     {#if rows.length}
       <div class="mail-feeds">
@@ -409,18 +537,39 @@
           {/snippet}
         </DataTable>
       </div>
-    {:else if !source.last_fetched_at && !refusal && !problem}
+    {:else if removed.length}
+      <EmptyState size="sm">
+        {#if source.group_by === 'label'}
+          No feed left. Restore it below to read the mail of this {words.noun} again.
+        {:else}
+          No feeds left. One appears here with the first mail of a new sender.
+        {/if}
+      </EmptyState>
+    {:else if source.kind === 'alias'}
+      {@const held = firstHeld(source)}
+      {#if held}
+        <EmptyState
+          size="sm"
+          actionLabel="Open held mail"
+          actionHref="{base}/settings/email?alias={held.id}"
+        >
+          No feeds yet. A sender may be waiting for you to confirm the subscription.
+        </EmptyState>
+      {:else if page.aliases === 'ok' && source.addresses.some((a) => a.status !== 'revoked')}
+        <EmptyState size="sm">
+          Give this address out where you want to subscribe. A feed appears here with its first
+          mail. If a confirmation mail comes first, you get a notification with the link.
+        </EmptyState>
+      {/if}
+    {:else if problem || isBlocked(source, page)}
+      <!-- What is wrong has been said; no feed appears until it is put right. -->
+    {:else if !source.last_fetched_at}
       <EmptyState size="sm">
         The first read is within about five minutes. It takes in the last 30 days, up to 100 mails.
       </EmptyState>
     {:else}
       <EmptyState size="sm">
-        {#if removed.length && source.group_by === 'label'}
-          No feed left. Restore it below to read this label's mail again.
-        {:else}
-          No feeds {removed.length ? 'left' : 'yet'}. One appears here with its first mail under
-          this label.
-        {/if}
+        No feeds yet. One appears here with the first mail in this {words.noun}.
       </EmptyState>
     {/if}
     {#if removed.length}
@@ -431,8 +580,8 @@
         </p>
         <ul class="divided-list">
           {#each removed as mailFeed (mailFeed.id)}
-            <li class="removed">
-              <div class="removed-title description">
+            <li class="split">
+              <div class="split-text description">
                 {mailFeed.title}
                 {#if matchNote(mailFeed)}<div class="caption">{matchNote(mailFeed)}</div>{/if}
               </div>
@@ -455,12 +604,35 @@
 
 {#if sourceForm}
   <FeedSourceModal
+    kind={sourceForm.kind}
     source={sourceForm.source}
     addedLabelIds={(data?.sources ?? []).flatMap((s) => s.label_id ?? [])}
+    accounts={data?.mail_accounts ?? []}
     {categoryOptions}
     onSaved={onSourceSaved}
     onCancel={() => (sourceForm = null)}
   />
+{/if}
+
+{#if made}
+  <Modal
+    open
+    title="Your new address"
+    width="30rem"
+    onOpenChange={(next) => !next && (made = null)}
+  >
+    <CopyField
+      label="Address"
+      value={made.address}
+      monospace
+      description={made.another
+        ? 'Move your subscriptions to it, then turn the old one off. Both work until then.'
+        : 'Give it out where you want to subscribe. A feed appears with its first mail.'}
+    />
+    {#snippet footer()}
+      <Button variant="primary" size="sm" onclick={() => (made = null)}>Done</Button>
+    {/snippet}
+  </Modal>
 {/if}
 
 {#if mailFeedForm}
@@ -477,9 +649,11 @@
 
 <ConfirmDialog
   bind:open={removingSource.open}
-  title="Remove label"
+  title="Remove {removingSource.target ? KIND[removingSource.target.kind].noun : ''}"
   message="Are you sure you want to remove “{removingSource.target
-    ?.label}”? Its feeds are deleted here with every post, starred ones too. The mail stays in Gmail."
+    ?.label}”? Its feeds are deleted here with every post, starred ones too. {removingSource.target
+    ? KIND[removingSource.target.kind].onRemove
+    : ''}"
   confirmLabel="Remove"
   busyLabel="Removing…"
   onConfirm={() => removingSource.target && removeSource(removingSource.target)}
@@ -489,7 +663,9 @@
   bind:open={removingMailFeed.open}
   title="Remove feed"
   message="Are you sure you want to remove “{removingMailFeed.target?.row.feeds[0]
-    .title}”? Its posts are deleted, starred ones too. New mail for it will no longer appear here. It still arrives in Gmail."
+    .title}”? Its posts are deleted, starred ones too. New mail for it will no longer appear here. {removingMailFeed.target
+    ? KIND[removingMailFeed.target.source.kind].onRemoveFeed
+    : ''}"
   confirmLabel="Remove"
   busyLabel="Removing…"
   onConfirm={() => {
@@ -498,17 +674,40 @@
   }}
 />
 
+<ConfirmDialog
+  bind:open={turningOff.open}
+  title="Turn off address"
+  message="Mail to {turningOff.target?.address
+    .address} is thrown away from then on, so move its subscriptions first. Its feeds and their posts stay."
+  confirmLabel="Turn off"
+  busyLabel="Turning off…"
+  onConfirm={() => {
+    const target = turningOff.target;
+    if (target) return turnOff(target.source, target.address);
+  }}
+/>
+
 <style>
-  .source-head,
-  .removed {
+  p,
+  h3,
+  h4 {
+    margin: 0;
+  }
+
+  .group {
     display: flex;
-    align-items: flex-start;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .split {
+    display: flex;
+    align-items: baseline;
     justify-content: space-between;
     gap: var(--space-3);
   }
 
-  .source-title,
-  .removed-title {
+  .split-text {
     min-width: 0;
     overflow-wrap: anywhere;
   }

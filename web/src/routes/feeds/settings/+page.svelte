@@ -38,7 +38,7 @@
     SettingsLayout,
   } from '@minot/ui';
   import { ServiceCard } from '$lib/components/settings';
-  import GmailSources from './GmailSources.svelte';
+  import MailSources from './MailSources.svelte';
   import FeedSubscriptionModal, {
     type FeedDraft,
   } from '$lib/components/FeedSubscriptionModal.svelte';
@@ -79,7 +79,7 @@
   const importTarget = createConfirm<File>();
 
   // Its labels are no part of the draft, and it reads them itself.
-  let gmailSources: ReturnType<typeof GmailSources> | undefined = $state();
+  let mailSources: ReturnType<typeof MailSources> | undefined = $state();
 
   const categorySelectOptions: SelectOption[] = $derived([
     { value: '', label: '(none)' },
@@ -163,7 +163,7 @@
       draft.value = settled(edited);
       revision = result.revision;
       // A deleted category is gone from the labels, a new one can be picked.
-      void gmailSources?.reload();
+      void mailSources?.reload();
       // Pull diagnostics back so last_poll_at etc. update. The revision there is
       // not taken: it may name a feed this page's list does not have.
       const data = await getFeedsConfig();
@@ -352,8 +352,8 @@
     try {
       const result = await refreshFeeds();
       const feeds = `${result.feeds_queued} feed${result.feeds_queued === 1 ? '' : 's'}`;
-      const labels = `${result.sources_queued} Gmail label${result.sources_queued === 1 ? '' : 's'}`;
-      info = `Queued ${feeds}${result.sources_queued ? ` and ${labels}` : ''} for an immediate poll. Reload the page in a moment to see updated diagnostics.`;
+      const mail = `${result.sources_queued} mail source${result.sources_queued === 1 ? '' : 's'}`;
+      info = `Queued ${feeds}${result.sources_queued ? ` and ${mail}` : ''} for an immediate poll. Reload the page in a moment to see updated diagnostics.`;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Refresh failed';
     } finally {
@@ -381,7 +381,7 @@
       // Edited while the import ran: keep that, and offer the reload instead.
       if (JSON.stringify(config) !== before) {
         conflicted = true;
-        void gmailSources?.reload();
+        void mailSources?.reload();
       } else await refresh();
     } catch (e) {
       error = e instanceof Error ? e.message : 'OPML import failed';
@@ -672,7 +672,7 @@
       {/if}
     </Card>
 
-    <GmailSources bind:this={gmailSources} />
+    <MailSources bind:this={mailSources} />
 
     <Card title="OPML">
       <p class="description">
