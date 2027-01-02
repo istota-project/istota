@@ -80,6 +80,7 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - Quiet jobs that publish to a shared briefing block leave out the `ACTION:` marker, and an answer with `NO_ACTION:`, or a command that printed nothing, keeps the last version. ([9557a23a2](https://github.com/istota-project/istota/commit/9557a23a2))
 - Turning on a devbox in the Mac app's VM no longer stops Istota from starting. Istota starts first, then builds the devbox and starts it. If the build fails, the rest keeps running, and `istota-stack local-layers` tries again. ([ffb7d80c1](https://github.com/istota-project/istota/commit/ffb7d80c1))
 - Cloning and fetching from your connected Git account no longer stop with a 403 when there is much to ask for, such as a repository with many tags. Other programs in a task can also send gzip-compressed requests to a site that has one of your credentials.
+- On a phone, long choices in a dropdown no longer run into each other. ([47262a504](https://github.com/istota-project/istota/commit/47262a504))
 
 ## [0.60.0] - 2026-12-28
 
