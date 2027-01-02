@@ -45,6 +45,7 @@ class TestAttributionLines:
 
     @pytest.mark.parametrize("body", [
         "Il medico ha scritto:", "El profesor escribió:", "Mama napisała:", "W dniu ślubu Jan pisze:",
+        "W sprawie faktury 12/2026 Anna napisała:", "O 12:00 Jan napisał:",
         # No line above is where one of these began.
         "Il 5 maggio siamo usciti.\nPoi Gina ha scritto:",
         "El lunes 5 fuimos al puerto.\nCarmen escribió:",

@@ -36,12 +36,14 @@ _DATED_WRAPPED = (
     (re.compile(r"\bha\s+scritto\s*:\s*$", re.IGNORECASE), re.compile(r"^\s*Il\b", re.IGNORECASE)),
 )
 # Gmail's Polish one has no first word of its own: "pon., 5 sty 2026 o 12:00 Jan
-# <…> napisał(a):". A wrapped one is known by the day or the date it opens with.
+# <…> napisał(a):". It is known by the day or the date it opens with, or on one
+# line by an email address: "W sprawie faktury 12/2026 Anna napisała:" is none.
 _POLISH_BARE = re.compile(r"\bnapisał(a|\(a\))?\s*:\s*$", re.IGNORECASE)
 _POLISH_BARE_HEAD = re.compile(
     r"^\s*((pon|wt|śr|czw|pt|sob|niedz|nd)\w*\.?,?\s+\d|\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\b)",
     re.IGNORECASE,
 )
+_ADDRESS = re.compile(r"\w@\w")
 _DATED = re.compile(r"\d|\w@\w")
 # Not after a single letter: "5.01.2026 r.", "12:00 p. m.".
 _SENTENCE_END = re.compile(r"(?<!\b\w)[.!?…]\s*$")
@@ -119,7 +121,9 @@ def _attribution_lines(line: str, above: Sequence[str | None]) -> int:
             if length:
                 return length
     if _POLISH_BARE.search(line):
-        return _dated_lines(line, above, _POLISH_BARE_HEAD) or int(bool(_DATED.search(line)))
+        if _POLISH_BARE_HEAD.match(line):
+            return 1
+        return _dated_lines(line, above, _POLISH_BARE_HEAD) or int(bool(_ADDRESS.search(line)))
     return 0
 
 
