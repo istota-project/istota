@@ -85,7 +85,7 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - Cloning and fetching from your connected Git account no longer stop with a 403 when there is much to ask for, such as a repository with many tags. Other programs in a task can also send gzip-compressed requests to a site that has one of your credentials.
 - On a phone, long choices in a dropdown no longer run into each other. ([47262a504](https://github.com/istota-project/istota/commit/47262a504))
 - Chat rooms with several people: the answer to the first message in a new room appears without a reload, and you can send while the bot works on somebody else's message. Everybody in the room now sees that it is working.
-- Feeds: newsletters are spaced evenly. Captions, pictures and section labels no longer sit right on top of the text below them, and list items stand further apart.
+- Feeds: newsletters are spaced evenly. Captions, pictures and section labels no longer sit right on top of the text below them, and list items stand further apart. An open post no longer has wide empty margins on a large screen.
 
 ## [0.60.0] - 2026-12-28
 
