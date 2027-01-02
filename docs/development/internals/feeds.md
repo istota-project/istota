@@ -20,7 +20,7 @@ The fetch goes through `sandbox/guarded_http.py`: each hop is checked, and priva
 
 ## Gmail labels
 
-A source is a Gmail label. It is polled once and fills one feed per sender or list, or one for the whole label (`feed_sources.group_by`). `sources.py` has the store and the operations, as plain functions over a connection that never commit. `providers/gmail.py` polls. `mail/identity.py` decides which feed a message belongs to and which messages are skipped, and `mail/clean.py` turns a message into an entry's HTML.
+A source is a Gmail label. It is polled once and fills one feed per sender or list, or one for the whole label (`feed_sources.group_by`). `sources.py` has the store and the operations, as plain functions over a connection that never commit. `providers/gmail.py` polls. `mail/identity.py` decides which feed a message belongs to and which messages are skipped, and `reading/render.py` turns a message into an entry's HTML, as it does an RSS or Are.na body, with a profile for each ([the reading engine](reading.md)).
 
 One poll lists what Gmail's history shows since the cursor, and writes the ids and the new cursor in one transaction. Then it reads the queued messages one at a time, each stored or dropped in a transaction of its own. A run that is killed loses nothing and stores nothing twice. A cursor that Gmail no longer knows is replaced by a search from `last_read_at`, less ten minutes.
 
@@ -39,6 +39,8 @@ The settings save leaves sources and their feeds alone. The card has routes of i
 `retention.py` explains why there are two passes. `prune` runs both, daily and by hand, and `--dry-run` rolls them back and reports the counts. After an upgrade to schema 8 both wait 90 days, reported as `entry_pruning_deferred_until`.
 
 ## Content
+
+The poll cleans a body through [the reading engine](reading.md). An RSS item without a guid is identified by a hash of its text before the cleaning, so that a change to the cleaning does not bring it back as unread.
 
 Are.na uses the v3 API, with a builder for `Text`, `Image`, `Link`, `Embed`, `Attachment` and `Channel`, and a fallback for others. HTML is cleaned with `nh3` when stored and again when served. Closed `<script>` and `<style>` elements go with their contents, and any other removed element keeps its text, links and pictures. A provider's iframe is never stored. The page builds the player itself from an allowlist (YouTube, youtube-nocookie, Vimeo), and `autoplay` is not allowed.
 

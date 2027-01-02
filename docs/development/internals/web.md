@@ -305,7 +305,7 @@ A request body under `/istota/api/` may be at most 1 MB. The uploads, and the ro
 | `/istota/api/admin/network` | Sites users asked for, the allowed and blocked ones (`sites`), the users and recent decisions (GET); `/requests/{id}/approve`, `/requests/{id}/deny`, `/sites` and `/sites/remove` (POST) |
 | `/istota/callback` | Token exchange + identity resolution |
 | `/istota/logout` | End this session (POST). A GET does so only with this install's Origin, for the iOS app; any other only redirects |
-| `/istota/api/me` | User info + features |
+| `/istota/api/me` | User info, features and the reading preferences |
 | `/istota/reconnect` | Connects Nextcloud again for a signed-in user (GET). With no session it goes to `/istota/login?next=nextcloud-connect`; a Nextcloud sign-in there is the connection, any other comes back here |
 | `/istota/google/connect` | Google OAuth initiation (separate, for the gws skill). With no session it goes to `/istota/login?next=google-connect` and comes back here after the sign-in |
 | `/istota/google/callback` | Google OAuth callback |
@@ -320,6 +320,7 @@ A request body under `/istota/api/` may be at most 1 MB. The uploads, and the ro
 | `/istota/api/chat/config` | Chat limits + streaming intervals |
 | `/istota/api/settings/*` | Per-user preferences, connected services, per-module settings |
 | `/istota/api/settings/chat-network` | Sites the user's own chats may reach: approved, each with whether an admin blocked it, waiting and recently denied (GET); `/requests`, `/requests/{id}/withdraw` and `/remove` (POST) |
+| `/istota/api/settings/reading` | The [reading preferences](../../reference/web-interface.md#reading-preferences): `font`, `size_percent`, `spacing` and `width` (GET); some or all of them, answered with the whole record (PUT). A value outside the lists is a 400 with its field |
 | `/istota/api/settings/nextcloud-sharing` | The user's calendars and address books at the bot's share level (GET); set levels, judged by a re-read (PUT) |
 | `/istota/api/settings/nextcloud-token` | Disconnect Nextcloud (DELETE); `?unshare=true` removes the bot's shares first and keeps the token if any remain |
 | `/istota/api/admin/*` | The other admin pages, for admins only: stats, logs, one task's events, the doctor checks, configuration and its change requests, connections, browsers, scheduled jobs, `traffic` and `i18n` |

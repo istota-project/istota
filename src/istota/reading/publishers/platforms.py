@@ -12,7 +12,7 @@ from __future__ import annotations
 import html as html_module
 import re
 
-from istota.feeds.mail.blocks import Segment, blank, drop_empty_blocks, letters, segments_of
+from istota.reading.blocks import Segment, blank, drop_empty_blocks, letters, segments_of
 
 _PLATFORM_RE = re.compile(
     r'(?:href|src)="https?://(?:[a-z0-9-]+\.){0,4}'

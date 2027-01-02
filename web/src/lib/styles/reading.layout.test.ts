@@ -2,16 +2,16 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-const css = readFileSync(path.resolve('src/lib/styles/feedProse.css'), 'utf8');
+const css = readFileSync(path.resolve('src/lib/styles/reading.css'), 'utf8');
 
 function figureMargin(figure: string): string {
-  document.body.innerHTML = `<div class="feed-prose"><p>Before</p>${figure}<p>After</p></div>`;
+  document.body.innerHTML = `<div class="reading-body"><p>Before</p>${figure}<p>After</p></div>`;
   return getComputedStyle(document.querySelector('figure')!).marginBottom;
 }
 
 function margins(html: string, selector: string): number[] {
-  document.body.innerHTML = `<div class="feed-prose"><p>Before</p>${html}</div>`;
-  const style = getComputedStyle(document.querySelector(`.feed-prose ${selector}`)!);
+  document.body.innerHTML = `<div class="reading-body"><p>Before</p>${html}</div>`;
+  const style = getComputedStyle(document.querySelector(`.reading-body ${selector}`)!);
   return [style.marginTop, style.marginBottom].map((value) => parseFloat(value) || 0);
 }
 
@@ -20,7 +20,10 @@ let sheet: HTMLStyleElement;
 beforeEach(() => {
   sheet = document.createElement('style');
   // jsdom resolves no custom property inside a shorthand.
-  sheet.textContent = css.replace(/var\(--space-(\d+)\)/g, (_, step) => `${Number(step) * 4}px`);
+  sheet.textContent = css.replace(
+    /var\(--(?:reading-)?space-(\d+)\)/g,
+    (_, step) => `${Number(step) * 4}px`,
+  );
   document.head.append(sheet);
 });
 afterEach(() => {
@@ -39,7 +42,7 @@ describe('the gap between a caption and the text after it', () => {
 
   it('is kept by a caption with no figure around it', () => {
     document.body.innerHTML =
-      '<div class="feed-prose"><div><a href="#"><img src="a.jpg"></a><figcaption>Credit</figcaption><p>After</p></div></div>';
+      '<div class="reading-body"><div><a href="#"><img src="a.jpg"></a><figcaption>Credit</figcaption><p>After</p></div></div>';
     expect(getComputedStyle(document.querySelector('figcaption')!).marginBottom).toBe('16px');
   });
 
@@ -73,8 +76,18 @@ describe('mail that uses divs for its blocks', () => {
 
   it('adds nothing above what the post opens with', () => {
     document.body.innerHTML =
-      '<div class="feed-prose"><div><div><p id="x">First</p><p id="y">Second</p></div></div></div>';
+      '<div class="reading-body"><div><div><p id="x">First</p><p id="y">Second</p></div></div></div>';
     const top = (id: string) => getComputedStyle(document.getElementById(id)!).marginTop;
     expect([top('x'), top('y')]).toEqual(['0px', '8px']);
   });
+});
+
+it('sets a list further from the text after it than its items from each other', () => {
+  const html =
+    '<ul id="list"><li>One<ul id="inner"><li>Two</li></ul></li><li id="b">Three</li></ul>';
+  document.body.innerHTML = `<div class="reading-body"><p>Before</p>${html}<p>After</p></div>`;
+  const style = (id: string) => getComputedStyle(document.getElementById(id)!);
+  expect(style('b').marginTop).toBe('8px');
+  expect(style('list').marginBottom).toBe('16px');
+  expect(style('inner').marginBottom).not.toBe('16px');
 });

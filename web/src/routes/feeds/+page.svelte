@@ -915,15 +915,15 @@
 
   .feed-grid :global(.excerpt) {
     padding: var(--space-2) var(--space-3);
-    font-size: var(--text-base);
-    line-height: var(--leading-relaxed);
     color: var(--text-secondary);
   }
 
   /* The caption of a picture lifted out of the text is no way to start a
      preview, and it is set smaller than the text. */
   .feed-grid:not(.list-view)
-    :global(.excerpt > figure:not(:has(img, video, iframe, table, pre)):not(:only-child)) {
+    :global(
+      .excerpt > .reading-body > figure:not(:has(img, video, iframe, table, pre)):not(:only-child)
+    ) {
     display: none;
   }
 

@@ -234,6 +234,26 @@ export interface User {
   // picture is stored — render the fallback and issue no request. Absent on a
   // server that predates the field.
   avatars?: { user: string | null; bot: string | null };
+  // Absent on a server that predates the field, and then every one is its default.
+  reading?: ReadingPreferences;
+}
+
+export interface ReadingPreferences {
+  font: 'system' | 'serif' | 'monospace';
+  size_percent: 90 | 100 | 110 | 120 | 135 | 150;
+  spacing: 'tight' | 'normal' | 'loose';
+  width: 'narrow' | 'normal' | 'wide' | 'full';
+}
+
+/** Save some of the preferences; the answer is all of them. */
+export async function updateReadingPreferences(
+  changes: Partial<ReadingPreferences>,
+): Promise<ReadingPreferences> {
+  return apiFetch('/settings/reading', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(changes),
+  });
 }
 
 /**

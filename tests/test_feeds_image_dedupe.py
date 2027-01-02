@@ -127,7 +127,7 @@ class TestPlanSuppression:
     def test_an_owner_outside_the_page_still_suppresses(self):
         # The newer carrier was on a previous page; the current page only
         # holds the older entry, and must still hide the repeat.
-        from istota.feeds.sanitize import image_identity
+        from istota.feeds.image_urls import image_identity
 
         older = _entry(1, 999 * DAY, [IMG_A])
         owners = [(image_identity(IMG_A), 2, 1000 * DAY)]
@@ -169,7 +169,7 @@ class TestPlanSuppression:
 
 def _owners_for(entries: list[PageEntry]) -> list[tuple[str, int, int]]:
     """Build the owner rows the DB would return for these entries."""
-    from istota.feeds.sanitize import image_identity
+    from istota.feeds.image_urls import image_identity
 
     rows: list[tuple[str, int, int]] = []
     for e in entries:

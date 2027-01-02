@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 import pytest
 
 from istota.feeds import db as feeds_db
-from istota.feeds.mail.clean import clean_mail
 from istota.feeds.mail.identity import (
     SKIP_AUTH,
     SKIP_TRANSACTIONAL,
@@ -14,6 +13,7 @@ from istota.feeds.mail.identity import (
     skip_reason,
 )
 from istota.feeds.sources import add_source, list_mail_feeds, route_identity, split_mail_feed
+from istota.reading.clean import clean_mail
 
 NOW = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
 

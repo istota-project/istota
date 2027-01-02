@@ -1,0 +1,272 @@
+/* Somebody else's words, in `ReadingBody`: a feed post on a card and in the
+   reader, a mail. The markup is theirs too, so its headings are held to a step
+   above the text, and media is bounded here because the sanitizer strips width
+   and height. Links are `.prose`.
+
+   The reading preferences arrive from the document root: `--reading-font`,
+   `--reading-size` (a factor, 1.2 for 120 %) and `--reading-leading` here, and
+   `--reading-width` on the column a page puts the text in. Each falls back to
+   what an unset preference looks like. Every size is a multiple of
+   `--reading-scale`, so headings, code and captions grow with the text. */
+
+/* A page sets these on a wrapper. */
+:root {
+  --reading-heading: var(--text-base);
+  --reading-media-max: 75dvh;
+}
+
+.reading-body {
+  --reading-scale: var(--reading-size, 1);
+  --reading-space-1: calc(var(--space-1) * var(--reading-scale));
+  --reading-space-2: calc(var(--space-2) * var(--reading-scale));
+  --reading-space-3: calc(var(--space-3) * var(--reading-scale));
+  --reading-space-4: calc(var(--space-4) * var(--reading-scale));
+  --reading-space-6: calc(var(--space-6) * var(--reading-scale));
+  font-family: var(--reading-font, inherit);
+  font-size: calc(var(--text-base) * var(--reading-scale));
+  line-height: var(--reading-leading, var(--leading-relaxed));
+  overflow-wrap: anywhere;
+}
+/* A preview keeps its density: `initial` is an unset preference. */
+.reading-body.compact {
+  --reading-font: initial;
+  --reading-size: initial;
+  --reading-leading: initial;
+}
+
+.reading-body > :first-child {
+  margin-top: 0;
+}
+.reading-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* Mail puts labels and pictures in bare divs, which have no margin and sit at any
+   depth, so the block after one brings the gap. Between two of these it
+   collapses into the larger margin below. Stacked divs stay close: they are as
+   often the lines of one thing, a date under a name. */
+.reading-body :is(p, ul, ol, dl, pre, table, blockquote) {
+  margin: var(--reading-space-2) 0 var(--reading-space-3);
+}
+
+/* A div with a picture and no block in it. */
+.reading-body
+  div:not(
+    figure *,
+    :has(p, div, ul, ol, dl, pre, table, blockquote, figure, figcaption, h1, h2, h3, h4, h5, h6)
+  ):has(img, video) {
+  margin: var(--reading-space-2) 0 var(--reading-space-3);
+}
+
+.reading-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: var(--reading-space-4) 0 var(--reading-space-2);
+  font-size: calc(var(--text-base) * var(--reading-scale));
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+  color: var(--text-primary);
+}
+.reading-body :is(h1, h2) {
+  font-size: calc(var(--reading-heading) * var(--reading-scale));
+}
+
+/* What the post opens with, however deep a mail nests it. */
+.reading-body
+  :is(h1, h2, h3, h4, h5, h6, p, ul, ol, dl, pre, table, blockquote, div):first-child:not(
+    .reading-body :not(:first-child) *
+  ) {
+  margin-top: 0;
+}
+
+/* The markers stand on the text's own edge, in the font's units so that they stay
+   there at any size. A number of two digits needs more room. */
+.reading-body ul {
+  padding-inline-start: 1em;
+}
+.reading-body ol {
+  padding-inline-start: 1.25em;
+}
+.reading-body ol:has(> li:nth-child(10)) {
+  padding-inline-start: 1.9em;
+}
+.reading-body li::marker {
+  color: var(--text-muted);
+}
+/* Further from the text around it than its items are from each other. */
+.reading-body :is(ul, ol):not(li *) {
+  margin-bottom: var(--reading-space-4);
+}
+.reading-body li + li {
+  margin-top: var(--reading-space-2);
+}
+.reading-body li > :is(p, ul, ol) {
+  margin-block: var(--reading-space-2);
+}
+
+.reading-body blockquote {
+  padding-inline-start: var(--reading-space-3);
+  border-inline-start: 2px solid var(--border-default);
+  color: var(--text-muted);
+}
+.reading-body blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.reading-body :is(pre, code) {
+  font-family: var(--font-mono);
+  font-size: calc(var(--text-sm) * var(--reading-scale));
+}
+.reading-body pre {
+  padding: var(--reading-space-2) var(--reading-space-3);
+  overflow-x: auto;
+  background: var(--surface-badge);
+  border-radius: var(--radius-sm);
+}
+/* The sender's own line breaks there, not code. */
+.reading-body.text-view pre {
+  padding: 0;
+  background: none;
+}
+
+.reading-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.reading-body :is(th, td) {
+  padding: var(--reading-space-1) var(--reading-space-2);
+  border: 1px solid var(--border-subtle);
+  text-align: start;
+}
+.reading-body :is(td, th, figcaption) > :first-child {
+  margin-top: 0;
+}
+.reading-body :is(td, th, figcaption) > :last-child {
+  margin-bottom: 0;
+}
+
+.reading-body hr {
+  margin: var(--reading-space-4) 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.reading-body figure {
+  margin: var(--reading-space-4) 0;
+}
+.reading-body figcaption {
+  margin-top: var(--reading-space-1);
+  font-size: calc(var(--text-sm) * var(--reading-scale));
+  color: var(--text-muted);
+}
+/* Some mail captions a bare picture, so no figure's margin follows. */
+.reading-body figcaption:not(figure *, :empty) {
+  margin-bottom: var(--reading-space-4);
+}
+/* A figure whose picture was lifted out of the body, often with nothing left. */
+.reading-body figure:not(:has(img, video, iframe, table, pre)) {
+  margin: 0 0 var(--reading-space-1);
+}
+/* What is left is a caption, which stands as far off the text as a picture's does. */
+.reading-body figure:has(figcaption:not(:empty)):not(:has(img, video, iframe, table, pre)) {
+  margin-bottom: var(--reading-space-4);
+}
+.reading-body figure:not(:has(img, video, iframe, table, pre)) figcaption {
+  margin-top: 0;
+}
+
+.reading-body sup {
+  font-size: calc(var(--text-xs) * var(--reading-scale));
+  line-height: 0;
+}
+
+/* Written by `lib/feeds/footnotes.ts`, whatever the sender's own form was. */
+.reading-body .footnote-ref a {
+  position: relative;
+  padding-inline: 0.1em;
+  text-decoration: none;
+}
+.reading-body .footnote-ref a::after {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--reading-space-3)) calc(-1 * var(--reading-space-2));
+}
+.reading-body .footnotes {
+  margin-top: var(--reading-space-6);
+  padding-top: var(--reading-space-3);
+  border-top: 1px solid var(--border-subtle);
+  font-size: calc(var(--text-sm) * var(--reading-scale));
+}
+/* The sender's own rule or heading already sets the notes apart. */
+.reading-body :is(hr, h1, h2, h3, h4, h5, h6) + .footnotes {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.reading-body .footnotes li {
+  border-radius: var(--radius-sm);
+}
+.reading-body .footnotes li > :first-child {
+  margin-top: 0;
+}
+.reading-body .footnotes li > :last-child {
+  margin-bottom: 0;
+}
+/* Where a reference led, by mouse as well as by keyboard. */
+.reading-body .footnotes li:focus,
+.reading-body .footnote-ref a:focus {
+  outline: 0;
+  background: var(--surface-badge);
+}
+.reading-body .footnotes li:focus {
+  box-shadow: 0 0 0 var(--reading-space-1) var(--surface-badge);
+}
+
+/* Both axes capped with neither set, so a picture keeps its shape. */
+.reading-body :is(img, video) {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: var(--reading-media-max);
+  border-radius: var(--radius-card);
+}
+.reading-body video,
+.reading-body figure img {
+  display: block;
+  margin-inline: auto;
+}
+
+/* A picture that was not loaded, as a box with its description. Only where the
+   caller counted some: an old feed post may hold an <img> that never had an
+   address. */
+.reading-body.blocked-pictures img:not([src]) {
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--border-default);
+  background: var(--surface-badge);
+  font-size: calc(var(--text-sm) * var(--reading-scale));
+  color: var(--text-muted);
+  vertical-align: top;
+}
+/* Over the broken-image icon that Chromium puts before the description. */
+.reading-body.blocked-pictures img:not([src])::after {
+  content: attr(alt);
+  position: absolute;
+  inset: 0;
+  padding: inherit;
+  background: inherit;
+}
+/* No room inside, or Chromium frames it a second time. */
+.reading-body.blocked-pictures img:not([src]):is([alt=''], :not([alt])) {
+  box-sizing: content-box;
+  width: 0;
+  height: 0;
+  padding: var(--space-6);
+}
+
+.reading-quoted {
+  margin-top: var(--space-2);
+}

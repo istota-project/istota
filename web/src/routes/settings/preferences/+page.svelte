@@ -16,6 +16,7 @@
     SettingsLayout,
   } from '@minot/ui';
   import FolderPicker from '$lib/components/FolderPicker.svelte';
+  import ReadingCard from '$lib/components/settings/ReadingCard.svelte';
   import { normalizeExternalTurnDisplay } from '$lib/stores/externalTurns';
   import { deviceModel, shellAtLeast, shellRunsServiceWorker } from '$lib/platform/native';
   import { appConnectionAvailable, openAppSettings } from '$lib/platform/nativeConnection';
@@ -170,6 +171,8 @@
         />
       </Field>
     </Card>
+
+    <ReadingCard />
 
     <Card title="Preferences" description="How Istota behaves for your account.">
       <Field

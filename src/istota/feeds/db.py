@@ -18,6 +18,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from istota.lib import sqlite_util
 from istota.feeds.image_dedupe import entry_seen_ts, parse_seen_ts
+from istota.feeds.image_urls import image_identity
 from istota.feeds.models import (
     DEFAULT_ENTRY_RETENTION_DAYS,
     DEFAULT_MAX_ENTRIES_PER_FEED,
@@ -33,10 +34,10 @@ from istota.feeds.models import (
     media_type_for_url,
     normalize_feed_url,
     parse_image_urls,
-    safe_http_url,
 )
-from istota.feeds.sanitize import html_to_text, image_identity
 from istota.lib.timestamps import iso_now
+from istota.lib.web_url import safe_http_url
+from istota.reading.sanitize import html_to_text
 
 
 logger = logging.getLogger(__name__)
@@ -574,7 +575,7 @@ def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
 
 
 def _html_to_text_before_v10(value: str) -> str:
-    """``sanitize.html_to_text`` as it was before ISSUE-957: no decoding."""
+    """``reading.sanitize.html_to_text`` as it was before ISSUE-957: no decoding."""
     text = re.sub(r"<[^>]+>", " ", value)
     return re.sub(r"\s+", " ", text).strip()
 

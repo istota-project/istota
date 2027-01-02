@@ -16,7 +16,7 @@ import html as html_module
 import re
 from urllib.parse import unquote
 
-from istota.feeds.mail.blocks import Segment, blank, drop_empty_blocks, segments_of
+from istota.reading.blocks import Segment, blank, drop_empty_blocks, segments_of
 
 _PICTURES = "https://substackcdn.com/image/"
 _THUMBNAIL_PX = 160

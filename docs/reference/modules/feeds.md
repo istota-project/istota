@@ -76,7 +76,7 @@ The subject is compared with English phrases. A mail in another language, or one
 | Remove a feed | Deletes its posts, starred ones too, and leaves out later mail |
 | Restore | Gives a removed feed back, empty and with its last title |
 
-A mail is cleaned for reading: layout tables, hidden text and tracking pictures go. So does a first heading that repeats the subject. A Substack newsletter also loses its header, the author's photo, the offers and the buttons, and one that is cut off for readers who do not pay keeps the line that says so. A Semafor briefing loses its masthead, ads, share buttons, offers and footer. Mail sent through Mailchimp, Buttondown or beehiiv loses what stands above the title, the lines about reading it in a browser or getting it from a friend, and the footer with the address. A picture that also opens the feed's earlier posts is taken for a logo and left out. The other pictures are loaded by your browser from the sender's server. The date on the post opens its web version, or the mail in Gmail if it has none.
+A mail is cleaned [as a post is](#in-the-reader), and more is taken out: layout tables and small pictures. So does a first heading that repeats the subject. A Substack newsletter also loses its header, the author's photo, the offers and the buttons, and one that is cut off for readers who do not pay keeps the line that says so. A Semafor briefing loses its masthead, ads, share buttons, offers and footer. Mail sent through Mailchimp, Buttondown or beehiiv loses what stands above the title, the lines about reading it in a browser or getting it from a friend, and the footer with the address. A picture that also opens the feed's earlier posts is taken for a logo and left out. The other pictures are loaded by your browser from the sender's server. The date on the post opens its web version, or the mail in Gmail if it has none.
 
 Without a working connection the labels and posts stay, and nothing new is read.
 
@@ -126,6 +126,21 @@ Two users of one install do not wait for each other. A site sees them as one add
 | `o` | Open the original page of the open post |
 | `Shift-A` | Mark all as read, in the feed or category you are in. It asks first, and cannot be undone. Not while a post is open |
 | `←` and `→` | The previous and next post, in an open one |
+
+Posts of every kind are shown in one look, and the site's own colours, fonts and sizes are left out. Font, size, line spacing and column width are yours to choose in [Settings > Preferences](../web-interface.md#reading-preferences).
+
+A post from a site is cleaned for that:
+
+| | |
+|---|---|
+| Taken out | Hidden text, tracking pictures and empty blocks |
+| Links | One through a redirect leads to its target, where the address names it. Parameters that only count readers go |
+| Tables | One that only places things on the page becomes text. One with data stays |
+| Emoji sent as pictures | Become the characters |
+| A post without markup | Is split into paragraphs at its blank lines |
+| Text from right to left | Stays so |
+
+The cleaning applies to posts as they are read from the feed. A stored post that is no longer in its feed stays as it is.
 
 A post is marked as read when half of it, or half a screen of it, was on the screen for a second and a half. It then has a green check at the bottom. The [search](../search.md) finds posts by title, author and text.
 
