@@ -438,8 +438,11 @@
     padding-block: var(--space-3) var(--space-4);
   }
 
+  /* Grows with the text, or the first heading under it would pass it. */
   .reader-title {
-    font-size: var(--text-xl);
+    font-family: var(--reading-font, inherit);
+    /* design-lint-allow: a reading preference, set on the document root. */
+    font-size: calc(var(--text-xl) * var(--reading-size, 1));
     line-height: var(--leading-tight);
     margin: 0 0 var(--space-4);
     color: var(--text-primary);
@@ -447,7 +450,8 @@
     overflow-wrap: anywhere;
   }
   .picture-post .reader-title {
-    font-size: var(--text-base);
+    /* design-lint-allow: a reading preference, set on the document root. */
+    font-size: calc(var(--text-base) * var(--reading-size, 1));
     line-height: var(--leading-snug);
     margin-bottom: var(--space-2);
     text-wrap: wrap;
