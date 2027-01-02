@@ -149,13 +149,13 @@ class TestKeepingFor:
     def test_a_user(self, conn, config):
         _write(conn, config, "frontdesk", "user:alice")
         assert keepers.keeping_for(conn, config, "frontdesk") == keepers.Keeping(
-            account_id="frontdesk", kind="user", holder_id="alice", members=("alice",), room_token=None)
+            account_id="frontdesk", holder_kind="user", holder_id="alice", members=("alice",), room_token=None)
 
     def test_a_group_without_the_account_itself(self, conn, config):
         _group(conn, config, members=("alice", "bob", "frontdesk"))
         _write(conn, config, "frontdesk", "group:support")
         keeping = keepers.keeping_for(conn, config, "frontdesk")
-        assert (keeping.kind, keeping.holder_id, keeping.members) == ("group", "support", ("alice", "bob"))
+        assert (keeping.holder_kind, keeping.holder_id, keeping.members) == ("group", "support", ("alice", "bob"))
 
     def test_an_admin_account_is_a_normal_one(self, conn, config):
         _write(conn, config, "dana", "user:alice")

@@ -11,6 +11,7 @@ import type {
   TrafficRow,
 } from '$lib/api';
 import { formatBytes } from '$lib/format';
+import { formatNumber } from '$lib/usageFormat';
 import { formatDate, type DateFormatOptions } from '@minot/ui/dateFormat';
 
 export const DEFAULT_FILTERS: TrafficFilters = {
@@ -29,7 +30,7 @@ export const WHEN: DateFormatOptions = { dateStyle: 'medium', timeStyle: 'short'
 export const size = (bytes: number | null) => (bytes === null ? '—' : formatBytes(bytes));
 
 export const counted = (n: number, one: string, many = `${one}s`) =>
-  `${n.toLocaleString()} ${n === 1 ? one : many}`;
+  `${formatNumber(n)} ${n === 1 ? one : many}`;
 
 export const taskLog = (id: number) => `${base}/admin/logs/?source=tasks&task=${id}`;
 
@@ -223,7 +224,7 @@ export function namesDestination(
 export function evidenceOf(finding: TrafficFinding): { label: string; value: string }[] {
   const { evidence } = finding;
   const number = (key: string) => Number(evidence[key] ?? 0);
-  const plain = (key: string) => number(key).toLocaleString();
+  const plain = (key: string) => formatNumber(number(key));
   switch (finding.rule) {
     case 'unasked_send': {
       const named = (evidence.named_by ?? 'unknown') as TrafficNamedBy;

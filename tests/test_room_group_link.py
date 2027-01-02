@@ -20,6 +20,7 @@ from istota.rooms import policy as room_policy
 from istota.rooms import veto as room_veto
 from istota.config import Config, UserConfig
 from istota.rooms.scopes import ambient_memory_off, task_group_ids, withheld_for_task
+from tests.support.old_schema import drop_columns_from
 
 
 @pytest.fixture
@@ -76,14 +77,7 @@ class TestTheColumn:
         db.init_db(old)
         raw = sqlite3.connect(old)
         # A database from before the link predates group-owned rooms too.
-        raw.execute("DROP INDEX idx_rooms_group_source")
-        raw.execute("ALTER TABLE rooms DROP COLUMN run_offered_by")
-        raw.execute("ALTER TABLE rooms DROP COLUMN run_by_group")
-        raw.execute("ALTER TABLE rooms DROP COLUMN answered_unknown")
-        raw.execute("ALTER TABLE rooms DROP COLUMN person_step_id")
-        raw.execute("ALTER TABLE rooms DROP COLUMN incognito")
-        raw.execute("ALTER TABLE rooms DROP COLUMN membership_source")
-        raw.execute("ALTER TABLE rooms DROP COLUMN group_id")
+        drop_columns_from(raw, "rooms", "group_id")
         raw.execute("DELETE FROM _migration_state WHERE name IN "
                     "('room_group_v1', 'group_owned_rooms_v1')")
         raw.execute("INSERT INTO rooms (token, user_id, name, origin) "

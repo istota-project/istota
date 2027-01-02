@@ -27,6 +27,7 @@ from istota.transport.registry import make_registry
 from istota.transport.routing import resolve_delivery_plan
 from istota.transport.talk.inbound import _drop_departed_talk_members
 
+from .support.old_schema import drop_columns_from
 from .support.rooms import plain_talk_room, promoted_room
 
 OWNED, RUN, LINKED = "owned", "run", "linked"
@@ -136,15 +137,12 @@ def test_the_policy_carries_whom_the_room_was_told_about(conn):
 
 
 class TestTheMigration:
-    COLUMNS = (("rooms", "run_by_group"), ("rooms", "run_offered_by"),
-               ("room_policy", "audience_told"))
-
     def _old_database(self, tmp_path):
         old = tmp_path / "old.db"
         db.init_db(old)
         raw = sqlite3.connect(old)
-        for table, column in self.COLUMNS:
-            raw.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        drop_columns_from(raw, "rooms", "run_by_group")
+        drop_columns_from(raw, "room_policy", "audience_told")
         raw.execute("DELETE FROM _migration_state WHERE name = 'group_run_rooms_v1'")
         raw.execute("INSERT INTO rooms (token, user_id, name, origin, group_id) "
                     "VALUES ('linked', 'alice', 'Old', 'talk', 'fam')")

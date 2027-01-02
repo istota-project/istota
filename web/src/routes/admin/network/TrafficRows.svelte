@@ -23,6 +23,7 @@
     type SiteRuleDraft,
     type Standing,
   } from '$lib/admin/sites';
+  import { formatNumber } from '$lib/usageFormat';
   import {
     Badge,
     Card,
@@ -172,9 +173,9 @@
   {[
     row.count || !row.refusals
       ? counted(row.count, 'contact')
-      : `${row.refusals.toLocaleString()} blocked`,
+      : `${formatNumber(row.refusals)} blocked`,
     row.bytes_sent !== null && size(row.bytes_sent),
-    row.would_stop && `${row.would_stop.toLocaleString()} flagged`,
+    row.would_stop && `${formatNumber(row.would_stop)} flagged`,
   ]
     .filter(Boolean)
     .join(' · ')} · <Timestamp value={row.last_seen} format="relative" />
@@ -193,7 +194,7 @@
   {#if !row.count && row.refusals && !rules.some((standing) => explains(standing, row))}
     <span class="mark">
       <Badge size="sm" variant="neutral">Blocked</Badge>
-      <span class="caption num blocked">{row.refusals.toLocaleString()}</span>
+      <span class="caption num blocked">{formatNumber(row.refusals)}</span>
     </span>
   {/if}
   {#each rules as { rule, users, title } (rule)}
@@ -216,7 +217,7 @@
     <Timestamp value={value as string} format="relative" />
   {:else if typeof value === 'number'}
     <span class:muted={!value} class:flagged={key === 'flagged' && value > 0}
-      >{value.toLocaleString()}</span
+      >{formatNumber(value)}</span
     >
   {:else}
     <span class:muted={!value}>{value ?? '—'}</span>
@@ -284,7 +285,7 @@
     <dt>{label}</dt>
     <dd class="counts">
       {#each parts as part (part.label)}
-        <span>{part.label} <span class="num muted">{part.count.toLocaleString()}</span></span>
+        <span>{part.label} <span class="num muted">{formatNumber(part.count)}</span></span>
       {/each}
     </dd>
   </div>
@@ -308,7 +309,7 @@
       />
       {#if row.entries_total > row.entries.length}
         <p class="caption more">
-          The newest {row.entries.length} of {row.entries_total.toLocaleString()}.
+          The newest {row.entries.length} of {formatNumber(row.entries_total)}.
         </p>
       {/if}
     </div>
@@ -322,7 +323,7 @@
       {/if}
       {#if kindsOf(row)}{@render pair('Had read', kindsOf(row))}{/if}
       {#if row.other_keys}
-        {@render pair('With another key', row.other_keys.toLocaleString())}
+        {@render pair('With another key', formatNumber(row.other_keys))}
       {/if}
       {#if namedBy(row)}{@render pair('Named by', namedBy(row)!, 'no-named')}{/if}
       {@render pair('Received', size(row.bytes_received), 'no-received')}
@@ -334,9 +335,9 @@
   <Card title={group === 'task' ? 'Tasks' : 'Destinations'}>
     {#snippet status()}
       {#if hasMore}
-        <span class="caption num">{rows.length.toLocaleString()} of {total.toLocaleString()}</span>
+        <span class="caption num">{formatNumber(rows.length)} of {formatNumber(total)}</span>
       {:else if rows.length}
-        <span class="caption num">{rows.length.toLocaleString()}</span>
+        <span class="caption num">{formatNumber(rows.length)}</span>
       {/if}
     {/snippet}
     {#if rows.length}
