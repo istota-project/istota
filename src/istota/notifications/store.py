@@ -478,13 +478,21 @@ def release_push(config: "Config", result: RaiseResult | None) -> RaiseResult | 
         return None
     try:
         with db.get_db(config.db_path) as conn:
-            changed = conn.execute(
-                "UPDATE notifications SET push_pending = 1 WHERE id = ? AND state = 'open'",
-                (result.notification_id,),
-            ).rowcount
+            return owe_push(conn, result)
     except Exception:
         logger.warning("Could not release the push of notification %s", result.notification_id, exc_info=True)
         return None
+
+
+def owe_push(conn: sqlite3.Connection, result: RaiseResult | None) -> RaiseResult | None:
+    """`release_push` in the caller's transaction. Also for a write that only
+    bumped an open row, where the producer wants each one heard."""
+    if result is None:
+        return None
+    changed = conn.execute(
+        "UPDATE notifications SET push_pending = 1 WHERE id = ? AND state = 'open'",
+        (result.notification_id,),
+    ).rowcount
     return replace(result, deliver=True) if changed else None
 
 

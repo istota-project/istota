@@ -55,6 +55,7 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 | `email_stranger_thread_answers` | `6` | Answers on one thread before a person has to step in. Mail after that is passed on |
 | `email_trusted_thread_answers` | `20` | The same for a trusted sender that the mail server proved |
 | `email_stranger_classifier_daily_limit` | `200` | First mails that the small model reads in 24 hours. Those after that are passed on |
+| `email_passed_on_hourly_limit` | `10` | Notes in an hour about mail that was passed on, for one [account nobody reads](../messaging/email.md#what-its-people-get). After that, one note says that there is more. `0` is no limit |
 | `email_confirmation_prompts_per_window` | `3` | Questions about one unknown sender in the window before they become one notice. The mail stays held and can still be approved with `!confirm <task-id>`. A sender held by flags gets one. `0` never collapses them |
 | `email_sender_flag_hold_threshold` | `3` | Flags after which a sender's mail is held for the user's approval before a model sees it. A flag records a mail that looked like an injection attempt, and only mail that passed aligned DMARC earns one. `0` or less holds nothing; flags are still recorded |
 | `email_sender_flag_window_days` | `90` | Days a flag counts. `0` or less counts it for good |

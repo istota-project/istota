@@ -3,15 +3,18 @@
 Asked last, after every check in `mail.stranger_limits` let the mail through, and
 with no tools. The mail is the whole of what it is given, so the most a mail that
 addresses it can get is ``answer``, which is the run it would have had without the
-classifier. Anything but a clear answer is ``person``.
+classifier. Anything but a clear answer leaves the mail for a person. On an account
+nobody reads, ``person`` is a run too, told to hold back (`sorted_for_person`).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from typing import TYPE_CHECKING
 
+from istota import db
 from istota.lib.llm_json import candidate_json_blocks
 from istota.lib.untrusted import frame_untrusted
 
@@ -25,7 +28,7 @@ ORIGIN = "mail_triage"
 ANSWER = "answer"
 PERSON = "person"
 FILE = "file"
-#: Stored when the call gave no answer. Treated as `PERSON`.
+#: Stored when the call gave no answer. The mail starts no run.
 FAILED = "failed"
 #: After this many, the rest of a poll's first mail is taken as failed unasked: the
 #: calls are made one after another, and each can take its whole timeout.
@@ -59,6 +62,21 @@ def prompt_for(email) -> str:
                line("Cc", ", ".join(email.cc)), line("Date", email.date),
                line("Subject", email.subject)]
     return f"{PROMPT}\n\n" + frame_untrusted("\n".join(headers) + f"\n\n{text}", "mail sender")
+
+
+def sorted_for_person(conn: sqlite3.Connection, task: db.Task) -> bool:
+    """Whether ``task`` answers a first mail sorted as `PERSON`, or runs such a
+    turn again. Not once a keeper said what to answer: a person has decided."""
+    if task.source_type != "email" or task.keeper_answer:
+        return False
+    return conn.execute(
+        "WITH RECURSIVE runs(id, parent) AS ("
+        "  SELECT id, parent_task_id FROM tasks WHERE id = ? UNION "
+        "  SELECT t.id, t.parent_task_id FROM tasks t JOIN runs ON t.id = runs.parent"
+        "   WHERE t.source_type = 'email'"
+        ") SELECT 1 FROM processed_emails WHERE classifier_answer = ? "
+        "AND task_id IN (SELECT id FROM runs)", (task.id, PERSON),
+    ).fetchone() is not None
 
 
 def parse_answer(raw: object) -> str | None:

@@ -1304,7 +1304,7 @@ class TestMailThatWasNotAnswered:
 
     @pytest.mark.parametrize("error", ["Something broke", REFUSAL])
     def test_the_keepers_are_told_whom_to_write_to(self, mailbox, pushes, phones, error, caplog):
-        _group_room()
+        room = _group_room()
         task_id = self._failed(mailbox, error)
         rows = _mail_rows()
         assert set(rows) == {"mail-failed"}
@@ -1314,7 +1314,10 @@ class TestMailThatWasNotAnswered:
         for words in ("Vera, vera@visitor.example", "Opening hours",
                       f"Write to the sender yourself, or sign in as {LABEL} to try again."):
             assert words in row["body"]
-        assert _notes() == []
+        note, = _notes()
+        assert note["room_token"] == room and note["body"].startswith(
+            f"**Not answered:** Vera, vera@visitor.example wrote to {LABEL}.")
+        assert "**Why:** the run failed." in note["body"] and f"> {WORDS}" in note["body"]
         _sweep(mailbox)
         assert pushes == [(user, f"{LABEL}: {title}", keepers.PUSH_POINTER) for user in ("alice", "bob")]
         assert [push[:3] for push in phones] == pushes
@@ -1349,6 +1352,15 @@ class TestMailThatWasNotAnswered:
             scheduler.run_cleanup_checks(mailbox)
         submitted.assert_not_called()
         assert set(_mail_rows()) == {"mail-failed"}
+
+    def test_a_chat_that_pushes_by_itself_has_it_once(self, mailbox, pushes, phones, monkeypatch):
+        _answers_to("user:carol")
+        sent = _on_whatsapp(mailbox, monkeypatch, "carol")
+        self._failed(mailbox)
+        message, = sent
+        assert "*Not answered:* Vera, vera@visitor.example wrote to" in message.text
+        _sweep(mailbox)
+        assert (pushes, phones) == ([], [])
 
     def test_a_reported_failure_is_not_told_twice(self, mailbox, pushes):
         self._failed(mailbox)
