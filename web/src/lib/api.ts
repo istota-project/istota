@@ -4880,6 +4880,9 @@ export interface ChatHistoryMessage {
   // A user turn the bot may still decline (#675): its task is not followed,
   // and an answer arrives as its own stored row.
   declinable?: boolean;
+  // A user turn whose task is another member's. Only its owner follows it; the
+  // room stream's `working_tasks` says whether it still runs.
+  others_task?: boolean;
   confirmation?: boolean;
   // On a parked question (`confirmation`): the surface whose text answers it
   // ('sms' | 'whatsapp'), or null when the card's buttons do. The server's
@@ -6330,6 +6333,9 @@ export interface ChatRoomEventsPage {
    * above is always sent — a client reading absence as "none held" would clear
    * every card on one transient lock. */
   drafts_unavailable?: boolean;
+  /** Tasks of other members that are running now and whose question this user
+   * can read: a whole set. Absent from an older server. */
+  working_tasks?: number[];
   /** Scheduled jobs' declared network requests, each under the web task whose CRON.md
    * edit filed it. A whole-set snapshot, always present on a healthy read. */
   network_requests?: NetworkRequest[];

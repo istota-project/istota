@@ -2489,6 +2489,29 @@ function mockFinishedTurn(t: MockChatTask): { user: any; assistant: any } {
   };
 }
 
+// `VITE_MOCK_OTHERS_TURN=1`: dave's question in the reading list is being worked
+// on, which carol sees without its steps (#1649).
+const MOCK_OTHERS_TASK = 9801;
+const mockOthersTurnSince = new Date().toISOString();
+
+function mockOthersWorking(): number[] {
+  return process.env.VITE_MOCK_OTHERS_TURN === '1' ? [MOCK_OTHERS_TASK] : [];
+}
+
+function mockOthersTurn(token: string): any[] {
+  if (token !== 'web-carol-reading' || !mockOthersWorking().length) return [];
+  return [
+    {
+      role: 'user',
+      text: 'Which of these is the shortest?',
+      task_id: MOCK_OTHERS_TASK,
+      created_at: mockOthersTurnSince,
+      author: 'Dave',
+      author_id: 'dave',
+    },
+  ];
+}
+
 // What the first page of a room says the stream starts from.
 function mockStreamCursors() {
   return {
@@ -3071,6 +3094,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
         deletions: deletions.map(({ msg_id, room_token }) => ({ msg_id, room_token })),
         deletion_cursor: delCursor,
         network_requests: mockNetworkRequests(),
+        working_tasks: mockOthersWorking(),
       };
     }
     return {
@@ -3080,6 +3104,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       deletions: deletions.map(({ msg_id, room_token }) => ({ msg_id, room_token })),
       deletion_cursor: delCursor,
       network_requests: mockNetworkRequests(),
+      working_tasks: mockOthersWorking(),
     };
   }
   // The chat card's refresh, unbudgeted like `/chat/drafts`.
@@ -3461,7 +3486,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       messages.unshift(...mockKeptRefusal());
       messages.push(...mockPrivateParks());
     }
-    if (!before) messages.push(...mockKeptNotes(room.token));
+    if (!before) messages.push(...mockKeptNotes(room.token), ...mockOthersTurn(room.token));
     // active_tasks resume only on the first load; an older page carries none.
     return {
       messages,

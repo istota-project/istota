@@ -162,21 +162,16 @@ export type {
  * (unsettled, prominent), all earlier text segments are settled narration. */
 function historySegments(raw: NonNullable<ChatHistory['messages'][number]['segments']>): Segment[] {
   const segs: Segment[] = raw.map((s, i) => {
-    if (s.kind === 'gate') {
-      return { kind: 'gate', id: `g${i}`, text: s.text, ...gateRecord(s) };
-    }
+    // `h` is no live part's prefix (`segments.ts`): live parts can join a turn
+    // drawn from history, and a repeated id breaks the keyed list (#1649).
+    const id = `h${i}`;
+    if (s.kind === 'gate') return { kind: 'gate', id, text: s.text, ...gateRecord(s) };
     if (s.kind === 'tool') {
-      return {
-        kind: 'tool',
-        id: `h${i}`,
-        tool: { id: `h${i}`, name: '', description: s.text, running: false },
-      };
+      return { kind: 'tool', id, tool: { id, name: '', description: s.text, running: false } };
     }
-    if (s.kind === 'thinking') {
-      return { kind: 'thinking', id: `k${i}`, text: s.text, settled: true };
-    }
-    if (s.kind === 'steer') return { kind: 'steer', id: `e${i}`, text: s.text };
-    return { kind: 'text', id: `s${i}`, text: s.text, settled: true };
+    if (s.kind === 'thinking') return { kind: 'thinking', id, text: s.text, settled: true };
+    if (s.kind === 'steer') return { kind: 'steer', id, text: s.text };
+    return { kind: 'text', id, text: s.text, settled: true };
   });
   // Only the last *text* segment is the answer; thinking stays settled.
   for (let i = segs.length - 1; i >= 0; i--) {
@@ -1302,6 +1297,7 @@ function createSession(): ChatSession {
       }
     }
     stopActive();
+    othersWorking = new Set();
     // A load still out was asked for as the other user.
     landedLoad = loadSeq;
     landedRoom = null;
@@ -1630,6 +1626,22 @@ function createSession(): ChatSession {
     messages.update((arr) => arr.filter((x) => x.cid !== cid));
   }
 
+  /** End a turn whose stream the server refuses. An answer already taken from the
+   *  stored row stays; an empty placeholder goes, and one stored later arrives as
+   *  an ordinary row. */
+  function dropRefusedTurn(cid: number) {
+    const m = get(messages).find((x) => x.cid === cid);
+    if (!m) return;
+    if (isAwaitingAnswer(m) && !m.segments.length) {
+      messages.update((arr) => arr.filter((x) => x.cid !== cid));
+      return;
+    }
+    updateMsg(cid, (x) => {
+      x.streaming = false;
+      x.progress = undefined;
+    });
+  }
+
   /** Whether the open room is an email thread, which shows no parked
    *  question: its task's park is the host's private room's (#665). The
    *  server refuses a confirm sent from one, so this is display only. */
@@ -1741,6 +1753,13 @@ function createSession(): ChatSession {
         for (const ev of events) handle(ev.kind, JSON.stringify(ev.payload), ev.seq);
       } catch (e) {
         if (e instanceof AuthError && !finished) onSessionRefused();
+        const refused = (e as { status?: number } | null)?.status;
+        if (!finished && (refused === 403 || refused === 404)) {
+          // Not this reader's task, or gone: asking again cannot change that, and
+          // the room's own messages must not wait for it (#1649).
+          dropRefusedTurn(cid);
+          settle('done');
+        }
         /* anything else is transient; try again next tick */
         return false;
       } finally {
@@ -2495,6 +2514,47 @@ function createSession(): ChatSession {
     enqueueStream(taskId, ph.cid);
   }
 
+  // The tasks of other members that are running now, as the server last said
+  // (`working_tasks`). Their steps are their owner's, so there is no stream to
+  // follow: the room shows that the bot is working, and the stored row ends it.
+  let othersWorking = new Set<number>();
+
+  function setOthersWorking(tasks: unknown) {
+    if (!Array.isArray(tasks)) return; // an older server sends none
+    othersWorking = new Set(tasks.filter((t) => typeof t === 'number'));
+    showOthersWorking();
+  }
+
+  /** Make the open room's placeholders match `othersWorking`. They take no part in
+   *  `status`, `activeTaskId` or the stream queue, which are this tab's own turns. */
+  function showOthersWorking() {
+    if (get(view) !== 'room') return;
+    const cur = get(messages);
+    let next = cur.filter((m) => !m.othersTurn || othersWorking.has(m.taskId!));
+    for (const taskId of othersWorking) {
+      const turn = next.filter((m) => m.taskId === taskId);
+      if (!turn.some((m) => m.role === 'user') || turn.some((m) => m.role === 'assistant'))
+        continue;
+      const working: ChatMessage = {
+        cid: nextCid(),
+        role: 'assistant',
+        text: '',
+        taskId,
+        segments: [],
+        streaming: true,
+        othersTurn: true,
+        createdAt: new Date().toISOString(),
+      };
+      // Above a later turn that still waits, where its answer would be inserted.
+      const later = next.findIndex((m) => isAwaitingAnswer(m) && (m.taskId ?? 0) > taskId);
+      next =
+        later < 0
+          ? appendAboveClientOnly(next, working)
+          : [...next.slice(0, later), working, ...next.slice(later)];
+    }
+    if (next.length !== cur.length || next.some((m, i) => m !== cur[i])) messages.set(next);
+  }
+
   // Append a streamed row to the open room's transcript, deduped three ways —
   // the durable id (a reload may already hold it), the (role, task_id) key our
   // own optimistic placeholders carry, and notif_id for system rows.
@@ -2541,6 +2601,11 @@ function createSession(): ChatSession {
               // did not see and at a time it does not know.
               if (m.confirmation) settleQuestion(m, 'approved', '');
               adoptStoredAnswer(m, body);
+              if (m.othersTurn) {
+                // No stream will settle this one.
+                m.othersTurn = undefined;
+                m.streaming = false;
+              }
               if (mail) m.mail = mail;
               if (shares) m.locationShares = shares;
             } else if (body != null) {
@@ -2627,10 +2692,12 @@ function createSession(): ChatSession {
       row.role === 'user' &&
       typeof row.task_id === 'number' &&
       unsettled(row.status) &&
-      !row.declinable
+      !row.declinable &&
+      !row.others_task
     ) {
       pickUpStreamedTask(row.task_id, row.status);
     }
+    if (row.others_task) showOthersWorking();
     // Content just landed in the room the user is looking at — persist the read
     // cursor past it (visibility-gated) so it doesn't resurface as unread.
     const rid = get(activeRoomId);
@@ -3022,6 +3089,7 @@ function createSession(): ChatSession {
         const delCursor = Number(page.deletion_cursor) || 0;
         if (delCursor > roomDeletionCursor) roomDeletionCursor = delCursor;
         if (page.gap) {
+          setOthersWorking(page.working_tasks);
           if (page.cursor > roomCursor) roomCursor = page.cursor;
           void recoverStream(page.cursor);
           return;
@@ -3033,6 +3101,8 @@ function createSession(): ChatSession {
             /* swallow */
           }
         }
+        // After the rows, so an answer is on screen before its task leaves the set.
+        setOthersWorking(page.working_tasks);
         if (page.cursor > roomCursor) roomCursor = page.cursor;
       } catch (e) {
         if (e instanceof AuthError && !stopped) onSessionRefused();
@@ -3132,6 +3202,15 @@ function createSession(): ChatSession {
         lastRoomEventAt = Date.now();
         try {
           applyNetworkRequestsSnapshot(JSON.parse(e.data).network_requests);
+        } catch {
+          /* swallow */
+        }
+      });
+      es.addEventListener('working', (e: MessageEvent) => {
+        if (e.data == null) return;
+        lastRoomEventAt = Date.now();
+        try {
+          setOthersWorking(JSON.parse(e.data).working_tasks);
         } catch {
           /* swallow */
         }
@@ -3852,6 +3931,7 @@ function createSession(): ChatSession {
     offlineTranscript.set(false);
     stashStrandedSends();
     const cidByTask = paintRoomRows(hist.messages, get(messages), roomToken);
+    showOthersWorking();
     // Seed paging state from the first-load response. A reload replaces the
     // transcript an older page in flight was fetched against, so it is orphaned
     // here the way a room switch orphans it.
@@ -4674,7 +4754,12 @@ function createSession(): ChatSession {
   async function newRoom(name: string, options: { incognito?: boolean } = {}) {
     const room = await createChatRoom(name, options);
     invalidateNavUnreadCounts();
-    rooms.update((r) => sortRoomsByActivity([...r, room]));
+    // A `room` frame or the 30s refresh can have listed it before this answer, and
+    // the sidebar is keyed on the id: a second entry stops the page drawing (#1649).
+    rooms.update((cur) => {
+      const listed = cur.find((r) => r.id === room.id);
+      return sortRoomsByActivity([...cur.filter((r) => r.id !== room.id), { ...listed, ...room }]);
+    });
     await selectRoom(room.id);
   }
 
@@ -6731,6 +6816,7 @@ function createSession(): ChatSession {
     // torn-down session.
     storeCollected(cacheUserId);
     stopActive({ keepPaging: true });
+    othersWorking = new Set();
     stopRoomStream();
     stopRoomsRefresh();
     forgetSessionRefusal();

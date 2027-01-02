@@ -249,7 +249,7 @@ describe('the server page over the saved copy', () => {
     expect(placeSteerNotes(after).rows).toEqual([after[0], after[2]]);
     expect(after[2].segments).toEqual([
       expect.objectContaining({ kind: 'tool' }),
-      { kind: 'steer', id: 'e1', text: 'a joke too' },
+      { kind: 'steer', id: 'h1', text: 'a joke too' },
       expect.objectContaining({ kind: 'text', text: 'reply 1' }),
     ]);
     s.teardown();

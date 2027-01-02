@@ -130,6 +130,50 @@ class TestListRoomEventsSince:
         assert not db.list_room_events_since(conn, "bob", since_id=0)[0]["starred"]
 
 
+class TestListOthersWorkingTasks:
+    """The turns a co-member is told of while their steps stay their owner's (#1649)."""
+
+    def _turn(self, conn, token, user, *, status="running", role="user"):
+        tid = db.create_task(conn, prompt="hi", user_id=user, source_type="web",
+                             conversation_token=token)
+        conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, tid))
+        db.add_message(conn, token, role=role, body="hi", origin_surface="web",
+                       task_id=tid, author_user_id=user if role == "user" else None)
+        return tid
+
+    def _shared(self, conn):
+        token = _room(conn, "web-shared", "alice")
+        db.add_room_member(conn, token, "bob")
+        return token
+
+    @pytest.mark.parametrize("status,listed", [
+        ("pending", True), ("locked", True), ("running", True),
+        ("pending_confirmation", False), ("completed", False),
+        ("failed", False), ("cancelled", False),
+    ])
+    def test_only_a_running_turn_is_listed(self, conn, status, listed):
+        tid = self._turn(conn, self._shared(conn), "bob", status=status)
+        assert db.list_others_working_tasks(conn, "alice") == ([tid] if listed else [])
+
+    def test_the_owner_follows_their_own_turn_instead(self, conn):
+        self._turn(conn, self._shared(conn), "bob")
+        assert db.list_others_working_tasks(conn, "bob") == []
+
+    def test_a_turn_in_a_room_the_reader_is_not_in_stays_out(self, conn):
+        token = _room(conn, "web-bob-1", "bob")
+        self._turn(conn, token, "bob")
+        assert db.list_others_working_tasks(conn, "alice") == []
+
+    def test_a_turn_the_bot_may_decline_stays_out(self, conn):
+        tid = self._turn(conn, self._shared(conn), "bob")
+        conn.execute("UPDATE tasks SET declinable = 1 WHERE id = ?", (tid,))
+        assert db.list_others_working_tasks(conn, "alice") == []
+
+    def test_a_task_nobody_wrote_in_the_room_stays_out(self, conn):
+        self._turn(conn, self._shared(conn), "bob", role="system")
+        assert db.list_others_working_tasks(conn, "alice") == []
+
+
 class TestMaxMessageId:
     def test_empty_store_is_zero(self, conn):
         assert db.max_message_id(conn) == 0
@@ -375,6 +419,23 @@ class TestRoomEventsSnapshot:
         assert data["cursor"] == ids[-1]
         assert data["events"] == []  # gap → nothing replayed
 
+    async def test_the_polling_path_carries_the_working_set_on_a_gap_too(self, stream_client):
+        cookies = await _login(stream_client, "alice")
+        room = await _default_room(stream_client, cookies)
+        with db.get_db(_db_path()) as conn:
+            db.add_room_member(conn, room["token"], "bob")
+            tid = db.create_task(conn, prompt="hi", user_id="bob", source_type="web",
+                                 conversation_token=room["token"])
+            db.add_message(conn, room["token"], role="user", body="bob asks",
+                           origin_surface="web", task_id=tid, author_user_id="bob")
+        _post(room["token"], body="another")
+        for limit, gap in ((0, False), (1, True)):
+            resp = await stream_client.get(
+                f"/istota/api/chat/events?since_id=0&limit={limit}", cookies=cookies,
+            )
+            assert resp.json()["gap"] is gap
+            assert resp.json()["working_tasks"] == [tid]
+
     async def test_foreign_rooms_never_leak(self, stream_client):
         cookies = await _login(stream_client, "alice")
         await _default_room(stream_client, cookies)
@@ -404,7 +465,7 @@ class TestRoomEventsBatchHelper:
 
         monkeypatch.setattr(db, "list_room_events_since", spy)
         out = mod._room_events_batch("alice", 0)
-        assert out == {"events": [], "cursor": 0, "gap": False}
+        assert out == {"events": [], "cursor": 0, "gap": False, "working_tasks": []}
         assert called == []  # empty store → MAX(id) gate answered it
 
 
@@ -611,6 +672,81 @@ class TestRoomStreamSSE:
         )
         assert "landed mid-stream" in buf
         assert f"id: {posted[0]}" in buf
+
+    def _others_turn(self, token):
+        """A turn of bob's in ``token``, which alice is in too: ``(task_id, question_id)``."""
+        with db.get_db(_db_path()) as conn:
+            db.add_room_member(conn, token, "bob")
+            tid = db.create_task(conn, prompt="hi", user_id="bob", source_type="web",
+                                 conversation_token=token)
+            mid = db.add_message(conn, token, role="user", body="bob asks",
+                                 origin_surface="web", task_id=tid, author_user_id="bob")
+        return tid, mid
+
+    async def test_another_members_turn_is_marked_and_sent_as_working(self, tmp_path):
+        """#1649: its task stream refuses alice, so the room stream says it runs."""
+        room = await self._setup(tmp_path)
+        tid, _mid = self._others_turn(room["token"])
+        buf = await _drain(_FakeRequest(disconnect_after=3), since_id=0)
+        assert _frame(buf, "message")["others_task"] is True
+        assert _frame(buf, "working") == {"working_tasks": [tid]}
+        assert buf.count("event: working") == 1
+        assert "\n\nevent: working\n" in buf  # no `id:`, which is the message cursor
+
+    async def test_a_reconnect_learns_that_no_turn_is_running(self, tmp_path):
+        """The client still holds the set from before, so the first one is sent empty."""
+        await self._setup(tmp_path)
+        buf = await _drain(_FakeRequest(disconnect_after=3), since_id=0)
+        assert buf.count("event: working") == 1
+        assert _frame(buf, "working") == {"working_tasks": []}
+
+    async def test_the_answer_is_sent_before_its_task_leaves_the_set(self, tmp_path):
+        room = await self._setup(tmp_path)
+        tid, _mid = self._others_turn(room["token"])
+
+        def on_check(n):
+            if n == 2:
+                with db.get_db(_db_path()) as conn:
+                    db.update_task_status(conn, tid, "completed", result="done")
+                    db.add_message(conn, room["token"], role="assistant",
+                                   body="the answer", origin_surface="web", task_id=tid)
+
+        buf = await _drain(_FakeRequest(disconnect_after=4, on_check=on_check), since_id=0)
+        empty = buf.index('{"working_tasks": []}')
+        assert buf.index("the answer") < empty
+
+    async def test_an_answer_stored_during_the_read_is_not_overtaken(
+        self, tmp_path, monkeypatch,
+    ):
+        """The set is read first. Read after the messages, it could drop a task whose
+        answer the same batch had just missed."""
+        import istota.webui.app as mod
+        room = await self._setup(tmp_path)
+        tid, mid = self._others_turn(room["token"])
+        real = db.max_message_id
+
+        def finish_then_read(conn):
+            with db.get_db(_db_path()) as other:
+                db.update_task_status(other, tid, "completed", result="done")
+                db.add_message(other, room["token"], role="assistant", body="the answer",
+                               origin_surface="web", task_id=tid)
+            return real(conn)
+
+        monkeypatch.setattr(db, "max_message_id", finish_then_read)
+        batch = mod._room_events_batch("alice", mid)
+        assert [e["text"] for e in batch["events"]] == ["the answer"]
+        assert batch["working_tasks"] == [tid]
+
+    async def test_ones_own_turn_is_neither(self, tmp_path):
+        room = await self._setup(tmp_path)
+        with db.get_db(_db_path()) as conn:
+            tid = db.create_task(conn, prompt="hi", user_id="alice", source_type="web",
+                                 conversation_token=room["token"])
+            db.add_message(conn, room["token"], role="user", body="mine",
+                           origin_surface="web", task_id=tid)
+        buf = await _drain(_FakeRequest(disconnect_after=1), since_id=0)
+        assert "others_task" not in _frame(buf, "message")
+        assert _frame(buf, "working") == {"working_tasks": []}
 
     async def test_gap_frame_carries_scanned_max(self, tmp_path):
         room = await self._setup(tmp_path, room_stream_max_batch=2)

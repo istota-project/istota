@@ -256,6 +256,9 @@ export interface ChatMessage {
   // a lagging poll, or a `result` frame, is a preview of what is already here.
   storedAnswer?: boolean;
   streaming: boolean;
+  // Another member's running turn, which has no stream here: it goes when its
+  // task ends and becomes the answer when that is stored (`showOthersWorking`).
+  othersTurn?: boolean;
   // Ack verb shown before the first segment exists.
   progress?: string;
   attachments?: string[];
@@ -464,8 +467,7 @@ export const isClientOnly = (m: ChatMessage) => isStranded(m) || isQueued(m);
 
 /**
  * A turn whose answer has not been stored yet. `streaming` alone does not say
- * so: an adopted answer leaves it on until the task stream settles, and a viewer
- * refused that stream (a co-member's task) never sees it settle.
+ * so: an adopted answer leaves it on until the task stream settles.
  */
 export const isAwaitingAnswer = (m: ChatMessage) =>
   m.role === 'assistant' && m.streaming && !m.storedAnswer && m.msgId == null;

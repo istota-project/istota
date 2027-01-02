@@ -9279,6 +9279,31 @@ def list_room_events_since(
     }).fetchall()
 
 
+def list_others_working_tasks(conn: sqlite3.Connection, user_id: str) -> list[int]:
+    """Running tasks of other users whose question ``user_id`` can read.
+
+    Their steps stay their owner's, so this is all a co-member is told of a turn
+    until its answer is stored. Left out: a turn the bot may still decline (#675),
+    and one waiting for an approval, whose question is its owner's. The first query
+    almost always answers nothing, so an idle tick never reaches the visibility join.
+    """
+    running = [int(r["id"]) for r in conn.execute(
+        "SELECT id FROM tasks WHERE status IN ('pending', 'locked', 'running') "
+        "AND user_id != ? AND COALESCE(declinable, 0) = 0",
+        (user_id,),
+    ).fetchall()]
+    if not running:
+        return []
+    names = {f"t{i}": task_id for i, task_id in enumerate(running)}
+    rows = conn.execute(
+        "SELECT DISTINCT m.task_id AS task_id " + _CROSS_ROOM_FROM + _CROSS_ROOM_WHERE
+        + f"AND m.role = 'user' AND m.task_id IN ({', '.join(':' + n for n in names)}) "
+        "ORDER BY m.task_id",
+        {"user": user_id, **names},
+    ).fetchall()
+    return [int(r["task_id"]) for r in rows]
+
+
 def list_messages_across_rooms(
     conn: sqlite3.Connection,
     user_id: str,
