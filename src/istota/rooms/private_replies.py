@@ -1568,7 +1568,7 @@ def _keepers_room(
 ) -> tuple[str, PrivateDestination | None]:
     """The room a note goes to besides the bell, and whose room that is."""
     keeping = _keeping(conn, config, account)
-    if keeping is not None and keeping.kind == "group":
+    if keeping is not None and keeping.holder_kind == "group":
         room = keeping.room_token
         return account, PrivateDestination(room, "web") if room else None
     if keeping is None or not keeping.members:

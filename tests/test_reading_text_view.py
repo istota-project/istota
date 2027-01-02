@@ -88,8 +88,8 @@ class TestTables:
             "<tr><td></td><td>none</td></tr></tbody></table>after"
         )
         assert _text(html) == (
-            '<p>Tides</p><p>Port \u00b7 High</p><p><a href="https://x.test/d">Dover</a> \u00b7 04:10</p>'
-            "<p>none</p><p>after</p>"
+            '<p>Tides</p><p>Port \u00b7 High<br><a href="https://x.test/d">Dover</a> \u00b7 04:10'
+            "<br>none</p><p>after</p>"
         )
 
     def test_blocks_and_a_table_in_a_cell_stay_in_its_row(self):
@@ -97,7 +97,11 @@ class TestTables:
             "<table><tr><td><p>a</p><p>b</p></td><td>c<table><tr><th>d</th><td>e</td></tr></table></td></tr>"
             "<tr><td>f</td><td><ul><li>g</li></ul></td></tr></table><p>after</p>"
         )
-        assert _text(html, POST) == "<p>a b \u00b7 c \u00b7 d \u00b7 e</p><p>f \u00b7 g</p><p>after</p>"
+        assert _text(html, POST) == "<p>a b \u00b7 c \u00b7 d \u00b7 e<br>f \u00b7 g</p><p>after</p>"
+
+    def test_the_lines_of_a_cell_stay_in_its_row(self):
+        html = "<table><tr><td>Port</td><td>High</td></tr><tr><td>Dover<br>Kent</td><td>4</td></tr></table>"
+        assert _text(html) == "<p>Port \u00b7 High<br>Dover Kent \u00b7 4</p>"
 
 
 class TestMedia:

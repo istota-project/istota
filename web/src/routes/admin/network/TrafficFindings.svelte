@@ -24,6 +24,7 @@
   } from '$lib/admin/traffic';
   import { ruleItems, siteOf, type SiteRuleDraft } from '$lib/admin/sites';
   import { getCurrentUser } from '$lib/userContext';
+  import { formatNumber } from '$lib/usageFormat';
   import {
     Badge,
     Card,
@@ -280,7 +281,7 @@
     {/each}
     <div>
       <dt>Found</dt>
-      <dd>{finding.hits === 1 ? 'Once' : `${finding.hits.toLocaleString()} times`}</dd>
+      <dd>{finding.hits === 1 ? 'Once' : `${formatNumber(finding.hits)} times`}</dd>
     </div>
     {#if finding.first_seen !== finding.last_seen}
       <div>
@@ -297,7 +298,7 @@
       <div class="wide">
         <dt>Destinations</dt>
         {#each places.listed as place, n (n)}<dd>{place}</dd>{/each}
-        {#if places.more}<dd class="muted">and {places.more.toLocaleString()} more</dd>{/if}
+        {#if places.more}<dd class="muted">and {formatNumber(places.more)} more</dd>{/if}
       </div>
     {/if}
     <div class="wide">

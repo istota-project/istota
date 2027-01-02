@@ -346,7 +346,7 @@ class Checkpoint:
             known = store.known(conn, user, self.task.id, sends - recipients.NO_ONE)
             # An allow says nothing of a finding closed as expected, so `still_expected`
             # below has `known` alone.
-            hits = rules.evaluate(changes, known | self.allowed, refusals)
+            hits = self._but_the_answer(conn, rules.evaluate(changes, known | self.allowed, refusals))
             raised = [store.add_hit(conn, user, self.task.id, hit, now) for hit in hits]
             store.still_expected(conn, user, known, now)
             self._tell(conn, [found.finding_id for found in raised if found is not None])
@@ -356,6 +356,20 @@ class Checkpoint:
             logger.warning("outbound_rules_failed task=%s: %s", self.task.id, type(exc).__name__)
         conn.execute("RELEASE SAVEPOINT outbound_findings")
         return bool(hits)
+
+    def _but_the_answer(self, conn: sqlite3.Connection, hits: list[rules.Hit]) -> list[rules.Hit]:
+        """``hits`` without the mail to the stranger whose mail this task answers. Not by
+        way of `known`, which holds for every path and would clear a share with them too."""
+        if not any(_is_unasked_mail(hit) for hit in hits):
+            return hits
+        try:
+            from istota.mail.stranger_limits import answered_writer
+
+            writer = answered_writer(conn, self.task)
+        except Exception as exc:  # noqa: BLE001 - not known to be the answer, so it is a finding
+            self._warn("mail", exc)
+            return hits
+        return [hit for hit in hits if not _is_unasked_mail(hit) or hit.destination != writer]
 
     def _tell(self, conn: sqlite3.Connection, finding_ids: list[int]) -> None:
         """Notify the admins, in the findings' transaction. A failure costs that alone."""
@@ -518,6 +532,10 @@ class Checkpoint:
 def socket_path(task: db.Task) -> Path:
     """Where the checkpoint of ``task`` listens, which runs once at a time."""
     return Path(tempfile.gettempdir()) / f"istota-out-{os.getpid()}-{task.id}.sock"
+
+
+def _is_unasked_mail(hit: rules.Hit) -> bool:
+    return hit.rule == rules.UNASKED_SEND and hit.path == "mail"
 
 
 def _listed(path: str) -> None:

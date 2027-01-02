@@ -24,6 +24,7 @@ Somebody else's HTML, or a mail's plain text, as something the web UI shows in o
 | `render.py` | `render(Body, Options) -> Reading`, the one way in |
 | `profiles.py` | `POST`, `NEWSLETTER`, `LETTER`: the rules that help one kind of body and would take content out of another |
 | `clean.py`, `blocks.py`, `publishers/` | The structure: what is hidden, a tracking pixel, layout, or a publisher's own part (the publishers are in `feeds.md`) |
+| `rows.py` | The short rows of a mail's layout tables, as a table or a line |
 | `plain.py` | A letter's plain text: quotes, links, `format=flowed`, aligned text |
 | `quotes.py`, `folding.py` | Where the quoted history starts, in text and in an HTML tree |
 | `text_view.py` | A sanitized body as one column of words |
@@ -38,6 +39,17 @@ Somebody else's HTML, or a mail's plain text, as something the web UI shows in o
 - **Every pass is linear**, over hostile input of up to 2 MiB, and there are no CSS selectors. `clean.py`'s docstring has the rules, and `test_reading_clean.py` the time bounds. `is_tangled` turns markup that `nh3` would take quadratic time over into text.
 - **The package imports `istota.lib` and itself alone** (`test_package_layout.py`). `nh3` and `bs4` come with the `feeds` extra, and `transport/email/threads.py` is core code that imports `quotes.py`. So only `clean.py` and `folding.py` import `bs4` at the top, `render.py` and `original.py` import `clean` inside a function, and a subprocess test blocks both packages. Without them `render` gives escaped text, and `original_document` raises `OriginalUnavailable`.
 - **Pass the subject.** Outlook writes the same header over a reply and a forward, and only the subject tells them apart. Without it a forward is folded away like a reply's history.
+
+## Tables in mail
+
+Mail is laid out in tables, and a table of data looks like one of them: a receipt has a table for each row and another for each value. So `clean.py` keeps a table only when it is one for certain, and `rows.py` finds the others by what they show. Posts keep the older rule, in which a `<th>` or two rows by two columns are enough.
+
+- **A table that holds another one is layout**, whatever its cells are. Google's alerts are made of `<th>`, and as a table they were boxes in boxes with every word bold.
+- **A row whose cells are short is kept together.** Rows that follow each other with only gaps and table edges between them become one `<table>`, without the columns that are empty in all of them. One row alone becomes a line with a dot between its cells. A picture, a list, a heading or more than a few words in a cell makes the row blocks again.
+- **The marks are `str` subclasses in the list `clean.py` writes** (`Row`, `RowOfOne`, `EmptyCell`), read after the publishers' modules had it, so a part they took out does not come back. Only a row with two filled cells starts a read, which keeps it linear.
+- **A cell with 8 px or more of padding above or below is a paragraph.** The other cells stay lines, as those of a signature are.
+- **One blank line at most, and none beside a block that has a margin** (`_with_single_gaps`), whether spacer rows, empty blocks or `<br>` made it. Posts are not touched.
+- In the Text view the rows of a table are the lines of one paragraph.
 
 ## Posts keep their identity
 
@@ -62,7 +74,7 @@ A stored post is sanitized again when it is served, not cleaned again. An RSS or
 `Options.image_url` decides each picture: an address below `/istota/api/`, or `None` to block it. **Without one the pictures keep their remote addresses**, as feeds want, so a mail caller has to pass a callback.
 
 - **The answer is checked in `map_images`** and everything else counts as blocked, since nothing downstream checks an address that a filter wrote. Keep that check as it is. `scripts/reading_preview.py` needs remote addresses, so it has the engine write a placeholder with a random token and puts the real address in afterwards.
-- A blocked picture is an `<img>` with its `alt` and no `src`. `blocked_images` counts the pictures the callback was asked about and gave no address for. The Text view has no pictures and never asks.
+- A blocked picture is an `<img>` with its `alt` and no `src`. **Without a letter in its `alt` it goes**, with the link and the blocks that held nothing else (`map_pictures`), since an empty box tells a reader nothing. It still counts. `blocked_images` counts the pictures the callback was asked about and gave no address for. The Text view has no pictures and never asks.
 - `ReadingBody` draws boxes for them only with `blockedPictures`, because an old feed post can hold an `<img>` that never had an address.
 
 ## The Original

@@ -26,19 +26,21 @@ reading.html       # Cleaned and sanitized
 
 For all three, hidden text and tracking pixels go, and so do empty blocks, except the blank lines of a letter, a link through a redirect leads to its target where the address names it, campaign parameters are dropped, and an emoji sent as a picture becomes the character.
 
+In mail, a layout table becomes blocks. Rows of short cells in it, such as the labels and amounts of a receipt, become a table, and one such row alone becomes a line with dots between its cells.
+
 | Field of `Options` | |
 |---|---|
 | `view` | `clean`, or `text`: one column of paragraphs, lists, quotes and links, with no pictures |
 | `subject` | Needed to tell a mail forwarded with Outlook from a reply |
 | `own_address`, `list_post` | For newsletters: the address to take out, and the `List-Post` header, which some publishers point at the web version |
-| `image_url` | Asked about each picture. Answers with an address below `/istota/api/`, or `None` to block it. Without it, pictures keep their own addresses |
+| `image_url` | Asked about each picture. Answers with an address below `/istota/api/`, or `None` to block it. A blocked picture leaves its description, or nothing when it has none. Without `image_url`, pictures keep their own addresses |
 
 | Field of `Reading` | |
 |---|---|
 | `html` | The body |
 | `quoted_html` | The folded history, or empty |
 | `text` | All words, before the cleaning |
-| `blocked_images` | How many pictures `image_url` gave no address for |
+| `blocked_images` | How many pictures `image_url` gave no address for, also those that left nothing |
 | `fell_back` | The HTML could not be read, and the plain part is shown |
 
 The packages it needs come with the `feeds` extra. Without them the result is escaped text.

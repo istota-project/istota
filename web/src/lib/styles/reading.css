@@ -133,10 +133,22 @@
   overflow-x: auto;
   border-collapse: collapse;
 }
+/* Lines between the rows and none around them: a table in a mail is mostly a list
+   of labels and values. */
 .reading-body :is(th, td) {
-  padding: var(--reading-space-1) var(--reading-space-2);
-  border: 1px solid var(--border-subtle);
+  padding-block: var(--reading-space-1);
+  padding-inline: 0 var(--reading-space-4);
   text-align: start;
+  vertical-align: top;
+  /* `anywhere` lets a column shrink to one letter. The table scrolls instead. */
+  overflow-wrap: break-word;
+}
+.reading-body :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+.reading-body tr:not(:last-child) > :is(th, td),
+.reading-body :is(thead, tbody):not(:last-child) > tr:last-child > :is(th, td) {
+  border-bottom: 1px solid var(--border-subtle);
 }
 .reading-body :is(td, th, figcaption) > :first-child {
   margin-top: 0;
@@ -249,7 +261,7 @@
   background: var(--surface-badge);
   font-size: calc(var(--text-sm) * var(--reading-scale));
   color: var(--text-muted);
-  vertical-align: top;
+  vertical-align: middle;
 }
 /* Over the broken-image icon that Chromium puts before the description. */
 .reading-body.blocked-pictures img:not([src])::after {
@@ -259,14 +271,6 @@
   padding: inherit;
   background: inherit;
 }
-/* No room inside, or Chromium frames it a second time. */
-.reading-body.blocked-pictures img:not([src]):is([alt=''], :not([alt])) {
-  box-sizing: content-box;
-  width: 0;
-  height: 0;
-  padding: var(--space-6);
-}
-
 .reading-quoted {
   margin-top: var(--space-2);
 }

@@ -21,6 +21,7 @@
   } from '$lib/admin/traffic';
   import type { SiteRuleDraft } from '$lib/admin/sites';
   import { getCurrentUser } from '$lib/userContext';
+  import { formatNumber } from '$lib/usageFormat';
   import {
     Alert,
     Badge,
@@ -408,15 +409,15 @@
             {@const { count, composed, would_stop, held, stopped, cleared, checks } =
               view.url_checks}
             <div class="card-grid tiles">
-              <StatTile label="Fetches" value={count.toLocaleString()} />
-              <StatTile label="By the model" value={composed.toLocaleString()} />
-              <StatTile label="Flagged" value={would_stop.toLocaleString()} />
+              <StatTile label="Fetches" value={formatNumber(count)} />
+              <StatTile label="By the model" value={formatNumber(composed)} />
+              <StatTile label="Flagged" value={formatNumber(would_stop)} />
               {#if holdsAddresses(view) || held || stopped}
-                <StatTile label="Asked" value={(held ?? 0).toLocaleString()} />
-                <StatTile label="Blocked" value={(stopped ?? 0).toLocaleString()} />
+                <StatTile label="Asked" value={formatNumber(held ?? 0)} />
+                <StatTile label="Blocked" value={formatNumber(stopped ?? 0)} />
               {/if}
               {#if (holdsAddresses(view) && view.mode?.classifier) || cleared}
-                <StatTile label="Cleared" value={(cleared ?? 0).toLocaleString()} />
+                <StatTile label="Cleared" value={formatNumber(cleared ?? 0)} />
               {/if}
             </div>
             <ul class="divided-list">
@@ -431,8 +432,8 @@
                     label="{check.label}, share of all addresses"
                   />
                   <span class="num"
-                    >{failed.toLocaleString()}
-                    <span class="muted">of {checked.toLocaleString()}</span></span
+                    >{formatNumber(failed)}
+                    <span class="muted">of {formatNumber(checked)}</span></span
                   >
                 </li>
               {/each}
