@@ -221,6 +221,13 @@ describe('offline cache — rooms, config and pruning', () => {
     expect(await db.readRooms('bob')).toBeNull();
   });
 
+  it('lists a room once from a copy saved with it twice (#1649)', async () => {
+    const db = await freshDb();
+    const [first, second] = [roomRecord('t1'), { ...roomRecord('t2'), id: 2 }];
+    await db.writeRooms('alice', [{ ...first, id: 1 }, second, { ...first, id: 1 }]);
+    expect((await db.readRooms('alice'))?.map((r) => r.token)).toEqual(['t1', 't2']);
+  });
+
   it('prunes everything past the TTL and leaves the rest', async () => {
     const db = await freshDb();
     const old = 1_000_000;

@@ -7054,7 +7054,7 @@ def _chat_knob_opt(name: str, default: float) -> float:
 def _room_events_batch(
     username: str, since_id: int, limit: int | None = None,
 ) -> dict:
-    """One tail batch for ``username``: ``{events, cursor, gap}``.
+    """One tail batch for ``username``: ``{events, cursor, gap, working_tasks}``.
 
     ``cursor`` is what the client should adopt. On the happy path it is the last
     delivered row's id. On truncation it is the maximum id the server **scanned**
@@ -7068,6 +7068,10 @@ def _room_events_batch(
     is the outer LIMIT that stops the query pulling megabytes before a byte
     budget could measure them; `room_stream_max_bytes` is the accumulate-and-
     truncate budget on serialize.
+
+    ``working_tasks`` is the whole set of other members' running turns
+    (`db.list_others_working_tasks`). It is read before the messages, so an answer
+    stored in between is delivered no later than its task leaves the set.
     """
     from istota import db
     max_batch = int(_chat_knob("room_stream_max_batch", 500))
@@ -7076,12 +7080,14 @@ def _room_events_batch(
     with db.get_db(
         _config.db_path, busy_timeout_ms=_ROOM_STREAM_BUSY_TIMEOUT_MS,
     ) as conn:
+        working = db.list_others_working_tasks(conn, username)
         # Cheap gate: O(1) against the primary key. Only a cursor that has
         # actually fallen behind pays for the per-user visibility join, so an
         # idle deployment costs one trivial query per connection per tick.
         max_id = db.max_message_id(conn)
         if max_id <= since_id:
-            return {"events": [], "cursor": since_id, "gap": False}
+            return {"events": [], "cursor": since_id, "gap": False,
+                    "working_tasks": working}
         rows = db.list_room_events_since(
             conn, username, since_id=since_id, limit=want + 1,
         )
@@ -7143,7 +7149,7 @@ def _room_events_batch(
             break
         events.append(d)
     if truncated:
-        return {"events": [], "cursor": max_id, "gap": True}
+        return {"events": [], "cursor": max_id, "gap": True, "working_tasks": working}
     # Not truncated → every row above `since_id` was scanned, so the cursor
     # advances to the max id scanned even when nothing was *visible* to this
     # user. Advancing only to the last delivered row would make a user with few
@@ -7153,7 +7159,7 @@ def _room_events_batch(
     cursor = max_id
     if events:
         cursor = max(cursor, int(events[-1]["msg_id"]))
-    return {"events": events, "cursor": cursor, "gap": False}
+    return {"events": events, "cursor": cursor, "gap": False, "working_tasks": working}
 
 
 def _room_deletions_batch(username: str, since_id: int) -> dict:
@@ -7544,6 +7550,9 @@ async def chat_room_stream(
         # gets a frame immediately, instead of waiting up to thirty seconds for
         # the layout poll to be the first thing that tells them.
         notif_counts: dict[str, int] = {"open": 0, "actionable": 0}
+        # None, unlike the two above: a client that reconnects still holds the set
+        # from before, so the first tick has to send an empty one too.
+        working_tasks: list[int] | None = None
         _room_stream_conn_delta(1)
         try:
             while True:
@@ -7579,6 +7588,13 @@ async def chat_room_stream(
                     # *message* id (auxiliary advances carry no frame), so a
                     # resume merely re-scans a range — harmless.
                     cursor = max(cursor, int(batch["cursor"]))
+                if batch and batch["working_tasks"] != working_tasks:
+                    # No `id:`, and after the messages: a finished turn's answer
+                    # has to be there before its task leaves the set.
+                    working_tasks = batch["working_tasks"]
+                    yield ("event: working\n"
+                           f"data: {json.dumps({'working_tasks': working_tasks})}\n\n")
+                    last_frame = time.monotonic()
 
                 if not await _stream_authorized(request):
                     return
@@ -16431,6 +16447,10 @@ def _cross_room_message_dict(
             # The bot may still decline this turn (#675), so nobody follows its
             # task: an answer arrives as its stored row, a decline as nothing.
             d["declinable"] = True
+        if r["task_user_id"] not in (None, username):
+            # The task's owner decides who follows it (`_authorize_task_access`),
+            # not who wrote the turn: a guest's task is the host's.
+            d["others_task"] = True
         d.update(_row_attachment_fields(r, username, access=attachment_access))
     elif r["role"] == "assistant":
         d = _assistant_message_dict(
