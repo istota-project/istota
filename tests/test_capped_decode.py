@@ -87,6 +87,19 @@ def test_a_reader_that_stops_holds_no_more_than_a_piece():
     assert peak < 2 * 1024 * 1024
 
 
+def test_only_a_whole_body_with_nothing_after_it_is_finished():
+    body = gzip.compress(b"one")
+    for raw, finished in ((b"", True), (body[:1], False), (body[:-1], False), (body, True),
+                          (body + b"\0", False), (body + b"\0" + body, False),
+                          (body + body[:-1], False), (body + body, True)):
+        decoder = BodyDecoder("gzip")
+        list(decoder.feed(raw))
+        assert decoder.finished is finished
+    plain = BodyDecoder(None)
+    list(plain.feed(b"text"))
+    assert plain.finished
+
+
 @pytest.mark.parametrize("name", ["utf-8", "none", "binary"])
 def test_a_name_that_is_no_encoding_is_ignored(name):
     assert b"".join(BodyDecoder(name).feed(b"<rss/>")) == b"<rss/>"

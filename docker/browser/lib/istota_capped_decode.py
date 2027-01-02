@@ -65,6 +65,11 @@ class BodyDecoder:
         self._head = b""
         self._trailing = 0
 
+    @property
+    def finished(self) -> bool:
+        """Whether a body that ends here is whole, with nothing after it. True when nothing was fed."""
+        return self._inflate is None and not self._head and not self._ended
+
     def feed(self, raw: bytes) -> Iterator[bytes]:
         if not raw:
             return

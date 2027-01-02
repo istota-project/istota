@@ -341,9 +341,9 @@ stdlib-only leaf, never raises.
 
 ## lib/capped_decode.py
 
-`BodyDecoder(content_encoding).feed(raw)`: a response body decoded in pieces of at most `PIECE_BYTES` (64 KiB), for a caller that counts them against its own cap. It is lazy, so a caller that stops at its cap has decoded no more than one piece past it, whatever the ratio. No encoding, `identity`, `gzip` or `deflate` (zlib-wrapped or raw, told apart by the first two bytes); a gzip body may have several members. Another registered encoding (`_REFUSED`), more than one, or bytes that are not in the encoding named is `BadEncoding`, raised only once there is a body. A name that is no encoding (`utf-8`, `none`) is ignored. `ACCEPT_ENCODING` is the request header that matches it.
+`BodyDecoder(content_encoding).feed(raw)`: a response body decoded in pieces of at most `PIECE_BYTES` (64 KiB), for a caller that counts them against its own cap. It is lazy, so a caller that stops at its cap has decoded no more than one piece past it, whatever the ratio. No encoding, `identity`, `gzip` or `deflate` (zlib-wrapped or raw, told apart by the first two bytes); a gzip body may have several members. Another registered encoding (`_REFUSED`), more than one, or bytes that are not in the encoding named is `BadEncoding`, raised only once there is a body. A name that is no encoding (`utf-8`, `none`) is ignored. `ACCEPT_ENCODING` is the request header that matches it. `feed` ignores padding after the encoded body; `finished` says whether a body that ends here is whole with nothing after it, for a caller that refuses the rest.
 
-Read by `sandbox/guarded_http.py`, `session/tools/web_fetch.py` and, as the vendored `docker/browser/lib/istota_capped_decode.py` (`scripts/sync-devbox-lib.sh`), the browser's PDF fetch. Stdlib-only for that copy. Tests: `tests/test_capped_decode.py`.
+Read by `sandbox/guarded_http.py`, `session/tools/web_fetch.py`, the credential broker for a gzipped request body, and, as the vendored `docker/browser/lib/istota_capped_decode.py` (`scripts/sync-devbox-lib.sh`), the browser's PDF fetch. Stdlib-only for that copy. Tests: `tests/test_capped_decode.py`.
 
 ## lib/addresses.py
 

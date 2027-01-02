@@ -304,8 +304,8 @@ This happens for a host that is bound to a credential in the task's access, and 
 1. The broker answers the task with a certificate for that host, made by a certificate authority of its own and valid for 24 hours (`leaf_validity_hours`). The authority is in `credential-broker/` beside the database, which no task sees.
 2. The task trusts it through `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS`, which point at a read-only file with the system's roots and this one. Nothing outside the sandbox trusts it.
 3. The broker makes its own TLS connection to the host and checks its certificate against the daemon's roots. The host name in the TLS handshake and in the `Host` header must be the one the tunnel was opened for. Both sides use HTTP/1.1.
-4. For each request it looks up the access again, and replaces a placeholder in an allowed header.
-5. The value is taken out of the answer. An answer up to `scan_max_bytes` (1 MiB) is read whole first. A longer one is passed on as it arrives, with its last bytes held back, so the end of a slow stream can come late.
+4. For each request it looks up the access again, and replaces a placeholder in an allowed header. It looks for placeholders in the first `scan_max_bytes` (1 MiB) of the body, and refuses the request if it finds one. A body compressed with gzip is unpacked for this and sent on as it came. Any other compression is refused with `unsupported_encoding`.
+5. The value is taken out of the answer. An answer up to `scan_max_bytes` is read whole first. A longer one is passed on as it arrives, with its last bytes held back, so the end of a slow stream can come late.
 
 Records of use name the task, the credential and the result, and never a value.
 

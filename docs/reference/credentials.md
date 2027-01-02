@@ -215,7 +215,7 @@ The name of a proxy's refusal is in the `X-Istota-Refused` header of the answer.
 ### Limits of the broker
 
 - It works with HTTP/1.1 only. A client that needs HTTP/2, or that accepts only one certificate, cannot use a site that has a credential.
-- A compressed request, a compressed answer to a request that carried a value, trailers and protocol upgrades are refused on such a site.
+- A request may be compressed with gzip, and no other way. Compressed answers to a request that carried a value, trailers and protocol upgrades are refused on such a site.
 - Values are removed from what the site answers, up to a point. A site that sends a credential back in a changed form can still show it to the task. Do not give access to a site that repeats what it was sent.
 - A credential for something other than a web request cannot be a placeholder. It needs a skill, or "Tasks may read the secret".
 - The devbox is outside it. A user named in `[devbox] forge_users` has the tokens of their own Git accounts there as plain values.

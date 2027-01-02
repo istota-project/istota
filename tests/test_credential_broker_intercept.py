@@ -1,5 +1,6 @@
 """Real TLS through CONNECT, an independent upstream CA, and live grants."""
 import base64
+import gzip
 import logging
 import logging.handlers
 import os
@@ -8,6 +9,7 @@ import ssl
 import threading
 import tempfile
 import time
+import zlib
 from pathlib import Path
 from contextlib import contextmanager, nullcontext
 
@@ -20,6 +22,7 @@ from istota.credentials import store as secrets_store
 from istota.config import Config
 from istota.credentials.broker import ca, grants, intercept
 from istota.credentials.broker.bindings import parse_binding
+from istota.lib.capped_decode import PIECE_BYTES, BodyDecoder
 from istota.outbound.checkpoint import Checkpoint, allow_all
 from istota.outbound.client import Verdict
 from istota.sandbox.developer_scope import Owner
@@ -274,12 +277,29 @@ def test_basic_decode_and_live_revocation(broker):
     assert len(broker[6]) == 1
 
 
+def encoded(*values):
+    return {"extra": [(b"content-encoding", value) for value in values]}
+
+
 @pytest.mark.parametrize("options,reason", [
     ({"header": b"x-not-auth"}, b"credential_header_not_allowed"),
     ({"body": PLACEHOLDER}, b"credential_in_body"),
     ({"value": b"{{cred:missing}}"}, b"credential_not_granted"),
     ({"target": b"/?token={{cred:portal}}"}, b"credential_in_url"),
-    ({"body": b"compressed", "extra": [(b"content-encoding", b"gzip")]}, b"unsupported_encoding"),
+    ({"body": b"compressed", **encoded(b"gzip")}, b"unsupported_encoding"),
+    ({"body": gzip.compress(b"cut short")[:-4], **encoded(b"gzip")}, b"unsupported_encoding"),
+    ({"body": b"\x1f", **encoded(b"gzip")}, b"unsupported_encoding"),
+    ({"body": b"x", **encoded(b"br")}, b"unsupported_encoding"),
+    ({"body": zlib.compress(b"x"), **encoded(b"deflate")}, b"unsupported_encoding"),
+    ({"body": gzip.compress(gzip.compress(b"x")), **encoded(b"gzip, gzip")}, b"unsupported_encoding"),
+    ({"body": gzip.compress(PLACEHOLDER), **encoded(b"gzip", b"identity")}, b"unsupported_encoding"),
+    ({"body": gzip.compress(PLACEHOLDER), **encoded(b"gzip")}, b"credential_in_body"),
+    ({"body": gzip.compress(PLACEHOLDER), **encoded(b"X-GZIP")}, b"credential_in_body"),
+    ({"body": gzip.compress(b"one") + gzip.compress(PLACEHOLDER), **encoded(b"gzip")}, b"credential_in_body"),
+    ({"body": gzip.compress(b"one") + b"\0" + gzip.compress(PLACEHOLDER), **encoded(b"gzip")}, b"unsupported_encoding"),
+    ({"body": gzip.compress(b"one") + b"\0", **encoded(b"gzip")}, b"unsupported_encoding"),
+    ({"body": b"\x1f\x8b\x08\x10" + b"\0" * 6 + PLACEHOLDER + b"\0" + gzip.compress(b"one")[10:],
+      **encoded(b"gzip")}, b"credential_in_body"),
 ])
 def test_refusal_never_forwards(broker, options, reason):
     with connect(broker) as tls:
@@ -287,6 +307,62 @@ def test_refusal_never_forwards(broker, options, reason):
         assert response.status_code == 403
         assert dict(response.headers)[b"x-istota-refused"] == reason
     assert broker[6] == []
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("plain", [b"want " * 20, os.urandom(400)], ids=["within-the-cap", "past-the-cap"])
+def test_a_gzipped_body_is_sent_on_as_it_came(broker, plain, chunked):
+    body = gzip.compress(plain)
+    with connect(broker) as tls:
+        for _ in range(2):
+            if chunked:
+                tls.sendall(f"POST / HTTP/1.1\r\nHost: {broker[5]}\r\nContent-Encoding: gzip\r\n"
+                            "Transfer-Encoding: chunked\r\n\r\n".encode())
+                for chunk in (body[:1], body[1:15], body[15:]):
+                    tls.sendall(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                tls.sendall(b"0\r\n\r\n")
+                reply = b""
+                while not reply.endswith(b'"}') and (data := tls.recv(65536)):
+                    reply += data
+                assert reply.startswith(b"HTTP/1.1 200")
+            else:
+                assert exchange(tls, broker[5], body=body, **encoded(b"gzip"))[0].status_code == 200
+    assert len(broker[6]) == 2
+    for request, sent in broker[6]:
+        assert sent == body
+        headers = dict(request.headers)
+        assert headers[b"content-encoding"] == b"gzip"
+        if chunked:
+            assert headers[b"transfer-encoding"] == b"chunked"
+        else:
+            assert headers[b"content-length"] == str(len(body)).encode()
+
+
+def test_a_gzipped_body_is_unpacked_no_further_than_the_scan_limit(broker, monkeypatch):
+    unpacked = []
+    feed = BodyDecoder.feed
+    def counted(self, raw):
+        for piece in feed(self, raw):
+            unpacked.append(len(piece))
+            yield piece
+    monkeypatch.setattr(BodyDecoder, "feed", counted)
+    body = gzip.compress(b"\0" * (20 << 20) + PLACEHOLDER)
+    with connect(broker) as tls:
+        assert exchange(tls, broker[5], body=body, **encoded(b"gzip"))[0].status_code == 200
+    assert broker[6][0][1] == body
+    assert 0 < sum(unpacked) <= broker[0].security.credential_broker.scan_max_bytes + PIECE_BYTES
+
+
+def _gzipped_echo_under_two_names(request, body):
+    return 200, encoded(b"gzip", b"identity")["extra"], gzip.compress(VALUE)
+
+
+@pytest.mark.parametrize("broker_responder", [_gzipped_echo_under_two_names])
+def test_every_encoding_header_of_an_answer_is_read(broker):
+    with connect(broker) as tls:
+        response, payload = exchange(tls, broker[5])
+    assert dict(response.headers)[b"x-istota-refused"] == b"unsupported_encoding"
+    assert payload == b""
 
 
 @pytest.mark.parametrize("method", [b"GET", b"DELETE", b"OPTIONS", b"PROPFIND"])

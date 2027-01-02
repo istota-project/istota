@@ -114,7 +114,7 @@ The broker puts a credential into a request on its way out, for the hosts that c
 |---|---|---|
 | `enabled` | `true` on Linux with `sandbox_enabled` and `[security.network] enabled`, otherwise `false` | Turn the broker on. The default is worked out only when the key is absent |
 | `enforce_reveal` | the value of `enabled` | Refuse to show a task the value of a stored credential for which "Tasks may read the secret" is off (`istota-credential get` and `run`), and of any other credential (`env`). `false` shows it and logs each time (`credential_reveal`, `action=would_refuse`). A stored credential's [access](../credentials.md#access) is checked either way. No effect while the broker is off |
-| `scan_max_bytes` | `1048576` | Largest request scanned. A larger response is streamed, with values still removed |
+| `scan_max_bytes` | `1048576` | How much of a request body is scanned, counted unpacked. A larger response is streamed, with values still removed |
 | `leaf_validity_hours` | `24` | Lifetime of the certificates the broker makes for each host |
 
 `scan_max_bytes` and `leaf_validity_hours`, `skill_proxy_max_connections`, `skill_proxy_max_concurrent`, `skill_proxy_max_output_mb`, `network_proxy_max_connections` and `sandbox_cache_max_gb` must be more than 0. Any other value is refused with a warning and the default kept.

@@ -5,9 +5,10 @@ to a request that carried a value is scrubbed whole: buffered up to the cap,
 streamed past it with the last bytes held back so a value split across reads
 is still seen. The scrub matches the spellings in ``_echo_forms``; a service
 that transforms a value any other way is not caught, and no literal scrub can
-catch it. Content encodings and trailers are refused, rather than silently
-bypassing the scan. TLS and HTTP failures use fixed reasons, never parser
-exception text.
+catch it. A request body in one gzip encoding is scanned unpacked and sent on
+as it came. Every other content encoding is refused, as are trailers, rather
+than silently bypassing the scan. TLS and HTTP failures use fixed reasons,
+never parser exception text.
 """
 
 import base64
@@ -30,6 +31,7 @@ import h11
 from istota import db
 from istota.credentials import store as secrets_store
 from istota.credentials.forge_accounts import ForgeAccount, live_token, with_forge_accounts
+from istota.lib.capped_decode import BadEncoding, BodyDecoder
 from istota.sandbox.developer_scope import Owner, may_develop
 from istota.sandbox.network_proxy import (
     REQUEST_DEADLINE_SECONDS, UpstreamRefused, checked_connection, may_send, report_refused,
@@ -52,6 +54,8 @@ PLACEHOLDER = re.compile(rb"\{\{cred:([A-Za-z0-9_.-]+)\}\}")
 _BASIC_NAME = re.compile(rb"(?:" + PLACEHOLDER.pattern + rb"|[^:])*")
 STRUCTURAL = {b"host", b"content-length", b"transfer-encoding", b"connection",
               b"trailer", b"upgrade", b"expect", b"proxy-authorization"}
+# What `_encodings` may say of a gzipped body. `x-gzip` is the older name of the same coding.
+_GZIP = ([b"gzip"], [b"x-gzip"])
 
 
 class Refused(Exception):
@@ -105,18 +109,38 @@ def _send(parser, sock, event):
         sock.sendall(data)
 
 
-def _prefix(parser, sock, cap):
-    """Return bounded data, completion, and whether more body remains."""
+def _encodings(headers):
+    """Every ``Content-Encoding`` value: a dict of the headers keeps only the last."""
+    return [value.strip().lower() for name, value in headers if name == b"content-encoding"]
+
+
+def _prefix(parser, sock, cap, unpacked=None):
+    """Return bounded data, and whether it is the whole body.
+
+    With a bytearray in ``unpacked`` the body is gzip and its content is put there, to at
+    most one decoded piece past the cap. Reading stops when either of the two is over it.
+    """
     body = bytearray()
+    decoder = None if unpacked is None else BodyDecoder("gzip")
     while True:
         event = _event(parser, sock)
         if isinstance(event, h11.EndOfMessage):
             if event.headers:
                 raise Refused("unsupported_trailers")
+            if decoder is not None and not decoder.finished:
+                raise Refused("unsupported_encoding")
             return bytes(body), True
         if not isinstance(event, h11.Data):
             raise Refused("invalid_framing")
         body.extend(event.data)
+        if decoder is not None:
+            try:
+                for piece in decoder.feed(bytes(event.data)):
+                    unpacked.extend(piece)
+                    if len(unpacked) > cap:
+                        return bytes(body), False
+            except BadEncoding:
+                raise Refused("unsupported_encoding") from None
         # At most cap + one receive buffer; do not accumulate a large body.
         if len(body) > cap:
             return bytes(body), False
@@ -364,7 +388,7 @@ def _validate(request, host, *, plain_http=False):
         raise Refused("credential_in_url")
     if not request.target.startswith(b"/") or request.target.startswith(b"//"):
         raise Refused("unsupported_target")
-    if b"content-encoding" in headers and headers[b"content-encoding"].lower() != b"identity":
+    if _encodings(request.headers) not in ([], [b"identity"], *_GZIP):
         raise Refused("unsupported_encoding")
     if b"trailer" in headers or b"upgrade" in headers:
         raise Refused("unsupported_framing")
@@ -468,8 +492,10 @@ def _requests(broker, tls, host, port, target, *, carry, plain_http=False, initi
             headers, replacements, names = _headers(broker, request, target)
             if downstream.they_are_waiting_for_100_continue:
                 _send(downstream, tls, h11.InformationalResponse(status_code=100, headers=[]))
-            body, complete = _prefix(downstream, tls, cap)
-            if b"{{cred:" in body[:cap]:
+            unpacked = bytearray() if _encodings(request.headers) in _GZIP else None
+            body, complete = _prefix(downstream, tls, cap, unpacked)
+            # The bytes as sent too: a name or comment in a gzip header is plain text.
+            if b"{{cred:" in body[:cap] or b"{{cred:" in (unpacked or b"")[:cap]:
                 raise Refused("credential_in_body")
             # Recheck after a potentially slow upload prefix, before using values.
             headers, replacements, names = _headers(broker, request, target)
@@ -515,7 +541,7 @@ def _requests(broker, tls, host, port, target, *, carry, plain_http=False, initi
                            for name, _ in response.headers.raw_items()):
                         raise Refused("credential_in_response_header_name")
                     response_headers = dict(response.headers)
-                    if replacements and response_headers.get(b"content-encoding", b"identity").lower() != b"identity":
+                    if replacements and any(name != b"identity" for name in _encodings(response.headers)):
                         raise Refused("unsupported_encoding")
                     if b"trailer" in response_headers:
                         raise Refused("unsupported_trailers")
