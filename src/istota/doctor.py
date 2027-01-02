@@ -12749,8 +12749,6 @@ def check_email_alias_feeds(config: "Config", probe: bool) -> CheckResult:
     import sqlite3
     from contextlib import closing
 
-    from istota.feeds.alias_mail import source_tokens
-
     name = "email.alias_feeds"
     gate = _catchall_gate(name, config)
     if gate is not None:
@@ -12787,6 +12785,9 @@ def check_email_alias_feeds(config: "Config", probe: bool) -> CheckResult:
             remedies.append("Turn Feeds on in the user's Settings > Preferences, or the address off.")
             continue
         try:
+            # Here, since it needs the `feeds` extra, which an install may lack.
+            from istota.feeds.alias_mail import source_tokens
+
             known = source_tokens(config, user_id)
         except Exception as exc:  # noqa: BLE001 - one user's file says nothing of another's
             problems.append(f"the feeds of user {user_id!r} could not be read: {type(exc).__name__}")
