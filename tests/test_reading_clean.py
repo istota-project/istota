@@ -823,11 +823,6 @@ class TestRender:
         monkeypatch.setattr(clean, "_plain_as_html", fail)
         assert _render("<p>a</p>", "<b>\ud800\x01", profile=profile).html in ("<p>a</p>", "&lt;b&gt;??")
 
-    @pytest.mark.parametrize("option", [{"image_url": lambda url: None}])
-    def test_what_is_not_built_yet_is_refused(self, option):
-        with pytest.raises(NotImplementedError):
-            _render("<p>a</p>", **option)
-
 
 class TestHostileInput:
     """At the size limit, where a pass that is not linear takes minutes.

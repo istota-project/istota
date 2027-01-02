@@ -19,7 +19,9 @@ from typing import TYPE_CHECKING, Literal
 
 from istota.lib.html_clean import HAS_NH3, replace_control_characters
 from istota.reading.profiles import Profile
-from istota.reading.sanitize import html_to_text, sanitize_html, sanitize_text_view, text_only
+from istota.reading.sanitize import (
+    html_to_text, map_pictures, sanitize_html, sanitize_text_view, text_only,
+)
 from istota.reading.text_view import as_text_view
 
 if TYPE_CHECKING:
@@ -46,6 +48,10 @@ class Options:
     subject: str = ""
     own_address: str = ""
     list_post: str | None = None
+    #: Asked once for each picture of the web or of the mail (``cid:``), with its
+    #: address. Answers with the address to write, a path below
+    #: ``/istota/api/``, or with ``None`` to block the picture. Without it the
+    #: pictures keep their addresses. The text view has none and does not ask.
     image_url: Callable[[str], str | None] | None = None
 
 
@@ -59,20 +65,15 @@ class Reading:
     #: All words before cleaning, as ``clean.Cleaned.text``.
     text: str
     web_url: str | None
-    #: Pictures ``Options.image_url`` answered ``None`` for.
+    #: Pictures of ``html`` and ``quoted_html`` that ``Options.image_url`` gave
+    #: no address for.
     blocked_images: int
     #: The HTML could not be read, so the plain part is shown.
     fell_back: bool
 
 
 def render(body: Body, options: Options) -> Reading:
-    """``body`` cleaned and sanitized.
-
-    ``image_url`` is not built yet and raises ``NotImplementedError``: a caller
-    that asks for its pictures to be held back must not get them.
-    """
-    if options.image_url is not None:
-        raise NotImplementedError("image_url")
+    """``body`` cleaned and sanitized."""
     try:
         cleaned = _clean(body, options)
         if cleaned is None:
@@ -85,12 +86,14 @@ def render(body: Body, options: Options) -> Reading:
             # runs. Sanitizing alone loses nothing.
             html = sanitize_html(body.html)
             text, fell_back = html_to_text(html) or "", False
+        shown, blocked = _shown(html, options)
+        quoted, blocked_in_quoted = _shown(cleaned.quoted, options)
         return Reading(
-            html=_shown(html, options),
-            quoted_html=_shown(cleaned.quoted, options),
+            html=shown,
+            quoted_html=quoted,
             text=text,
             web_url=cleaned.web_url,
-            blocked_images=0,
+            blocked_images=blocked + blocked_in_quoted,
             fell_back=fell_back,
         )
     except Exception as e:  # noqa: BLE001 — somebody else's input decides what is raised
@@ -98,12 +101,14 @@ def render(body: Body, options: Options) -> Reading:
         return _words_only(body, options.profile)
 
 
-def _shown(html: str | None, options: Options) -> str:
-    """Cleaned HTML in the view that was asked for. Ends in the sanitizer."""
-    sanitized = sanitize_html(html) or ""
+def _shown(html: str | None, options: Options) -> tuple[str, int]:
+    """Cleaned HTML in the view that was asked for, and how many of its pictures
+    are blocked. Ends in the sanitizer."""
     if options.view == "text":
-        return sanitize_text_view(as_text_view(sanitized))
-    return sanitized
+        return sanitize_text_view(as_text_view(sanitize_html(html) or "")), 0
+    if options.image_url is None:
+        return sanitize_html(html) or "", 0
+    return map_pictures(sanitize_html(html, keep_cid=True) or "", options.image_url)
 
 
 def _clean(body: Body, options: Options) -> Cleaned | None:
@@ -130,7 +135,7 @@ def _clean(body: Body, options: Options) -> Cleaned | None:
 
 
 def _words_only(body: Body, profile: Profile) -> Reading:
-    """Escaped text, which needs no sanitizer."""
+    """Escaped text, which needs no sanitizer and has no pictures."""
     plain = (body.plain or "").strip()
     html = html_module.escape(plain, quote=False) or text_only(body.html or "") or ""
     # What nh3 would have replaced. A lone surrogate could not be stored.

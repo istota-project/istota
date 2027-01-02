@@ -13,7 +13,7 @@ import re
 from functools import lru_cache
 
 from istota.lib.html_clean import HAS_NH3 as _HAS_NH3
-from istota.lib.html_clean import clean_html, drop_raw_text_elements
+from istota.lib.html_clean import ImageUrl, clean_html, drop_raw_text_elements, map_images
 
 
 # Tags safe to keep in a body. Tightening over time is fine, but
@@ -137,18 +137,28 @@ def _filter_attribute(tag: str, name: str, value: str) -> str | None:
     return value
 
 
-def sanitize_html(html: str | None) -> str | None:
+_CID = frozenset({"cid"})
+
+
+def _filter_attribute_of_mail(tag: str, name: str, value: str) -> str | None:
+    if tag == "img" and name == "src" and _scheme_allowed(value, _CID):
+        return value
+    return _filter_attribute(tag, name, value)
+
+
+def sanitize_html(html: str | None, *, keep_cid: bool = False) -> str | None:
     """Sanitise HTML for storage and for serving. Returns None for empty input.
 
-    Without nh3 the result is escaped text with no markup at all.
+    ``keep_cid`` leaves a picture its ``cid:`` address, for :func:`map_pictures`
+    to ask about. Without nh3 the result is escaped text with no markup at all.
     """
     if not html:
         return None
     if not _HAS_NH3:
         return text_only(html)
     if len(html) > _CACHED_BODY_MAX_CHARS:
-        return _clean(html)
-    return _clean_cached(html)
+        return _clean(html, keep_cid)
+    return _clean_cached(html, keep_cid)
 
 
 # The feeds API re-sanitises every stored body it serves, and the web
@@ -158,21 +168,30 @@ _CACHED_BODY_MAX_CHARS = 64 * 1024
 
 
 @lru_cache(maxsize=256)
-def _clean_cached(html: str) -> str:
-    return _clean(html)
+def _clean_cached(html: str, keep_cid: bool) -> str:
+    return _clean(html, keep_cid)
 
 
-def _clean(html: str) -> str:
+def _clean(html: str, keep_cid: bool = False) -> str:
     if _is_tangled(html):
         return text_only(html) or ""
     cleaned = clean_html(
         html,
         tags=ALLOWED_TAGS,
         attributes=ALLOWED_ATTRS,
-        url_schemes=ALLOWED_PROTOCOLS,
-        attribute_filter=_filter_attribute,
+        url_schemes=[*ALLOWED_PROTOCOLS, *(_CID if keep_cid else ())],
+        attribute_filter=_filter_attribute_of_mail if keep_cid else _filter_attribute,
     )
     return _drop_leading_blanks(_ensure_video_controls(cleaned))
+
+
+def map_pictures(html: str, image_url: ImageUrl) -> tuple[str, int]:
+    """A sanitized body with its pictures' addresses replaced, and how many are
+    blocked, as ``html_clean.map_images``. Needs nh3."""
+    return map_images(
+        html, image_url,
+        tags=ALLOWED_TAGS, attributes=ALLOWED_ATTRS, url_schemes=ALLOWED_PROTOCOLS,
+    )
 
 
 _TEXT_VIEW_TAGS = ["a", "br", "p", "blockquote", "pre", "ul", "ol", "li", "hr"]
