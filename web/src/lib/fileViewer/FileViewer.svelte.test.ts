@@ -362,11 +362,28 @@ describe('workspace file viewer through the host', () => {
     expect(getDocument).toHaveBeenCalledWith(
       expect.objectContaining({ url: chatFileUrl('/report.pdf') }),
     );
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Next page' })).not.toBeDisabled(),
-    );
+    // The pages are the viewer's own navigation, and the zoom its actions.
+    const metadata = document.querySelector('.ui-viewer-metadata')!;
+    await waitFor(() => expect(metadata).toHaveTextContent('Page 1 of 2 · 20 B'));
+    expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled();
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findByRole('img', { name: 'PDF page 2' });
+    expect(metadata).toHaveTextContent('Page 2 of 2');
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
+
+    const zoomOut = screen.getByRole('button', { name: 'Zoom out' });
+    expect(zoomOut.closest('.ui-viewer-actions')).not.toBeNull();
+    expect(zoomOut).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    await waitFor(() => expect(zoomOut).not.toBeDisabled());
+    // Zoomed in, the arrows pan the page and do not turn it.
+    const page = screen.getByRole('region', { name: 'PDF page' });
+    await fireEvent.keyDown(page, { key: 'ArrowLeft' });
+    expect(metadata).toHaveTextContent('Page 2 of 2');
+    await fireEvent.click(zoomOut);
+    await waitFor(() => expect(zoomOut).toBeDisabled());
+    await fireEvent.keyDown(page, { key: 'ArrowLeft' });
+    expect(metadata).toHaveTextContent('Page 1 of 2');
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(destroy).toHaveBeenCalledOnce();

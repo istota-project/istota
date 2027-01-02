@@ -640,9 +640,9 @@ it('previews saved content by ID in saved order without save, source or generati
       .getAllByRole('heading', { level: 2 })
       .map((heading) => heading.textContent),
   ).toEqual(['Headlines', 'Tasks']);
-  expect(
-    within(preview).getByText(/saved edition content with the proposed layout/i),
-  ).toBeInTheDocument();
+  expect(preview.querySelector('.ui-viewer-metadata')).toHaveTextContent(
+    /^morning · Content from \w/,
+  );
   expect(api.putBriefingBlock).not.toHaveBeenCalled();
   expect(api.checkBriefingPath).not.toHaveBeenCalled();
   expect(api.runSharedBlock).not.toHaveBeenCalled();

@@ -9,7 +9,7 @@
     type BriefingDocument,
     type BriefingPreviewResponse,
   } from '$lib/api';
-  import { Alert, Button, Modal, PageLoading, ToggleGroup } from '@minot/ui';
+  import { Alert, Button, Modal, PageLoading, Timestamp, ToggleGroup } from '@minot/ui';
   import BriefingEdition from './BriefingEdition.svelte';
 
   let {
@@ -29,6 +29,8 @@
   let attempt = $state(0);
   let edition = $state<BriefingArchiveItem | null>(null);
   let rendered = $state<BriefingPreviewResponse | null>(null);
+  // When the edition was made whose text fills the blocks; empty with placeholders alone.
+  let contentFrom = $state('');
   const formats = [
     { value: 'web', label: 'Web' },
     { value: 'html', label: 'HTML email' },
@@ -100,6 +102,7 @@
     error = '';
     edition = null;
     rendered = null;
+    contentFrom = '';
     async function load() {
       try {
         const latest = await getBriefingArchive({ briefing_name: name, limit: '1' });
@@ -107,6 +110,11 @@
         const saved = latest.items.length ? await getBriefingArchiveItem(latest.items[0].id) : null;
         if (!active) return;
         const document = previewDocument(name, definitions, saved);
+        const savedIds = new Set(
+          saved?.briefing_name === name ? saved.document?.blocks.map((b) => b.block_id) : [],
+        );
+        if (saved && document.blocks.some((block) => savedIds.has(block.block_id)))
+          contentFrom = saved.generated_at;
         edition = {
           id: 0,
           read_at: null,
@@ -140,11 +148,18 @@
     if (!open) onClose();
   }}
 >
-  <div class="preview">
-    <p class="caption">
-      This shows saved edition content with the proposed layout. It does not generate new content.
-      Blocks without saved content use labelled placeholders.
-    </p>
+  {#snippet metadata()}
+    {briefingName}
+    {#if edition}
+      ·
+      {#if contentFrom}Content from <Timestamp
+          value={contentFrom}
+          format="datetime"
+          options={{ dateStyle: 'medium', timeStyle: 'short' }}
+        />{:else}No saved content yet{/if}
+    {/if}
+  {/snippet}
+  {#snippet actions()}
     <ToggleGroup
       options={formats}
       value={mode}
@@ -153,6 +168,8 @@
         mode = value as string;
       }}
     />
+  {/snippet}
+  <div class="preview">
     {#if loading}
       <PageLoading label="Loading preview…" />
     {:else}
@@ -188,9 +205,6 @@
   }
   .preview :global(.briefing-block) {
     background: var(--surface-base);
-  }
-  p {
-    margin: 0;
   }
   iframe {
     width: 100%;

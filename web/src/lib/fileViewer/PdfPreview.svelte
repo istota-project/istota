@@ -3,8 +3,6 @@
   import { base } from '$app/paths';
   import { version } from 'pdfjs-dist/package.json';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask } from 'pdfjs-dist';
-  import { ZoomIn, ZoomOut } from '@lucide/svelte';
-  import { Button, IconButton } from '@minot/ui';
   import {
     DOUBLE_TAP_MS,
     DOUBLE_TAP_SCALE,
@@ -24,24 +22,30 @@
     type Point,
   } from '$lib/imageZoom';
 
+  // The caller draws the page arrows and the zoom buttons, in the viewer's own
+  // header and bar, from the bound state and the exported functions.
   let {
     url,
+    pageNumber = $bindable(1),
+    pageCount = $bindable(0),
+    zoom = $bindable(1),
     onLoadError,
   }: {
     url: string;
+    pageNumber?: number;
+    /** 0 until the document has loaded. */
+    pageCount?: number;
+    /** The page's size over its fit width, kept across pages and reset per document. */
+    zoom?: number;
     /** Called when the document cannot load; `status` is the HTTP status when the fetch failed. */
     onLoadError?: (status: number | null) => void;
   } = $props();
   let document = $state.raw<PDFDocumentProxy | null>(null);
-  let pageNumber = $state(1);
   let error = $state('');
   let rendering = $state(false);
   let surface = $state<HTMLDivElement>();
   let scroller = $state<HTMLDivElement>();
   let width = $state(0);
-  let controlsHeight = $state(0);
-  /** The page's size over its fit width, kept across pages and reset per document. */
-  let zoom = $state(1);
 
   /**
    * The canvas on screen and the page it holds. A zoom keeps it, scaled by
@@ -59,6 +63,7 @@
     document = null;
     error = '';
     pageNumber = 1;
+    pageCount = 0;
     zoom = 1;
     endGestures();
     // The last document's page must not stand in for this one's.
@@ -92,7 +97,9 @@
           canvasMaxAreaInBytes: 32_000_000,
         });
         const loaded = await loading.promise;
-        if (active) document = loaded;
+        if (!active) return;
+        document = loaded;
+        pageCount = loaded.numPages;
       } catch (e) {
         if (!active) return;
         const name = e instanceof Error ? e.name : '';
@@ -275,7 +282,7 @@
   }
 
   /** The keyboard and the zoom buttons grow from the middle of what is visible. */
-  function zoomFromCenter(factor: number) {
+  export function zoomFromCenter(factor: number) {
     if (!scroller) return;
     const box = scroller.getBoundingClientRect();
     zoomAt(zoom * factor, { x: box.width / 2, y: box.height / 2 });
@@ -289,6 +296,11 @@
     else if (e.key === '0') zoomFromCenter(MIN_SCALE / zoom);
     else return;
     e.preventDefault();
+  }
+
+  /** A zoomed page pans with the arrows, which the viewer would turn pages with. */
+  function keepPanKeys(e: KeyboardEvent) {
+    if (zoom > MIN_SCALE && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) e.stopPropagation();
   }
 
   /*
@@ -434,12 +446,14 @@
   $effect(() => {
     const el = scroller;
     if (!el) return;
+    el.addEventListener('keydown', keepPanKeys);
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd);
     el.addEventListener('touchcancel', onTouchEnd);
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => {
+      el.removeEventListener('keydown', keepPanKeys);
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
@@ -450,13 +464,13 @@
   });
 
   /** A new page starts at its top, wherever the last one was scrolled to. */
-  function goToPage(next: number) {
+  export function goToPage(next: number) {
     pageNumber = next;
     if (scroller) scroller.scrollTop = 0;
   }
 </script>
 
-<div class="pdf-preview" style:--pdf-controls-height={`${controlsHeight}px`}>
+<div class="pdf-preview">
   {#if error}
     <p role="alert">{error}</p>
   {:else}
@@ -478,39 +492,6 @@
       {#if !document || rendering}<p class="caption" role="status">Loading PDF…</p>{/if}
       <div class="pdf-page" bind:this={surface} bind:clientWidth={width}></div>
     </div>
-    {#if document}
-      <nav class="pdf-controls" aria-label="PDF pages" bind:clientHeight={controlsHeight}>
-        <Button
-          variant="secondary"
-          ariaLabel="Previous page"
-          disabled={pageNumber === 1}
-          onclick={() => goToPage(pageNumber - 1)}>Previous</Button
-        >
-        <span aria-live="polite">Page {pageNumber} of {document.numPages}</span>
-        <Button
-          variant="secondary"
-          ariaLabel="Next page"
-          disabled={pageNumber === document.numPages}
-          onclick={() => goToPage(pageNumber + 1)}>Next</Button
-        >
-        <span class="zoom-controls hstack">
-          <IconButton
-            label="Zoom out"
-            icon={ZoomOut}
-            size="sm"
-            disabled={zoom <= MIN_SCALE}
-            onclick={() => zoomFromCenter(1 / KEY_ZOOM_STEP)}
-          />
-          <IconButton
-            label="Zoom in"
-            icon={ZoomIn}
-            size="sm"
-            disabled={zoom >= MAX_SCALE}
-            onclick={() => zoomFromCenter(KEY_ZOOM_STEP)}
-          />
-        </span>
-      </nav>
-    {/if}
   {/if}
 </div>
 
@@ -527,36 +508,12 @@
     min-height: 0;
     overflow: auto;
     padding: var(--space-2) var(--space-3);
-    padding-bottom: calc(var(--pdf-controls-height) + var(--space-4));
     /* One finger scrolls natively; the pinch is handled in script, so the
        browser must not zoom the page on it or on a double tap. */
     touch-action: pan-x pan-y;
   }
   .pdf-preview > p {
     padding: var(--space-2) var(--space-3);
-  }
-  .pdf-controls {
-    position: absolute;
-    bottom: var(--space-2);
-    left: 50%;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    max-width: calc(100% - var(--space-4));
-    padding: var(--space-1);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-card);
-    background: var(--surface-card);
-    box-shadow: var(--shadow-md);
-    white-space: nowrap;
-    font-size: var(--text-sm);
-  }
-  /* A phone has no room for them beside the page buttons, and pinches instead. */
-  @media (max-width: 640px) {
-    .zoom-controls {
-      display: none;
-    }
   }
   .pdf-page {
     width: 100%;
