@@ -559,3 +559,49 @@ class TestHidingAPromotedRoom:
 
         with db.get_db(db_path) as conn:
             assert db.get_room(conn, token) is None
+
+
+def _speak_in_talk(conn, config, token):
+    from istota.transport.ingest import record_inbound
+
+    record_inbound(conn, config, surface="talk", surface_ref="talkref1",
+                   user_id="bob", text="hi again", channel_name="#team")
+
+
+def _added_by_the_creator(conn, config, token):
+    assert db.add_web_room_member(conn, token, "bob") is True
+
+
+def _given_a_seat(conn, config, token):
+    """What `groups.rooms.succeed_host` and `policy.claim_host` write."""
+    db.add_room_member(conn, token, "bob")
+
+
+class TestARejoinBringsAnArchivedRoomBack:
+    """An archive lasts through the person's own messages, and ends with a new join."""
+
+    @pytest.mark.parametrize("join", [_speak_in_talk, _added_by_the_creator, _given_a_seat])
+    def test_every_way_back_in_is_a_join(self, web_config, db_path, join):
+        from istota.webui import app as web_app
+
+        with db.get_db(db_path) as conn:
+            token = _promoted_room(conn)
+            db.add_web_room_member(conn, token, "bob")
+            handle = db.ensure_web_chat_handle(conn, "bob", token, "general")
+            for user in ("alice", "bob"):
+                db.set_room_archived_for(conn, token, user, True)
+            # The handle stays, as it did after a hide from before hiding kept
+            # the membership; `drop_web_room_member` takes it as well.
+            db.remove_room_member(conn, token, "bob")
+            db.add_message(conn, token, role="assistant", body="while away",
+                           origin_surface="talk")
+
+            join(conn, web_config, token)
+
+            assert db.is_room_member(conn, token, "bob")
+            assert not db.is_room_dismissed(conn, token, "bob")
+            assert db.get_web_chat_room(conn, handle.id).archived is False
+            # Read up to here, as for somebody who joins for the first time.
+            assert db.count_unread_messages(conn, token, "web", "bob") == 0
+            assert db.is_room_dismissed(conn, token, "alice")
+        assert token in {r["token"] for r in web_app._chat_list_rooms("bob")}

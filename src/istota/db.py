@@ -1272,8 +1272,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # Per-user "hide this room" tombstone, the whole of a hide: the
         # `room_members` row stays, since whoever hid a room still reads it.
         # Written on hide, consulted by `list_member_rooms` (excluded from the
-        # web list even while a member), and cleared on the user's own next
-        # inbound (`record_inbound`) — "re-engagement un-hides".
+        # web list even while a member), and cleared when they unarchive the
+        # room or join it anew (`add_room_member`).
         conn.execute("""
             CREATE TABLE IF NOT EXISTS room_dismissals (
                 room_token   TEXT NOT NULL REFERENCES rooms(token) ON DELETE CASCADE,
@@ -6019,12 +6019,17 @@ def _invalidate_room_location_shares(
 
 def add_room_member(
     conn: sqlite3.Connection, room_token: str, user_id: str,
-    *, acknowledged: bool = False,
+    *, acknowledged: bool = False, keep_archived: bool = False,
 ) -> None:
     """Idempotently record that `user_id` is a participant in `room_token`.
 
     A member reads the room, so a new one grows its audience, which is recorded
     unless `acknowledged` — see `note_audience_join`.
+
+    An archive from an earlier stay ends with the join, unless `keep_archived`,
+    which is for giving back a member row that hiding took. For somebody on the
+    roster already nothing changes, so neither their own messages nor being
+    added again unarchives the room.
 
     A joiner's web cursor is seeded at the room's history, the rule the sidebar
     applies on first listing, so the push badge agrees with it before any
@@ -6039,6 +6044,8 @@ def add_room_member(
         (room_token, user_id),
     )
     if joining:
+        if not keep_archived:
+            set_room_archived_for(conn, room_token, user_id, False)
         if room_max_message_id(conn, room_token):
             initialize_room_read_state(conn, room_token, "web", user_id)
         _invalidate_room_location_shares(conn, room_token)
@@ -6152,8 +6159,8 @@ def dismiss_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> Non
 
 
 def undismiss_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> None:
-    """Clear a hide tombstone — re-engagement un-hides (called from
-    `record_inbound` on the sender's own message)."""
+    """Clear the tombstone alone. Call `set_room_archived_for`, which keeps the
+    handle in step."""
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     conn.execute(
         "DELETE FROM room_dismissals WHERE room_token = ? AND user_id = ?",
@@ -6235,13 +6242,14 @@ def count_room_messages(conn: sqlite3.Connection, room_token: str) -> int:
 
 
 def note_member_turn(conn: sqlite3.Connection, room_token: str, user_id: str) -> bool:
-    """An istota user spoke in this room: make them a member and clear their hide.
+    """An istota user spoke in this room: make them a member.
 
     Every sender is a member, so a shared room surfaces in each participant's
-    web list (ISSUE-134), and re-engagement un-hides — the sender's own
-    tombstone only, never a co-member's. One helper because two paths reach it:
-    `record_inbound` for every stored turn, and the Talk poller for a turn it
-    consumes before ingest (a `!command`, a confirmation answer).
+    web list (ISSUE-134). A member who archived it keeps it archived, whatever
+    they write there; only a new join ends that (`add_room_member`). One helper
+    because two paths reach it: `record_inbound` for every stored turn, and the
+    Talk poller for a turn it consumes before ingest (a `!command`, a
+    confirmation answer).
 
     False, writing nothing, when the room refuses them (`group_room_admits`):
     speaking in a group-owned room never brings back someone the group
@@ -6250,7 +6258,6 @@ def note_member_turn(conn: sqlite3.Connection, room_token: str, user_id: str) ->
     if not group_room_admits(conn, room_token, user_id):
         return False
     add_room_member(conn, room_token, user_id)
-    undismiss_room(conn, room_token, user_id)
     return True
 
 
@@ -6260,15 +6267,13 @@ def add_web_room_member(
 ) -> bool:
     """Make an istota user a member of a web room by the creator's act; True if new.
 
-    Three writes, because each answers a different reader: the membership row
-    puts the room in their sidebar, clearing their hide tombstone keeps a stale
-    one from hiding it again, and a present `principal` web participant row
-    counts them in the room's audience before they have said anything.
+    Two writes, because each answers a different reader: the membership row
+    puts the room in their sidebar, and a present `principal` web participant
+    row counts them in the room's audience before they have said anything.
     """
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     added = not _on_room_roster(conn, room_token, user_id)
     add_room_member(conn, room_token, user_id, acknowledged=True)
-    undismiss_room(conn, room_token, user_id)
     upsert_room_participant(
         conn, room_token=room_token, surface="web", surface_ref=user_id,
         kind="principal", user_id=user_id, display_name=display_name,
@@ -10643,7 +10648,8 @@ def _migrate_hidden_room_members(conn: sqlite3.Connection) -> None:
                     known = room.user_id == user_id or "web" in on or on.get("talk")
                 if not known:
                     continue
-                add_room_member(conn, token, user_id, acknowledged=True)
+                add_room_member(
+                    conn, token, user_id, acknowledged=True, keep_archived=True)
                 # Rosters synced since the hide recorded a non-member as a guest.
                 conn.execute(
                     "UPDATE room_participants SET kind = 'principal' "

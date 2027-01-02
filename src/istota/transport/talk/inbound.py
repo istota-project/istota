@@ -2270,10 +2270,10 @@ async def _process_poll_results(
                 # these turns were dropped here, and behind an istota user.
                 engaged = is_user and (addressed or not is_multi_user)
 
-                # An istota user speaking re-joins and un-hides the room, here
-                # rather than only in `record_inbound`, because a `!command`, a
-                # confirmation answer and a `!model` usage reply are consumed
-                # below without reaching it.
+                # An istota user speaking joins the room if they are not in it,
+                # here rather than only in `record_inbound`, because a
+                # `!command`, a confirmation answer and a `!model` usage reply
+                # are consumed below without reaching it.
                 room_token = (
                     db.resolve_room_token(conn, "talk", conversation_token)
                     or db._canonical_room_token(conn, conversation_token, cross_surface=False)

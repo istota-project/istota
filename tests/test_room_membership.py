@@ -234,7 +234,7 @@ class TestPerUserHideDoesNotAffectOthers:
         self, web_config, db_path
     ):
         """Hiding an imported room writes a dismissal tombstone, so the poll's
-        membership re-seed can't resurface it (only re-engagement does)."""
+        membership re-seed can't resurface it."""
         from istota.webui import app as web_app
 
         with db.get_db(db_path) as conn:
@@ -320,7 +320,7 @@ class TestHideTombstone:
     """The per-user dismissal tombstone. The poll-time Talk-room registration
     backfill re-adds membership for every participant, so a hide can't rely on
     the dropped `room_members` row alone — `list_member_rooms` must also honor a
-    tombstone, cleared only by the user's own re-engagement."""
+    tombstone, cleared only by an unarchive or a new join."""
 
     def test_dismiss_excludes_from_member_rooms_even_while_member(self, db_path):
         with db.get_db(db_path) as conn:
@@ -358,6 +358,17 @@ class TestHideTombstone:
             db.add_room_member(conn, "tok", "alice")  # poll re-seed
             assert db.list_member_rooms(conn, "alice") == []
 
+    def test_adding_a_member_again_leaves_their_archive(self, db_path):
+        """Nobody unarchives a room for somebody else by adding them twice."""
+        with db.get_db(db_path) as conn:
+            token = db.create_web_chat_room(conn, "alice", "plans").token
+            db.add_web_room_member(conn, token, "bob")
+            db.ensure_web_chat_handle(conn, "bob", token, "plans")
+            db.set_room_archived_for(conn, token, "bob", True)
+            assert db.add_web_room_member(conn, token, "bob") is False
+            assert db.is_room_dismissed(conn, token, "bob")
+            assert db.ensure_web_chat_handle(conn, "bob", token, "plans").archived is True
+
 
 class TestReviewFixes:
     """Edge cases surfaced by the Mulder/Scully review of the membership change."""
@@ -374,31 +385,6 @@ class TestReviewFixes:
                 user_id="erin", text="back?", channel_name="#team",
             )
             assert db.get_room(conn, "r77").archived is False
-
-    def test_rehidden_then_readded_room_not_reported_archived(
-        self, web_config, db_path
-    ):
-        from istota.webui import app as web_app
-        from istota.transport.ingest import record_inbound
-
-        with db.get_db(db_path) as conn:
-            db.register_room(conn, "r77", "erin", origin="talk", name="#team")
-            db.add_room_binding(conn, "r77", "talk", "r77")
-            db.add_room_member(conn, "r77", "dave")
-        # dave opens it, then hides (deletes from web).
-        rooms = web_app._chat_list_rooms("dave")
-        rid = next(r["id"] for r in rooms if r["token"] == "r77")
-        web_app._chat_delete_room("dave", rid)
-        assert "r77" not in {r["token"] for r in web_app._chat_list_rooms("dave")}
-        # dave messages the room again → re-added as a member.
-        with db.get_db(db_path) as conn:
-            record_inbound(
-                conn, web_config, surface="talk", surface_ref="r77",
-                user_id="dave", text="hi again", channel_name="#team",
-            )
-        listed = {r["token"]: r for r in web_app._chat_list_rooms("dave")}
-        assert "r77" in listed
-        assert listed["r77"]["archived"] is False  # stale flag cleared
 
     def test_hard_delete_removes_all_participant_handles_no_empty_list(
         self, web_config, db_path

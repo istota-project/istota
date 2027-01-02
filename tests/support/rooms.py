@@ -26,10 +26,6 @@ what it was testing. `tests/test_support_rooms.py` pins both builders against
 those producers by running them and diffing every table in the database, rather
 than against a hand-written list of expected rows or of expected tables.
 
-Deliberately not reproduced: `record_inbound`'s `undismiss_room` call. It is a
-DELETE that writes nothing on a fresh room, and doing it here would silently
-clear a hide tombstone a test had just set up.
-
 Depends only on `istota.db` — no pytest import, so this is usable from a plain
 script.
 """
