@@ -27,7 +27,7 @@ from urllib.parse import quote, urlencode
 import httpx
 
 from istota.feeds.models import FeedRateLimited, FetchedItem, retry_after_from_headers
-from istota.feeds.sanitize import html_to_text, sanitize_html
+from istota.reading.sanitize import html_to_text, sanitize_html
 from istota.sandbox import guarded_http
 from istota.sandbox.vpn_route import VpnRoute
 

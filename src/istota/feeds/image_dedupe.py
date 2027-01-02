@@ -9,7 +9,7 @@ and the recent owners of their image keys.
 The rule, stated once:
 
     An image on entry *E* is suppressed when another entry carries the same
-    image (by :func:`~istota.feeds.sanitize.image_identity`) and is **newer**
+    image (by :func:`~istota.feeds.image_urls.image_identity`) and is **newer**
     than *E* by no more than the look-back window.
 
 Consequences worth keeping in mind:
@@ -30,7 +30,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from istota.feeds.sanitize import image_identity
+from istota.feeds.image_urls import image_identity
 
 
 # Look-back window used when the user hasn't set one. Long enough to cover a

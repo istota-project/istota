@@ -12,6 +12,7 @@ are what make adding to it a visible decision (spec: src-package-layout):
   every importer of every module in the package.
 - **`lib/` imports nothing from `istota`**, at any depth, function-scope
   imports included. That is what the package is: dependency-free leaves.
+- **`reading/` imports only `istota.lib`**, since feeds and mail import it.
 - **No name is defined twice in one scope.** The second definition replaces the
   first for every caller, and ruff reports it only when nothing used the first
   in between.
@@ -204,6 +205,19 @@ class TestLib:
         path = tmp_path / "leaf.py"
         path.write_text("import os\n\ndef f():\n    from istota import db\n    from . import x\n")
         assert _istota_imports(path) == ["istota", "."]
+
+
+def test_reading_imports_nothing_from_its_callers():
+    """Feeds and mail both import the reading engine, so it may import neither."""
+    offenders = {
+        str(path.relative_to(REPO)): outside
+        for path in sorted((PACKAGE / "reading").rglob("*.py"))
+        if (outside := [
+            name for name in _istota_imports(path)
+            if not name.startswith(("istota.lib.", "istota.reading."))
+        ])
+    }
+    assert offenders == {}
 
 
 SWEEP = r"""

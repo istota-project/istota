@@ -30,10 +30,6 @@ from bs4.builder import ParserRejectedMarkup
 from bs4.builder._htmlparser import BeautifulSoupHTMLParser, HTMLParserTreeBuilder
 from bs4.element import PreformattedString, Tag
 
-from istota.feeds.mail import platforms, semafor, substack
-from istota.feeds.mail.blocks import letters
-from istota.feeds.models import safe_http_url
-from istota.feeds.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS
 from istota.lib.html_clean import (
     BLOCKS,
     drop_comments,
@@ -47,6 +43,10 @@ from istota.lib.mail_links import (
     strip_tracking_params,
     unwrap_redirect,
 )
+from istota.lib.web_url import safe_http_url
+from istota.reading.blocks import letters
+from istota.reading.publishers import platforms, semafor, substack
+from istota.reading.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS
 
 MAX_INPUT_CHARS = 2 * 1024 * 1024
 MAX_DEPTH = 200

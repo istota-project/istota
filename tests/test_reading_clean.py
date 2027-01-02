@@ -1,4 +1,4 @@
-"""Cleaning a mail body before it is sanitized (`feeds/mail/clean.py`)."""
+"""Cleaning a mail body before it is sanitized (`reading/clean.py`)."""
 
 import ast
 import time
@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from istota.feeds.mail import clean
-from istota.feeds.mail.clean import clean_mail
 from istota.feeds.poller import body_fields
 from istota.lib.mail_links import strip_tracking_params
+from istota.reading import clean
+from istota.reading.clean import clean_mail
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "istota"
 READER = "reader@example.com"
@@ -292,7 +292,7 @@ class TestSemafor:
 
 
 class TestTheServicesThatSendNewsletters:
-    """Mailchimp, Buttondown and beehiiv (``mail/platforms.py``)."""
+    """Mailchimp, Buttondown and beehiiv (``publishers/platforms.py``)."""
 
     ADDRESS = "<p>Harbour Notes</p><p>12 Quay Street</p><p>Port Example</p>"
 
@@ -704,7 +704,7 @@ def test_no_module_runs_a_css_selector_on_a_parsed_document():
         path for path in SRC.rglob("*.py")
         if "from bs4" in (text := path.read_text(encoding="utf-8")) or "import bs4" in text
     ]
-    assert SRC / "feeds/mail/clean.py" in users
+    assert SRC / "reading/clean.py" in users
     selectors = {"select", "select_one", "css", "soupsieve"}
     for path in users:
         tree = ast.parse(path.read_text(encoding="utf-8"))

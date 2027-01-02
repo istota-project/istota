@@ -54,6 +54,11 @@ import httpx
 import requests
 
 from istota.feeds import db as feeds_db
+from istota.feeds.image_urls import (
+    dedupe_image_variants,
+    extract_images,
+    remove_images,
+)
 from istota.feeds.models import (
     DEFAULT_BACKOFF_MAX_MINUTES,
     DEFAULT_HOST_GAP_SECONDS,
@@ -74,20 +79,14 @@ from istota.feeds.models import (
     media_type_for_url,
     poll_host,
     retry_after_from_headers,
-    safe_http_url,
     provider_identifier,
 )
 from istota.feeds.retention import plan_admission, resolve_max_entries_per_feed
 from istota.feeds.providers import arena as arena_provider
 from istota.feeds.providers import tumblr as tumblr_provider
-from istota.feeds.sanitize import (
-    dedupe_image_variants,
-    extract_images,
-    html_to_text,
-    remove_images,
-    sanitize_html,
-)
 from istota.lib.url_redact import redact_web_addresses
+from istota.lib.web_url import safe_http_url
+from istota.reading.sanitize import html_to_text, sanitize_html
 from istota.sandbox import guarded_http
 from istota.sandbox.vpn_route import VpnRoute
 

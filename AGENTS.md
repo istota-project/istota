@@ -344,13 +344,15 @@ src/istota/
 │   ├── capped_decode.py  # A gzip or deflate response body decoded in bounded pieces, for a caller with a cap; vendored into the browser image → leaf-modules.md
 │   ├── egress_log.py     # `egress-refused.jsonl`: what a task was refused, on its way from a seam with no database to the table → leaf-modules.md
 │   ├── skill_module.py   # A skill plugin's name and value rules, which package runs a skill with no index, and the tree check `istota-stack plugins sync` runs → leaf-modules.md
+│   ├── web_url.py        # Whether an address somebody else wrote is http(s) with a host: feeds and the reading engine → leaf-modules.md
 │   └── unix_connect.py   # Connecting to a Unix socket without following a symlink at its leaf → leaf-modules.md
 ├── briefings/            # Personal/group briefings — source grants, generation, edition/delivery ledger, reader/settings routes (group operations in `group_service.py`, HTTP-free, so a skill CLI can call them) and migration → briefings.md
 ├── feeds/                # Native RSS/Atom/Tumblr/Are.na — poller, SQLite, routes, OPML, image_dedupe
 │   ├── sources.py        # A Gmail label as a source of many feeds, or of one: the store, the queue and cursor, routing, and remove/restore/merge/split; never commits → feeds.md
 │   ├── gmail_access.py   # Whether a user's Gmail may be read, and the token for it, which leaves the poll and the web process nowhere → feeds.md
-│   ├── mail/             # identity.py (which feed a message belongs to, and which mail is left out), clean.py (a message as an entry's HTML), substack.py, semafor.py and platforms.py (a publisher's or a mailing service's own parts taken out, over blocks.py) → feeds.md
+│   ├── mail/identity.py  # Which feed a message belongs to, and which mail is left out → feeds.md
 │   └── providers/gmail.py  # The poll of one label: history since the cursor, then the queued messages one at a time → feeds.md
+├── reading/              # Somebody else's HTML made readable and safe, for feeds and mail: clean.py (the structure) over blocks.py and publishers/ (a newsletter publisher's own parts taken out), sanitize.py (the allowlist every body ends in), quotes.py (a mail's quoted history); imports only `lib/` → feeds.md
 ├── health/               # Body stats, bloodwork, biomarker trends, encounters, immunizations, Garmin, OCR; explain_requests.py (the explainer's question, asked of the daemon)
 ├── money/                # Accounting, invoices, work log, portfolio snapshots, the quarterly tax estimator → money.md
 ├── wallet/               # Payment cards, purchase policy and authorization, card-fill claims → wallet.md

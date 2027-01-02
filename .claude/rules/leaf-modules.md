@@ -477,7 +477,7 @@ Three other flatteners stay separate because their readers want different things
 
 ## lib/html_clean.py
 
-`clean_html(html, *, tags, attributes, url_schemes, attribute_filter=None)`: one allowlist pass with `nh3` over HTML somebody else wrote, for feed bodies (`feeds/sanitize.py`) and mail (`briefings/sources/_html.py`, which the email skill's `plain_part` uses too). `HAS_NH3` is false on an install without the `feeds` extra, and each caller then has its own fallback: feeds keep escaped text only, mail keeps the regex link pass.
+`clean_html(html, *, tags, attributes, url_schemes, attribute_filter=None)`: one allowlist pass with `nh3` over HTML somebody else wrote, for feed bodies (`reading/sanitize.py`) and mail (`briefings/sources/_html.py`, which the email skill's `plain_part` uses too). `HAS_NH3` is false on an install without the `feeds` extra, and each caller then has its own fallback: feeds keep escaped text only, mail keeps the regex link pass.
 
 `nh3` parses as a browser with scripting on does, and these bodies are read for their words, links and pictures, so the input is rewritten first. The rewriting is textual and decides nothing about safety, because `nh3` runs after it.
 
@@ -491,13 +491,17 @@ Three other flatteners stay separate because their readers want different things
 - **`&` and U+0080 to U+00BF get a mark in front of them** (`_mark_escaped`), a `&gt;` and a noncharacter, taken out again at the end. After each of them `nh3` 0.3.8 searches the text or value on to its next `<` or `>`, mostly to the end, so a body with many took time quadratic in its size (ISSUE-1527). A limit on their number is no bound, since the cost is the number times the length. Three rules hold it: a mark goes only in front of such a character and never of another reference, because `nh3` judges an address's scheme with the marks in it; the filter works on the value without marks and puts them back; and a mark the author wrote becomes U+FFFD. The first 256 go unmarked, because `nh3` drops an address with a mark in its host, so in a body with more than that a later link to a host like `col·legi.test` keeps only its text.
 - Control characters in text become `?`. Mail's link placeholders are fenced with one, so a body must not be able to write it.
 
-`drop_raw_text_elements` removes script and style elements in one linear scan with no package, for the two fallbacks and for spellings no parser takes for one (`< script >`). Tests: `tests/test_feeds_sanitize.py`, `tests/test_briefings_source_html.py`. Imports nothing from istota.
+`drop_raw_text_elements` removes script and style elements in one linear scan with no package, for the two fallbacks and for spellings no parser takes for one (`< script >`). Tests: `tests/test_reading_sanitize.py`, `tests/test_briefings_source_html.py`. Imports nothing from istota.
 
-`BLOCKS`, `escape_plain_text` and `drop_comments` are used by other parsers of the same mail: `_html._normalize` drops comments with it, and `feeds/mail/clean.py` runs all three ahead of `html.parser`, which loses the rest of a body after a stray `&#` and rescans to the end for each comment that never ends.
+`BLOCKS`, `escape_plain_text` and `drop_comments` are used by other parsers of the same mail: `_html._normalize` drops comments with it, and `reading/clean.py` runs all three ahead of `html.parser`, which loses the rest of a body after a stray `&#` and rescans to the end for each comment that never ends.
 
 ## lib/mail_links.py
 
-What the links of a newsletter are: chrome, tracking wrappers or articles. Moved out of `briefings/sources/_html.py`, which turns newsletters into markdown for a prompt, when `feeds/mail/clean.py` needed the same rules for HTML. `NOISE_URL_RE` and `NOISE_LABEL_RE` name unsubscribe, preferences, view-in-browser and share links; `unwrap_redirect(url)` follows a wrapper only when an allowlisted param holds an absolute web address. Only the feeds use `WEB_VERSION_LABEL_RE`, which is wider than the two label forms in `NOISE_LABEL_RE` and finds the issue's own page, and `strip_tracking_params(url, *, own_address="")`, which drops `utm_*`, a fixed list of campaign and recipient params and any param holding the reader's own address, and leaves the rest byte for byte. The list has no `e`, `r`, `id` or `token`, since those can be what the page is. No rule here decides what is safe to open. Tests: `tests/test_feeds_mail_clean.py`, `tests/test_briefings_source_html.py`. stdlib-only leaf, never raises.
+What the links of a newsletter are: chrome, tracking wrappers or articles. Moved out of `briefings/sources/_html.py`, which turns newsletters into markdown for a prompt, when `reading/clean.py` needed the same rules for HTML. `NOISE_URL_RE` and `NOISE_LABEL_RE` name unsubscribe, preferences, view-in-browser and share links; `unwrap_redirect(url)` follows a wrapper only when an allowlisted param holds an absolute web address. Only the feeds use `WEB_VERSION_LABEL_RE`, which is wider than the two label forms in `NOISE_LABEL_RE` and finds the issue's own page, and `strip_tracking_params(url, *, own_address="")`, which drops `utm_*`, a fixed list of campaign and recipient params and any param holding the reader's own address, and leaves the rest byte for byte. The list has no `e`, `r`, `id` or `token`, since those can be what the page is. No rule here decides what is safe to open. Tests: `tests/test_reading_clean.py`, `tests/test_briefings_source_html.py`. stdlib-only leaf, never raises.
+
+## lib/web_url.py
+
+`safe_http_url(url)`: an address somebody else wrote, stripped, when it is http(s) with a host and holds no control character, else `None` (ISSUE-774). Feeds and the reading engine pass every address that may become an `href` or a `src` through it. Tests: `tests/test_feeds_poller.py`. stdlib-only leaf, never raises.
 
 ## lib/markdown_headings.py
 

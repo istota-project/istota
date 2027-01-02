@@ -40,7 +40,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
     try:
         from istota import feeds
         from istota.feeds import db as feeds_db
-        from istota.feeds.models import safe_http_url
+        from istota.lib.web_url import safe_http_url
     except Exception:  # noqa: BLE001
         return GatheredSource(
             kind="rss", title=title,

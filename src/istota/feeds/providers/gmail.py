@@ -38,6 +38,7 @@ from istota.feeds import sources
 from istota.feeds.gmail_access import (
     ACCESS_REASONS, ERROR_TEXTS, failure_reason, own_labels,
 )
+from istota.feeds.image_urls import extract_images, image_identity
 from istota.feeds.models import (
     DEFAULT_BACKOFF_MAX_MINUTES,
     DEFAULT_JITTER_FRACTION,
@@ -47,15 +48,14 @@ from istota.feeds.models import (
     SourcePollResult,
     SourceRecord,
 )
-from istota.feeds.mail.clean import clean_mail
 from istota.feeds.mail.identity import (
     Identity, label_identity, mail_identity, skip_reason,
 )
 from istota.feeds.poller import _backoff_interval, _rate_limit_interval, _schedule, body_fields
-from istota.feeds.sanitize import extract_images, image_identity
 from istota.mail import gmail_api
 from istota.mail.gmail_message import gmail_full_email, gmail_headers, label_named
 from istota.mail.marks import is_auth_mail
+from istota.reading.clean import clean_mail
 
 logger = logging.getLogger("istota.feeds.gmail")
 
