@@ -433,18 +433,9 @@ class TestHidingAPromotedRoom:
             # Hidden, not left: they can still open it, so they stay a member.
             assert db.is_room_member(conn, token, "alice")
 
-        # `token` being absent from the listing proves nothing on its own: the
-        # old hard-delete path satisfies it too, by destroying the room. What
-        # distinguishes them is that the room still exists (above) and that the
-        # listing's replacement is a *different*, newly-minted default room —
-        # `ensure_default_web_chat_room` invents one because the user's registry
-        # is now empty — rather than the hidden token coming back.
+        # Archived, and no default room made beside it.
         listed = web_app._chat_list_rooms("alice")
-        assert token not in {r["token"] for r in listed}
-        assert [r["token"] for r in listed] != []
-        with db.get_db(db_path) as conn:
-            for room in listed:
-                assert db.get_room_binding(conn, room["token"], "talk") is None
+        assert [(r["token"], r["archived"]) for r in listed] == [(token, True)]
 
     def test_the_tombstone_survives_a_poll_re_registration(self, web_config, db_path):
         """The mechanism that brought the room back: the poll registers a Talk
@@ -465,7 +456,8 @@ class TestHidingAPromotedRoom:
             assert db.resolve_room_token(conn, "talk", "talkref1") == token
             # And even the membership re-seed cannot resurface it.
             db.add_room_member(conn, token, "alice")
-        assert token not in {r["token"] for r in web_app._chat_list_rooms("alice")}
+        assert [(r["token"], r["archived"]) for r in web_app._chat_list_rooms("alice")] == [
+            (token, True)]
 
     def test_archiving_a_promoted_room_writes_a_tombstone(self, web_config, db_path):
         from istota.webui import app as web_app
@@ -500,31 +492,8 @@ class TestHidingAPromotedRoom:
         with db.get_db(db_path) as conn:
             assert not db.is_room_dismissed(conn, token, "alice")
             assert db.is_room_member(conn, token, "alice")
-        assert token in {r["token"] for r in web_app._chat_list_rooms("alice")}
-
-    def test_unarchiving_clears_a_global_flag_set_before_the_fix(
-        self, web_config, db_path
-    ):
-        """A promoted room archived by the old code path took the other arm and
-        set `rooms.archived`. The tombstone arm never clears that, and
-        `list_member_rooms` subtracts it too — so without this the room stays
-        hidden with no control left that could bring it back."""
-        from istota.webui import app as web_app
-
-        with db.get_db(db_path) as conn:
-            token = _promoted_room(conn)
-        rid = next(
-            r["id"] for r in web_app._chat_list_rooms("alice") if r["token"] == token
-        )
-        with db.get_db(db_path) as conn:
-            db.set_room_archived(conn, token, True)  # the pre-fix state
-        assert token not in {r["token"] for r in web_app._chat_list_rooms("alice")}
-
-        web_app._chat_update_room("alice", rid, name=None, archived=False)
-
-        with db.get_db(db_path) as conn:
-            assert db.get_room(conn, token).archived is False
-        assert token in {r["token"] for r in web_app._chat_list_rooms("alice")}
+        assert [(r["token"], r["archived"]) for r in web_app._chat_list_rooms("alice")] == [
+            (token, False)]
 
     def test_unarchiving_a_talk_origin_room_leaves_the_global_flag_alone(
         self, web_config, db_path
@@ -583,3 +552,49 @@ class TestHidingAPromotedRoom:
 
         with db.get_db(db_path) as conn:
             assert db.get_room(conn, token) is None
+
+
+def _speak_in_talk(conn, config, token):
+    from istota.transport.ingest import record_inbound
+
+    record_inbound(conn, config, surface="talk", surface_ref="talkref1",
+                   user_id="bob", text="hi again", channel_name="#team")
+
+
+def _added_by_the_creator(conn, config, token):
+    assert db.add_web_room_member(conn, token, "bob") is True
+
+
+def _given_a_seat(conn, config, token):
+    """What `groups.rooms.succeed_host` and `policy.claim_host` write."""
+    db.add_room_member(conn, token, "bob")
+
+
+class TestARejoinBringsAnArchivedRoomBack:
+    """An archive lasts through the person's own messages, and ends with a new join."""
+
+    @pytest.mark.parametrize("join", [_speak_in_talk, _added_by_the_creator, _given_a_seat])
+    def test_every_way_back_in_is_a_join(self, web_config, db_path, join):
+        from istota.webui import app as web_app
+
+        with db.get_db(db_path) as conn:
+            token = _promoted_room(conn)
+            db.add_web_room_member(conn, token, "bob")
+            handle = db.ensure_web_chat_handle(conn, "bob", token, "general")
+            for user in ("alice", "bob"):
+                db.set_room_archived_for(conn, token, user, True)
+            # The handle stays, as it did after a hide from before hiding kept
+            # the membership; `drop_web_room_member` takes it as well.
+            db.remove_room_member(conn, token, "bob")
+            db.add_message(conn, token, role="assistant", body="while away",
+                           origin_surface="talk")
+
+            join(conn, web_config, token)
+
+            assert db.is_room_member(conn, token, "bob")
+            assert not db.is_room_dismissed(conn, token, "bob")
+            assert db.get_web_chat_room(conn, handle.id).archived is False
+            # Read up to here, as for somebody who joins for the first time.
+            assert db.count_unread_messages(conn, token, "web", "bob") == 0
+            assert db.is_room_dismissed(conn, token, "alice")
+        assert token in {r["token"] for r in web_app._chat_list_rooms("bob")}

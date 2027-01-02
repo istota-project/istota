@@ -44,7 +44,7 @@ The room can only have members with an account on this install. If somebody else
 
 In the room, write "Stop sharing my location". To end all of them, write "Stop sharing everywhere" in any chat with the bot, also by SMS or email. Both also withdraw what waits for your approval, a time share or a single one, and a single one that you approved and that is not posted yet. Both work at once, also when tracking is off.
 
-It also ends by itself: at the time you set, when somebody joins or leaves the room, when the room is archived, and when the bot is switched off in it. Then you have to approve a new one.
+It also ends by itself: at the time you set, when somebody joins or leaves the room, when the bot leaves it, and when the bot is switched off in it. Then you have to approve a new one. Archiving the room in web chat does not end it.
 
 **What was posted stays.** Stopping deletes no message, no picture and no map, and nobody forgets what they saw. Delete the message yourself where the room allows it. Others may have a copy.
 

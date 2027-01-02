@@ -8,6 +8,8 @@ interactive task path is unchanged (still a stream over task_events).
 
 from __future__ import annotations
 
+import pytest
+
 from istota import db
 from istota.async_runtime import run_coro
 from istota.config import Config
@@ -185,18 +187,21 @@ class TestTheDefaultRoomIsOneTheUserIsAloneIn:
         with db.get_db(config.db_path) as conn:
             general = db.ensure_default_web_chat_room(conn, "alice")
             self._shared_room(conn, "alice", "shared-1")
-            # The user hides the room they never use, and the shared one becomes
+            # The user archives the room they never use, and the shared one becomes
             # the oldest handle they have.
-            db.update_web_chat_room(conn, general.id, archived=True)
+            db.set_room_archived_for(conn, general.token, "alice", True)
             assert db.default_web_room(conn, "alice") is None
 
-        # A private alert must not be posted in front of bob. Falling back to the
-        # registry scan brings the user's own room back rather than borrowing his.
+        # A private alert must not be posted in front of bob, nor into the room
+        # the user archived: they get a new one of their own.
         config.users["alice"] = UserConfig(routing={"alert": "web"})
         assert send_notification(config, "alice", "boom", purpose="alert") is True
         with db.get_db(config.db_path) as conn:
             assert db.list_system_messages(conn, "shared-1") == []
-            bodies = [m.body for m in db.list_system_messages(conn, general.token)]
+            assert db.list_system_messages(conn, general.token) == []
+            made = db.default_web_room(conn, "alice")
+            assert db.list_room_members(conn, made.token) == ["alice"]
+            bodies = [m.body for m in db.list_system_messages(conn, made.token)]
         assert bodies == ["boom"]
 
     def test_a_log_or_alerts_channel_is_never_the_default(self, tmp_path):
@@ -214,7 +219,7 @@ class TestTheDefaultRoomIsOneTheUserIsAloneIn:
                 "WHERE user_id = ?",
                 ("chan-log", "chan-alerts", "alice"),
             )
-            db.update_web_chat_room(conn, general.id, archived=True)
+            db.set_room_archived_for(conn, general.token, "alice", True)
             assert db.default_web_room(conn, "alice") is None
 
     def test_a_room_the_user_hid_is_never_the_default(self, tmp_path):
@@ -224,7 +229,7 @@ class TestTheDefaultRoomIsOneTheUserIsAloneIn:
             db.register_room(conn, "solo-1", "alice", origin="talk", name="notes")
             db.ensure_web_chat_handle(conn, "alice", "solo-1", "notes")
             db.dismiss_room(conn, "solo-1", "alice")
-            db.update_web_chat_room(conn, general.id, archived=True)
+            db.set_room_archived_for(conn, general.token, "alice", True)
             assert db.default_web_room(conn, "alice") is None
 
     def test_a_handle_whose_room_is_gone_is_never_the_default(self, tmp_path):
@@ -234,7 +239,7 @@ class TestTheDefaultRoomIsOneTheUserIsAloneIn:
         with db.get_db(config.db_path) as conn:
             general = db.ensure_default_web_chat_room(conn, "alice")
             db.ensure_web_chat_handle(conn, "alice", "web-alice-ghost", "ghost")
-            db.update_web_chat_room(conn, general.id, archived=True)
+            db.set_room_archived_for(conn, general.token, "alice", True)
             assert db.default_web_room(conn, "alice") is None
 
     def test_the_users_own_room_is_still_the_default(self, tmp_path):
@@ -261,7 +266,7 @@ class TestTheDefaultRoomIsOneTheUserIsAloneIn:
             db.register_room(conn, "orphan-1", "alice", origin="talk", name="old")
             db.ensure_web_chat_handle(conn, "alice", "orphan-1", "old")
             db.set_room_archived(conn, "orphan-1", True)
-            db.update_web_chat_room(conn, general.id, archived=True)
+            db.set_room_archived_for(conn, general.token, "alice", True)
             assert db.default_web_room(conn, "alice") is None
 
     def test_a_room_whose_one_member_is_somebody_else_is_never_the_default(
@@ -274,7 +279,7 @@ class TestTheDefaultRoomIsOneTheUserIsAloneIn:
             general = db.ensure_default_web_chat_room(conn, "alice")
             db.register_room(conn, "bobs-1", "bob", origin="talk", name="bob")
             db.ensure_web_chat_handle(conn, "alice", "bobs-1", "bob")
-            db.update_web_chat_room(conn, general.id, archived=True)
+            db.set_room_archived_for(conn, general.token, "alice", True)
             assert db.default_web_room(conn, "alice") is None
 
     def test_the_fallback_takes_the_oldest_room_not_the_liveliest(self, tmp_path):
@@ -294,33 +299,39 @@ class TestTheDefaultRoomIsOneTheUserIsAloneIn:
             ]
             assert db.ensure_default_web_chat_room(conn, "alice").token == "solo-1"
 
-    def test_a_hidden_room_comes_back_rather_than_a_second_one_appearing(
-        self, tmp_path,
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_with_every_own_room_archived_alerts_share_one_new_room(
+        self, tmp_path, pinned,
     ):
-        # The lookup skips a hidden room; the fallback may still un-hide it. An
-        # alert has to go somewhere, and the user's own room — visible again — is
-        # a better answer than a duplicate `general` or a dropped alert.
+        """The archived room is called `general` too, and delivery leaves it alone."""
+        from istota import user_profiles
         from istota.config import UserConfig
         from istota.notifications.delivery import send_notification
 
         config = _config(tmp_path)
         with db.get_db(config.db_path) as conn:
             general = db.ensure_default_web_chat_room(conn, "alice")
-            db.update_web_chat_room(conn, general.id, archived=True)
+            db.set_room_archived_for(conn, general.token, "alice", True)
+        user_profiles.ensure_profile(config.db_path, "alice", display_name="Alice")
+        user_profiles.update_profile(
+            config.db_path, "alice", default_room=general.token if pinned else "")
 
         config.users["alice"] = UserConfig(routing={"alert": "web"})
-        assert send_notification(config, "alice", "boom", purpose="alert") is True
+        for body in ("one", "two"):
+            assert send_notification(config, "alice", body, purpose="alert") is True
         with db.get_db(config.db_path) as conn:
-            rooms = db.list_web_chat_rooms(conn, "alice")
-            bodies = [m.body for m in db.list_system_messages(conn, general.token)]
-        assert [r.token for r in rooms] == [general.token]
-        assert bodies == ["boom"]
+            [made] = db.list_member_rooms(conn, "alice")
+            assert (made.name, made.token == general.token) == ("general", False)
+            assert [m.body for m in db.list_system_messages(conn, made.token)] == ["one", "two"]
+            assert db.list_system_messages(conn, general.token) == []
+            assert db.is_room_dismissed(conn, general.token, "alice")
+            assert len(db.list_web_chat_rooms(conn, "alice", include_archived=True)) == 2
 
     def test_the_transcript_resolver_applies_the_same_filter(self, tmp_path):
         # `_room_for_destination` must not provision, so it kept a second copy of
         # the "oldest handle" rule and drifted from this one. It agrees on which
         # rooms qualify and, having no fallback, answers None where the delivery
-        # resolver would invent or resurface a room.
+        # resolver would make a room.
         from istota.transport.routing import Destination, _room_for_destination
 
         config = _config(tmp_path)
@@ -330,7 +341,7 @@ class TestTheDefaultRoomIsOneTheUserIsAloneIn:
             assert _room_for_destination(
                 conn, config, "alice", Destination("web", None),
             ) == general.token
-            db.update_web_chat_room(conn, general.id, archived=True)
+            db.set_room_archived_for(conn, general.token, "alice", True)
             assert _room_for_destination(
                 conn, config, "alice", Destination("web", None),
             ) is None

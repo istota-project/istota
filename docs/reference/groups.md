@@ -131,7 +131,7 @@ A Talk conversation or a WhatsApp group that is linked to a group keeps its own 
 | The group is archived | Nothing is stopped | Every unfinished task in the room is stopped, and the host has the room again |
 | Personal memory | Not loaded while others read the room | Not loaded, even with one person left |
 | Personal deliveries | None while others read the room | None, even with one person left |
-| Archiving or deleting it in web chat | [As in any room](shared-rooms.md#who-can-change-what) | Hides it from your own list |
+| Deleting it in web chat | [As in any room](shared-rooms.md#who-can-change-what) | Not possible while the bot is in it |
 
 **On WhatsApp the bot leaves when the host does**, unless the group runs the room and one of its owners there takes over. If the bot left a room that the group runs, an owner in the WhatsApp group can add it again. That owner is then the host, and the room goes on with its history. The bot is not [switched off](shared-rooms.md#while-the-bot-is-off) by that, as it is when somebody removes it.
 

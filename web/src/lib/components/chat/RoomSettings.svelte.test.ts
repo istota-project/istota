@@ -1017,12 +1017,12 @@ describe('RoomSettings — delete', () => {
     expect(onDelete).toHaveBeenCalledTimes(1);
   });
 
-  it('offers a web room that was opened in Talk a hide, its creator included (#1365)', async () => {
-    const onDelete = mountRemoval({ talk_token: 'abc123', removal: 'hide' });
-    expect(screen.queryByRole('button', { name: 'Delete room' })).toBeNull();
-    expect(screen.getByText(/Hiding only removes this room from your web chat list/)).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Hide room' }));
-    expect(onDelete).toHaveBeenCalledTimes(1);
+  // It is archived from its menu, like any other room.
+  it('offers no removal for a room that could only be hidden', () => {
+    mountRemoval({ talk_token: 'abc123', removal: 'hide' });
+    expect(screen.queryByRole('button', { name: /^(Delete|Hide|Leave)/ })).toBeNull();
+    expect(screen.queryByText(/Hiding/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
   });
 
   it('says a shared room is deleted for every member', async () => {
@@ -1458,7 +1458,6 @@ describe('RoomSettings — a room its group runs', () => {
     expect(button(SPEAK).disabled).toBe(true);
     expect(screen.queryByText(/You set this/)).toBeNull();
     expect(screen.queryByText(/Leaving this room means leaving/)).toBeNull();
-    expect(screen.getByRole('button', { name: 'Hide room' })).toBeTruthy();
   });
 
   it('names the host, not the owners, when none of them is there', async () => {
@@ -1535,26 +1534,6 @@ describe('RoomSettings — a room its group runs', () => {
     expect(document.activeElement).toBe(step);
     expect(api.getRoomGroup).toHaveBeenCalledOnce();
     expect(api.getRoomMembers).toHaveBeenCalledOnce();
-  });
-});
-
-describe('RoomSettings — what hiding a room leaves', () => {
-  it.each<[Partial<ChatRoom>, RegExp]>([
-    [{ origin: 'talk' }, /The Nextcloud Talk conversation/],
-    [
-      {
-        origin: 'whatsapp',
-        phone_surface: 'whatsapp',
-        phone_group: true,
-        read_only: true,
-      },
-      /The WhatsApp group/,
-    ],
-    [{ origin: 'sms', phone_surface: 'sms', read_only: true }, /The SMS conversation/],
-  ])('names where the conversation goes on', (over, words) => {
-    mount(room({ removal: 'hide', ...over }));
-    const caption = screen.getByText(/Hiding only removes this room/);
-    expect(caption.textContent).toMatch(words);
   });
 });
 

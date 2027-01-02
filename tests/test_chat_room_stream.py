@@ -563,6 +563,30 @@ class TestRoomSnapshotAndDelta:
         assert [f for f in frames if f.get("action") == "upsert"
                 and f["room"]["color"] == "rose"]
 
+    def test_archiving_is_an_update_and_not_a_removal(self, tmp_path):
+        import istota.webui.app as mod
+        config = _make_config(tmp_path)
+        _patch_app(config)
+        with db.get_db(config.db_path) as conn:
+            token = db.create_web_chat_room(conn, "alice", "Plans").token
+            db.add_web_room_member(conn, token, "bob")
+            db.ensure_web_chat_handle(conn, "bob", token, "Plans")
+        shots, bobs = [mod._room_snapshot("alice")], mod._room_snapshot("bob")
+        for archived in (True, False):
+            with db.get_db(config.db_path) as conn:
+                db.set_room_archived_for(conn, token, "alice", archived)
+                conn.execute("UPDATE room_dismissals SET dismissed_at = '2026-12-03 09:30:00'")
+            shots.append(mod._room_snapshot("alice"))
+            # Nothing about it reaches the other member.
+            assert mod._room_snapshot("bob") == bobs
+        states = [(True, "2026-12-03T09:30:00Z"), (False, None)]
+        for before, after, (archived, when) in zip(shots, shots[1:], states):
+            assert mod._room_delta_frames(before, after) == [{"action": "upsert", "room": {
+                **shots[0][token], "archived": archived, "archived_at": when}}]
+        # The listing says the same of a room, so a client may merge either.
+        listed = next(r for r in mod._chat_list_rooms("alice") if r["token"] == token)
+        assert shots[-1][token].items() <= listed.items()
+
     def test_delta_reports_rename_add_and_remove(self):
         import istota.webui.app as mod
         before = {"a": {"id": 1, "token": "a", "name": "old", "origin": "web",
@@ -787,6 +811,23 @@ class TestRoomStreamSSE:
         assert frame["action"] == "upsert"
         assert frame["room"]["name"] == "renamed elsewhere"
         assert "id:" not in buf
+
+    async def test_archiving_sends_the_room_and_none_of_its_messages(self, tmp_path):
+        room = await self._setup(tmp_path, room_stream_room_check_seconds=0.001)
+
+        def on_check(n):
+            if n == 2:
+                with db.get_db(_db_path()) as c:
+                    db.set_room_archived_for(c, room["token"], "alice", True)
+                    db.add_message(c, room["token"], role="assistant", body="unheard",
+                                   origin_surface="web")
+
+        buf = await _drain(_FakeRequest(disconnect_after=4, on_check=on_check))
+        frame = _frame(buf, "room")
+        assert (frame["action"], frame["room"]["archived"]) == ("upsert", True)
+        assert frame["room"]["archived_at"]
+        assert '"action": "remove"' not in buf
+        assert "unheard" not in buf
 
     async def test_first_room_check_emits_no_frames(self, tmp_path):
         """The baseline pass must stay silent — the client already has the room

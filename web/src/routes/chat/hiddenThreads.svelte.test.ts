@@ -188,4 +188,22 @@ describe('the room list with email threads', () => {
     // No pill on the group either: the note in the private room is the signal.
     expect(groupToggle().querySelector('[title$="unread"]')).toBeNull();
   });
+
+  it('leaves archived rooms out of both lists and every count', async () => {
+    session().rooms.set([
+      room(1),
+      room(2, { unread_count: 2 }),
+      room(3, { archived: true, unread_count: 5 }),
+      thread(4, { archived: true, unread_count: 3 }),
+      thread(5),
+    ]);
+    session().activeRoomId.set(3);
+    renderPage();
+    await waitFor(() => expect(mainNames()).toEqual(['Room 1', 'Room 2']));
+    await fireEvent.click(groupToggle());
+    expect(groupNames()).toEqual(['Room 5']);
+    expect(unreadPill()?.getAttribute('title')).toBe('2 unread');
+    expect(document.querySelector('.sidebar-count')?.textContent).toBe('2');
+    expect(screen.getByRole('button', { name: 'Open Rooms (2)' })).toBeTruthy();
+  });
 });

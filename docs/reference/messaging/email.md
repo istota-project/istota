@@ -382,6 +382,7 @@ What the bot has to say to the host goes to their private chat, never into the t
 
 - for every mail they were not on
 - when they were on it, only if a reply waits for approval, a question waits, a send failed, or the bot has something for them alone
+- on a thread that they [archived](../web-chat.md#archived-rooms), whether they were on the mail or not, only if a reply waits for approval, a question waits, or a send failed
 
 It gives the sender, the thread, the start of the new text, and what happened. A reply to the note is about that thread.
 
@@ -424,7 +425,7 @@ For all but the mail that needed nothing, each person gets an alert by [their ow
 
 There are at most `email_passed_on_hourly_limit` (10) notes about passed-on mail in an hour for one account, and one more that says there are others. The rest is under the bell and in the daily list, or ask the bot which mail was not answered. In a note about mail without an answer, web chat shows the sender's text as it was written, and links and formatting in it do nothing. WhatsApp makes a web address in it a link.
 
-The room has to be one that the group owns. A Talk or WhatsApp room that a group runs does not count, nor one the group is only linked to. When the room is archived, or the bot is switched off in it, the notes are under the bell only. A question about the note, asked as a reply to it, gets the mail as text somebody else wrote.
+The room has to be one that the group owns. A Talk or WhatsApp room that a group runs does not count, nor one the group is only linked to. When the bot is switched off in the room, the notes are under the bell only. A question about the note, asked as a reply to it, gets the mail as text somebody else wrote.
 
 ### Answering the sender through the bot
 

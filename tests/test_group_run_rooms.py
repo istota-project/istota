@@ -466,7 +466,6 @@ GOVERNED = {
     ("commands.py", "_in_shared_room"): "a personal reply is refused",
     ("confirmations.py", "resolve"): "another room's question is not answered here",
     ("webui/app.py", "_room_removal"): "a member hides it and ends it for nobody",
-    ("webui/app.py", "_chat_update_room"): "a member's archive is their own hide",
 }
 
 #: Uses inside one function, where there is more than one.

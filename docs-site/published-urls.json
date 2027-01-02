@@ -3330,7 +3330,8 @@
     "questions-and-held-mail",
     "mail-and-messages-from-outside",
     "deliveries-to-web-chat",
-    "used-by"
+    "used-by",
+    "archived-rooms"
   ],
   "/reference/web-interface/": [
     "the-app-bar",

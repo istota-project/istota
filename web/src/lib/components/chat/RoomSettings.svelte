@@ -339,16 +339,6 @@
           ? 'email'
           : null,
   );
-  // Where a hidden room's conversation goes on.
-  const hiddenConversation = $derived(
-    room.phone_group
-      ? `The ${phoneLabel} group`
-      : phoneLabel
-        ? `The ${phoneLabel} conversation`
-        : onTalk
-          ? 'The Nextcloud Talk conversation'
-          : 'The conversation',
-  );
   const isPromoted = $derived(canPromote && !!room.talk_token);
   let promoting = $state(false);
   async function handlePromote() {
@@ -828,27 +818,18 @@
     {/if}
 
     {#if managedBy}
-      <p class="caption hide-hint">
+      <p class="caption leave-hint">
         Leaving this room means leaving {managedBy.display_name}.
         <a href={managedBy.manage_url}>Manage membership in Groups</a>
-      </p>
-    {:else if room.removal === 'hide'}
-      <p class="caption hide-hint">
-        Hiding only removes this room from your web chat list. {hiddenConversation} and its messages aren't
-        deleted, and it reappears here if you post in it again.
       </p>
     {/if}
   </div>
 
   {#snippet footer()}
     <!-- What removing does is the server's answer (`removal`), never worked out
-         here. A group's room has none: it is left in Groups. -->
-    {#if room.removal === 'hide'}
-      <!-- A hide is reversible (posting brings the room back), so one click. -->
-      <span class="footer-start">
-        <Button variant="danger" size="sm" onclick={onDelete}>Hide room</Button>
-      </span>
-    {:else if room.removal}
+         here. A group's room has none: it is left in Groups. One that can only
+         be hidden is archived from its menu instead. -->
+    {#if room.removal && room.removal !== 'hide'}
       <span class="footer-start">
         <Button variant="danger" size="sm" onclick={() => (showRemoveConfirm = true)}
           >{room.removal === 'leave' ? 'Leave room' : 'Delete room'}</Button
@@ -962,7 +943,7 @@
     margin: 0 0 var(--space-3);
   }
 
-  .hide-hint {
+  .leave-hint {
     margin: 0 0 var(--space-2);
   }
 

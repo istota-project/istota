@@ -575,6 +575,8 @@ interface MockChatRoom {
   token: string;
   name: string;
   archived: boolean;
+  /** When carol archived it; null or absent when she has not. */
+  archived_at?: string | null;
   incognito?: boolean;
   created_at: string;
   updated_at: string;
@@ -1069,6 +1071,28 @@ const mockChatRooms: MockChatRoom[] = [
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     group_id: 'reading-circle',
+  },
+  // Archived, for the Archived pane: a web room, and a Talk room whose name is
+  // longer than any row.
+  {
+    id: 61,
+    token: 'web-carol-kitchen',
+    name: 'Kitchen plans',
+    archived: true,
+    archived_at: new Date(Date.now() - 2 * 86400_000).toISOString(),
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    color: 'teal',
+  },
+  {
+    id: 62,
+    token: 'talk-summer-trip',
+    name: 'Summer trip with the whole family, trains and hotels, and who brings the tents this time',
+    archived: true,
+    archived_at: new Date(Date.now() - 400 * 86400_000).toISOString(),
+    origin: 'talk',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
   },
   // Rooms on Talk and WhatsApp that are linked to a group, one per step of
   // handing one over; `MOCK_GROUP_APP_ROOMS` holds who is there and who runs it.
@@ -2948,14 +2972,12 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
 
   if (path === '/istota/api/chat/rooms' && method === 'GET') {
     return {
-      rooms: mockChatRooms
-        .filter((r) => !r.archived)
-        .map((r) => ({
-          ...r,
-          ...mockRoomSharing(r),
-          removal: mockRoomRemoval(r),
-          unread_count: mockUnreadCount(r.token),
-        })),
+      rooms: mockChatRooms.map((r) => ({
+        ...r,
+        ...mockRoomSharing(r),
+        removal: mockRoomRemoval(r),
+        unread_count: r.archived ? 0 : mockUnreadCount(r.token),
+      })),
     };
   }
   if (path === '/istota/api/chat/rooms/read-all' && method === 'POST') {
@@ -3362,7 +3384,10 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       mockRoomGuestReply.set(room.id, body.guest_reply);
     }
     if (body?.name != null) room.name = String(body.name).slice(0, 80);
-    if (body?.archived != null) room.archived = !!body.archived;
+    if (body?.archived != null && !!body.archived !== room.archived) {
+      room.archived = !!body.archived;
+      room.archived_at = room.archived ? new Date().toISOString() : null;
+    }
     if ('model' in (body ?? {})) {
       const model = String(body.model || '').trim();
       // The server's 422 for a model it cannot resolve, judged only on a new

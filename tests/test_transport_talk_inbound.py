@@ -952,10 +952,8 @@ class TestPollRoomRegistration:
             assert {r.token for r in db.list_member_rooms(conn, "alice")} == {web_token}
 
     @pytest.mark.asyncio
-    async def test_non_mention_post_unhides_in_multiuser_room(self, make_config):
-        """Re-engagement un-hides even when the post doesn't @mention the bot
-        (so record_inbound is never reached): the poll message loop clears the
-        sender's tombstone."""
+    async def test_a_members_own_post_leaves_the_room_archived(self, make_config):
+        """The poll's message loop and `record_inbound` both note the turn."""
         config = make_config()
         config.users = {"alice": UserConfig(), "bob": UserConfig()}
         with db.get_db(config.db_path) as conn:
@@ -981,9 +979,11 @@ class TestPollRoomRegistration:
             await poll_talk_conversations(config)
 
         with db.get_db(config.db_path) as conn:
-            assert not db.is_room_dismissed(conn, "grp", "alice")  # un-hidden
+            assert db.is_room_dismissed(conn, "grp", "alice")
             assert db.is_room_member(conn, "grp", "alice")
-            assert {r.token for r in db.list_member_rooms(conn, "alice")} == {"grp"}
+        assert [r["body"] for r in _user_rows(config, token="grp")] == [
+            "status update, no mention",
+        ]
 
     @pytest.mark.asyncio
     async def test_web_origin_room_name_not_overwritten(self, make_config):
@@ -1992,23 +1992,6 @@ class TestUnmentionedGroupTurnsAreRecorded:
 
         assert created == []
         client.send_message.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_an_unmentioned_turn_unhides_the_room_for_its_sender(self, make_config):
-        """Re-engagement now rides `record_inbound`, which every turn reaches."""
-        config = make_config()
-        config.users = {"alice": UserConfig(), "bob": UserConfig()}
-        with db.get_db(config.db_path) as conn:
-            db.register_room(conn, "group1", "alice", origin="talk", name="Group")
-            db.add_room_binding(conn, "group1", "talk", "group1")
-            db.add_room_member(conn, "group1", "alice")
-            db.dismiss_room(conn, "group1", "alice")
-
-        await _poll_group(config, _msg(id=106, actor_id="alice", message="back again"))
-
-        with db.get_db(config.db_path) as conn:
-            tokens = [r.token for r in db.list_member_rooms(conn, "alice")]
-        assert "group1" in tokens
 
     @pytest.mark.asyncio
     async def test_a_dm_strips_the_bot_mention_too(self, make_config):
@@ -3308,9 +3291,8 @@ class TestTalkParticipants:
         }
 
     @pytest.mark.asyncio
-    async def test_a_command_re_engages_a_hidden_room(self, make_config):
-        """A turn consumed before `record_inbound` still re-adds membership and
-        un-hides the room for its sender (Stage 5 dropped this)."""
+    async def test_a_command_from_somebody_who_left_rejoins_and_unarchives(self, make_config):
+        """A turn consumed before `record_inbound` is a join all the same."""
         config = make_config()
         config.users = {"alice": UserConfig(), "bob": UserConfig()}
         _registered_group(config)
@@ -3330,7 +3312,7 @@ class TestTalkParticipants:
         assert _user_rows(config) == []
 
     @pytest.mark.asyncio
-    async def test_a_confirmation_answer_re_engages_a_hidden_room(self, make_config):
+    async def test_a_confirmation_answer_leaves_the_room_archived(self, make_config):
         config = make_config()
         _registered_group(config, token="dm1", members=("alice",))
         with db.get_db(config.db_path) as conn:
@@ -3351,7 +3333,7 @@ class TestTalkParticipants:
             await poll_talk_conversations(config)
 
         with db.get_db(config.db_path) as conn:
-            assert not db.is_room_dismissed(conn, "dm1", "alice")
+            assert db.is_room_dismissed(conn, "dm1", "alice")
         assert _user_rows(config, token="dm1") == []
 
 

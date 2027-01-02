@@ -100,6 +100,10 @@ async def test_route_scopes_real_framework_sources(tmp_path, monkeypatch):
         assert [g["source"] for g in data["groups"]] == ["chats", "rooms", "memory", "facts", "relics"]
         assert all(len(g["results"]) == 1 and g["error"] is None for g in data["groups"])
         assert "bob" not in json.dumps(data)
+        with db.get_db(config.db_path) as conn:
+            db.set_room_archived_for(conn, "aliceroom", "alice", True)
+        data = (await client.get("/istota/api/search?q=falcon&sources=chats,rooms")).json()
+        assert [[hit["badges"] for hit in g["results"]] for g in data["groups"]] == [[["archived"]]] * 2
         for params in ({"q": "x" * 201}, {"limit": 26}, {"offset": 501}, {"limit": 0}):
             assert (await client.get("/istota/api/search", params=params)).status_code == 422
         assert (await client.get("/istota/api/search")).json()["groups"] == []

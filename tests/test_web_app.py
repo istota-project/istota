@@ -4720,7 +4720,7 @@ class TestProfileEndpoints:
         with db.get_db(self._db_path) as conn:
             db.ensure_default_web_chat_room(conn, "alice")
             hidden = db.create_web_chat_room(conn, "alice", "old")
-            db.update_web_chat_room(conn, hidden.id, archived=True)
+            db.set_room_archived_for(conn, hidden.token, "alice", True)
 
         resp = await client.get("/istota/api/settings/profile", cookies=cookies)
         rooms = resp.json()["profile"]["web_rooms"]
@@ -5009,34 +5009,36 @@ class TestProfileEndpoints:
         assert p["ignored_default_room"] == "conv-pin"
         assert "conv-pin" not in {r["token"] for r in p["web_rooms"]}
 
-    async def test_ignored_default_room_spares_a_pin_the_user_merely_hid(
+    async def test_ignored_default_room_names_a_pin_the_user_archived(
         self, tmp_path, client, app,
     ):
-        """The control that decides which arms the mark covers (ISSUE-479). A
-        dismissal is *recoverable*: `ensure_default_web_chat_room` un-hides the
-        room on the next delivery, so the pin is working and marking it would be
-        a false alarm. This is the case that made a single "unavailable"
-        predicate over both fields wrong whichever way it was written."""
+        """Bare web deliveries pass over the room until it is unarchived, so the
+        picker says so and marks the room they go to instead."""
         from istota import db, user_profiles
 
         cfg = self._make_test_config(tmp_path)
         _patch_app(cfg)
         cookies = await self._login(client, "alice", "Alice")
         with db.get_db(self._db_path) as conn:
-            db.ensure_default_web_chat_room(conn, "alice")
-            db.register_room(conn, "conv-hid", "alice", origin="web", name="notes")
-            db.add_room_member(conn, "conv-hid", "alice")
-            db.ensure_web_chat_handle(conn, "alice", "conv-hid", "notes")
-            db.dismiss_room(conn, "conv-hid", "alice")
-        user_profiles.update_profile(self._db_path, "alice", default_room="conv-hid")
+            general = db.ensure_default_web_chat_room(conn, "alice")
+            pinned = db.create_web_chat_room(conn, "alice", "notes")
+        user_profiles.update_profile(self._db_path, "alice", default_room=pinned.token)
 
-        p = (await client.get(
-            "/istota/api/settings/profile", cookies=cookies,
-        )).json()["profile"]
-        assert p["ignored_default_room"] == ""
-        # And the pin really is honoured — the writer puts the room back.
+        async def profile():
+            response = await client.get("/istota/api/settings/profile", cookies=cookies)
+            return response.json()["profile"]
+
         with db.get_db(self._db_path) as conn:
-            assert db.ensure_default_web_chat_room(conn, "alice").token == "conv-hid"
+            db.set_room_archived_for(conn, pinned.token, "alice", True)
+        p = await profile()
+        assert (p["default_room"], p["ignored_default_room"]) == (pinned.token, pinned.token)
+        assert p["default_room_name"] == "general"
+        assert [(r["token"], r["default"]) for r in p["web_rooms"]] == [(general.token, True)]
+
+        with db.get_db(self._db_path) as conn:
+            db.set_room_archived_for(conn, pinned.token, "alice", False)
+        p = await profile()
+        assert (p["default_room"], p["ignored_default_room"]) == (pinned.token, "")
 
     async def test_ignored_default_room_covers_a_room_the_user_left(
         self, tmp_path, client, app,

@@ -13,12 +13,35 @@ import type { ChatRoom } from '$lib/api';
  * be written straight onto the room.
  */
 
+type Listing = Pick<ChatRoom, 'email_thread' | 'listed' | 'archived'>;
+
 /** An email thread the viewer has not listed: it sits in the sidebar's
  * collapsed "Email threads" group, its unread count stays out of the Unread
  * total, and its rows stay out of the aggregate panes. The server applies the
- * same rule to those panes (`db.hidden_room_tokens_for_member`). */
-export function isHiddenRoom(room: Pick<ChatRoom, 'email_thread' | 'listed'>): boolean {
-  return !!room.email_thread && !room.listed;
+ * same rule to those panes (`db.hidden_room_tokens_for_member`). An archived
+ * thread is in Archived only. */
+export function isHiddenRoom(room: Listing): boolean {
+  return !!room.email_thread && !room.listed && !room.archived;
+}
+
+/** A room of the main list, whose counts make the sidebar's totals and whose
+ * rows the aggregate panes show. */
+export function isListedRoom(room: Listing): boolean {
+  return !room.archived && !isHiddenRoom(room);
+}
+
+/** The room to open when nobody named one: never an archived room, and an
+ * unlisted thread only when there is nothing else. */
+export function firstListedRoom(rooms: ChatRoom[]): ChatRoom | undefined {
+  return rooms.find(isListedRoom) ?? rooms.find((r) => !r.archived);
+}
+
+/** The archived rooms, the one archived last first. By that date rather than by
+ * activity, so a message arriving in one does not move it. */
+export function archivedRooms(rooms: ChatRoom[]): ChatRoom[] {
+  return rooms
+    .filter((r) => r.archived)
+    .sort((a, b) => (b.archived_at ?? '').localeCompare(a.archived_at ?? ''));
 }
 
 /** Descending by `last_activity`, in a new array. Stable, so rooms sharing a

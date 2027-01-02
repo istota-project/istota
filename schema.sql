@@ -1893,7 +1893,7 @@ CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members (user_id);
 
 -- Per-user "hide this room" tombstone. Hiding keeps the room_members row, since
 -- the person still reads the room; list_member_rooms excludes a tombstoned
--- room. Cleared by the user's own next inbound.
+-- room. Cleared when they unarchive the room or join it anew.
 CREATE TABLE IF NOT EXISTS room_dismissals (
     room_token   TEXT NOT NULL REFERENCES rooms(token) ON DELETE CASCADE,
     user_id      TEXT NOT NULL,

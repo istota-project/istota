@@ -310,9 +310,8 @@ function unavailableRoomLabel(token: string): string {
 }
 
 /** The label for a `default_room` pin the server has told us is not being
- * honoured — the room is archived, gone, or no longer the user's, so every
- * reader discards the value and the bare-`web` heuristic answers instead
- * (ISSUE-479).
+ * honoured — the room is gone, no longer the user's alone, or archived by them,
+ * so the bare-`web` heuristic answers instead (ISSUE-479).
  *
  * Deliberately **not** `(unavailable)`, which is the neighbour's word for a
  * route. That mark says the delivery is swallowed: it goes nowhere and the user
@@ -325,8 +324,7 @@ function unavailableRoomLabel(token: string): string {
  * dropping it blanks the field and rewrites the setting on the next save,
  * losing the only trace of which room was pinned. There is no name to show
  * beside the token — the room is absent from `web_rooms` precisely because it is
- * not offerable. A pin that is merely hidden gets no mark at all: the next
- * delivery un-hides the room, so it is working. */
+ * not offerable. */
 function ignoredRoomLabel(token: string): string {
   return `${token} (ignored)`;
 }

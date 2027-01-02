@@ -808,7 +808,7 @@ def is_channel_configured(
         # none, so the question is whether the store is reachable, not whether a
         # room exists today. Deliberately does not call
         # `default_web_room_token` — this is a probe, and that resolver writes
-        # (it can mint a `general` or un-hide a handle), on its own connection at
+        # (it can mint a `general` or a room's handle), on its own connection at
         # the default 30s busy timeout. Answering "no" here would be worse than
         # the write: `heartbeat.check_heartbeats` skips the alert outright when
         # this returns False, so a user whose rooms are all shared would lose the

@@ -19,7 +19,7 @@ Chat in the web app: its rooms, what each state of a message means, how a messag
 | Envelope | Your [private email room](messaging/email.md#the-private-email-room) | No. You answer by mail |
 | No mark of its own | An [email thread](messaging/email.md#the-thread-in-web-chat) | No. Ask about it in your private chat |
 
-Email threads are in the collapsed group "Email threads" below the other rooms. They are not in All, Unread and Starred, and not in the unread total. "Show in room list" in a thread's menu puts it with the other rooms, for you only.
+Email threads are in the collapsed group "Email threads" below the other rooms. They are not in All, Unread and Starred, and not in the unread total. "Show in room list" in a thread's menu puts it with the other rooms, for you only. One that you [archived](#archived-rooms) is under Archived only.
 
 A question from an SMS or WhatsApp chat is answered by text. One that SMS may not approve is answered [under the bell](messaging/sms.md#approvals). A question in a WhatsApp group can be answered here.
 
@@ -41,13 +41,34 @@ In the room's three-dot menu, under Settings. Hosts and guests are explained in 
 | Nextcloud Talk | The host, in a room made here | "Also open in Talk" makes a Talk conversation for the room. "Reconnect to Talk" makes a new one when the old one was deleted |
 | Show in room list | You, for an email thread | Lists it with your other rooms. Only you see the change |
 | Mail without approval | The host of an email thread | Shows and takes back the [addresses the bot may answer without asking](messaging/email.md#people-cleared-for-a-thread) |
-| Hide | You | Takes a room that is open in Talk, or that a group runs on WhatsApp, off your list, until you write in it again |
 | Leave | A member of somebody else's web room | Takes you out of it. The room and its messages stay |
-| Delete | The creator | Deletes the room for everyone |
+| Delete | The creator | Deletes the room for everyone. Not there for a room that is open in Talk, or that a group runs on WhatsApp |
 
-The menu also has Memory, the room's notes (`CHANNEL.md`). In a shared room it is Room notes, which everyone in the room reads, and [My notes](shared-rooms.md#my-notes), which only you read.
+The menu also has Archive, [below](#archived-rooms), and Memory, the room's notes (`CHANNEL.md`). In a shared room it is Room notes, which everyone in the room reads, and [My notes](shared-rooms.md#my-notes), which only you read.
 
-A group's room in web chat has neither Hide nor Delete, and its settings are changed by [the group's owners](groups.md#group-rooms). In a Talk or WhatsApp room that a group runs, the owners who are in it change what the table leaves to the host.
+A group's room in web chat has neither Leave nor Delete, and its settings are changed by [the group's owners](groups.md#group-rooms). In a Talk or WhatsApp room that a group runs, the owners who are in it change what the table leaves to the host.
+
+## Archived rooms
+
+Archive, in a room's three-dot menu, puts the room away for you alone. Every kind of room can be archived, and nobody else in it notices. The room is then under Archived in the sidebar, where the one you archived last is first. It stays there until you choose Unarchive, in that list, in its menu or in the open room. It also ends if you leave the room and join it again.
+
+| | In an archived room |
+|---|---|
+| Reading | You can open it and read everything, also what was written since. What arrives while it is open is there when you open it again |
+| Writing | Not in web chat. In Talk, on WhatsApp, by text or by mail you write as before, and the room stays archived |
+| The bot | Answers as before in those apps, and to the other people in the room. A task that was running goes on |
+| Alerts | No unread count, no alert on your phone, and not part of the number on the app's icon |
+| All, Unread and Starred | Its messages are left out. Your stars are back when you unarchive it |
+| Search | [Finds it](search.md#sources), marked "archived" |
+| Questions, held mail, failed tasks | Still under the bell, where Open leads to the room. You can answer a question in the room too |
+| An email thread | You get [a note](messaging/email.md#the-note-in-the-private-chat) only for what needs you |
+| Jobs, briefings and assignments | Go on writing there if they name the room |
+| As your default room | [Passed over](delivery-routing.md#the-default-room) until you unarchive it |
+| Messages waiting to be sent | Kept in this browser as long as [any other](#sending-while-a-turn-runs), and back when you unarchive the room. One that says "Couldn't send" is gone |
+
+Unarchiving marks the room as read. Talk and WhatsApp notify you by the settings in those apps, which an archive does not change.
+
+With every room archived, the page says "No room is open" and has a New room button.
 
 ## States of a message
 
@@ -86,7 +107,7 @@ A command is answered at once, also while a turn runs, so `!stop` and `!steer` w
 |---|---|
 | Copy | The message as Markdown, without the tool steps. Not while it is being written |
 | Star | Shows it under Starred. Only you see your stars |
-| Reply | The bot gets the message you picked as what you are answering, up to its stored text. If it was deleted in the meantime, nothing is sent and your text comes back. Not in All, Unread and Starred, nor in rooms you cannot write in. In a room open in Talk it is a Talk reply as well |
+| Reply | The bot gets the message you picked as what you are answering, up to its stored text. If it was deleted in the meantime, nothing is sent and your text comes back. Not in All, Unread and Starred, nor in rooms you cannot write in, archived ones included. In a room open in Talk it is a Talk reply as well |
 | Delete | [Below](#what-deleting-removes) |
 | Retry, Continue | On a failed or stopped answer. Continue is there when the turn had used tools. Both do what [`!retry` and `!resume`](commands.md) do |
 
@@ -148,7 +169,7 @@ A room, for everyone in it:
 | | A copy of the latest messages in a browser in which chat was not open at that moment, until chat is opened there with a connection |
 | | Backups |
 
-Only the creator deletes a room. Anyone else is offered Leave instead, and a room that is open in Talk has Hide. It is refused while a member's task runs or waits in the room. If the search index cannot be cleared, nothing is deleted and the room stays. The notes folder can remain if the workspace cannot be reached at that moment.
+Only the creator deletes a room. Anyone else is offered Leave instead. A room that is open in Talk, or that a group runs on WhatsApp, can be [archived](#archived-rooms) and not deleted. Deleting is refused while a member's task runs or waits in the room. If the search index cannot be cleared, nothing is deleted and the room stays. The notes folder can remain if the workspace cannot be reached at that moment.
 
 ## Incognito rooms
 

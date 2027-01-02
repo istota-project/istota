@@ -306,8 +306,8 @@ def _open_room(
 
     The private room holding its question where there is one, else the room its
     own turn is stored in, else the room whose view draws the parked task. Only
-    a room the user can open now. Mail held by the inbound gate is in no room,
-    its turn being withheld, so it gets none.
+    a room the user can open now, one they archived included. Mail held by the
+    inbound gate is in no room, its turn being withheld, so it gets none.
     """
     from istota import db
     from istota.rooms.private_replies import note_room_for_task
@@ -322,8 +322,7 @@ def _open_room(
     for room in rooms:
         if (
             room is not None
-            and db.is_room_member(conn, room, user_id)
-            and db.visible_room(conn, user_id, room) is not None
+            and db.openable_room(conn, user_id, room) is not None
             and deep_link(room, task.id) is not None
         ):
             return room

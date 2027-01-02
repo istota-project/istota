@@ -781,17 +781,14 @@ def room_href(token: str | None) -> str | None:
 
 
 def chat_href(conn, assignment) -> str:
-    """Open in chat: the home room while the user is a member and can still
-    open it (not archived, not hidden), else the user's default web room, else
-    the chat page. A phone home room opens its transcript in web, which is
-    where the notices are."""
+    """Open in chat: the home room while the user can open it
+    (`db.openable_room`, so one they archived too), else the user's default web
+    room, else the chat page. A phone home room opens its transcript in web,
+    which is where the notices are."""
     from istota import db
 
     token = assignment.home_room
-    if token and not (
-        db.is_room_member(conn, token, assignment.user_id)
-        and db.visible_room(conn, assignment.user_id, token) is not None
-    ):
+    if token and db.openable_room(conn, assignment.user_id, token) is None:
         token = None
     if token is None:
         room = db.default_web_room(conn, assignment.user_id)

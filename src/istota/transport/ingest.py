@@ -724,7 +724,7 @@ def record_inbound(
         and bool(surface_ref)
     )
     # A turn with an istota user behind it. Only such a turn can register a
-    # room, join or un-hide one, or create a task; anyone else is recorded into
+    # room, join one, or create a task; anyone else is recorded into
     # a room that already exists, or not at all.
     user_author = author is None or bool(author.user_id)
     if room_surface:
@@ -824,9 +824,8 @@ def record_inbound(
             # which is where the last-seen name is kept.
             db.observe_external_room_name(conn, room_token, surface, channel_name)
         # Every istota sender is a member, so a shared Talk room surfaces in
-        # each participant's web room list (ISSUE-134), and their own next
-        # message un-hides a room they hid. A guest is neither: membership is
-        # what makes an istota user a principal.
+        # each participant's web room list (ISSUE-134). A guest is not:
+        # membership is what makes an istota user a principal.
         if user_author and author is not None and author.surface_ref:
             # A guest whose ref now maps to this user is already reading the
             # room: bind the present row first, so the membership below finds

@@ -55,7 +55,11 @@ For `log`, `log_channel` comes before all of them.
 
 `default_room`, set in Settings > Delivery beside the destination, or with `--default-room`.
 
-When it is not set, it is the oldest of the user's rooms that nobody else is in. Hidden and archived rooms, and rooms used for logs or alerts, are left out. If no room is left, Istota makes one named `general`, or shows the user's only hidden room again.
+When it is not set, it is the oldest of the user's rooms that nobody else is in. Rooms that the user [archived](web-chat.md#archived-rooms), rooms the bot is no longer in, and rooms used for logs or alerts are left out. If no room is left, Istota makes one named `general`.
+
+A default room that the user archives is passed over for `web`, as if none were set. Settings > Delivery marks it "(ignored)", and it counts again when it is unarchived. `talk` still uses it if it is open in Talk, since an archive is for web chat only.
+
+A route that names an archived room, as `web:<room token>`, goes on writing there, with no unread count and no alert. Settings > Delivery marks it "(unavailable)".
 
 A room can be named only after it was made, since that is when it gets its token.
 

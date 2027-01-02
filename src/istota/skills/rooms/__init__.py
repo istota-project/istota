@@ -144,7 +144,7 @@ def build_parser():
     )
     p_list.add_argument(
         "--include-archived", action="store_true",
-        help="Include archived rooms (excluded by default)",
+        help="Include rooms that are closed (excluded by default)",
     )
     return parser
 

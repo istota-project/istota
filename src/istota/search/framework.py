@@ -1,4 +1,7 @@
-"""Search the framework stores with the web room list's visibility rules."""
+"""Search the framework stores with the web room list's visibility rules.
+
+A room the user archived is searched too, and its hits say so in a badge.
+"""
 
 from datetime import date
 from pathlib import Path
@@ -18,12 +21,15 @@ MEMORY_TYPES = ["memory_file", "user_memory", "channel_memory", "channel_memory_
 
 
 def _visible_rooms(conn, user_id):
+    """`(room, name, badges)` for each room the user's search reaches."""
     hidden = db.hidden_room_tokens_for_member(conn, user_id) | db.incognito_room_tokens(conn, user_id)
     handles = {row["token"]: row["name"] for row in conn.execute(
         "SELECT token, name FROM web_chat_rooms WHERE user_id=?", (user_id,),
     )}
-    return [(room, room.name if room.name is not None else handles.get(room.token) or "")
-            for room in db.list_member_rooms(conn, user_id) if room.token not in hidden]
+    archived = db.archived_rooms_for_member(conn, user_id)
+    return [(room, room.name if room.name is not None else handles.get(room.token) or "",
+             ["archived"] if room.token in archived else [])
+            for room in db.list_member_rooms(conn, user_id, include_dismissed=True) if room.token not in hidden]
 
 
 def chats(ctx, terms, mode, limit, offset):
@@ -50,7 +56,7 @@ def chats(ctx, terms, mode, limit, offset):
                 f"chats:{row['msg_id']}", "message", " ".join((row["room_name"] or "").split()),
                 " ".join((author or "").split()), row["snippet"], row["highlights"], iso_utc(row["created_at"]),
                 route("/chat/", room=row["room_token"], msg=row["msg_id"], ts=row["created_at"]),
-                [badge for badge in ("shared", "starred") if row[badge]],
+                [badge for badge in ("shared", "starred", "archived") if row[badge]],
                 cursor={"ts": row["created_at"], "id": row["msg_id"]},
             ))
         return ProviderResult(hits, len(rows) > limit)
@@ -58,13 +64,13 @@ def chats(ctx, terms, mode, limit, offset):
 
 def rooms(ctx, terms, mode, limit, offset):
     with open_with_deadline(lambda **options: db.get_db(ctx.config.db_path, **options), ctx.deadline) as conn:
-        matched = [(room, name) for room, name in _visible_rooms(conn, ctx.user_id) if text_matches(name, terms, mode)]
+        matched = [found for found in _visible_rooms(conn, ctx.user_id) if text_matches(found[1], terms, mode)]
         hits = []
-        for room, name in matched[offset:offset + limit]:
+        for room, name, badges in matched[offset:offset + limit]:
             snippet, highlights = make_snippet(name, terms)
             hits.append(SearchHit(f"rooms:{room.token}", "room", " ".join(name.split()), None,
                                   snippet, highlights, iso_utc(room.last_activity or room.created_at),
-                                  route("/chat/", room=room.token), []))
+                                  route("/chat/", room=room.token), badges))
         return ProviderResult(hits, len(matched) > offset + limit)
 
 
@@ -88,9 +94,9 @@ def _memory_file_link(ctx, source):
 def memory(ctx, terms, mode, limit, offset):
     with open_with_deadline(lambda **options: db.get_db(ctx.config.db_path, **options), ctx.deadline) as conn:
         namespaces = {}
-        for room, name in _visible_rooms(conn, ctx.user_id):
+        for room, name, badges in _visible_rooms(conn, ctx.user_id):
             for token in storage.channel_memory_tokens(ctx.config, room.token):
-                namespaces[f"channel:{token}"] = (room.token, name)
+                namespaces[f"channel:{token}"] = (room.token, name, badges)
         results = search(conn, ctx.user_id, terms_to_plain(terms), limit=offset + limit + 1,
                          source_types=MEMORY_TYPES, include_user_ids=list(namespaces), prefix=True,
                          match_mode="and" if mode == "strict" else "or", vector=False)
@@ -98,12 +104,12 @@ def memory(ctx, terms, mode, limit, offset):
         for result in results[offset:offset + limit]:
             snippet, highlights = make_snippet(result.content, terms)
             title = Path(result.source_id).name
-            link = None
+            link, badges = None, []
             if result.source_type in ("channel_memory", "channel_memory_durable"):
                 namespace = conn.execute("SELECT user_id FROM memory_chunks WHERE id=?", (result.chunk_id,)).fetchone()[0]
                 room = namespaces.get(namespace)
                 if room:
-                    token, name = room
+                    token, name, badges = room
                     title = f"CHANNEL.md · {name}" if result.source_type == "channel_memory_durable" else f"{Path(result.source_id).stem} · {name}"
                     link = route("/chat/", room=token)
             else:
@@ -113,7 +119,7 @@ def memory(ctx, terms, mode, limit, offset):
             # A dated memory is stored at midnight and has no time of day.
             when = iso_utc(result.created_at.removesuffix(" 00:00:00"), preserve_date=True)
             hits.append(SearchHit(f"memory:{result.chunk_id}", result.source_type, " ".join(title.split()), None,
-                                  snippet, highlights, when, link, []))
+                                  snippet, highlights, when, link, badges))
         return ProviderResult(hits, len(results) > offset + limit)
 
 
