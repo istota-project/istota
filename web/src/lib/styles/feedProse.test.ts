@@ -31,6 +31,12 @@ describe('the gap between a caption and the text after it', () => {
     expect(figureMargin('<figure><figcaption>Credit</figcaption></figure>')).toBe(withPicture);
   });
 
+  it('is kept by a caption with no figure around it', () => {
+    document.body.innerHTML =
+      '<div class="feed-prose"><div><a href="#"><img src="a.jpg"></a><figcaption>Credit</figcaption><p>After</p></div></div>';
+    expect(getComputedStyle(document.querySelector('figcaption')!).marginBottom).toBe('16px');
+  });
+
   it('is not left behind by a figure with nothing in it', () => {
     expect(figureMargin('<figure></figure>')).toBe('4px');
     expect(figureMargin('<figure><figcaption></figcaption></figure>')).toBe('4px');

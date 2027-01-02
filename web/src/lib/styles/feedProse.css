@@ -97,6 +97,10 @@
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
+/* Some mail captions a bare picture, so no figure's margin follows. */
+.feed-prose figcaption:not(figure *, :empty) {
+  margin-bottom: var(--space-4);
+}
 /* A figure whose picture was lifted out of the body, often with nothing left. */
 .feed-prose figure:not(:has(img, video, iframe, table, pre)) {
   margin: 0 0 var(--space-1);
