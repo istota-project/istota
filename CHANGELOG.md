@@ -91,6 +91,7 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - On a phone, long choices in a dropdown no longer run into each other. ([47262a504](https://github.com/istota-project/istota/commit/47262a504))
 - Chat rooms with several people: the answer to the first message in a new room appears without a reload, and you can send while the bot works on somebody else's message. Everybody in the room now sees that it is working.
 - Feeds: newsletters are spaced evenly. Captions, pictures and section labels no longer sit right on top of the text below them, and lists stand apart from the text, with their markers on its edge. An open post no longer has wide empty margins on a large screen.
+- Feeds: tables in newsletters are readable. Labels stay beside their values, tables that only laid out the mail are gone, and lines between the rows replace the boxes around each cell.
 - Feeds: footnotes look the same in every post and newsletter, and work. A number in the text takes you to its note, and the arrow after the note takes you back.
 
 ## [0.60.0] - 2026-12-28

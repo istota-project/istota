@@ -50,6 +50,10 @@ from istota.reading.folding import trailing_history
 from istota.reading.plain import plain_as_html
 from istota.reading.profiles import NEWSLETTER, Profile
 from istota.reading.publishers import platforms, semafor, substack
+from istota.reading.rows import (
+    BLANK_LINE, EMPTY_CELL, EMPTY_LINE_CELL, INVISIBLE, Row, RowEnd, RowOfOne,
+    with_rows,
+)
 from istota.reading.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS, html_to_text
 
 MAX_INPUT_CHARS = 2 * 1024 * 1024
@@ -149,7 +153,7 @@ def _clean_tree(
         platforms.drop_chrome(out, subject)
     if profile.drop_repeated_title:
         _drop_repeated_title(out, subject)
-    return "".join(_with_blank_lines(out)).strip() if found.shown else None, None, survey
+    return "".join(_finished(out, profile)).strip() if found.shown else None, None, survey
 
 
 def _write_folded(root: Tag, subject: str, writer: _Writer) -> tuple[str, str] | None:
@@ -178,41 +182,65 @@ def _write_folded(root: Tag, subject: str, writer: _Writer) -> tuple[str, str] |
                 _write_text(node, quoted, _TOP)
     if not _shows_something(main.out) or not _shows_something(quoted.out):
         return None
-    out = _with_blank_lines(main.out)
-    while out[-1] in ("<br>", _BLANK_LINE) or not out[-1].strip():
+    out = _finished(main.out, writer.profile)
+    while out[-1] in ("<br>", BLANK_LINE) or not out[-1].strip():
         out.pop()
-    return "".join(out).strip(), "".join(_with_blank_lines(quoted.out)).strip()
+    return "".join(out).strip(), "".join(_finished(quoted.out, writer.profile)).strip()
 
 
-# A `div`, because a `<br>` after words only ends their line.
-_BLANK_LINE = "<div><br></div>"
 # What stands apart from the block beside it without one.
 _SPACED_RE = re.compile(r"</?(?:p|[uod]l|pre|table|blockquote|h[1-6r]|figure)\b")
+# What shows nothing by itself: an end tag, or the start of a line or of emphasis.
+_EDGE_RE = re.compile(r"</|<(?!img|video|li|t[dhr]\b|d[dt]\b)")
 
 
-def _with_blank_lines(out: list[str]) -> list[str]:
-    """``out`` with one blank line where there were several, and none at either
-    end or beside a block that has a gap of its own."""
+def _finished(out: list[str], profile: Profile) -> list[str]:
+    if not profile.flatten_tables:
+        return out
+    return _with_single_gaps(with_rows(out))
+
+
+def _with_single_gaps(out: list[str]) -> list[str]:
+    """``out`` with one blank line where there were several, whether an empty block
+    or ``<br>`` made them, and none at either end or beside a block that has a gap
+    of its own."""
     kept: list[str] = []
-    before = ""
-    is_due = False
+    in_pre = 0
+    # Beside such a block, or at the start: no words since.
+    is_spaced = True
+    blank_at: int | None = None
+    breaks: list[int] = []
     for piece in out:
-        if piece == _BLANK_LINE:
-            is_due = bool(before)
-            continue
-        if piece.strip() and not piece.startswith("</"):
-            if is_due and not _SPACED_RE.match(before) and not _SPACED_RE.match(piece):
-                kept.append(_BLANK_LINE)
-            is_due = False
-        if piece.strip():
-            before = piece
+        in_pre += piece.startswith("<pre") - piece.startswith("</pre")
+        if piece == BLANK_LINE or piece == "<br>" and not in_pre:
+            if is_spaced or blank_at is not None:
+                continue
+            if piece == BLANK_LINE:
+                blank_at = len(kept)
+            else:
+                breaks.append(len(kept))
+        elif _SPACED_RE.match(piece):
+            _take_out(kept, breaks)
+            if blank_at is not None:
+                kept[blank_at] = ""
+            is_spaced, blank_at, breaks = True, None, []
+        elif piece.strip() and not _EDGE_RE.match(piece):
+            _take_out(kept, breaks[2:])
+            is_spaced, blank_at, breaks = False, None, []
         kept.append(piece)
+    if blank_at is not None:
+        kept[blank_at] = ""
     return kept
+
+
+def _take_out(kept: list[str], places: list[int]) -> None:
+    for place in places:
+        kept[place] = ""
 
 
 def _shows_something(out: list[str]) -> bool:
     return any(
-        piece.startswith("<img") or (not piece.startswith("<") and piece.strip().strip(_INVISIBLE))
+        piece.startswith("<img") or (not piece.startswith("<") and piece.strip().strip(INVISIBLE))
         for piece in out
     )
 
@@ -555,6 +583,7 @@ class _Table:
     columns: int = 0
     headed: bool = False
     holds_blocks: bool = False
+    holds_table: bool = False
     presentation: bool = False
 
 
@@ -622,15 +651,16 @@ def _note_in_table(table: _Table, name: str) -> None:
         table.headed = True
     elif name in _ALL_BLOCKS:
         table.holds_blocks = True
+        table.holds_table = table.holds_table or name == "table"
 
 
 def _is_data(table: _Table, *, flatten: bool) -> bool:
-    if table.presentation and not flatten:
-        return False
-    return table.headed or (
-        table.rows >= 2 and table.columns >= 2
-        and not (flatten and table.holds_blocks)
-    )
+    is_grid = table.rows >= 2 and table.columns >= 2
+    if flatten:
+        # Mail has <th> and a caption in its layout too, but no table of data holds
+        # another one. `rows.py` finds what is left.
+        return is_grid and not table.holds_table and (table.headed or not table.holds_blocks)
+    return not table.presentation and (table.headed or is_grid)
 
 
 _NO_MARGIN_RE = re.compile(r"0(?:\.0*)?(?:[a-z]+|%)?|0?\.0001pt")
@@ -696,13 +726,17 @@ class _Found(NamedTuple):
     shown: bool = False
     media: bool = False
     dropped_link: bool = False
+    #: A block was written, so this is not one line or paragraph.
+    blocks: bool = False
+    #: The cells directly in it that show something.
+    cells: int = 0
 
 
 _NOTHING = _Found()
 
 
 def _write_children(tag: Tag, writer: _Writer, around: _Around) -> _Found:
-    chars, shown, media, dropped_link = _NOTHING
+    chars, shown, media, dropped_link, blocks, cells = _NOTHING
     for child in tag.contents:
         if id(child) in writer.folded:
             continue
@@ -712,21 +746,19 @@ def _write_children(tag: Tag, writer: _Writer, around: _Around) -> _Found:
             shown = shown or found.shown
             media = media or found.media
             dropped_link = dropped_link or found.dropped_link
+            blocks = blocks or found.blocks
+            cells += child.name in _CELLS and found.shown
         elif not isinstance(child, PreformattedString):
             size = _write_text(child, writer, around)
             chars += size
             shown = shown or size > 0
-    return _Found(chars, shown, media, dropped_link)
-
-
-# Drawn as nothing. Mail pads its hidden preview text and its spacers with them.
-_INVISIBLE = "\u00ad\u034f\u200b\u200c\u200d\u2060\ufeff"
+    return _Found(chars, shown, media, dropped_link, blocks, cells)
 
 
 def _write_text(text: str, writer: _Writer, around: _Around) -> int:
     text = _without_address(text, writer.address)
     words = text.split()
-    size = len(" ".join(words)) if "".join(words).strip(_INVISIBLE) else 0
+    size = len(" ".join(words)) if "".join(words).strip(INVISIBLE) else 0
     if size and around.unsized:
         return 0
     writer.out.append(html_module.escape(text, quote=False))
@@ -743,7 +775,7 @@ def _write(tag: Tag, writer: _Writer, around: _Around) -> _Found:
         return _NOTHING
     if name == "hr":
         writer.out.append("<hr>")
-        return _Found(shown=True)
+        return _Found(shown=True, blocks=True)
     if name == "source":
         if "source" in writer.profile.media:
             writer.out.append(_open_tag(tag, "source", writer.address))
@@ -827,21 +859,51 @@ def _write_element(
     is_chrome = (
         found.dropped_link and not found.media and found.chars <= _CHROME_BLOCK_CHARS
     )
+    is_layout_cell = tag.name in _CELLS and name == "div" and writer.profile.flatten_tables
     if found.shown and not is_chrome:
-        out.append(f"</{name}>")
-        return found._replace(dropped_link=False)
+        end = f"</{name}>"
+        if is_layout_cell and found.chars and not found.blocks and _is_padded(tag):
+            out[start], end = f"<p{out[start][len('<div'):]}", "</p>"
+        elif tag.name == "tr" and name == "div" and _has_cells_side_by_side(tag, writer):
+            kind = Row if found.cells > 1 else RowOfOne
+            out[start], end = kind(out[start]), RowEnd(end)
+        out.append(end)
+        return found._replace(dropped_link=False, blocks=True, cells=0)
     if around.data_table and name in _CELLS:
         # The cells after it keep their column.
         del out[start + 1:]
         out.append(f"</{name}>")
     else:
         is_blank_line = writer.profile.keep_lines and name == "div" and any(
-            piece in ("<br>", _BLANK_LINE) or "\u00a0" in piece for piece in out[start + 1:]
+            piece in ("<br>", BLANK_LINE) or "\u00a0" in piece or piece is EMPTY_LINE_CELL
+            for piece in out[start + 1:]
         )
         del out[start:]
-        if is_blank_line:
-            out.append(_BLANK_LINE)
+        if is_layout_cell:
+            out.append(EMPTY_LINE_CELL if is_blank_line else EMPTY_CELL)
+        elif is_blank_line:
+            out.append(BLANK_LINE)
     return _NOTHING
+
+
+def _has_cells_side_by_side(row: Tag, writer: _Writer) -> bool:
+    return writer.profile.flatten_tables and sum(
+        isinstance(child, Tag) and child.name in _CELLS for child in row.contents
+    ) > 1
+
+
+_PADDED_PX = 8
+
+
+def _is_padded(cell: Tag) -> bool:
+    """Whether the sender set the cell apart from those above and below it. The
+    lines of an address or a signature stand in cells without that."""
+    style = _style(cell)
+    sides = [style.get("padding-top", ""), style.get("padding-bottom", "")]
+    sides += [side for i, side in enumerate(style.get("padding", "").split()) if i in (0, 2)]
+    return any(
+        (px := _PX_RE.fullmatch(side)) and int(px.group(1)) >= _PADDED_PX for side in sides
+    )
 
 
 def _write_link(tag: Tag, writer: _Writer, around: _Around) -> _Found:
