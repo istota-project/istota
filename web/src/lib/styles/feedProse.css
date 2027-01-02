@@ -129,6 +129,56 @@
   margin-top: 0;
 }
 
+.feed-prose sup {
+  font-size: var(--text-xs);
+  line-height: 0;
+}
+
+/* Written by `lib/feeds/footnotes.ts`, whatever the sender's own form was. */
+.feed-prose .footnote-ref a {
+  position: relative;
+  padding-inline: 0.1em;
+  text-decoration: none;
+}
+.feed-prose .footnote-ref a::after {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--space-3)) calc(-1 * var(--space-2));
+}
+.feed-prose .footnotes {
+  margin-top: var(--space-6);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+}
+/* The sender's own rule or heading already sets the notes apart. */
+.feed-prose :is(hr, h1, h2, h3, h4, h5, h6) + .footnotes {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.feed-prose .footnotes li {
+  border-radius: var(--radius-sm);
+}
+.feed-prose .footnotes li::marker {
+  color: var(--text-muted);
+}
+.feed-prose .footnotes li > :first-child {
+  margin-top: 0;
+}
+.feed-prose .footnotes li > :last-child {
+  margin-bottom: 0;
+}
+/* Where a reference led, by mouse as well as by keyboard. */
+.feed-prose .footnotes li:focus,
+.feed-prose .footnote-ref a:focus {
+  outline: 0;
+  background: var(--surface-badge);
+}
+.feed-prose .footnotes li:focus {
+  box-shadow: 0 0 0 var(--space-1) var(--surface-badge);
+}
+
 /* Both axes capped with neither set, so a picture keeps its shape. */
 .feed-prose :is(img, video) {
   width: auto;

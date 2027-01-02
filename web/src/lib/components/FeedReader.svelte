@@ -6,7 +6,8 @@
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
-  import { externalLinks } from '$lib/feeds/prose';
+  import { withFootnotes } from '$lib/feeds/footnotes';
+  import { postLinks } from '$lib/feeds/prose';
   import { bodyText, isPicturePost, postTitle, titleRepeatsBody } from '$lib/feeds/title';
   import '$lib/styles/feedProse.css';
   import { isEditableTarget } from '@minot/ui/ui/editableTarget';
@@ -395,8 +396,8 @@
           {/if}
 
           {#if entry.content}
-            <div class="reader-content prose feed-prose" use:articleMedia use:externalLinks>
-              {@html entry.content}
+            <div class="reader-content prose feed-prose" use:articleMedia use:postLinks>
+              {@html withFootnotes(entry.content, entry.id)}
             </div>
           {/if}
         </article>
@@ -406,6 +407,10 @@
 {/if}
 
 <style>
+  /* Not inline, where the line's descent puts the star above its neighbours. */
+  .reader-star {
+    display: flex;
+  }
   .reader-star.starred :global(button) {
     color: var(--accent-amber);
   }
