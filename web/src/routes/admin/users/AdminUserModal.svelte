@@ -657,11 +657,14 @@
           {/if}
           {#if form.mail_model !== undefined}
             <MailModelFields
-              label="Model for mail"
+              label="Model for answering mail"
               value={form.mail_model}
               stored={detail.profile.mail_model ?? ''}
               badge={badge('mail_model')}
-              hint={hint('mail_model', 'A thread with a model of its own keeps it.')}
+              hint={hint(
+                'mail_model',
+                'For mail sent to their Istota address, by them or anyone else. A thread with a model of its own keeps it.',
+              )}
               error={errors.mail_model}
               disabled={locked('mail_model')}
               onChange={(next) => {

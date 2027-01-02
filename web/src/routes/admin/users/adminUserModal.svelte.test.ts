@@ -607,7 +607,7 @@ describe('the admin user editor', () => {
 
   it("sets the model a user's mail runs on, and shows a refusal beside it", async () => {
     const { dialog } = await open(detail({ profile: { ...detail().profile, mail_model: '' } }));
-    const model = within(dialog).getByRole('combobox', { name: /^Model for mail/ });
+    const model = within(dialog).getByRole('combobox', { name: /^Model for answering mail/ });
     await fireEvent.input(model, { target: { value: 'fast' } });
     api.updateAdminUser.mockRejectedValueOnce(
       new api.AdminUserWriteError('no model', ['mail_model']),

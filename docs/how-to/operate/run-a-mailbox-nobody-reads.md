@@ -52,7 +52,7 @@ The account's own address at Istota is `istota+frontdesk@example.com`, or `front
 5. Under "Outbound approval", choose whether replies wait. With "Ask first, except for trusted people" the people you choose approve each one, but for replies to people on the account's trusted list. With "Never ask" the bot can agree to a price or a date by itself.
 6. Under "Answers to", set "Notices and questions go to" to "A person" or "A group", and choose who. Neither can be an account that itself answers to somebody else, and All users is not on offer.
 7. With a group, choose one of its rooms under "Post mail notes in", or leave "Notifications only".
-8. Under "Model for mail", you can choose a model for this account's mail. A front desk with simple questions may do with a smaller one.
+8. Under "Model for answering mail", you can choose a model for this account's mail. A front desk with simple questions may do with a smaller one.
 9. Save. It counts for the next notice, without a restart.
 
 If the choice is locked with "An admin account always answers for itself", [take the account off the list of admins](manage-users.md#choose-who-is-an-admin) first.

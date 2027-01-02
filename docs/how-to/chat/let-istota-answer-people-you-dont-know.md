@@ -43,7 +43,7 @@ On a thread where the bot has answered 6 times, it goes on once you take part: w
 
 ## Choose a model for your mail
 
-Under Settings > Email, "Model for mail" sets the model that answers mail. A smaller one costs less. Leave it empty for the usual one.
+Under Settings > Email, "Model for answering mail" sets the model for mail sent to your Istota address, by you or anyone else. Chats and scheduled jobs are not affected. A smaller model costs less. Leave it empty for the usual one.
 
 ## Check that it works
 

@@ -92,7 +92,7 @@ PLAN_FIELDS = {
     "outbound_approval": "outbound mail approval",
     "answer_unknown_senders": "answering unknown senders",
     "correspondent_user_md": "your profile on correspondents' turns",
-    "mail_model": "model for mail",
+    "mail_model": "model for answering mail",
     "correspondent_scopes": "correspondent access",
     "weak_turn_scopes": "SMS access",
     "answers_to": "choice of who the account answers to",

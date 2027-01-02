@@ -250,13 +250,13 @@ describe('the Mail from other people card', () => {
   });
 });
 
-describe('the Model for mail card', () => {
+describe('the Model for answering mail card', () => {
   const model = () => screen.getByRole('combobox', { name: /^Model/ });
   const effort = () => screen.getByRole('button', { name: selectName('Effort') });
 
   it('is absent on a server that predates it', async () => {
     await mount();
-    expect(screen.queryByRole('heading', { name: 'Model for mail' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Model for answering mail' })).toBeNull();
   });
 
   it('stores the model and its effort as one value', async () => {

@@ -268,13 +268,14 @@
   <!-- Absent on a server that predates the setting. -->
   {#if profile?.mail_model !== undefined}
     <Card
-      title="Model for mail"
-      description="Used for all your mail. A thread with a model of its own keeps it."
+      title="Model for answering mail"
+      description="For mail sent to your Istota address, by you or anyone else. Chats and scheduled jobs are not affected."
     >
       <MailModelFields
         value={profile.mail_model}
         stored={settings.savedProfile?.mail_model ?? ''}
         badge={managedBadge(profile, 'mail_model')}
+        hint="A thread with a model of its own keeps it."
         disabled={isManaged(profile, 'mail_model')}
         onChange={(next) => {
           if (profile) profile.mail_model = next;
