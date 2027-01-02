@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ActionReturn } from 'svelte/action';
   import { Disclosure } from '@minot/ui';
-  import { externalLinks } from '$lib/reading/externalLinks';
+  import { bodyLinks } from '$lib/reading/links';
   import '$lib/styles/reading.css';
 
   let {
@@ -38,7 +38,7 @@
     class:text-view={view === 'text'}
     class:compact
     class:blocked-pictures={blockedPictures}
-    use:externalLinks
+    use:bodyLinks
     use:onMedia
   >
     {@html content}

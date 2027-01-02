@@ -205,7 +205,7 @@ it('leaves out a title the caption already says', async () => {
   expect(within(reader()).getByText(/Internet Archive/)).toBeTruthy();
 });
 
-it('widens the dialog for the column widths that the usual one cannot hold', async () => {
+it('fits the dialog to the column, and to the window for a column with no width', async () => {
   const defaults = { font: 'system', size_percent: 100, spacing: 'normal' } as const;
   const choose = (width: 'narrow' | 'normal' | 'wide' | 'full') =>
     readingPreferencesRead()({ username: 'alice', reading: { ...defaults, width } });
@@ -213,14 +213,10 @@ it('widens the dialog for the column widths that the usual one cannot hold', asy
   choose('normal');
   render(Fixture, { entries: [entry(1)] });
   await open();
-  const usual = dialogWidth();
-  expect(usual).not.toBe('');
-  choose('narrow');
-  await waitFor(() => expect(dialogWidth()).toBe(usual));
-  choose('wide');
-  await waitFor(() => expect(dialogWidth()).toContain('56rem'));
+  const fitted = dialogWidth();
+  expect(fitted).toContain('var(--reading-width, 40rem)');
   choose('full');
   await waitFor(() => expect(dialogWidth()).toBe('100vw'));
-  choose('normal');
-  await waitFor(() => expect(dialogWidth()).toBe(usual));
+  choose('wide');
+  await waitFor(() => expect(dialogWidth()).toBe(fitted));
 });

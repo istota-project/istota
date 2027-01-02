@@ -41,13 +41,21 @@
   margin-bottom: 0;
 }
 
-.reading-body p,
-.reading-body ul,
-.reading-body ol,
-.reading-body dl,
-.reading-body pre,
-.reading-body table {
-  margin: 0 0 var(--reading-space-3);
+/* Mail puts labels and pictures in bare divs, which have no margin and sit at any
+   depth, so the block after one brings the gap. Between two of these it
+   collapses into the larger margin below. Stacked divs stay close: they are as
+   often the lines of one thing, a date under a name. */
+.reading-body :is(p, ul, ol, dl, pre, table, blockquote) {
+  margin: var(--reading-space-2) 0 var(--reading-space-3);
+}
+
+/* A div with a picture and no block in it. */
+.reading-body
+  div:not(
+    figure *,
+    :has(p, div, ul, ol, dl, pre, table, blockquote, figure, figcaption, h1, h2, h3, h4, h5, h6)
+  ):has(img, video) {
+  margin: var(--reading-space-2) 0 var(--reading-space-3);
 }
 
 .reading-body :is(h1, h2, h3, h4, h5, h6) {
@@ -61,8 +69,11 @@
   font-size: calc(var(--reading-heading) * var(--reading-scale));
 }
 
-/* A heading the text opens with, however deep a mail nests it. */
-.reading-body :is(h1, h2, h3, h4, h5, h6):first-child:not(.reading-body :not(:first-child) *) {
+/* What the post opens with, however deep a mail nests it. */
+.reading-body
+  :is(h1, h2, h3, h4, h5, h6, p, ul, ol, dl, pre, table, blockquote, div):first-child:not(
+    .reading-body :not(:first-child) *
+  ) {
   margin-top: 0;
 }
 
@@ -70,14 +81,13 @@
   padding-inline-start: var(--reading-space-6);
 }
 .reading-body li + li {
-  margin-top: var(--reading-space-1);
+  margin-top: var(--reading-space-2);
 }
-.reading-body li > p {
-  margin-bottom: var(--reading-space-1);
+.reading-body li > :is(p, ul, ol) {
+  margin-block: var(--reading-space-2);
 }
 
 .reading-body blockquote {
-  margin: 0 0 var(--reading-space-3);
   padding-inline-start: var(--reading-space-3);
   border-inline-start: 2px solid var(--border-default);
   color: var(--text-muted);
@@ -113,6 +123,12 @@
   border: 1px solid var(--border-subtle);
   text-align: start;
 }
+.reading-body :is(td, th, figcaption) > :first-child {
+  margin-top: 0;
+}
+.reading-body :is(td, th, figcaption) > :last-child {
+  margin-bottom: 0;
+}
 
 .reading-body hr {
   margin: var(--reading-space-4) 0;
@@ -128,12 +144,70 @@
   font-size: calc(var(--text-sm) * var(--reading-scale));
   color: var(--text-muted);
 }
+/* Some mail captions a bare picture, so no figure's margin follows. */
+.reading-body figcaption:not(figure *, :empty) {
+  margin-bottom: var(--reading-space-4);
+}
 /* A figure whose picture was lifted out of the body, often with nothing left. */
 .reading-body figure:not(:has(img, video, iframe, table, pre)) {
   margin: 0 0 var(--reading-space-1);
 }
+/* What is left is a caption, which stands as far off the text as a picture's does. */
+.reading-body figure:has(figcaption:not(:empty)):not(:has(img, video, iframe, table, pre)) {
+  margin-bottom: var(--reading-space-4);
+}
 .reading-body figure:not(:has(img, video, iframe, table, pre)) figcaption {
   margin-top: 0;
+}
+
+.reading-body sup {
+  font-size: calc(var(--text-xs) * var(--reading-scale));
+  line-height: 0;
+}
+
+/* Written by `lib/feeds/footnotes.ts`, whatever the sender's own form was. */
+.reading-body .footnote-ref a {
+  position: relative;
+  padding-inline: 0.1em;
+  text-decoration: none;
+}
+.reading-body .footnote-ref a::after {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--reading-space-3)) calc(-1 * var(--reading-space-2));
+}
+.reading-body .footnotes {
+  margin-top: var(--reading-space-6);
+  padding-top: var(--reading-space-3);
+  border-top: 1px solid var(--border-subtle);
+  font-size: calc(var(--text-sm) * var(--reading-scale));
+}
+/* The sender's own rule or heading already sets the notes apart. */
+.reading-body :is(hr, h1, h2, h3, h4, h5, h6) + .footnotes {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.reading-body .footnotes li {
+  border-radius: var(--radius-sm);
+}
+.reading-body .footnotes li::marker {
+  color: var(--text-muted);
+}
+.reading-body .footnotes li > :first-child {
+  margin-top: 0;
+}
+.reading-body .footnotes li > :last-child {
+  margin-bottom: 0;
+}
+/* Where a reference led, by mouse as well as by keyboard. */
+.reading-body .footnotes li:focus,
+.reading-body .footnote-ref a:focus {
+  outline: 0;
+  background: var(--surface-badge);
+}
+.reading-body .footnotes li:focus {
+  box-shadow: 0 0 0 var(--reading-space-1) var(--surface-badge);
 }
 
 /* Both axes capped with neither set, so a picture keeps its shape. */

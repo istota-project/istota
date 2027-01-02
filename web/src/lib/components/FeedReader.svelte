@@ -7,6 +7,7 @@
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
+  import { withFootnotes } from '$lib/feeds/footnotes';
   import { reading } from '$lib/reading/preferences.svelte';
   import { bodyText, isPicturePost, postTitle, titleRepeatsBody } from '$lib/feeds/title';
   import { isEditableTarget } from '@minot/ui/ui/editableTarget';
@@ -43,12 +44,13 @@
   const pageLoads = latest();
   let loadingMore = $state(false);
 
-  // A wider column needs a wider dialog, which stays within the window.
-  const dialogWidths: Partial<Record<string, string>> = {
-    wide: 'max(960px, 56rem)',
-    full: '100vw',
-  };
-  const dialogWidth = $derived(dialogWidths[reading.current.width]);
+  // The column, 40px beside it and the border, within the window.
+  const dialogWidth = $derived(
+    reading.current.width === 'full'
+      ? '100vw'
+      : // design-lint-allow: a reading preference, set on the document root.
+        'calc(var(--reading-width, 40rem) + 2 * 40px + 2px)',
+  );
 
   $effect(() => {
     current = index;
@@ -403,7 +405,7 @@
 
           {#if entry.content}
             <div class="reader-content">
-              <ReadingBody html={entry.content} media={articleMedia} />
+              <ReadingBody html={withFootnotes(entry.content, entry.id)} media={articleMedia} />
             </div>
           {/if}
         </article>
@@ -413,6 +415,10 @@
 {/if}
 
 <style>
+  /* Not inline, where the line's descent puts the star above its neighbours. */
+  .reader-star {
+    display: flex;
+  }
   .reader-star.starred :global(button) {
     color: var(--accent-amber);
   }
@@ -425,6 +431,15 @@
 
   .reader {
     outline: none;
+  }
+
+  /* 40px beside the text at every width above the viewer's phone step, the body's
+     own padding included; the column narrows, not the margin. The panel's
+     `width` above is the column, both margins and the border. */
+  @media (min-width: 641px) {
+    .reader {
+      padding-inline: calc(40px - var(--space-3));
+    }
   }
 
   /* One column, the width of the list view's, pictures included. */

@@ -4290,6 +4290,18 @@ lower 06:25 load 0.0 t, and a line long enough to scroll sideways in a narrow co
 <hr>
 <table><tr><th>Part</th><th>Cost</th></tr><tr><td>Pin</td><td>18.50</td></tr></table>`;
 
+/** Footnotes as a mail carries them, its ids and classes already gone. */
+const MOCK_FOOTNOTES =
+  '<p>The pier was rebuilt twice<span>¹</span> and never finished,<span>²</span> though the ' +
+  'ferry kept its old timetable all the same.</p>' +
+  (
+    '<p>Nobody on the island remembers a year when the two agreed, and the harbour office ' +
+    'stopped printing corrections long ago.</p>'
+  ).repeat(6) +
+  '<div><span>1</span><div><p>Once after the flood and once after the fire.</p></div></div>' +
+  '<div><span>2</span><div><p>The last forty metres are still on the drawing.</p>' +
+  '<p>The drawing itself hangs in the ticket hall.</p></div></div>';
+
 function generateMockEntries(): MockEntry[] {
   const entries: MockEntry[] = [];
   const baseTime = Date.now();
@@ -4358,7 +4370,8 @@ function generateMockEntries(): MockEntry[] {
       content:
         i === 1
           ? mockLongPost
-          : `<p>${snippet}</p><p>This is mock content number ${i + 1}, served by the dev mock API.</p>`,
+          : `<p>${snippet}</p><p>This is mock content number ${i + 1}, served by the dev mock API.</p>` +
+            (i % 12 === 2 ? MOCK_FOOTNOTES : ''),
       images,
       duplicate_image_count: duplicateImageCount,
       // Every 9th post stands in for an Are.na Embed block, so the play
