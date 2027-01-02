@@ -1067,6 +1067,7 @@
   >
     <BriefingEdition
       showMetadata={false}
+      preview
       edition={{
         id: viewing.id,
         briefing_name: name,
