@@ -119,12 +119,8 @@
   // the resolvers have stopped honouring, which is not the route rows'
   // `(unavailable)`: the delivery still arrives, just not where the user chose.
   //
-  // It passes an empty `unavailable`, which this row used to receive and no
-  // longer does. That drops one mark, deliberately: the only token in both sets
-  // is a room the user *hid* that a route also pins, and a hidden pin is
-  // recoverable — the next delivery un-hides it — so `(unavailable)` there was
-  // reporting a working setting as broken. Everything the route list would have
-  // marked here that is genuinely dead, `ignored_default_room` already names.
+  // It passes an empty `unavailable`: whatever the route list would mark here,
+  // `ignored_default_room` already names.
   const defaultRoomOpts = () =>
     webRoomOptions(
       profile?.web_rooms || [],

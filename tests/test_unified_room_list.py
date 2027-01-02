@@ -308,12 +308,15 @@ class TestDefaultRoomAsksTheRegistry:
         assert db.is_canonical_room_token(room.token)
 
     def test_a_dismissed_room_does_not_count_as_having_one(self, db_path):
-        # A hidden room is not a room the user can post into, so it must not
-        # suppress the default the way a live membership does.
+        # An archived room is not one the user can post into, so it does not
+        # suppress the default the way a live one does, and it stays archived.
         with db.get_db(db_path) as conn:
             db.register_room(conn, "rm1a2b3c", "alice", origin="talk", name="general")
-            db.dismiss_room(conn, "rm1a2b3c", "alice")
+            db.ensure_web_chat_handle(conn, "alice", "rm1a2b3c", "general")
+            db.set_room_archived_for(conn, "rm1a2b3c", "alice", True)
             room = db.ensure_default_web_chat_room(conn, "alice")
+            assert db.is_room_dismissed(conn, "rm1a2b3c", "alice")
+        assert room.token != "rm1a2b3c"
         assert db.is_canonical_room_token(room.token)
 
     def test_a_shared_room_is_never_the_default_delivery_target(self, db_path):
@@ -369,17 +372,6 @@ class TestDefaultRoomAsksTheRegistry:
             db.register_room(conn, "shared", "alice", origin="talk", name="general")
             db.add_room_member(conn, "shared", "bob")
         assert [r["token"] for r in web_app._chat_list_rooms("alice")] == ["shared"]
-
-    def test_an_archived_handle_is_cleared_by_the_fallback(self, db_path):
-        # The ISSUE-134 "hid it, then was re-added" state: the handle carries
-        # the per-user archived flag while the registry room does not.
-        with db.get_db(db_path) as conn:
-            db.register_room(conn, "rm1a2b3c", "alice", origin="talk", name="general")
-            handle = db.ensure_web_chat_handle(conn, "alice", "rm1a2b3c", "general")
-            db.update_web_chat_room(conn, handle.id, archived=True)
-            room = db.ensure_default_web_chat_room(conn, "alice")
-        assert room.token == "rm1a2b3c"
-        assert room.archived is False
 
     def test_web_transport_default_room_follows(self, db_path):
         from istota.transport.web import default_web_room_token

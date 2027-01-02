@@ -22652,32 +22652,18 @@ def _ignored_default_room_pin(user_id: str, token: str) -> str:
 
     **A third place a web room token is pinned, and the one `default_room`
     needs its own predicate for.** `_unavailable_web_room_pins` above answers
-    for `default_destination` and `routing`, and ISSUE-478 left this field
-    unmarked deliberately rather than by oversight: deciding what to mark needed
-    the arm split ISSUE-479 made. The two failure modes land on opposite sides of
-    the dismissal arm, so one predicate over both would be wrong whichever way it
-    was written.
+    for `default_destination` and `routing`, where a dead pin swallows the
+    delivery. Here it only moves it: the resolver goes on with the heuristic.
 
-    - `db.configured_default_room`'s arms — the registry row exists, is not
-      archived, the user is still a member, nobody else reads it — are
-      **terminal**. When one fails
-      every reader discards the value, the resolver falls back to the heuristic,
-      and the room the user chose is quietly never used again. That is what this
-      marks, and it is exactly `configured_default_room` answering `None` for a
-      token that is set.
-    - `db.configured_delivery_room`'s web arms — the room is dismissed, or the
-      handle is archived — are **recoverable by design**.
-      `db.ensure_default_web_chat_room` un-hides the room on the next delivery,
-      so a pin that trips one of those is working rather than broken. Marking it
-      would be a false alarm; not marking an archived one would hide a setting
-      that has stopped doing anything.
-    - **A pinned room with no view on the surface being delivered to is a third
-      case, and it is neither.** A web-only room refuses a bare `talk` and falls
-      to `alerts_channel`, which is ISSUE-477's surface asymmetry working as
-      specified rather than a fault — the pin is still honoured on web, so
-      marking it would call a live setting broken. Nothing repairs it either,
-      since only the promote button writes a `talk` binding, so it is not the
-      recoverable case above. Left unmarked deliberately, not by omission.
+    - Marked: exactly `db.web_default_room_pin` answering `None` for a token
+      that is set. Either the pin is dead (the room is gone, dead on its surface,
+      no longer theirs, or read by somebody else), or the user archived the room
+      and the pin works again once they unarchive it. A bare `talk` delivery
+      still goes to an archived room that is open in Talk.
+    - Not marked: a pinned room with no view on the surface being delivered to.
+      A web-only room refuses a bare `talk` and falls to `alerts_channel`, which
+      is ISSUE-477's surface asymmetry working as specified; the pin is still
+      honoured on web.
 
     **No membership gate, unlike the neighbour above, and the reason the
     neighbour has one does not apply.** There it guards against becoming a
@@ -22686,8 +22672,8 @@ def _ignored_default_room_pin(user_id: str, token: str) -> str:
     token naming nothing would confirm the room exists. Here the token comes from
     this user's own profile row — they wrote it, and it is returned to them in
     the same payload — so nothing is disclosed that the caller did not supply.
-    That is also what lets the mark cover "no longer a member", which is one of
-    the four terminal arms and the one a membership gate would have hidden.
+    That is also what lets the mark cover "no longer a member", which a
+    membership gate would have hidden.
 
     Best-effort like the neighbour: an unreachable database marks nothing, since
     the mark is an assertion and a failed lookup has established none.
@@ -22705,7 +22691,7 @@ def _ignored_default_room_pin(user_id: str, token: str) -> str:
         return ""
     try:
         with db.get_db(_config.db_path) as conn:
-            return "" if db.configured_default_room(conn, user_id) else raw
+            return "" if db.web_default_room_pin(conn, user_id) else raw
     except Exception as e:
         logger.warning("default room pin check failed for user %s: %s", user_id, e)
         return ""

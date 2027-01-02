@@ -846,7 +846,7 @@ def _room_for_destination(
         # holds. Since ISSUE-473 the two agree on which rooms *qualify* — this
         # used to keep an unfiltered copy of the rule and could name a room the
         # delivery resolver would refuse — but only on that. Having no fallback,
-        # this answers None where delivery would invent or resurface a room, so
+        # this answers None where delivery would make a room or its web view, so
         # a user with no qualifying room gets no transcript room here.
         if channel:
             candidate = channel

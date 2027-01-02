@@ -4843,13 +4843,12 @@ def update_web_chat_room(
     room_id: int,
     *,
     name: str | None = None,
-    archived: bool | None = None,
     color: str | None = None,
     listed: bool | None = None,
     push_notifications: str | None = None,
 ) -> WebChatRoom | None:
-    """Rename, (un)archive, re-tint and/or (un)list a room. Returns the updated
-    row, or None if the id is unknown.
+    """Rename, re-tint and/or (un)list a room. Returns the updated row, or None
+    if the id is unknown. `archived` is `set_room_archived_for`'s alone.
 
     `color` follows the same "None leaves it alone" contract as its neighbours,
     which leaves the **empty string** as the clear (ISSUE-433) — it is what the
@@ -4862,9 +4861,6 @@ def update_web_chat_room(
     if name is not None:
         sets.append("name = ?")
         params.append(name.strip() or "general")
-    if archived is not None:
-        sets.append("archived = ?")
-        params.append(1 if archived else 0)
     if color is not None:
         sets.append("color = ?")
         params.append(color)
@@ -4923,17 +4919,13 @@ def ensure_default_web_chat_room(
     `general` beside the Talk one on a user's first web visit, since a Talk
     room's handle does not exist until that loop runs.
 
-    `default_web_room` owns which room qualifies; this adds only the creation,
-    and one thing that lookup deliberately will not do. The lookup skips a room
-    the user hid, because preferring a hidden room over a visible one is not
-    what they asked for. The fallback may still **un-hide** one: an alert has to
-    go somewhere, and putting it back in the user's own room — where they can
-    see it — beats minting a second `general` beside the one they archived, and
-    beats dropping the alert. So a user with exactly one room, hidden, gets that
-    room back rather than a duplicate.
+    `default_web_room` owns which room qualifies; this adds the handle a
+    qualifying room may not have yet, and the creation. No rung picks a room the
+    user archived, and none unarchives one: they can see their archive and undo
+    it, so it is the later decision, a configured `default_room` included.
 
-    A user whose only rooms are shared or machine-owned gets a private
-    `general`, which is the old behaviour and the right answer for delivery.
+    A user whose only rooms are archived, shared or machine-owned gets a new
+    private `general`, which the next delivery then finds.
 
     **The ladder is read under the writer lock** (ISSUE-1255). Its reads are
     plain SELECTs, which lock nothing, and its callers are in two processes and
@@ -4980,34 +4972,16 @@ def _ensure_default_web_chat_room_locked(
     if rung == "configured":
         configured = found
         room = get_room(conn, configured)
-        handle = ensure_web_chat_handle(
+        return ensure_web_chat_handle(
             conn, user_id, configured, room_display_name(room, None) or "Talk room",
         )
-        # Hiding a room you pinned is contradictory, in either of the two
-        # spellings a hide has. Both other answers are worse than undoing it:
-        # ignoring the pin is silent, and delivering into a hidden room puts the
-        # alert where the user cannot see it. Same reasoning as the un-hide in
-        # the candidate loop below, which is why `default_web_room` refuses a
-        # hidden view and leaves the recovery here, where writing is allowed.
-        if handle.archived:
-            handle = update_web_chat_room(conn, handle.id, archived=False) or handle
-        undismiss_room(conn, configured, user_id)
-        return handle
     if rung == "handle":
         return found
     if rung == "candidate":
         room = found
-        handle = ensure_web_chat_handle(
+        return ensure_web_chat_handle(
             conn, user_id, room.token, room.name or "Talk room",
         )
-        # `list_member_rooms` filters `rooms.archived` while the lookup above
-        # filters the per-user handle flag, so a room the user hid and was then
-        # re-added to (ISSUE-134) arrives here with an archived handle. Clear
-        # it, the same way the web listing does, or this returns a row the
-        # payload would report as hidden.
-        if handle.archived:
-            handle = update_web_chat_room(conn, handle.id, archived=False) or handle
-        return handle
     return create_web_chat_room(conn, user_id, "general")
 
 
@@ -5018,7 +4992,7 @@ def _default_web_room_rung(conn: sqlite3.Connection, user_id: str) -> tuple[str,
     Room)`` or ``("create", None)``. Split out so `default_web_chat_room_name`
     reads the same ladder the provisioning entry point walks.
     """
-    configured = configured_default_room(conn, user_id)
+    configured = web_default_room_pin(conn, user_id)
     if configured is not None:
         return "configured", configured
     handle = default_web_room(conn, user_id)
@@ -5057,10 +5031,11 @@ def default_web_room(
     """The room a bare ``web`` route delivers into, or None when the user has no
     room that qualifies. Creates nothing.
 
-    The user's configured `default_room` first, then the heuristic below it
-    (ISSUE-477). The rung goes on top here, unlike Talk's, because everything
-    under it is guesswork: there is no provisioned web delivery room the way
-    Talk has `alerts_channel`, so nothing above the setting has a better claim.
+    The user's configured `default_room` first, unless they archived it, then
+    the heuristic below it (ISSUE-477). The rung goes on top here, unlike
+    Talk's, because everything under it is guesswork: there is no provisioned
+    web delivery room the way Talk has `alerts_channel`, so nothing above the
+    setting has a better claim.
 
     Oldest handle first, not activity order: a delivery target that moves when
     you speak in a room is the surprise this is meant to remove, and the daemon
@@ -5076,14 +5051,12 @@ def default_web_room(
     same unfiltered rule, kept separate because it must not provision; it calls
     this now.
     """
-    if configured_default_room(conn, user_id) is not None:
+    if web_default_room_pin(conn, user_id) is not None:
         # A pinned room short-circuits the heuristic whether or not it has a
-        # usable view here, and `None` is the honest answer when it does not.
+        # view here yet, and `None` is the honest answer when it does not.
         # Falling through would deliver into a room the user did not choose, and
         # this function may not write, so it cannot make the view itself —
-        # `ensure_default_web_chat_room` does that. Same contract as
-        # `_room_for_destination`, which "answers None where delivery would
-        # invent or resurface a room".
+        # `ensure_default_web_chat_room` does that.
         token = configured_delivery_room(conn, user_id, "web")
         if token is None:
             return None
@@ -5105,10 +5078,9 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
     (ISSUE-477, multiplayer Stage 15).
 
     Surface-agnostic, and the raw read of the column. `configured_delivery_room`
-    is the surface-aware wrapper and the one the two resolvers call; this half
-    has exactly one other caller, `ensure_default_web_chat_room`, which needs
-    the token *before* the room has a view on web — the one case where minting
-    that view is the right answer rather than falling back.
+    is the surface-aware wrapper and the one the two resolvers call;
+    `web_default_room_pin` is this less an archived room, for the callers that
+    need the token *before* the room has a view on web.
 
     Two arms: `_live_room` — the core shared with `visible_room` — and any
     membership. Two of `_usable_as_delivery_default`'s arms are dropped, for
@@ -5116,8 +5088,9 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
     machine-owned channel room. That keeps a *guess* out of somewhere
     embarrassing, the picker offers the class marked, and the whole point of
     this setting is that the answer is no longer a guess. **A view concern, so
-    checked one level down:** a room the user hid — see `_live_room` for why the
-    dismissal arm sits where it does (ISSUE-479).
+    checked one level down:** a room the user archived, which Talk still
+    delivers to — see `_live_room` for why the dismissal arm sits where it does
+    (ISSUE-479).
 
     What is left is the room being unusable: gone, archived, not the user's, or
     **read by somebody else** (`others_read_room`). That last arm was once in the
@@ -5127,15 +5100,9 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
     the room's other readers. It is also the arm a pin can trip after it was
     set, by a second member joining.
 
-    **These four arms are terminal, and that is what separates them from the
-    ones above.** When one fails the pin is dead: the caller falls back to the
-    heuristic and the room the user chose is quietly never used again. The
-    dismissal and archived-handle arms in `configured_delivery_room`'s web arm
-    are recoverable by design, because `ensure_default_web_chat_room` un-hides
-    the room on the next delivery — a pin that trips one of those is working
-    rather than broken. `web_app._ignored_default_room_pin` marks exactly this
-    half in the settings page, and marking the recoverable half would be a false
-    alarm. That function's docstring carries the third case, which is neither.
+    When one of these four arms fails the pin is dead on every surface: the
+    caller falls back to the heuristic. `web_app._ignored_default_room_pin`
+    marks that in the settings page, and an archived pin with it.
 
     A configured room that is gone falls back to the heuristic rather than being
     recreated. The user pointed at a room, and inventing a different one under
@@ -5166,6 +5133,16 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
     return token
 
 
+def web_default_room_pin(conn: sqlite3.Connection, user_id: str) -> str | None:
+    """`configured_default_room`, unless ``user_id`` archived the room: the pin a
+    bare ``web`` delivery honours. The setting is kept and works again once the
+    room is unarchived. Talk has no archive, so its delivery does not ask this."""
+    token = configured_default_room(conn, user_id)
+    if token is None or is_room_dismissed(conn, token, user_id):
+        return None
+    return token
+
+
 def configured_delivery_room(
     conn: sqlite3.Connection, user_id: str, surface: str,
 ) -> str | None:
@@ -5175,10 +5152,9 @@ def configured_delivery_room(
     **The one surface-aware reader of `user_profiles.default_room`**, called by
     the two resolvers that already exist — `default_web_room` on web,
     `notifications.resolve_conversation_token` on Talk — and by nothing else.
-    (`configured_default_room` beneath it is the raw read, with one further
-    caller; see its docstring.) A per-surface pair of columns would be two
-    settings for one question and would drift; a third resolver would be the
-    parallel path this issue exists to avoid.
+    (`configured_default_room` beneath it is the raw read.) A per-surface pair
+    of columns would be two settings for one question and would drift; a third
+    resolver would be the parallel path this issue exists to avoid.
 
     Returns the ref the surface actually addresses, which is not the same string
     on both: on web the canonical token *is* the room's id, while a `talk:` leaf
@@ -5189,36 +5165,28 @@ def configured_delivery_room(
 
     "Has a view" is per surface because the two are stored differently: web's is
     the user's own `web_chat_rooms` handle, Talk's is the room's binding. Web
-    additionally asks that the view be *usable* — a handle the user archived or
-    a room they dismissed is one they cannot see, and neither this nor
-    `default_web_room` may write, so the answer here is None and the recovery is
-    `ensure_default_web_chat_room`'s. Talk has no per-user view state to check.
+    also asks that the user has not archived the room (`web_default_room_pin`).
+    Talk has no per-user view state to check.
 
-    **Three kinds of `None` leave this function and only one of them is a
-    fault** (ISSUE-479). The two *web view* arms — the room is dismissed, the
-    handle is archived or absent — are **recoverable**: the next delivery
-    through `ensure_default_web_chat_room` un-hides the room and clears the
-    dismissal, so a pin that trips one is working. The **has-no-view** arms are
-    neither recoverable nor a fault — they are the surface asymmetry two
-    paragraphs up, and a web-only room refusing a bare `talk` is this setting
-    behaving as specified. Nothing repairs those: the writer is web-only and
-    mints no `talk` binding, which only the promote button writes (ISSUE-401).
-    Terminal *and* a fault is `configured_default_room`'s four arms beneath,
-    and that is the set the settings page marks — see
-    `web_app._ignored_default_room_pin`. Do not read a `None` from here as
-    benign on its own; which arm answered decides.
+    **A `None` from here does not say which arm answered** (ISSUE-479). A dead
+    or archived pin is one `web_app._ignored_default_room_pin` marks in the
+    settings page. A pin with no view on the surface is no fault: a room with no
+    web handle yet gets one at the next delivery, and a web-only room refusing a
+    bare `talk` is this setting behaving as specified, since only the promote
+    button writes a `talk` binding (ISSUE-401).
     """
-    token = configured_default_room(conn, user_id)
-    if token is None:
-        return None
     if surface == "web":
-        if is_room_dismissed(conn, token, user_id):
+        token = web_default_room_pin(conn, user_id)
+        if token is None:
             return None
         for handle in list_web_chat_rooms(conn, user_id, include_archived=False):
             if handle.token == token:
                 return token
         return None
     if surface == "talk":
+        token = configured_default_room(conn, user_id)
+        if token is None:
+            return None
         return talk_refs_for_member(conn, user_id).get(token) or None
     return None
 
@@ -5239,30 +5207,28 @@ def channel_room_tokens(conn: sqlite3.Connection, user_id: str) -> set[str]:
 
 def _live_room(conn: sqlite3.Connection, token: str) -> "Room | None":
     """``token``'s registry row when the room exists and is not archived, else
-    ``None``. The shared core of the four predicates below (ISSUE-479).
+    ``None``. The shared core of the predicates around it (ISSUE-479).
 
-    Four of them answer some form of "can this room be delivered to" —
-    `visible_room`, `_usable_as_delivery_default`, `configured_default_room` and
-    `configured_delivery_room` — and this pair of tests is the whole of what they
-    share: every one wants it and none of them disagrees about it. It was written
-    out twice before, and held in agreement by comments cross-referencing each
-    other, which is the failure ISSUE-473 was filed about re-forming one level up.
+    Each answers some form of "can this room be delivered to" or "opened" —
+    `visible_room`, `openable_room`, `_usable_as_delivery_default`,
+    `configured_default_room` and the two wrappers over it — and this pair of
+    tests is the whole of what they share: every one wants it and none of them
+    disagrees about it. It was written out twice before, and held in agreement by
+    comments cross-referencing each other, which is the failure ISSUE-473 was
+    filed about re-forming one level up.
 
     Deliberately the *whole* of the shared part. Two arms stay out:
 
     - **Dismissal**, which is the decision ISSUE-479 existed to make.
-      `visible_room` counts a hide, because "can this user open it" is the
-      question the picker needs answered. The configured pin does not: a hide is
-      a fact about the *web sidebar's view* of a room, so it is asked one level
-      down in `configured_delivery_room` and undone by
-      `ensure_default_web_chat_room`. Two things depend on that placement — Talk
-      has no dismissal at all, so a room hidden in web must still answer a bare
-      `talk`, and the pin outranks the hide as the more recent deliberate act.
-      Folding it in here would break both at once.
+      `visible_room` counts an archive, because "is it in this user's main list"
+      is the question the picker needs answered. `openable_room` does not, since
+      an archived room still opens. The configured pin does not either: Talk has
+      no archive, so a room archived in web must still answer a bare `talk`, and
+      only the web side asks, one level down in `web_default_room_pin`.
     - **Membership**, because the callers that ask want different answers: sole
       membership for `_usable_as_delivery_default`, any membership for
-      `configured_default_room`, and `visible_room` does not ask at all. Three
-      questions that happen to touch one table.
+      `configured_default_room` and `openable_room`, and `visible_room` does not
+      ask at all. Three questions that happen to touch one table.
 
     Takes no ``user_id``: both tests are facts about the room rather than about
     anyone's view of it, which is what keeps this a core rather than a predicate
@@ -5278,8 +5244,9 @@ def _live_room(conn: sqlite3.Connection, token: str) -> "Room | None":
 def visible_room(
     conn: sqlite3.Connection, user_id: str, token: str,
 ) -> "Room | None":
-    """``token``'s registry row when ``user_id`` can still open the room, else
-    ``None``. Membership is the caller's question, not this one's.
+    """``token``'s registry row when the room is live and ``user_id`` has not
+    archived it, else ``None``. Membership is the caller's question, not this
+    one's. A link asks `openable_room`, which lets an archived room through.
 
     The same three tests `list_member_rooms` applies by default, for a single
     token: the row exists (its `JOIN` on `rooms`), `archived = 0`, and no
@@ -5294,8 +5261,8 @@ def visible_room(
       `room_members` row alone — so the room is invisible in web and dead on
       Talk while every handle-shaped test still passes it, and `deliver` writes
       into it perfectly happily. This is the one ISSUE-478 was filed on.
-    - **A room the user hid.** `dismiss_room` keeps the membership, so
-      membership alone cannot say a room is hidden.
+    - **A room the user archived.** `dismiss_room` keeps the membership, so
+      membership alone cannot say so.
     - **A room that no longer exists** has no producer, and the guard is
       defence in depth rather than a case anything reaches: `delete_room` takes
       `room_members`, `room_dismissals` and *every* participant's handle with
@@ -5318,6 +5285,16 @@ def visible_room(
     return room
 
 
+def openable_room(
+    conn: sqlite3.Connection, user_id: str, token: str,
+) -> "Room | None":
+    """``token``'s registry row when ``user_id`` is a member of a live room,
+    archived by them or not, else ``None``: whether a link may lead there."""
+    if not is_room_member(conn, token, user_id):
+        return None
+    return _live_room(conn, token)
+
+
 def _usable_as_delivery_default(
     conn: sqlite3.Connection, user_id: str, token: str, channels: set[str],
 ) -> bool:
@@ -5325,7 +5302,7 @@ def _usable_as_delivery_default(
 
     Seven exclusions, each about the room being written to unprompted. Three of
     them are `visible_room`'s — the room exists, is not archived, and the user
-    has not hidden it — and are shared with the picker. The others are the
+    has not archived it — and are shared with the picker. The others are the
     ones that separate an *implicit* default from a room a user may pin:
 
     - **A room somebody else reads.** A shared Talk room is one other people are
@@ -5372,12 +5349,9 @@ def _default_room_candidates(
     remove. `created_at` then `token`, so the order is total.
 
     The exclusions are `_usable_as_delivery_default`'s, shared with
-    `default_web_room`. The two lists still differ on one axis, deliberately:
-    this one is drawn from the registry (`rooms.archived`) while the lookup is
-    drawn from the per-user handles (`web_chat_rooms.archived`), so a room the
-    user hid is absent from the lookup and present here. That is what lets the
-    fallback un-hide the user's own room rather than mint a second one — see
-    `ensure_default_web_chat_room`.
+    `default_web_room`, so a room the user archived is in neither. The two lists
+    differ on one axis: this one is drawn from the registry and the lookup from
+    the per-user handles, so a room with no web view yet is only here.
     """
     channels = channel_room_tokens(conn, user_id)
     candidates = [

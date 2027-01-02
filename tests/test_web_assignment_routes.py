@@ -467,13 +467,15 @@ class TestHomeRoom:
         assert shared.token not in tokens and bobs.token not in tokens
         assert {"token": mine.token, "surface": "web", "label": "Planning"} in choices
 
-    async def test_a_hidden_home_room_is_still_offered(self, admin, config):  # noqa: F811
+    async def test_an_archived_home_room_is_still_offered_and_opened(self, admin, config):  # noqa: F811
         a = _seed(config)
         with db.get_db(config.db_path) as conn:
             room = db.create_web_chat_room(conn, "alice", "Planning")
             store.update_assignment(conn, a, home_room=room.token)
-            db.dismiss_room(conn, room.token, "alice")
+            db.create_web_chat_room(conn, "alice", "general")
+            db.set_room_archived_for(conn, room.token, "alice", True)
         data = (await admin.get(f"{BASE}/{a}")).json()
+        assert data["chat_href"] == f"/chat/r/{room.token}"
         assert data["home_room"]["usable"] is True
         assert room.token in [choice["token"] for choice in data["home_room_choices"]]
 

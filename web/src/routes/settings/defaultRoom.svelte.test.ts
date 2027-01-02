@@ -198,7 +198,7 @@ describe('the default room', () => {
 
   it('leaves an operator-set room the server did not name unmarked', async () => {
     // The control. A pin absent from `web_rooms` is not evidence of anything —
-    // it may have no handle yet, or merely be hidden, both of which deliver. So
+    // it may have no handle yet, which delivers, or the lookup may have failed. So
     // the server names a *different* token here: marking has to key on which
     // room was named, not on the key being present.
     currentProfile.value = profile('room-set-by-operator');
