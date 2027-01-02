@@ -2,13 +2,12 @@
   import { tick, untrack } from 'svelte';
   import { FileText, Play, Star, ExternalLink } from '@lucide/svelte';
   import { Icon, Modal, IconButton, Timestamp } from '@minot/ui';
+  import ReadingBody from '$lib/components/reading/ReadingBody.svelte';
   import MediaPreview from '$lib/components/viewer/MediaPreview.svelte';
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
-  import { externalLinks } from '$lib/feeds/prose';
   import { bodyText, isPicturePost, postTitle, titleRepeatsBody } from '$lib/feeds/title';
-  import '$lib/styles/feedProse.css';
   import { isEditableTarget } from '@minot/ui/ui/editableTarget';
   import { notifyError } from '@minot/ui/stores/notices';
   import { latest } from '@minot/ui/ui/latest';
@@ -394,8 +393,8 @@
           {/if}
 
           {#if entry.content}
-            <div class="reader-content prose feed-prose" use:articleMedia use:externalLinks>
-              {@html entry.content}
+            <div class="reader-content">
+              <ReadingBody html={entry.content} media={articleMedia} />
             </div>
           {/if}
         </article>
@@ -424,7 +423,8 @@
     /* What the panel leaves a picture once its header, the page's margins and
        a line of caption are taken off, so a portrait one is seen whole. */
     --reader-media-max: max(16rem, calc(100dvh - 12rem - var(--safe-top) - var(--safe-bottom)));
-    max-width: 40rem;
+    /* design-lint-allow: a reading preference, set on the document root. */
+    max-width: var(--reading-width, 40rem);
     margin-inline: auto;
     padding-block: var(--space-3) var(--space-4);
   }
@@ -589,10 +589,8 @@
   }
 
   .reader-content {
-    --feed-heading: var(--text-lg);
-    --feed-media-max: var(--reader-media-max);
+    --reading-heading: var(--text-lg);
+    --reading-media-max: var(--reader-media-max);
     color: var(--text-reading);
-    font-size: var(--text-base);
-    line-height: var(--leading-relaxed);
   }
 </style>

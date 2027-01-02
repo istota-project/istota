@@ -1,0 +1,174 @@
+/* Somebody else's words, in `ReadingBody`: a feed post on a card and in the
+   reader, a mail. The markup is theirs too, so its headings are held to a step
+   above the text, and media is bounded here because the sanitizer strips width
+   and height. Links are `.prose`.
+
+   The reading preferences arrive from the document root: `--reading-font`,
+   `--reading-size` (a factor, 1.2 for 120 %) and `--reading-leading` here, and
+   `--reading-width` on the column a page puts the text in. Each falls back to
+   what an unset preference looks like. Every size is a multiple of
+   `--reading-scale`, so headings, code and captions grow with the text. */
+
+/* A page sets these on a wrapper. */
+:root {
+  --reading-heading: var(--text-base);
+  --reading-media-max: 75dvh;
+}
+
+.reading-body {
+  --reading-scale: var(--reading-size, 1);
+  --reading-space-1: calc(var(--space-1) * var(--reading-scale));
+  --reading-space-2: calc(var(--space-2) * var(--reading-scale));
+  --reading-space-3: calc(var(--space-3) * var(--reading-scale));
+  --reading-space-4: calc(var(--space-4) * var(--reading-scale));
+  --reading-space-6: calc(var(--space-6) * var(--reading-scale));
+  font-family: var(--reading-font, inherit);
+  font-size: calc(var(--text-base) * var(--reading-scale));
+  line-height: var(--reading-leading, var(--leading-relaxed));
+  overflow-wrap: anywhere;
+}
+/* A preview keeps its density: `initial` is an unset preference. */
+.reading-body.compact {
+  --reading-font: initial;
+  --reading-size: initial;
+  --reading-leading: initial;
+}
+
+.reading-body > :first-child {
+  margin-top: 0;
+}
+.reading-body > :last-child {
+  margin-bottom: 0;
+}
+
+.reading-body p,
+.reading-body ul,
+.reading-body ol,
+.reading-body dl,
+.reading-body pre,
+.reading-body table {
+  margin: 0 0 var(--reading-space-3);
+}
+
+.reading-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: var(--reading-space-4) 0 var(--reading-space-2);
+  font-size: calc(var(--text-base) * var(--reading-scale));
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+  color: var(--text-primary);
+}
+.reading-body :is(h1, h2) {
+  font-size: calc(var(--reading-heading) * var(--reading-scale));
+}
+
+/* A heading the text opens with, however deep a mail nests it. */
+.reading-body :is(h1, h2, h3, h4, h5, h6):first-child:not(.reading-body :not(:first-child) *) {
+  margin-top: 0;
+}
+
+.reading-body :is(ul, ol) {
+  padding-inline-start: var(--reading-space-6);
+}
+.reading-body li + li {
+  margin-top: var(--reading-space-1);
+}
+.reading-body li > p {
+  margin-bottom: var(--reading-space-1);
+}
+
+.reading-body blockquote {
+  margin: 0 0 var(--reading-space-3);
+  padding-inline-start: var(--reading-space-3);
+  border-inline-start: 2px solid var(--border-default);
+  color: var(--text-muted);
+}
+.reading-body blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.reading-body :is(pre, code) {
+  font-family: var(--font-mono);
+  font-size: calc(var(--text-sm) * var(--reading-scale));
+}
+.reading-body pre {
+  padding: var(--reading-space-2) var(--reading-space-3);
+  overflow-x: auto;
+  background: var(--surface-badge);
+  border-radius: var(--radius-sm);
+}
+/* The sender's own line breaks there, not code. */
+.reading-body.text-view pre {
+  padding: 0;
+  background: none;
+}
+
+.reading-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.reading-body :is(th, td) {
+  padding: var(--reading-space-1) var(--reading-space-2);
+  border: 1px solid var(--border-subtle);
+  text-align: start;
+}
+
+.reading-body hr {
+  margin: var(--reading-space-4) 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.reading-body figure {
+  margin: var(--reading-space-4) 0;
+}
+.reading-body figcaption {
+  margin-top: var(--reading-space-1);
+  font-size: calc(var(--text-sm) * var(--reading-scale));
+  color: var(--text-muted);
+}
+/* A figure whose picture was lifted out of the body, often with nothing left. */
+.reading-body figure:not(:has(img, video, iframe, table, pre)) {
+  margin: 0 0 var(--reading-space-1);
+}
+.reading-body figure:not(:has(img, video, iframe, table, pre)) figcaption {
+  margin-top: 0;
+}
+
+/* Both axes capped with neither set, so a picture keeps its shape. */
+.reading-body :is(img, video) {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: var(--reading-media-max);
+  border-radius: var(--radius-card);
+}
+.reading-body video,
+.reading-body figure img {
+  display: block;
+  margin-inline: auto;
+}
+
+/* A picture that was not loaded, as a box with its description. Only where the
+   caller counted some: an old feed post may hold an <img> that never had an
+   address. */
+.reading-body.blocked-pictures img:not([src]) {
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: min(10rem, 100%);
+  min-height: 3rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--border-default);
+  background: var(--surface-badge);
+  font-size: calc(var(--text-sm) * var(--reading-scale));
+  color: var(--text-muted);
+  vertical-align: top;
+}
+.reading-body.blocked-pictures img:not([src]):is([alt=''], :not([alt])) {
+  min-width: 3rem;
+}
+
+.reading-quoted {
+  margin-top: var(--space-4);
+}

@@ -4271,6 +4271,20 @@ function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
+// Every element `lib/styles/reading.css` has a rule for, in one post.
+const mockLongPost = `<h1>What the crane taught us</h1>
+<p>The crane came back from repair on a Tuesday, with <a href="https://example.com/crane">a report</a> nobody had asked for.</p>
+<h3>Three lessons</h3>
+<ol><li>Grease it <strong>before</strong> winter.</li><li><p>Write down the load.</p></li><li>Keep a spare pin.</li></ol>
+<ul><li>A blue oar</li><li>A rope, 20 m</li></ul>
+<blockquote><p>Never trust a gauge that has not moved for a day.</p></blockquote>
+<figure><img src="https://picsum.photos/seed/feed-crane/900/500" alt="The crane"><figcaption>The crane, back at the quay.</figcaption></figure>
+<p>Run <code>crane --test</code> and wait for the lamp:</p>
+<pre>lift 06:10  load 4.1 t
+lower 06:25 load 0.0 t, and a line long enough to scroll sideways in a narrow column of text</pre>
+<hr>
+<table><tr><th>Part</th><th>Cost</th></tr><tr><td>Pin</td><td>18.50</td></tr></table>`;
+
 function generateMockEntries(): MockEntry[] {
   const entries: MockEntry[] = [];
   const baseTime = Date.now();
@@ -4336,7 +4350,10 @@ function generateMockEntries(): MockEntry[] {
         ? ['Max Renn', 'nicki.brand.reports@example.com', ''][Math.floor(i / 6) % 3]
         : undefined,
       url: `${feed.site_url}/posts/${i + 1}`,
-      content: `<p>${snippet}</p><p>This is mock content number ${i + 1}, served by the dev mock API.</p>`,
+      content:
+        i === 1
+          ? mockLongPost
+          : `<p>${snippet}</p><p>This is mock content number ${i + 1}, served by the dev mock API.</p>`,
       images,
       duplicate_image_count: duplicateImageCount,
       // Every 9th post stands in for an Are.na Embed block, so the play
