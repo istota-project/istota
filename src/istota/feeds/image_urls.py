@@ -1,9 +1,15 @@
-"""Which pictures a feed body names, and which of them are the same picture."""
+"""Which pictures a feed body names, which of them are the same picture, and
+what is stored of a post once its lead picture is taken out."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from typing import NamedTuple
 from urllib.parse import parse_qs, urlparse
+
+from istota.feeds.models import http_image_url
+from istota.reading.sanitize import html_to_text
 
 
 _IMG_SRC_RE = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
@@ -167,3 +173,39 @@ def remove_images(html: str | None, urls: list[str]) -> str | None:
             break
         out = collapsed
     return out
+
+
+# -- what is stored -----------------------------------------------------------
+
+
+class BodyFields(NamedTuple):
+    content_html: str | None
+    content_text: str | None
+    image_urls: list[str]
+
+
+def stored_fields(html: str | None, media_images: Sequence[str] = ()) -> BodyFields:
+    """What is stored of a sanitized body: its lead image is taken out.
+
+    Hero/gallery images are the lead image (the first one embedded in the body)
+    plus ``media_images``, which a feed sends beside the body. We deliberately
+    take only the *lead* body image, not every inline image, so images the
+    author placed mid-article stay in the body. Resolution variants of one image
+    (e.g. the Guardian's ?width=140/460/700) collapse to the widest.
+    """
+    body_images = extract_images(html)
+
+    # Only a lead image the hero can show is hoisted; any other (a `data:`
+    # src the sanitizer admitted) stays in the body rather than vanishing.
+    lead = http_image_url(body_images[0]) if body_images else None
+    lead_body_image = [lead] if lead else []
+    image_urls = dedupe_image_variants([*lead_body_image, *media_images])
+
+    # Drop the hero image(s) from the body so the reader doesn't paint it twice
+    # (once as the hero, once at the top of the excerpt). Only images promoted
+    # to image_urls are removed; every other inline image is preserved.
+    # The raw lead spelling goes in too: an extensionless `//` src keys on the
+    # full URL, so its https form alone would not match the body copy.
+    hoisted_raw = [body_images[0]] if lead else []
+    html = remove_images(html or None, image_urls + hoisted_raw)
+    return BodyFields(html, html_to_text(html), image_urls)

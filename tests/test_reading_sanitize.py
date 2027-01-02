@@ -541,10 +541,16 @@ class TestWithoutNh3:
             "from istota.reading.sanitize import sanitize_html\n"
             "from istota.briefings.sources._html import html_to_markdown\n"
             "import istota.transport.email.threads\n"
+            "from istota.reading.profiles import LETTER, POST\n"
+            "from istota.reading.render import Body, Options, render\n"
+            "print(render(Body('<b>a</b> &lt;b>', None), Options(POST)).html)\n"
+            "print(render(Body('<b>a</b>', 'x <i>'), Options(LETTER)).html)\n"
             "print(sanitize_html('<b>a</b><script>x</script>'))\n"
             "print(html_to_markdown('<p><a href=\"https://x.test/1\">b</a></p><style>x</style>'))\n"
         )
         out = subprocess.run(
             [sys.executable, "-c", code], capture_output=True, text=True, check=True,
         )
-        assert out.stdout.splitlines() == ["a", "[b](https://x.test/1)"]
+        assert out.stdout.splitlines() == [
+            "a &lt;b&gt;", "x &lt;i&gt;", "a", "[b](https://x.test/1)",
+        ]

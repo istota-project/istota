@@ -459,6 +459,8 @@ class FetchedItem:
     # ISSUE-1087: its bare title. Read only to keep such a row rather than
     # store the same item again under its content hash.
     legacy_guid: str | None = None
+    # The text such a row was stored with, which was not cleaned.
+    legacy_text: str | None = None
 
 
 @dataclass

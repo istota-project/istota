@@ -38,7 +38,7 @@ from istota.feeds import sources
 from istota.feeds.gmail_access import (
     ACCESS_REASONS, ERROR_TEXTS, failure_reason, own_labels,
 )
-from istota.feeds.image_urls import extract_images, image_identity
+from istota.feeds.image_urls import extract_images, image_identity, stored_fields
 from istota.feeds.models import (
     DEFAULT_BACKOFF_MAX_MINUTES,
     DEFAULT_JITTER_FRACTION,
@@ -51,11 +51,13 @@ from istota.feeds.models import (
 from istota.feeds.mail.identity import (
     Identity, label_identity, mail_identity, skip_reason,
 )
-from istota.feeds.poller import _backoff_interval, _rate_limit_interval, _schedule, body_fields
+from istota.feeds.poller import _backoff_interval, _rate_limit_interval, _schedule
 from istota.mail import gmail_api
 from istota.mail.gmail_message import gmail_full_email, gmail_headers, label_named
 from istota.mail.marks import is_auth_mail
-from istota.reading.clean import clean_mail
+from istota.reading.profiles import NEWSLETTER
+from istota.reading.render import Body, Options, render
+from istota.reading.sanitize import sanitize_html
 
 logger = logging.getLogger("istota.feeds.gmail")
 
@@ -586,20 +588,21 @@ def _read_message(
     )
     if skipped:
         return _NoIssue(skipped)
-    cleaned = clean_mail(
-        mail.body_html, mail.body_text, own_address=source.mailbox or "",
+    reading = render(Body(mail.body_html, mail.body_text), Options(
+        NEWSLETTER,
         subject=mail.subject,
+        own_address=source.mailbox or "",
         list_post=(headers.get("list-post") or [None])[0],
-    )
-    body = body_fields(cleaned.html)
+    ))
+    body = stored_fields(reading.html)
     by_label = source.group_by == GROUP_BY_LABEL
     author = " ".join(mail.display_names.get(mail.sender.lower(), "").split())
     return _Issue(
-        identity=label_identity(source.label_name) if by_label else mail_identity(headers, cleaned.text),
+        identity=label_identity(source.label_name) if by_label else mail_identity(headers, reading.text),
         item=FetchedItem(
             guid=sources.message_guid(message_id),
             title=" ".join(mail.subject.split()),
-            url=cleaned.web_url or f"https://mail.google.com/mail/#all/{message_id}",
+            url=reading.web_url or f"https://mail.google.com/mail/#all/{message_id}",
             # The one place the sender shows when the feed is not theirs alone.
             author=author or (mail.sender if by_label else None) or None,
             content_html=body.content_html,
@@ -607,7 +610,7 @@ def _read_message(
             image_urls=body.image_urls,
             published_at=_received_at(message),
         ),
-        text=cleaned.text,
+        text=reading.text,
     )
 
 
@@ -662,7 +665,8 @@ def _without_logo(conn: sqlite3.Connection, feed_id: int, item: FetchedItem) -> 
     for _ in range(LOGO_PICTURES):
         if not item.image_urls or image_identity(item.image_urls[0]) not in shown:
             break
-        body = body_fields(item.content_html)
+        # Sanitized again for the blank lines the last one left on top.
+        body = stored_fields(sanitize_html(item.content_html))
         item = replace(
             item, content_html=body.content_html, content_text=body.content_text,
             image_urls=body.image_urls,

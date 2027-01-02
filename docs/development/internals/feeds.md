@@ -20,7 +20,7 @@ The fetch goes through `sandbox/guarded_http.py`: each hop is checked, and priva
 
 ## Gmail labels
 
-A source is a Gmail label. It is polled once and fills one feed per sender or list, or one for the whole label (`feed_sources.group_by`). `sources.py` has the store and the operations, as plain functions over a connection that never commit. `providers/gmail.py` polls. `mail/identity.py` decides which feed a message belongs to and which messages are skipped, and `reading/clean.py` turns a message into an entry's HTML.
+A source is a Gmail label. It is polled once and fills one feed per sender or list, or one for the whole label (`feed_sources.group_by`). `sources.py` has the store and the operations, as plain functions over a connection that never commit. `providers/gmail.py` polls. `mail/identity.py` decides which feed a message belongs to and which messages are skipped, and `reading/render.py` turns a message into an entry's HTML, as it does an RSS or Are.na body, with a profile for each (`reading/profiles.py`).
 
 One poll lists what Gmail's history shows since the cursor, and writes the ids and the new cursor in one transaction. Then it reads the queued messages one at a time, each stored or dropped in a transaction of its own. A run that is killed loses nothing and stores nothing twice. A cursor that Gmail no longer knows is replaced by a search from `last_read_at`, less ten minutes.
 

@@ -1,0 +1,83 @@
+"""What each kind of outside body goes through in ``clean.py``.
+
+Hidden elements, tracking pixels, emoji pictures and empty blocks are handled
+the same for all. These are the rules that help one kind and would take content
+out of another.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+ALL_MEDIA = frozenset({"img", "picture", "source", "video"})
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    #: Unsubscribe and web-version links, and the publishers' own parts.
+    drop_list_chrome: bool
+    #: A first heading that repeats the subject.
+    drop_repeated_title: bool
+    #: The reader's own address, in text and in links.
+    scrub_address: bool
+    #: Redirects unwrapped, ``utm_`` and the like dropped.
+    strip_tracking: bool
+    fold_quotes: bool
+    media: frozenset[str]
+    #: A picture with any side of 32 px or less. Otherwise only one of 3 by 3.
+    drop_small_pictures: bool
+    #: A table with blocks in its cells is layout.
+    flatten_tables: bool
+    #: A link with no scheme, which in a mail can only point into our own app.
+    drop_relative_links: bool
+    #: Written for a web page, with no plain part beside it. Text with no markup
+    #: is split into paragraphs, a picture may have a ``srcset`` alone, and a
+    #: body the cleaner cannot read is only sanitized.
+    web_post: bool
+
+
+#: RSS, Atom and Are.na.
+POST = Profile(
+    name="post",
+    drop_list_chrome=False,
+    drop_repeated_title=False,
+    scrub_address=False,
+    strip_tracking=True,
+    fold_quotes=False,
+    media=ALL_MEDIA,
+    drop_small_pictures=False,
+    flatten_tables=False,
+    drop_relative_links=False,
+    web_post=True,
+)
+
+#: Mail sent to a list.
+NEWSLETTER = Profile(
+    name="newsletter",
+    drop_list_chrome=True,
+    drop_repeated_title=True,
+    scrub_address=True,
+    strip_tracking=True,
+    fold_quotes=False,
+    media=ALL_MEDIA,
+    drop_small_pictures=True,
+    flatten_tables=True,
+    drop_relative_links=False,
+    web_post=False,
+)
+
+#: Mail from a person, and every other mail that is not to a list.
+LETTER = Profile(
+    name="letter",
+    drop_list_chrome=False,
+    drop_repeated_title=False,
+    scrub_address=False,
+    strip_tracking=True,
+    fold_quotes=True,
+    media=frozenset({"img"}),
+    drop_small_pictures=False,
+    flatten_tables=True,
+    drop_relative_links=True,
+    web_post=False,
+)

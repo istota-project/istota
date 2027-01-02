@@ -1,4 +1,5 @@
-"""Cleaning a mail body before it is sanitized (`reading/clean.py`)."""
+"""Cleaning a mail or a post before it is sanitized (`reading/clean.py`,
+`render.py`). Without a profile a case is about a newsletter."""
 
 import ast
 import time
@@ -6,10 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from istota.feeds.poller import body_fields
+from istota.feeds.image_urls import stored_fields
 from istota.lib.mail_links import strip_tracking_params
 from istota.reading import clean
 from istota.reading.clean import clean_mail
+from istota.reading.profiles import LETTER, NEWSLETTER, POST
+from istota.reading.render import Body, Options, render
+from istota.reading.sanitize import sanitize_html
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "istota"
 READER = "reader@example.com"
@@ -19,9 +23,13 @@ def _html(html, plain="", **kwargs):
     return clean_mail(html, plain, own_address=READER, **kwargs).html
 
 
+def _render(html, plain="", *, profile=NEWSLETTER, **kwargs):
+    return render(Body(html, plain), Options(profile, own_address=READER, **kwargs))
+
+
 def _stored(html, plain="", **kwargs):
     """The body as the reader gets it, after the steps an RSS body takes."""
-    return body_fields(_html(html, plain, **kwargs))
+    return stored_fields(_render(html, plain, **kwargs).html)
 
 
 ISSUE = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "x.dtd">
@@ -50,7 +58,7 @@ ISSUE = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "x.dtd
 class TestAnIssue:
     def test_what_is_left_is_the_article(self):
         cleaned = clean_mail(ISSUE, "", own_address=READER)
-        body = body_fields(cleaned.html)
+        body = _stored(ISSUE)
         assert body.content_text == (
             "The tide table Barbarella Kane walked the pier for a week, and wrote down what "
             "the water did. Read her notes before the next spring tide. Day High Monday 04:10"
@@ -653,6 +661,168 @@ def _filled(piece, *, head="", tail=""):
     return head + piece * (room // len(piece)) + tail
 
 
+EVERY_PROFILE = pytest.mark.parametrize("profile", [POST, NEWSLETTER, LETTER], ids=lambda p: p.name)
+
+
+class TestEmojiPictures:
+    @EVERY_PROFILE
+    @pytest.mark.parametrize("emoji", [
+        "\U0001f600", "\u2764\ufe0f", "\U0001f44d\U0001f3fd", "1\ufe0f\u20e3", "\U0001f1f3\U0001f1f4",
+        "\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466",
+        "\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f",
+    ])
+    def test_a_small_one_is_its_character(self, profile, emoji):
+        out = _render(f'<p>Tide <img src="https://x.test/e.png" alt="{emoji}" width="20">!</p>', profile=profile)
+        assert out.html == f"<p>Tide {emoji}!</p>"
+
+    @pytest.mark.parametrize("attributes", [
+        'src="https://x.test/e.png" style="height: 1em; max-height: 1em"',
+        'src="https://x.test/e.png" style="width:1.5EM"',
+        'src="https://x.test/e.png" height="32"',
+        'src="https://x.test/e.png" class="wp-smiley"', 'src="https://x.test/e.png" class="a Emoji"',
+        'src="https://s.w.org/images/core/emoji/15.0.3/72x72/1f600.png"',
+        'src="//s.w.org/images/core/emoji/15.0.3/svg/1f600.svg"',
+    ])
+    def test_how_one_is_known(self, attributes):
+        post = _stored(f'<p>Tide <img alt="\U0001f600" {attributes}></p>', profile=POST)
+        assert (post.content_html, post.image_urls) == ("<p>Tide \U0001f600</p>", [])
+
+    @pytest.mark.parametrize("attributes", [
+        'alt="\U0001f600" src="https://x.test/e.png"',
+        'alt="\U0001f600" src="https://x.test/e.png" height="33" style="width:3em"',
+        'alt="\U0001f600" src="https://x.test/images/core/emoji/1f600.png"',
+        'alt="\U0001f600 hi" src="https://x.test/e.png" class="emoji"',
+        'alt="\U0001f600\U0001f600" src="https://x.test/e.png" class="emoji"',
+        'alt="12" src="https://x.test/e.png" class="emoji"',
+        'alt="\U0001f1f3" src="https://x.test/e.png" class="emoji"',
+        'alt="\u200d" src="https://x.test/e.png" class="emoji"',
+    ])
+    def test_another_picture_stays(self, attributes):
+        assert "<img" in _render(f"<p>Tide <img {attributes}></p>", profile=POST).html
+
+
+class TestPost:
+    @pytest.mark.parametrize("html", [
+        '<p>So <img src="https://x.test/f.svg" alt="x^2"> holds.</p>'.replace("alt", 'width="68" height="18" alt'),
+        '<p>a</p><img src="https://x.test/line.png" width="600" height="2">',
+        '<p>a</p><img src="https://x.test/a.jpg" width="1" height="1" style="width:100%;height:auto">',
+        '<p>a</p><img srcset="https://x.test/a.jpg 1x, https://x.test/b.jpg 2x">',
+        '<picture><source srcset="https://x.test/a.webp"><img alt="Pier"></picture>',
+    ])
+    def test_a_picture_stays(self, html):
+        out = _render(html, profile=POST).html
+        assert out.count("<img") == 1 and "x.test" in out
+
+    @pytest.mark.parametrize("attributes", [
+        'width="1" height="1"', 'width="3" style="height:0"', 'src="https://x.test/open.gif?id=1"',
+    ])
+    def test_a_pixel_goes(self, attributes):
+        assert _render(f'<p>a</p><img {attributes} src="https://x.test/p.gif">', profile=POST).html == "<p>a</p>"
+
+    def test_a_table_of_paragraphs_stays_a_table(self):
+        html = (
+            "<table><tbody><tr><td><p>one</p></td><td><p>two</p></td></tr>"
+            "<tr><td><p>three</p></td><td><p>four</p></td></tr></tbody></table>"
+        )
+        assert _render(html, profile=POST).html == html
+        assert "<table" not in _render(html, profile=LETTER).html
+
+    @pytest.mark.parametrize("table", [
+        "<table role=Presentation><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+        "<table><tr><td>a</td><td>b</td></tr></table>",
+        "<table><tr><td>a</td></tr><tr><td>b</td></tr></table>",
+    ])
+    def test_a_layout_table_does_not(self, table):
+        assert "<table" not in _render(table, profile=POST).html
+
+    def test_what_is_chrome_in_a_newsletter_is_what_a_post_says(self):
+        html = (
+            '<h1>Low tide</h1><p>How to <a href="https://x.test/unsubscribe">Unsubscribe</a></p>'
+            f'<p>Write to <a href="mailto:{READER}">{READER}</a></p><p><a href="/about">About</a></p>'
+        )
+        assert _render(html, profile=POST, subject="Low tide").html == html
+
+    def test_a_link_loses_its_tracking(self):
+        html = '<p><a href="https://x.test/a?id=7&amp;utm_source=rss">a</a></p>'
+        assert _render(html, profile=POST).html == '<p><a href="https://x.test/a?id=7">a</a></p>'
+
+    @pytest.mark.parametrize("text, expected", [
+        ("AT&amp;T is\ndown", "AT&amp;T is\ndown"),
+        ("One &lt;3\nline\r\n \r\nTwo", "<p>One &lt;3\nline</p><p>Two</p>"),
+    ])
+    def test_text_without_markup(self, text, expected):
+        assert _render(text, profile=POST).html == expected
+
+    @pytest.mark.parametrize("html", [
+        "<p hidden>a</p>" + "<b>x</b>" * (clean.MAX_ELEMENTS + 1),
+        "<div>" * (clean.MAX_DEPTH + 1) + "x" + "</div>" * (clean.MAX_DEPTH + 1),
+    ], ids=["elements", "depth"])
+    def test_one_past_the_limits_is_only_sanitized(self, html):
+        post = _render(html, profile=POST)
+        assert post.html == sanitize_html(html) and "x" in post.html
+        assert not post.fell_back and "x" in post.text
+
+
+class TestLetter:
+    def test_no_link_and_no_sentence_goes(self):
+        html = (
+            '<h1>Low tide</h1><p>To <a href="https://x.test/unsubscribe">Unsubscribe</a>, write.</p>'
+            f'<p><a href="https://x.test/1">View in browser</a></p><p>For {READER}</p>'
+        )
+        letter = _render(html, profile=LETTER, subject="Low tide")
+        assert letter.html == html
+        assert letter.web_url == "https://x.test/1"
+
+    def test_a_link_into_our_own_app_keeps_its_words_alone(self):
+        html = '<p><a href="/settings">one</a> <a href="#a">two</a> <a href="//x.test/a">three</a></p>'
+        assert _render(html, profile=LETTER).html == '<p>one two <a href="//x.test/a">three</a></p>'
+
+    def test_img_is_the_only_media(self):
+        html = (
+            '<picture><source srcset="https://x.test/a.webp"><img src="https://x.test/a.jpg"></picture>'
+            '<video src="https://x.test/a.mp4"><img src="https://x.test/b.jpg"></video>'
+        )
+        assert _render(html, profile=LETTER).html == (
+            '<img src="https://x.test/a.jpg"><img src="https://x.test/b.jpg">')
+
+
+@EVERY_PROFILE
+def test_the_direction_of_the_page_is_kept(profile):
+    html = '<html><body dir="RTL"><section dir="auto"><p dir="ltr">a</p></section></body></html>'
+    assert _render(html, profile=profile).html == (
+        '<div dir="rtl"><div dir="auto"><p dir="ltr">a</p></div></div>')
+
+
+class TestRender:
+    @pytest.mark.parametrize("profile", [NEWSLETTER, LETTER], ids=lambda p: p.name)
+    def test_html_that_cannot_be_read_is_the_plain_part_or_its_words(self, profile):
+        html = "<style>p{}</style><div>" * (clean.MAX_DEPTH + 1) + "High <b>water</b>"
+        for plain, expected in (("One\n\nTwo", "<p>One</p><p>Two</p>"), (" ", "<p>High water</p>")):
+            mail = _render(html, plain, profile=profile)
+            assert (mail.html, mail.fell_back) == (expected, True)
+        assert not _render("<p hidden>a</p>", "One", profile=profile).fell_back
+        assert not _render(None, "One", profile=profile).fell_back
+
+    @EVERY_PROFILE
+    def test_a_failure_shows_the_body_and_logs_its_type_alone(self, profile, monkeypatch, caplog):
+        def fail(*args):
+            raise KeyError("words of the mail")
+        monkeypatch.setattr(clean, "_survey", fail)
+        reading = _render("<p>a<script>x</script></p>", "<b>", profile=profile)
+        assert reading.html == ("<p>a</p>" if profile is POST else "<p>&lt;b&gt;</p>")
+        assert reading.fell_back == (profile is not POST)
+        assert "KeyError" in caplog.text and "words" not in caplog.text
+
+        monkeypatch.setattr(clean, "_parse", fail)
+        monkeypatch.setattr(clean, "_plain_as_html", fail)
+        assert _render("<p>a</p>", "<b>\ud800\x01", profile=profile).html in ("<p>a</p>", "&lt;b&gt;??")
+
+    @pytest.mark.parametrize("option", [{"view": "text"}, {"image_url": lambda url: None}])
+    def test_what_is_not_built_yet_is_refused(self, option):
+        with pytest.raises(NotImplementedError):
+            _render("<p>a</p>", **option)
+
+
 class TestHostileInput:
     """At the size limit, where a pass that is not linear takes minutes.
 
@@ -684,10 +854,11 @@ class TestHostileInput:
         _filled("view ", head="<a href=x>", tail="</a>"),
     ], ids=lambda html: html[:12] + "..." + html[-8:])
     def test_time_grows_with_the_size_only(self, html):
-        started = time.monotonic()
-        body_fields(_html(html, "plain"))
-        # A second or two alone; the rest is room for a busy machine.
-        assert time.monotonic() - started < 20
+        for profile in (NEWSLETTER, POST):
+            started = time.monotonic()
+            _stored(html, profile=profile)
+            # A second or two alone; the rest is room for a busy machine.
+            assert time.monotonic() - started < 20, profile.name
 
     def test_a_plain_part_of_only_ampersands_is_kept(self):
         out = _stored("", "& " * 100_000).content_html

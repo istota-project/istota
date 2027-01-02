@@ -350,6 +350,19 @@ class TestChannelBlocks:
 
 
 class TestTextBlocks:
+    def test_a_body_is_cleaned_and_its_lead_picture_follows_the_blocks_own(self, stub_get):
+        html = (
+            '<p hidden>skip</p><p>Note <img src="https://x.test/note.jpg"></p>'
+            '<img src="https://x.test/open.gif?id=1"><p>end</p>'
+        )
+        stub_get(_block("Image", image=_image("https://x.test/own.jpg"),
+                        description={"html": html}))
+        [item] = arena_provider.fetch("c")
+        assert item.guid == "1"
+        assert item.content_html == "<p>Note </p><p>end</p>"
+        assert item.content_text == "Note end"
+        assert item.image_urls == ["https://x.test/own.jpg", "https://x.test/note.jpg"]
+
     def test_uses_the_prerendered_html_not_escaped_markdown(self, stub_get):
         # v2 shipped `content` as HTML-escaped markdown ("&gt; quoted"), which
         # rendered literally. v3 hands us real HTML.

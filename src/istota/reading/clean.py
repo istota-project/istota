@@ -1,9 +1,10 @@
-"""A mail body as HTML worth reading, before ``sanitize_html``.
+"""A mail body or a post as HTML worth reading, before ``sanitize_html``.
 
 Sanitizing decides what is safe and keeps no ``style``, ``width`` or
 ``height``, so whatever needs those is decided here: what is hidden, what is a
 tracking pixel, which table is only layout. This module decides nothing about
-safety, and its output goes through the sanitizer like any other body.
+safety, and its output goes through the sanitizer like any other body. What
+differs between a post, a newsletter and a letter is a ``profiles.Profile``.
 
 The input is hostile, and is read in the poll's subprocess. Two rules follow.
 
@@ -45,8 +46,9 @@ from istota.lib.mail_links import (
 )
 from istota.lib.web_url import safe_http_url
 from istota.reading.blocks import letters
+from istota.reading.profiles import NEWSLETTER, Profile
 from istota.reading.publishers import platforms, semafor, substack
-from istota.reading.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS
+from istota.reading.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS, html_to_text
 
 MAX_INPUT_CHARS = 2 * 1024 * 1024
 MAX_DEPTH = 200
@@ -57,6 +59,8 @@ MAX_ELEMENTS = 50_000
 # A block left with this little text around a dropped link was there for it.
 _CHROME_BLOCK_CHARS = 80
 _ICON_PX = 32
+_ICON_EM = 2
+_PIXEL_PX = 3
 
 
 @dataclass(frozen=True)
@@ -70,46 +74,65 @@ class Cleaned:
     text: str
     #: The mail's own page on the sender's site.
     web_url: str | None
+    #: False for HTML that is too big, too deep or that no parser takes.
+    was_read: bool = True
 
 
 def clean_mail(
     html: str | None, plain: str | None, *, own_address: str,
     subject: str = "", list_post: str | None = None,
+    profile: Profile = NEWSLETTER,
 ) -> Cleaned:
     """Clean one message, given its decoded HTML and plain text parts.
 
-    A first heading that repeats ``subject`` is left out. ``list_post`` is the
-    ``List-Post`` header, which some publishers point at the mail's own page.
-    HTML that is too big, too deep or empty once cleaned falls back to the
-    plain part.
+    ``list_post`` is the ``List-Post`` header, which some publishers point at
+    the mail's own page. HTML that cannot be read, or is empty once cleaned,
+    falls back to the plain part. A mail whose HTML cannot be read and that has
+    no plain part is shown as its words.
     """
     html, plain = html or "", (plain or "")[:MAX_INPUT_CHARS]
-    address = own_address.strip()
+    address = own_address.strip() if profile.scrub_address else ""
     web_url = _web_url_of_list_post(list_post)
     body, text = None, ""
+    was_read = not html.strip()
     root = _parse(html)
     if root is not None:
         try:
-            survey = _survey(root)
-            out: list[str] = []
-            found = _write_children(root, _Writer(out, survey.data_tables, address), _TOP)
+            body, survey = _clean_tree(root, subject, address, profile)
         except RecursionError:
             pass
         else:
-            substack.drop_chrome(out)
-            semafor.drop_chrome(out)
-            platforms.drop_chrome(out, subject)
-            _drop_repeated_title(out, subject)
-            body = "".join(out).strip() if found.shown else None
+            was_read = True
             text = "".join(survey.text)
             web_url = web_url or survey.web_url
+    if not was_read and not plain.strip() and not profile.web_post:
+        words = drop_raw_text_elements(drop_comments(html), keep_unclosed=True)
+        plain = (html_to_text(words) or "")[:MAX_INPUT_CHARS]
     if not body:
         body = _plain_as_html(plain, address)
     return Cleaned(
         html=body or None,
         text=" ".join(f"{text} {plain}".split()),
-        web_url=_clean_web_url(web_url, address),
+        web_url=_clean_web_url(web_url, profile, address),
+        was_read=was_read,
     )
+
+
+def _clean_tree(
+    root: Tag, subject: str, address: str, profile: Profile,
+) -> tuple[str | None, _Survey]:
+    survey = _survey(root, profile)
+    if profile.web_post and not any(isinstance(child, Tag) for child in root.contents):
+        return _text_as_html("".join(survey.text)), survey
+    out: list[str] = []
+    found = _write_children(root, _Writer(out, survey.data_tables, address, profile), _TOP)
+    if profile.drop_list_chrome:
+        substack.drop_chrome(out)
+        semafor.drop_chrome(out)
+        platforms.drop_chrome(out, subject)
+    if profile.drop_repeated_title:
+        _drop_repeated_title(out, subject)
+    return "".join(out).strip() if found.shown else None, survey
 
 
 def _web_url_of_list_post(value: str | None) -> str | None:
@@ -121,24 +144,38 @@ def _web_url_of_list_post(value: str | None) -> str | None:
     return None
 
 
-def _clean_web_url(url: str | None, address: str) -> str | None:
+def _clean_web_url(url: str | None, profile: Profile, address: str) -> str | None:
     if not url:
         return None
-    return safe_http_url(_clean_url(url, address))
+    return safe_http_url(_clean_url(url, profile, address))
 
 
-def _clean_url(url: str, address: str) -> str:
+def _clean_url(url: str, profile: Profile, address: str) -> str:
+    if not profile.strip_tracking:
+        return url
     # Unwrapped first: the param that carries the target may hold the address.
     return strip_tracking_params(unwrap_redirect(url), own_address=address)
 
 
 def _plain_as_html(plain: str, address: str) -> str:
     plain = _address_re(address).sub("", plain) if address else plain
-    paragraphs = re.split(r"\n[^\S\n]*\n", plain.replace("\r\n", "\n").strip())
     return "".join(
-        "<p>" + html_module.escape(p.strip(), quote=False).replace("\n", "<br>") + "</p>"
-        for p in paragraphs if p.strip()
+        "<p>" + html_module.escape(p, quote=False).replace("\n", "<br>") + "</p>"
+        for p in _paragraphs(plain)
     )
+
+
+def _text_as_html(text: str) -> str:
+    """A post with no markup. Its single line breaks are spaces, as in HTML."""
+    paragraphs = [html_module.escape(p, quote=False) for p in _paragraphs(text)]
+    if len(paragraphs) < 2:
+        return "".join(paragraphs)
+    return "".join(f"<p>{p}</p>" for p in paragraphs)
+
+
+def _paragraphs(text: str) -> list[str]:
+    parts = re.split(r"\n[^\S\n]*\n", text.replace("\r\n", "\n").strip())
+    return [part.strip() for part in parts if part.strip()]
 
 
 # -- the tree -----------------------------------------------------------------
@@ -223,10 +260,10 @@ _DROPPED = frozenset({
     "meta", "link", "base", "col", "colgroup",
 })
 _TABLE_ONLY = _TABLE_PARTS | {"thead", "tbody", "tfoot"}
-_MEDIA = frozenset({"img", "video"})
 
 _ZERO_RE = re.compile(r"(?:0+(?:\.0*)?|\.0+)(?:[a-z]+|%)?")
 _PX_RE = re.compile(r"\s*(\d{1,6})(?:\.\d*)?\s*(?:px)?\s*", re.IGNORECASE)
+_EM_RE = re.compile(r"\s*(\d{1,6}(?:\.\d{0,6})?|\.\d{1,6})\s*em\s*", re.IGNORECASE)
 _OPEN_PATH_RE = re.compile(
     r"/(?:track|tracking|trk|wf|e|ss|mail|email)/o(?:pen)?(?:[/.]|$)"
     r"|/open(?:\.(?:gif|php|aspx?|ashx))?/?$"
@@ -273,20 +310,77 @@ def _is_unsized(style: dict[str, str], inherited: bool) -> bool:
     return _is_zero(size)
 
 
-def _is_pixel(img: Tag, style: dict[str, str]) -> bool:
-    sizes = (
+def _sizes(img: Tag, style: dict[str, str]) -> tuple[str, ...]:
+    return (
         img.get("width", ""), img.get("height", ""),
         style.get("width", ""), style.get("height", ""),
     )
-    for size in sizes:
-        px = _PX_RE.fullmatch(size)
-        if px and int(px.group(1)) <= _ICON_PX:
+
+
+def _is_px(size: str, limit: int) -> bool:
+    px = _PX_RE.fullmatch(size)
+    return bool(px and int(px.group(1)) <= limit)
+
+
+def _is_pixel(img: Tag, style: dict[str, str], profile: Profile) -> bool:
+    if profile.drop_small_pictures:
+        if any(_is_px(size, _ICON_PX) for size in _sizes(img, style)):
             return True
+    elif all(
+        # The style is what a browser goes by when there are both.
+        _is_px(style.get(side) or img.get(side, ""), _PIXEL_PX) for side in ("width", "height")
+    ):
+        return True
     try:
         path = urlsplit(img.get("src", "").strip()).path
     except ValueError:
         return False
     return bool(_OPEN_PATH_RE.search(path))
+
+
+_MAX_EMOJI_CHARS = 8
+# What Unicode draws as an emoji in the blocks that hold other signs too.
+_EMOJI_BASE = (
+    "[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u2199\u21a9\u21aa\u231a\u231b\u2328\u23cf"
+    "\u23e9-\u23f3\u23f8-\u23fa\u24c2\u25aa\u25ab\u25b6\u25c0\u25fb-\u25fe\u2600-\u2604\u260e"
+    "\u2611\u2614\u2615\u2618\u261d\u2620\u2622\u2623\u2626\u262a\u262e\u262f\u2638-\u263a\u2640"
+    "\u2642\u2648-\u2653\u265f\u2660\u2663\u2665\u2666\u2668\u267b\u267e\u267f\u2692-\u2697\u2699"
+    "\u269b\u269c\u26a0\u26a1\u26a7\u26aa\u26ab\u26b0\u26b1\u26bd\u26be\u26c4\u26c5\u26c8\u26ce"
+    "\u26cf\u26d1\u26d3\u26d4\u26e9\u26ea\u26f0-\u26f5\u26f7-\u26fa\u26fd\u2702\u2705\u2708-\u270d"
+    "\u270f\u2712\u2714\u2716\u271d\u2721\u2728\u2733\u2734\u2744\u2747\u274c\u274e\u2753-\u2755"
+    "\u2757\u2763\u2764\u2795-\u2797\u27a1\u27b0\u27bf\u2934\u2935\u2b05-\u2b07\u2b1b\u2b1c\u2b50"
+    "\u2b55\u3030\u303d\u3297\u3299\U0001f004\U0001f0cf\U0001f170-\U0001f19a"
+    "\U0001f201-\U0001f251\U0001f300-\U0001f6ff\U0001f7e0-\U0001f7f0\U0001f900-\U0001faff]"
+)
+# With a variation, a skin tone, or the tags that spell a region's flag.
+_EMOJI_PART = (
+    _EMOJI_BASE + "[\ufe0e\ufe0f]?[\U0001f3fb-\U0001f3ff]?[\U000e0020-\U000e007f]*"
+)
+_EMOJI_RE = re.compile(
+    f"{_EMOJI_PART}(?:\u200d{_EMOJI_PART})*"
+    "|[\U0001f1e6-\U0001f1ff]{2}"
+    "|[0-9#*]\ufe0f?\u20e3"
+)
+
+
+def _emoji_of(img: Tag, style: dict[str, str]) -> str:
+    """The emoji a picture stands for, or ``""``. WordPress, Gmail and Outlook
+    write them as pictures, with the character in ``alt``."""
+    alt = img.get("alt", "").strip()
+    if len(alt) > _MAX_EMOJI_CHARS or not _EMOJI_RE.fullmatch(alt):
+        return ""
+    for size in _sizes(img, style):
+        em = _EM_RE.fullmatch(size)
+        if _is_px(size, _ICON_PX) or (em and float(em.group(1)) <= _ICON_EM):
+            return alt
+    if {"wp-smiley", "emoji"} & set(img.get("class", "").lower().split()):
+        return alt
+    try:
+        url = urlsplit(img.get("src", "").strip())
+    except ValueError:
+        return ""
+    is_wordpress = url.netloc.lower() == "s.w.org" and url.path.startswith("/images/core/emoji/")
+    return alt if is_wordpress else ""
 
 
 _HEADING_RE = re.compile(r"<(h[1-6])[ >]")
@@ -356,17 +450,19 @@ class _Table:
     columns: int = 0
     headed: bool = False
     holds_blocks: bool = False
+    presentation: bool = False
 
 
 @dataclass
 class _Survey:
+    flatten_tables: bool
     text: list[str] = field(default_factory=list)
     data_tables: set[int] = field(default_factory=set)
     web_url: str | None = None
 
 
-def _survey(root: Tag) -> _Survey:
-    survey = _Survey()
+def _survey(root: Tag, profile: Profile) -> _Survey:
+    survey = _Survey(flatten_tables=profile.flatten_tables)
     _survey_children(root, survey, None, hidden=False)
     return survey
 
@@ -394,9 +490,12 @@ def _survey_tag(tag: Tag, survey: _Survey, table: _Table | None, *, hidden: bool
     if table is not None and not hidden:
         _note_in_table(table, name)
     if name == "table":
-        table = _Table()
+        role = tag.get("role", "").strip().lower()
+        table = _Table(presentation=role == "presentation")
     _survey_children(tag, survey, table, hidden=hidden)
-    if name == "table" and table is not None and _is_data(table):
+    if name == "table" and table is not None and _is_data(
+        table, flatten=survey.flatten_tables,
+    ):
         survey.data_tables.add(id(tag))
     if is_block:
         survey.text.append(" ")
@@ -416,9 +515,12 @@ def _note_in_table(table: _Table, name: str) -> None:
         table.holds_blocks = True
 
 
-def _is_data(table: _Table) -> bool:
+def _is_data(table: _Table, *, flatten: bool) -> bool:
+    if table.presentation and not flatten:
+        return False
     return table.headed or (
-        table.rows >= 2 and table.columns >= 2 and not table.holds_blocks
+        table.rows >= 2 and table.columns >= 2
+        and not (flatten and table.holds_blocks)
     )
 
 
@@ -429,6 +531,7 @@ class _Writer(NamedTuple):
     out: list[str]
     data_tables: set[int]
     address: str
+    profile: Profile
 
 
 class _Around(NamedTuple):
@@ -436,9 +539,10 @@ class _Around(NamedTuple):
 
     data_table: bool
     unsized: bool
+    picture: bool
 
 
-_TOP = _Around(data_table=False, unsized=False)
+_TOP = _Around(data_table=False, unsized=False, picture=False)
 
 
 class _Found(NamedTuple):
@@ -496,23 +600,52 @@ def _write(tag: Tag, writer: _Writer, around: _Around) -> _Found:
         writer.out.append("<hr>")
         return _Found(shown=True)
     if name == "source":
-        writer.out.append(_open_tag(tag, "source", writer.address))
+        if "source" in writer.profile.media:
+            writer.out.append(_open_tag(tag, "source", writer.address))
         return _NOTHING
     if name == "img":
-        src = tag.get("src", "")
-        if (
-            not src.strip() or _is_pixel(tag, style)
-            or substack.is_chrome_picture(src) or semafor.is_chrome_picture(src)
-            or platforms.is_chrome_picture(src)
-        ):
-            return _NOTHING
-        writer.out.append(_open_tag(tag, "img", writer.address))
-        return _Found(shown=True, media=True)
+        return _write_picture(tag, style, writer, around)
     if name == "a":
         return _write_link(tag, writer, _inside(around, style))
     if name == "table":
         around = around._replace(data_table=id(tag) in writer.data_tables)
-    return _write_element(tag, _output_name(name, around), writer, _inside(around, style))
+    if name == "picture":
+        around = around._replace(picture=True)
+    output = _output_name(name, around)
+    if name in _ONLY_IN_SOME and name not in writer.profile.media:
+        output = None
+    if name in _PAGE and tag.get("dir", "").strip().lower() in ("rtl", "auto"):
+        # These two are not kept, and what they say about the direction is.
+        output = "div"
+    return _write_element(tag, output, writer, _inside(around, style))
+
+
+_ONLY_IN_SOME = frozenset({"picture", "video"})
+_PAGE = frozenset({"html", "body"})
+
+
+def _write_picture(
+    tag: Tag, style: dict[str, str], writer: _Writer, around: _Around,
+) -> _Found:
+    emoji = _emoji_of(tag, style)
+    if emoji:
+        writer.out.append(emoji)
+        return _Found(chars=len(emoji), shown=True)
+    src = tag.get("src", "")
+    if not src.strip():
+        # The address can be in `srcset`, or in a `source` beside it.
+        elsewhere = around.picture or tag.get("srcset", "").strip()
+        if not writer.profile.web_post or not elsewhere:
+            return _NOTHING
+    if _is_pixel(tag, style, writer.profile):
+        return _NOTHING
+    if writer.profile.drop_list_chrome and (
+        substack.is_chrome_picture(src) or semafor.is_chrome_picture(src)
+        or platforms.is_chrome_picture(src)
+    ):
+        return _NOTHING
+    writer.out.append(_open_tag(tag, "img", writer.address))
+    return _Found(shown=True, media=True)
 
 
 def _inside(around: _Around, style: dict[str, str]) -> _Around:
@@ -561,8 +694,8 @@ def _write_element(
 
 def _write_link(tag: Tag, writer: _Writer, around: _Around) -> _Found:
     label = _label(tag)
-    href = _link_target(tag.get("href", "").strip(), writer.address)
-    if label.whole:
+    href = _link_target(tag.get("href", "").strip(), writer.profile, writer.address)
+    if label.whole and writer.profile.drop_list_chrome:
         if NOISE_LABEL_RE.match(label.name) or WEB_VERSION_LABEL_RE.match(label.name):
             return _Found(dropped_link=True)
         if href is None and not label.text:
@@ -588,15 +721,20 @@ def _write_link(tag: Tag, writer: _Writer, around: _Around) -> _Found:
     return found
 
 
-def _link_target(href: str, address: str) -> str | None:
+_SCHEME_OR_HOST_RE = re.compile(r"[a-z][a-z0-9+.-]*:|//", re.IGNORECASE)
+
+
+def _link_target(href: str, profile: Profile, address: str) -> str | None:
     """Where a link goes, ``""`` for one that leads nowhere worth keeping, or
     ``None`` for newsletter chrome."""
     # Before the search: a campaign name may hold any word.
-    if NOISE_URL_RE.search(strip_tracking_params(href)):
+    if profile.drop_list_chrome and NOISE_URL_RE.search(strip_tracking_params(href)):
         return None
-    href = _clean_url(href, address)
-    if NOISE_URL_RE.search(href):
+    href = _clean_url(href, profile, address)
+    if profile.drop_list_chrome and NOISE_URL_RE.search(href):
         return None
+    if profile.drop_relative_links and not _SCHEME_OR_HOST_RE.match(href):
+        return ""
     if address and href.lower().startswith("mailto:") and _address_re(address).search(href):
         return ""
     return href
