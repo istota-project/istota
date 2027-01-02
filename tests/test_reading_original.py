@@ -16,6 +16,7 @@ from istota.reading.original import (
 )
 from tests.test_reading_images import ANSWER, GIF, HOSTILE, PICTURE
 
+WEB = Path(__file__).resolve().parents[1] / "web"
 MAILS = sorted((Path(__file__).parent / "fixtures/mail_html").glob("*.html"))
 HEAD = (
     '<!doctype html><html><head><meta charset="utf-8">'
@@ -241,6 +242,12 @@ class TestThePolicy:
             "base-uri 'none'; frame-ancestors 'self'; "
             "sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox"
         )
+
+    def test_is_the_frame_s_too(self):
+        # `ReadingOriginal.svelte` takes its `sandbox` from there. The browser
+        # applies both, so a word only one has is lost without a sign.
+        constant = (WEB / "src/lib/reading/original.ts").read_text(encoding="utf-8")
+        assert re.findall(r"ORIGINAL_SANDBOX =\s*'([^']*)'", constant) == [ORIGINAL_SANDBOX]
 
     @pytest.mark.parametrize("source", [
         "http://localhost:8181/istota/api/mail/", "http://127.0.0.1:8181/istota/api/mail/3/parts/",
