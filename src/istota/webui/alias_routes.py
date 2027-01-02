@@ -43,6 +43,8 @@ _READ_SECONDS = 2.0
 _REFUSED = {
     "catchall_off": (409, "catch-all mode is off"),
     "limit": (409, "You have as many aliases as this server allows. Turn one off first."),
+    "feed_gone": (
+        409, "The feeds this address was for have been removed. Make a new one in the Feeds settings."),
     "signup_alias": (
         409, "This address belongs to a stored credential. Remove the credential to turn it off."),
 }

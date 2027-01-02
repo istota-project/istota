@@ -578,6 +578,7 @@ Stored mail stays in the mailbox, and the user can ask the bot to read it.
 | `email.shared_address` | The shared address cannot be used, or a shared block or group briefing reads mail and there is none |
 | `email.alias_config` | In catch-all mode, something around it is not in place: where the domain's mail goes, a user ID or address that cannot work there, or a setting that is read as off |
 | `email.alias_recipient_header` | In catch-all mode, the last mails to aliases named them only in To or Cc |
+| `email.alias_feeds` | In catch-all mode, an address whose mail is read as feeds has lost them, or its user has Feeds off |
 | `email.alias_volume` | In catch-all mode, an alias went over its hourly limit, or 1,000 mails in a day went to addresses not in use |
 | `mail.connect_verified` | The code that connects does not check certificates |
 | `mail.account_isolation` | Account passwords would not be protected from other users' tasks |

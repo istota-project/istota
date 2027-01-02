@@ -106,12 +106,14 @@ class TestTheOperatorsGroup:
         assert (made.user_id, made.service, made.purpose, made.label) == (
             "alice", "acme", "notify", "Acme shop")
 
-    def test_new_makes_a_discard_alias_and_never_a_signup_one(self, istota, conn):
+    def test_new_makes_a_discard_alias_and_never_a_signup_or_feed_one(self, istota, skill, conn):
         code, out, _ = istota("new", "--service", "x", "--user", "alice", "--purpose", "discard")
         assert code == 0
         assert aliases.get_alias_by_address(conn, out.strip()).purpose == "discard"
-        code, _, _ = istota("new", "--service", "x", "--user", "alice", "--purpose", "signup")
-        assert code != 0 and _count(conn) == 1
+        for purpose in ("signup", "feed"):
+            assert istota("new", "--service", "x", "--user", "alice", "--purpose", purpose)[0] != 0
+            assert skill("alias", "new", "--service", "x", "--purpose", purpose)[0] != 0
+        assert _count(conn) == 1
 
     def test_the_user_is_only_guessed_where_there_is_one(self, istota, conn, config_path):
         code, _, err = istota("new", "--service", "acme")

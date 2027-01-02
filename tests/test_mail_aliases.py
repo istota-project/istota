@@ -109,6 +109,7 @@ class TestMinting:
         ({"service": "Acme Shop"}, "bad_service"),
         ({"service": ""}, "bad_service"),
         ({"purpose": "feed"}, "bad_purpose"),
+        ({"feed_ref": "0123456789abcdef"}, "bad_purpose"),
         # Mail to a signup alias can start a task, so no ordinary mint makes one.
         ({"purpose": "signup"}, "bad_purpose"),
     ])
@@ -498,6 +499,30 @@ class TestTheTables:
             db._migrate_email_aliases(migrated)
             assert self._tables(migrated) == self._tables(conn)
         assert self._tables(conn)["email_aliases"]
+
+    def test_a_table_from_before_feed_addresses_gains_the_token_and_its_index(self, tmp_path, conn):
+        path = tmp_path / "released.db"
+        with sqlite3.connect(path) as released:
+            released.executescript("""
+                CREATE TABLE email_aliases (
+                    id INTEGER PRIMARY KEY, alias TEXT NOT NULL, user_id TEXT NOT NULL,
+                    service TEXT NOT NULL, purpose TEXT NOT NULL DEFAULT 'notify',
+                    status TEXT NOT NULL DEFAULT 'live', label TEXT,
+                    created_at TEXT DEFAULT (datetime('now')), revoked_at TEXT,
+                    window_opened_at TEXT, signup_task_id INTEGER, last_received_at TEXT,
+                    received_count INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE (alias), FOREIGN KEY (signup_task_id) REFERENCES tasks(id)
+                );
+                INSERT INTO email_aliases (alias, user_id, service) VALUES ('a@x.example', 'alice', 'shop');
+            """)
+        for _ in range(2):
+            db.init_db(path)
+        with db.get_db(path) as upgraded:
+            assert self._tables(upgraded) == self._tables(conn)
+            [kept] = aliases.list_aliases(upgraded, "alice")
+        assert (kept.alias, kept.purpose, kept.feed_ref) == ("a@x.example", "notify", None)
+        [(_, _, columns)] = [v for k, v in self._tables(conn).items() if k == "idx_email_aliases_feed_ref"]
+        assert [c[2] for c in columns] == ["user_id", "feed_ref"]
 
     def test_one_open_signup_alias_per_user_and_service(self, conn):
         def insert(alias, user_id="alice", purpose="signup", status="live"):

@@ -1,4 +1,4 @@
-"""The three checks of catch-all mode: `email.alias_config`, `.alias_recipient_header`, `.alias_volume`."""
+"""The checks of catch-all mode: `email.alias_config`, `.alias_recipient_header`, `.alias_volume`, `.alias_feeds`."""
 
 from __future__ import annotations
 
@@ -8,15 +8,16 @@ import pytest
 
 from istota import db, doctor
 from istota.config import Config, UserConfig, load_config
+from istota.feeds import alias_mail
 from istota.mail import aliases, domain_dns
 
 DOMAIN = "bot.example.com"
-NAMES = ("email.alias_config", "email.alias_recipient_header", "email.alias_volume")
+NAMES = ("email.alias_config", "email.alias_recipient_header", "email.alias_volume", "email.alias_feeds")
 
 
 @pytest.fixture
 def config(tmp_path):
-    config = Config(db_path=tmp_path / "istota.db")
+    config = Config(db_path=tmp_path / "istota.db", workspace_path=tmp_path / "workspace")
     config.email.enabled = True
     config.email.bot_email = f"istota@{DOMAIN}"
     config.email.catchall_domain = True
@@ -216,11 +217,80 @@ class TestVolume:
         assert _run(config, self.NAME).status == doctor.WARN
 
 
+def _feed_address(config, user_id="alice", name="Projects"):
+    return alias_mail.create_source(
+        config, user_id, name=name, category_id=None, group_by="sender",
+        skip_auth=True, skip_transactional=True)
+
+
+def _lose_feeds(config, user_id="alice"):
+    """The user's feeds.db is made anew, as after a restore from before the source."""
+    for part in config.module_db_path(user_id, "feeds").parent.iterdir():
+        part.unlink()
+
+
+class TestFeeds:
+    NAME = "email.alias_feeds"
+
+    def test_an_address_with_its_source_is_fine(self, config):
+        assert _run(config, self.NAME).status == doctor.OK
+        _feed_address(config)
+        bobs = _feed_address(config, "bob")[1]
+
+        result = _run(config, self.NAME)
+
+        assert result.status == doctor.OK and "2 address(es)" in result.detail
+        assert bobs.alias not in result.detail
+
+    def test_it_names_whose_source_is_gone_and_how_many(self, config):
+        for name in ("Projects", "Bugs"):
+            _feed_address(config, name=name)
+        _feed_address(config, "bob")
+        _lose_feeds(config)
+
+        result = _run(config, self.NAME)
+
+        assert result.status == doctor.WARN and "2 address(es) of user 'alice'" in result.detail
+        assert "bob" not in result.detail
+
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE email_aliases SET status = 'revoked' WHERE user_id = 'alice'")
+        assert _run(config, self.NAME).status == doctor.OK
+
+    def test_it_names_a_user_with_feeds_off(self, config):
+        _feed_address(config)
+        config.users["alice"].disabled_modules = ["feeds"]
+
+        result = _run(config, self.NAME)
+
+        assert result.status == doctor.WARN and "Feeds off" in result.detail and "'alice'" in result.detail
+
+    @pytest.mark.parametrize("age, status", [("-1 hour", doctor.WARN), ("-2 days", doctor.OK)])
+    def test_mail_that_found_no_feeds_in_the_last_day(self, config, age, status):
+        _mail(config, "alias_feed_unavailable", 3, age=age)
+
+        result = _run(config, self.NAME)
+
+        assert (result.status, "3 mail(s)" in result.detail) == (status, status == doctor.WARN)
+
+    def test_feeds_that_cannot_be_read_are_said_and_nothing_raises(self, config):
+        _feed_address(config)
+        _lose_feeds(config)
+        config.module_db_path("alice", "feeds").write_bytes(b"not a database" * 100)
+
+        result = _run(config, self.NAME)
+
+        assert result.status == doctor.WARN and "DatabaseError" in result.detail
+
+
 def test_no_check_shows_an_address_or_a_sender(config, mx):
     for route in ("alias", "alias_unknown", "alias_revoked", "alias_throttled", "reserved"):
         _mail(config, route)
+    _, lost = _feed_address(config)
+    _lose_feeds(config)
 
     for name in NAMES:
         result = _run(config, name)
         for text in (result.detail, result.remedy):
-            assert "x7f2k9a3qm4p" not in text and "shop.example" not in text
+            for secret in ("x7f2k9a3qm4p", "shop.example", lost.alias, lost.feed_ref):
+                assert secret not in text

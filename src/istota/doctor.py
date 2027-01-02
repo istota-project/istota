@@ -12739,6 +12739,83 @@ def check_email_alias_volume(config: "Config", probe: bool) -> CheckResult:
     )
 
 
+def check_email_alias_feeds(config: "Config", probe: bool) -> CheckResult:
+    """Whether the feeds of every address whose mail is read as feeds are there.
+
+    The address is in the framework database and its source in the user's
+    feeds.db, so a feeds.db restored from before the source leaves the address
+    taking mail that nothing reads. Names users, never an address.
+    """
+    import sqlite3
+    from contextlib import closing
+
+    from istota.feeds.alias_mail import source_tokens
+
+    name = "email.alias_feeds"
+    gate = _catchall_gate(name, config)
+    if gate is not None:
+        return gate
+    try:
+        with closing(sqlite_util.connect_read_only(config.db_path)) as conn:
+            conn.row_factory = sqlite3.Row  # what `is_module_enabled` reads by name
+            addresses: dict[str, list[str]] = {}
+            for user_id, token in conn.execute(
+                "SELECT user_id, feed_ref FROM email_aliases "
+                "WHERE purpose = 'feed' AND status = 'live' ORDER BY user_id"
+            ):
+                addresses.setdefault(user_id, []).append(token)
+            feeds_off = {
+                user_id for user_id in addresses
+                if not config.is_module_enabled(user_id, "feeds", conn=conn)
+            }
+            unread = conn.execute(
+                "SELECT COUNT(*) FROM processed_emails WHERE routing_method = 'alias_feed_unavailable' "
+                "AND processed_at > datetime('now', '-1 day')"
+            ).fetchone()[0]
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        return CheckResult(
+            name, WARN, f"the aliases could not be read: {type(exc).__name__}",
+            remedy=_ALIAS_DB_REMEDY, scope=DEPLOYMENT,
+        )
+
+    problems, remedies = [], []
+    for user_id, tokens in addresses.items():
+        if user_id not in config.users:
+            continue  # `email.alias_volume` counts that mail
+        if user_id in feeds_off:
+            problems.append(f"{len(tokens)} address(es) of user {user_id!r} are for feeds, with Feeds off")
+            remedies.append("Turn Feeds on in the user's Settings > Preferences, or the address off.")
+            continue
+        try:
+            known = source_tokens(config, user_id)
+        except Exception as exc:  # noqa: BLE001 - one user's file says nothing of another's
+            problems.append(f"the feeds of user {user_id!r} could not be read: {type(exc).__name__}")
+            remedies.append(
+                "Check who owns that user's feeds.db, and restore it from a snapshot if it is "
+                "damaged (`python -m istota.maintenance.db_restore`)."
+            )
+            continue
+        gone = sum(token not in known for token in tokens)
+        if gone:
+            problems.append(f"{gone} address(es) of user {user_id!r} are for feeds that are gone")
+            remedies.append(
+                "An address without its feeds cannot be used again: the user turns it off in "
+                "Settings > Email and makes another in the Feeds settings."
+            )
+    if unread:
+        problems.append(f"{unread} mail(s) in the last day were to an address without its feeds")
+        remedies.append("That mail was not read, and is in the bot's mailbox.")
+    if problems:
+        return CheckResult(
+            name, WARN, "; ".join(problems), remedy=" ".join(dict.fromkeys(remedies)), scope=DEPLOYMENT,
+        )
+    count = sum(map(len, addresses.values()))
+    return CheckResult(
+        name, OK, f"{count} address(es) are read as feeds, each with its feeds" if count
+        else "no address is read as feeds", scope=DEPLOYMENT,
+    )
+
+
 def check_mail_connect_verified(config: "Config", probe: bool) -> CheckResult:
     """Whether the context every IMAP and SMTP connection uses verifies the server.
 
@@ -14018,6 +14095,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("email.alias_config", check_email_alias_config),
     ("email.alias_recipient_header", check_email_alias_recipient_header),
     ("email.alias_volume", check_email_alias_volume),
+    ("email.alias_feeds", check_email_alias_feeds),
     ("mail.connect_verified", check_mail_connect_verified),
     ("mail.account_isolation", check_mail_account_isolation),
     ("sandbox.masks", check_sandbox_masks),
@@ -14244,6 +14322,7 @@ CHECK_SCOPES: dict[str, str] = {
     "email.alias_config": DEPLOYMENT,
     "email.alias_recipient_header": DEPLOYMENT,
     "email.alias_volume": DEPLOYMENT,
+    "email.alias_feeds": DEPLOYMENT,
     # Image: it builds the TLS context and reads nothing a deployment provides.
     "mail.connect_verified": IMAGE,
     "mail.account_isolation": DEPLOYMENT,
