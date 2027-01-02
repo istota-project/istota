@@ -81,3 +81,13 @@ describe('mail that uses divs for its blocks', () => {
     expect([top('x'), top('y')]).toEqual(['0px', '8px']);
   });
 });
+
+it('sets a list further from the text after it than its items from each other', () => {
+  const html =
+    '<ul id="list"><li>One<ul id="inner"><li>Two</li></ul></li><li id="b">Three</li></ul>';
+  document.body.innerHTML = `<div class="reading-body"><p>Before</p>${html}<p>After</p></div>`;
+  const style = (id: string) => getComputedStyle(document.getElementById(id)!);
+  expect(style('b').marginTop).toBe('8px');
+  expect(style('list').marginBottom).toBe('16px');
+  expect(style('inner').marginBottom).not.toBe('16px');
+});

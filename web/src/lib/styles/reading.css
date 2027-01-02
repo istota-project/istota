@@ -77,8 +77,23 @@
   margin-top: 0;
 }
 
-.reading-body :is(ul, ol) {
-  padding-inline-start: var(--reading-space-6);
+/* The markers stand on the text's own edge, in the font's units so that they stay
+   there at any size. A number of two digits needs more room. */
+.reading-body ul {
+  padding-inline-start: 1em;
+}
+.reading-body ol {
+  padding-inline-start: 1.25em;
+}
+.reading-body ol:has(> li:nth-child(10)) {
+  padding-inline-start: 1.9em;
+}
+.reading-body li::marker {
+  color: var(--text-muted);
+}
+/* Further from the text around it than its items are from each other. */
+.reading-body :is(ul, ol):not(li *) {
+  margin-bottom: var(--reading-space-4);
 }
 .reading-body li + li {
   margin-top: var(--reading-space-2);
@@ -190,9 +205,6 @@
 }
 .reading-body .footnotes li {
   border-radius: var(--radius-sm);
-}
-.reading-body .footnotes li::marker {
-  color: var(--text-muted);
 }
 .reading-body .footnotes li > :first-child {
   margin-top: 0;
