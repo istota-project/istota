@@ -881,12 +881,13 @@ def mailbox(desk):
 
 
 def _mail(config, *, result="NOTE: vera needs a call.", mailed="Yes, from nine.", body=WORDS,
-          message_id="<m1@visitor.example>", **kwargs):
+          message_id="<m1@visitor.example>", references=None, **kwargs):
     """A mail from Vera to the desk and its turn, through the poller and the scheduler."""
     from tests import test_unmonitored_mail as mail
 
     (task_id,) = mail._poll(config, sender=mail.VISITOR, names={mail.VISITOR: "Vera"},
-                            to=(mail.PUBLIC, mail.PLUS), body=body, message_id=message_id)
+                            to=(mail.PUBLIC, mail.PLUS), body=body, message_id=message_id,
+                            references=references)
     mail.run_turn(config, task_id, result, mailed=mailed, **kwargs)
     return task_id
 
@@ -1040,6 +1041,19 @@ class TestWhereANoteAboutMailGoes:
         assert WORDS in row["body"]
         assert _notes() == []
         self._announced_once(pushes, phones, mailbox, "alice", "bob", "carol")
+
+    def test_a_thread_archived_as_the_account_is_told_all_the_same(self, mailbox, pushes):
+        """The archive is the account's, and the note goes to its keepers."""
+        _group_room()
+        first = _mail(mailbox)
+        with db.get_db(_db_path()) as conn:
+            thread = db.resolve_room_token(conn, "email", "<m1@visitor.example>")
+            assert db.set_room_archived_for(conn, thread, DESK, True)
+        second = _mail(mailbox, message_id="<m2@visitor.example>", references="<m1@visitor.example>")
+        with db.get_db(_db_path()) as conn:
+            assert db.get_task(conn, second).conversation_token == thread
+        assert [note["delivery_reference"] for note in _notes()] == [
+            f"private-pass_on:{task}:pass-on" for task in (first, second)]
 
     def test_a_groups_room_gets_it_and_each_member_one_push(self, mailbox, pushes, phones):
         room = _group_room()

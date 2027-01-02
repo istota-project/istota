@@ -1406,18 +1406,22 @@ NOTE_OUTCOMES = {
 }
 
 
-def email_note_due(*, host_absent: bool, outcome: str, remark: str) -> bool:
+def email_note_due(*, host_absent: bool, outcome: str, remark: str, quiet: bool = False) -> bool:
     """Whether a turn on an email thread owes its host a private note (#636).
 
     Always when the host was not on the mail. Otherwise only when something
     needs them (a held reply, a question, a failed send) or the bot answered
     them alone; a reply that went out unheld is already in their inbox.
+
+    ``quiet`` is a thread the host archived: then only what needs them.
     """
     if outcome not in NOTE_OUTCOMES:
         raise ValueError(f"unknown email note outcome: {outcome!r}")
-    if host_absent or outcome in ("held", "parked", "failed"):
+    if outcome in ("held", "parked", "failed"):
         return True
-    return outcome == "none" and bool(remark.strip())
+    if quiet:
+        return False
+    return host_absent or (outcome == "none" and bool(remark.strip()))
 
 
 def email_note_remark(result: str, mailed: str | None) -> str:
