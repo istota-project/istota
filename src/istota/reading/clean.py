@@ -101,7 +101,7 @@ def clean_mail(
     web_url = _web_url_of_list_post(list_post)
     body, quoted, text = None, None, ""
     was_read = not html.strip()
-    root = _parse(html)
+    root = read_tree(html)
     if root is not None:
         try:
             body, quoted, survey = _clean_tree(root, subject, address, profile)
@@ -280,8 +280,9 @@ _RAW_TEXT_TAG_RE = re.compile(
 _CUT_TAG_RE = re.compile(r"<(?=[/!?A-Za-z])")
 
 
-def _parse(html: str) -> BeautifulSoup | None:
-    """The tree, or ``None`` when there is none to clean."""
+def read_tree(html: str) -> BeautifulSoup | None:
+    """The tree without scripts, styles and comments. ``None`` for a body that is
+    blank, beyond the limits or that no parser takes."""
     if not html.strip() or len(html) > MAX_INPUT_CHARS:
         return None
     html = drop_raw_text_elements(drop_comments(html), keep_unclosed=True)

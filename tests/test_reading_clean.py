@@ -819,7 +819,7 @@ class TestRender:
         assert reading.fell_back == (profile is not POST)
         assert "KeyError" in caplog.text and "words" not in caplog.text
 
-        monkeypatch.setattr(clean, "_parse", fail)
+        monkeypatch.setattr(clean, "read_tree", fail)
         monkeypatch.setattr(clean, "_plain_as_html", fail)
         assert _render("<p>a</p>", "<b>\ud800\x01", profile=profile).html in ("<p>a</p>", "&lt;b&gt;??")
 

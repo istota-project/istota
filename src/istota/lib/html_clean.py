@@ -104,6 +104,7 @@ def clean_html(
     attributes: Mapping[str, Collection[str]],
     url_schemes: Collection[str],
     attribute_filter: AttributeFilter | None = None,
+    set_attributes: Mapping[str, Mapping[str, str]] | None = None,
 ) -> str:
     """``html`` with only ``tags`` and ``attributes`` left. Needs ``HAS_NH3``.
 
@@ -111,6 +112,7 @@ def clean_html(
     scheme is not in ``url_schemes`` or no browser could open it. ``srcset`` is
     not checked. ``attribute_filter`` sees the decoded value of every kept
     attribute after that check, and nothing checks what it returns.
+    ``set_attributes`` are written on every element of a tag, over its own.
     """
     tags = set(tags)
     known = tags | _PARSED_BY_NAME
@@ -136,6 +138,10 @@ def clean_html(
         attribute_filter=_filter,
         url_schemes=set(url_schemes),
         link_rel=None,
+        set_tag_attribute_values=(
+            {tag: dict(values) for tag, values in set_attributes.items()}
+            if set_attributes else None
+        ),
     )
     cleaned = _TAG_NAME_RE.sub(_alias, html)
     # Misnested markup (a link inside a table inside a link) parses differently

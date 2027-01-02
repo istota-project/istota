@@ -139,7 +139,7 @@ class TestNothingRemoteIsLoaded:
             render(Body(f"<p>words</p>{h}", None), Options(POST)).html).found]
         assert len(loading) > 12
 
-    @pytest.mark.parametrize("broken", ["_survey", "_parse"])
+    @pytest.mark.parametrize("broken", ["_survey", "read_tree"])
     @pytest.mark.parametrize("profile", PROFILES, ids=lambda p: p.name)
     def test_when_the_cleaning_fails(self, monkeypatch, profile, broken):
         def fail(*args):

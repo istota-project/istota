@@ -140,7 +140,8 @@ def _filter_attribute(tag: str, name: str, value: str) -> str | None:
 _CID = frozenset({"cid"})
 
 
-def _filter_attribute_of_mail(tag: str, name: str, value: str) -> str | None:
+def filter_attribute_of_mail(tag: str, name: str, value: str) -> str | None:
+    """`_filter_attribute`, with ``cid:`` for the pictures."""
     if tag == "img" and name == "src" and _scheme_allowed(value, _CID):
         return value
     return _filter_attribute(tag, name, value)
@@ -173,14 +174,14 @@ def _clean_cached(html: str, keep_cid: bool) -> str:
 
 
 def _clean(html: str, keep_cid: bool = False) -> str:
-    if _is_tangled(html):
+    if is_tangled(html):
         return text_only(html) or ""
     cleaned = clean_html(
         html,
         tags=ALLOWED_TAGS,
         attributes=ALLOWED_ATTRS,
         url_schemes=[*ALLOWED_PROTOCOLS, *(_CID if keep_cid else ())],
-        attribute_filter=_filter_attribute_of_mail if keep_cid else _filter_attribute,
+        attribute_filter=filter_attribute_of_mail if keep_cid else _filter_attribute,
     )
     return _drop_leading_blanks(_ensure_video_controls(cleaned))
 
@@ -215,7 +216,7 @@ def sanitize_text_view(html: str) -> str:
 _MAX_NESTING = 1000
 _MAX_REOPENED = 2_000_000
 _TAG_RE = re.compile(r"<(/?)([A-Za-z][^\t\n\f\r />]*)")
-_REOPENED = frozenset({"a", "b", "code", "em", "i", "s", "small", "strong", "u"})
+REOPENED = frozenset({"a", "b", "code", "em", "i", "s", "small", "strong", "u"})
 # Closed by the next one, or never open.
 _NOT_NESTED = frozenset({
     "area", "base", "br", "col", "dd", "dt", "embed", "hr", "img", "input", "li",
@@ -224,7 +225,9 @@ _NOT_NESTED = frozenset({
 })
 
 
-def _is_tangled(html: str) -> bool:
+def is_tangled(html: str, *, reopened: frozenset[str] = REOPENED) -> bool:
+    """``reopened`` names the elements above that the allowlist keeps. A removed
+    one is parsed under another name, and not reopened."""
     opened: dict[str, int] = {}
     tags = nesting = inline = most_inline = 0
     for tag in _TAG_RE.finditer(html):
@@ -243,7 +246,7 @@ def _is_tangled(html: str) -> bool:
         nesting += step
         if nesting > _MAX_NESTING:
             return True
-        if name in _REOPENED:
+        if name in reopened:
             inline += step
             most_inline = max(most_inline, inline)
     return most_inline * tags > _MAX_REOPENED
