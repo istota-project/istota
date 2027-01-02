@@ -356,6 +356,7 @@
      non-null by itself the moment a retry reaches the server. */
   const userId = $derived(identity.live ? identity.user.username || null : null);
   let creatingRoom = $state(false);
+  let newRoomField = $state<HTMLInputElement>();
   let newRoomName = $state('');
   let creatingIncognito = $state(false);
   let listEl: HTMLDivElement | undefined = $state();
@@ -1343,9 +1344,12 @@
   }
 
   /** The sidebar's own new-room field, in the drawer where the sidebar is one. */
-  function startNewRoom() {
+  async function startNewRoom() {
     sidebarOpen = true;
     creatingRoom = true;
+    await tick();
+    // `autofocus` gives way to the button that was clicked, which keeps focus.
+    newRoomField?.focus();
   }
 
   async function toggleListed(room: ChatRoom) {
@@ -1722,6 +1726,7 @@
           <!-- svelte-ignore a11y_autofocus -->
           <Input
             bind:value={newRoomName}
+            bind:ref={newRoomField}
             aria-label="New room name"
             placeholder="Room name…"
             autofocus

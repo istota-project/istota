@@ -323,6 +323,7 @@ describe('with no room open', () => {
     const start = screen
       .getAllByRole('button', { name: 'New room' })
       .find((b) => b.closest('.empty-state'))!;
+    start.focus(); // as a real click does, which leaves `autofocus` without effect
     await fireEvent.click(start);
     const field = screen.getByRole('textbox', { name: 'New room name' });
     await waitFor(() => expect(field).toHaveFocus());
