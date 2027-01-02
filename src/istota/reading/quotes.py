@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 # An attribution line, in the forms the common clients write: English
 # ("On … wrote:"), German ("Am … schrieb …:") and French ("Le … a écrit :").
@@ -163,3 +164,142 @@ def split_new_text(body: str | None) -> tuple[str, str]:
             kept = kept[:index]
             break
     return "\n".join(kept).strip(), "\n".join(rest).strip()
+
+
+# -- folding, for HTML and plain text alike -----------------------------------
+
+# Apple Mail's marker as it is translated. Used for what is shown alone, and not
+# for the cut above.
+_FORWARDED_ELSEWHERE = re.compile(
+    r"^\s*(Anfang der weitergeleiteten Nachricht|Début du message réexpédié|Początek przekazywanej wiadomości"
+    r"|Inicio del mensaje reenviado|Inizio messaggio inoltrato|Inizio del messaggio inoltrato)\s*:",
+    re.IGNORECASE,
+)
+_FORWARD_SUBJECT = re.compile(
+    r"^\s*(\[[^\]]{0,40}\]\s*)?(FWD?|WG|TR|RV|PD|I|ENC|VB|VS|VL|DOORST)\s*:", re.IGNORECASE,
+)
+_MAX_LINE_CHARS = 1000
+# An attribution over three lines, with a separator above it.
+_HELD_LINES = 4
+
+
+def is_forward_line(text: str) -> bool:
+    """Whether a line says that the mail below it is forwarded.
+
+    Any title between two rows of dashes counts when it is not a reply's, since
+    a forward nobody recognised would be hidden.
+    """
+    if _FORWARDED.match(text) or _FORWARDED_ELSEWHERE.match(text):
+        return True
+    text = text.strip()
+    return (
+        text.startswith("----") and text.endswith("----") and bool(text.strip("- "))
+        and not _REPLY_SEPARATOR.match(text)
+    )
+
+
+def is_reply_line(text: str) -> bool:
+    """Whether a line stands over a quoted mail: an attribution or a separator."""
+    return bool(_attribution_lines(text, ()) or _REPLY_SEPARATOR.match(text))
+
+
+@dataclass(frozen=True)
+class _Line:
+    text: str
+    part: object
+    is_signature: bool
+    is_attribution: bool
+
+
+@dataclass
+class Trail:
+    """What a walk over a mail has met so far, to find its trailing history.
+
+    The walk reports the lines, pictures and quotes in order. What it passes as
+    ``part`` is its own affair, and comes back from ``folded_parts``.
+    """
+
+    subject: str
+    #: The newest lines, held back: they may be the attribution of a quote.
+    held: list[_Line] = field(default_factory=list)
+    folded: list[object] = field(default_factory=list)
+    has_own: bool = False
+    in_signature: bool = False
+    has_forward: bool = False
+
+
+def add_line(trail: Trail, text: str, part: object, *, is_attribution: bool = False) -> None:
+    """A line with words that no client marked as quoted."""
+    if is_forward_line(text):
+        trail.has_forward = True
+    if _SIGNATURE.match(text.strip()):
+        trail.in_signature = True
+    short = text if len(text) <= _MAX_LINE_CHARS else ""
+    trail.held.append(_Line(short, part, trail.in_signature, is_attribution))
+    if len(trail.held) > _HELD_LINES:
+        _let_go(trail, 1)
+
+
+def add_picture(trail: Trail) -> None:
+    _let_go(trail, len(trail.held))
+    if not trail.in_signature:
+        _meet_own(trail)
+
+
+def add_quote(
+    trail: Trail, part: object, *, first_line: str, needs_attribution: bool = False,
+) -> bool:
+    """A quote. ``False`` when it is not one to fold, and the walk then reads
+    what is in it as the sender's own."""
+    length = _attribution_length(trail.held)
+    if needs_attribution:
+        words = " ".join(line.text for line in trail.held[len(trail.held) - length:])
+        # "On the pier Carol wrote:" or a rule can stand over a passage the
+        # sender cites.
+        if not length or not (_DATED.search(words) or "original message" in words.lower()):
+            return False
+    if not length and is_forward_line(first_line):
+        trail.has_forward = True
+        return False
+    _let_go(trail, len(trail.held) - length)
+    trail.folded += [line.part for line in trail.held]
+    trail.folded.append(part)
+    trail.held.clear()
+    # One above the quote says nothing about what stands below it.
+    trail.in_signature = False
+    return True
+
+
+def folded_parts(trail: Trail) -> list[object]:
+    """What to fold, in order. Empty when the history is the message: a forward,
+    or nothing of the sender's own above it."""
+    _let_go(trail, len(trail.held))
+    if trail.has_forward or not trail.has_own or _FORWARD_SUBJECT.match(trail.subject):
+        return []
+    return trail.folded
+
+
+def _let_go(trail: Trail, count: int) -> None:
+    """Take the oldest held lines for what they are."""
+    for line in trail.held[:count]:
+        if not line.is_signature:
+            _meet_own(trail)
+    del trail.held[:count]
+
+
+def _meet_own(trail: Trail) -> None:
+    """The sender's own words or picture: a quote above them is answered there."""
+    trail.has_own = True
+    trail.folded.clear()
+
+
+def _attribution_length(held: list[_Line]) -> int:
+    length = 0
+    while length < len(held) and held[-1 - length].is_attribution:
+        length += 1
+    texts = [line.text for line in reversed(held)]
+    if not length and texts:
+        length = _attribution_lines(texts[0], texts[1:3])
+    if length < len(texts) and _REPLY_SEPARATOR.match(texts[length]):
+        length += 1
+    return length

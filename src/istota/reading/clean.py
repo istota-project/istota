@@ -46,6 +46,7 @@ from istota.lib.mail_links import (
 )
 from istota.lib.web_url import safe_http_url
 from istota.reading.blocks import letters
+from istota.reading.folding import trailing_history
 from istota.reading.profiles import NEWSLETTER, Profile
 from istota.reading.publishers import platforms, semafor, substack
 from istota.reading.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS, html_to_text
@@ -67,6 +68,8 @@ _PIXEL_PX = 3
 class Cleaned:
     #: The body for ``sanitize_html``, or ``None`` when the message has none.
     html: str | None
+    #: The trailing history, when the profile folds it. Not in ``html`` then.
+    quoted: str | None
     #: The words of the message **before** any cleaning, hidden ones included,
     #: with each run of whitespace one space. ``sources.route_identity`` looks
     #: for a split's phrase in it; it is never shown. The plain part alone when
@@ -93,12 +96,12 @@ def clean_mail(
     html, plain = html or "", (plain or "")[:MAX_INPUT_CHARS]
     address = own_address.strip() if profile.scrub_address else ""
     web_url = _web_url_of_list_post(list_post)
-    body, text = None, ""
+    body, quoted, text = None, None, ""
     was_read = not html.strip()
     root = _parse(html)
     if root is not None:
         try:
-            body, survey = _clean_tree(root, subject, address, profile)
+            body, quoted, survey = _clean_tree(root, subject, address, profile)
         except RecursionError:
             pass
         else:
@@ -112,6 +115,7 @@ def clean_mail(
         body = _plain_as_html(plain, address)
     return Cleaned(
         html=body or None,
+        quoted=quoted or None,
         text=" ".join(f"{text} {plain}".split()),
         web_url=_clean_web_url(web_url, profile, address),
         was_read=was_read,
@@ -120,19 +124,62 @@ def clean_mail(
 
 def _clean_tree(
     root: Tag, subject: str, address: str, profile: Profile,
-) -> tuple[str | None, _Survey]:
+) -> tuple[str | None, str | None, _Survey]:
     survey = _survey(root, profile)
     if profile.web_post and not any(isinstance(child, Tag) for child in root.contents):
-        return _text_as_html("".join(survey.text)), survey
-    out: list[str] = []
-    found = _write_children(root, _Writer(out, survey.data_tables, address, profile), _TOP)
+        return _text_as_html("".join(survey.text)), None, survey
+    writer = _Writer([], survey.data_tables, address, profile)
+    if profile.fold_quotes:
+        folded = _write_folded(root, subject, writer)
+        if folded:
+            return *folded, survey
+    out = writer.out
+    found = _write_children(root, writer, _TOP)
     if profile.drop_list_chrome:
         substack.drop_chrome(out)
         semafor.drop_chrome(out)
         platforms.drop_chrome(out, subject)
     if profile.drop_repeated_title:
         _drop_repeated_title(out, subject)
-    return "".join(out).strip() if found.shown else None, survey
+    return "".join(out).strip() if found.shown else None, None, survey
+
+
+def _write_folded(root: Tag, subject: str, writer: _Writer) -> tuple[str, str] | None:
+    """The mail above its trailing history, and the history. ``None`` when there
+    is none to fold, or when either of them would show nothing."""
+    parts = trailing_history(
+        root, subject,
+        is_left_out=lambda tag: tag.name in _DROPPED or _is_hidden(tag, _style(tag)),
+        is_picture=lambda tag: bool(
+            tag.get("src", "").strip() and not _is_pixel(tag, _style(tag), writer.profile)
+        ),
+    )
+    if not parts:
+        return None
+    main = writer._replace(out=[], folded=frozenset(id(n) for part in parts for n in part.nodes))
+    _write_children(root, main, _TOP)
+    quoted = writer._replace(out=[])
+    for part in parts:
+        if part.text:
+            quoted.out.append(f"<div>{html_module.escape(part.text, quote=False)}</div>")
+            continue
+        for node in part.nodes:
+            if isinstance(node, Tag):
+                _write(node, quoted, _TOP)
+            elif not isinstance(node, PreformattedString):
+                _write_text(node, quoted, _TOP)
+    if not _shows_something(main.out) or not _shows_something(quoted.out):
+        return None
+    while main.out[-1] == "<br>" or not main.out[-1].strip():
+        main.out.pop()
+    return "".join(main.out).strip(), "".join(quoted.out).strip()
+
+
+def _shows_something(out: list[str]) -> bool:
+    return any(
+        piece.startswith("<img") or (not piece.startswith("<") and piece.strip().strip(_INVISIBLE))
+        for piece in out
+    )
 
 
 def _web_url_of_list_post(value: str | None) -> str | None:
@@ -532,6 +579,8 @@ class _Writer(NamedTuple):
     data_tables: set[int]
     address: str
     profile: Profile
+    #: The nodes of the trailing history, by ``id``. They are written elsewhere.
+    folded: frozenset[int] = frozenset()
 
 
 class _Around(NamedTuple):
@@ -561,6 +610,8 @@ _NOTHING = _Found()
 def _write_children(tag: Tag, writer: _Writer, around: _Around) -> _Found:
     chars, shown, media, dropped_link = _NOTHING
     for child in tag.contents:
+        if id(child) in writer.folded:
+            continue
         if isinstance(child, Tag):
             found = _write(child, writer, around)
             chars += found.chars

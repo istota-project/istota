@@ -41,6 +41,7 @@ class Body:
 class Options:
     profile: Profile
     view: Literal["clean", "text"] = "clean"
+    #: Without it a mail forwarded with Outlook is folded like a reply.
     subject: str = ""
     own_address: str = ""
     list_post: str | None = None
@@ -51,9 +52,8 @@ class Options:
 class Reading:
     #: Sanitized.
     html: str
-    #: The folded history, ``""`` when there is none. Always empty for now:
-    #: ``Profile.fold_quotes`` is not acted on yet and the history stays in
-    #: ``html``.
+    #: The trailing history, sanitized, when the profile folds it. ``""`` when
+    #: there is none.
     quoted_html: str
     #: All words before cleaning, as ``clean.Cleaned.text``.
     text: str
@@ -89,7 +89,7 @@ def render(body: Body, options: Options) -> Reading:
             text, fell_back = html_to_text(html) or "", False
         return Reading(
             html=sanitize_html(html) or "",
-            quoted_html="",
+            quoted_html=sanitize_html(cleaned.quoted) or "",
             text=text,
             web_url=cleaned.web_url,
             blocked_images=0,
