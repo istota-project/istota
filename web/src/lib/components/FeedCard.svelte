@@ -5,7 +5,8 @@
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
-  import { externalLinks, watchClipped } from '$lib/feeds/prose';
+  import { withFootnotes } from '$lib/feeds/footnotes';
+  import { postLinks, watchClipped } from '$lib/feeds/prose';
   import { bodyText, postTitle, titleRepeatsBody, titleStandsForBody } from '$lib/feeds/title';
   import '$lib/styles/feedProse.css';
   import { markReadDelay } from '$lib/stores/feeds';
@@ -31,6 +32,9 @@
   } = $props();
 
   const cardOpen = $derived(openOnClick ? onOpen : undefined);
+
+  // A card that is a preview can cut the notes off, so its references go nowhere.
+  const body = $derived(openOnClick ? entry.content : withFootnotes(entry.content, entry.id));
 
   // Open the reader on a plain card click, but let the controls and links on
   // the card keep their own behaviour.
@@ -339,7 +343,7 @@
       <div>
         {#if !hasHero && title}<h3 class="card-heading">{title}</h3>{/if}
         {#if entry.content}
-          <div class="excerpt prose feed-prose" use:externalLinks>{@html entry.content}</div>
+          <div class="excerpt prose feed-prose" use:postLinks>{@html body}</div>
         {/if}
       </div>
     </div>
