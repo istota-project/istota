@@ -860,7 +860,7 @@ class TestHostileInput:
         _filled("view ", head="<a href=x>", tail="</a>"),
     ], ids=lambda html: html[:12] + "..." + html[-8:])
     def test_time_grows_with_the_size_only(self, html):
-        for profile in (NEWSLETTER, POST):
+        for profile in (NEWSLETTER, POST, LETTER):
             started = time.monotonic()
             _stored(html, profile=profile)
             # A second or two alone; the rest is room for a busy machine.

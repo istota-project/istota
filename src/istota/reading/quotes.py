@@ -198,9 +198,13 @@ def is_forward_line(text: str) -> bool:
     )
 
 
+def is_reply_separator(text: str) -> bool:
+    return bool(_REPLY_SEPARATOR.match(text))
+
+
 def is_reply_line(text: str) -> bool:
     """Whether a line stands over a quoted mail: an attribution or a separator."""
-    return bool(_attribution_lines(text, ()) or _REPLY_SEPARATOR.match(text))
+    return bool(_attribution_lines(text, ())) or is_reply_separator(text)
 
 
 @dataclass(frozen=True)

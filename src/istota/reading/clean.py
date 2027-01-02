@@ -47,6 +47,7 @@ from istota.lib.mail_links import (
 from istota.lib.web_url import safe_http_url
 from istota.reading.blocks import letters
 from istota.reading.folding import trailing_history
+from istota.reading.plain import plain_as_html
 from istota.reading.profiles import NEWSLETTER, Profile
 from istota.reading.publishers import platforms, semafor, substack
 from istota.reading.sanitize import ALLOWED_ATTRS, ALLOWED_TAGS, html_to_text
@@ -84,9 +85,11 @@ class Cleaned:
 def clean_mail(
     html: str | None, plain: str | None, *, own_address: str,
     subject: str = "", list_post: str | None = None,
-    profile: Profile = NEWSLETTER,
+    profile: Profile = NEWSLETTER, flowed: bool = False, delsp: bool = False,
 ) -> Cleaned:
     """Clean one message, given its decoded HTML and plain text parts.
+    ``flowed`` and ``delsp`` are the plain part's, and only a letter's is read
+    by them.
 
     ``list_post`` is the ``List-Post`` header, which some publishers point at
     the mail's own page. HTML that cannot be read, or is empty once cleaned,
@@ -111,7 +114,12 @@ def clean_mail(
     if not was_read and not plain.strip() and not profile.web_post:
         words = drop_raw_text_elements(drop_comments(html), keep_unclosed=True)
         plain = (html_to_text(words) or "")[:MAX_INPUT_CHARS]
-    if not body:
+    if not body and profile.fold_quotes:
+        body, quoted = plain_as_html(
+            plain, flowed=flowed, delsp=delsp, subject=subject,
+            clean_url=lambda url: _clean_url(url, profile, address),
+        )
+    elif not body:
         body = _plain_as_html(plain, address)
     return Cleaned(
         html=body or None,

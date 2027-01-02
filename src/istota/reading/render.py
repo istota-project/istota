@@ -31,8 +31,8 @@ logger = logging.getLogger("istota.reading")
 class Body:
     html: str | None
     plain: str | None
-    #: ``Content-Type: text/plain; format=flowed``, and its ``delsp=yes``. Not
-    #: read yet: such a part is shown with the line breaks it was sent with.
+    #: ``Content-Type: text/plain; format=flowed``, and its ``delsp=yes``. Only
+    #: a letter's plain part is read by them.
     plain_flowed: bool = False
     plain_delsp: bool = False
 
@@ -112,12 +112,13 @@ def _clean(body: Body, options: Options) -> Cleaned | None:
         return clean_mail(
             body.html, body.plain, own_address=options.own_address,
             subject=options.subject, list_post=options.list_post,
-            profile=options.profile,
+            profile=options.profile, flowed=body.plain_flowed, delsp=body.plain_delsp,
         )
     except Exception as e:  # noqa: BLE001 — as in `render`
         _log_failure(e)
     plain = clean_mail(
-        None, body.plain, own_address=options.own_address, profile=options.profile,
+        None, body.plain, own_address=options.own_address, subject=options.subject,
+        profile=options.profile, flowed=body.plain_flowed, delsp=body.plain_delsp,
     )
     return replace(plain, was_read=not body.html)
 

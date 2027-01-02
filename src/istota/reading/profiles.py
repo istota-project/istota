@@ -23,7 +23,8 @@ class Profile:
     scrub_address: bool
     #: Redirects unwrapped, ``utm_`` and the like dropped.
     strip_tracking: bool
-    #: The quoted history at the end goes to ``Reading.quoted_html``.
+    #: The quoted history at the end goes to ``Reading.quoted_html``, and a
+    #: plain part is read for its quotes and links (``plain.py``).
     fold_quotes: bool
     media: frozenset[str]
     #: A picture with any side of 32 px or less. Otherwise only one of 3 by 3.
