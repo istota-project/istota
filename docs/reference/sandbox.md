@@ -441,6 +441,15 @@ An address that the user or a page gave counts as no data sent. One that the mod
 
 The first three are not opened for a destination that the user named in an earlier task, or that an admin marked as expected for this user. The first is also not opened for a site that is [allowed](#allowed-and-blocked-sites) for the task, or that the owner approved for a job with full access. An earlier contact alone does not make it known. Something public is never known, and neither is a recipient that is not named: each time nobody asked for it, a finding is opened or added to. Skill commands never open the first, since their data is not counted. What happens again is added to a finding that is open or marked as a problem. One that was marked as a problem is then open again, and keeps who marked it and why.
 
+**An answer to a stranger is not "Mail nobody asked for"**, on an account that [answers people it does not know](messaging/email.md#answering-people-the-user-does-not-know). It is mail to the From address of the mail that the task answers, also where a person had a [filed or passed-on mail](messaging/email.md#answering-people-the-user-does-not-know) answered by its number. These still open the finding:
+
+- mail to anyone else, such as the people the sender put in Cc, or a different Reply-To address
+- mail to the same person from a task that does not answer their mail
+- an answer on a thread that the account itself started, since a sender there need not be proved
+- an answer to a mail that waited for approval, unless the sender is on the trusted list by then
+
+Something shared with that person is still "Shared without being asked". The answer is in the record like any other mail, with "What it read" as who named the address.
+
 Each admin gets a [notification](notifications.md#sources) for a new finding, and for a problem that happened again, when the task ends. It names the user and not the destination. One run of a task gives an admin five at most. [`[traffic] notify`](configuration/scheduler.md#traffic) turns them off.
 
 **The tasks that a finding lists are kept for its review**, the newest 20, whole and with their steps. A finished task is otherwise deleted after `task_retention_days`. One that is listed by a finding that is open or marked as a problem stays until `traffic_retention_days` after it ended, 90 by default. Once no such finding lists it, because the last one was marked as expected, it goes at the next clean-up. Deleting the chat deletes its tasks as always. Deleting a message does not: the task and its transcript stay, since a finding is no use without what it is about. A task that is kept longer than usual is not read back into later conversations.
@@ -475,6 +484,7 @@ Admins see it as [Model review](web-interface.md#the-model-review) under Admin >
 - A short secret in an address can stay below the limits. The checks below count it, and open a finding only for an address that was refused.
 - An instruction can come through an earlier turn, a file or memory. The finding then shows no outside content that the task had read. It is still opened, because only who named the destination decides.
 - A leak to a site that the user already uses looks like ordinary use, also when it goes to somebody else's account there. Only a request through the broker shows that the key is not the user's.
+- An account that answers strangers can be talked into telling the sender something in the answer. That opens no finding. [What it can reach on such mail](messaging/email.md#what-somebody-elses-mail-can-reach) is little.
 - A transcript can be missing, as above. On the native brain, a result over 32,768 characters has no middle in it.
 - The review sees hosts, counts and requests, and no contents. It can miss a leak, and it can suspect ordinary use.
 

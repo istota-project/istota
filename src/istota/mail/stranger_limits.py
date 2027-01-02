@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from dataclasses import dataclass
+from email.utils import parseaddr
 from typing import TYPE_CHECKING
 
 from istota import db
@@ -178,6 +179,31 @@ def later_mail_stop(
              else sched.email_stranger_sender_daily_limit)
     if _sender_over(conn, user_id, sender, limit):
         return Stop(PASSED_ON, "sender_daily")
+    return None
+
+
+def answered_writer(conn: sqlite3.Connection, task: db.Task) -> str | None:
+    """Who wrote the stranger's mail that ``task`` answers, or None when it answers none.
+
+    The From address on the mail's own row, never Reply-To or the text. The row has to
+    say that the account answered a stranger, or that a person had the mail answered: the
+    poll also lets an unproved sender through on a thread the account started, and a
+    forged From could name anybody there. A `!retry` copy and a keeper's answer have no
+    row and take the original's. A subtask has neither, and answers nobody.
+    """
+    from istota.transport.email.threads import retried_tasks
+
+    if task.source_type != "email":
+        return None
+    for task_id in retried_tasks(conn, task.id):
+        row = conn.execute(
+            "SELECT sender_email, stranger_run, released_by FROM processed_emails "
+            "WHERE task_id = ? ORDER BY id LIMIT 1", (task_id,),
+        ).fetchone()
+        if row is not None:
+            if row["stranger_run"] is None and row["released_by"] is None:
+                return None
+            return parseaddr(row["sender_email"] or "")[1].strip().lower() or None
     return None
 
 

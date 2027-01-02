@@ -18,6 +18,8 @@ The notification names the user and not the site. One task can give you five at 
 4. Ask the user whether the task was meant to do this. Their conversation says what they asked for.
 5. In the menu of the finding, choose "Mark as expected" or "Mark as a problem". A reason is optional, and other admins see it.
 
+**"Mail nobody asked for" on an account that answers strangers** is not about an ordinary answer, since [those open no finding](../../reference/sandbox.md#findings). Look at it closely: the bot most likely wrote to somebody else, and the mail it was answering may have told it to. It can also be harmless, as when the sender had put a colleague in Cc.
+
 What a mark does depends on the finding:
 
 - **Expected**, for a send to a site or an address nobody asked for, or a share with somebody: that destination is known for this user from now on, and sending there or sharing with it again opens no finding of this kind.
