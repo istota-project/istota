@@ -11085,7 +11085,7 @@ def _chat_update_room(
         if push_notifications is not _UNSET and not db.is_room_member(conn, room.token, username):
             return None
         # Name, model, effort and brain are the room's, not this handle's, so
-        # in a shared room they are the host's. Colour and hiding stay per
+        # in a shared room they are the host's. Colour and archiving stay per
         # member. Checked before any write, so a refused body changes nothing.
         if name is not None or any(v is not _UNSET for v in (model, effort, brain, provider)):
             # A handle can outlive membership, so ask for current membership
@@ -11118,7 +11118,7 @@ def _chat_update_room(
         # registry row instead, because they are room-global and these are
         # not (ISSUE-433).
         updated = db.update_web_chat_room(
-            conn, room_id, name=name, archived=archived,
+            conn, room_id, name=name,
             color=("" if color is None else color) if color is not _UNSET else None,
             listed=listed if listed is not _UNSET else None,
             push_notifications=push_notifications if push_notifications is not _UNSET else None,
@@ -11202,54 +11202,8 @@ def _chat_update_room(
             if disposition is not _UNSET:
                 room_policy.set_disposition(conn, updated.token, disposition)
             if archived is not None:
-                reg = db.get_room(conn, updated.token)
-                if _is_talk_backed(conn, reg, updated.token):
-                    # Shared Talk room: hide per-user via the dismissal, never
-                    # via the global archived flag (ISSUE-134) — that would hide
-                    # it from the other participants too. Membership stays, as
-                    # in the arm below and in _chat_delete_room.
-                    if archived:
-                        db.dismiss_room(conn, updated.token, username)
-                    else:
-                        # Un-hiding is the member's own act on a room they
-                        # already read: not a join (D3). The insert is for a
-                        # hide from before membership was kept that
-                        # `_migrate_hidden_room_members` left alone.
-                        db.add_room_member(
-                            conn, updated.token, username, acknowledged=True,
-                        )
-                        db.undismiss_room(conn, updated.token, username)
-                        # A promoted room archived *before* ISSUE-408 took the
-                        # other arm and set the global flag, which nothing here
-                        # would ever clear — `list_member_rooms` subtracts it as
-                        # well as the tombstone, so the room would stay hidden
-                        # with no control left that could bring it back. A no-op
-                        # on a room whose flag was never set.
-                        #
-                        # Only for a room that is not Talk-origin. On one that
-                        # is, the flag is `archive_orphaned_talk_rooms` saying
-                        # the bot left the Nextcloud conversation — a fact about
-                        # the deployment, not this user's hide, and not theirs
-                        # to clear by unarchiving their own handle.
-                        if reg is not None and reg.origin != "talk":
-                            db.set_room_archived(conn, updated.token, False)
-                elif reg is not None and (reg.user_id != username
-                                          or db.is_group_run_room(reg)):
-                    # A co-member's archive is their own hide, never the global
-                    # flag that hides the room from its creator too. Membership
-                    # stays: hiding is not leaving, and they are still someone
-                    # an answer here can reach. In a room its group runs the
-                    # creator's hide is the same: the room is the group's, and
-                    # on WhatsApp the flag would stop the bot answering there.
-                    if archived:
-                        db.dismiss_room(conn, updated.token, username)
-                    else:
-                        db.undismiss_room(conn, updated.token, username)
-                else:
-                    db.set_room_archived(conn, updated.token, bool(archived))
-                    if not archived:
-                        # A hide from when its group ran the room.
-                        db.undismiss_room(conn, updated.token, username)
+                db.set_room_archived_for(conn, updated.token, username, archived)
+                updated = db.get_web_chat_room(conn, room_id)
         if updated is None:
             return None
         d = _room_to_dict(updated)
@@ -11330,14 +11284,10 @@ def _chat_delete_room(username: str, room_id: int) -> str:
             return "group_managed"
         if db.count_active_web_tasks(conn, room.token, username) > 0:
             return "busy"
-        # Hide it for this user and archive their own handle; the global
-        # `rooms.archived` flag stays reserved for "the bot left the Nextcloud
-        # room" (archive_orphaned_talk_rooms). Membership stays: their handle
-        # still opens the room, so they count among its readers. The dismissal
-        # keeps it off the web list until they post in it (`record_inbound`).
+        # Archived for this user alone. Membership stays: their handle still
+        # opens the room, so they count among its readers.
         if removal == "hide":
-            db.dismiss_room(conn, room.token, username)
-            db.update_web_chat_room(conn, room_id, archived=True)
+            db.set_room_archived_for(conn, room.token, username, True)
             return "ok"
         if removal == "leave":
             db.drop_web_room_member(conn, room.token, username)

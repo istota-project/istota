@@ -154,6 +154,80 @@ class TestAHiddenMemberIsStillAReader:
 
 
 # ---------------------------------------------------------------------------
+# Archiving, for every kind of room
+# ---------------------------------------------------------------------------
+
+
+def _group_run(conn):
+    """A WhatsApp room of alice and bob, handed over to their group."""
+    db.create_group(conn, "team", kind="team", display_name="Team", created_by="operator")
+    for user in ("alice", "bob"):
+        db.add_group_member(conn, "team", user, added_by="operator")
+    token = db.register_bound_room(
+        conn, "alice", origin="whatsapp", name="Team chat",
+        surface="whatsapp", surface_ref="12036304@g.us").token
+    db.add_room_member(conn, token, "bob", acknowledged=True)
+    db.set_room_group(conn, token, "team")
+    conn.execute("UPDATE rooms SET run_by_group = group_id WHERE token = ?", (token,))
+    return token
+
+
+#: kind -> (who archives, who else is in the room, does DELETE hide it)
+KINDS = {
+    "private": ("alice", None, False),
+    "shared, its creator": ("alice", "bob", False),
+    "shared, a member": ("bob", "alice", False),
+    "promoted": ("alice", "bob", True),
+    "group-run": ("alice", "bob", True),
+}
+
+
+@pytest.mark.parametrize(("kind", "how"), [
+    *((kind, "archive") for kind in KINDS),
+    *((kind, "delete") for kind, (_, _, hides) in KINDS.items() if hides),
+])
+async def test_archiving_is_for_the_one_who_archives(client, db_path, config, kind, how):  # noqa: F811
+    who, other, _ = KINDS[kind]
+    if kind == "promoted":
+        token = _promoted(db_path, config).token
+    elif kind == "group-run":
+        with db.get_db(db_path) as conn:
+            token = _group_run(conn)
+    elif kind == "private":
+        with db.get_db(db_path) as conn:
+            token = db.create_web_chat_room(conn, "alice", "Mine").token
+    else:
+        token = _shared_room(db_path).token
+    me = await _login(client, who)
+    mine = (await _listed(client, me, token))["id"]
+    await _hide(client, me, mine, how)
+
+    with db.get_db(db_path) as conn:
+        # The flag that takes the room from everybody stays clear.
+        assert not db.get_room(conn, token).archived
+        assert db.is_room_dismissed(conn, token, who)
+        assert db.get_web_chat_room(conn, mine).archived
+        assert db.is_room_member(conn, token, who)
+    assert token not in await _tokens(client, me)
+    if other is not None:
+        theirs = await _login(client, other)
+        assert (await _listed(client, theirs, token))["archived"] is False
+        with db.get_db(db_path) as conn:
+            assert not db.is_room_dismissed(conn, token, other)
+
+
+async def test_the_answer_to_an_archive_carries_the_new_state(client, db_path, config):  # noqa: F811
+    room = _shared_room(db_path)
+    alice = await _login(client, "alice")
+    mine = (await _listed(client, alice, room.token))["id"]
+    for archived in (True, False):
+        resp = await client.patch(f"{API}/{mine}", json={"archived": archived},
+                                  cookies=alice, headers=ORIGIN)
+        assert resp.json()["archived"] is archived
+    assert room.token in await _tokens(client, alice)
+
+
+# ---------------------------------------------------------------------------
 # The migration
 # ---------------------------------------------------------------------------
 
@@ -409,3 +483,108 @@ def test_the_restore_lands_on_the_first_boot_of_an_upgrade(tmp_path, caplog, tag
         assert is_current_member(conn, "web-room", "alice")
         assert db.is_room_dismissed(conn, "web-room", "bob")
         assert not db.is_room_member(conn, "grp", "bob")
+
+
+# ---------------------------------------------------------------------------
+# The migration to one archive per person
+# ---------------------------------------------------------------------------
+
+
+def _archive_rows(path):
+    with db.get_db(path) as conn:
+        return (
+            {r["token"]: r["archived"] for r in conn.execute("SELECT token, archived FROM rooms")},
+            {(r["room_token"], r["user_id"], r["dismissed_at"]) for r in conn.execute(
+                "SELECT room_token, user_id, dismissed_at FROM room_dismissals")},
+            {(r["token"], r["user_id"]): r["archived"] for r in conn.execute(
+                "SELECT token, user_id, archived FROM web_chat_rooms")},
+        )
+
+
+@pytest.mark.parametrize("tag", [upgrade.read_floor(upgrade.FLOOR_FILE), "v0.59.0"])
+def test_an_upgrade_turns_global_archives_into_the_creators_own(tmp_path, caplog, tag):
+    schema = _schema_at(tag)
+    if schema is None:
+        pytest.skip(f"{tag} does not resolve in this clone")
+    path = tmp_path / "istota.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(schema)
+    # token: origin, binding, rooms.archived, members
+    rooms = {
+        "web-shared": ("web", None, 1, ("alice", "bob")),
+        "web-promoted": ("web", "talk", 1, ("alice",)),
+        "web-left": ("web", None, 1, ("bob",)),
+        "web-on-whatsapp": ("web", "whatsapp", 1, ("alice",)),
+        "wa-group": ("whatsapp", "whatsapp", 1, ("alice", "bob")),
+        "orphaned-talk": ("talk", "talk", 1, ("alice",)),
+        "live": ("web", None, 0, ("alice", "bob")),
+    }
+    # (token, user): the handle's own flag before the upgrade
+    handles = {
+        ("web-shared", "alice"): 1, ("web-shared", "bob"): 0,
+        ("live", "alice"): 1,  # stale: nothing says alice hid it
+        ("live", "bob"): 0,    # stale: bob did hide it
+    }
+    conn.execute("CREATE TABLE IF NOT EXISTS _migration_state (name TEXT PRIMARY KEY, "
+                 "applied_at TEXT NOT NULL DEFAULT (datetime('now')))")
+    conn.execute("INSERT INTO _migration_state (name) VALUES ('room_members_v1')")
+    for token, (origin, surface, archived, members) in rooms.items():
+        conn.execute("INSERT INTO rooms (token, user_id, name, origin, archived) "
+                     "VALUES (?, 'alice', 'Plans', ?, ?)", (token, origin, archived))
+        if surface:
+            conn.execute("INSERT INTO room_bindings (room_token, surface, surface_ref) "
+                         "VALUES (?, ?, ?)", (token, surface, f"ref-{token}"))
+        for user in members:
+            conn.execute("INSERT INTO room_members (room_token, user_id) VALUES (?, ?)",
+                         (token, user))
+    for (token, user), archived in handles.items():
+        conn.execute("INSERT INTO web_chat_rooms (user_id, token, name, archived) "
+                     "VALUES (?, ?, 'Plans', ?)", (user, token, archived))
+    conn.execute("INSERT INTO room_dismissals (room_token, user_id, dismissed_at) "
+                 "VALUES ('live', 'bob', '2026-01-02 03:04:05')")
+    conn.commit()
+    conn.close()
+
+    db.init_db(path)
+
+    registry, dismissals, flags = first = _archive_rows(path)
+    assert registry == {
+        "web-shared": 0, "web-promoted": 0, "web-left": 0, "live": 0,
+        # A dead room stays dead: the bot is not on its surface.
+        "web-on-whatsapp": 1, "wa-group": 1, "orphaned-talk": 1,
+    }
+    assert {(token, user) for token, user, _ in dismissals} == {
+        ("web-shared", "alice"), ("web-promoted", "alice"), ("live", "bob"),
+    }
+    assert ("live", "bob", "2026-01-02 03:04:05") in dismissals
+    assert flags == {
+        ("web-shared", "alice"): 1, ("web-shared", "bob"): 0,
+        ("live", "alice"): 0, ("live", "bob"): 1,
+    }
+    with db.get_db(path) as conn:
+        assert "web-shared" in {r.token for r in db.list_member_rooms(conn, "bob")}
+        assert conn.execute("SELECT 1 FROM _migration_state "
+                            "WHERE name = 'archived_rooms_per_user_v1'").fetchone()
+        # Again from the start, as after a run that failed before the marker.
+        conn.execute("DELETE FROM _migration_state WHERE name = 'archived_rooms_per_user_v1'")
+    db.init_db(path)
+    assert _archive_rows(path) == first
+    assert "archived rooms per person migration failed" not in caplog.text
+
+
+def test_a_failed_archive_migration_runs_again(db_path, caplog):  # noqa: F811
+    room = _shared_room(db_path)
+    with db.get_db(db_path) as conn:
+        db.set_room_archived(conn, room.token, True)
+        conn.execute("DELETE FROM _migration_state WHERE name = 'archived_rooms_per_user_v1'")
+        conn.execute("ALTER TABLE room_dismissals RENAME TO gone")
+        db._migrate_archived_rooms_per_user(conn)
+        assert "archived rooms per person migration failed" in caplog.text
+        assert db.get_room(conn, room.token).archived
+        conn.execute("ALTER TABLE gone RENAME TO room_dismissals")
+        db._migrate_archived_rooms_per_user(conn)
+        assert not db.get_room(conn, room.token).archived
+        # Once it has succeeded the flag means a dead room and is left alone.
+        db.set_room_archived(conn, room.token, True)
+        db._migrate_archived_rooms_per_user(conn)
+        assert db.get_room(conn, room.token).archived

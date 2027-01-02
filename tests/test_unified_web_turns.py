@@ -131,17 +131,6 @@ class TestDisplayLoaderCrossSurface:
         with db.get_db(db_path) as conn:
             assert db.get_room(conn, room.token).name == "New Name"
 
-    def test_archive_propagates_to_registry(self, db_path):
-        from istota.webui import app as web_app
-        web_app._config = Config()
-        web_app._config.db_path = db_path
-        with db.get_db(db_path) as conn:
-            room = db.create_web_chat_room(conn, "u", "Chat")
-        web_app._chat_update_room("u", room.id, name=None, archived=True)
-        with db.get_db(db_path) as conn:
-            assert db.get_room(conn, room.token).archived is True
-            assert [r.token for r in db.list_rooms(conn, "u")] == []  # hidden
-
     def test_inflight_talk_task_surfaces_as_active(self, db_path):
         # Stage 7 substrate: a running Talk-originated task in the room shows up
         # as an active_task so the open web client can stream its progress live.

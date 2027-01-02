@@ -468,6 +468,80 @@ class TestMembershipBackfillMigration:
             assert db.list_room_members(conn, "web-carol-1") == ["carol"]
 
 
+class TestSetRoomArchivedFor:
+    """The one writer of a person's archive: the tombstone and the handle flag."""
+
+    @staticmethod
+    def _room(conn):
+        room = db.create_web_chat_room(conn, "alice", "plans")
+        db.add_web_room_member(conn, room.token, "bob")
+        db.ensure_web_chat_handle(conn, "bob", room.token, "plans")
+        return room.token
+
+    @staticmethod
+    def _flags(conn):
+        return {(r["user_id"], r["token"]): bool(r["archived"]) for r in conn.execute(
+            "SELECT user_id, token, archived FROM web_chat_rooms")}
+
+    def test_it_writes_both_places_for_one_person(self, db_path):
+        with db.get_db(db_path) as conn:
+            token = self._room(conn)
+            for archived in (True, False):
+                assert db.set_room_archived_for(conn, token, "alice", archived) is True
+                assert db.is_room_dismissed(conn, token, "alice") is archived
+                assert not db.is_room_dismissed(conn, token, "bob")
+                assert self._flags(conn) == {("alice", token): archived, ("bob", token): False}
+
+    def test_a_retired_token_names_the_same_room(self, db_path):
+        with db.get_db(db_path) as conn:
+            token = self._room(conn)
+            conn.execute("INSERT INTO room_token_migration (old_token, new_token, migrated_at) "
+                         "VALUES ('old-name', ?, '2026-01-01')", (token,))
+            # A handle the relocation did not rename.
+            conn.execute("UPDATE web_chat_rooms SET token = 'old-name' WHERE user_id = 'alice'")
+            assert db.set_room_archived_for(conn, "old-name", "alice", True)
+            assert db.is_room_dismissed(conn, token, "alice")
+            assert self._flags(conn)[("alice", "old-name")]
+
+    def test_archiving_twice_keeps_the_first_date(self, db_path):
+        with db.get_db(db_path) as conn:
+            token = self._room(conn)
+            db.set_room_archived_for(conn, token, "alice", True)
+            conn.execute("UPDATE room_dismissals SET dismissed_at = '2026-01-02 03:04:05'")
+            assert db.set_room_archived_for(conn, token, "alice", True) is False
+            assert conn.execute(
+                "SELECT dismissed_at FROM room_dismissals").fetchone()[0] == "2026-01-02 03:04:05"
+
+    def test_only_a_real_unarchive_reads_the_room(self, db_path):
+        with db.get_db(db_path) as conn:
+            token = self._room(conn)
+
+            def say():
+                return db.add_message(conn, token, role="assistant", body="x", origin_surface="web")
+
+            first = say()
+            db.set_room_read_state(conn, token, "web", first, "alice")
+            db.set_room_read_state(conn, token, "web", first, "bob")
+            say()
+            assert db.set_room_archived_for(conn, token, "alice", False) is False
+            assert db.count_unread_messages(conn, token, "web", "alice") == 1
+
+            db.set_room_archived_for(conn, token, "alice", True)
+            newest = say()
+            assert db.get_room_read_state(conn, token, "web", "alice") == first
+            db.set_room_archived_for(conn, token, "alice", False)
+            assert db.get_room_read_state(conn, token, "web", "alice") == newest
+            assert db.get_room_read_state(conn, token, "web", "bob") == first
+
+    def test_a_handle_made_later_agrees_with_the_archive(self, db_path):
+        with db.get_db(db_path) as conn:
+            token = db.register_room(conn, None, "alice", origin="talk", name="plans").token
+            db.add_room_member(conn, token, "bob")
+            db.set_room_archived_for(conn, token, "alice", True)
+            assert db.ensure_web_chat_handle(conn, "alice", token, "plans").archived is True
+            assert db.ensure_web_chat_handle(conn, "bob", token, "plans").archived is False
+
+
 class TestLegacySchemaMigration:
     """The risky half: existing prod DBs carry the legacy single-owner shape
     (web_chat_rooms UNIQUE(token), read_state PK without user_id). These exercise

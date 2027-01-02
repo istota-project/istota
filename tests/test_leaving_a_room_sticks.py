@@ -502,30 +502,6 @@ class TestHidingAPromotedRoom:
             assert db.is_room_member(conn, token, "alice")
         assert token in {r["token"] for r in web_app._chat_list_rooms("alice")}
 
-    def test_unarchiving_clears_a_global_flag_set_before_the_fix(
-        self, web_config, db_path
-    ):
-        """A promoted room archived by the old code path took the other arm and
-        set `rooms.archived`. The tombstone arm never clears that, and
-        `list_member_rooms` subtracts it too — so without this the room stays
-        hidden with no control left that could bring it back."""
-        from istota.webui import app as web_app
-
-        with db.get_db(db_path) as conn:
-            token = _promoted_room(conn)
-        rid = next(
-            r["id"] for r in web_app._chat_list_rooms("alice") if r["token"] == token
-        )
-        with db.get_db(db_path) as conn:
-            db.set_room_archived(conn, token, True)  # the pre-fix state
-        assert token not in {r["token"] for r in web_app._chat_list_rooms("alice")}
-
-        web_app._chat_update_room("alice", rid, name=None, archived=False)
-
-        with db.get_db(db_path) as conn:
-            assert db.get_room(conn, token).archived is False
-        assert token in {r["token"] for r in web_app._chat_list_rooms("alice")}
-
     def test_unarchiving_a_talk_origin_room_leaves_the_global_flag_alone(
         self, web_config, db_path
     ):

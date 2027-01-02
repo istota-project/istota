@@ -1709,6 +1709,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_egress_retire_subjects(conn)
     _migrate_departed_room_members(conn)
     _migrate_hidden_room_members(conn)
+    _migrate_archived_rooms_per_user(conn)
     _migrate_assignment_home_room(conn)
     _migrate_task_completed_at(conn)
     # And then the inbox's one-shot seed, which needs that table to exist. It
@@ -4891,11 +4892,13 @@ def ensure_web_chat_handle(
     existing registry room ``token`` (used as the frontend's integer room id when
     the room originated on another surface, e.g. a Talk room surfaced in web).
     Idempotent on (user_id, token) — a shared Talk room has one handle per
-    participant (ISSUE-134). Returns the requesting user's handle."""
+    participant (ISSUE-134). A new handle takes its `archived` from the user's
+    dismissal. Returns the requesting user's handle."""
     conn.execute(
-        "INSERT OR IGNORE INTO web_chat_rooms (user_id, token, name) "
-        "VALUES (?, ?, ?)",
-        (user_id, token, name.strip() or "room"),
+        "INSERT OR IGNORE INTO web_chat_rooms (user_id, token, name, archived) "
+        "VALUES (?, ?, ?, ?)",
+        (user_id, token, name.strip() or "room",
+         int(is_room_dismissed(conn, token, user_id))),
     )
     row = conn.execute(
         "SELECT * FROM web_chat_rooms WHERE user_id = ? AND token = ?",
@@ -6137,10 +6140,10 @@ def shares_room_with(conn: sqlite3.Connection, user_a: str, user_b: str) -> bool
 
 
 def dismiss_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> None:
-    """Tombstone a room as hidden for `user_id` (the web hide action). They stay
-    a member, and so one of the room's readers; `list_member_rooms` excludes a
-    dismissed room whatever the membership. Cleared by
-    `undismiss_room` (the user's own next inbound)."""
+    """Tombstone a room as archived for `user_id`. They stay a member, and so
+    one of the room's readers; `list_member_rooms` excludes a dismissed room
+    whatever the membership. Cleared by `undismiss_room`. The web routes go
+    through `set_room_archived_for`, which keeps the handle in step."""
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     conn.execute(
         "INSERT OR IGNORE INTO room_dismissals (room_token, user_id) VALUES (?, ?)",
@@ -6165,6 +6168,39 @@ def is_room_dismissed(conn: sqlite3.Connection, room_token: str, user_id: str) -
         (room_token, user_id),
     ).fetchone()
     return row is not None
+
+
+def set_room_archived_for(
+    conn: sqlite3.Connection, room_token: str, user_id: str, archived: bool,
+) -> bool:
+    """Archive or unarchive a room for one person. True if it changed.
+
+    The dismissal is the fact and `web_chat_rooms.archived` the copy of it on
+    the person's handle. Nobody else's view of the room changes, and neither
+    does `rooms.archived`, which says the room is dead on its surface
+    (`set_room_archived`).
+
+    Unarchiving moves their web read cursor to the newest message, or all that
+    was said meanwhile would arrive as unread at once.
+    """
+    room_token = _canonical_room_token(conn, room_token, cross_surface=False)
+    changed = is_room_dismissed(conn, room_token, user_id) != archived
+    if archived:
+        dismiss_room(conn, room_token, user_id)
+    else:
+        undismiss_room(conn, room_token, user_id)
+    refs = _room_ref_tokens(conn, room_token, include_surface_refs=False)
+    placeholders = ", ".join("?" for _ in refs)
+    conn.execute(
+        "UPDATE web_chat_rooms SET archived = ?, updated_at = datetime('now') "
+        f"WHERE user_id = ? AND archived != ? AND token IN ({placeholders})",
+        (int(archived), user_id, int(archived), *refs),
+    )
+    if changed and not archived:
+        advance_room_read_state(
+            conn, room_token, "web", room_max_message_id(conn, room_token), user_id,
+        )
+    return changed
 
 
 def list_room_members(conn: sqlite3.Connection, room_token: str) -> list[str]:
@@ -7161,6 +7197,9 @@ def list_rooms(
 
 
 def set_room_archived(conn: sqlite3.Connection, token: str, archived: bool) -> None:
+    """Mark a room dead on its surface, or alive again, for everybody in it: the
+    bot left the conversation, or a WhatsApp group lost its host. A person's own
+    archive is `set_room_archived_for`."""
     cur = conn.execute(
         "UPDATE rooms SET archived = ? WHERE token = ? AND archived != ?",
         (1 if archived else 0, token, 1 if archived else 0),
@@ -10622,6 +10661,63 @@ def _migrate_hidden_room_members(conn: sqlite3.Connection) -> None:
 
     conn.execute(
         "INSERT OR IGNORE INTO _migration_state (name) VALUES ('hidden_room_members_v1')"
+    )
+
+
+def _migrate_archived_rooms_per_user(conn: sqlite3.Connection) -> None:
+    """Turn a creator's archive of a web room into their own, and nobody else's.
+
+    Archiving a web room one had made used to set `rooms.archived`, which took
+    it from every member. That flag means the room is dead on its surface, and
+    nothing else set it on a web room outside WhatsApp, so there it becomes the
+    creator's dismissal and is cleared. Then each handle's `archived` is set
+    from its person's dismissal, since the two were not written together.
+
+    After `_migrate_hidden_room_members`, which reads dismissals. Once, under
+    `archived_rooms_per_user_v1`; both halves can be repeated after a failure.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = 'archived_rooms_per_user_v1'"
+        ).fetchone():
+            return
+    except sqlite3.OperationalError:
+        return
+
+    try:
+        rooms = conn.execute(
+            "SELECT r.token, r.user_id FROM rooms r "
+            "WHERE r.origin = 'web' AND r.archived = 1 "
+            "AND NOT EXISTS (SELECT 1 FROM room_bindings b "
+            "  WHERE b.room_token = r.token AND b.surface = 'whatsapp')"
+        ).fetchall()
+        for room in rooms:
+            if _on_room_roster(conn, room["token"], room["user_id"]):
+                dismiss_room(conn, room["token"], room["user_id"])
+            set_room_archived(conn, room["token"], False)
+
+        handles = 0
+        for handle in conn.execute(
+            "SELECT id, user_id, token, archived FROM web_chat_rooms"
+        ).fetchall():
+            archived = is_room_dismissed(conn, handle["token"], handle["user_id"])
+            if bool(handle["archived"]) != archived:
+                conn.execute(
+                    "UPDATE web_chat_rooms SET archived = ? WHERE id = ?",
+                    (int(archived), handle["id"]),
+                )
+                handles += 1
+    except sqlite3.OperationalError as e:
+        logger.warning("archived rooms per person migration failed, will retry: %s", e)
+        return
+
+    if rooms or handles:
+        logger.warning(
+            "archived rooms are now per person: %d room(s) archived for their creator "
+            "alone, %d web handle(s) corrected", len(rooms), handles,
+        )
+    conn.execute(
+        "INSERT OR IGNORE INTO _migration_state (name) VALUES ('archived_rooms_per_user_v1')"
     )
 
 
