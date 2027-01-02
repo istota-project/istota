@@ -2066,13 +2066,18 @@ def two(web):
 class TestSourcesPage:
     def test_an_empty_page(self, web):
         assert web.page() == {
-            "access": "ok", "aliases": "catchall_off", "mail_accounts": [],
+            "access": "ok", "aliases": "catchall_off", "folders": "ok", "mail_accounts": [],
             "categories": [
                 {"slug": "newsletters", "title": "newsletters"},
                 {"slug": "work", "title": "Work mail"},
             ],
             "sources": [],
         }
+
+    def test_mail_accounts_turned_off_are_told_from_none_connected(self, web):
+        web.install.config.mail_accounts.enabled = False
+        page = web.page()
+        assert (page["folders"], page["mail_accounts"]) == ("mail_accounts_disabled", [])
 
     def test_a_source_with_its_mail_feeds(self, web, two):
         source_id, ledger, harbour = two

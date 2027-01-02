@@ -1006,9 +1006,9 @@ async def api_sources(
     ctx: FeedsContext = Depends(get_user_context), config=Depends(request_config),
 ):
     """The sources with their mail feeds, the saved categories, and what can be
-    added: ``access`` for a label, ``aliases`` for an address, ``mail_accounts``
-    for a folder. All by what is on record, since this is a page load: neither
-    Google nor a mail server is asked."""
+    added: ``access`` for a label, ``aliases`` for an address, ``folders`` and
+    ``mail_accounts`` for a folder. All by what is on record, since this is a page
+    load: neither Google nor a mail server is asked."""
 
     def _read() -> dict:
         refused = gmail_access.access_refusal(config, ctx.user_id)
@@ -1023,6 +1023,8 @@ async def api_sources(
         return {
             "access": refused or "ok",
             "aliases": "ok" if aliases.catchall_on(config) else "catchall_off",
+            # Apart from the list, which is empty too for a user with no account.
+            "folders": "ok" if config.mail_accounts.enabled else "mail_accounts_disabled",
             "mail_accounts": _account_choices(config, linked),
             "categories": [{"slug": c.slug, "title": c.title} for c in categories],
             "sources": found,
