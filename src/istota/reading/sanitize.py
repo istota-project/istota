@@ -43,6 +43,13 @@ ALLOWED_ATTRS = {
     "time": ["datetime"],
     "th": ["scope"],
 }
+# Which way the text runs. On blocks only, and only as `_DIRECTIONS`.
+for _tag in (
+    "blockquote", "caption", "dd", "details", "div", "dl", "dt", "figcaption",
+    "figure", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ol", "p", "pre",
+    "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+):
+    ALLOWED_ATTRS.setdefault(_tag, []).append("dir")
 
 # Allowed in every URL attribute. `data:` is here for the media tags only;
 # `_filter_attribute` keeps it off a link.
@@ -50,6 +57,7 @@ ALLOWED_PROTOCOLS = ["http", "https", "mailto", "data"]
 
 # Set by being there, whatever their value.
 _BOOLEAN_ATTRS = frozenset({"controls", "playsinline", "loop", "muted"})
+_DIRECTIONS = frozenset({"rtl", "ltr", "auto"})
 
 LINK_PROTOCOLS = frozenset({"http", "https", "mailto"})
 MEDIA_PROTOCOLS = frozenset(ALLOWED_PROTOCOLS)
@@ -123,6 +131,9 @@ def _filter_attribute(tag: str, name: str, value: str) -> str | None:
         return value if _scheme_allowed(value, MEDIA_PROTOCOLS) else None
     if name in _BOOLEAN_ATTRS:
         return ""
+    if name == "dir":
+        direction = value.strip().lower()
+        return direction if direction in _DIRECTIONS else None
     return value
 
 
@@ -134,7 +145,7 @@ def sanitize_html(html: str | None) -> str | None:
     if not html:
         return None
     if not _HAS_NH3:
-        return _text_only(html)
+        return text_only(html)
     if len(html) > _CACHED_BODY_MAX_CHARS:
         return _clean(html)
     return _clean_cached(html)
@@ -152,6 +163,8 @@ def _clean_cached(html: str) -> str:
 
 
 def _clean(html: str) -> str:
+    if _is_tangled(html):
+        return text_only(html) or ""
     cleaned = clean_html(
         html,
         tags=ALLOWED_TAGS,
@@ -160,6 +173,46 @@ def _clean(html: str) -> str:
         attribute_filter=_filter_attribute,
     )
     return _drop_leading_blanks(_ensure_video_controls(cleaned))
+
+
+# nh3 looks through all that is open for an end tag, and opens an inline element
+# nobody closed again in every block that follows, so a few kilobytes can take it
+# minutes or gigabytes. No post comes near these; one that does is its words.
+_MAX_NESTING = 1000
+_MAX_REOPENED = 2_000_000
+_TAG_RE = re.compile(r"<(/?)([A-Za-z][^\t\n\f\r />]*)")
+_REOPENED = frozenset({"a", "b", "code", "em", "i", "s", "small", "strong", "u"})
+# Closed by the next one, or never open.
+_NOT_NESTED = frozenset({
+    "area", "base", "br", "col", "dd", "dt", "embed", "hr", "img", "input", "li",
+    "link", "meta", "option", "p", "param", "source", "tbody", "td", "tfoot",
+    "th", "thead", "tr", "track", "wbr",
+})
+
+
+def _is_tangled(html: str) -> bool:
+    opened: dict[str, int] = {}
+    tags = nesting = inline = most_inline = 0
+    for tag in _TAG_RE.finditer(html):
+        tags += 1
+        name = tag[2].lower()
+        if name in _NOT_NESTED:
+            continue
+        if not tag[1]:
+            opened[name] = opened.get(name, 0) + 1
+            step = 1
+        elif opened.get(name):
+            opened[name] -= 1
+            step = -1
+        else:
+            continue
+        nesting += step
+        if nesting > _MAX_NESTING:
+            return True
+        if name in _REOPENED:
+            inline += step
+            most_inline = max(most_inline, inline)
+    return most_inline * tags > _MAX_REOPENED
 
 
 _LEADING_TAG_RE = re.compile(r'<(/?)([a-z][a-z0-9]*)(?:"[^"]*"|[^">])*>')
@@ -229,7 +282,7 @@ def _ensure_video_controls(html: str) -> str:
     return _VIDEO_TAG_RE.sub(_add, html)
 
 
-def _text_only(html: str) -> str | None:
+def text_only(html: str) -> str | None:
     """The body as escaped text, for an install without nh3."""
     text = html_to_text(drop_raw_text_elements(html))
     if not text:
@@ -246,7 +299,10 @@ def html_to_text(html: str | None) -> str | None:
     """
     if not html:
         return None
-    text = re.sub(r"<[^>]+>", " ", html)
+    # Only up to the last ">": after it the pattern matches nothing, and looks
+    # to the end of the text for every "<".
+    end = html.rfind(">") + 1
+    text = re.sub(r"<[^>]+>", " ", html[:end]) + html[end:]
     text = html_module.unescape(text)
     text = re.sub(r"\s+", " ", text).strip()
     return text or None

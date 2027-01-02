@@ -125,6 +125,45 @@ class TestBodyLinkProtocols:
         assert sanitize_html(once) == once
 
 
+class TestDirection:
+    """Which way a right-to-left mail runs."""
+
+    @pytest.mark.parametrize("html, expected", [
+        ('<p dir="rtl">a</p>', '<p dir="rtl">a</p>'),
+        ('<td dir=" LTR ">a</td><ul dir="auto"><li dir="rtl">b</li></ul>',
+         'a<ul dir="auto"><li dir="rtl">b</li></ul>'),
+        ('<p dir="sideways">a</p>', "<p>a</p>"),
+        ('<p><span dir="rtl">a</span></p>', "<p><span>a</span></p>"),
+    ])
+    def test_is_kept_on_a_block(self, html, expected):
+        assert sanitize_html(html) == expected
+
+
+class TestTangledMarkup:
+    """nh3 takes minutes for the first and gigabytes for the second."""
+
+    @pytest.mark.parametrize("html", [
+        "<div>" * 400_000 + "words",
+        "<div></x>" * 200_000 + "words",
+        "".join(f"<b c={i}>" for i in range(2000)) + "<p>words" * 200_000,
+    ], ids=["nested", "stray end tags", "reopened"])
+    def test_is_its_words(self, html):
+        import time
+        started = time.monotonic()
+        assert set(sanitize_html(html).split()) == {"words"}
+        assert time.monotonic() - started < 4
+
+    def test_end_tags_left_out_are_not_nesting(self):
+        html = "<ul>" + "<li>a" * 2000 + "</ul>" + "<p>b" * 2000
+        assert sanitize_html(html).count("<li>") == 2000
+
+    def test_the_words_of_many_open_brackets(self):
+        import time
+        started = time.monotonic()
+        assert html_to_text("<a " * 500_000).startswith("<a <a")
+        assert time.monotonic() - started < 4
+
+
 class TestScriptAndStyleContent:
     """ISSUE-1515. A script or a stylesheet is not part of what a post says."""
 
