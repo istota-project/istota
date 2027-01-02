@@ -4,10 +4,10 @@ The sender's styles are kept, so this is not part of a page: the caller serves
 ``original_document`` from a route of its own with ``original_csp`` as its
 policy, and shows it in an ``<iframe sandbox>`` with ``ORIGINAL_SANDBOX``.
 
-Two layers hold on their own. ``clean_html`` leaves no script, form, frame or
-outside stylesheet in the body. The policy runs no script and loads nothing but
-the caller's own pictures. The sender's CSS is confined by the second alone: it
-can style its own frame and load nothing.
+Two layers hold on their own. The first is here: ``clean_html`` leaves no
+script, form, frame or outside stylesheet in the body, and ``css`` no address in
+the sender's styles. The second is the policy, which runs no script and loads
+nothing but the caller's own pictures.
 
 Never add ``allow-scripts``: beside ``allow-same-origin`` the frame could take
 its own sandbox off.
@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass
 
 from istota.lib.html_clean import HAS_NH3, ImageUrl, clean_html, map_images
+from istota.reading.css import without_addresses
 from istota.reading.sanitize import (
     ALLOWED_PROTOCOLS, ALLOWED_TAGS, REOPENED, filter_attribute_of_mail, is_tangled,
 )
@@ -59,10 +60,11 @@ def original_csp(image_source: str) -> str:
 
     ``image_source`` is the full address of the caller's picture routes, below
     ``/istota/api/``. One that ends in ``/`` allows everything under it, and
-    another that one path. CSS in the mail can request any address it allows,
-    with the user's cookies and with a query of its own choice. So name as
-    little as possible, and no route that redirects: a browser compares no path
-    after a redirect. Raises ``ValueError`` for anything else, ``'self'`` too.
+    another that one path. ``original_document`` leaves no address in the CSS. If
+    one came through, it could request whatever this allows, with the user's
+    cookies and any query. So name as little as possible, and no route that
+    redirects: a browser compares no path after a redirect. Raises
+    ``ValueError`` for anything else, ``'self'`` too.
     """
     if not _IMAGE_SOURCE_RE.fullmatch(image_source):
         raise ValueError("not the address of a picture route")
@@ -123,6 +125,8 @@ def original_document(
     except ImportError as e:
         raise OriginalUnavailable("bs4 is not installed") from e
     try:
+        # A lone surrogate could not be sent.
+        html = html.encode("utf-8", "replace").decode("utf-8")
         tree = read_tree(html)
         if tree is None or is_tangled(html, reopened=_REOPENED):
             return _NO_ORIGINAL
@@ -148,6 +152,8 @@ def original_document(
 def _filter_attribute(tag: str, name: str, value: str) -> str | None:
     if name == "href" and not _OUTSIDE_RE.match(value.strip()):
         return None
+    if name == "style":
+        return without_addresses(value)
     return filter_attribute_of_mail(tag, name, value)
 
 
@@ -285,7 +291,4 @@ def _sheet(attributes: str, text: str) -> str:
         return ""
     media = given.get("media")
     media = f' media="{html_module.escape(media)}"' if media else ""
-    # CSS skips a "<!--" around a whole sheet, as Outlook writes it. Escaped it
-    # would be part of the first selector and take that rule out.
-    text = text.replace("<!--", " ").replace("<", "\\3c ")
-    return f"<style{media}>{text}</style>".encode("utf-8", "replace").decode("utf-8")
+    return f"<style{media}>{without_addresses(text)}</style>"

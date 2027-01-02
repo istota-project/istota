@@ -1,6 +1,7 @@
 """A mail as its sender designed it: `reading/original.py`, the document and the
 policy it is served with."""
 
+import html as html_module
 import re
 import subprocess
 import sys
@@ -53,6 +54,16 @@ class _Parsed(HTMLParser):
         self.elements.append((tag, attrs))
 
 
+def _addresses_in(css):
+    """Found without reading any token: the escapes undone, and what reads like
+    the string of a selector, ``="…"``, taken out."""
+    plain = re.sub(
+        r"\\(?:([0-9a-fA-F]{1,6})\s?|(.))", lambda m: m[2] or chr(int(m[1], 16) % 0x110000), css,
+    ).lower()
+    plain = re.sub(r'="[^"\n]*"', "", plain)
+    return re.findall(r"x\.test|url\(|@import|image-set\(|@font-face", plain)
+
+
 # Written out, or a tag added to the allowlist would be added to the check.
 HARMLESS_TAGS = frozenset("""
     a abbr address article aside b bdi bdo big blockquote body br caption center cite code col
@@ -71,6 +82,8 @@ def _assert_harmless(document):
     """Nothing that runs, loads, submits or leads into our own app. Our own head
     is taken off first, so any `<meta>` is the sender's."""
     assert document.startswith(HEAD)
+    for sheet in re.findall("<style[^>]*>(.*?)</style>", document[len(HEAD):], re.S):
+        assert not _addresses_in(sheet)
     found = _Parsed(document[len(HEAD):]).elements
     assert {tag for tag, _ in found} <= HARMLESS_TAGS
     for tag, attrs in found:
@@ -78,6 +91,7 @@ def _assert_harmless(document):
         assert len(given) == len(attrs)
         assert set(given) <= HARMLESS_ATTRIBUTES, tag
         assert given.get("src", "data:image/gif").startswith("data:image/")
+        assert not _addresses_in(given.get("style", ""))
         if tag == "a":
             assert (given["target"], given["rel"]) == ("_blank", "noopener noreferrer")
             assert re.match(r"(?:https?:)?//|\\\\|mailto:", given.get("href", "//"), re.I)
@@ -106,6 +120,26 @@ MORE_HOSTILE = [
     "<select><option>a</select><template><img src=https://x.test/a></template><frameset><frame src=https://x.test/>",
     "<div id=a></div></div></body></html><script>alert(1)</script>",
 ]
+CANARY = "https://x.test/a"
+# Ways to name an address in CSS. Each goes into a sheet and into an attribute.
+LOADING_CSS = [
+    f"background:url({CANARY})", f"background:url( '{CANARY}' )", f'background:URL("{CANARY}"',
+    rf"background:u\72l({CANARY})", rf"background:\55 \0052\00006c({CANARY})",
+    rf"background:\u\r\l({CANARY})", rf'background:\75rl("{CANARY}")',
+    r"background:url(\68ttps://x\.test/a)", r"background:url(https://x.\74 est/\)a)",
+    f"background:url(/**/'{CANARY}')", f"background:url({CANARY} a'b\")", f"background:url({CANARY}",
+    f"background:src('{CANARY}')", f"--a:'x';background:src(var(--a) {CANARY})",
+    f"background:image-set('{CANARY}' 1x, url({CANARY}) 2x)", f"background:-webkit-image-set('{CANARY}' 1x)",
+    f"background:image('{CANARY}')", f"background:cross-fade(url({CANARY}), red, 50%)",
+    f"background:IMAGE\\-SET(({CANARY}) [)] '{CANARY}')", f"--a:url({CANARY});background:var(--a)",
+    f"background:var(--b, url({CANARY}))", f"--a:{{b:url({CANARY})}}",
+    f"filter:progid:DXImageTransform.Microsoft.AlphaImageLoader(src='{CANARY}')",
+    f"background:#fff url({CANARY})url({CANARY})no-repeat", f"color:red;;}}a{{background:url({CANARY})",
+    f"@import '{CANARY}';", f"@\\69mport '{CANARY}' screen;", f"@import url({CANARY});", f"@IMPORT '{CANARY}'",
+    f"@font-face{{font-family:a;src:url({CANARY})}}", f"@namespace a url({CANARY});",
+    f"ur@import 'a';url({CANARY})",
+    f"background:image-set(attr(title) 1x, '{CANARY}' 2x)", f"content:attr(title type(<url>), url({CANARY}))",
+]
 
 
 class TestNothingHarmfulSurvives:
@@ -113,6 +147,19 @@ class TestNothingHarmfulSurvives:
     def test_over_hostile_bodies(self, html):
         for around in ("{}", "<table><tr><td>{}", '<p title="{}">a</p>', "<style>{}", "<!--{}-->{}"):
             document = _document(around.replace("{}", html))
+            assert not document.fell_back
+            _assert_harmless(document.html)
+
+    @pytest.mark.parametrize("css", LOADING_CSS)
+    def test_over_styles_with_an_address(self, css):
+        written = html_module.escape(css)
+        for html in (
+            f"<style>{css}</style>", f"<style>a{{{css}}}</style>", f"<style>a{{color:red;{css};color:red}}</style>",
+            f"<style>@media all{{a{{{css}}}}}b{{{css}", f"<p style='{written}'>a</p>",
+            f"<body style='{written};color:red'><p style='color:red;{written};color:red'>a</p>",
+        ):
+            closed = html + ("</style>" if "b{" in html else "")
+            document = _document(closed)
             assert not document.fell_back
             _assert_harmless(document.html)
 
@@ -181,7 +228,7 @@ class TestStylesheets:
         ("a<b</styles><script>alert(1)</script>", r"a\3c b\3c /styles>\3c script>alert(1)\3c /script>"),
         # Outlook's. An escaped "<!--" would be part of the first selector.
         ("<!--\np{color:red}\n-->", " \np{color:red}\n-->"),
-        ("/* open", "/* open"),
+        ("/* open", "/**/"),
         ("\ud800", "?"),
     ])
     def test_no_tag_opens_in_one(self, text, written):
@@ -197,6 +244,11 @@ class TestStylesheets:
     ])
     def test_what_is_not_one(self, html):
         assert (_sheets(html), _body(html)) == ("", "b")
+
+    def test_a_lone_surrogate_can_be_sent(self):
+        html = "<style media='\ud800'>a{}</style><body class='\ud800'>\ud800"
+        assert _document(html).html.encode().endswith(
+            b"<style media=\"?\">a{}</style></head><body><div class=\"?\">?</div></body></html>")
 
     def test_not_in_an_attribute(self):
         html = '<p title="<style>a{}</style>">b</p>'
