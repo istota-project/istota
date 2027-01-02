@@ -246,6 +246,8 @@ class TestNamedInCc:
         "Zorg, when did we last meet them?",
         "Ok.\n\nOn Mon, 1 Jan 2026 at 12:00,\nCarol Smith\n<carol@test.com> wrote:\n"
         "Zorg, when?",
+        "Jasne.\n\npon., 5 sty 2026 o 12:00 Carol <carol@test.com> napisał(a):\n\n"
+        "Zorg, when did we last meet them?",
     ])
     def test_not_named_in_the_new_text_is_recorded_only(self, config, body):
         _start_thread(config)
