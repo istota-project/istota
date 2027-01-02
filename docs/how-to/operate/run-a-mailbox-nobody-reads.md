@@ -82,6 +82,12 @@ Everybody can write to the address, and so can programs. Istota has [limits for 
 2. If your mail server marks spam in another header than `X-Spam-Status`, set `spam_header` under `[email]` to it. To see which, open the raw source of a mail the mailbox received, and look above the topmost `Received` line.
 3. Limit the mail for the address at the mail server as well, so that a flood does not get into the mailbox. Stalwart has [inbound rate limits](https://stalw.art/docs/mta/inbound/rate-limit/): make one with the key `rcpt`, 60 mails an hour for example, and with a `match` on the address, or it holds for every mailbox on the server. Mail over it is refused for the time being, and a real mail server tries again later.
 
+## Look at mail to somebody else
+
+Anyone can write to the address, so a mail can also try to make the bot write to a third person. Every admin is notified of mail that nobody asked for, with "Check what a task sent" and the account's name. The bot's answers to strangers who wrote bring no such notification. So one that comes is worth a look: the bot most likely wrote to somebody else, or shared something. With "Never ask" nothing is held, and this is the only check on mail to a third person.
+
+Open it and [go through the finding](review-task-traffic.md#work-through-the-findings). A person the sender put in Cc is a harmless case. Findings about earlier answers stay open until an admin marks them.
+
 ## Decide about senders without a DMARC policy
 
 Some domains, mostly of small companies, publish no DMARC policy. Their mail is passed on and not answered. You can have it answered when it carries a valid signature (DKIM) of the same domain. Look at your real mail first:
