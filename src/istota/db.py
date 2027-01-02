@@ -9246,16 +9246,20 @@ _CROSS_ROOM_FROM = (
     # renders muted rather than dropping.
     "LEFT JOIN messages p ON p.id = m.reply_to_message_id "
 )
+_CROSS_ROOM_ARCHIVED = (
+    "EXISTS (SELECT 1 FROM room_dismissals d "
+    "  WHERE d.room_token = m.room_token AND d.user_id = :user) "
+)
 # System rows (alerts / logs / web-routed notifications) render in the
 # aggregate views and stream too — count_unread_messages counts them, so
 # Unread (and the live unread badge) must show them.
-_CROSS_ROOM_WHERE = (
-    "WHERE NOT EXISTS (SELECT 1 FROM room_dismissals d "
-    "  WHERE d.room_token = m.room_token AND d.user_id = :user) "
-    f"AND ({TRANSCRIPT_SURFACE_FILTER} OR m.role = 'system') "
+# No archive test in this half: the search shows an archived room's rows, marked.
+_CROSS_ROOM_WHERE_ARCHIVED_TOO = (
+    f"WHERE ({TRANSCRIPT_SURFACE_FILTER} OR m.role = 'system') "
     f"AND {web_shows_row_sql('m')} "
     f"AND {group_room_admits_sql('r', ':user')} "
 )
+_CROSS_ROOM_WHERE = _CROSS_ROOM_WHERE_ARCHIVED_TOO + "AND NOT " + _CROSS_ROOM_ARCHIVED
 
 
 def count_starred_messages_by_room(
@@ -9495,7 +9499,9 @@ def search_messages(
     offset: int,
     exclude_tokens: set[str] | frozenset[str],
 ) -> list[dict]:
-    """Ranked transcript matches in the same room scope as the All pane."""
+    """Ranked transcript matches in the room scope of the All pane, and in the
+    rooms the user archived, whose rows have ``archived`` set. For the web
+    search alone: nothing a task reads comes from here."""
     from istota.lib.text_match import MARK_OPEN, markers_to_offsets
 
     sql = (
@@ -9504,9 +9510,10 @@ def search_messages(
         + ", snippet(messages_fts, 1, char(57344), char(57345), '…', 24) AS title_snippet "
         + ", (SELECT count(*) > 1 FROM room_members members "
         + "   WHERE members.room_token = m.room_token) AS shared "
+        + ", " + _CROSS_ROOM_ARCHIVED + "AS archived "
         + _CROSS_ROOM_FROM
         + "JOIN messages_fts ON messages_fts.rowid = m.id "
-        + _CROSS_ROOM_WHERE
+        + _CROSS_ROOM_WHERE_ARCHIVED_TOO
         + "AND messages_fts MATCH :match "
     )
     if exclude_tokens:

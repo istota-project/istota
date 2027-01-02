@@ -126,17 +126,25 @@ def test_chats_badges_author_label_and_paging(ctx):
     assert result.hits[0].link["params"]["ts"] == stamp
 
 
-def test_hidden_archived_dismissed_rooms_exclude_channel_memory(ctx):
-    from istota.search.framework import memory, rooms
+def test_an_archived_room_is_found_and_marked(ctx):
+    """In the three groups that read rooms. A room that is dead on its surface,
+    an unlisted email thread and an incognito room are found by none of them,
+    and archiving the last two does not change that."""
+    from istota.search.framework import chats, memory, rooms
     with db.get_db(ctx.config.db_path) as conn:
-        for token in ("archived", "dismissed", "hidden"):
+        for token in ("live", "archived", "dead", "hidden", "incognito"):
             room(conn, token, "alice", "Falcon " + token)
             chunk(conn, "channel:" + token, "channel_memory", "falcon " + token)
+            db.add_message(conn, token, role="user", body="falcon " + token, origin_surface="web")
         conn.execute("INSERT INTO room_bindings (room_token,surface,surface_ref) VALUES ('hidden','email','thread@example.com')")
-        conn.execute("UPDATE rooms SET archived=1 WHERE token='archived'")
-        conn.execute("INSERT INTO room_dismissals (room_token,user_id) VALUES ('dismissed','alice')")
-    assert memory(ctx, parse_query("falcon"), "strict", 5, 0).hits == []
-    assert rooms(ctx, parse_query("falcon"), "strict", 5, 0).hits == []
+        conn.execute("UPDATE rooms SET incognito=1 WHERE token='incognito'")
+        db.set_room_archived(conn, "dead", True)
+        for token in ("archived", "hidden", "incognito"):
+            db.set_room_archived_for(conn, token, "alice", True)
+    for provider in (chats, rooms, memory):
+        hits = provider(ctx, parse_query("falcon"), "strict", 10, 0).hits
+        assert {h.link["params"]["room"]: h.badges for h in hits} == {
+            "live": [], "archived": ["archived"]}, provider.__name__
 
 
 def test_a_joined_turn_is_no_memory_hit_and_a_rooms_note_names_its_room(ctx):
